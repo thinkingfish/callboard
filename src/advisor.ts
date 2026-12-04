@@ -1381,18 +1381,18 @@ const QUESTION_STATE = `SELECT a.*, b.status AS bstatus, x.status AS cstatus, k.
  * them (the briefing, the developer's question, or the check is over), those
  * still pending are cancelled.
  */
-export function ensureAdvisorHandoffs(c: Ctx, task: TaskRow, rounds: number): void {
+export function ensureAdvisorHandoffs(c: Ctx, task: TaskRow, lastRound: number): void {
   const db = c.db;
   const author = authorOf(db, task.id);
   for (const x of all<QuestionState>(db, `${QUESTION_STATE} WHERE a.task_id = ? ORDER BY a.id`, task.id)) {
     if (!stillWanted(x)) continue;
     const advisor = q.participant(db, x.asked_by);
     if (author && !x.answered_at) {
-      createHandoff(db, task, `advisor-question:A${x.id}`, 'advisor-question', author, rounds,
+      createHandoff(db, task, `advisor-question:A${x.id}`, 'advisor-question', author, lastRound,
         (id) => advisorQuestionPrompt({ id, qid: x.id, taskId: task.id, advisor: advisor?.agent_name ?? 'the advisor', for: askedFor(x), question: x.text }));
     }
     if (advisor && x.answered_at && x.answer !== null) {
-      createHandoff(db, task, `advisor-answer:A${x.id}`, 'advisor-answer', advisor, rounds,
+      createHandoff(db, task, `advisor-answer:A${x.id}`, 'advisor-answer', advisor, lastRound,
         (id) => advisorAnswerPrompt({
           id, qid: x.id, taskId: task.id, author: x.answered_by === 'developer' ? 'The developer' : author?.agent_name ?? 'the author', question: x.text, answer: x.answer!, for: askedFor(x),
         }));
@@ -1415,12 +1415,12 @@ export function awaitedQuestions(db: DB, taskId: string): number[] {
   return all<QuestionState>(db, `${QUESTION_STATE} WHERE a.task_id = ? AND a.answered_at IS NULL ORDER BY a.id`, taskId).filter(stillWanted).map((x) => x.id);
 }
 
-function createHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, rounds: number, compose: (id: number) => string): void {
+function createHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, lastRound: number, compose: (id: number) => string): void {
   if (one(db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) return;
   tx(db, () => {
     const r = run(db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, rounds, now());
+       VALUES (?, ?, ?, ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, lastRound, now());
     run(db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(r.lastId), r.lastId);
     logEvent(db, 'handoff-created', `H${r.lastId} ${kind} to ${to.agent_name} (${key})`, { task: task.id, participant: to.id });
   });

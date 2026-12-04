@@ -13,7 +13,7 @@ import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow,
   all, one, q, run,
 } from './store.ts';
-import { bridgeVersion, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
+import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
 import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
@@ -464,6 +464,8 @@ function roundsAtSubmit(task: TaskRow, d: Record<string, unknown>, atIngest: num
   // Own keys only: a branch may be named constructor or __proto__.
   const slug = threadSlug(task.branch);
   const n = Object.hasOwn(counts, slug) ? (counts as Record<string, unknown>)[slug] : 0;
+  // Null: the thread could not be read when the submission was sent, so where it falls in the thread is not known.
+  if (n === null) throw new Error(`submit for ${task.id}: the review thread on ${task.branch} could not be read when it was sent, so Callboard cannot tell which rounds came before it; submit it again`);
   if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) {
     throw new Error(`submit for ${task.id} counts ${JSON.stringify(n)} rounds before it on ${task.branch}; submit it again`);
   }
@@ -1271,7 +1273,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
     const r = run(c.db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, commit_sha, round_hash, prompt, status, hold_reason, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)`,
-      task.id, p.trigger!, p.kind!, target.id, task.branch, p.round?.n ?? null, rounds.length,
+      task.id, p.trigger!, p.kind!, target.id, task.branch, p.round?.n ?? null, lastRoundNumber(rounds),
       p.submission?.commit ?? p.round?.commit ?? null, p.round?.hash ?? null, hold, now());
     run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${p.kind} to ${target.agent_name} (${p.trigger})`, { task: task.id, participant: target.id });
@@ -1290,7 +1292,7 @@ export function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): vo
     tx(c.db, () => {
       const r = run(c.db,
         `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
-         VALUES (?, ?, 'answer', ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, target.id, task.branch, rounds.length, now());
+         VALUES (?, ?, 'answer', ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, target.id, task.branch, lastRoundNumber(rounds), now());
       run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?',
         P.answerPrompt(taskCtx(c.db, task), { id: r.lastId, qid: qn.id, question: qn.text, answer: qn.answer, kind: qn.kind, body: qn.kind ? (q.documents(c.db, qn.id).at(-1)?.path ?? null) : null }), r.lastId);
       logEvent(c.db, 'handoff-created', `H${r.lastId} answer to Q${qn.id} for ${target.agent_name}`, { task: task.id, participant: target.id });
@@ -1308,7 +1310,7 @@ export function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): vo
  */
 const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
 
-function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: ParticipantRow, rounds: number, commit: string | null, compose: (id: number) => string): void {
+function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: ParticipantRow, lastRound: number, commit: string | null, compose: (id: number) => string): void {
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key);
   if (existing) {
     if (superseded(existing)) revive(c, task, existing, null, commit, compose(existing.id));
@@ -1318,7 +1320,7 @@ function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: Pa
     // round stays NULL: an author's read position says nothing about whether a follow-up arrived.
     const r = run(c.db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, commit_sha, prompt, status, created_at)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, rounds, commit, now());
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, lastRound, commit, now());
     run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(r.lastId), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${kind} to ${to.agent_name} (${key})`, { task: task.id, participant: to.id });
   });
@@ -1343,7 +1345,8 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   const author = snap.parts.find((x) => x.role === 'author');
   if (!author || snap.solo) return current;
   const t = taskCtx(c.db, task);
-  const n = snap.rounds.length;
+  // The highest round number signed, each follow-up's base_round.
+  const n = lastRoundNumber(snap.rounds);
   const pr = q.pr(c.db, task.id);
   if (pr?.state === 'MERGED') {
     const key = `pr-merged:${pr.number}`;
@@ -1660,7 +1663,7 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   ensureHandoff(c, task, snap.prediction, snap.rounds);
   const followUps = ensureFollowUps(c, task, snap);
   ensureAnswerHandoffs(c, task, snap.rounds);
-  ensureAdvisorHandoffs(c, task, snap.rounds.length);
+  ensureAdvisorHandoffs(c, task, lastRoundNumber(snap.rounds));
   deliverPending(c, task, snap.prediction, followUps);
 }
 

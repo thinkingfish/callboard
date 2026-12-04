@@ -8,11 +8,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { openDb, now, type DB } from '../src/db.ts';
-import { q, run } from '../src/store.ts';
-import { taskSnapshot, tick, type Ctx } from '../src/engine.ts';
+import { type HandoffRow, one, q, run } from '../src/store.ts';
+import { deliveryEvidence, taskSnapshot, tick, type Ctx } from '../src/engine.ts';
 import { buildBoard } from '../src/board.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
@@ -22,7 +22,7 @@ const INSTALL = resolve(import.meta.dirname, '../bridge/install.sh');
 const TASKS = 8;
 const ROUNDS = 16;
 
-interface World { c: Ctx; db: DB; home: string; repo: string; head: string; git: (...a: string[]) => string; round: (task: number, n: number, verdict?: string | null) => void }
+interface World { c: Ctx; db: DB; home: string; repo: string; head: string; git: (...a: string[]) => string; round: (task: number, n: number, verdict?: string | null, reviewer?: boolean) => void }
 
 /** TASKS pair tasks in one repository, each with a thread of ROUNDS rounds written as the bridge writes them. */
 function world(t: Cleanup): World {
@@ -44,8 +44,7 @@ function world(t: Cleanup): World {
   run(db, "INSERT INTO clients (name) VALUES ('acme')");
   run(db, "INSERT INTO initiatives (id, name, client, goal, created_at) VALUES ('demo', 'Demo', 'acme', 'g', ?)", now());
   run(db, 'INSERT INTO repos (initiative_id, path) VALUES (?, ?)', 'demo', repo);
-  const round = (i: number, n: number, verdict: string | null = 'findings') => {
-    const reviewer = n % 2 === 1;
+  const round = (i: number, n: number, verdict: string | null = 'findings', reviewer = n % 2 === 1) => {
     const dir = join(repo, '.git', 'review-feedback', 'threads', `feat-t${i}`);
     mkdirSync(dir, { recursive: true });
     const agent = reviewer ? 'codex-reviewer' : 'claude-author';
@@ -210,4 +209,29 @@ test('a moved branch head shows on a warm board, with no thread read again', (t)
   w.git('update-ref', 'refs/heads/feat/t1', more);
   assert.equal(ready(), false, 'demo.1 has work main does not hold');
   assert.equal(reads.roundFiles(), 0, 'no thread is read again for a moved head');
+});
+
+test('a handoff made after a round abandoned under its claim is acknowledged only by a round signed after it', (t) => {
+  const w = world(t);
+  // demo.1: the author's round 16 abandoned under its claim, the reviewer's round 17 published; the author then submits.
+  const dir = join(w.repo, '.git', 'review-feedback', 'threads', 'feat-t1');
+  writeFileSync(join(dir, readdirSync(dir).find((f) => f.startsWith('016-'))!), '---\nround:       16\n');
+  writeFileSync(join(dir, '.claim-016'), '');
+  w.round(1, ROUNDS + 1);
+  settle(w.repo);
+  const published = snap(w, 1).rounds;
+  assert.deepEqual([published.length, published.at(-1)!.n], [ROUNDS, ROUNDS + 1], '16 published rounds, the last numbered 17');
+  run(w.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('demo.1', 'HEAD', ?, '[]', ?, ?)", w.head, published.length, now());
+  // Delivery on, so the pass makes the handoff (it cannot send one: no session runs).
+  run(w.db, "UPDATE initiatives SET delivery = 1 WHERE id = 'demo'");
+  tick(w.c);
+  const h = one<HandoffRow>(w.db, "SELECT * FROM handoffs WHERE task_id = 'demo.1' AND to_participant = 'demo.1.reviewer' ORDER BY id DESC LIMIT 1");
+  assert.ok(h, 'the re-review handoff');
+  assert.equal(h.base_round, ROUNDS + 1, 'the highest round number signed, not the thread\'s length');
+  const reviewer = q.participant(w.db, 'demo.1.reviewer')!;
+  assert.equal(deliveryEvidence(w.c, h, reviewer, snap(w, 1).rounds), null, 'round 17, signed before the handoff, is not an answer to it');
+
+  // The reviewer's next round is.
+  w.round(1, ROUNDS + 2, 'converged', true);
+  assert.equal(deliveryEvidence(w.c, h, reviewer, snap(w, 1).rounds), `acted on: codex-reviewer signed round ${ROUNDS + 2}`);
 });

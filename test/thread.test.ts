@@ -47,7 +47,7 @@ test('reads rounds with verdicts and keeps read positions', (t) => {
 });
 
 test('counts each thread\'s rounds from the bridge\'s list, by slug, without moving a read position', (t) => {
-  const entries = (r: Record<string, number> | null) => (r ? Object.entries(r) : null);
+  const entries = (r: Record<string, number | null> | null) => (r ? Object.entries(r) : null);
   assert.deepEqual(entries(parseThreadList('no threads yet\n')), []);
   assert.deepEqual(entries(parseThreadList('feat-x — 1 round, 0 unread\nmain — 12 rounds, 3 unread\n')), [['feat-x', 1], ['main', 12]]);
   // A branch may carry any name, an Object.prototype member's included.
@@ -397,4 +397,19 @@ test('a thread with a round abandoned under its claim is kept, read once, and re
   threadPass(() => ns());
   assert.equal(reads.roundFiles(), 0);
   assert.deepEqual({ ...readThreadCounts(repo) }, { 'feat-x': 2 });
+});
+
+test('a thread that cannot be read counts as unknown, and every other thread keeps its count', { skip: process.getuid?.() === 0 && 'root reads any file' }, (t) => {
+  const repo = makeRepo(t);
+  const note = (...a: string[]) => execFileSync('git', ['review-note', ...a], { cwd: repo, stdio: 'pipe' });
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'one');
+  note('--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'two');
+  note('--branch', 'main', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'elsewhere');
+  const other = join(repo, '.git', 'review-feedback', 'threads', 'main');
+  const file = join(other, readdirSync(other)[0]!);
+  chmodSync(file, 0o000);
+  assert.deepEqual({ ...readThreadCounts(repo) }, { 'feat-x': 2, main: null });
+  assert.equal(readThread(repo, 'feat/x').length, 2);
+  chmodSync(file, 0o644);
+  assert.deepEqual({ ...readThreadCounts(repo) }, { 'feat-x': 2, main: 1 });
 });

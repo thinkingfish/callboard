@@ -438,6 +438,15 @@ export function readThreadCommand(repo: string, branch: string): Round[] {
   return parseFeedback(out);
 }
 
+/**
+ * The highest round number signed: what a later round is compared with to
+ * tell it came after (a handoff's base_round). Not the thread's length: a
+ * round abandoned under its claim leaves a gap in the numbers.
+ */
+export function lastRoundNumber(rounds: Round[]): number {
+  return rounds.reduce((m, r) => Math.max(m, r.n), 0);
+}
+
 /** A thread's name in the bridge's store and in `--list`: its branch, with each `/` as `-`. */
 export function threadSlug(branch: string): string {
   return branch.replaceAll('/', '-');
@@ -465,28 +474,30 @@ export function parseThreadList(text: string): Record<string, number> {
  * under the observer name so no read position moves; null when the bridge
  * is not installed or cannot list. For a format read directly these are
  * the published rounds readThread returns, so a count taken at submit and
- * one taken at ingest agree.
+ * one taken at ingest agree, and a thread that cannot be read counts null:
+ * unknown, which is not zero, and leaves every other thread's count as it is.
  */
-export function readThreadCounts(repo: string): Record<string, number> | null {
+export function readThreadCounts(repo: string): Record<string, number | null> | null {
   if (bridgeVersion(repo) === 0) return null;
   const store = directStore(repo);
   if (store !== null) {
-    const counts = Object.create(null) as Record<string, number>;
+    const counts = Object.create(null) as Record<string, number | null>;
     let slugs: string[];
     try {
       // The bridge's `threads/*/` glob: no hidden directory.
       slugs = readdirSync(join(store, 'threads')).filter((x) => !x.startsWith('.')).sort();
-    } catch {
-      return counts;
+    } catch (e) {
+      // No threads directory: no thread holds a round. Any other failure: nothing is known.
+      return gone(e) ? counts : null;
     }
-    try {
-      for (const slug of slugs) {
+    for (const slug of slugs) {
+      try {
         // Published rounds, as readThread counts them: a submission's place in the thread is the same count at submit and at ingest.
         const n = publishedRounds(join(store, 'threads', slug)).length;
         if (n > 0) counts[slug] = n;
+      } catch {
+        counts[slug] = null;
       }
-    } catch {
-      return null;
     }
     return counts;
   }
