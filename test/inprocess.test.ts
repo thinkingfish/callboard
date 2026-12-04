@@ -11,7 +11,7 @@ import { ROOT, setup } from './helpers.ts';
 
 const BIN = join(ROOT, 'bin', 'callboard');
 
-test('a command refused in process exits and says what the binary does: writer and advisor without a client, pref and plan usage', (t) => {
+test('a command refused in process exits and says what the binary does: writer and advisor without a workspace, pref and plan usage', (t) => {
   const e = setup(t);
   const same = (args: string[], says: string) => {
     const bin = spawnSync(BIN, args, { cwd: e.repo, env: e.env, encoding: 'utf8', input: '' });
@@ -20,18 +20,18 @@ test('a command refused in process exits and says what the binary does: writer a
     assert.notEqual(r.status, 0, `callboard ${args.join(' ')} refuses`);
     assert.match(r.out, new RegExp(says), `callboard ${args.join(' ')}`);
   };
-  // An empty home: no client yet.
-  same(['writer', 'status'], 'no client is set up');
-  same(['writer', 'memory'], 'writer memory needs --client');
-  same(['writer', 'restart'], 'writer restart needs --client');
-  same(['writer', 'ask', 'x'], 'writer ask needs --client');
-  same(['advisor', 'restart'], 'advisor restart needs --client');
+  // An empty home: no workspace yet.
+  same(['writer', 'status'], 'no workspace is set up');
+  same(['writer', 'memory'], 'writer memory needs --workspace');
+  same(['writer', 'restart'], 'writer restart needs --workspace');
+  same(['writer', 'ask', 'x'], 'writer ask needs --workspace');
+  same(['advisor', 'restart'], 'advisor restart needs --workspace');
   same(['pref', 'set', 'review.max-rounds'], 'needs a value');
   same(['pref', 'unset', 'review.max-rounds', 'x'], 'takes a key and no value');
   same(['plan', 'x', '--role', 'bogus'], '--role must be');
   // A task that exists, so the refusal is the brief file's own.
-  e.cb('client', 'set', 'demo', '--fake', e.profile('demo'));
-  e.cb('initiative', 'add', 'demo', '--client', 'demo', '--name', 'Demo', '--goal', 'Demo goal', '--repo', e.repo);
+  e.cb('workspace', 'set', 'demo', '--fake', e.profile('demo'));
+  e.cb('initiative', 'add', 'demo', '--workspace', 'demo', '--name', 'Demo', '--goal', 'Demo goal', '--repo', e.repo);
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/one');
   same(['task', 'brief', 'demo.1', '--brief-file', join(e.dir, 'missing')], 'cannot read the brief from ');
 });
@@ -49,8 +49,8 @@ test('a signal refused from a session leaves none of the database open in the pr
   const agent = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1', CALLBOARD_LAUNCH: '1' };
   // Each is refused only after its check has opened the database.
   for (const [args, says] of [
-    [['advisor', 'reply', 'C1', 'answer'], "only a client's advisor sends this"],
-    [['writer', 'close', 'W1', '--because', 'y'], "only a client's writer sends this"],
+    [['advisor', 'reply', 'C1', 'answer'], "only a workspace's advisor sends this"],
+    [['writer', 'close', 'W1', '--because', 'y'], "only a workspace's writer sends this"],
   ] as const) {
     for (let i = 0; i < 3; i++) {
       const r = e.cbRaw(agent, ...args);

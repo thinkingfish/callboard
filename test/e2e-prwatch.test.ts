@@ -61,7 +61,7 @@ async function reviewSubmission(e: Env, s: Seeded, n: number, what: string): Pro
   s.review('converged', 'Reviewed; nothing actionable.');
 }
 
-test('failing checks prompt once per head; review activity goes to the developer of that client only', async (t) => {
+test('failing checks prompt once per head; review activity goes to the developer of that workspace only', async (t) => {
   const e = setup(t);
   const { gh, one, s1 } = await twoOpenPrs(e);
   const head = e.git('rev-parse', 'refs/remotes/origin/feat/demo');
@@ -82,12 +82,12 @@ test('failing checks prompt once per head; review activity goes to the developer
   assert.match(e.cb('status'), /PR\s+PR #1 open · checks passing/);
   assert.deepEqual(followUps(e, one).filter((h) => h.kind === 'checks').map((h) => h.trigger_key), [`checks:${head}`], 'the fixed head passes, so no second prompt');
 
-  // Changes requested: the developer of that client hears of it; the author is told nothing.
+  // Changes requested: the developer of that workspace hears of it; the author is told nothing.
   const before = followUps(e, one).length;
   gh.pr(1, { head: '@refs/remotes/origin/feat/demo', review: 'CHANGES_REQUESTED' });
   await e.tickUntil('the [pr-review] item', () => /\[pr-review\]/.test(e.cb('attention')));
-  assert.match(e.cb('attention', '--client', 'acme'), /\[pr-review\] Initiative demo · demo\.1[^\n]*\n {3}PR #1: changes are requested \(https:\/\/github\.com\/acme\/demo\/pull\/1\)\. The comments are not forwarded to the author\./);
-  assert.doesNotMatch(e.cb('attention', '--client', 'other'), /pr-review/);
+  assert.match(e.cb('attention', '--workspace', 'acme'), /\[pr-review\] Initiative demo · demo\.1[^\n]*\n {3}PR #1: changes are requested \(https:\/\/github\.com\/acme\/demo\/pull\/1\)\. The comments are not forwarded to the author\./);
+  assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /pr-review/);
   assert.match(e.cb('status'), /changes requested/);
   for (let i = 0; i < 2; i++) e.cb('tick');
   assert.equal(followUps(e, one).length, before, 'nothing is sent to the author');
@@ -108,9 +108,9 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   gh.pr(2, { head: '@refs/remotes/origin/feat/two' });
   const merged = sent(e, one, 'pr-merged')[0]!.prompt;
   assert.match(merged, new RegExp(`PR #1 \\(https://github\\.com/acme/demo/pull/1\\) merged as ${e.git('rev-parse', 'main')}\\. Your work on task demo\\.1 is done: stop here\\.`));
-  const att = e.cb('attention', '--client', 'acme');
+  const att = e.cb('attention', '--workspace', 'acme');
   assert.match(att, /\[merged\] Initiative demo · demo\.1[^\n]*\n {3}PR #1 \(https:\/\/github\.com\/acme\/demo\/pull\/1\) merged as [0-9a-f]{10}\. Its author was told the work is done\.\n {3}→ callboard close demo\.1: it ends the sessions and removes the worktrees/);
-  assert.doesNotMatch(e.cb('attention', '--client', 'other'), /merged/);
+  assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /merged/);
   assert.match(e.cb('status'), /PR\s+PR #1 merged as [0-9a-f]{10}/);
   assert.equal(rows(e, 'SELECT closed_at FROM tasks WHERE id = ?', one)[0]!['closed_at' as never], null, 'Callboard does not close it by itself');
   const rebase = sent(e, two, 'rebase')[0]!.prompt;
@@ -143,7 +143,7 @@ test('a PR closed without merging goes to the developer only; a failing gh is sh
   gh.fail('HTTP 502: Bad Gateway');
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'pr-watch-failed'").length, 1, 'reported once');
-  const watch = e.cb('attention', '--client', 'acme');
+  const watch = e.cb('attention', '--workspace', 'acme');
   assert.match(watch, /\[pr-watch\] Initiative demo · demo\.1[^\n]*\n {3}Callboard cannot read PR #5 \(https:\/\/github\.com\/acme\/demo\/pull\/5\): HTTP 502: Bad Gateway\./);
   assert.equal(watch.match(/\[pr-watch\]/g)?.length, 1);
   assert.ok(gh.calls().filter((c) => c.startsWith('pr view')).length <= 2, 'backs off instead of calling every pass');
@@ -153,8 +153,8 @@ test('a PR closed without merging goes to the developer only; a failing gh is sh
   advance(e, 61_000);
   await e.tickUntil('the [pr-closed] item', () => /\[pr-closed\]/.test(e.cb('attention')));
   assert.doesNotMatch(e.cb('attention'), /pr-watch/);
-  assert.match(e.cb('attention', '--client', 'acme'), /\[pr-closed\] Initiative demo · demo\.1[^\n]*\n {3}PR #5 \(https:\/\/github\.com\/acme\/demo\/pull\/5\) was closed without merging\. Its author has not been told\./);
-  assert.doesNotMatch(e.cb('attention', '--client', 'other'), /pr-closed/);
+  assert.match(e.cb('attention', '--workspace', 'acme'), /\[pr-closed\] Initiative demo · demo\.1[^\n]*\n {3}PR #5 \(https:\/\/github\.com\/acme\/demo\/pull\/5\) was closed without merging\. Its author has not been told\./);
+  assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /pr-closed/);
   assert.equal(rows(e, `SELECT 1 FROM handoffs WHERE kind IN ${FOLLOW_UPS}`).length, 0, 'the author is told nothing');
   assert.match(e.cb('status'), /PR\s+PR #5 closed without merging/);
   e.cb('pr', 'seen', task);

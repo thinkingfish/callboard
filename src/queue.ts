@@ -65,13 +65,13 @@ export function mergedInto(db: DB, t: TaskRow): string | null {
   });
 }
 
-/** How a view scoped to one client names a task of another, which it never identifies. */
-export const OTHER_CLIENT_TASK = 'a task of another client';
+/** How a view scoped to one workspace names a task of another, which it never identifies. */
+export const OTHER_WORKSPACE_TASK = 'a task of another workspace';
 
 /**
- * Each task this one waits for, and whether it is done. With a client (a view
- * scoped with --client, as every view from an agent's session is), a task of
- * another client is named only as one, and said only to be done or not.
+ * Each task this one waits for, and whether it is done. With a workspace (a view
+ * scoped with --workspace, as every view from an agent's session is), a task of
+ * another workspace is named only as one, and said only to be done or not.
  */
 export function waited(db: DB, taskId: string, client?: string): Waited[] {
   return afterOf(db, taskId).map((id) => {
@@ -81,7 +81,7 @@ export function waited(db: DB, taskId: string, client?: string): Waited[] {
       ? { id, done: t.outcome ? `closed as ${t.outcome}` : 'closed', at: t.closed_at }
       : { id, done: mergedInto(db, t), at: null };
     if (client === undefined || q.initiative(db, t.initiative_id)?.client === client) return w;
-    return { id: OTHER_CLIENT_TASK, done: w.done ? 'done' : null, at: null };
+    return { id: OTHER_WORKSPACE_TASK, done: w.done ? 'done' : null, at: null };
   });
 }
 

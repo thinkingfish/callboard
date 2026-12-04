@@ -90,8 +90,8 @@ test('a question names its own task: an asker from another task is rejected', (t
   const e = setup(t);
   const prof = e.profile('acme', {});
   const task = basicInitiative(e, { profileDir: prof });
-  e.cb('client', 'set', 'bolt', '--fake', prof);
-  e.cb('initiative', 'add', 'other', '--client', 'bolt', '--name', 'Other', '--repo', e.repo);
+  e.cb('workspace', 'set', 'bolt', '--fake', prof);
+  e.cb('initiative', 'add', 'other', '--workspace', 'bolt', '--name', 'Other', '--repo', e.repo);
   e.cb('task', 'add', 'other', '--repo', e.repo, '--branch', 'feat/other');
   e.cb('assign', 'other.1', '--role', 'author', '--agent', 'bolt-author', '--harness', 'fake', '--profile', prof);
   // The CLI refuses it; one that gets past (an environment naming the wrong task) is rejected at ingest.

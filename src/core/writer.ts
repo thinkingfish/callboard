@@ -1,6 +1,6 @@
-// The writer: one standing docs session per client that keeps the client's
+// The writer: one standing docs session per workspace that keeps the workspace's
 // documentation current. It takes one input at a time (a docs idea, drift in
-// a repository the client's tasks changed, or the developer's request), and
+// a repository the workspace's tasks changed, or the developer's request), and
 // for each either starts a docs task, whose writer and editor make the
 // change, or closes it with the reason. This is the text it receives, its
 // memory's kinds, and the rules for reading drift. Pure: no I/O.
@@ -36,7 +36,7 @@ export interface WriterNote {
 }
 
 export function renderWriterMemory(notes: readonly WriterNote[]): string {
-  if (!notes.length) return 'No notes yet: this is the first input you take for this client.';
+  if (!notes.length) return 'No notes yet: this is the first input you take for this workspace.';
   const out: string[] = [];
   for (const kind of WRITER_KINDS) {
     const of = notes.filter((n) => n.kind === kind);
@@ -185,7 +185,7 @@ export interface WriterCtx {
   asked: { id: number; question: string; answer: string | null }[];
   /** How many more inputs wait after this one. */
   waiting: number;
-  /** Set when the session starts in its client's bubblewrap lane (lanes.enabled). */
+  /** Set when the session starts in its workspace's bubblewrap lane (lanes.enabled). */
   lane?: boolean;
 }
 
@@ -201,17 +201,17 @@ const GUARDRAILS =
   `- You never edit docs yourself: a docs task's writer and editor do. Do not edit files in any repository, commit, push, or open a PR. Read what you need.\n` +
   `- What stays the developer's: each docs task's PR body, the behavior-change verdict, whether the docs helped (callboard docs helped), and merging. ` +
   `Never run callboard answer, verdict, docs helped, plan, start, or close, and never merge anything: Callboard refuses them to you.\n` +
-  `- You work only in client CLIENT's repositories and ideas.\n` +
+  `- You work only in workspace WORKSPACE's repositories and ideas.\n` +
   `- Use only the callboard commands named here, and read commands such as callboard status, idea show, docs show, and writer status. Anything that leaves this machine is not yours to do.`;
 
 /**
  * What a writer in a lane needs to know: the lane binds its directory and
- * its client's repositories, and Callboard's views are not there.
+ * its workspace's repositories, and Callboard's views are not there.
  */
 export function writerLane(client: string, dir: string): string {
   return (
     `Your lane:\n` +
-    `- This session runs in client ${client}'s lane, a bubblewrap namespace: it sees only this client's repositories (read-only), your directory ${dir}, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
+    `- This session runs in workspace ${client}'s lane, a bubblewrap namespace: it sees only this workspace's repositories (read-only), your directory ${dir}, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
     `- callboard writer task, close, remember, forget, and ask work as usual. callboard status, idea show, docs show, writer status, and the other views do not: this prompt carries what you need.`
   );
 }
@@ -259,11 +259,11 @@ function inputSection(i: InputFacts): string {
  * decides; or, with none, its notes while it waits.
  */
 export function writerBriefing(a: WriterCtx): string {
-  const guard = GUARDRAILS.replace('CLIENT', a.client) + (a.lane ? `\n\n${writerLane(a.client, a.worktree)}` : '');
+  const guard = GUARDRAILS.replace('WORKSPACE', a.client) + (a.lane ? `\n\n${writerLane(a.client, a.worktree)}` : '');
   const head =
-    `You are the writer for client ${a.client} in Callboard: you keep the client's documentation current, so it stays correct, accessible, and helpful to the readers it names.\n` +
+    `You are the writer for workspace ${a.client} in Callboard: you keep the workspace's documentation current, so it stays correct, accessible, and helpful to the readers it names.\n` +
     `Your Callboard name is ${a.agentName}. Your directory: ${a.worktree}\n`;
-  const memory = `\nYour notes on the client's docs (only you change them; the developer reads them):\n${renderWriterMemory(a.memory)}\n`;
+  const memory = `\nYour notes on the workspace's docs (only you change them; the developer reads them):\n${renderWriterMemory(a.memory)}\n`;
   if (!a.input) {
     return (
       head +
@@ -294,7 +294,7 @@ export function writerBriefing(a: WriterCtx): string {
     `Name every reader and their goal (a docs task cannot start without one), and track each repository whose code the docs describe, so the docs are checked against it at a pinned revision. ` +
     `Callboard ${a.input.kind === 'idea' ? `adds the task from idea ${a.input.idea?.id ?? ''}` : 'files an idea labeled docs for it and adds the task from that idea'}, ` +
     `plans it from the docs template, and starts it once it is ready and memory allows, under the rules a delegate with ready follows. ` +
-    `Its initiative is ${ideaInit ? `the idea's, ${ideaInit}, unless you name another` : 'the one you name with --initiative, or the only one the client has'}. ` +
+    `Its initiative is ${ideaInit ? `the idea's, ${ideaInit}, unless you name another` : 'the one you name with --initiative, or the only one the workspace has'}. ` +
     `Callboard then follows it to its PR for you; writer status shows where it stands.\n` +
     `2. If nothing needs to change, close the input with the reason, which the developer reads:\n` +
     `  callboard writer close ${id} --because "<why nothing needs to change>"\n` +
@@ -303,7 +303,7 @@ export function writerBriefing(a: WriterCtx): string {
     `\nAfter deciding, update your notes with what this input taught you about the docs:\n` +
     memoryCommands() +
     `Then end your turn. Ending it after your decision tells Callboard your notes are up to date, and the session ends.\n` +
-    `\nThe client's initiatives:\n` +
+    `\nThe workspace's initiatives:\n` +
     (a.initiatives.length ? a.initiatives.map((i) => `- ${i.id} "${i.name}"${i.repos.length ? `: ${i.repos.join(', ')}` : ''}`).join('\n') : '- none active: ask the developer which initiative a docs task belongs to') +
     `\nThe repositories you track for drift:\n` +
     (a.tracked.length ? a.tracked.map((t) => `- ${t.repo} (${t.why})`).join('\n') : '- none yet') +

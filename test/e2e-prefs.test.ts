@@ -1,6 +1,6 @@
 // Developer preferences reach sessions: in the briefing at launch, and a
 // change made after launch with each session's next handoff, once. Another
-// client's preferences never appear. Fake harness in tmux.
+// workspace's preferences never appear. Fake harness in tmux.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -24,14 +24,14 @@ function prompts(profile: string): string[] {
   return out;
 }
 
-test('briefings carry the preferences; a later change rides each session\'s next handoff once; other clients\' never appear', async (t) => {
+test('briefings carry the preferences; a later change rides each session\'s next handoff once; other workspaces\' never appear', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const task = basicInitiative(e, { profileDir: prof });
-  e.cb('client', 'set', 'other', '--fake', e.profile('other'));
+  e.cb('workspace', 'set', 'other', '--fake', e.profile('other'));
   e.cb('pref', 'set', 'skills.pr-body', 'pr-guide');
-  e.cb('pref', 'set', '--client', 'acme', 'commit.trailer', 'Co-Authored-By: T <t@example.invalid>');
-  e.cb('pref', 'set', '--client', 'other', 'notes', 'OTHER-CLIENT-ONLY');
+  e.cb('pref', 'set', '--workspace', 'acme', 'commit.trailer', 'Co-Authored-By: T <t@example.invalid>');
+  e.cb('pref', 'set', '--workspace', 'other', 'notes', 'OTHER-WORKSPACE-ONLY');
 
   // Agents cannot change preferences, and the refusal changes nothing.
   const refused = e.cbRaw({ CALLBOARD_PARTICIPANT: `${task}.author` }, 'pref', 'set', 'push.policy', 'allowed');
@@ -58,7 +58,7 @@ test('briefings carry the preferences; a later change rides each session\'s next
   e.cb('pref', 'set', '--initiative', 'demo', 'notes', 'NOTE-AFTER-START');
   const show = e.cb('pref', 'show', '--for', task);
   assert.match(show, /notes\s+NOTE-AFTER-START\s+\(initiative demo\)/);
-  assert.match(show, /commit\.trailer\s+Co-Authored-By: T <t@example\.invalid>\s+\(client acme\)/);
+  assert.match(show, /commit\.trailer\s+Co-Authored-By: T <t@example\.invalid>\s+\(workspace acme\)/);
   assert.match(show, /A change reaches a session already running only through its next handoff prompt\./);
   assert.match(show, /fake-reviewer \(reviewer\) has older ones; its next handoff prompt carries these\./);
   // A manual relay in shadow mode carries it too.
@@ -82,9 +82,9 @@ test('briefings carry the preferences; a later change rides each session\'s next
   assert.ok(got.some((p) => p.startsWith(`[callboard handoff H${hs[0]!.id}]`) && p.endsWith('NOTE-AFTER-START')));
   assert.match(e.cb('pref', 'show', '--for', task), /fake-author \(author\) has these\.\n {2}fake-reviewer \(reviewer\) has these\./);
 
-  // Another client's preference is in no briefing, handoff, or view of this client.
-  for (const p of got) assert.doesNotMatch(p, /OTHER-CLIENT-ONLY/);
-  assert.doesNotMatch(e.cb('pref', 'show', '--for', task), /OTHER-CLIENT-ONLY/);
-  assert.doesNotMatch(e.cb('pref', 'show', '--client', 'acme'), /OTHER-CLIENT-ONLY/);
-  assert.doesNotMatch(e.cb('log', task), /OTHER-CLIENT-ONLY/);
+  // Another workspace's preference is in no briefing, handoff, or view of this workspace.
+  for (const p of got) assert.doesNotMatch(p, /OTHER-WORKSPACE-ONLY/);
+  assert.doesNotMatch(e.cb('pref', 'show', '--for', task), /OTHER-WORKSPACE-ONLY/);
+  assert.doesNotMatch(e.cb('pref', 'show', '--workspace', 'acme'), /OTHER-WORKSPACE-ONLY/);
+  assert.doesNotMatch(e.cb('log', task), /OTHER-WORKSPACE-ONLY/);
 });

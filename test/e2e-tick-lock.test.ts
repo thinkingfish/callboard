@@ -37,8 +37,8 @@ function soloTask(e: Env, prof: string): string {
   writeFileSync(join(repo, 'README.md'), 'survey\n');
   git('add', '.');
   git('commit', '-qm', 'init');
-  e.cb('client', 'set', 'acme', '--fake', prof);
-  e.cb('initiative', 'add', 'ops', '--client', 'acme', '--name', 'Ops', '--repo', repo);
+  e.cb('workspace', 'set', 'acme', '--fake', prof);
+  e.cb('initiative', 'add', 'ops', '--workspace', 'acme', '--name', 'Ops', '--repo', repo);
   e.cb('task', 'add', 'ops', '--repo', repo, '--branch', 'chore/survey', '--title', 'Survey', '--brief', 'Survey the progress table.');
   e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
   return 'ops.1';

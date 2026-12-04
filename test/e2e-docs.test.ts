@@ -36,8 +36,8 @@ function docsWorld(e: Env, scripts: { author: unknown[]; reviewer: unknown[] }, 
   e.git('commit', '-qm', 'app');
   const lib = trackedRepo(e);
   const prof = e.profile('acme', scripts);
-  e.cb('client', 'set', 'acme', '--fake', prof);
-  e.cb('initiative', 'add', 'demo', '--client', 'acme', '--name', 'Docs', '--repo', e.repo);
+  e.cb('workspace', 'set', 'acme', '--fake', prof);
+  e.cb('initiative', 'add', 'demo', '--workspace', 'acme', '--name', 'Docs', '--repo', e.repo);
   const out = e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'docs/guide', '--title', 'Guide', '--brief', 'Explain the answer.',
     '--template', 'docs', '--track', `${lib.path}:lib.ts`, ...readers.flatMap((r) => ['--reader', r]));
   assert.match(out, /demo\.1 tracks .*lib at its default branch \(lib\.ts\), read-only; pinned when you plan it/);

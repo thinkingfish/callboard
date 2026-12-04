@@ -123,11 +123,11 @@ test('privacy.names holds the push of a public repository until the name is gone
     ],
   });
   const task = basicInitiative(e, { profileDir: prof });
-  assert.match(e.cbRaw({}, 'pref', 'set', '--initiative', 'demo', 'privacy.names', 'Zanzibar').out, /set only on a global or client layer/);
+  assert.match(e.cbRaw({}, 'pref', 'set', '--initiative', 'demo', 'privacy.names', 'Zanzibar').out, /set only on a global or workspace layer/);
   assert.match(e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'pref', 'set', 'privacy.names', 'Zanzibar').out, /pref set: this is the developer's action/);
   assert.match(e.cb('pref', 'set', 'privacy.names', 'Zanzibar, Atlantis'), /privacy\.names set on global: 2 names/);
   assert.match(e.cb('pref', 'show'), /privacy\.names\s+Zanzibar  \(global\)\n\s+Atlantis\n/);
-  assert.doesNotMatch(e.cb('pref', 'show', '--client', 'acme'), /Zanzibar/);
+  assert.doesNotMatch(e.cb('pref', 'show', '--workspace', 'acme'), /Zanzibar/);
   // Seeded: the author committed the name and submitted, and the review converged, with no session; the author's session then starts for the prompts after.
   const s = seededConverged(e, { task, files: [{ file: 'draft.md', text: 'Built for Zanzibar Corp.\n', message: 'Draft' }] });
   s.start('author');
@@ -138,11 +138,11 @@ test('privacy.names holds the push of a public repository until the name is gone
   assert.match(att, /holds a name you marked private, in draft\.md:1 in commit [0-9a-f]{7};/);
   assert.match(att, /github\.com\/acme\/demo is public/);
   assert.match(att, /Names found: Zanzibar\n/);
-  const scoped = e.cb('attention', '--client', 'acme');
+  const scoped = e.cb('attention', '--workspace', 'acme');
   assert.match(scoped, /\[private-name\]/);
   assert.doesNotMatch(scoped, /Zanzibar/);
-  assert.doesNotMatch(e.cb('attention', '--client', 'other'), /private-name/);
-  // An agent's own views are scoped to its client (agent lanes): the item, never the name.
+  assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /private-name/);
+  // An agent's own views are scoped to its workspace (agent lanes): the item, never the name.
   const agent = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1', CALLBOARD_LAUNCH: '1' };
   const own = e.cbRaw(agent, 'attention');
   assert.match(own.out, /\[private-name\]/);

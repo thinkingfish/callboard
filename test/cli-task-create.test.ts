@@ -9,13 +9,13 @@ import { basicInitiative, rows, setup, tempDir } from './helpers.ts';
 
 test('task add without --repo uses the initiative\'s repository, and is refused, saying why, when it has none or several', (t) => {
   const e = setup(t);
-  e.cb('client', 'set', 'acme', '--fake', e.profile('acme'));
-  e.cb('initiative', 'add', 'demo', '--client', 'acme', '--name', 'Demo', '--repo', e.repo);
+  e.cb('workspace', 'set', 'acme', '--fake', e.profile('acme'));
+  e.cb('initiative', 'add', 'demo', '--workspace', 'acme', '--name', 'Demo', '--repo', e.repo);
   const out = e.cb('task', 'add', 'demo', '--branch', 'feat/x', '--title', 'Adds x');
   assert.match(out, new RegExp(`task demo\\.1 added in ${e.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(branch feat/x; review bridge v3\\)`));
   assert.equal(rows<{ repo: string }>(e, "SELECT repo FROM tasks WHERE id = 'demo.1'")[0]!.repo, e.repo);
 
-  e.cb('initiative', 'add', 'bare', '--client', 'acme', '--name', 'No repository');
+  e.cb('initiative', 'add', 'bare', '--workspace', 'acme', '--name', 'No repository');
   const none = e.cbRaw({}, 'task', 'add', 'bare', '--branch', 'feat/y');
   assert.equal(none.status, 2);
   assert.match(none.out, /initiative bare has no repository, so name one: callboard task add bare --repo PATH/);
@@ -31,8 +31,8 @@ test('task add without --repo uses the initiative\'s repository, and is refused,
 
 test('task add without --branch names a new branch from the title, or the task ID, and never reuses one that exists here or on origin', (t) => {
   const e = setup(t);
-  e.cb('client', 'set', 'acme', '--fake', e.profile('acme'));
-  e.cb('initiative', 'add', 'demo', '--client', 'acme', '--name', 'Demo', '--repo', e.repo);
+  e.cb('workspace', 'set', 'acme', '--fake', e.profile('acme'));
+  e.cb('initiative', 'add', 'demo', '--workspace', 'acme', '--name', 'Demo', '--repo', e.repo);
   // An origin that has a branch this checkout does not.
   const origin = tempDir(t);
   execFileSync('git', ['init', '-q', '--bare', origin]);
@@ -79,12 +79,12 @@ test('a missing initiative or task is named, with the active initiatives, rather
   const e = setup(t);
   const none = e.cbRaw({}, 'task', 'add', 'hub.0', '--repo', e.repo, '--branch', 'x');
   assert.equal(none.status, 2);
-  assert.equal(none.out.trim(), 'callboard: no initiative hub.0, and no initiative is active. Add one first: callboard initiative add <id> --client C --name N [--repo PATH]');
+  assert.equal(none.out.trim(), 'callboard: no initiative hub.0, and no initiative is active. Add one first: callboard initiative add <id> --workspace W --name N [--repo PATH]');
   basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'other', '--client', 'globex', '--name', 'Other');
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'other', '--workspace', 'globex', '--name', 'Other');
   const some = e.cbRaw({}, 'task', 'add', 'hub.0', '--repo', e.repo, '--branch', 'x');
-  assert.equal(some.out.trim(), 'callboard: no initiative hub.0. The active initiatives: demo, other (callboard initiative list shows each one\'s client)');
+  assert.equal(some.out.trim(), 'callboard: no initiative hub.0. The active initiatives: demo, other (callboard initiative list shows each one\'s workspace)');
   assert.match(e.cbRaw({}, 'delivery', 'on', 'hub.0').out, /^callboard: no initiative hub\.0\. The active initiatives: demo, other/);
   assert.match(e.cbRaw({}, 'initiative', 'progress', 'hub.0', 'x').out, /^callboard: no initiative hub\.0\./);
   // The same for a missing task.
@@ -98,97 +98,97 @@ test('a missing initiative or task is named, with the active initiatives, rather
   assert.match(e.cbRaw({}, 'start').out, /^callboard: usage: start <task>/);
 });
 
-test('initiative list shows each active initiative with its client, delivery, and open tasks; a session sees only its own client\'s', (t) => {
+test('initiative list shows each active initiative with its workspace, delivery, and open tasks; a session sees only its own workspace\'s', (t) => {
   const e = setup(t);
   assert.match(e.cb('initiative', 'list'), /^No active initiatives\. Add one: callboard initiative add/);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'other', '--client', 'globex', '--name', 'Other work');
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'other', '--workspace', 'globex', '--name', 'Other work');
   e.cb('delivery', 'on', 'other');
   assert.equal(e.cb('initiative', 'list'), [
     'demo   Initiative demo  acme    shadow       1 open task',
     'other  Other work       globex  delivery on  0 open tasks',
     '',
   ].join('\n'));
-  assert.equal(e.cb('initiative', 'list', '--client', 'globex').trim(), 'other  Other work  globex  delivery on  0 open tasks');
-  // From a session Callboard launched: its own client's only, and never another's.
+  assert.equal(e.cb('initiative', 'list', '--workspace', 'globex').trim(), 'other  Other work  globex  delivery on  0 open tasks');
+  // From a session Callboard launched: its own workspace's only, and never another's.
   e.cb('plan', task, '--template', 'fakepair');
   const as = { CALLBOARD_PARTICIPANT: `${task}.author` };
   assert.equal(e.cbRaw(as, 'initiative', 'list').out.trim(), 'demo  Initiative demo  acme  shadow  1 open task');
-  const refused = e.cbRaw(as, 'initiative', 'list', '--client', 'globex');
+  const refused = e.cbRaw(as, 'initiative', 'list', '--workspace', 'globex');
   assert.equal(refused.status, 2);
-  assert.match(refused.out, /you can read only your own client's work \(client acme\)/);
+  assert.match(refused.out, /you can read only your own workspace's work \(workspace acme\)/);
   // A missing initiative names only the ones the session may see; the rest of initiative is the developer's.
-  assert.match(e.cbRaw(as, 'initiative', 'add', 'x', '--client', 'acme').out, /this is the developer's action/);
+  assert.match(e.cbRaw(as, 'initiative', 'add', 'x', '--workspace', 'acme').out, /this is the developer's action/);
 });
 
 test('a new initiative is delivered unless delivery.default says shadow; --delivery overrides it; initiatives already added keep theirs', (t) => {
   const e = setup(t);
-  e.cb('client', 'set', 'acme', '--fake', e.profile('acme'));
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('workspace', 'set', 'acme', '--fake', e.profile('acme'));
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
   const delivery = (id: string) => rows<{ delivery: number }>(e, 'SELECT delivery FROM initiatives WHERE id = ?', id)[0]!.delivery;
 
   // No preference: delivered, and the output says how to turn it off.
-  assert.equal(e.cb('initiative', 'add', 'one', '--client', 'acme', '--name', 'One').trim().split('\n')[0],
+  assert.equal(e.cb('initiative', 'add', 'one', '--workspace', 'acme', '--name', 'One').trim().split('\n')[0],
     'initiative one added, delivery on (the default; callboard delivery off one keeps prompts for you to paste)');
   assert.equal(delivery('one'), 1);
   assert.match(e.cb('pref', 'show'), /delivery\.default\s+on\s+\(default\)/);
 
-  // A client's shadow reaches only that client's new initiatives.
-  e.cb('pref', 'set', '--client', 'acme', 'delivery.default', 'shadow');
-  assert.match(e.cb('initiative', 'add', 'two', '--client', 'acme', '--name', 'Two'),
-    /^initiative two added, delivery off: Callboard predicts and you paste its prompts \(delivery\.default for client acme; callboard delivery on two turns delivery on\)/);
+  // A workspace's shadow reaches only that workspace's new initiatives.
+  e.cb('pref', 'set', '--workspace', 'acme', 'delivery.default', 'shadow');
+  assert.match(e.cb('initiative', 'add', 'two', '--workspace', 'acme', '--name', 'Two'),
+    /^initiative two added, delivery off: Callboard predicts and you paste its prompts \(delivery\.default for workspace acme; callboard delivery on two turns delivery on\)/);
   assert.equal(delivery('two'), 0);
-  e.cb('initiative', 'add', 'three', '--client', 'globex', '--name', 'Three');
+  e.cb('initiative', 'add', 'three', '--workspace', 'globex', '--name', 'Three');
   assert.equal(delivery('three'), 1);
 
-  // Set globally, it reaches every client without its own.
+  // Set globally, it reaches every workspace without its own.
   e.cb('pref', 'set', 'delivery.default', 'shadow');
-  assert.match(e.cb('initiative', 'add', 'four', '--client', 'globex', '--name', 'Four'), /delivery off: .*\(delivery\.default, set globally;/);
+  assert.match(e.cb('initiative', 'add', 'four', '--workspace', 'globex', '--name', 'Four'), /delivery off: .*\(delivery\.default, set globally;/);
   assert.equal(delivery('four'), 0);
 
   // --delivery decides for that initiative, over either layer.
-  assert.match(e.cb('initiative', 'add', 'five', '--client', 'acme', '--name', 'Five', '--delivery', 'on'), /^initiative five added, delivery on \(--delivery on; /);
+  assert.match(e.cb('initiative', 'add', 'five', '--workspace', 'acme', '--name', 'Five', '--delivery', 'on'), /^initiative five added, delivery on \(--delivery on; /);
   assert.equal(delivery('five'), 1);
   e.cb('pref', 'unset', 'delivery.default');
-  e.cb('pref', 'unset', '--client', 'acme', 'delivery.default');
-  assert.match(e.cb('initiative', 'add', 'six', '--client', 'acme', '--name', 'Six', '--delivery', 'off'), /delivery off: .*\(--delivery off; /);
+  e.cb('pref', 'unset', '--workspace', 'acme', 'delivery.default');
+  assert.match(e.cb('initiative', 'add', 'six', '--workspace', 'acme', '--name', 'Six', '--delivery', 'off'), /delivery off: .*\(--delivery off; /);
   assert.equal(delivery('six'), 0);
-  const bad = e.cbRaw({}, 'initiative', 'add', 'seven', '--client', 'acme', '--delivery', 'shadow');
+  const bad = e.cbRaw({}, 'initiative', 'add', 'seven', '--workspace', 'acme', '--delivery', 'shadow');
   assert.equal(bad.status, 2);
   assert.match(bad.out, /--delivery is on or off, not "shadow"/);
   assert.equal(rows(e, "SELECT 1 FROM initiatives WHERE id = 'seven'").length, 0);
 
   // Changing the preference never changes an initiative already added.
   e.cb('pref', 'set', 'delivery.default', 'shadow');
-  e.cb('pref', 'set', '--client', 'globex', 'delivery.default', 'on');
+  e.cb('pref', 'set', '--workspace', 'globex', 'delivery.default', 'on');
   assert.deepEqual(['one', 'two', 'three', 'four', 'five', 'six'].map(delivery), [1, 0, 1, 0, 1, 0]);
   // The event log records the delivery each started with, and why.
-  assert.ok(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'delivery'").some((r) => r.detail === 'delivery off for two when it was added (delivery.default, client acme)'));
+  assert.ok(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'delivery'").some((r) => r.detail === 'delivery off for two when it was added (delivery.default, workspace acme)'));
 
-  // It is read when an initiative is added, so it is yours or a client's, never an initiative's or a repository's; and only on or shadow.
+  // It is read when an initiative is added, so it is yours or a workspace's, never an initiative's or a repository's; and only on or shadow.
   const layer = e.cbRaw({}, 'pref', 'set', '--initiative', 'one', 'delivery.default', 'shadow');
   assert.equal(layer.status, 2);
-  assert.match(layer.out, /delivery\.default is set only on a global or client layer/);
+  assert.match(layer.out, /delivery\.default is set only on a global or workspace layer/);
   assert.match(e.cbRaw({}, 'pref', 'set', 'delivery.default', 'off').out, /delivery\.default is on or shadow, not "off"/);
 });
 
 test('task add --name and task name give a task a short name, shown beside its ID in status, attention, and log; without one, the title\'s first words', (t) => {
   const e = setup(t);
-  e.cb('client', 'set', 'acme', '--fake', e.profile('acme'));
-  e.cb('initiative', 'add', 'demo', '--client', 'acme', '--name', 'Demo', '--repo', e.repo);
+  e.cb('workspace', 'set', 'acme', '--fake', e.profile('acme'));
+  e.cb('initiative', 'add', 'demo', '--workspace', 'acme', '--name', 'Demo', '--repo', e.repo);
   // The branch is named from the name when one is given.
-  const named = e.cb('task', 'add', 'demo', '--name', 'advisor  console', '--title', 'Runs one standing session per client that briefs you on each change.');
+  const named = e.cb('task', 'add', 'demo', '--name', 'advisor  console', '--title', 'Runs one standing session per workspace that briefs you on each change.');
   assert.match(named, /^task demo\.1 added in .* \(branch advisor-console \(new, named from the name\);.*\ndemo\.1 shows as "advisor console" beside its ID\n/);
-  const plain = e.cb('task', 'add', 'demo', '--title', "Runs each client's sessions in a bubblewrap namespace, so no agent reads another's files.");
-  assert.match(plain, /^task demo\.2 added .*\(branch runs-each-client \(new, named from the title\);.*\ndemo\.2 shows as "Runs each client's sessions…" beside its ID; to name it: callboard task name demo\.2 "<two to four words>"\n/);
+  const plain = e.cb('task', 'add', 'demo', '--title', "Runs each workspace's sessions in a bubblewrap namespace, so no agent reads another's files.");
+  assert.match(plain, /^task demo\.2 added .*\(branch runs-each-workspace \(new, named from the title\);.*\ndemo\.2 shows as "Runs each workspace's sessions…" beside its ID; to name it: callboard task name demo\.2 "<two to four words>"\n/);
   const long = e.cbRaw({}, 'task', 'add', 'demo', '--name', 'a name far longer than any pane header has room for');
   assert.equal(long.status, 2);
   assert.match(long.out, /--name: the name is 51 characters; keep it to two to four words, at most 32 characters/);
 
   const st = e.cb('status');
-  assert.match(st, /▸ demo\.1 {2}advisor console {2}\(.*branch advisor-console.*\)\n {4}Title {3}Runs one standing session per client that briefs you on each change\.\n/);
-  assert.match(st, /▸ demo\.2 {2}Runs each client's sessions… {2}\(/);
+  assert.match(st, /▸ demo\.1 {2}advisor console {2}\(.*branch advisor-console.*\)\n {4}Title {3}Runs one standing session per workspace that briefs you on each change\.\n/);
+  assert.match(st, /▸ demo\.2 {2}Runs each workspace's sessions… {2}\(/);
   // Attention's headers: a queued task is [ready].
   assert.match(e.cb('attention'), /\[ready\] Demo · demo\.1 advisor console/);
 
@@ -196,11 +196,11 @@ test('task add --name and task name give a task a short name, shown beside its I
   assert.equal(e.cb('task', 'name', 'demo.2', 'lanes').trim(), 'demo.2 is now named lanes');
   assert.equal(e.cb('task', 'name', 'demo.2', 'lanes').trim(), "demo.2's name is unchanged: lanes");
   assert.match(e.cb('attention'), /\[ready\] Demo · demo\.2 lanes/);
-  assert.match(e.cb('log', 'demo.2'), /^demo\.2 lanes: Runs each client's sessions in a bubblewrap namespace, so no agent reads another's files\.\n.*name {16} name set to "lanes" by the developer/s);
-  assert.equal(e.cb('task', 'name', 'demo.2', '--clear').trim(), "demo.2's name is cleared; it shows as Runs each client's sessions…");
+  assert.match(e.cb('log', 'demo.2'), /^demo\.2 lanes: Runs each workspace's sessions in a bubblewrap namespace, so no agent reads another's files\.\n.*name {16} name set to "lanes" by the developer/s);
+  assert.equal(e.cb('task', 'name', 'demo.2', '--clear').trim(), "demo.2's name is cleared; it shows as Runs each workspace's sessions…");
   assert.match(e.cbRaw({}, 'task', 'name', 'demo.2', 'x'.repeat(40)).out, /the name is 40 characters/);
   assert.match(e.cbRaw({}, 'task', 'name', 'demo.9', 'lanes').out, /no task demo\.9/);
-  assert.equal(rows<{ branch: string; name: string }>(e, "SELECT branch, name FROM tasks WHERE id = 'demo.2'")[0]!.branch, 'runs-each-client');
+  assert.equal(rows<{ branch: string; name: string }>(e, "SELECT branch, name FROM tasks WHERE id = 'demo.2'")[0]!.branch, 'runs-each-workspace');
 
   // A delegate whose delegation covers the task may name it; one with none is refused.
   e.cb('delegate', 'add', 'claude-lead', '--what', 'ready', '--initiative', 'demo');

@@ -296,7 +296,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back. When an advisor has already taken in the item's task (it briefed you on it, is briefing it, or answered your questions on it), the question and report dialogs show which advisor holds it, what it has read, and how to ask it, with the ask panel beside; otherwise they say nothing of the advisor and start none. Every dialog you open from an attention item (with a, or b) shows under its heading the command to attach to the item's session, with a copy button, or why there is none.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, name, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
-      <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/workspace). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
+      <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/src). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
       <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog shows your briefing above the body, and when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
@@ -318,12 +318,12 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
       <tr><td><span class="vk" data-view="delegated">:3</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
       <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
-      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones and those that need you. When a client has a writer, its queue follows the ideas: the docs ideas, drift, and requests it takes in, oldest first, and what it decided on each; a docs idea it took in says so.</td></tr>
+      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: the tab counts the proposed ones and those that need you. When a workspace has a writer, its queue follows the ideas: the docs ideas, drift, and requests it takes in, oldest first, and what it decided on each; a docs idea it took in says so.</td></tr>
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
-      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each client with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row opens its task; so does Enter on the picked row, which j and k move while the sessions pane is focused (past the first or last row, they move between panes again). An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
-      <tr><td>:usage [rows=D[,D…]] [cols=D|none] [measure=cost|tokens|calls|coverage] [D=V[,V…]] [clear] [top=N|none] [since=1d|7d|30d|all]</td><td>In agents, what the usage pane shows, as a pivot: rows nested by each dimension in rows (with subtotals), one dimension across in cols (with a total), and the measure. D is one of task, initiative, client, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and class (the token class). D=V keeps only those values, as one step that Esc or - backs out; clear drops every filter. top=N keeps the largest N values per level and folds the rest into other. Coverage is, of the turns in each group, the share that invoked the skill: put skill in the rows or columns, or filter on one skill. A turn is one session's work from the prompt that started it (its launch, or a handoff) until the next, and a turn's calls count under each skill invoked in it. Costs are estimates from list prices, not a bill; callboard config show lists the prices. Tab completes settings, dimensions, and the values in the slice. :usage alone goes back to cost by task over the last 7 days.</td></tr>
+      <tr><td><span class="vk" data-view="agents">:6</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each workspace with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row opens its task; so does Enter on the picked row, which j and k move while the sessions pane is focused (past the first or last row, they move between panes again). An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
+      <tr><td>:usage [rows=D[,D…]] [cols=D|none] [measure=cost|tokens|calls|coverage] [D=V[,V…]] [clear] [top=N|none] [since=1d|7d|30d|all]</td><td>In agents, what the usage pane shows, as a pivot: rows nested by each dimension in rows (with subtotals), one dimension across in cols (with a total), and the measure. D is one of task, initiative, workspace, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and class (the token class). D=V keeps only those values, as one step that Esc or - backs out; clear drops every filter. top=N keeps the largest N values per level and folds the rest into other. Coverage is, of the turns in each group, the share that invoked the skill: put skill in the rows or columns, or filter on one skill. A turn is one session's work from the prompt that started it (its launch, or a handoff) until the next, and a turn's calls count under each skill invoked in it. Costs are estimates from list prices, not a bill; callboard config show lists the prices. Tab completes settings, dimensions, and the values in the slice. :usage alone goes back to cost by task over the last 7 days.</td></tr>
       <tr><td>Enter on the usage pane</td><td>Zooms into the pivot: j and k move between rows, h and l between columns (the last is the total), and Enter drills into the cell, adding its row's and column's values as filters; the line above the table shows them. Esc or - backs out the last drill, and leaves the zoom when there is none. m changes the measure; r, c, and f open :usage to change the rows, the column, or the filters. A click on a cell drills into it.</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
       <tr><td>:filter [task=T] [state=S] [profile=P]</td><td>In agents, list only the sessions of a task, in a state (working, idle, background, permission, typed, exited, …), or on a profile, such as profile=~/.codex. :filter alone lists every session again.</td></tr>
@@ -338,8 +338,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:name [TASK] [WORDS]</td><td>Name a task: two to four words, at most 32 characters, shown beside its ID in every pane, heading, and push (callboard task name). Without WORDS, a box to edit it; saved empty, the name is cleared and the title's first words show.</td></tr>
       <tr><td>:briefing [TASK]</td><td>The advisor's briefing on a converged task, rendered, with how many questions it asked the author, and the advisor beside it for your follow-ups (b). Opening it records that you read it (callboard briefing read).</td></tr>
       <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>
-      <tr><td>:advisor free SESSION</td><td>When every advisor session of a client is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
-      <tr><td>:memory [CLIENT]</td><td>What the client's advisor remembers of you and the project, read only, and each change with the proposals behind it, then the proposals declined or waiting. You never edit it: tell an advisor, and it proposes the change as yours, which wins over its own inference. Every advisor session of the client reads it; the client's memory-maker alone writes it.</td></tr>
+      <tr><td>:advisor free SESSION</td><td>When every advisor session of a workspace is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
+      <tr><td>:memory [WORKSPACE]</td><td>What the workspace's advisor remembers of you and the project, read only, and each change with the proposals behind it, then the proposals declined or waiting. You never edit it: tell an advisor, and it proposes the change as yours, which wins over its own inference. Every advisor session of the workspace reads it; the workspace's memory-maker alone writes it.</td></tr>
       <tr><td>:title [TASK] [TEXT]</td><td>Set a task's title, a one-sentence tagline of what it does (callboard task title). Without TEXT, a box to edit it.</td></tr>
       <tr><td>:start [TASK]</td><td>Start a queued or planned task's sessions (callboard start). Asks first.</td></tr>
       <tr><td>:hold [TASK]</td><td>Hold back a task that has not started (callboard task hold): it is not [ready], and no delegate starts it, until you release it.</td></tr>
@@ -1130,7 +1130,7 @@ function repoFoldPane(quiet) {
 // ---------------------------------------------------------------- repository search
 // / in the repositories view opens a search bar. It matches the names and
 // paths of every repository Callboard knows and the git repositories under
-// repos.roots, as you type (GET /api/repos, which keeps to --client). The
+// repos.roots, as you type (GET /api/repos, which keeps to --workspace). The
 // results replace the repositories while the search is open: Enter shows a
 // result's repository, space marks results, n starts a task in the focused
 // result or the marked ones, and Esc closes the search.
@@ -1163,7 +1163,7 @@ async function fetchSearch(rescan) {
   if (!j.ok) { say(`E: cannot search: ${j.error}`, 'bad'); renderCmd(); return; }
   sr.hits = j.results;
   sr.roots = j.roots;
-  if (rescan) say(`rescanned ${j.roots.length ? j.roots.join(', ') : 'no roots (callboard pref set repos.roots ~/workspace)'}`, 'dim');
+  if (rescan) say(`rescanned ${j.roots.length ? j.roots.join(', ') : 'no roots (callboard pref set repos.roots ~/src)'}`, 'dim');
   if (holds($('panes'))) heldBoard = true;
   else renderPanes();
   renderStatus();
@@ -1201,7 +1201,7 @@ function hitPane(x) {
     tone: marked ? 'fx' : '',
     body: () => [
       h('div', { class: 'dim' }, x.path),
-      row('in', x.initiatives.length ? x.initiatives.map((i) => `${i.id} · client ${i.client}${i.active ? '' : ' · archived'}`).join(', ') : 'no initiative uses it yet: n starts a task in it, in an initiative you choose or a new one', 'dim'),
+      row('in', x.initiatives.length ? x.initiatives.map((i) => `${i.id} · workspace ${i.client}${i.active ? '' : ' · archived'}`).join(', ') : 'no initiative uses it yet: n starts a task in it, in an initiative you choose or a new one', 'dim'),
       x.there ? '' : row('repo', 'the repository is not there', 'bad'),
       row('remote', x.remote || 'none', 'dim'),
       row('bridge', x.bridge ? `format ${x.bridge}` : 'not installed: only solo tasks run here', x.bridge >= 3 ? 'dim' : 'hold'),
@@ -1298,7 +1298,7 @@ function ideasTablePane() {
   const filt = ideaFilterText();
   const hidden = B.ideas.filter((x) => x.status === 'done' || x.status === 'dropped').length;
   const none = filt ? `No idea matches ${filt}. :filter alone shows them all again.`
-    : `No ideas${B.client ? ` for client ${B.client}` : ''} yet. callboard idea add "<title>" adds one; agents propose theirs with callboard idea propose.`;
+    : `No ideas${B.client ? ` for workspace ${B.client}` : ''} yet. callboard idea add "<title>" adds one; agents propose theirs with callboard idea propose.`;
   return {
     key: 'ideas:table', kind: 'thread', minCol: 110, title: 'ideas',
     tag: `${rows.length} shown${filt ? ` · ${filt}` : ''}${S.ideas.all ? ' · with done and dropped' : ''}`,
@@ -1367,7 +1367,7 @@ function ideasPanes() {
 }
 
 // ---------------------------------------------------------------- the writer
-// One pane per client's writer, in the agents view beside the sessions and in
+// One pane per workspace's writer, in the agents view beside the sessions and in
 // the ideas view after the ideas: its session, its queue oldest first, what
 // it decided lately, and what it tracks for drift. Read only: the developer
 // asks for docs with callboard writer ask, and the writer decides.
@@ -1381,10 +1381,10 @@ function writerPane(w, view) {
     tag: `${w.agent} · ${w.on ? 'on' : 'off'} · ${plural(w.queue.filter((i) => i.status === 'waiting').length, 'input')} waiting`,
     tone: w.queue.some((i) => i.status === 'failed') ? 'bad' : working && working.reason ? 'hold' : '',
     body: () => [
-      w.on ? '' : row('off', `to turn it on: callboard pref set --client ${w.client} writer on`, 'hold'),
+      w.on ? '' : row('off', `to turn it on: callboard pref set --workspace ${w.client} writer on`, 'hold'),
       row('session', w.session, w.live ? '' : 'dim'),
       heading(`queue (${w.queue.length})`),
-      w.queue.length ? w.queue.map((i) => h('div', { class: writerTone(i) }, i.line)) : h('div', { class: 'dim' }, `Empty. Ask for docs: callboard writer ask --client ${w.client} "<request>"`),
+      w.queue.length ? w.queue.map((i) => h('div', { class: writerTone(i) }, i.line)) : h('div', { class: 'dim' }, `Empty. Ask for docs: callboard writer ask --workspace ${w.client} "<request>"`),
       w.decided.length ? [heading(`decided (the last ${w.decided.length})`), w.decided.map((i) => h('div', { class: writerTone(i) }, i.line))] : '',
       (() => {
         const started = w.started || [];
@@ -1394,10 +1394,10 @@ function writerPane(w, view) {
       })(),
       heading('tracks for drift'),
       w.tracked.length ? w.tracked.map((r) => h('div', { class: r.untracked ? 'dim' : '' }, `${r.repo}: ${r.untracked ? 'untracked by you' : `${r.why}; ${r.result || 'not checked yet'}`}`))
-        : h('div', { class: 'dim' }, 'Nothing yet: each repository where a task of this client merges is tracked from then on.'),
-      row('memory', `${plural(w.notes, 'note')}: callboard writer memory --client ${w.client} --log`, 'dim'),
+        : h('div', { class: 'dim' }, 'Nothing yet: each repository where a task of this workspace merges is tracked from then on.'),
+      row('memory', `${plural(w.notes, 'note')}: callboard writer memory --workspace ${w.client} --log`, 'dim'),
     ],
-    act: () => say(`callboard writer status --client ${w.client} shows it all; callboard writer ask --client ${w.client} "<request>" asks for docs`, 'fx'),
+    act: () => say(`callboard writer status --workspace ${w.client} shows it all; callboard writer ask --workspace ${w.client} "<request>" asks for docs`, 'fx'),
   };
 }
 
@@ -1449,7 +1449,7 @@ function ideasFilter(args) {
   return say(args.length ? `showing ideas with ${ideaFilterText()}` : 'showing every proposed and open idea', 'dim');
 }
 
-/** The repositories an idea's task can go in: its initiative's, or with none named, its client's initiatives'. */
+/** The repositories an idea's task can go in: its initiative's, or with none named, its workspace's initiatives'. */
 function ideaRepos(x) {
   const inis = x.initiative ? [x.initiative] : B.streams.filter((s) => s.client === x.client).map((s) => s.id);
   return B.repos.filter((r) => r.initiatives.some((i) => inis.includes(i)));
@@ -1496,7 +1496,7 @@ function queueIdea(x, repoKey) {
     if (!r) return say(`E94: no repository ${repoKey} in view`, 'bad');
     repos = [r];
   }
-  if (!repos.length) return say(`${x.id}'s ${x.initiative ? `initiative ${x.initiative}` : `client ${x.client}`} has no repository in view: find one in ${viewKey('repos')} with /, then :queue ${x.id} <repository>`, 'dim');
+  if (!repos.length) return say(`${x.id}'s ${x.initiative ? `initiative ${x.initiative}` : `workspace ${x.client}`} has no repository in view: find one in ${viewKey('repos')} with /, then :queue ${x.id} <repository>`, 'dim');
   if (repos.length > 1) return askMore(`queue ${x.id}`, `${x.id} can go in ${repos.map((r) => r.key).join(', ')}: name the repository (Tab completes)`);
   if (!x.hasBrief || x.briefPath) return openNewTask([repos[0]], { idea: x });
   // The brief's text, which the board leaves out.
@@ -1565,7 +1565,7 @@ function splitIdeaDialog(x) {
   return ideaDialog({ title: `${x.id} · split into stages`, intro: x.title, label: 'Stages', lines: 6, placeholder: 'One stage per line: what each does for you.', what: 'callboard idea split',
     check: (v) => (lines(v).length ? null : 'Write at least one stage.'), button: 'Split',
     save: (v) => runAction('idea', ['split', x.id, ...lines(v)]),
-    help: `Each line becomes an idea under ${x.id}, with its client, initiative, first discussed day, and source (callboard idea split). ${x.id} then shows its stages' progress.` });
+    help: `Each line becomes an idea under ${x.id}, with its workspace, initiative, first discussed day, and source (callboard idea split). ${x.id} then shows its stages' progress.` });
 }
 
 /** e: opens the edit form once the idea's brief is read, so Save sends the brief you edited. */
@@ -1822,7 +1822,7 @@ function agentTr(r, picked) {
 // A standing session serves no ordinary task, so its row opens a pane of
 // its own beside the sessions, as advisor status and advisor memory --log
 // tell it: an advisor serving a task or item, one on standby, or the
-// memory-maker. The writer's row moves to its client's writer pane, which
+// memory-maker. The writer's row moves to its workspace's writer pane, which
 // the view already shows. Esc closes the pane.
 
 /** What a click (or Enter) on a session's row does, for its tooltip. */
@@ -1844,7 +1844,7 @@ function openAgentRow(r) {
   if (s && s.kind === 'writer') {
     const i = panesNow().findIndex((p) => p.key === `agents:writer:${s.client}`);
     if (i >= 0) { S.focus = i; S.only = false; return say(`the writer's pane for ${s.client}`, 'dim'); }
-    return say(`callboard writer status --client ${s.client} shows the writer`, 'dim');
+    return say(`callboard writer status --workspace ${s.client} shows the writer`, 'dim');
   }
   if (s) {
     S.ag.open = r.id;
@@ -1852,7 +1852,7 @@ function openAgentRow(r) {
     S.only = false;
     return say('Esc closes this pane', 'dim');
   }
-  if (r.role === 'advisor') return say(`${r.agent} has no session now: callboard advisor status --client ${r.client} shows the pool`, 'dim');
+  if (r.role === 'advisor') return say(`${r.agent} has no session now: callboard advisor status --workspace ${r.client} shows the pool`, 'dim');
   if (task(r.task)) return openTask(r.task, 'streams');
   say(`${r.task} is closed`, 'dim');
 }
@@ -1913,9 +1913,9 @@ function standingPane(r) {
         row('state', r.stateText, agTone(r.state)),
         attach,
         sep(),
-        h('div', { class: 'dim' }, `${s.task && task(s.task) ? 'a opens the task it serves; b reads it with the advisor beside it. ' : ''}Esc closes this pane. In a terminal: callboard advisor status --client ${s.client}`),
+        h('div', { class: 'dim' }, `${s.task && task(s.task) ? 'a opens the task it serves; b reads it with the advisor beside it. ' : ''}Esc closes this pane. In a terminal: callboard advisor status --workspace ${s.client}`),
       ],
-      act: () => (s.task && task(s.task) ? openTask(s.task, 'streams') : say(`${s.task || s.item} is not an open task: callboard advisor status --client ${s.client}`, 'dim')),
+      act: () => (s.task && task(s.task) ? openTask(s.task, 'streams') : say(`${s.task || s.item} is not an open task: callboard advisor status --workspace ${s.client}`, 'dim')),
     };
   }
   if (s.kind === 'standby') {
@@ -1928,9 +1928,9 @@ function standingPane(r) {
         row('state', r.stateText, agTone(r.state)),
         attach,
         sep(),
-        h('div', { class: 'dim' }, `Esc closes this pane. In a terminal: callboard advisor status --client ${s.client}`),
+        h('div', { class: 'dim' }, `Esc closes this pane. In a terminal: callboard advisor status --workspace ${s.client}`),
       ],
-      act: () => say(`callboard advisor status --client ${s.client} shows the pool`, 'fx'),
+      act: () => say(`callboard advisor status --workspace ${s.client} shows the pool`, 'fx'),
     };
   }
   return {
@@ -1945,7 +1945,7 @@ function standingPane(r) {
       row('state', r.stateText, agTone(r.state)),
       attach,
       sep(),
-      h('div', { class: 'dim' }, `a opens the memory. Esc closes this pane. In a terminal: callboard advisor memory --client ${s.client} --log`),
+      h('div', { class: 'dim' }, `a opens the memory. Esc closes this pane. In a terminal: callboard advisor memory --workspace ${s.client} --log`),
     ],
     act: () => openMemory(s.client),
   };
@@ -1958,7 +1958,7 @@ function agentsSessionsPane() {
   const ended = A.sessions.filter((r) => r.done).length;
   const filt = agFilterText();
   const none = filt ? `No session matches ${filt}. :filter alone shows every session again.`
-    : `No session${S.ag.all ? '' : ' running'}${B.client ? ` for client ${B.client}` : ''}.${ended && !S.ag.all ? ' :agents all also lists those that ended.' : ''}`;
+    : `No session${S.ag.all ? '' : ' running'}${B.client ? ` for workspace ${B.client}` : ''}.${ended && !S.ag.all ? ' :agents all also lists those that ended.' : ''}`;
   return {
     key: 'agents:sessions', kind: 'thread', minCol: 110, title: 'sessions',
     tag: `${rows.length} shown · by ${S.ag.sort}${filt ? ` · ${filt}` : ''}${S.ag.all ? ' · with ended' : ''}`,
@@ -1979,7 +1979,7 @@ function profilePane(p) {
   const provider = p.windows.some((w) => w.source === 'provider');
   return {
     key: `agents:profile:${p.harness}:${p.path}`, kind: 'item', title: `${p.profile} · ${p.harness}`,
-    tag: `client ${p.clients.join(', ')} · ${p.running} running`,
+    tag: `workspace ${p.clients.join(', ')} · ${p.running} running`,
     tone: provider && p.windows.some((w) => w.usedPct >= 90 && !w.stale) ? 'bad' : '',
     body: () => [
       h('div', { class: provider ? 'dim' : 'hold' }, `${p.source}${p.reportedAgo ? `, ${p.reportedAgo}` : ''}.`),
@@ -2004,7 +2004,7 @@ function profilePane(p) {
 // (its values become filters), and Esc or - backs out the last drill. It
 // reads again when the choice changes, and at most every 30 s while the
 // agents view is open, as often as the watcher reads the sessions' files.
-const USE_DIMS = ['task', 'initiative', 'client', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent',
+const USE_DIMS = ['task', 'initiative', 'workspace', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent',
   'turn', 'prompt', 'round', 'skill', 'day', 'week', 'class'];
 const USE_MEASURES = ['cost', 'tokens', 'calls', 'coverage'];
 const USE_SINCE = ['1d', '7d', '30d', 'all'];
@@ -2392,7 +2392,7 @@ function healthPanes() {
       row('this page', PAGE_VERSION ? (stale ? h('span', { class: 'hold' }, `${versionText(PAGE_VERSION)}: older than the console. Reload this page to use the console's.`) : 'the same') : 'unknown', stale ? 'hold' : 'dim'),
       stale ? h('div', null, h('button', { type: 'button', class: 'small', onclick: () => location.reload() }, 'Reload this page')) : '',
       row('node', sv.node, 'dim'),
-      row('client', sv.client || 'every client', 'dim'),
+      row('workspace', sv.workspace || 'every workspace', 'dim'),
       row('pages', `${sv.pages} connected`, 'dim'),
       pages,
       row('board', [b.lastBuild ? `built ${clockText(b.lastBuild.at)}, in ${msText(b.lastBuild.ms)}` : 'not built yet', b.building !== null ? `; building for ${msText(now - b.building)}` : ''].join(''), b.error ? 'bad' : 'dim'),
@@ -2492,17 +2492,17 @@ function emptyText() {
   if (!B) return 'connecting to Callboard…';
   if (B.error) return B.error;
   if (S.mode === 'attention') return 'Nothing needs your attention.';
-  if (S.mode === 'agents') return 'No sessions and no profiles in view: callboard client set binds a profile to a client.';
-  if (S.mode === 'ideas') return `No ideas${B.client ? ` for client ${B.client}` : ''} yet. callboard idea add "<title>" adds one; agents propose theirs with callboard idea propose, and they show here for you to accept or drop.`;
-  if (S.mode === 'delegated') return `Nothing is delegated right now${B.client ? ` for client ${B.client}` : ''}. callboard delegate add lets an agent take some of your actions.`;
+  if (S.mode === 'agents') return 'No sessions and no profiles in view: callboard workspace set binds a profile to a workspace.';
+  if (S.mode === 'ideas') return `No ideas${B.client ? ` for workspace ${B.client}` : ''} yet. callboard idea add "<title>" adds one; agents propose theirs with callboard idea propose, and they show here for you to accept or drop.`;
+  if (S.mode === 'delegated') return `Nothing is delegated right now${B.client ? ` for workspace ${B.client}` : ''}. callboard delegate add lets an agent take some of your actions.`;
   if (S.level === 2) return `${S.task} is not open any more.`;
   if (S.mode === 'repos' && S.level === 0 && S.search) {
     if (!S.search.hits) return 'searching…';
-    const roots = S.search.roots.length ? `and those under ${S.search.roots.join(', ')}` : 'and, once you set them, those under your roots (callboard pref set repos.roots ~/workspace)';
-    return `No repository matches "${S.search.q}". The search covers every repository Callboard knows ${roots}${B.client ? `, for client ${B.client}` : ''}.`;
+    const roots = S.search.roots.length ? `and those under ${S.search.roots.join(', ')}` : 'and, once you set them, those under your roots (callboard pref set repos.roots ~/src)';
+    return `No repository matches "${S.search.q}". The search covers every repository Callboard knows ${roots}${B.client ? `, for workspace ${B.client}` : ''}.`;
   }
   if (S.mode === 'repos') return S.level === 0 ? 'No repositories in view: / searches for one, and n on a result starts a task in it.' : 'No open tasks in this repository: n starts one.';
-  return S.level === 0 ? `No active workstreams${B.client ? ` for client ${B.client}` : ''}.` : 'No open tasks in this workstream.';
+  return S.level === 0 ? `No active workstreams${B.client ? ` for workspace ${B.client}` : ''}.` : 'No open tasks in this workstream.';
 }
 
 function openTask(id, from) {
@@ -2809,7 +2809,7 @@ function renderStatus() {
     if (B.health.watcher) bits.push(h('span', { class: 'bad' }, `⚠ ${B.health.watcher}`));
     bits.push(h('span', { class: B.health.resources.tone }, B.health.resources.text));
   }
-  if (B && B.client) bits.push(h('span', { class: 'dim' }, `client ${B.client}`));
+  if (B && B.client) bits.push(h('span', { class: 'dim' }, `workspace ${B.client}`));
   bits.push(h('span', { class: S.conn === 'live' ? 'go' : 'bad' }, S.conn === 'live' ? '⇅ live' : `⇅ ${S.conn}`));
   if (L) bits.push(h('span', { class: 'dim', title: 'How the panes are arranged: :layout auto|columns|rows|grid, = for equal sizes' }, `${L.label}${P.rule !== 'auto' ? ` · :layout ${P.rule}` : ''}${P.equal ? ' · equal sizes' : ''}`));
   bits.push(h('span', null, `pane ${ps.length ? S.focus + 1 : 0}/${ps.length}${S.only ? ' (only)' : ''}`));
@@ -3567,7 +3567,7 @@ function dialogKey(e) {
 // brief. Add and plan runs callboard task add and callboard plan, and shows
 // the plan as callboard plan prints it; then Start now, Queue, Hold, or Discard.
 // Each step is a Callboard command through the server's action list, so the
-// profiles come from the client's binding (client set) as on the CLI, and
+// profiles come from the workspace's binding (workspace set) as on the CLI, and
 // nothing here names one. What you type is kept as a draft per repository
 // until the task is added.
 
@@ -3589,10 +3589,10 @@ function initiativeChoices(repos) {
   return using.length ? using : B.streams;
 }
 
-/** The profiles a client's sessions run under, as client set bound them. */
+/** The profiles a workspace's sessions run under, as workspace set bound them. */
 function profilesOf(client) {
   const c = (B.clients || []).find((x) => x.name === client);
-  return c && c.profiles.length ? c.profiles.map((p) => `${p.harness} ${p.profile}`).join(', ') : 'none bound yet (callboard client set)';
+  return c && c.profiles.length ? c.profiles.map((p) => `${p.harness} ${p.profile}`).join(', ') : 'none bound yet (callboard workspace set)';
 }
 
 const lines = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -3628,7 +3628,7 @@ function openNewTask(targets, from) {
   if (!B) return;
   const repos = targets.map(repoTarget);
   const first = repos[0];
-  // From an idea (q in the ideas view): its title and brief to start from, its client's initiatives only, and the task linked to it.
+  // From an idea (q in the ideas view): its title and brief to start from, its workspace's initiatives only, and the task linked to it.
   const idea = from && from.idea ? from.idea : null;
   const key = NEW_KEY + (idea ? `idea:${idea.id}:` : '') + first.path;
   const saved = Drafts.load(`${key}.form`) || {};
@@ -3636,13 +3636,13 @@ function openNewTask(targets, from) {
   const mine = idea ? offered.filter((s) => s.client === idea.client) : offered;
   const choices = idea && !mine.length ? B.streams.filter((s) => s.client === idea.client) : mine;
   const clients = [...new Set(choices.map((s) => s.client))];
-  const manyClients = clients.length > 1;
+  const manyWorkspaces = clients.length > 1;
   const err = h('div', { class: 'err bad', role: 'alert' });
   const NT = { repos, busy: false, ids: [], names: {}, plans: [], branchEdited: !!saved.branchEdited, check: 0 };
 
-  // Initiative: picked for you only when one initiative uses the repository. Never across clients.
-  const iniOpts = [['', manyClients ? 'choose: the initiative decides the client and its profiles' : 'choose the initiative'],
-    ...choices.map((s) => [s.id, `${s.id} · ${s.name} · client ${s.client}${manyClients ? ` (${profilesOf(s.client)})` : ''}`]),
+  // Initiative: picked for you only when one initiative uses the repository. Never across workspaces.
+  const iniOpts = [['', manyWorkspaces ? 'choose: the initiative decides the workspace and its profiles' : 'choose the initiative'],
+    ...choices.map((s) => [s.id, `${s.id} · ${s.name} · workspace ${s.client}${manyWorkspaces ? ` (${profilesOf(s.client)})` : ''}`]),
     ['+new', 'a new initiative…']];
   const ini = selectInput({ 'aria-label': 'Initiative' }, iniOpts);
   ini.value = saved.ini !== undefined && iniOpts.some(([v]) => v === saved.ini) ? saved.ini
@@ -3651,10 +3651,10 @@ function openNewTask(targets, from) {
   const newId = textInput({ 'aria-label': 'New initiative id', placeholder: 'id, e.g. hub', value: saved.newId || '' });
   const newName = textInput({ 'aria-label': 'New initiative name', placeholder: 'its name', value: saved.newName || '' });
   const newGoal = textInput({ 'aria-label': 'New initiative goal', placeholder: 'its goal, in one sentence (optional)', value: saved.newGoal || '' });
-  const clientOpts = [['', 'choose the client: its profiles run the sessions'], ...(B.clients || []).map((c) => [c.name, `${c.name} (${profilesOf(c.name)})`])];
-  const newClient = selectInput({ 'aria-label': 'New initiative client' }, clientOpts);
-  newClient.value = saved.newClient || ((B.clients || []).length === 1 ? B.clients[0].name : '');
-  const newBox = h('div', null, field('id', newId), field('name', newName), field('goal', newGoal), field('client', newClient));
+  const workspaceOpts = [['', 'choose the workspace: its profiles run the sessions'], ...(B.clients || []).map((c) => [c.name, `${c.name} (${profilesOf(c.name)})`])];
+  const newWorkspace = selectInput({ 'aria-label': 'New initiative workspace' }, workspaceOpts);
+  newWorkspace.value = saved.newWorkspace || ((B.clients || []).length === 1 ? B.clients[0].name : '');
+  const newBox = h('div', null, field('id', newId), field('name', newName), field('goal', newGoal), field('workspace', newWorkspace));
 
   const tpls = B.templates || [];
   const tpl = selectInput({ 'aria-label': 'Template' }, tpls.map((t) => [t.name, `${t.name} · ${t.roles}`]));
@@ -3684,18 +3684,18 @@ function openNewTask(targets, from) {
 
   const template = () => tpls.find((t) => t.name === tpl.value) || null;
   const keep = () => Drafts.save(`${key}.form`, {
-    ini: ini.value, newId: newId.value, newName: newName.value, newGoal: newGoal.value, newClient: newClient.value,
+    ini: ini.value, newId: newId.value, newName: newName.value, newGoal: newGoal.value, newWorkspace: newWorkspace.value,
     tpl: tpl.value, swap: swap.checked, title: title.value, tname: tname.value, branch: branch.value, branchEdited: NT.branchEdited, base: base.value, after: after.value,
   });
   const iniId = () => (ini.value === '+new' ? newId.value.trim() : ini.value);
-  const clientNow = () => (ini.value === '+new' ? newClient.value : (B.streams.find((s) => s.id === ini.value) || {}).client || '');
+  const workspaceNow = () => (ini.value === '+new' ? newWorkspace.value : (B.streams.find((s) => s.id === ini.value) || {}).client || '');
   const docs = () => !!(template() && template().docs);
   const targetsNow = () => (docs() ? [first] : repos);
 
   function sync() {
     newBox.hidden = ini.value !== '+new';
-    const c = clientNow();
-    binds.textContent = c ? `Its sessions run as client ${c}, under: ${profilesOf(c)}. callboard client set changes that, never this form.` : '';
+    const c = workspaceNow();
+    binds.textContent = c ? `Its sessions run as workspace ${c}, under: ${profilesOf(c)}. callboard workspace set changes that, never this form.` : '';
     const t = template();
     swapBox.hidden = !t || t.shape !== 'pair';
     docsBox.hidden = !docs();
@@ -3731,12 +3731,12 @@ function openNewTask(targets, from) {
 
   /** What is missing or wrong, before anything runs; null when the form can be submitted. */
   function problem() {
-    if (!ini.value) return 'Choose the initiative: it decides the client, and so the profiles the sessions run under.';
+    if (!ini.value) return 'Choose the initiative: it decides the workspace, and so the profiles the sessions run under.';
     if (ini.value === '+new') {
       if (!/^[\w.-]+$/.test(newId.value.trim())) return 'Give the new initiative an id: letters, digits, dots, dashes, or underscores.';
       if (B.streams.some((s) => s.id === newId.value.trim())) return `Initiative ${newId.value.trim()} exists already: choose it from the list.`;
       if (!newName.value.trim()) return 'Give the new initiative a name.';
-      if (!newClient.value) return 'Choose the new initiative\'s client: its profiles run the sessions.';
+      if (!newWorkspace.value) return 'Choose the new initiative\'s workspace: its profiles run the sessions.';
     }
     if (!template()) return 'Choose a template.';
     if (tname.value.replace(/\s+/g, ' ').trim().length > NAME_MAX) return `Keep the name to two to four words, at most ${NAME_MAX} characters; the title holds the sentence.`;
@@ -3764,7 +3764,7 @@ function openNewTask(targets, from) {
     let id = ini.value;
     if (id === '+new') {
       id = newId.value.trim();
-      const r = await runAction('initiative', ['add', id, `--client=${newClient.value}`, `--name=${newName.value.trim()}`,
+      const r = await runAction('initiative', ['add', id, `--workspace=${newWorkspace.value}`, `--name=${newName.value.trim()}`,
         ...(newGoal.value.trim() ? [`--goal=${newGoal.value.trim()}`] : []), `--repo=${first.path}`]);
       if (!r || !r.ok) return fail(r, 'callboard initiative add failed');
     }
@@ -3889,7 +3889,7 @@ function openNewTask(targets, from) {
     render();
   }
 
-  for (const x of [ini, newClient, tpl, after]) x.addEventListener('change', () => { sync(); keep(); later(); });
+  for (const x of [ini, newWorkspace, tpl, after]) x.addEventListener('change', () => { sync(); keep(); later(); });
   swap.addEventListener('change', keep);
   for (const x of [newId, newName, newGoal, base]) x.addEventListener('input', keep);
   for (const x of [title, tname]) x.addEventListener('input', () => { keep(); if (!NT.branchEdited) later(); });
@@ -3917,7 +3917,7 @@ function openNewTask(targets, from) {
     h('div', { class: 'help-line' },
       'Add and plan adds the task held (callboard task add --hold) and shows its launch plan (callboard plan); nothing starts, and no delegate starts it, until you choose. ',
       'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief, p shows it rendered (a brief you start from opens that way, with the focus on it), and t the title.'));
-  showDialog({ kind: 'new', el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newClient, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
+  showDialog({ kind: 'new', el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
     if (e.key === 't') { e.preventDefault(); title.focus(); return true; }
@@ -4298,11 +4298,11 @@ function askHere(arg) {
 }
 
 /**
- * :memory: what the client's advisor remembers of you and the project, read
+ * :memory: what the workspace's advisor remembers of you and the project, read
  * only, and each change with the proposals behind it; then the proposals
  * declined and those waiting. You never edit it: tell an advisor (ask it
  * about anything you read), and it proposes the change as yours, which the
- * client's memory-maker writes.
+ * workspace's memory-maker writes.
  */
 async function openMemory(client) {
   const name = client || (B && B.client) || (() => {
@@ -4311,10 +4311,10 @@ async function openMemory(client) {
     if (st) return st.client;
     return B && B.clients.length === 1 ? B.clients[0].name : null;
   })();
-  if (!name) return say(`E471: name the client: :memory <client>${B ? ` (${B.clients.map((x) => x.name).join(', ')})` : ''}`, 'bad');
+  if (!name) return say(`E471: name the workspace: :memory <workspace>${B ? ` (${B.clients.map((x) => x.name).join(', ')})` : ''}`, 'bad');
   say(`reading what the advisor for ${name} remembers…`, 'dim');
   renderCmd();
-  const r = await getJson(`/api/memory?client=${encodeURIComponent(name)}`);
+  const r = await getJson(`/api/memory?workspace=${encodeURIComponent(name)}`);
   if (!r || !r.ok) return say(`E: ${(r && r.error) || 'the memory could not be read'}`, 'bad');
   if (DLG) return;
   say('');
@@ -4349,7 +4349,7 @@ async function openMemory(client) {
       [heading(`changes, newest first (${m.log.length})`), h('div', { class: 'report', tabindex: '0', 'aria-label': 'Each change, with the proposals behind it' }, log, more)]),
     h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
     h('div', { class: 'help-line' }, `Every advisor session of ${name} reads these notes, and proposes changes to them; the memory-maker alone writes them, settling each proposal in order. You never edit them: to correct one, tell an advisor, by asking about anything you read (b), and it proposes the change as yours, which wins over its own inference. Each change is listed with the proposals behind it. ` +
-      `Esc or Close closes this. In a terminal: callboard advisor memory --client ${name} --log.`));
+      `Esc or Close closes this. In a terminal: callboard advisor memory --workspace ${name} --log.`));
   showDialog(d);
   d.el.focus();
   return d;
@@ -4831,7 +4831,7 @@ function runCommand(line) {
       return runAction('answered', note ? [args[0], note] : [args[0]]);
     }
     // A target given on the line is taken by position, whether or not it is
-    // an open task the page knows: the server checks it and keeps to --client.
+    // an open task the page knows: the server checks it and keeps to --workspace.
     case 'verdict': {
       const a = args.length === 3 ? args : [focusedTask(), ...args];
       if (!a[0]) return need('task');

@@ -2,7 +2,7 @@
 import type { DB } from './db.ts';
 import type { ReportOutcome } from './core/predict.ts';
 
-export interface ClientRow {
+export interface WorkspaceRow {
   name: string;
   claude_profile: string | null;
   codex_profile: string | null;
@@ -75,7 +75,7 @@ export interface DerivationRow {
 export interface ParticipantRow {
   id: string;
   task_id: string;
-  /** advisor: the client's standing advisor (src/advisor.ts); writer: its standing docs writer (src/writer.ts); each in a task of its own. */
+  /** advisor: the workspace's standing advisor (src/advisor.ts); writer: its standing docs writer (src/writer.ts); each in a task of its own. */
   role: 'author' | 'reviewer' | 'worker' | 'advisor' | 'writer';
   harness: 'claude' | 'codex' | 'fake';
   model: string;
@@ -150,7 +150,7 @@ export interface FindingRow {
   subject: string;
   size: number | null;
   detail: string;
-  /** The client it belongs to, when Callboard knows (a session temp directory it recorded); null otherwise. */
+  /** The workspace it belongs to, when Callboard knows (a session temp directory it recorded); null otherwise. */
   client: string | null;
   found_at: string;
 }
@@ -341,7 +341,7 @@ export const q = {
   tasksOf: (db: DB, initiativeId: string) => all<TaskRow>(db, 'SELECT * FROM tasks WHERE initiative_id = ? ORDER BY created_at, id', initiativeId),
   latestLaunch: (db: DB, participantId: string) =>
     one<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? ORDER BY id DESC LIMIT 1', participantId),
-  client: (db: DB, name: string) => one<ClientRow>(db, 'SELECT * FROM clients WHERE name = ?', name),
+  client: (db: DB, name: string) => one<WorkspaceRow>(db, 'SELECT * FROM clients WHERE name = ?', name),
   openQuestions: (db: DB, taskId: string) =>
     all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", taskId),
   /** A question's document versions, oldest first; version 1 is the asker's. */

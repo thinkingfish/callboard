@@ -1,13 +1,13 @@
 // callboard agents with the fake harness: the session's row from its
 // transcript and process tree, background work in agents, status, and idle
-// turns, and a --client view that never shows another client's profile.
+// turns, and a --workspace view that never shows another workspace's profile.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, agentDid, basicInitiative, rows, setup } from './helpers.ts';
 
-test('agents lists a session with its type, state, context, and memory; background work shows in agents and status, and holds the session back from attention while it makes progress; another client sees none of it', async (t) => {
+test('agents lists a session with its type, state, context, and memory; background work shows in agents and status, and holds the session back from attention while it makes progress; another workspace sees none of it', async (t) => {
   const e = setup(t);
   const stop = join(e.dir, 'stop-background');
   const work = `while [ ! -e ${stop} ]; do sleep 0.2; done`;
@@ -19,8 +19,8 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   });
   const task = basicInitiative(e, { profileDir: prof });
   const other = e.profile('other');
-  e.cb('client', 'set', 'other', '--fake', other);
-  e.cb('initiative', 'add', 'oth', '--client', 'other', '--name', 'Other work', '--repo', e.repo);
+  e.cb('workspace', 'set', 'other', '--fake', other);
+  e.cb('initiative', 'add', 'oth', '--workspace', 'other', '--name', 'Other work', '--repo', e.repo);
   e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
   e.cb('start', task);
   const author = `${task}.author`;
@@ -37,17 +37,17 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   assert.match(out, /state {4}running\/idle · waiting on background work: while \[ ! -e .*, \d+s · since /);
   assert.match(out, /context {2}█{2}░{8} 42k of 200k \(assumed\) \(21%\) · 42k tokens used in the session/);
   assert.match(out, /age {6}launched \d+s ago · last active \d+s ago · memory [\d.]+ [KMG]iB/);
-  assert.match(out, /profile-acme \(fake; client acme\) · 1 running\n {4}measured by Callboard, not the provider's quota \(the test harness reports none\)\n {4}last 5 hours: Callboard's sessions used 42k tokens \(demo\.1 42k\)/);
-  assert.match(out, /profile-other \(fake; client other\) · 0 running/, 'the full view shows every client');
+  assert.match(out, /profile-acme \(fake; workspace acme\) · 1 running\n {4}measured by Callboard, not the provider's quota \(the test harness reports none\)\n {4}last 5 hours: Callboard's sessions used 42k tokens \(demo\.1 42k\)/);
+  assert.match(out, /profile-other \(fake; workspace other\) · 0 running/, 'the full view shows every workspace');
   assert.match(e.cb('status'), /fake · running\/idle · waiting on background work: while \[ ! -e /);
 
-  // A --client view shows that client's profiles only.
-  const scoped = e.cb('agents', '--client', 'other');
+  // A --workspace view shows that workspace's profiles only.
+  const scoped = e.cb('agents', '--workspace', 'other');
   assert.doesNotMatch(scoped, /profile-acme|demo\.1/);
   assert.match(scoped, /No running sessions\./);
-  assert.match(scoped, /profile-other \(fake; client other\)/);
-  assert.match(e.cb('agents', '--client', 'acme', '--state', 'idle'), /demo\.1\.author/, 'idle includes idle on background work');
-  assert.doesNotMatch(e.cb('agents', '--client', 'acme', '--state', 'working'), /demo\.1\.author/);
+  assert.match(scoped, /profile-other \(fake; workspace other\)/);
+  assert.match(e.cb('agents', '--workspace', 'acme', '--state', 'idle'), /demo\.1\.author/, 'idle includes idle on background work');
+  assert.doesNotMatch(e.cb('agents', '--workspace', 'acme', '--state', 'working'), /demo\.1\.author/);
   assert.match(e.cbRaw({}, 'agents', '--sort', 'size').out, /--sort takes task, state, profile, context, age/);
 
   // usage: the reply's tokens, read from the session's transcript, attributed to the task, role, and phase, and costed once priced.
@@ -62,7 +62,7 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   const csv = e.cb('usage', 'export', '--csv').split('\n').filter(Boolean);
   assert.equal(csv.length, 1 + 4, 'a header, then one row per class the reply used');
   assert.match(e.cb('config', 'unset', 'price', 'fake-opus'), /fake-opus has no price: callboard usage shows its tokens with no cost/);
-  assert.match(e.cb('usage', '--client', 'other'), /client other · by task\n.*\n\n {2}No calls recorded in this range\./);
+  assert.match(e.cb('usage', '--workspace', 'other'), /workspace other · by task\n.*\n\n {2}No calls recorded in this range\./);
 
   // Idle on its turn while that work runs: waiting, not listed for the developer.
   const waiting = e.cb('attention');

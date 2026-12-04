@@ -1621,7 +1621,7 @@ function withRepos(o: { taken?: Record<string, string>; hits?: unknown[]; board?
   p.run(`const flag = (args, k) => (args.find((a) => a.startsWith('--' + k + '=')) || '').slice(k.length + 3);
   runAction = (cmd, args) => { capture(cmd, args); return Promise.resolve(
     cmd === 'task' && args[0] === 'add' ? { ok: true, output: 'task demo.3 added in /w/app (branch ' + flag(args, 'branch') + '; review bridge v3)\\ndemo.3 shows as "' + (flag(args, 'name') || flag(args, 'title') || flag(args, 'branch')) + '" beside its ID' }
-    : cmd === 'plan' ? { ok: true, output: 'Launch plan for demo.3\\nAUTHOR  demo.3.author  [planned]\\n  client profile   /p/claude' }
+    : cmd === 'plan' ? { ok: true, output: 'Launch plan for demo.3\\nAUTHOR  demo.3.author  [planned]\\n  workspace profile   /p/claude' }
     : { ok: true, output: 'done' }); };`);
   return Object.assign(p, { asked });
 }
@@ -1675,7 +1675,7 @@ test('n on a repository opens the new-task form; it refuses a missing brief and 
   // No brief yet: nothing to render, so the brief is the text box to write it in.
   assert.equal(p.run('DLG.fields.brief.view()'), 'edit');
   assert.equal(p.run('DLG.fields.ini.value'), 'demo', 'the one initiative that uses the repository is chosen');
-  assert.match(p.byId('dialog').text, /Its sessions run as client acme, under: claude \/p\/claude, codex \/p\/codex/);
+  assert.match(p.byId('dialog').text, /Its sessions run as workspace acme, under: claude \/p\/claude, codex \/p\/codex/);
   assert.equal(p.run('DLG.fields.base.value'), 'main');
   assert.equal(p.run('DLG.fields.tpl.value'), 'pair');
   setField(p, 'title', 'Adds the form');
@@ -1703,7 +1703,7 @@ test('n on a repository opens the new-task form; it refuses a missing brief and 
   assert.equal(p.run('DLG.kind'), 'plan');
   const text = p.byId('dialog').text;
   assert.match(text, /demo\.3 Adds the form added · review the launch plan/, 'named from task add\'s reply, before the board has the task');
-  assert.match(text, /client profile {3}\/p\/claude/);
+  assert.match(text, /workspace profile {3}\/p\/claude/);
   assert.match(text, /Until you choose, it is held, so no delegate starts it\. Queue releases it \(callboard task unhold\), planned and waiting for demo\.1, then \[ready\] once demo\.1 closes or merges: start it with :start demo\.3, or a delegate with ready may/);
   assert.match(text, /Hold leaves it planned and held: not \[ready\], and no delegate starts it, until you release it with :unhold demo\.3/);
   // Start now runs callboard start, through the action list.
@@ -1739,7 +1739,7 @@ test('the task is added held; Queue releases it through task unhold, Hold leaves
   }
 });
 
-test('a repository used by two clients\' initiatives makes you pick, showing the profiles each binds; a new initiative names its client', async () => {
+test('a repository used by two workspaces\' initiatives makes you pick, showing the profiles each binds; a new initiative names its workspace', async () => {
   const board = {
     ...NEW_BOARD,
     streams: [NEW_BOARD.streams[0], { ...NEW_BOARD.streams[1], client: 'globex' }],
@@ -1751,21 +1751,21 @@ test('a repository used by two clients\' initiatives makes you pick, showing the
   assert.equal(p.run('DLG.fields.ini.value'), '', 'nothing is chosen for you');
   const opts = (p.run('DLG.fields.ini.children.map((o) => o.text).join("|")') as string).split('|');
   assert.deepEqual(opts, [
-    'choose: the initiative decides the client and its profiles',
-    'demo · Demo · client acme (claude /p/claude, codex /p/codex)',
-    'ops · Ops · client globex (claude /g/claude)',
+    'choose: the initiative decides the workspace and its profiles',
+    'demo · Demo · workspace acme (claude /p/claude, codex /p/codex)',
+    'ops · Ops · workspace globex (claude /g/claude)',
     'a new initiative…',
   ]);
   p.run("DLG.fields.brief.set('x'); DLG.fields.branch.value = 'b'; DLG.NT.branchEdited = true;");
   await p.run('DLG.submit()');
-  assert.equal(p.run('DLG.err.textContent'), 'Choose the initiative: it decides the client, and so the profiles the sessions run under.');
-  // A new initiative: its client, then task add in it.
+  assert.equal(p.run('DLG.err.textContent'), 'Choose the initiative: it decides the workspace, and so the profiles the sessions run under.');
+  // A new initiative: its workspace, then task add in it.
   p.run("DLG.fields.ini.value = '+new'; DLG.fields.newId.value = 'hub'; DLG.fields.newName.value = 'Hub';");
   await p.run('DLG.submit()');
-  assert.equal(p.run('DLG.err.textContent'), 'Choose the new initiative\'s client: its profiles run the sessions.');
-  p.run("DLG.fields.newClient.value = 'globex';");
+  assert.equal(p.run('DLG.err.textContent'), 'Choose the new initiative\'s workspace: its profiles run the sessions.');
+  p.run("DLG.fields.newWorkspace.value = 'globex';");
   await p.run('DLG.submit()');
-  assert.deepEqual(p.sent[0], { cmd: 'initiative', args: ['add', 'hub', '--client=globex', '--name=Hub', '--repo=/w/lib'] });
+  assert.deepEqual(p.sent[0], { cmd: 'initiative', args: ['add', 'hub', '--workspace=globex', '--name=Hub', '--repo=/w/lib'] });
   assert.equal(p.sent[1]!.args[1], 'hub');
 });
 
@@ -1825,7 +1825,7 @@ test('/ searches repositories; space marks results, and n with a docs template w
   await settle(); await settle();
   assert.equal(p.run('S.searching'), true);
   assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['hit:/w/guide', 'hit:/w/lib', 'hit:/w/tools']);
-  assert.match(p.panes()[1]!.text, /demo · client acme/);
+  assert.match(p.panes()[1]!.text, /demo · workspace acme/);
   assert.ok(p.asked.includes('/api/repos?q='));
   // Enter leaves the bar for the results; space marks.
   p.run("S.searching = false; S.focus = 0; key(' '); S.focus = 2; key(' ');");
@@ -2032,7 +2032,7 @@ test('the agents view: a row of an advisor, the memory-maker, or the writer open
 
   // An advisor with no session, and a closed task's row, say so.
   rowOf('advisor-acme-3').fire('click', ev());
-  assert.match(String(p.run('S.msg')), /^claude-advisor-3 has no session now: callboard advisor status --client acme shows the pool/);
+  assert.match(String(p.run('S.msg')), /^claude-advisor-3 has no session now: callboard advisor status --workspace acme shows the pool/);
   rowOf('demo.9').fire('click', ev());
   assert.equal(p.run('S.msg'), 'demo.9 is closed');
   // An ordinary task's row opens its task, as before.
@@ -2967,7 +2967,7 @@ const briefed = (o: Record<string, unknown> = {}) => ({
   text: BRIEFING_MD, questions: 2, bySection: [['Judgment calls', 2]], written: '5m ago', read: false, advisor: 'fake-advisor', ...o,
 });
 const consult = (id: number, o: Record<string, unknown> = {}) => ({
-  id, question: 'Why three tries?', status: 'answered', answer: 'The **old** client retried three times.', reason: null, asked: '2m ago', answered: '1m ago',
+  id, question: 'Why three tries?', status: 'answered', answer: 'The **old** workspace retried three times.', reason: null, asked: '2m ago', answered: '1m ago',
   advisor: 'fake-advisor', askedAuthor: 1, ...o,
 });
 const NO_ADVICE = { consults: {}, checks: {} };
@@ -3118,7 +3118,7 @@ test('Ask sends your question about what you read through advisor consult; the a
   assert.match(dialog(p).text, /C1 · you asked 2m agoWhy three tries\?waiting for fake-advisor/);
   p.run(`applyBoard(${board(consult(1))});`);
   const entry = dialog(p).all().find((e) => e.dataset['consult'] === 'C1')!;
-  assert.match(entry.text, /Why three tries\?The old client retried three times\.fake-advisor answered 1m ago, after asking the author 1 question/);
+  assert.match(entry.text, /Why three tries\?The old workspace retried three times\.fake-advisor answered 1m ago, after asking the author 1 question/);
   assert.ok(entry.all().some((e) => e.tagName === 'STRONG' && e.text === 'old'), 'the answer is rendered as Markdown');
 });
 
@@ -3324,7 +3324,7 @@ test(':memory shows what the advisor remembers, by kind, and each change with wh
   p.run(`B.clients = [{ name: 'acme', profiles: [] }]; B.names = { 'demo.1': 'advisor console' }; var asked = []; fetch = (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, memory: ${JSON.stringify(memory)} }) }); };`);
   p.run("runCommand(':memory');");
   await settle(); await settle(); await settle();
-  assert.deepEqual(Array.from(p.run('asked') as string[]), ['/api/memory?client=acme']);
+  assert.deepEqual(Array.from(p.run('asked') as string[]), ['/api/memory?workspace=acme']);
   assert.equal(p.run('DLG.kind'), 'memory');
   const d = dialog(p);
   assert.match(d.text, /^acme · what the advisor remembers/);
@@ -3334,10 +3334,10 @@ test(':memory shows what the advisor remembers, by kind, and each change with wh
   assert.match(changes[0]!, /N1 changed− asks \[retries\] Asks about limits\.\+ asks \[retries\] Asks how a limit was chosen\.becausethe developer said soduringanswering your questions about idea I2/);
   assert.match(changes[1]!, /N1 added · demo\.1 advisor console\+ asks \[retries\] Asks about limits\.becausethe briefing on demo\.1duringwriting briefing B1 on demo\.1/);
   assert.equal(areas(p).length, 0, 'read only');
-  // With several clients and none in view, it asks which.
+  // With several workspaces and none in view, it asks which.
   const q = withBoard();
   q.run("B.clients = [{ name: 'acme', profiles: [] }, { name: 'beta', profiles: [] }]; runCommand(':memory');");
-  assert.match(String(q.run('S.msg')), /^E471: name the client: :memory <client> \(acme, beta\)/);
+  assert.match(String(q.run('S.msg')), /^E471: name the workspace: :memory <workspace> \(acme, beta\)/);
 });
 
 // ---------------------------------------------------------------- the dialog while its answer goes, and console health

@@ -7,7 +7,7 @@ review-exchange loop:
 
 - it predicts whose turn it is from the review thread and the role
   assignments;
-- it launches author–reviewer pairs in tmux under each client's bound
+- it launches author–reviewer pairs in tmux under each workspace's bound
   profiles after one explicit Start;
 - it hands off to idle, verified sessions: new initiatives are delivered
   by default, and in shadow mode (`callboard delivery off <initiative>`,

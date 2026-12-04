@@ -60,7 +60,7 @@ test('IDs and days are checked', () => {
   assert.deepEqual(['2026-11-30', '2024-02-29', '2026-02-29', '2026-13-01', '30-11-2026'].map(validDay), [true, true, false, false, false]);
 });
 
-test('the store: a parent in progress through a stage\'s task, a stage that cannot be its own parent, and one client\'s ideas only', (t) => {
+test('the store: a parent in progress through a stage\'s task, a stage that cannot be its own parent, and one workspace\'s ideas only', (t) => {
   const db = openDb(join(tempDir(t), 'callboard.db'));
   for (const c of ['acme', 'globex']) run(db, 'INSERT INTO clients (name) VALUES (?)', c);
   run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('i', 'I', 'acme', ?)", now());
@@ -73,8 +73,8 @@ test('the store: a parent in progress through a stage\'s task, a stage that cann
     ['I3', 'open', ''], ['I2', 'in progress', '1 task: 1 queued'], ['I1', 'in progress', '2 stages: 1 in progress, 1 open'],
   ]);
   assert.throws(() => editIdea(db, parent, { parent: two! }), /I3 is a stage of I1, so it cannot be its parent/);
-  assert.throws(() => editIdea(db, one!, { blockerKind: 'idea', blockerRef: 'I4' }), /no idea I4 for client acme/);
-  assert.throws(() => addIdea(db, 'globex', { title: 'x', initiative: 'i' }), /no initiative i for client globex/);
+  assert.throws(() => editIdea(db, one!, { blockerKind: 'idea', blockerRef: 'I4' }), /no idea I4 for workspace acme/);
+  assert.throws(() => addIdea(db, 'globex', { title: 'x', initiative: 'i' }), /no initiative i for workspace globex/);
   assert.match(markDone(db, one!), /I2 is done; its task i\.1 is still open/);
   assert.match(dropIdea(db, two!, 'merged into stage one'), /I3 dropped/);
   assert.deepEqual(ideaViews(db, { client: 'acme' }).map((v) => [v.id, v.shown, v.progress]), [['I1', 'open', '2 stages: 1 done, 1 dropped']]);

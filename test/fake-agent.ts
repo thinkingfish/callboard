@@ -25,7 +25,7 @@
 // the same shape as a real harness's (<role> is read from the briefing):
 //   <role>.script.json  [{ "match": "<regex>", "do": [<action>...] }, ...]
 //                       (<role> is author, reviewer, a solo task's worker,
-//                       a client's advisor, its memory-maker, or its writer)
+//                       a workspace's advisor, its memory-maker, or its writer)
 //   <role>.fail         if present, print its text and exit 1 (launch rejected)
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript

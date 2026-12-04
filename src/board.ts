@@ -445,8 +445,8 @@ export interface TemplateView {
   docs: boolean;
 }
 
-/** A client and the profile each harness launches under, as client set bound them. */
-export interface ClientView {
+/** A workspace and the profile each harness launches under, as workspace set bound them. */
+export interface WorkspaceView {
   name: string;
   profiles: { harness: string; profile: string }[];
 }
@@ -469,16 +469,16 @@ export interface Board {
   waiting: WaitingView[];
   /** The status bar's machine line, and the watcher's state when it has stopped. */
   health: { resources: { text: string; tone: Tone }; watcher: string | null };
-  /** What the new-task form offers: every template, and the clients in view with their profile bindings. */
+  /** What the new-task form offers: every template, and the workspaces in view with their profile bindings. */
   templates: TemplateView[];
-  clients: ClientView[];
+  clients: WorkspaceView[];
   /** The agents view: each session Callboard launched, with its use, and each profile's quota. */
   agents: AgentsView;
-  /** The ideas view: every idea of the clients in view, in the list's order, without brief text (GET /api/idea has it), with the writer's input for it, if it took one. */
+  /** The ideas view: every idea of the workspaces in view, in the list's order, without brief text (GET /api/idea has it), with the writer's input for it, if it took one. */
   ideas: (IdeaView & { writer: ReturnType<typeof inputForIdea> })[];
-  /** Each client's writer in view, set up or on: its session, its queue, what it decided, and what it tracks (the agents and ideas views). */
+  /** Each workspace's writer in view, set up or on: its session, its queue, what it decided, and what it tracks (the agents and ideas views). */
   writers: NonNullable<ReturnType<typeof writerView>>[];
-  /** Every task of the clients in view, open or closed, by ID: the name shown beside it, for the rows that name a task by ID alone (agents, usage). */
+  /** Every task of the workspaces in view, open or closed, by ID: the name shown beside it, for the rows that name a task by ID alone (agents, usage). */
   names: Record<string, string>;
   /**
    * The advisor beside what you read: your questions about each item (by
@@ -489,7 +489,7 @@ export interface Board {
 }
 
 export interface BoardOpts {
-  /** Only this client's initiatives, as --client narrows status and attention. */
+  /** Only this workspace's initiatives, as --workspace narrows status and attention. */
   client?: string;
   /** A repository's open pull requests (yours, and those you review), by its normalized remote, matched to its tasks by branch; the console fetches them with gh. */
   prs?: (remote: string | null, tasks: { id: string; branch: string }[]) => RepoPrs;
@@ -683,7 +683,7 @@ function briefingView(c: Ctx, taskId: string): BriefingView | null {
   };
 }
 
-/** Your questions to the advisor and its checks, for the items of the clients in view. */
+/** Your questions to the advisor and its checks, for the items of the workspaces in view. */
 function adviceView(c: Ctx, client: string | undefined): Board['advice'] {
   const consults: Record<string, ConsultView[]> = {};
   for (const x of all<ConsultRow>(c.db, 'SELECT * FROM advisor_consults WHERE deleted_at IS NULL ORDER BY id')) {
@@ -1126,7 +1126,7 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
 
 // ---------------------------------------------------------------- board
 
-/** Everything the console shows, narrowed to one client when asked. */
+/** Everything the console shows, narrowed to one workspace when asked. */
 export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
   // Every view in the build reads each thread at most once.
   return threadPass(() => build(c, o));

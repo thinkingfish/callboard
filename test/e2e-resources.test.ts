@@ -45,7 +45,7 @@ test('a launch waits below the memory threshold, starts by itself once memory is
   e.cb('pref', 'set', 'resources.max-sessions', '2');
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/demo-2');
   e.cb('plan', 'demo.2', '--template', 'fakepair', '--role', 'author');
-  assert.match(e.cb('start', 'demo.2'), /demo\.2\.author: waiting: 2 sessions of client acme are running, the limit set by resources\.max-sessions/);
+  assert.match(e.cb('start', 'demo.2'), /demo\.2\.author: waiting: 2 sessions of workspace acme are running, the limit set by resources\.max-sessions/);
   assert.match(e.cb('attention'), /raise the threshold: callboard pref set resources\.max-sessions <more sessions>/);
   assert.match(e.cb('start', 'demo.2', '--role', 'author', '--force'), /demo\.2\.author: started cb\w+-demo-2-author-L3/);
   assert.equal(rows(e, 'SELECT 1 FROM launch_waits').length, 0);
@@ -90,11 +90,11 @@ test('callboard resources reports memory, swap, pressure, tmpfs, and Callboard\'
 
   r = e.cb('resources');
   assert.match(r, /^Sessions {3}1 Callboard session running/m);
-  assert.match(r, /^Callboard {2}sessions \d[\d.]* [KMG]iB; by client: acme \d[\d.]* [KMG]iB \(1 session\)\n {11}by task, those done and idle first:\n {13}demo\.1 \(finished; worker idle\) \d[\d.]* [KMG]iB → callboard close demo\.1$/m);
+  assert.match(r, /^Callboard {2}sessions \d[\d.]* [KMG]iB; by workspace: acme \d[\d.]* [KMG]iB \(1 session\)\n {11}by task, those done and idle first:\n {13}demo\.1 \(finished; worker idle\) \d[\d.]* [KMG]iB → callboard close demo\.1$/m);
   assert.match(r, /test temp space \d+ \w+ in 0 directories under /);
   assert.match(r, /^Watcher {4}last pass \d+s ago$/m);
   e.cb('pref', 'set', 'resources.max-sessions', '4');
-  assert.match(e.cb('resources'), /a launch waits at 4 per client \(resources\.max-sessions\)/);
+  assert.match(e.cb('resources'), /a launch waits at 4 per workspace \(resources\.max-sessions\)/);
 
   // Memory runs short while a session runs: [memory] names the finished task first, with the command that frees it.
   e.memory({ available: 2, total: 32 });
@@ -148,7 +148,7 @@ test('the sweep lists what Callboard does not track, with sizes and commands, an
   assert.match(att, new RegExp(`${join(tmp, 'big')}: a temp directory Callboard did not create, last modified \\d+s ago \\(2 MiB on disk\\)\\.\\n {3}→ if you do not need it: callboard cleanup temp ${join(tmp, 'big')}`));
   assert.match(att, /1 test temp directory \(cb-e2e-\*, cb-test-\*, cb-run-\*\) left by test runs \(2 MiB on disk\)\.\n {3}→ callboard cleanup tests/);
   assert.match(e.cb('resources'), /test temp space 2 MiB in 1 directory under /);
-  assert.doesNotMatch(e.cb('attention', '--client', 'acme-none') ?? '', /\[cleanup\]/);
+  assert.doesNotMatch(e.cb('attention', '--workspace', 'acme-none') ?? '', /\[cleanup\]/);
 
   // Only what is named, and only what Callboard does not track.
   assert.match(e.cbRaw({}, 'cleanup', 'session', 'my-own-session').out, /not named like a Callboard session/);
@@ -224,11 +224,11 @@ function resourceItemTexts(out: string): string[] {
   return out.split(/\n(?=\d+\. \[)/).filter((i) => /^\d+\. \[(waiting: memory|memory|cleanup|watcher)\]/.test(i));
 }
 
-test("two clients: the gate counts the whole machine and keeps a client's reserve; an agent's or --client view names nothing of the other client", async (t) => {
+test("two workspaces: the gate counts the whole machine and keeps a workspace's reserve; an agent's or --workspace view names nothing of the other workspace", async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--workspace', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
   for (const [ini, branch] of [['hush', 'hush-1'], ['hush', 'hush-2'], ['hush', 'hush-3'], ['demo', 'feat/demo-2'], ['demo', 'feat/demo-3']] as const) {
     e.cb('task', 'add', ini, '--repo', e.repo, '--branch', branch, '--title', ini === 'hush' ? 'Hush title' : 'Demo work');
   }
@@ -238,52 +238,52 @@ test("two clients: the gate counts the whole machine and keeps a client's reserv
   await e.tickUntil('demo.1 and hush.1 running', () => running(e, 'demo.1') === 1 && running(e, 'hush.1') === 1);
   const secret = /globex|hush|Hush/;
 
-  // Machine-wide memory holds both clients' launches.
+  // Machine-wide memory holds both workspaces' launches.
   e.memory({ available: 2, total: 32 });
   e.cb('tick');
   assert.match(e.cb('start', 'demo.2'), /waiting: 2 GiB of memory is available, below the 4 GiB threshold/);
   assert.match(e.cb('start', 'hush.2'), /waiting: 2 GiB of memory is available/);
 
-  // The developer's own view: every client, broken down.
+  // The developer's own view: every workspace, broken down.
   const dev = e.cb('attention');
   assert.match(dev, /\[waiting: memory\] Hush Project · hush\.2/);
   assert.match(dev, /\[waiting: memory\] Initiative demo · demo\.2/);
   assert.match(dev, /\[memory\][^\n]*\n {3}2 GiB of memory is available[^\n]*while 2 Callboard sessions run/);
-  assert.match(e.cb('resources'), /by client: (acme [^,]+, globex|globex [^,]+, acme) /);
+  assert.match(e.cb('resources'), /by workspace: (acme [^,]+, globex|globex [^,]+, acme) /);
 
-  // An agent of acme, and the developer's --client acme view: acme in detail, the rest as one figure.
+  // An agent of acme, and the developer's --workspace acme view: acme in detail, the rest as one figure.
   const agent = { CALLBOARD_PARTICIPANT: 'demo.1.author' };
   for (const [label, att, res] of [
     ['agent', e.cbRaw(agent, 'attention').out, e.cbRaw(agent, 'resources').out],
-    ['--client', e.cb('attention', '--client', 'acme'), e.cb('resources', '--client', 'acme')],
+    ['--workspace', e.cb('attention', '--workspace', 'acme'), e.cb('resources', '--workspace', 'acme')],
   ] as const) {
     const items = resourceItemTexts(att);
     assert.ok(items.some((i) => /\[waiting: memory\] Initiative demo · demo\.2/.test(i)), `${label}: its own waiting launch`);
-    assert.ok(items.some((i) => /\[memory\][\s\S]*while 1 session of client acme runs[\s\S]*Largest consumers: client acme's sessions by task: demo\.1 [\s\S]*everything else on this machine: [\d.]+ GiB/.test(i)), `${label}: [memory] scoped:\n${items.join('\n')}`);
+    assert.ok(items.some((i) => /\[memory\][\s\S]*while 1 session of workspace acme runs[\s\S]*Largest consumers: workspace acme's sessions by task: demo\.1 [\s\S]*everything else on this machine: [\d.]+ GiB/.test(i)), `${label}: [memory] scoped:\n${items.join('\n')}`);
     for (const i of items) assert.doesNotMatch(i, secret, `${label}: ${i}`);
     assert.doesNotMatch(res, secret, `${label}: resources`);
-    assert.match(res, /^Sessions {3}1 session of client acme running/m);
+    assert.match(res, /^Sessions {3}1 session of workspace acme running/m);
     assert.match(res, /everything else on this machine: [\d.]+ GiB/);
-    assert.doesNotMatch(res, /by client|tmpfs|test temp/);
+    assert.doesNotMatch(res, /by workspace|tmpfs|test temp/);
   }
 
-  // An agent cannot pick another client with --client: resources refuses, and the new attention items stay on its own client.
-  const pick = e.cbRaw(agent, 'resources', '--client', 'globex');
+  // An agent cannot pick another workspace with --workspace: resources refuses, and the new attention items stay on its own workspace.
+  const pick = e.cbRaw(agent, 'resources', '--workspace', 'globex');
   assert.equal(pick.status, 2);
-  assert.match(pick.out, /a session Callboard launched sees only its own client's resources/);
-  assert.doesNotMatch(pick.out.replace(/--client globex/, ''), secret);
-  assert.match(e.cbRaw(agent, 'resources', '--client', 'acme').out, /^Sessions {3}1 session of client acme running/m);
-  // attention is scoped by the lane gate (src/cli.ts), which refuses another client's --client outright.
-  const picked = e.cbRaw(agent, 'attention', '--client', 'globex');
+  assert.match(pick.out, /a session Callboard launched sees only its own workspace's resources/);
+  assert.doesNotMatch(pick.out.replace(/--workspace globex/, ''), secret);
+  assert.match(e.cbRaw(agent, 'resources', '--workspace', 'acme').out, /^Sessions {3}1 session of workspace acme running/m);
+  // attention is scoped by the lane gate (src/cli.ts), which refuses another workspace's --workspace outright.
+  const picked = e.cbRaw(agent, 'attention', '--workspace', 'globex');
   assert.equal(picked.status, 2);
-  assert.match(picked.out, /you can read only your own client's work \(client acme\)/);
-  assert.doesNotMatch(picked.out.replace(/--client globex/, ''), secret);
+  assert.match(picked.out, /you can read only your own workspace's work \(workspace acme\)/);
+  assert.doesNotMatch(picked.out.replace(/--workspace globex/, ''), secret);
 
   // A session whose participant this home does not know is refused by the lane gate before any command reads: cli-lanes.test.ts.
 
   // A reserve on globex holds acme's launch, named only as other work; globex's own launch is not held by it.
-  assert.match(e.cbRaw({}, 'pref', 'set', 'resources.reserve', '8GiB').out, /resources\.reserve is set only on a client layer/);
-  e.cb('pref', 'set', '--client', 'globex', 'resources.reserve', '8GiB');
+  assert.match(e.cbRaw({}, 'pref', 'set', 'resources.reserve', '8GiB').out, /resources\.reserve is set only on a workspace layer/);
+  e.cb('pref', 'set', '--workspace', 'globex', 'resources.reserve', '8GiB');
   e.memory({ available: 10, total: 32 });
   const held = e.cb('start', 'demo.3');
   assert.match(held, /demo\.3\.author: waiting: 10 GiB of memory is available, and a launch here must leave 12 GiB free: the 4 GiB threshold \(resources\.min-available\) and memory reserved for other work/);
@@ -291,12 +291,12 @@ test("two clients: the gate counts the whole machine and keeps a client's reserv
   assert.match(e.cb('start', 'hush.3'), /hush\.3\.author: started /);
   for (const i of resourceItemTexts(e.cbRaw(agent, 'attention').out)) assert.doesNotMatch(i, secret);
 
-  // A client's own session limit: acme waits at 1 of its own; globex, with 2 running, does not.
-  e.cb('pref', 'unset', '--client', 'globex', 'resources.reserve');
-  e.cb('pref', 'set', '--client', 'acme', 'resources.max-sessions', '1');
+  // A workspace's own session limit: acme waits at 1 of its own; globex, with 2 running, does not.
+  e.cb('pref', 'unset', '--workspace', 'globex', 'resources.reserve');
+  e.cb('pref', 'set', '--workspace', 'acme', 'resources.max-sessions', '1');
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/demo-4');
   e.cb('plan', 'demo.4', '--template', 'fakepair', '--role', 'author');
-  assert.match(e.cb('start', 'demo.4'), /demo\.4\.author: waiting: 1 session of client acme is running, the limit set by resources\.max-sessions/);
+  assert.match(e.cb('start', 'demo.4'), /demo\.4\.author: waiting: 1 session of workspace acme is running, the limit set by resources\.max-sessions/);
 
   // A leftover known to be globex's is listed for the developer and for globex, never for acme.
   e.cb('pref', 'set', 'resources.cleanup-size', '1MiB');
@@ -307,8 +307,8 @@ test("two clients: the gate counts the whole machine and keeps a client's reserv
   advance(e, 301_000);
   await e.tickUntil("globex's cleanup finding", () => rows(e, "SELECT 1 FROM cleanup_findings WHERE client = 'globex'").length === 1);
   assert.match(e.cb('attention'), /\[cleanup\][^\n]*\n {3}[^\n]*temp files of hush\.1\.author's ended session/);
-  assert.match(e.cb('attention', '--client', 'globex'), /temp files of hush\.1\.author's ended session/);
-  for (const out of [e.cb('attention', '--client', 'acme'), e.cbRaw(agent, 'attention').out]) {
+  assert.match(e.cb('attention', '--workspace', 'globex'), /temp files of hush\.1\.author's ended session/);
+  for (const out of [e.cb('attention', '--workspace', 'acme'), e.cbRaw(agent, 'attention').out]) {
     for (const i of resourceItemTexts(out)) assert.doesNotMatch(i, secret, i);
   }
 });

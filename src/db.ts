@@ -12,8 +12,12 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
--- A client binds each harness to one profile directory. Initiatives inherit
--- the binding; there is no fallback to another client's profile.
+-- A workspace binds each harness to one profile directory. Initiatives inherit
+-- the binding; there is no fallback to another workspace's profile.
+-- Workspaces were called clients before, and the schema keeps that name: the
+-- clients table, each client column, and the 'client' layer of prefs and
+-- delegations. A process of an earlier version (a watcher or console still
+-- running through an upgrade) shares this database, and reads those names.
 CREATE TABLE IF NOT EXISTS clients (
   name           TEXT PRIMARY KEY,
   claude_profile TEXT,
@@ -461,10 +465,10 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 
 -- The developer's preferences (callboard pref). One value per key per layer:
--- global (scope ''), client, initiative, or repo (scope is the repo root).
+-- global (scope ''), workspace (layer client), initiative, or repo (scope is the repo root).
 -- Only the developer's CLI writes here; agent signals never touch it.
 CREATE TABLE IF NOT EXISTS prefs (
-  layer  TEXT NOT NULL,             -- global | client | initiative | repo
+  layer  TEXT NOT NULL,             -- global | client (a workspace) | initiative | repo
   scope  TEXT NOT NULL,
   key    TEXT NOT NULL,
   value  TEXT NOT NULL,
@@ -495,7 +499,7 @@ CREATE TABLE IF NOT EXISTS cleanup_findings (
   subject  TEXT NOT NULL,           -- session name or path
   size     INTEGER,                 -- bytes: resident memory of a session, disk use of a path
   detail   TEXT NOT NULL,
-  client   TEXT,                    -- the client it belongs to, when Callboard knows; NULL otherwise
+  client   TEXT,                    -- the workspace it belongs to, when Callboard knows; NULL otherwise
   found_at TEXT NOT NULL             -- first found; kept by every sweep that still finds it
 );
 
@@ -607,15 +611,15 @@ CREATE TABLE IF NOT EXISTS docs_reads (
 
 -- The developer's delegations (callboard delegate): an agent, named as it
 -- passes --as or as a launched session's agent name, may take the developer
--- actions of one kind for the work of one client: all of it, one initiative,
+-- actions of one kind for the work of one workspace: all of it, one initiative,
 -- or one repository. Only the developer's CLI writes here.
 CREATE TABLE IF NOT EXISTS delegations (
   id     INTEGER PRIMARY KEY AUTOINCREMENT,
   agent  TEXT NOT NULL,
   kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park
-  layer  TEXT NOT NULL,              -- client | initiative | repo
-  scope  TEXT NOT NULL,              -- the client, initiative id, or repository root
-  client TEXT NOT NULL,              -- the client whose work it covers
+  layer  TEXT NOT NULL,              -- client (a workspace) | initiative | repo
+  scope  TEXT NOT NULL,              -- the workspace, initiative id, or repository root
+  client TEXT NOT NULL,              -- the workspace whose work it covers
   set_at TEXT NOT NULL,
   UNIQUE (agent, kind, layer, scope, client)
 );
@@ -674,7 +678,7 @@ CREATE TABLE IF NOT EXISTS says (
   receipt        TEXT
 );
 
--- The advisor (src/advisor.ts): one standing session per client that briefs
+-- The advisor (src/advisor.ts): one standing session per workspace that briefs
 -- the developer on each converged change before the PR body is drafted. Its
 -- participant lives in a task of its own, in an initiative of its own whose
 -- lifecycle is 'advisor', so every view of active work leaves it out.
@@ -731,7 +735,7 @@ CREATE TABLE IF NOT EXISTS advisor_questions (
   check_id    INTEGER
 );
 
--- What each of a client's advisor sessions serves. The advisors are a pool
+-- What each of a workspace's advisor sessions serves. The advisors are a pool
 -- (advisor.max-sessions): each slot is a participant in a task of its own,
 -- and each session serves one briefing or one item's conversation. A later
 -- question on the same task, or on the same idea, goes to it while it lives.
@@ -791,8 +795,8 @@ CREATE TABLE IF NOT EXISTS advisor_checks (
   decided_at  TEXT
 );
 
--- The advisor's memory of the developer and the project, per client: never
--- code, never a change's details. Only the client's memory-maker changes
+-- The advisor's memory of the developer and the project, per workspace: never
+-- code, never a change's details. Only the workspace's memory-maker changes
 -- it, from the advisors' proposals (advisor_proposals); each change is in
 -- advisor_memory_log with what prompted it and the proposals behind it.
 CREATE TABLE IF NOT EXISTS advisor_notes (
@@ -808,7 +812,7 @@ CREATE TABLE IF NOT EXISTS advisor_notes (
 );
 
 -- A change to the memory an advisor session proposes: a note to add, change
--- (note_id), or remove (action remove), with what prompted it. The client's
+-- (note_id), or remove (action remove), with what prompted it. The workspace's
 -- memory-maker settles each, in order: applied by the changes that cite it
 -- (advisor_change_proposals), or declined with why.
 CREATE TABLE IF NOT EXISTS advisor_proposals (
@@ -867,12 +871,12 @@ CREATE TABLE IF NOT EXISTS advisor_memory_log (
   briefing_id INTEGER                -- the briefing that session wrote, if it was one
 );
 
--- The writer (src/writer.ts): one standing docs session per client, in a
+-- The writer (src/writer.ts): one standing docs session per workspace, in a
 -- task and initiative of its own whose lifecycle is 'writer'. It takes its
 -- inputs one at a time, oldest first, and for each either starts a docs task
 -- or closes it with the reason.
 --
--- One input: a docs idea of the client, drift in a tracked repository, or
+-- One input: a docs idea of the workspace, drift in a tracked repository, or
 -- the developer's request (callboard writer ask).
 CREATE TABLE IF NOT EXISTS writer_inputs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -910,7 +914,7 @@ CREATE TABLE IF NOT EXISTS writer_questions (
   input_id    INTEGER NOT NULL REFERENCES writer_inputs(id)
 );
 
--- The repositories a writer checks for drift: each one a task of the client
+-- The repositories a writer checks for drift: each one a task of the workspace
 -- changed (its PR merged there), from that merge on, and each the developer
 -- added (callboard writer track); untracked_at when the developer stopped it.
 CREATE TABLE IF NOT EXISTS writer_repos (
@@ -926,7 +930,7 @@ CREATE TABLE IF NOT EXISTS writer_repos (
   PRIMARY KEY (client, repo)
 );
 
--- The writer's memory, per client: the docs' structure, voice, readers, and
+-- The writer's memory, per workspace: the docs' structure, voice, readers, and
 -- the developer's decisions about them. Only the writer changes it; each
 -- change is in writer_memory_log with what prompted it.
 CREATE TABLE IF NOT EXISTS writer_notes (

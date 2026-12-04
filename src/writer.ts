@@ -1,13 +1,13 @@
-// The writer: one standing docs session per client that keeps the client's
+// The writer: one standing docs session per workspace that keeps the workspace's
 // documentation current (docs/journal/2026-12-02-writer.md). It is organized
 // like the advisor (src/advisor.ts): its participant lives in a task and an
 // initiative of its own, whose lifecycle is 'writer', so it launches, reports
-// hooks, counts usage, and keeps to its client's lane like every session,
+// hooks, counts usage, and keeps to its workspace's lane like every session,
 // while the views of active work leave it out. Unlike the advisor it is never
-// a pool: one participant per client, and at most one session.
+// a pool: one participant per workspace, and at most one session.
 //
 // Its inputs wait in one queue, oldest first: ideas labeled docs in its
-// client; drift, when a repository it tracks merges changes that docs cite;
+// workspace; drift, when a repository it tracks merges changes that docs cite;
 // and the developer's requests (callboard writer ask). Each input gets a
 // fresh session with only the writer's notes. For each, the writer either
 // starts a docs task (Callboard files the idea, adds the task from it, plans
@@ -27,7 +27,7 @@ import { prefsFor } from './prefs.ts';
 import { valueOf } from './core/prefs.ts';
 import { callboardHome, expandHome } from './paths.ts';
 import { dropWait, waitOf } from './gate.ts';
-import { laneOn, otherClientsRepo, realPath } from './lanes.ts';
+import { laneOn, otherWorkspacesRepo, realPath } from './lanes.ts';
 import { clearDeadPane } from './close.ts';
 import { within } from './core/lanes.ts';
 import { ago, plural } from './view.ts';
@@ -98,7 +98,7 @@ interface NoteRow extends WriterNote {
   removed_at: string | null;
 }
 
-/** The client's writer initiative, task, and participant. */
+/** The workspace's writer initiative, task, and participant. */
 export function writerIds(client: string): { initiative: string; task: string; participant: string } {
   const id = `writer-${client}`;
   return { initiative: id, task: id, participant: `${id}.writer` };
@@ -109,35 +109,35 @@ export function writerHome(client: string): string {
   return join(callboardHome(), 'writers', client);
 }
 
-/** The client's writer, if one was ever set up. */
+/** The workspace's writer, if one was ever set up. */
 export function writerOf(db: DB, client: string): ParticipantRow | undefined {
   const p = q.participant(db, writerIds(client).participant);
   return p?.role === 'writer' ? p : undefined;
 }
 
-/** The client a writer participant writes for, or null for any other participant. */
-export function writerClient(db: DB, p: ParticipantRow | undefined): string | null {
+/** The workspace a writer participant writes for, or null for any other participant. */
+export function writerWorkspace(db: DB, p: ParticipantRow | undefined): string | null {
   if (!p || p.role !== 'writer') return null;
   const ini = one<{ client: string; lifecycle: string }>(db,
     'SELECT i.client, i.lifecycle FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', p.task_id);
   return ini?.lifecycle === WRITER_LIFECYCLE ? ini.client : null;
 }
 
-/** Whether the client has a writer: the writer preference, on the client's layer or globally. Off by default. */
+/** Whether the workspace has a writer: the writer preference, on the workspace's layer or globally. Off by default. */
 export function writerOn(db: DB, client: string): boolean {
   return valueOf(prefsFor(db, { client }), 'writer') === 'on';
 }
 
-/** The harness and model the client's writer runs on: writer.harness and writer.model. */
+/** The harness and model the workspace's writer runs on: writer.harness and writer.model. */
 export function writerSettings(db: DB, client: string): { harness: HarnessName; model: string } {
   const eff = prefsFor(db, { client });
   return { harness: (valueOf(eff, 'writer.harness') ?? 'codex') as HarnessName, model: valueOf(eff, 'writer.model') ?? '' };
 }
 
 /**
- * Sets up the client's writer (its initiative, task, and participant) the
+ * Sets up the workspace's writer (its initiative, task, and participant) the
  * first time it is needed, and brings its harness, model, and profile up to
- * date while it has no live session. Throws when the client cannot run one.
+ * date while it has no live session. Throws when the workspace cannot run one.
  */
 export function ensureWriter(db: DB, client: string): ParticipantRow {
   const s = writerSettings(db, client);
@@ -146,19 +146,19 @@ export function ensureWriter(db: DB, client: string): ParticipantRow {
   const ids = writerIds(client);
   const home = writerHome(client);
   const ini = q.initiative(db, ids.initiative);
-  if (ini && ini.lifecycle !== WRITER_LIFECYCLE) throw new Error(`initiative ${ids.initiative} exists and is not the writer's; rename it to give client ${client} a writer`);
+  if (ini && ini.lifecycle !== WRITER_LIFECYCLE) throw new Error(`initiative ${ids.initiative} exists and is not the writer's; rename it to give workspace ${client} a writer`);
   const task = q.task(db, ids.task);
-  if (task && task.initiative_id !== ids.initiative) throw new Error(`task ${ids.task} exists and is not the writer's; rename it to give client ${client} a writer`);
+  if (task && task.initiative_id !== ids.initiative) throw new Error(`task ${ids.task} exists and is not the writer's; rename it to give workspace ${client} a writer`);
   const name = `${s.harness}-writer`;
   tx(db, () => {
     if (!ini) {
       run(db, 'INSERT INTO initiatives (id, name, client, goal, lifecycle, delivery, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)',
-        ids.initiative, `Writer for ${client}`, client, "Keep the client's documentation current", WRITER_LIFECYCLE, now());
-      logEvent(db, 'writer', `writer set up for client ${client}`, { task: ids.task });
+        ids.initiative, `Writer for ${client}`, client, "Keep the workspace's documentation current", WRITER_LIFECYCLE, now());
+      logEvent(db, 'writer', `writer set up for workspace ${client}`, { task: ids.task });
     }
     if (!task) {
       run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, ?, 'writer', '', ?, ?)",
-        ids.task, ids.initiative, home, `Writer for client ${client}`, now());
+        ids.task, ids.initiative, home, `Writer for workspace ${client}`, now());
     }
     const p = q.participant(db, ids.participant);
     const live = !!liveLaunch(db, p);
@@ -213,13 +213,13 @@ function setInput(db: DB, i: InputRow, status: InputStatus, reason: string | nul
 
 /** The developer's request to the writer: the next input, after those already waiting. */
 export function requestDocs(db: DB, client: string, text: string): string {
-  if (!q.client(db, client)) throw new Error(`no client ${client}`);
+  if (!q.client(db, client)) throw new Error(`no workspace ${client}`);
   const t = text.trim();
   if (!t) throw new Error('say what you want documented: callboard writer ask "<request>"');
   if (t.length > REQUEST_LIMIT) throw new Error(`the request is ${t.length} characters; keep it to ${REQUEST_LIMIT}, or make it an idea labeled ${DOCS_LABEL} with a brief`);
   const n = addInput(db, client, { kind: 'request', text: t });
   const ahead = one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM writer_inputs WHERE client = ? AND status IN ('waiting', 'working') AND id < ?", client, n)!.n;
-  const off = writerOn(db, client) ? '' : ` The writer is off for ${client}, so it waits until you turn it on: callboard pref set --client ${client} writer on`;
+  const off = writerOn(db, client) ? '' : ` The writer is off for ${client}, so it waits until you turn it on: callboard pref set --workspace ${client} writer on`;
   return `${inputId(n)} queued for the writer of ${client}${ahead ? `, after ${plural(ahead, 'input')} ahead of it` : ''}. callboard writer status shows what it decides.${off}`;
 }
 
@@ -266,7 +266,7 @@ export function trackedOf(db: DB, client: string, withUntracked = false): Writer
 }
 
 /**
- * Tracks each repository of the client where a task's PR merged, from the
+ * Tracks each repository of the workspace where a task's PR merged, from the
  * first such merge on: its baseline is the merge's first parent when the
  * repository has that commit, else its default branch's tip now. A
  * repository the developer untracked stays untracked.
@@ -291,10 +291,10 @@ export function trackMerged(db: DB, client: string): string[] {
   return added;
 }
 
-/** How a tracked repository's result starts while another client claims it. */
+/** How a tracked repository's result starts while another workspace claims it. */
 const CONFLICT_PREFIX = 'not checked: ';
 
-/** The repositories that are the client's own: its initiatives' and its tasks'. */
+/** The repositories that are the workspace's own: its initiatives' and its tasks'. */
 function ownRepos(db: DB, client: string): string[] {
   return all<{ path: string }>(db,
     `SELECT r.path FROM repos r JOIN initiatives i ON i.id = r.initiative_id WHERE i.client = ?1 AND i.lifecycle NOT IN ('advisor', 'writer')
@@ -302,18 +302,18 @@ function ownRepos(db: DB, client: string): string[] {
 }
 
 /**
- * Why the writer of `client` may not read `repo`, a repository it tracks or
- * would: it is another client's (one of its initiatives' or tasks', or one
- * that client's writer tracks) and not one of this client's own. Null when
+ * Why the writer of `workspace` may not read `repo`, a repository it tracks or
+ * would: it is another workspace's (one of its initiatives' or tasks', or one
+ * that workspace's writer tracks) and not one of this workspace's own. Null when
  * it may. Checked when tracking, and again at each use, since a repository
- * can be given to another client later.
+ * can be given to another workspace later.
  */
 export function repoConflict(db: DB, client: string, repo: string): string | null {
   const real = realPath(repo);
   const canon = (x: string) => realPath(resolve(expandHome(x)));
-  // Only the very repository is the client's own: a directory holding one of its checkouts can hold another client's too.
+  // Only the very repository is the workspace's own: a directory holding one of its checkouts can hold another workspace's too.
   if (ownRepos(db, client).some((x) => canon(x) === real)) return null;
-  const lane = otherClientsRepo(db, client, repo);
+  const lane = otherWorkspacesRepo(db, client, repo);
   if (lane) return lane;
   const overlaps = (x: string) => {
     const r = canon(x);
@@ -321,20 +321,20 @@ export function repoConflict(db: DB, client: string, repo: string): string | nul
   };
   for (const { name } of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
     const theirs = ownRepos(db, name).find(overlaps);
-    if (theirs) return canon(theirs) === real ? `${repo} is client ${name}'s repository` : `${repo} overlaps client ${name}'s repository ${theirs}`;
+    if (theirs) return canon(theirs) === real ? `${repo} is workspace ${name}'s repository` : `${repo} overlaps workspace ${name}'s repository ${theirs}`;
     const t = all<{ repo: string }>(db, 'SELECT repo FROM writer_repos WHERE client = ? AND untracked_at IS NULL', name).find((x) => overlaps(x.repo));
-    if (t) return canon(t.repo) === real ? `${repo} is tracked by client ${name}'s writer` : `${repo} overlaps ${t.repo}, which client ${name}'s writer tracks`;
+    if (t) return canon(t.repo) === real ? `${repo} is tracked by workspace ${name}'s writer` : `${repo} overlaps ${t.repo}, which workspace ${name}'s writer tracks`;
   }
   return null;
 }
 
-/** The repositories the client's writer tracks that no other client claims: the ones it reads, and its lane binds. */
+/** The repositories the workspace's writer tracks that no other workspace claims: the ones it reads, and its lane binds. */
 function liveTracked(db: DB, client: string): WriterRepoRow[] {
   return trackedOf(db, client).filter((r) => !repoConflict(db, client, r.repo));
 }
 
-/** The repositories that are the client's: its initiatives', its tasks', and those its writer tracks that no other client claims. */
-export function clientRepos(db: DB, client: string): Set<string> {
+/** The repositories that are the workspace's: its initiatives', its tasks', and those its writer tracks that no other workspace claims. */
+export function workspaceRepos(db: DB, client: string): Set<string> {
   return new Set([...ownRepos(db, client), ...liveTracked(db, client).map((r) => r.repo)]);
 }
 
@@ -344,16 +344,16 @@ function rootOf(path: string): string {
 
 /** callboard writer track <repo>: the developer adds a repository no task has changed. */
 export function trackRepo(db: DB, client: string, path: string): string {
-  if (!q.client(db, client)) throw new Error(`no client ${client}`);
+  if (!q.client(db, client)) throw new Error(`no workspace ${client}`);
   let repo: string;
   try {
     repo = rootOf(path);
   } catch {
     throw new Error(`${path} is not a git repository`);
   }
-  // The writer reads only its client's repositories, and its lane binds each one it tracks.
+  // The writer reads only its workspace's repositories, and its lane binds each one it tracks.
   const other = repoConflict(db, client, repo);
-  if (other) throw new Error(`${other}: client ${client}'s writer tracks only its own client's repositories`);
+  if (other) throw new Error(`${other}: workspace ${client}'s writer tracks only its own workspace's repositories`);
   const was = one<WriterRepoRow>(db, 'SELECT * FROM writer_repos WHERE client = ? AND repo = ?', client, repo);
   if (was && !was.untracked_at) return `${repo} is tracked already (${was.why === 'merged' ? `since ${was.task_id}'s PR merged there` : 'you added it'})`;
   const tip = defaultTip(repo);
@@ -386,7 +386,7 @@ export function untrackRepo(db: DB, client: string, path: string): string {
 // ---------------------------------------------------------------- drift
 
 /**
- * The docs among the client's tracked repositories that name a changed
+ * The docs among the workspace's tracked repositories that name a changed
  * file: by its path, or its distinctive file name. The changed repository is
  * read at its new tip, the others at their default branch's tip.
  */
@@ -398,7 +398,7 @@ function citingDocs(db: DB, client: string, repo: string, tip: string, changed: 
   const keys = [...needles.keys()];
   const batches: string[][] = [];
   for (let k = 0; k < keys.length; k += GREP_BATCH) batches.push(keys.slice(k, k + GREP_BATCH));
-  // Another client's repository is not read for this one, even as a place a doc could cite the change from.
+  // Another workspace's repository is not read for this one, even as a place a doc could cite the change from.
   const where = [{ repo, rev: tip }, ...liveTracked(db, client).filter((r) => r.repo !== repo).map((r) => ({ repo: r.repo, rev: defaultTip(r.repo)?.sha ?? null }))];
   const out: Cite[] = [];
   for (const w of where) {
@@ -448,7 +448,7 @@ export function checkDrift(db: DB, client: string, r: WriterRepoRow, force = fal
     run(db, 'UPDATE writer_repos SET checked_rev = ?, checked_at = ?, result = ? WHERE client = ? AND repo = ?', rev, now(), result, client, r.repo);
     return result;
   };
-  // Another client's repository now: Callboard reads nothing there for this writer, and says so until the developer settles it.
+  // Another workspace's repository now: Callboard reads nothing there for this writer, and says so until the developer settles it.
   const conflict = repoConflict(db, client, r.repo);
   if (conflict) {
     const result = `${CONFLICT_PREFIX}${conflict}`;
@@ -458,7 +458,7 @@ export function checkDrift(db: DB, client: string, r: WriterRepoRow, force = fal
   const tip = defaultTip(r.repo);
   if (!tip) return done('cannot check: it has no default branch (main, master, or origin HEAD)');
   if (!r.checked_rev) return done(`checked from ${tip.branch} at ${tip.sha.slice(0, 10)}`, tip.sha);
-  // A result that said it could not check, or that another client claimed it, gives way once it is checked.
+  // A result that said it could not check, or that another workspace claimed it, gives way once it is checked.
   const stale = !r.result || r.result.startsWith('cannot') || r.result.startsWith(CONFLICT_PREFIX);
   if (tip.sha === r.checked_rev) return done(stale ? `checked to ${tip.sha.slice(0, 10)}: nothing new` : r.result!);
   if (!gitOr(r.repo, ['rev-parse', '--verify', '--quiet', `${r.checked_rev}^{commit}`])) {
@@ -487,7 +487,7 @@ export function checkDrift(db: DB, client: string, r: WriterRepoRow, force = fal
 // ---------------------------------------------------------------- the queue
 
 /**
- * Each docs idea of the client the writer has not taken yet enters its
+ * Each docs idea of the workspace the writer has not taken yet enters its
  * queue: labeled docs, proposed or open, needing nothing from the developer,
  * and with no task queued from it.
  */
@@ -578,7 +578,7 @@ export function inputOfLaunch(db: DB, launch: number): number | null {
  * note it sends before the next pass already belongs to that input.
  */
 export function noteWriterLaunch(db: DB, p: ParticipantRow, launch: number): void {
-  const client = writerClient(db, p);
+  const client = writerWorkspace(db, p);
   if (!client) return;
   const i = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id LIMIT 1", client);
   if (!i) return;
@@ -592,7 +592,7 @@ export function noteWriterLaunch(db: DB, p: ParticipantRow, launch: number): voi
  * another input does not.
  */
 export function noteWriterQuestion(db: DB, p: ParticipantRow, questionId: number, launch: number | null): void {
-  if (!writerClient(db, p)) return;
+  if (!writerWorkspace(db, p)) return;
   const l = launch ?? q.latestLaunch(db, p.id)?.id ?? null;
   const input = l === null ? null : inputOfLaunch(db, l);
   if (input !== null) run(db, 'INSERT OR IGNORE INTO writer_questions (question_id, input_id) VALUES (?, ?)', questionId, input);
@@ -629,7 +629,7 @@ function checkWorking(c: Ctx, i: InputRow): void {
   const ev = eventState(db, p);
   const asked = one(db, "SELECT 1 FROM questions WHERE task_id = ? AND status = 'open'", p.task_id);
   const why = ev.state === 'idle' && !asked && i.started_at && (ev.at ?? '') > i.started_at
-    ? `it ended its turn without deciding; read it (attach) and tell it to decide, or start it over: callboard writer restart --client ${i.client}`
+    ? `it ended its turn without deciding; read it (attach) and tell it to decide, or start it over: callboard writer restart --workspace ${i.client}`
     : null;
   if ((i.reason ?? null) !== why) run(db, 'UPDATE writer_inputs SET reason = ? WHERE id = ?', why, i.id);
 }
@@ -678,7 +678,7 @@ function holdUnstarted(db: DB, client: string): void {
   }
 }
 
-/** Starts a fresh session for the input: the old one, if any, ends first. One writer per client, so one session. */
+/** Starts a fresh session for the input: the old one, if any, ends first. One writer per workspace, so one session. */
 function startFor(c: Ctx, client: string, i: InputRow): void {
   const db = c.db;
   // The old session ends before the writer's settings are brought up to date, which waits for no live session.
@@ -748,7 +748,7 @@ function deliverAnswers(c: Ctx, client: string): void {
 }
 
 /**
- * Moves one client's writer along. With the writer on: tracks the
+ * Moves one workspace's writer along. With the writer on: tracks the
  * repositories its tasks merged into, takes in docs ideas, and checks the
  * tracked repositories for drift. Then: an input in progress fails when its
  * session does; a decided one holds the session until its turn ends; with
@@ -799,7 +799,7 @@ export function driveWriter(c: Ctx, client: string): void {
   endSession(c, p, live, 'idle: no input waits');
 }
 
-/** Every client with a writer on, or with writer work still to finish: the watcher moves each one along. */
+/** Every workspace with a writer on, or with writer work still to finish: the watcher moves each one along. */
 export function writers(c: Ctx): void {
   const clients = all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name)
     .filter((cl) => writerOn(c.db, cl) || !!one(c.db, `SELECT 1 FROM writer_inputs WHERE client = ? AND (status = 'working' OR (started_at IS NOT NULL AND done_at IS NULL AND status IN ('tasked', 'closed')))`, cl)
@@ -825,15 +825,15 @@ export function launchOf(d: Record<string, unknown>): number | null {
 }
 
 /**
- * The input the writer names, which this session serves: its client's, in
+ * The input the writer names, which this session serves: its workspace's, in
  * progress, and given to this session. A signal from a session that has
  * since ended (the developer restarted the writer, or a fresh session
  * replaced it) decides nothing, even for an input given again to the same
  * participant.
  */
 function servedInput(db: DB, p: ParticipantRow | undefined, ref: unknown, what: string, launch: number | null = null): { i: InputRow; client: string } {
-  const client = writerClient(db, p);
-  if (!p || !client) throw new Error(`${what} comes only from a client's writer; ${p ? p.id : 'this session'} is not one`);
+  const client = writerWorkspace(db, p);
+  if (!p || !client) throw new Error(`${what} comes only from a workspace's writer; ${p ? p.id : 'this session'} is not one`);
   const n = parseInputId(typeof ref === 'string' ? ref : undefined);
   const i = n === null ? undefined : inputOf(db, n);
   if (!i || i.client !== client) throw new Error(`${what}: the writer of ${client} has no input ${String(ref ?? '')}; callboard writer status lists them`);
@@ -876,7 +876,7 @@ interface Checked {
   branch: string | null;
 }
 
-/** The writer's docs task as asked, checked against its client's lane: an error says what to fix. Run by the CLI first, and again at ingest. */
+/** The writer's docs task as asked, checked against its workspace's lane: an error says what to fix. Run by the CLI first, and again at ingest. */
 export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, launch: number | null = null): Checked {
   const { i, client } = servedInput(db, p, a.input, 'writer task', launch);
   const stop = ideaStop(db, i);
@@ -886,7 +886,7 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, 
   if (Buffer.byteLength(brief) > BRIEF_LIMIT) throw new Error(`writer task: the brief is larger than ${BRIEF_LIMIT / 1024} KiB`);
   const readers = a.readers.map((r) => r.replace(/\s+/g, ' ').trim()).filter(Boolean);
   if (!readers.length) throw new Error('writer task: name each reader and what they want to do with --reader "<reader and goal>"; a docs task cannot start without one');
-  const mine = clientRepos(db, client);
+  const mine = workspaceRepos(db, client);
   const own = (path: string, flag: string) => {
     let root: string;
     try {
@@ -895,7 +895,7 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, 
       throw new Error(`writer task: ${flag} ${path} is not a git repository`);
     }
     if (!mine.has(root)) {
-      throw new Error(`writer task: ${flag} ${path} is not one of client ${client}'s repositories. Ask the developer to add it: callboard ask --task ${writerIds(client).task} "may I track ${root}?" (they run callboard writer track ${root})`);
+      throw new Error(`writer task: ${flag} ${path} is not one of workspace ${client}'s repositories. Ask the developer to add it: callboard ask --task ${writerIds(client).task} "may I track ${root}?" (they run callboard writer track ${root})`);
     }
     return root;
   };
@@ -908,12 +908,12 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, 
   const actives = all<{ id: string }>(db, "SELECT id FROM initiatives WHERE client = ? AND lifecycle = 'active' ORDER BY created_at, id", client).map((r) => r.id);
   let initiative = a.initiative ?? null;
   if (initiative !== null && !actives.includes(initiative)) {
-    throw new Error(`writer task: --initiative ${initiative} is not an active initiative of client ${client}; ${actives.length ? `one of ${actives.join(', ')}` : 'it has none'}`);
+    throw new Error(`writer task: --initiative ${initiative} is not an active initiative of workspace ${client}; ${actives.length ? `one of ${actives.join(', ')}` : 'it has none'}`);
   }
   if (initiative === null && idea?.initiative && actives.includes(idea.initiative)) initiative = idea.initiative;
   if (initiative === null && actives.length === 1) initiative = actives[0]!;
   if (initiative === null) {
-    throw new Error(`writer task: name the initiative the docs task belongs to with --initiative: ${actives.length ? `one of ${actives.join(', ')}` : `client ${client} has no active initiative; ask the developer which to use`}`);
+    throw new Error(`writer task: name the initiative the docs task belongs to with --initiative: ${actives.length ? `one of ${actives.join(', ')}` : `workspace ${client} has no active initiative; ask the developer which to use`}`);
   }
   const heading = /^#\s+(.+?)\s*#*\s*$/m.exec(brief)?.[1] ?? '';
   const title = (a.title ?? idea?.title ?? heading).replace(/\s+/g, ' ').trim();
@@ -1062,8 +1062,8 @@ export function ingestWriterClose(c: Ctx, d: Record<string, unknown>): void {
 export function ingestWriterMemory(c: Ctx, d: Record<string, unknown>): void {
   const db = c.db;
   const p = q.participant(db, String(d['participant'] ?? ''));
-  const client = writerClient(db, p);
-  if (!p || !client) throw new Error("writer remember and forget come only from a client's writer");
+  const client = writerWorkspace(db, p);
+  if (!p || !client) throw new Error("writer remember and forget come only from a workspace's writer");
   const because = String(d['because'] ?? '').trim();
   if (!because) throw new Error('writer memory: --because says what prompted the change');
   const at = String(d['at'] ?? now());
@@ -1112,8 +1112,8 @@ export function ingestWriterMemory(c: Ctx, d: Record<string, unknown>): void {
 
 /** Whether a participant may send this writer signal at all: the CLI's first check, which ingest repeats. */
 export function writerSignalProblem(db: DB, participant: string | undefined): string | null {
-  if (!participant) return "only a client's writer runs this. To change what the writer does, tell it in its session, or: callboard writer ask \"<request>\"";
-  return writerClient(db, q.participant(db, participant)) ? null : "only a client's writer sends this; it is not yours to run";
+  if (!participant) return "only a workspace's writer runs this. To change what the writer does, tell it in its session, or: callboard writer ask \"<request>\"";
+  return writerWorkspace(db, q.participant(db, participant)) ? null : "only a workspace's writer sends this; it is not yours to run";
 }
 
 // ---------------------------------------------------------------- memory
@@ -1184,7 +1184,7 @@ export function taskStage(db: DB, taskId: string): string {
 
 /** The writer's first prompt, for launchParticipant: its notes, and the input this session decides. */
 export function writerLaunchText(db: DB, p: ParticipantRow): string {
-  const client = writerClient(db, p)!;
+  const client = writerWorkspace(db, p)!;
   const i = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id LIMIT 1", client);
   const initiatives = all<{ id: string; name: string }>(db, "SELECT id, name FROM initiatives WHERE client = ? AND lifecycle = 'active' ORDER BY created_at, id", client)
     .map((x) => ({ ...x, repos: all<{ path: string }>(db, 'SELECT path FROM repos WHERE initiative_id = ? ORDER BY path', x.id).map((r) => r.path) }));
@@ -1239,10 +1239,10 @@ function readBriefDoc(path: string): { text: string; cut: boolean } | { problem:
   }
 }
 
-/** The repositories the writer's launch reads without asking: its client's. Codex reads them anyway; Claude Code gets Read rules. */
+/** The repositories the writer's launch reads without asking: its workspace's. Codex reads them anyway; Claude Code gets Read rules. */
 export function writerReadDirs(db: DB, p: ParticipantRow): string[] {
-  const client = writerClient(db, p);
-  return client ? [...clientRepos(db, client)].sort() : [];
+  const client = writerWorkspace(db, p);
+  return client ? [...workspaceRepos(db, client)].sort() : [];
 }
 
 // ---------------------------------------------------------------- the developer's view and commands
@@ -1286,8 +1286,8 @@ export function writerStatusLines(c: Ctx, client: string): string[] {
   const db = c.db;
   const s = writerSettings(db, client);
   const on = writerOn(db, client);
-  const out = [`Writer for client ${client}: ${s.harness}-writer on ${s.harness}${s.model ? ` (model ${s.model})` : ''}, one session at most; ` +
-    (on ? 'on' : `off (to turn it on: callboard pref set --client ${client} writer on)`)];
+  const out = [`Writer for workspace ${client}: ${s.harness}-writer on ${s.harness}${s.model ? ` (model ${s.model})` : ''}, one session at most; ` +
+    (on ? 'on' : `off (to turn it on: callboard pref set --workspace ${client} writer on)`)];
   const prof = resolveProfile(db, client, s.harness);
   if (!prof.ok) out.push(`  cannot start: ${prof.problem}`);
   out.push(`  session: ${sessionLine(c, client)}`);
@@ -1303,9 +1303,9 @@ export function writerStatusLines(c: Ctx, client: string): string[] {
   }
   const notes = writerNotes(db, client).length;
   const changes = one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM writer_memory_log WHERE client = ?', client)!.n;
-  out.push(`  memory: ${plural(notes, 'note')}, ${plural(changes, 'change')} (callboard writer memory --client ${client} [--log])`);
+  out.push(`  memory: ${plural(notes, 'note')}, ${plural(changes, 'change')} (callboard writer memory --workspace ${client} [--log])`);
   const tracked = trackedOf(db, client, true);
-  out.push(tracked.length ? '  tracks for drift:' : '  tracks for drift: nothing yet; each repository where a task of this client merges is tracked from then on (or: callboard writer track <repo>)');
+  out.push(tracked.length ? '  tracks for drift:' : '  tracks for drift: nothing yet; each repository where a task of this workspace merges is tracked from then on (or: callboard writer track <repo>)');
   for (const r of tracked) {
     const why = r.untracked_at ? `untracked by you ${ago(r.untracked_at)} (callboard writer track ${r.repo} to track it again)`
       : r.why === 'merged' ? `since ${r.task_id}'s PR merged there` : 'you added it';
@@ -1391,7 +1391,7 @@ export function writerItems(c: Ctx, client?: string): { key: string; kind: strin
       const where = p!.adapter_ref ? `, or reply in ${c.adapter.attachCommand(p!.adapter_ref)} then: callboard answered Q${qn.id}` : '';
       out.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: ini, task: ids.task, at: qn.created_at, participant: p!.id,
-        text: `Q${qn.id} from the writer ${p!.agent_name} for client ${cl}, about the docs: ${qn.text}`, brief: `Q${qn.id} from the writer of ${cl}; the question is in callboard attention`,
+        text: `Q${qn.id} from the writer ${p!.agent_name} for workspace ${cl}, about the docs: ${qn.text}`, brief: `Q${qn.id} from the writer of ${cl}; the question is in callboard attention`,
         action: `callboard answer Q${qn.id} "<answer>"${where}`,
       });
     }
@@ -1399,14 +1399,14 @@ export function writerItems(c: Ctx, client?: string): { key: string; kind: strin
       out.push({
         key: `writer-failed:${inputId(i.id)}`, kind: 'writer-failed', initiative: ini, task: ids.task, at: i.decided_at ?? i.created_at, participant: p?.id,
         text: `The writer of ${cl} could not decide ${inputView(db, i).line.replace(/: failed: .*$/, '')}: ${i.reason}.`,
-        action: `callboard writer retry ${inputId(i.id)}; or leave it: callboard writer status --client ${cl} lists it`,
+        action: `callboard writer retry ${inputId(i.id)}; or leave it: callboard writer status --workspace ${cl} lists it`,
       });
     }
     for (const r of all<WriterRepoRow>(db, 'SELECT * FROM writer_repos WHERE client = ? AND untracked_at IS NULL AND result LIKE ? ORDER BY repo', cl, `${CONFLICT_PREFIX}%`)) {
       out.push({
         key: `writer-repo:${cl}:${r.repo}`, kind: 'writer-repo', initiative: ini, task: ids.task, at: r.checked_at, participant: p?.id,
         text: `The writer of ${cl} tracks ${r.repo}, but ${r.result!.slice(CONFLICT_PREFIX.length)}: Callboard checks nothing there for it, and its session does not read it.`,
-        action: `callboard writer untrack ${r.repo} --client ${cl}; or, if it is ${cl}'s, take it out of the other client's work`,
+        action: `callboard writer untrack ${r.repo} --workspace ${cl}; or, if it is ${cl}'s, take it out of the other workspace's work`,
       });
     }
     const w = one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working' ORDER BY id LIMIT 1", cl);
@@ -1414,7 +1414,7 @@ export function writerItems(c: Ctx, client?: string): { key: string; kind: strin
       out.push({
         key: `writer-waiting:${inputId(w.id)}`, kind: 'writer-waiting', initiative: ini, task: ids.task, at: w.started_at, participant: p?.id,
         text: `The writer of ${cl} has worked on ${inputId(w.id)} since ${ago(w.started_at)}${w.reason ? `: ${w.reason}` : ''}.`,
-        action: `see it: callboard writer status --client ${cl}; to start it over: callboard writer restart --client ${cl}`,
+        action: `see it: callboard writer status --workspace ${cl}; to start it over: callboard writer restart --workspace ${cl}`,
       });
     }
   }

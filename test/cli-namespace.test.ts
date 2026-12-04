@@ -1,7 +1,7 @@
 // Namespaced lanes, the checks that need no bubblewrap and start no session:
 // the lanes.* preferences refuse what a lane must not see, plan shows a
 // lane's harness flags, a signal or a derive from a lane's spool is held to
-// its client, and a lane's status-line figures count only its own launches.
+// its workspace, and a lane's status-line figures count only its own launches.
 // What runs in bwrap, and every session in a lane, is in
 // test/e2e-namespace.test.ts.
 import { test } from 'node:test';
@@ -32,50 +32,50 @@ function gitRepo(e: Env, name: string): string {
   return dir;
 }
 
-/** Two clients: iop (in the test's repo) and customer (in a repository of its own), with customer's lane on. */
-function twoClients(t: Cleanup): { e: Env; custRepo: string; custProfile: string; iopProfile: string } {
+/** Two workspaces: iop (in the test's repo) and customer (in a repository of its own), with customer's lane on. */
+function twoWorkspaces(t: Cleanup): { e: Env; custRepo: string; custProfile: string; iopProfile: string } {
   const e = setup(t);
   const custRepo = gitRepo(e, 'customer-repo');
   const iopProfile = e.profile('iop');
   const custProfile = e.profile('customer', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   writeFileSync(join(iopProfile, 'iop-login.json'), 'IOP-PROFILE-SECRET\n');
-  e.cb('client', 'set', 'iop', '--fake', iopProfile);
-  e.cb('client', 'set', 'customer', '--fake', custProfile);
-  e.cb('initiative', 'add', 'iopwork', '--client', 'iop', '--name', 'Iop Work', '--repo', e.repo, '--delivery', 'off');
-  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Work', '--repo', custRepo, '--delivery', 'off');
+  e.cb('workspace', 'set', 'iop', '--fake', iopProfile);
+  e.cb('workspace', 'set', 'customer', '--fake', custProfile);
+  e.cb('initiative', 'add', 'iopwork', '--workspace', 'iop', '--name', 'Iop Work', '--repo', e.repo, '--delivery', 'off');
+  e.cb('initiative', 'add', 'custwork', '--workspace', 'customer', '--name', 'Customer Work', '--repo', custRepo, '--delivery', 'off');
   e.cb('task', 'add', 'iopwork', '--repo', e.repo, '--branch', 'feat/iop', '--title', 'Iop task', '--brief', 'Write the draft.');
   e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust', '--title', 'Customer task', '--brief', 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
-  e.cb('pref', 'set', '--client', 'customer', 'lanes.enabled', 'on');
+  e.cb('pref', 'set', '--workspace', 'customer', 'lanes.enabled', 'on');
   // Each lane's scratch goes under the test's directory, not /var/tmp.
   e.cb('pref', 'set', 'lanes.scratch', join(e.dir, 'scratch'));
   return { e, custRepo, custProfile, iopProfile };
 }
 
 test('lanes.scratch refuses a directory lanes see: a system directory, a repository, a shared path, or one holding your home', (t) => {
-  const { e, custRepo } = twoClients(t);
+  const { e, custRepo } = twoWorkspaces(t);
   const refused = (dir: string, why: RegExp) => {
     const r = e.cbRaw({}, 'pref', 'set', 'lanes.scratch', dir);
     assert.notEqual(r.status, 0, `${dir}: ${r.out}`);
     assert.match(r.out, why, dir);
   };
   refused('/usr/local/scratch', /system directory every lane sees/);
-  refused(join(custRepo, 'scratch'), /inside client customer's repository/);
+  refused(join(custRepo, 'scratch'), /inside workspace customer's repository/);
   refused(join(e.home, 'scratch'), /inside Callboard's home/);
   refused('/home', /holds it/);
   const shared = join(e.dir, 'shared');
   mkdirSync(shared);
   e.cb('pref', 'set', 'lanes.shared', shared);
   refused(join(shared, 'scratch'), /inside a path every lane sees \(lanes\.shared\)/);
-  assert.match(e.cbRaw({}, 'pref', 'set', '--client', 'customer', 'lanes.scratch', join(e.dir, 'x')).out, /set only on a global layer/);
+  assert.match(e.cbRaw({}, 'pref', 'set', '--workspace', 'customer', 'lanes.scratch', join(e.dir, 'x')).out, /set only on a global layer/);
 });
 
 test('plan shows a lane\'s harness flags as the launch sets them: Codex in full access and Claude Code with its sandbox off, approval prompts kept', { skip: noBwrap }, (t) => {
-  const { e } = twoClients(t);
+  const { e } = twoWorkspaces(t);
   for (const h of ['codex', 'claude']) {
     const dir = join(e.dir, `${h}-profile`);
     mkdirSync(dir);
-    e.cb('client', 'set', 'customer', `--${h}`, dir);
+    e.cb('workspace', 'set', 'customer', `--${h}`, dir);
   }
   e.cb('template', 'set', 'mixed', '--author', 'codex', '--author-permission', 'workspace-write/on-request', '--reviewer', 'claude');
   e.cb('plan', 'custwork.1', '--template', 'mixed');
@@ -86,8 +86,8 @@ test('plan shows a lane\'s harness flags as the launch sets them: Codex in full 
   for (const l of [claudeCmd!, claudeLane!]) assert.match(l, /<hook settings; sandbox off>/);
 });
 
-test('a signal in a lane\'s spool directory that names another client\'s task is rejected, whatever it claims', (t) => {
-  const { e } = twoClients(t);
+test('a signal in a lane\'s spool directory that names another workspace\'s task is rejected, whatever it claims', (t) => {
+  const { e } = twoWorkspaces(t);
   e.cb('plan', 'iopwork.1', '--template', 'fakepair');
   const dir = join(e.home, 'spool', 'customer');
   mkdirSync(dir, { recursive: true });
@@ -99,15 +99,15 @@ test('a signal in a lane\'s spool directory that names another client\'s task is
   assert.deepEqual(rows(e, 'SELECT 1 FROM questions'), []);
   const reasons = rows<{ reason: string }>(e, 'SELECT reason FROM rejected_signals ORDER BY id').map((r) => r.reason);
   assert.deepEqual(reasons, [
-    "a ask signal from client customer's lane names task iopwork.1, which is not client customer's; a lane sends signals only for its own client",
-    "a ask signal from client customer's lane names participant iopwork.1.author, which is not client customer's; a lane sends signals only for its own client",
-    'a ask signal in spool directory nobody, which belongs to no client',
+    "a ask signal from workspace customer's lane names task iopwork.1, which is not workspace customer's; a lane sends signals only for its own workspace",
+    "a ask signal from workspace customer's lane names participant iopwork.1.author, which is not workspace customer's; a lane sends signals only for its own workspace",
+    'a ask signal in spool directory nobody, which belongs to no workspace',
   ]);
   assert.deepEqual(readdirSync(dir), []);
 });
 
-test('a derive from a lane into a repository that is not its client\'s waits for the developer, naming the client that owns it', (t) => {
-  const { e, custRepo } = twoClients(t);
+test('a derive from a lane into a repository that is not its workspace\'s waits for the developer, naming the workspace that owns it', (t) => {
+  const { e, custRepo } = twoWorkspaces(t);
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   // Delivery stays off, so nothing starts; the lane's reason comes before the others.
   const dir = join(e.home, 'spool', 'customer');
@@ -122,15 +122,15 @@ test('a derive from a lane into a repository that is not its client\'s waits for
   const dvs = rows<{ repo: string; status: string; reason: string | null }>(e, 'SELECT repo, status, reason FROM derivations ORDER BY id');
   assert.equal(dvs.length, 3, JSON.stringify(rows(e, 'SELECT reason FROM rejected_signals')));
   assert.equal(dvs[0]!.status, 'proposed');
-  assert.match(dvs[0]!.reason!, /^this derive came from client customer's lane, and .* is client iop's repository: starting it would bind that repository into the lane$/);
+  assert.match(dvs[0]!.reason!, /^this derive came from workspace customer's lane, and .* is workspace iop's repository: starting it would bind that repository into the lane$/);
   assert.equal(dvs[1]!.status, 'proposed');
-  assert.match(dvs[1]!.reason!, /is not one of client customer's repositories: starting it would bind .* into the lane/);
+  assert.match(dvs[1]!.reason!, /is not one of workspace customer's repositories: starting it would bind .* into the lane/);
   // Its own repository is judged as before.
   assert.match(dvs[2]!.reason!, /^custwork is in shadow mode/);
 });
 
-test('a lane\'s status-line figures count only for its own client\'s launches', (t) => {
-  const { e } = twoClients(t);
+test('a lane\'s status-line figures count only for its own workspace\'s launches', (t) => {
+  const { e } = twoWorkspaces(t);
   e.cb('plan', 'iopwork.1', '--template', 'fakepair');
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   const w = new DatabaseSync(join(e.home, 'callboard.db'), { timeout: 5000 });
@@ -152,8 +152,8 @@ test('a lane\'s status-line figures count only for its own client\'s launches', 
   assert.deepEqual(readStatus(w, 902), { at: '2026-01-01T00:00:00Z', cost: 2 });
 });
 
-test('lanes.shared and lanes.paths refuse the home directory, Callboard\'s home, and other clients\' repositories and profiles', (t) => {
-  const { e, custRepo, iopProfile } = twoClients(t);
+test('lanes.shared and lanes.paths refuse the home directory, Callboard\'s home, and other workspaces\' repositories and profiles', (t) => {
+  const { e, custRepo, iopProfile } = twoWorkspaces(t);
   const refused = (args: string[], re: RegExp) => {
     const r = e.cbRaw({}, 'pref', 'set', ...args);
     assert.equal(r.status, 2, r.out);
@@ -162,30 +162,30 @@ test('lanes.shared and lanes.paths refuse the home directory, Callboard\'s home,
   refused(['lanes.shared', '~'], /is your home directory/);
   refused(['lanes.shared', e.home], /is inside Callboard's home/);
   refused(['lanes.shared', e.dir], /holds Callboard's home/);
-  refused(['lanes.shared', custRepo], /is inside client customer's repository/);
-  refused(['lanes.shared', `/usr/share,${iopProfile}`], /is inside client iop's fake profile/);
-  refused(['--client', 'customer', 'lanes.paths', e.repo], /is inside client iop's repository/);
+  refused(['lanes.shared', custRepo], /is inside workspace customer's repository/);
+  refused(['lanes.shared', `/usr/share,${iopProfile}`], /is inside workspace iop's fake profile/);
+  refused(['--workspace', 'customer', 'lanes.paths', e.repo], /is inside workspace iop's repository/);
   // A link is judged where it leads, as bwrap would follow it.
   const alias = join(e.dir, 'shared-alias');
   symlinkSync(e.home, alias);
   refused(['lanes.shared', alias], new RegExp(`${alias} is a link to ${e.home}; .* is inside Callboard's home`));
   const toIop = join(e.dir, 'iop-alias');
   symlinkSync(iopProfile, toIop);
-  refused(['--client', 'customer', 'lanes.paths', toIop], /is a link to .*; .* is inside client iop's fake profile/);
-  refused(['--client', 'customer', 'lanes.shared', '/usr/share'], /set only on a global layer/);
-  refused(['lanes.paths', '/usr/share'], /set only on a client layer/);
-  refused(['lanes.enabled', 'on'], /set only on a client layer/);
-  // A client's own repository may go in its own paths; another's may not.
-  assert.match(e.cb('pref', 'set', '--client', 'customer', 'lanes.paths', `${custRepo}:rw`), /lanes\.paths set on client customer/);
+  refused(['--workspace', 'customer', 'lanes.paths', toIop], /is a link to .*; .* is inside workspace iop's fake profile/);
+  refused(['--workspace', 'customer', 'lanes.shared', '/usr/share'], /set only on a global layer/);
+  refused(['lanes.paths', '/usr/share'], /set only on a workspace layer/);
+  refused(['lanes.enabled', 'on'], /set only on a workspace layer/);
+  // A workspace's own repository may go in its own paths; another's may not.
+  assert.match(e.cb('pref', 'set', '--workspace', 'customer', 'lanes.paths', `${custRepo}:rw`), /lanes\.paths set on workspace customer/);
   // A profile the developer's own sessions use outside lanes is named in lanes show.
   const codexHome = join(e.dir, 'codex-default');
   mkdirSync(codexHome);
-  e.cb('client', 'set', 'customer', '--codex', codexHome);
+  e.cb('workspace', 'set', 'customer', '--codex', codexHome);
   assert.match(e.cbRaw({ CODEX_HOME: codexHome }, 'lanes', 'show', 'customer').out,
     /Warning: profile .*codex-default is the default codex profile, which your own sessions outside lanes use too: this lane can read the transcripts and memory of every project in it/);
   assert.doesNotMatch(e.cb('lanes', 'show', 'customer'), /default codex profile/);
   // lanes.env values never reach the event log.
-  e.cb('pref', 'set', '--client', 'customer', 'lanes.env', 'API_TOKEN=hunter2');
+  e.cb('pref', 'set', '--workspace', 'customer', 'lanes.env', 'API_TOKEN=hunter2');
   assert.deepEqual(rows(e, "SELECT 1 FROM events WHERE detail LIKE '%hunter2%'"), []);
-  assert.match(e.cb('pref', 'show', '--client', 'customer'), /lanes\.env +API_TOKEN=hunter2/);
+  assert.match(e.cb('pref', 'show', '--workspace', 'customer'), /lanes\.env +API_TOKEN=hunter2/);
 });

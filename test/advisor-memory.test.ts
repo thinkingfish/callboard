@@ -1,7 +1,7 @@
-// The client's one memory, written by its memory-maker alone: advisor
+// The workspace's one memory, written by its memory-maker alone: advisor
 // sessions propose changes, and the memory-maker settles each, in order,
 // applied by a change that cites it or declined; a note that rests on the
-// developer's words changes only with theirs; and each client's memory,
+// developer's words changes only with theirs; and each workspace's memory,
 // proposals, and memory-maker are its own. No tmux: the rows a pool of two
 // advisor sessions and a memory-maker leave, written directly, and the
 // signals ingested as the watcher ingests them.
@@ -116,7 +116,7 @@ test("the developer's correction wins over an advisor's inference: a note restin
   // The advisor inferred it; the developer corrected it later: in order, theirs is the note.
   propose(c, A1, { note_kind: 'understands', topic: 'scheduler', text: 'Knows the scheduler well.' });
   // A proposal names a note that exists.
-  assert.throws(() => propose(c, A2, { note_kind: 'understands', topic: 'x', text: 'y', replaces: 'N1', developer: "I've never read the scheduler code" }), /client acme has no note N1/);
+  assert.throws(() => propose(c, A2, { note_kind: 'understands', topic: 'x', text: 'y', replaces: 'N1', developer: "I've never read the scheduler code" }), /workspace acme has no note N1/);
   give(db);
   remember(c, 'P1', { note_kind: 'understands', topic: 'scheduler', text: 'Knows the scheduler well.' });
   propose(c, A2, { note_kind: 'understands', topic: 'scheduler', text: 'Has not read the scheduler.', replaces: 'N1', developer: "I've never read the scheduler code" });
@@ -145,21 +145,21 @@ test("the developer's correction wins over an advisor's inference: a note restin
   assert.match(memoryText(db, 'acme', false), /^What the advisor for acme remembers/);
 });
 
-test('only the memory-maker writes, only what it was given; advisors only propose; each client keeps its own', (t) => {
+test('only the memory-maker writes, only what it was given; advisors only propose; each workspace keeps its own', (t) => {
   const { db, c } = pool(t);
   propose(c, A1, { text: 'Asks about limits.' });
   assert.throws(() => ingestMemory(c, { participant: A1, action: 'remember', for: 'P1', note_kind: 'asks', topic: 'x', text: 'y', at: at() }),
     /only the memory-maker writes the memory; propose the change instead: callboard advisor propose/);
   assert.throws(() => ingestPropose(c, { participant: MM, note_kind: 'asks', topic: 'x', text: 'y', because: 'z', at: at() }), /you are the memory-maker/);
-  assert.throws(() => ingestPropose(c, { participant: 'demo.1.author', note_kind: 'asks', topic: 'x', text: 'y', because: 'z' }), /comes only from a client's advisor/);
+  assert.throws(() => ingestPropose(c, { participant: 'demo.1.author', note_kind: 'asks', topic: 'x', text: 'y', because: 'z' }), /comes only from a workspace's advisor/);
   // Not given to it yet: Callboard gives proposals in batches, each time the memory-maker's turn is over.
   assert.throws(() => remember(c, 'P1', { text: 'Asks about limits.' }), /P1 was not given to you/);
   give(db);
-  // Another client's memory-maker cannot touch it, nor its advisors acme's notes.
-  assert.throws(() => ingestMemory(c, { participant: 'advisor-beta-memory.advisor', action: 'remember', for: 'P1', note_kind: 'asks', topic: 'x', text: 'y', at: at() }), /client beta has no proposal P1/);
+  // Another workspace's memory-maker cannot touch it, nor its advisors acme's notes.
+  assert.throws(() => ingestMemory(c, { participant: 'advisor-beta-memory.advisor', action: 'remember', for: 'P1', note_kind: 'asks', topic: 'x', text: 'y', at: at() }), /workspace beta has no proposal P1/);
   remember(c, 'P1', { text: 'Asks about limits.' });
-  assert.throws(() => propose(c, 'advisor-beta.advisor', { forget: 'N1' }), /client beta has no note N1/);
-  assert.throws(() => propose(c, 'advisor-beta.advisor', { text: 'x', task: 'demo.1' }), /demo\.1 is not a task of client beta/);
+  assert.throws(() => propose(c, 'advisor-beta.advisor', { forget: 'N1' }), /workspace beta has no note N1/);
+  assert.throws(() => propose(c, 'advisor-beta.advisor', { text: 'x', task: 'demo.1' }), /demo\.1 is not a task of workspace beta/);
   propose(c, 'advisor-beta.advisor', { text: 'Asks about uptime.' });
   give(db, 4, 'beta');
   ingestMemory(c, { participant: 'advisor-beta-memory.advisor', action: 'remember', for: 'P2', note_kind: 'asks', topic: 'uptime', text: 'Asks about uptime.', at: at() });
@@ -192,7 +192,7 @@ test('a memory signal the watcher reads again after a crash does nothing again; 
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM advisor_memory_signals').get() as { n: number }).n, 5);
 });
 
-test("a seat whose ID is another client's is never this client's: client gamma's memory-maker is not client gamma-memory's first advisor", (t) => {
+test("a seat whose ID is another workspace's is never this workspace's: workspace gamma's memory-maker is not workspace gamma-memory's first advisor", (t) => {
   const { db, c } = pool(t);
   for (const client of ['gamma', 'gamma-memory']) {
     run(db, 'INSERT INTO clients (name) VALUES (?)', client);
@@ -205,7 +205,7 @@ test("a seat whose ID is another client's is never this client's: client gamma's
   run(db, "INSERT INTO advisor_sessions (participant, client, task_id, item, assigned_at, launch_id) VALUES ('advisor-gamma-memory.advisor', 'gamma-memory', NULL, 'standby', ?, 9)", T0);
   assert.equal(advisorOf(db, 'gamma-memory')?.id, 'advisor-gamma-memory.advisor');
   assert.equal(memoryMakerOf(db, 'gamma'), undefined);
-  // So is beta's memory-maker not client beta-memory's first advisor.
+  // So is beta's memory-maker not workspace beta-memory's first advisor.
   run(db, 'INSERT INTO clients (name) VALUES (?)', 'beta-memory');
   run(db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-beta-memory', 'x', 'beta-memory', 'advisor', ?)", T0);
   assert.equal(advisorOf(db, 'beta-memory'), undefined);
@@ -260,7 +260,7 @@ test('lowering advisor.max-sessions below a mixed pool ends the standby session 
   assert.match(statusLines(c, 'acme').join('\n'), /pool: 2 serving, 0 on standby, of 2\n/);
 });
 
-test('lowered below its pool, with the work in a later slot, a client starts no fresh session in the slot standby left: the question waits', (t) => {
+test('lowered below its pool, with the work in a later slot, a workspace starts no fresh session in the slot standby left: the question waits', (t) => {
   const { db } = pool(t);
   // acme: slot 1 waits on standby; slot 2 answers the developer's question about idea I2.
   run(db, "DELETE FROM briefings WHERE advisor = 'advisor-acme.advisor'");
@@ -281,7 +281,7 @@ test('lowered below its pool, with the work in a later slot, a client starts no 
   assert.equal(q.latestLaunch(db, A2)!.status, 'confirmed');
 });
 
-test("a client in its lane keeps no standby: a standby session's lane is fixed at its start and would not hold a later checkout", (t) => {
+test("a workspace in its lane keeps no standby: a standby session's lane is fixed at its start and would not hold a later checkout", (t) => {
   const { db } = pool(t);
   run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-acme-3', 'advisor-acme', '/h', 'advisor-acme-3', '', '', ?)", T0);
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme-3.advisor', 'advisor-acme-3', 'advisor', 'fake', '/h', 'fake-advisor-acme-3', 'running')");
@@ -292,7 +292,7 @@ test("a client in its lane keeps no standby: a standby session's lane is fixed a
   setPref(db, { layer: 'client', scope: 'acme' }, 'lanes.enabled', 'on');
   driveAdvisor(c, 'acme');
   assert.equal(q.latestLaunch(db, 'advisor-acme-3.advisor')!.status, 'ended', 'the standby session goes, before any work takes it');
-  assert.match((db.prepare("SELECT detail FROM events WHERE kind = 'advisor-standby-retired'").get() as { detail: string }).detail, /which a client in its lane does not keep/);
+  assert.match((db.prepare("SELECT detail FROM events WHERE kind = 'advisor-standby-retired'").get() as { detail: string }).detail, /which a workspace in its lane does not keep/);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM advisor_sessions WHERE item = 'standby'").get()!['n'], 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM launches WHERE participant_id = 'advisor-acme-3.advisor'").get()!['n'], 1, 'and none is started to refill it');
   assert.match(statusLines(c, 'acme').join('\n'), /none kept on standby in its lane, so each briefing or question starts a session/);
@@ -327,7 +327,7 @@ test("the agents view's pane for each advisor session: one serving a task or ite
   assert.deepEqual([mm.notes, mm.changeCount, mm.waiting.length, mm.changes.length], [1, 1, 1, 1]);
   assert.match(mm.waiting[0]!, /^P2, from fake-advisor-acme's own inference, writing briefing B1: add asks \[retries\] Asks about retries\. Because: advisor-acme\.advisor learned it$/);
   assert.match(mm.changes[0]!, /^.* ago: N1 added: asks \[retries\] Asks about limits\. Because: /);
-  // Another client's memory-maker shows its own.
+  // Another workspace's memory-maker shows its own.
   const beta = advisorStanding(c, p('advisor-beta-memory.advisor'));
   assert.deepEqual(beta?.kind === 'memory-maker' ? [beta.client, beta.waiting.length, beta.changeCount] : null, ['beta', 0, 0]);
   // A session that exited while its launch keeps its last status serves nothing: no pane, and no label that says it serves.

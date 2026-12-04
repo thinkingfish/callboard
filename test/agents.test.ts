@@ -182,7 +182,7 @@ test('background work: a shell the harness runs a command in, or a command with 
   assert.equal(commandOf(`x && eval 'grep '"'"'a b'"'"' f' \\< /dev/null && pwd -P`), "grep 'a b' f");
 });
 
-test('the agents view: each session\'s type, state, context, and tokens; each profile of the client with its windows and Callboard\'s share', (t) => {
+test('the agents view: each session\'s type, state, context, and tokens; each profile of the workspace with its windows and Callboard\'s share', (t) => {
   const dir = tempDir(t);
   let now = Date.parse('2026-11-30T12:00:00Z');
   useClockSource({ nowMs: () => now, sleep: () => {} });
@@ -234,7 +234,7 @@ test('the agents view: each session\'s type, state, context, and tokens; each pr
 
   collectUsage(c);
   const v = agentsView(c, { client: 'acme' });
-  assert.deepEqual(v.sessions.map((r) => r.id), ['a.1.author', 'a.1.reviewer'], 'only the client\'s sessions');
+  assert.deepEqual(v.sessions.map((r) => r.id), ['a.1.author', 'a.1.reviewer'], 'only the workspace\'s sessions');
   const [author, reviewer] = v.sessions;
   assert.deepEqual([author!.harness, author!.model, author!.effort, author!.profile], ['claude', 'claude-opus-5-5', 'xhigh', profileName(claude)], 'the transcript\'s live effort over the profile\'s');
   assert.deepEqual(author!.context, { used: 42005, window: 200_000, assumed: true, pct: 21 }, 'no status line yet: the window is assumed');
@@ -242,7 +242,7 @@ test('the agents view: each session\'s type, state, context, and tokens; each pr
   assert.equal(author!.stateText, 'running/idle');
   assert.deepEqual([reviewer!.model, reviewer!.effort, reviewer!.context.window, reviewer!.context.used, reviewer!.stateText], ['gpt-6-astra', 'high', 258400, 44000, 'running/working']);
 
-  assert.deepEqual(v.profiles.map((p) => [p.harness, p.profile]), [['claude', profileName(claude)], ['codex', profileName(codex)]], 'no other client\'s profile');
+  assert.deepEqual(v.profiles.map((p) => [p.harness, p.profile]), [['claude', profileName(claude)], ['codex', profileName(codex)]], 'no other workspace\'s profile');
   const [pc, px] = v.profiles;
   assert.match(pc!.source, /^measured by Callboard, not the provider's quota/);
   assert.deepEqual(pc!.windows.map((w) => [w.label, w.share.total]), [['last 5 hours', 74157], ['last 7 days', 74157]]);
@@ -264,7 +264,7 @@ test('the agents view: each session\'s type, state, context, and tokens; each pr
   assert.match(text, /type {5}claude · claude-opus-5-5 · effort xhigh · /);
   assert.match(text, /context {2}░{10} 42k of 1M \(4%\) · 74k tokens used in the session/);
   assert.match(text, /5-hour: ████░░░░░░ 42% used, resets in 1h 00m; Callboard's sessions used 74k tokens \(a\.1 74k\)/);
-  assert.doesNotMatch(text, /o\.1|claude-other/, 'another client\'s session and profile stay out');
+  assert.doesNotMatch(text, /o\.1|claude-other/, 'another workspace\'s session and profile stay out');
   assert.deepEqual(filterRows(v.sessions, { state: 'working' }).map((r) => r.id), ['a.1.reviewer']);
   assert.deepEqual(filterRows(v.sessions, { profile: codex }).map((r) => r.id), ['a.1.reviewer']);
   assert.deepEqual(filterRows(v.sessions, { sort: 'context' }).map((r) => r.id), ['a.1.author', 'a.1.reviewer']);

@@ -1,6 +1,6 @@
 // callboard console's server, with no session running: the token, Host, and
 // Origin rules; a board build that does not finish, which holds up no
-// request; GET /api/board alone; the --client filter; delegated items, the
+// request; GET /api/board alone; the --workspace filter; delegated items, the
 // relays of shadow mode, the approval dialog's diff, the new-task form, the
 // repositories view, and the advisor beside what you read; watch --console,
 // and a restarted console's URL. No browser: the endpoints are tested over
@@ -325,17 +325,17 @@ test('a script that only asks GET /api/board sees a change outside the database 
   assert.equal(await remotes(), 'example.org/new');
 });
 
-test('with --client, nothing about another client reaches the page', async (t) => {
+test('with --workspace, nothing about another workspace reaches the page', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--workspace', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
   e.cb('task', 'add', 'hush', '--repo', e.repo, '--branch', 'hush-branch', '--title', 'Hush title');
   e.cb('plan', 'hush.1', '--template', 'fakepair');
   e.cb('ask', '--task', 'hush.1', '--as', 'fake-author', 'Hush question?');
   e.cb('plan', 'demo.1', '--template', 'fakepair');
   tick(e);
-  // A call by each client's author, as the watcher keeps them (written directly here).
+  // A call by each workspace's author, as the watcher keeps them (written directly here).
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
   for (const [n, task, model] of [[901, 'demo.1', 'claude-opus-5-5'], [902, 'hush.1', 'hush-model']] as const) {
     db.prepare("INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (?, ?, 'ended', 'r', '2026-11-30T10:00:00.000Z')").run(n, `${task}.author`);
@@ -344,10 +344,10 @@ test('with --client, nothing about another client reaches the page', async (t) =
   db.close();
 
   const all = await startConsole(e, 'console');
-  const usage = JSON.parse((await http(all, 'GET', '/api/usage?by=client&by=model&since=all')).body) as { usage: { estimate: boolean; rows: { keys: string[] }[] } };
+  const usage = JSON.parse((await http(all, 'GET', '/api/usage?by=workspace&by=model&since=all')).body) as { usage: { estimate: boolean; rows: { keys: string[] }[] } };
   assert.equal(usage.usage.estimate, true);
-  assert.deepEqual(usage.usage.rows.map((r) => r.keys), [['acme'], ['acme', 'claude-opus-5-5'], ['globex'], ['globex', 'hush-model']], 'every client\'s usage without --client');
-  const pv = JSON.parse((await http(all, 'GET', '/api/usage?rows=client&cols=model&measure=calls&where=client%3Dacme&since=all')).body) as { usage: { colKeys: string[]; rows: { keys: string[]; cells: { calls: number }[] }[] } };
+  assert.deepEqual(usage.usage.rows.map((r) => r.keys), [['acme'], ['acme', 'claude-opus-5-5'], ['globex'], ['globex', 'hush-model']], 'every workspace\'s usage without --workspace');
+  const pv = JSON.parse((await http(all, 'GET', '/api/usage?rows=workspace&cols=model&measure=calls&where=workspace%3Dacme&since=all')).body) as { usage: { colKeys: string[]; rows: { keys: string[]; cells: { calls: number }[] }[] } };
   assert.deepEqual([pv.usage.colKeys, pv.usage.rows.map((r) => [r.keys, r.cells.map((c) => c.calls)])], [['claude-opus-5-5'], [[['acme'], [1]]]], 'a pivot, filtered');
   assert.equal((await http(all, 'GET', '/api/usage?rows=task&measure=money')).status, 400);
   assert.equal((await http(all, 'GET', '/api/usage?rows=task&measure=coverage')).status, 400, 'coverage needs a skill');
@@ -355,9 +355,9 @@ test('with --client, nothing about another client reaches the page', async (t) =
   assert.equal((await http(all, 'GET', '/api/usage?by=size')).status, 400);
   assert.equal((await http(all, 'GET', '/api/usage?by=task&since=yesterday')).status, 400);
   const everything = (await http(all, 'GET', '/api/board')).body;
-  assert.match(everything, /hush\.1/, 'without --client the console shows every client');
+  assert.match(everything, /hush\.1/, 'without --workspace the console shows every workspace');
 
-  const c = await startConsole(e, 'console', '--client', 'acme');
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
   const board = (await http(c, 'GET', '/api/board')).body;
   for (const secret of ['hush', 'Hush', 'globex']) assert.ok(!board.includes(secret), `the board names ${secret}`);
   const mine = (await http(c, 'GET', '/api/usage?by=task&by=model&since=all')).body;
@@ -368,23 +368,23 @@ test('with --client, nothing about another client reaches the page', async (t) =
   sse.close();
   assert.ok(!JSON.stringify(pushed).includes('hush'));
 
-  // Acting on another client's task looks the same as acting on no task at all.
+  // Acting on another workspace's task looks the same as acting on no task at all.
   const theirs = await action(c, 'ack', ['hush.1']);
   const none = await action(c, 'ack', ['nope.9']);
   assert.equal(theirs.status, 404);
-  assert.equal(theirs.error, 'no task hush.1 for client acme');
-  assert.equal(none.error, 'no task nope.9 for client acme');
+  assert.equal(theirs.error, 'no task hush.1 for workspace acme');
+  assert.equal(none.error, 'no task nope.9 for workspace acme');
   assert.equal((await action(c, 'answer', ['Q1', 'leak?'])).status, 404);
   assert.equal(rows<{ status: string }>(e, 'SELECT status FROM questions WHERE id = 1')[0]!.status, 'open');
   const screen = await http(c, 'GET', '/api/screen?participant=hush.1.author');
   assert.equal(screen.status, 404);
 });
 
-test('delegated items reach the page with their notes, and take takes one back, only within --client', async (t) => {
+test('delegated items reach the page with their notes, and take takes one back, only within --workspace', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--workspace', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/a', '--title', 'Task A');
   e.git('branch', 'feat/a');
   e.cb('assign', 'demo.2', '--role', 'reviewer', '--agent', 'rev-demo', '--harness', 'codex', '--profile', e.dir);
@@ -394,13 +394,13 @@ test('delegated items reach the page with their notes, and take takes one back, 
   tick(e);
   e.cb('note', 'demo.2', 'drafting the PR body', '--as', 'lead');
 
-  // Another client's console cannot take it back, by task or by item, and cannot tell it exists.
-  const other = await startConsole(e, 'console', '--client', 'globex');
-  assert.equal((await action(other, 'take', ['demo.2'])).error, 'no task demo.2 for client globex');
-  assert.equal((await action(other, 'take', ['converged:demo.2:1'])).error, 'no attention item converged:demo.2:1 for client globex');
-  assert.equal((await action(other, 'take', ['converged:nope.9:1'])).error, 'no attention item converged:nope.9:1 for client globex');
+  // Another workspace's console cannot take it back, by task or by item, and cannot tell it exists.
+  const other = await startConsole(e, 'console', '--workspace', 'globex');
+  assert.equal((await action(other, 'take', ['demo.2'])).error, 'no task demo.2 for workspace globex');
+  assert.equal((await action(other, 'take', ['converged:demo.2:1'])).error, 'no attention item converged:demo.2:1 for workspace globex');
+  assert.equal((await action(other, 'take', ['converged:nope.9:1'])).error, 'no attention item converged:nope.9:1 for workspace globex');
 
-  const c = await startConsole(e, 'console', '--client', 'acme');
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
   const b = JSON.parse((await http(c, 'GET', '/api/board')).body) as { counts: { attention: number; delegated: number; nearStale: number }; delegatedSummary: string; attention: { key: string; notes: { text: string }[]; takeRef: string; delegated: { leftMin: number; command: string } }[] };
   assert.equal(b.counts.delegated, 1);
   assert.equal(b.counts.nearStale, 0);
@@ -430,7 +430,7 @@ test('with delivery off, attention shows the relay and its commands; the shadow 
   tick(e);
   assert.ok(rows(e, "SELECT 1 FROM predictions WHERE task_id = 'demo.1'").length > 0, 'predictions are still recorded');
 
-  const c = await startConsole(e, 'console', '--client', 'acme');
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
   const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as Board & Record<string, unknown> & { counts: Record<string, number> };
   // The relay is an attention item; a shows its shell command, which names the new commands.
   const relay = board.attention.find((i) => i.kind === 'relay')! as Board['attention'][number] & { act: { run: string | null } };
@@ -448,11 +448,11 @@ test('with delivery off, attention shows the relay and its commands; the shadow 
   assert.match(mark.error!, /^the console does not run "shadow"/);
 });
 
-test("the approval dialog's diff: the change at the commit the body was asked for, only within --client, and what is said when there is none", async (t) => {
+test("the approval dialog's diff: the change at the commit the body was asked for, only within --workspace, and what is said when there is none", async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--workspace', 'globex', '--name', 'Hush Project', '--goal', 'Hush goal', '--repo', e.repo);
   const commitOn = (branch: string, files: Record<string, string>, message: string) => {
     e.git('checkout', '-q', branch);
     for (const [f, text] of Object.entries(files)) writeFileSync(join(e.repo, f), text);
@@ -474,7 +474,7 @@ test("the approval dialog's diff: the change at the commit the body was asked fo
   const file = join(e.dir, 'pr-body.md');
   writeFileSync(file, '## Summary\n\nRevises the spec.\n');
   e.cb('ask', '--task', 'demo.2', '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', file, '--as', 'claude-author', 'PR body ready for feat/a');
-  // Another client's question, and one on a task whose review has not converged.
+  // Another workspace's question, and one on a task whose review has not converged.
   e.cb('task', 'add', 'hush', '--repo', e.repo, '--branch', 'feat/h', '--title', 'Hush task');
   e.cb('ask', '--task', 'hush.1', 'Which name?');
   e.cb('ask', '--task', 'demo.1', '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', file, 'PR body ready for feat/demo');
@@ -486,7 +486,7 @@ test("the approval dialog's diff: the change at the commit the body was asked fo
   const later = commitOn('feat/a', { 'later.md': 'after the question\n' }, 'after the question');
   e.git('review-note', '--as', 'rev-demo', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/a', '-m', 'Still nothing actionable.');
 
-  const c = await startConsole(e, 'console', '--client', 'acme');
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
   type Change = { ok: boolean; task: string; commit: string | null; recorded: boolean; round: number | null; base: string; mergeBase: string; missing: string | null; command: string; cut: boolean; error?: string;
     files: { path: string; status: string; added: number; removed: number; generated: boolean; header: string[]; lines: string[] }[] };
   const change = async (id: number) => JSON.parse((await http(c, 'GET', `/api/diff?question=${id}`)).body) as Change;
@@ -516,11 +516,11 @@ test("the approval dialog's diff: the change at the commit the body was asked fo
   // A task whose review has not converged has no reviewed commit to show.
   assert.match((await change(early!.id)).missing!, /^The review of demo\.1 has not converged/);
 
-  // Another client's question is refused as one that does not exist.
+  // Another workspace's question is refused as one that does not exist.
   for (const id of [theirs!.id, 999]) {
     const r = await http(c, 'GET', `/api/diff?question=${id}`);
     assert.equal(r.status, 404);
-    assert.equal((JSON.parse(r.body) as { error: string }).error, `no question Q${id} for client acme`);
+    assert.equal((JSON.parse(r.body) as { error: string }).error, `no question Q${id} for workspace acme`);
   }
   assert.equal((await http(c, 'GET', '/api/diff?question=x')).status, 400);
 });
@@ -554,8 +554,8 @@ test('a restarted console keeps its URL, so an open page reconnects; --new-token
   const second = await startConsole(e, 'console');
   assert.deepEqual({ port: second.port, token: second.token }, { port: first.port, token: first.token });
   assert.equal((await http(second, 'GET', '/api/board')).status, 200);
-  // Its own port for a console narrowed to one client, beside the first.
-  const acme = await startConsole(e, 'console', '--client', 'acme');
+  // Its own port for a console narrowed to one workspace, beside the first.
+  const acme = await startConsole(e, 'console', '--workspace', 'acme');
   assert.notEqual(acme.port, second.port);
   assert.equal(acme.token, first.token);
   await stop(acme);
@@ -577,7 +577,7 @@ const getJson = async <T>(c: Console, path: string): Promise<{ status: number } 
   return { status: r.status, ...(JSON.parse(r.body) as T) };
 };
 
-test('with --client, the new-task form offers only that client\'s initiatives and repositories, and search leaves out another client\'s', async (t) => {
+test('with --workspace, the new-task form offers only that workspace\'s initiatives and repositories, and search leaves out another workspace\'s', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   // Under one root: a repository globex uses, one no initiative uses, and one deeper than two levels.
@@ -586,11 +586,11 @@ test('with --client, the new-task form offers only that client\'s initiatives an
   const free = join(root, 'team', 'free');
   const deep = join(root, 'a', 'b', 'deep');
   for (const r of [theirs, free, deep]) execFileSync('git', ['init', '-q', '-b', 'main', r]);
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush', '--repo', theirs);
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--workspace', 'globex', '--name', 'Hush', '--repo', theirs);
   e.cb('pref', 'set', 'repos.roots', root);
 
-  const c = await startConsole(e, 'console', '--client', 'acme');
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
   const b = JSON.parse((await http(c, 'GET', '/api/board')).body) as { streams: { id: string }[]; clients: { name: string }[]; repos: { path: string }[] };
   assert.deepEqual(b.streams.map((s) => s.id), ['demo']);
   assert.deepEqual(b.clients.map((x) => x.name), ['acme']);
@@ -599,21 +599,21 @@ test('with --client, the new-task form offers only that client\'s initiatives an
   const found = await getJson<{ results: { path: string; known: boolean; initiatives: { id: string; client: string }[] }[]; roots: string[] }>(c, '/api/repos?q=');
   const paths = found.results.map((r) => r.path);
   assert.ok(paths.includes(e.repo) && paths.some((p) => p.endsWith('/team/free')), JSON.stringify(paths));
-  assert.ok(!paths.some((p) => p.endsWith('/theirs') || p.endsWith('/deep')), 'another client\'s repository, and one too deep, are left out');
+  assert.ok(!paths.some((p) => p.endsWith('/theirs') || p.endsWith('/deep')), 'another workspace\'s repository, and one too deep, are left out');
   assert.deepEqual(found.roots, [root]);
   assert.deepEqual((await getJson<{ results: { path: string }[] }>(c, '/api/repos?q=fre')).results.map((r) => r.path.split('/').pop()), ['free']);
-  // Without --client, the developer's console finds globex's repository too, with its client.
+  // Without --workspace, the developer's console finds globex's repository too, with its workspace.
   const all = await startConsole(e, 'console');
   const hit = (await getJson<{ results: { path: string; initiatives: { id: string; client: string }[] }[] }>(all, '/api/repos?q=theirs')).results;
   assert.deepEqual(hit.map((r) => r.initiatives), [[{ id: 'hush', client: 'globex', active: true }]]);
 
-  // Another client's initiative, repository, or client is refused as one that does not exist.
+  // Another workspace's initiative, repository, or workspace is refused as one that does not exist.
   const ini = await action(c, 'task', ['add', 'hush', `--repo=${theirs}`, '--branch=x', '--brief=x']);
   assert.equal(ini.status, 404);
-  assert.equal(ini.error, 'no workstream hush for client acme');
+  assert.equal(ini.error, 'no workstream hush for workspace acme');
   const repo = await action(c, 'task', ['add', 'demo', `--repo=${theirs}`, '--branch=x', '--brief=x']);
   assert.equal(repo.status, 404);
-  assert.match(repo.error!, /^no repository .*theirs for client acme$/);
+  assert.match(repo.error!, /^no repository .*theirs for workspace acme$/);
   // The same repository by a subdirectory, or by a linked worktree: task add would record its root, so it is refused the same way.
   const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=T', ...a], { cwd, stdio: 'pipe' });
   execFileSync('mkdir', ['-p', join(theirs, 'sub')]);
@@ -629,23 +629,23 @@ test('with --client, the new-task form offers only that client\'s initiatives an
   }
   const track = await action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, `--track=${theirs}`, '--branch=x', '--brief=x']);
   assert.equal(track.status, 404);
-  assert.equal((await action(c, 'initiative', ['add', 'mine', '--client=globex', '--name=Mine'])).error, 'no client globex for client acme');
+  assert.equal((await action(c, 'initiative', ['add', 'mine', '--workspace=globex', '--name=Mine'])).error, 'no workspace globex for workspace acme');
   assert.equal((await http(c, 'GET', `/api/branch?repo=${encodeURIComponent(theirs)}&name=x`)).status, 404);
   assert.equal(rows(e, "SELECT 1 FROM tasks WHERE id LIKE 'hush.%' OR branch = 'x'").length, 0);
 
-  // A repository both clients' initiatives use: refused whether named or left for task add to default to.
+  // A repository both workspaces' initiatives use: refused whether named or left for task add to default to.
   const shared = join(e.dir, 'shared');
   execFileSync('git', ['init', '-q', '-b', 'main', shared]);
-  e.cb('initiative', 'add', 'pair', '--client', 'acme', '--name', 'Pair', '--repo', shared);
-  e.cb('initiative', 'add', 'gpair', '--client', 'globex', '--name', 'G pair', '--repo', shared);
+  e.cb('initiative', 'add', 'pair', '--workspace', 'acme', '--name', 'Pair', '--repo', shared);
+  e.cb('initiative', 'add', 'gpair', '--workspace', 'globex', '--name', 'G pair', '--repo', shared);
   const named = await action(c, 'task', ['add', 'pair', `--repo=${shared}`, '--branch=x', '--brief=x']);
   const defaulted = await action(c, 'task', ['add', 'pair', '--branch=x', '--brief=x']);
   assert.equal(named.status, 404);
   assert.deepEqual([defaulted.status, defaulted.error], [named.status, named.error], 'the default repository gets the same check as a named one');
   assert.equal(rows(e, "SELECT 1 FROM tasks WHERE initiative_id = 'pair'").length, 0);
 
-  // A new initiative of this client, in a repository no initiative used.
-  const made = await action(c, 'initiative', ['add', 'tools', '--client=acme', '--name=Tools', `--repo=${free}`]);
+  // A new initiative of this workspace, in a repository no initiative used.
+  const made = await action(c, 'initiative', ['add', 'tools', '--workspace=acme', '--name=Tools', `--repo=${free}`]);
   assert.equal(made.ok, true, made.output);
   assert.match((await action(c, 'task', ['add', 'tools', '--branch=first', '--brief=Start.'])).output!, /task tools\.1 added in .*free/);
 });
@@ -703,14 +703,14 @@ test('the repositories view shows your pull requests and those you review, in tw
   assert.match(prs.review.note, /^no open PRs for you to review \(from gh \d+s ago\)$/);
 });
 
-test("the advisor beside what you read: your question about an item, the memory view, and a started task's brief, only within --client", async (t) => {
+test("the advisor beside what you read: your question about an item, the memory view, and a started task's brief, only within --workspace", async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'globex', '--fake', e.profile('globex'));
-  e.cb('initiative', 'add', 'hush', '--client', 'globex', '--name', 'Hush Project', '--repo', e.repo);
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--workspace', 'globex', '--name', 'Hush Project', '--repo', e.repo);
   e.cb('task', 'add', 'hush', '--repo', e.repo, '--branch', 'hush-branch', '--title', 'Hush title', '--brief', 'Hush brief.');
-  e.cb('idea', 'add', 'Keep ideas in a table', '--client', 'acme');
-  e.cb('idea', 'add', 'Hush idea', '--client', 'globex');
+  e.cb('idea', 'add', 'Keep ideas in a table', '--workspace', 'acme');
+  e.cb('idea', 'add', 'Hush idea', '--workspace', 'globex');
   // What acme's advisor remembers, and one change, as its sessions leave them (written directly here).
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
   for (const [client, text] of [['acme', 'Asks how a limit was chosen.'], ['globex', 'Hush note.']] as const) {
@@ -722,16 +722,19 @@ test("the advisor beside what you read: your question about an item, the memory 
               VALUES ('acme', 'add', 'decided', 'retries', 'Three tries, never five.', 'the developer said so', 'developer', 'three, never five', 'advisor-acme.advisor', '2026-12-01T11:00:00.000Z', 'waiting')`).run();
   db.close();
 
-  const c = await startConsole(e, 'console', '--client', 'acme');
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
   const mem = await getJson<{ ok: boolean; memory: { client: string; notes: { text: string }[]; log: { because: string; during: string }[]; waiting: { text: string; source: string }[] } }>(c, '/api/memory');
   assert.equal(mem.status, 200);
   assert.deepEqual([mem.memory.client, mem.memory.notes.map((n) => n.text), mem.memory.log.map((l) => `${l.because} · ${l.during}`)],
     ['acme', ['Asks how a limit was chosen.'], ['the developer said so · answering your questions about idea I1']]);
   assert.deepEqual(mem.memory.waiting.map((x) => `${x.source}: ${x.text}`), [`developer: P1, from the developer's own words, "three, never five", via advisor-acme.advisor: add decided [retries] Three tries, never five. Because: the developer said so`]);
-  const theirs = await getJson<{ error: string }>(c, '/api/memory?client=globex');
-  assert.deepEqual([theirs.status, theirs.error], [404, 'no client globex for client acme']);
+  const theirs = await getJson<{ error: string }>(c, '/api/memory?workspace=globex');
+  assert.deepEqual([theirs.status, theirs.error], [404, 'no workspace globex for workspace acme']);
+  // client=, the name workspace= had, still names one.
+  const old = await getJson<{ error: string }>(c, '/api/memory?client=globex');
+  assert.deepEqual([old.status, old.error], [404, 'no workspace globex for workspace acme']);
 
-  // A task's brief, to read once it has started; another client's is not there.
+  // A task's brief, to read once it has started; another workspace's is not there.
   const brief = await getJson<{ brief: string }>(c, '/api/brief?task=demo.1');
   assert.equal(brief.status, 200);
   assert.ok(brief.brief.length > 0);
@@ -745,9 +748,9 @@ test("the advisor beside what you read: your question about an item, the memory 
     [{ item: 'idea:I1', question: 'Would this need a new table?\nOr two?', status: 'waiting' }]);
   const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as { advice: { consults: Record<string, { question: string; status: string }[]> } };
   assert.deepEqual(board.advice.consults['idea:I1']!.map((x) => x.status), ['waiting']);
-  // Another client's item is refused as one that does not exist; an item with nothing to read says why.
+  // Another workspace's item is refused as one that does not exist; an item with nothing to read says why.
   const hush = await action(c, 'advisor', ['consult', 'idea:I2', '--question=leak?']);
-  assert.deepEqual([hush.status, hush.error], [404, 'no idea I2 for client acme']);
+  assert.deepEqual([hush.status, hush.error], [404, 'no idea I2 for workspace acme']);
   assert.equal((await action(c, 'advisor', ['consult', 'brief:hush.1', '--question=leak?'])).status, 404);
   assert.equal((await action(c, 'briefing', ['read', 'hush.1'])).status, 404);
   assert.equal((await action(c, 'briefing', ['read', 'hush.1', 'B1'])).status, 404);
@@ -756,9 +759,9 @@ test("the advisor beside what you read: your question about an item, the memory 
   assert.equal(none.ok, false);
   assert.match(none.output!, /demo\.1 has no briefing to read/);
   assert.equal((await action(c, 'advisor', ['consult', 'idea:I1'])).status, 400, 'a question is needed');
-  assert.equal((await action(c, 'advisor', ['restart', '--client', 'acme'])).status, 400, 'only consult and free run from the console');
-  // Freeing an advisor session: another client's is refused as one that does not exist.
-  assert.deepEqual(await action(c, 'advisor', ['free', 'advisor-hush.advisor']).then((r) => [r.status, r.error]), [404, 'no participant advisor-hush.advisor for client acme']);
+  assert.equal((await action(c, 'advisor', ['restart', '--workspace', 'acme'])).status, 400, 'only consult and free run from the console');
+  // Freeing an advisor session: another workspace's is refused as one that does not exist.
+  assert.deepEqual(await action(c, 'advisor', ['free', 'advisor-hush.advisor']).then((r) => [r.status, r.error]), [404, 'no participant advisor-hush.advisor for workspace acme']);
   assert.equal((await action(c, 'advisor', ['free', 'a b'])).status, 400);
   assert.equal(rows(e, 'SELECT 1 FROM advisor_consults').length, 1);
 });

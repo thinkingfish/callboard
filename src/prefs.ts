@@ -2,20 +2,20 @@
 // values in effect for a task or a scope. Only the developer's CLI writes
 // them; no agent signal reads or changes this table.
 import { logEvent, now, tx, type DB } from './db.ts';
-import { DEFAULT_MAX_ROUNDS, layerLabel, maskedValue, ONLY_ON, prefKey, resolvePrefs, winningRow, type Effective, type Layer, type PrefRow } from './core/prefs.ts';
+import { DEFAULT_MAX_ROUNDS, layerLabel, layerName, maskedValue, ONLY_ON, prefKey, resolvePrefs, winningRow, type Effective, type Layer, type PrefRow } from './core/prefs.ts';
 import { all, q, run, type TaskRow } from './store.ts';
 import { lanePathsRefusal, scratchExposure } from './lanes.ts';
 
 export interface Scope {
   layer: Layer;
-  /** '' for global; the client name, initiative id, or repo root otherwise. */
+  /** '' for global; the workspace name, initiative id, or repo root otherwise. */
   scope: string;
 }
 
 /**
- * The layers that apply, least specific first. A client's layer applies only
- * through that client or one of its initiatives, so a client preference never
- * reaches another client's tasks.
+ * The layers that apply, least specific first. A workspace's layer applies only
+ * through that workspace or one of its initiatives, so a workspace preference never
+ * reaches another workspace's tasks.
  */
 export interface Chain {
   client?: string;
@@ -26,7 +26,7 @@ export interface Chain {
 export function setPref(db: DB, s: Scope, key: string, raw: string): string {
   const value = prefKey(key).check(raw);
   const only = ONLY_ON[key];
-  if (only && !only.layers.includes(s.layer)) throw new Error(`${key} is set only on a ${only.layers.join(' or ')} layer: ${only.why}`);
+  if (only && !only.layers.includes(s.layer)) throw new Error(`${key} is set only on a ${only.layers.map(layerName).join(' or ')} layer: ${only.why}`);
   if (key === 'lanes.shared' || key === 'lanes.paths') {
     const why = lanePathsRefusal(db, key, value, s.layer === 'client' ? s.scope : null);
     if (why) throw new Error(why);
@@ -77,9 +77,9 @@ export function prefsForTask(db: DB, t: TaskRow): Effective[] {
 }
 
 /**
- * The delivery a new initiative of this client starts with when initiative
- * add names none: delivery.default on the client's layer, else the global
- * one, else its default (on). from is 'default', 'global', or 'client C'.
+ * The delivery a new initiative of this workspace starts with when initiative
+ * add names none: delivery.default on the workspace's layer, else the global
+ * one, else its default (on). from is 'default', 'global', or 'workspace C'.
  */
 export function deliveryDefault(db: DB, client: string): { on: boolean; from: string } {
   const e = prefsFor(db, { client }).find((x) => x.key === 'delivery.default')!;
@@ -118,7 +118,7 @@ export function maxRoundsCommand(rc: RoundCap): { command: string; reaches: stri
   const set = (flag: string) => `callboard pref set ${flag}review.max-rounds <reviewer rounds>`;
   if (rc.from !== 'pref' || rc.layer === 'global') return { command: set(''), reaches: 'every task' };
   const arg = shellWord(rc.scope);
-  if (rc.layer === 'client') return { command: set(`--client ${arg} `), reaches: `client ${rc.scope}'s tasks` };
+  if (rc.layer === 'client') return { command: set(`--workspace ${arg} `), reaches: `workspace ${rc.scope}'s tasks` };
   if (rc.layer === 'initiative') return { command: set(`--initiative ${arg} `), reaches: `initiative ${rc.scope}'s tasks` };
   return { command: set(`--repo ${arg} `), reaches: `the tasks in ${rc.scope}` };
 }

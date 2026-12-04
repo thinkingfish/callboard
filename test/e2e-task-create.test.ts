@@ -18,7 +18,7 @@ test('task brief changes a queued or planned task\'s brief, keeping the old text
   const st = e.cb('status');
   assert.match(st, /\n {4}author {3}fake-author · fake · planned\/unknown, seen never\n/);
   assert.doesNotMatch(st, /profile-acme/);
-  assert.match(e.cb('plan', 'show', task), /client profile .*profile-acme/, 'plan still shows the account a launch binds to');
+  assert.match(e.cb('plan', 'show', task), /workspace profile .*profile-acme/, 'plan still shows the account a launch binds to');
   const fromStdin = e.cbIn('Third brief, from stdin.', {}, 'task', 'brief', task, '--brief-file', '-');
   assert.equal(fromStdin.status, 0, fromStdin.out);
   assert.equal(rows<{ brief: string }>(e, 'SELECT brief FROM tasks WHERE id = ?', task)[0]!.brief, 'Third brief, from stdin.');

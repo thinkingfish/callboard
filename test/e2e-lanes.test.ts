@@ -1,5 +1,5 @@
-// Agent lanes with live sessions: the briefings and prompts one client's
-// sessions get never mention another client. Two clients, iop and customer,
+// Agent lanes with live sessions: the briefings and prompts one workspace's
+// sessions get never mention another workspace. Two workspaces, iop and customer,
 // with the fake harness in tmux. The rest of the lanes, with no session, is
 // in test/cli-lanes.test.ts.
 import { test } from 'node:test';
@@ -11,8 +11,8 @@ import { AUTHOR_STD, REVIEWER_STD, ROOT, rows, setup, type Cleanup, type Env } f
 
 const CUST = { CALLBOARD_PARTICIPANT: 'custwork.1.author', CALLBOARD_TASK: 'custwork.1', CALLBOARD_LAUNCH: '2' };
 
-/** Two clients: iop (initiative iopwork) and customer (initiative custwork, in its own repo). */
-function twoClients(t: Cleanup): { e: Env; custRepo: string; custProfile: string; iopProfile: string } {
+/** Two workspaces: iop (initiative iopwork) and customer (initiative custwork, in its own repo). */
+function twoWorkspaces(t: Cleanup): { e: Env; custRepo: string; custProfile: string; iopProfile: string } {
   const e = setup(t);
   const custRepo = join(e.dir, 'customer-repo');
   mkdirSync(custRepo);
@@ -26,16 +26,16 @@ function twoClients(t: Cleanup): { e: Env; custRepo: string; custProfile: string
   execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: custRepo, stdio: 'pipe' });
   const iopProfile = e.profile('iop', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
   const custProfile = e.profile('customer');
-  e.cb('client', 'set', 'iop', '--fake', iopProfile);
-  e.cb('client', 'set', 'customer', '--fake', custProfile);
-  e.cb('initiative', 'add', 'iopwork', '--client', 'iop', '--name', 'Iop Work', '--goal', 'iop goal', '--repo', e.repo, '--delivery', 'off');
-  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Initiative', '--goal', 'CUST-GOAL', '--repo', custRepo, '--delivery', 'off');
+  e.cb('workspace', 'set', 'iop', '--fake', iopProfile);
+  e.cb('workspace', 'set', 'customer', '--fake', custProfile);
+  e.cb('initiative', 'add', 'iopwork', '--workspace', 'iop', '--name', 'Iop Work', '--goal', 'iop goal', '--repo', e.repo, '--delivery', 'off');
+  e.cb('initiative', 'add', 'custwork', '--workspace', 'customer', '--name', 'Customer Initiative', '--goal', 'CUST-GOAL', '--repo', custRepo, '--delivery', 'off');
   e.cb('task', 'add', 'iopwork', '--repo', e.repo, '--branch', 'feat/iop', '--title', 'Iop task', '--brief', 'Write the draft.');
   e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust-secret', '--title', 'CUST-TITLE', '--brief', 'CUST-BRIEF');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   e.cb('plan', 'iopwork.1', '--template', 'fakepair');
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
-  e.cb('pref', 'set', '--client', 'customer', 'notes', 'CUST-PREF');
+  e.cb('pref', 'set', '--workspace', 'customer', 'notes', 'CUST-PREF');
   e.cb('pref', 'set', '--initiative', 'custwork', 'commit.trailer', 'CUST-TRAILER');
   return { e, custRepo, custProfile, iopProfile };
 }
@@ -62,8 +62,8 @@ function prompts(profile: string): string[] {
   return out;
 }
 
-test('briefings and prompts to one client\'s sessions never mention another client', async (t) => {
-  const { e, custRepo, custProfile, iopProfile } = twoClients(t);
+test('briefings and prompts to one workspace\'s sessions never mention another workspace', async (t) => {
+  const { e, custRepo, custProfile, iopProfile } = twoWorkspaces(t);
   assert.equal(e.cbRaw(CUST, 'ask', '--task', 'custwork.1', 'CUST-QUESTION?').status, 0);
   e.cb('delivery', 'on', 'iopwork');
   e.cb('start', 'iopwork.1');

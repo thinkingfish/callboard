@@ -57,7 +57,7 @@ test('a Codex rollout: a spawned subagent is pending until it completes', () => 
 
 interface W { c: Ctx; db: DB; dir: string; claude: string; codex: string; other: string; transcript: string; rollout: string; at: (ms: number) => void }
 
-/** Client acme's Claude author and Codex reviewer, idle; client other's Codex profile, which holds a rollout with the same subagent thread. */
+/** Workspace acme's Claude author and Codex reviewer, idle; workspace other's Codex profile, which holds a rollout with the same subagent thread. */
 function world(t: Cleanup): W {
   const dir = tempDir(t);
   let now = Date.parse('2026-11-30T12:00:00Z');
@@ -78,7 +78,7 @@ function world(t: Cleanup): W {
   copyFileSync(join(FIX, 'claude-transcript.jsonl'), transcript);
   const rollout = join(codex, 'sessions', '2026', '11', '30', 'rollout-2026-11-30T11-50-00-thread-1.jsonl');
   copyFileSync(join(FIX, 'codex-rollout.jsonl'), rollout);
-  // Another client's profile: a rollout named by the same thread, which says the subagent finished.
+  // Another workspace's profile: a rollout named by the same thread, which says the subagent finished.
   writeFileSync(join(other, 'sessions', '2026', '11', '30', 'rollout-2026-11-30T11-51-00-sub-1.jsonl'),
     `${JSON.stringify({ timestamp: '2026-11-30T11:51:00.000Z', type: 'event_msg', payload: { type: 'task_complete' } })}\n`);
 
@@ -137,7 +137,7 @@ test('the agents view: a Claude session waiting on its background subagent shows
 test('the agents view: a Codex session waiting on a spawned subagent, read from the subagent\'s own rollout under its profile only', (t) => {
   const w = world(t);
   collectUsage(w.c);
-  // Only another client's profile holds a rollout for the thread: not read, so the parent's record stands.
+  // Only another workspace's profile holds a rollout for the thread: not read, so the parent's record stands.
   assert.equal(row(w, 'a.1.reviewer').stateText, 'running/idle · waiting on background work: subagent: reader_trial, 9m 00s');
   assert.equal(pendingWork(w.db, q.participant(w.db, 'a.1.reviewer')!)[0]?.rollout, undefined);
 

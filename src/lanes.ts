@@ -1,7 +1,7 @@
 // Namespaced lanes (see "Namespaced lanes" in docs/design-m1.md): each
-// client's sessions run in a bubblewrap lane that binds only that client's
+// workspace's sessions run in a bubblewrap lane that binds only that workspace's
 // repositories, worktrees, profiles, and spool, plus the system, the tools,
-// and the developer's shared paths. This module gathers a client's binds
+// and the developer's shared paths. This module gathers a workspace's binds
 // from the database and the filesystem; src/core/lanes.ts turns them into
 // the bwrap command.
 import { spawnSync } from 'node:child_process';
@@ -24,7 +24,7 @@ import {
 
 export { LANE_ENV } from './core/lanes.ts';
 
-/** Where a client's lane keeps what it writes outside its repositories: the spool, the status line's figures, and toolchain caches. */
+/** Where a workspace's lane keeps what it writes outside its repositories: the spool, the status line's figures, and toolchain caches. */
 export function laneSpoolDir(client: string, home = callboardHome()): string {
   return join(home, 'spool', laneDirName(client));
 }
@@ -37,7 +37,7 @@ export function laneCacheDir(client: string, home = callboardHome()): string {
   return join(home, 'lanes', laneDirName(client), 'cache');
 }
 
-/** True when the client's sessions start in a lane. */
+/** True when the workspace's sessions start in a lane. */
 export function laneOn(db: DB, client: string): boolean {
   return valueOf(prefsFor(db, { client }), 'lanes.enabled') === 'on';
 }
@@ -55,12 +55,12 @@ export function scratchRoot(db: DB): string {
   return named ? resolve(expandHome(named)) : join('/var/tmp', `callboard-${process.getuid?.() ?? 0}`);
 }
 
-/** Where the lanes' scratch lies, by client and session, under the root as it really is. */
+/** Where the lanes' scratch lies, by workspace and session, under the root as it really is. */
 export function scratchLanesDir(root: string): string {
   return join(realPath(root), 'lanes');
 }
 
-/** A session's scratch directory: <root>/lanes/<client>/<session>, where the session is its tmux session's name. */
+/** A session's scratch directory: <root>/lanes/<workspace>/<session>, where the session is its tmux session's name. */
 export function scratchDir(db: DB, client: string, session: string): string {
   return join(scratchLanesDir(scratchRoot(db)), laneDirName(client), session);
 }
@@ -81,7 +81,7 @@ function ownDir(p: string, o: { make: boolean; private: boolean }): void {
   if (o.private && (st.mode & 0o077) !== 0) chmodSync(p, 0o700);
 }
 
-/** Why no session of the client can have scratch under the root now, or null; makes the root and the client's directory. */
+/** Why no session of the workspace can have scratch under the root now, or null; makes the root and the workspace's directory. */
 export function scratchProblem(db: DB, client: string): string | null {
   const root = scratchRoot(db);
   try {
@@ -112,7 +112,7 @@ export function makeScratch(lane: LaneCommand): void {
 
 /**
  * True when the path has the shape of a session's scratch under some root
- * (<root>/lanes/<client dir>/<session>), the session's name being given:
+ * (<root>/lanes/<workspace dir>/<session>), the session's name being given:
  * the only paths Callboard removes as scratch, so a wrong record removes
  * nothing else.
  */
@@ -130,7 +130,7 @@ export function removeScratch(dir: string): boolean {
 /**
  * Why a scratch root would let a lane see another session's scratch, or
  * null: it may not be or lie inside what lanes bind (the system and tool
- * directories, the shared paths, a client's repositories, worktrees,
+ * directories, the shared paths, a workspace's repositories, worktrees,
  * profiles, or own paths), nor be or hold the home directory or
  * Callboard's home.
  */
@@ -140,8 +140,8 @@ export function scratchExposure(db: DB, rootGiven: string): string | null {
   for (const p of [given, real]) if (isSystem(p)) return `lanes.scratch: ${p} lies in a system directory every lane sees`;
   const forbidden = forbiddenFor(db, null);
   for (const c of all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name')) {
-    for (const w of clientPaths(db, c.name).worktrees) forbidden.push({ path: w, what: `client ${c.name}'s worktree` });
-    for (const p of parseLanePaths(valueOf(prefsFor(db, { client: c.name }), 'lanes.paths') ?? '')) forbidden.push({ path: realPath(resolve(expandHome(p.path))), what: `a path client ${c.name}'s lane sees (lanes.paths)` });
+    for (const w of workspacePaths(db, c.name).worktrees) forbidden.push({ path: w, what: `workspace ${c.name}'s worktree` });
+    for (const p of parseLanePaths(valueOf(prefsFor(db, { client: c.name }), 'lanes.paths') ?? '')) forbidden.push({ path: realPath(resolve(expandHome(p.path))), what: `a path workspace ${c.name}'s lane sees (lanes.paths)` });
   }
   for (const p of parseLanePaths(valueOf(prefsFor(db, {}), 'lanes.shared') ?? '')) forbidden.push({ path: realPath(resolve(expandHome(p.path))), what: 'a path every lane sees (lanes.shared)' });
   const home = homedir();
@@ -203,10 +203,10 @@ export interface Lane {
   /** Variables the lane sets, besides a launch's own (its identity and profile). */
   env: Record<string, string>;
   /** The names lanes.env sets. */
-  clientEnv: string[];
+  workspaceEnv: string[];
   /** Paths named in lanes.shared or lanes.paths that the lane leaves out, and why. */
   skipped: { path: string; why: string }[];
-  /** What the developer should know: a repository or profile another client shares. */
+  /** What the developer should know: a repository or profile another workspace shares. */
   warnings: string[];
 }
 
@@ -248,15 +248,15 @@ function toolDirs(name: string): string[] {
   return out;
 }
 
-/** A client's repositories, profiles, and each kind of path another lane must not see. */
-interface ClientPaths {
+/** A workspace's repositories, profiles, and each kind of path another lane must not see. */
+interface WorkspacePaths {
   repos: string[];
   worktrees: string[];
   tracked: string[];
   profiles: { path: string; harness: string }[];
 }
 
-function clientPaths(db: DB, client: string): ClientPaths {
+function workspacePaths(db: DB, client: string): WorkspacePaths {
   const inis = all<{ id: string }>(db, "SELECT id FROM initiatives WHERE client = ? AND lifecycle = 'active'", client).map((i) => i.id);
   const repos = new Set<string>();
   const worktrees = new Set<string>();
@@ -270,7 +270,7 @@ function clientPaths(db: DB, client: string): ClientPaths {
     }
   }
   const c = q.client(db, client);
-  const profiles: ClientPaths['profiles'] = [];
+  const profiles: WorkspacePaths['profiles'] = [];
   for (const [harness, raw] of [['claude', c?.claude_profile], ['codex', c?.codex_profile], ['fake', c?.fake_profile]] as const) {
     if (raw) profiles.push({ path: resolve(expandHome(raw)), harness });
   }
@@ -287,8 +287,8 @@ export function realPath(p: string): string {
 }
 
 /**
- * What no lane of `client` may bind: Callboard's home, and every other
- * client's repositories and profiles, each by its name and, when that is a
+ * What no lane of `workspace` may bind: Callboard's home, and every other
+ * workspace's repositories and profiles, each by its name and, when that is a
  * link or lies under one, by where it really is.
  */
 function forbiddenFor(db: DB, client: string | null): { path: string; what: string }[] {
@@ -301,9 +301,9 @@ function forbiddenFor(db: DB, client: string | null): { path: string; what: stri
   push(resolve(callboardHome()), "Callboard's home, which holds the database");
   for (const c of all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name')) {
     if (c.name === client) continue;
-    const p = clientPaths(db, c.name);
-    for (const r of p.repos) push(r, `client ${c.name}'s repository`);
-    for (const pr of p.profiles) push(pr.path, `client ${c.name}'s ${pr.harness} profile`);
+    const p = workspacePaths(db, c.name);
+    for (const r of p.repos) push(r, `workspace ${c.name}'s repository`);
+    for (const pr of p.profiles) push(pr.path, `workspace ${c.name}'s ${pr.harness} profile`);
   }
   return out;
 }
@@ -321,28 +321,28 @@ function pathRefusal(given: string, real: string, forbidden: { path: string; wha
 }
 
 /**
- * Why a lanes.shared (client null) or lanes.paths (for one client) value is
+ * Why a lanes.shared (workspace null) or lanes.paths (for one workspace) value is
  * refused, or null. A shared path may not be or hold the home directory,
- * Callboard's home, or any client's repository or profile; a client's path
+ * Callboard's home, or any workspace's repository or profile; a workspace's path
  * may not be or hold the home directory, Callboard's home, or another
- * client's.
+ * workspace's.
  */
 export function lanePathsRefusal(db: DB, key: 'lanes.shared' | 'lanes.paths', value: string, client: string | null): string | null {
   const forbidden = forbiddenFor(db, key === 'lanes.shared' ? null : client);
   for (const p of parseLanePaths(value)) {
     const given = resolve(expandHome(p.path));
     const why = pathRefusal(given, realPath(given), forbidden);
-    if (why) return `${key}: ${why}${key === 'lanes.shared' ? '; a path for one client goes in its lanes.paths' : ''}`;
+    if (why) return `${key}: ${why}${key === 'lanes.shared' ? '; a path for one workspace goes in its lanes.paths' : ''}`;
   }
   return null;
 }
 
 /**
- * How `repo` overlaps another client's repository ("R is client X's
+ * How `repo` overlaps another workspace's repository ("R is workspace X's
  * repository", "R lies inside ...", "R holds ..."), or null. A derive from
  * a lane into one waits for the developer.
  */
-export function otherClientsRepo(db: DB, client: string, repo: string): string | null {
+export function otherWorkspacesRepo(db: DB, client: string, repo: string): string | null {
   const real = realPath(repo);
   for (const f of forbiddenFor(db, client)) {
     if (!f.what.endsWith('repository')) continue;
@@ -354,10 +354,10 @@ export function otherClientsRepo(db: DB, client: string, repo: string): string |
   return null;
 }
 
-/** True when `repo` is one of the client's repositories, the ones its lane binds. */
-export function isClientRepo(db: DB, client: string, repo: string): boolean {
+/** True when `repo` is one of the workspace's repositories, the ones its lane binds. */
+export function isWorkspaceRepo(db: DB, client: string, repo: string): boolean {
   const real = realPath(repo);
-  return clientPaths(db, client).repos.some((r) => r === repo || realPath(r) === real);
+  return workspacePaths(db, client).repos.some((r) => r === repo || realPath(r) === real);
 }
 
 /** The Callboard checkout's files a lane needs to run callboard: never the whole checkout, whose .callboard-worktrees hold other tasks. */
@@ -467,15 +467,15 @@ function defaultProfiles(home: string): { path: string; harness: string }[] {
 export interface LaneExtra {
   /** A launch's briefing file, which its session reads. */
   briefingFile?: string | null;
-  /** Repositories to bind besides the client's recorded ones: the one being launched, resolved to its root. */
+  /** Repositories to bind besides the workspace's recorded ones: the one being launched, resolved to its root. */
   repos?: string[];
-  /** Worktrees to bind besides the client's recorded ones: the advisor's directory or checkout. */
+  /** Worktrees to bind besides the workspace's recorded ones: the advisor's directory or checkout. */
   worktrees?: string[];
   /** Other directories the session writes: the advisor's case. */
   writable?: string[];
   /**
    * The session writes only its own directories (worktrees): every
-   * repository and the client's worktrees are bound read-only, with no git
+   * repository and the workspace's worktrees are bound read-only, with no git
    * metadata it could write. The writer reads; it never commits.
    */
   readOnly?: boolean;
@@ -483,12 +483,12 @@ export interface LaneExtra {
   session?: string;
 }
 
-/** Everything client C's lane binds and sets, whether or not lanes.enabled is on. */
+/** Everything workspace C's lane binds and sets, whether or not lanes.enabled is on. */
 export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   const home = homedir();
   const cbHome = resolve(callboardHome());
   const eff = prefsFor(db, { client });
-  const mine = clientPaths(db, client);
+  const mine = workspacePaths(db, client);
   const binds: Bind[] = systemBinds();
   const add = (path: string, mode: BindMode, source: BindSource, o: Partial<Bind> = {}) => binds.push({ path, mode, source, optional: true, ...o });
 
@@ -507,7 +507,7 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
     if (d && !extra.readOnly) binds.push(...gitCommonBinds(d.common));
   }
   const ownDirs = new Set((extra.worktrees ?? []).map((w) => resolve(w)));
-  // A read-only session sees the client's worktrees, and writes none of them or their git metadata.
+  // A read-only session sees the workspace's worktrees, and writes none of them or their git metadata.
   if (extra.readOnly) for (const w of mine.worktrees) if (!ownDirs.has(w)) add(w, 'ro', 'worktree');
   for (const w of new Set([...(extra.readOnly ? [] : mine.worktrees), ...ownDirs])) {
     add(w, 'rw', 'worktree');
@@ -524,8 +524,8 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
     // Claude Code's default profile keeps its settings beside the directory, in ~/.claude.json.
     if (p.harness === 'claude' && p.path === join(home, '.claude')) add(join(home, '.claude.json'), 'rw', 'profile');
     if (outside.some((o) => o.harness === p.harness && realPath(o.path) === realPath(p.path))) {
-      warnings.push(`profile ${p.path} is the default ${p.harness} profile, which your own sessions outside lanes use too: this lane can read the transcripts and memory of every project in it, other clients' included, `
-        + `and can write its settings, hooks, and MCP servers${p.harness === 'claude' ? ' (and ~/.claude.json)' : ' (config.toml, its notify command among them)'}, which your sessions outside the lane then run. Bind this client a profile of its own instead: callboard client set ${client} --${p.harness} <dir>`);
+      warnings.push(`profile ${p.path} is the default ${p.harness} profile, which your own sessions outside lanes use too: this lane can read the transcripts and memory of every project in it, other workspaces' included, `
+        + `and can write its settings, hooks, and MCP servers${p.harness === 'claude' ? ' (and ~/.claude.json)' : ' (config.toml, its notify command among them)'}, which your sessions outside the lane then run. Bind this workspace a profile of its own instead: callboard workspace set ${client} --${p.harness} <dir>`);
     }
   }
 
@@ -574,25 +574,25 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
     const v = process.env[k];
     if (v) env[k] = v;
   }
-  const clientEnv: string[] = [];
+  const workspaceEnv: string[] = [];
   for (const [k, v] of parseLaneEnv(valueOf(eff, 'lanes.env') ?? '')) {
     env[k] = v.startsWith('~/') || v === '~' ? expandHome(v) : v;
-    clientEnv.push(k);
+    workspaceEnv.push(k);
   }
   if (clock) env['CALLBOARD_TEST_CLOCK'] = clock;
 
   for (const c of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
-    const other = clientPaths(db, c.name);
-    for (const r of mine.repos) if (other.repos.some((o) => within(r, o) || within(o, r))) warnings.push(`repository ${r} also holds client ${c.name}'s work: this lane sees its worktrees there`);
+    const other = workspacePaths(db, c.name);
+    for (const r of mine.repos) if (other.repos.some((o) => within(r, o) || within(o, r))) warnings.push(`repository ${r} also holds workspace ${c.name}'s work: this lane sees its worktrees there`);
     for (const p of mine.profiles) {
       if (!other.profiles.some((o) => o.path === p.path)) continue;
-      warnings.push(`profile ${p.path} is also client ${c.name}'s: this lane sees its transcripts and logins`
-        + `${laneOn(db, c.name) ? '' : `, and can write its settings and hooks, which client ${c.name}'s sessions, outside any lane, then run`}`);
+      warnings.push(`profile ${p.path} is also workspace ${c.name}'s: this lane sees its transcripts and logins`
+        + `${laneOn(db, c.name) ? '' : `, and can write its settings and hooks, which workspace ${c.name}'s sessions, outside any lane, then run`}`);
     }
-    for (const t of mine.tracked) if (other.repos.some((o) => within(t, o))) warnings.push(`tracked repository ${t} is client ${c.name}'s: this lane reads it`);
+    for (const t of mine.tracked) if (other.repos.some((o) => within(t, o))) warnings.push(`tracked repository ${t} is workspace ${c.name}'s: this lane reads it`);
   }
 
-  // A read-only session writes nothing in a repository, tracked source repository, or worktree of the client, whatever else asked for it there (lanes.paths :rw).
+  // A read-only session writes nothing in a repository, tracked source repository, or worktree of the workspace, whatever else asked for it there (lanes.paths :rw).
   if (extra.readOnly) {
     const roots = [...repos, ...mine.tracked, ...mine.worktrees].flatMap((r) => [r, realPath(r)]);
     const mine2 = [...ownDirs].flatMap((d) => [d, realPath(d)]);
@@ -603,7 +603,7 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
     }
   }
   const scratch = scratchDir(db, client, extra.session ?? '<session>');
-  return { client, enabled: valueOf(eff, 'lanes.enabled') === 'on', home, scratch, binds, env, clientEnv, skipped, warnings };
+  return { client, enabled: valueOf(eff, 'lanes.enabled') === 'on', home, scratch, binds, env, workspaceEnv, skipped, warnings };
 }
 
 /** Makes the lane's own directories, which bwrap binds and so must exist. */
@@ -621,7 +621,7 @@ export interface LaneCommand extends LaunchCommand {
 }
 
 /**
- * The launch command run inside client C's lane. The lane's variables come
+ * The launch command run inside workspace C's lane. The lane's variables come
  * first, then the launch's own (its identity, profile, and test clock);
  * TMPDIR is the lane's private /tmp, and the tmux server is not named,
  * since its socket is not there. bwrap's options go in the arguments file
@@ -640,11 +640,11 @@ export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaneComma
 /**
  * The bwrap command as plan prints it: one line, quoted where a shell would
  * need it. lanes.env values may be tokens, so they show as a placeholder,
- * as in every view but the developer's own pref show --client.
+ * as in every view but the developer's own pref show --workspace.
  */
 export function shownCommand(lane: Lane, cmd: LaunchCommand, bwrap: string): string {
   const env: Record<string, string> = { ...lane.env };
-  for (const k of lane.clientEnv) env[k] = '<from lanes.env>';
+  for (const k of lane.workspaceEnv) env[k] = '<from lanes.env>';
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
   const args = bwrapArgs(lane.binds, lane.home, lane.scratch, env, cmd.cwd, cmd.argv);
   return [bwrap, ...args].map(shq).join(' ');
@@ -658,17 +658,17 @@ function shq(s: string): string {
 
 const SOURCE_WORDS: Record<BindSource, string> = {
   system: 'system', tool: 'tool', callboard: 'Callboard', repository: 'repository', worktree: 'worktree', tracked: 'tracked repository',
-  profile: 'profile', shared: 'shared', client: 'client path', spool: 'spool', status: 'status line', cache: 'toolchain cache',
+  profile: 'profile', shared: 'shared', client: 'workspace path', spool: 'spool', status: 'status line', cache: 'toolchain cache',
   briefing: 'briefing', clock: 'test clock', git: 'git metadata',
 };
 
-/** The paths a lane binds that are its client's own or shared, as counted in status. */
+/** The paths a lane binds that are its workspace's own or shared, as counted in status. */
 function counts(lane: Lane): { paths: number; shared: number } {
   const binds = normalizeBinds(lane.binds.filter((b) => b.source !== 'system' && b.source !== 'git' && b.link === undefined));
   return { paths: binds.filter((b) => b.source !== 'shared').length, shared: binds.filter((b) => b.source === 'shared').length };
 }
 
-/** status's line for one client: whether its sessions run in a lane, and how to see it. */
+/** status's line for one workspace: whether its sessions run in a lane, and how to see it. */
 export function laneStatusLine(db: DB, client: string): string {
   const see = `callboard lanes show ${client}`;
   if (!laneOn(db, client)) return `off: sessions run as you and can read all your files (${see})`;
@@ -678,19 +678,19 @@ export function laneStatusLine(db: DB, client: string): string {
   return `namespaced: ${n.paths} path${n.paths === 1 ? '' : 's'}, ${n.shared} shared (${see})`;
 }
 
-/** callboard lanes show: every path a client's lane binds, with its mode and source, and the names of the variables it sets. */
+/** callboard lanes show: every path a workspace's lane binds, with its mode and source, and the names of the variables it sets. */
 export function lanesShowText(db: DB, client?: string): string {
   const clients = client ? [client] : all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((c) => c.name);
-  if (!clients.length) return 'No clients configured.';
+  if (!clients.length) return 'No workspaces configured.';
   const bw = bwrapStatus();
   const out: string[] = [];
   for (const c of clients) {
     const lane = laneFor(db, c);
     if (out.length) out.push('');
     out.push(lane.enabled
-      ? `Client ${c}: lane on. Its sessions start in a bubblewrap namespace that sees only what is listed here.`
-      : `Client ${c}: lane off. Its sessions run as you and can read every file you can. To start them in this lane: callboard pref set --client ${c} lanes.enabled on`);
-    if (lane.enabled && 'problem' in bw) out.push(`  BLOCKED: ${bw.problem}. No session of ${c} can start until it is fixed, or the lane is turned off: callboard pref unset --client ${c} lanes.enabled`);
+      ? `Workspace ${c}: lane on. Its sessions start in a bubblewrap namespace that sees only what is listed here.`
+      : `Workspace ${c}: lane off. Its sessions run as you and can read every file you can. To start them in this lane: callboard pref set --workspace ${c} lanes.enabled on`);
+    if (lane.enabled && 'problem' in bw) out.push(`  BLOCKED: ${bw.problem}. No session of ${c} can start until it is fixed, or the lane is turned off: callboard pref unset --workspace ${c} lanes.enabled`);
     out.push('  Binds (mode, source):');
     const binds = [...lane.binds.filter((b) => b.source === 'system'), ...normalizeBinds(lane.binds.filter((b) => b.source !== 'system'))];
     const width = Math.max(...binds.map((b) => (b.at ?? b.path).length));
@@ -704,10 +704,10 @@ export function lanesShowText(db: DB, client?: string): string {
     out.push(`    ${'/tmp'.padEnd(width)}  rw  the session's own, empty at start (from ${join(lane.scratch, 'tmp')})`);
     out.push(`    ${lane.home.padEnd(width)}  rw  the session's own, empty at start except for the binds above (from ${join(lane.scratch, 'home')})`);
     out.push(`  Scratch: each session's /tmp and home are a directory of its own on disk, mode 0700, under ${dirname(dirname(lane.scratch))}; no other lane sees it, and Callboard removes it when the session ends. To put it elsewhere: callboard pref set lanes.scratch <dir>`);
-    out.push('  Read-only: each repository outside the client\'s worktrees, and git\'s hooks, config, and the pointers it follows, so nothing a session writes runs outside the lane.');
-    out.push('  Absent: Callboard\'s database and the rest of its home, the rest of your home directory, other clients\' repositories, worktrees, and profiles, and the tmux socket.');
-    out.push(`  Environment: ${[...Object.keys(lane.env).filter((k) => !lane.clientEnv.includes(k)), 'TERM', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH', 'the profile variable'].join(', ')}`
-      + `${lane.clientEnv.length ? `; from lanes.env: ${lane.clientEnv.join(', ')}` : ''}. Nothing else from your shell.`);
+    out.push('  Read-only: each repository outside the workspace\'s worktrees, and git\'s hooks, config, and the pointers it follows, so nothing a session writes runs outside the lane.');
+    out.push('  Absent: Callboard\'s database and the rest of its home, the rest of your home directory, other workspaces\' repositories, worktrees, and profiles, and the tmux socket.');
+    out.push(`  Environment: ${[...Object.keys(lane.env).filter((k) => !lane.workspaceEnv.includes(k)), 'TERM', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH', 'the profile variable'].join(', ')}`
+      + `${lane.workspaceEnv.length ? `; from lanes.env: ${lane.workspaceEnv.join(', ')}` : ''}. Nothing else from your shell.`);
     if (!lane.binds.some((b) => b.source === 'client')) out.push(`  Cannot: ${credentialsNote(c)}.`);
     else out.push('  Credentials: only those in its lanes.paths, above. Without ~/.ssh, ~/.config/gh, or a credential helper among them, its sessions cannot push or open PRs.');
     out.push('  Inside: callboard submit, ask, done, derive, pr, handoff-note, idea propose, and the harness hooks work; status and the other views do not, nor private-check, nor a delegated action.');

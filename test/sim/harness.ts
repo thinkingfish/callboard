@@ -541,12 +541,12 @@ export class Actor {
 
   /** What the agent does with a prompt, as steps. */
   private plan(text: string): Step[] {
-    // The client's memory-maker: each batch of proposals, settled in order.
-    if (/^\[callboard handoff H\d+\]\nProposals for the memory of client /.test(text)) return [{ a: 'settle', text }];
+    // The workspace's memory-maker: each batch of proposals, settled in order.
+    if (/^\[callboard handoff H\d+\]\nProposals for the memory of workspace /.test(text)) return [{ a: 'settle', text }];
     // The developer's question to the advisor: answered, and now and then it corrects a note, in their own words.
     const consult = /^\[callboard handoff H\d+\]\nThe developer asks you about [^\n]*\(question (C\d+)\)[\s\S]*Write it to (\S+) and run:/.exec(text);
     if (consult) return [{ a: 'reply', c: consult[1]!, file: consult[2]! }, ...(this.rng.chance(0.6) ? [{ a: 'propose', task: null, developer: true } as const] : [])];
-    // A client's advisor: each session briefs on one converged task (started for it, or handed it on standby), and proposes what it learned.
+    // A workspace's advisor: each session briefs on one converged task (started for it, or handed it on standby), and proposes what it learned.
     const adv = /You are briefing the developer on Callboard task (\S+) [\s\S]*Write the briefing to (\S+), outside the checkout/.exec(text);
     if (adv) return [{ a: 'brief', task: adv[1]!, file: adv[2]! }, { a: 'propose', task: adv[1]! }];
     const me = /You are the (author|reviewer) on Callboard task (\S+) /.exec(text);

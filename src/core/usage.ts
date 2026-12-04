@@ -303,10 +303,15 @@ export function spanAt(spans: TurnSpan[], at: number): number {
  * it; day and week are local; class is the token class.
  */
 export const DIMENSIONS = [
-  'task', 'initiative', 'client', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent',
+  'task', 'initiative', 'workspace', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent',
   'turn', 'prompt', 'round', 'skill', 'day', 'week', 'class',
 ] as const;
 export type Dimension = (typeof DIMENSIONS)[number];
+
+/** A dimension as named: client, its name before workspaces were called that, is workspace. */
+export function dimensionName(d: string): string {
+  return d === 'client' ? 'workspace' : d;
+}
 /** The dimensions a call carries as attributes; day, week, class, and skill are derived. */
 export type AttrDim = Exclude<Dimension, 'day' | 'week' | 'class' | 'skill'>;
 export const PERIODS = ['day', 'week'] as const;
@@ -634,7 +639,7 @@ export function parseWhere(args: string[]): Where {
   for (const a of args) {
     const m = /^([a-z]+)=(.+)$/.exec(a);
     if (!m) throw new Error(`"${a}": a filter is <dimension>=<value>[,<value>…], as role=author or harness=claude,codex`);
-    const d = m[1] as Dimension;
+    const d = dimensionName(m[1]!) as Dimension;
     if (!(DIMENSIONS as readonly string[]).includes(d)) throw new Error(`"${m[1]}" is not a dimension: ${DIMENSIONS.join(', ')}`);
     const vs = m[2]!.split(',').map((x) => x.trim()).filter(Boolean);
     out[d] = [...new Set([...(out[d] ?? []), ...vs])];
