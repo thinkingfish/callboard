@@ -118,12 +118,13 @@ tests, and the design note, and the walkthrough's commands in
 `docs/demo-m1.md`, say workspace. Review round 9 found that each run in
 `callboard tests --json` still named its workspace `client`; it is now
 `workspace`, as in the usage export (`test/cli-workspace.test.ts`).
-A second merge of main (`1f3a98c`) brought in #95, which changed the
-Ideas tab's help text; that text and its test keep saying workspace.
-`npm run check:quick` passed on the merge with
+`npm run check:quick` passed on the first merge, `5678c27`, with
 `test/e2e-console.test.ts`, `test/e2e-lanes.test.ts`,
 `test/e2e-delegation.test.ts`, `test/e2e-agents.test.ts`, and
-`test/e2e-writer.test.ts`.
+`test/e2e-writer.test.ts`. A second merge of main (`1f3a98c`) brought in
+#95, which changed the Ideas tab's help text; that text and its test keep
+saying workspace. The quick check passed with `test/e2e-console.test.ts`
+on `5c4833a`, the next commit, which changed only this entry.
 
 Against the criteria:
 
