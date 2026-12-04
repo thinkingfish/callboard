@@ -1,9 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
-updated: 2026-12-03
-prs: []
-beta_skills: [sharable-artifact]
+updated: 2026-12-04
+prs: [88]
+beta_skills: [sharable-artifact, pr-guide]
 ---
 
 # Explain who publishes a converged pair task
@@ -42,6 +42,14 @@ At a 640-pixel viewport width, Chromium rendered all four steps and all three
 recovery items within the reading column in light and dark modes. The
 approval link reached the existing dialog keyboard walkthrough.
 
+## Outcome
+
+Review converged at `030b945`. Typechecking, 523 unit tests, 198 end-to-end
+tests, and the cleanup check passed on that commit. After the developer
+approved the title and body, Callboard pushed the reviewed guide and opened
+[PR #88](https://github.com/thinkingfish/callboard/pull/88). The guide and
+this journal entry merge together from `pr-publication-guide`.
+
 ## Skill feedback
 
 ### sharable-artifact (beta)
@@ -51,9 +59,17 @@ numbered steps. The overview fits the existing reading column. The two new
 `h4` headings needed their own spacing rule because the stylesheet previously
 styled only `h1` through `h3`.
 
+### pr-guide (beta)
+
+The approval decision gave the PR body its opening. The recovery section in
+the guide includes individual commands. For the PR reviewer, the body
+could name the decisions about remote history and edits on GitHub in two
+sentences.
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the developer’s decisions and command descriptions.
 - `sharable-artifact` (beta) for page structure and rendering checks.
 - `review-exchange` for the editor’s findings and their dispositions.
 - `engineering-journal` for the evidence and verification record.
+- `pr-guide` (beta) for the title and body submitted for approval.
