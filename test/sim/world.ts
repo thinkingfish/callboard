@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path';
 import { type ClockSource, useClockSource } from '../../src/clock.ts';
 import { type DB, openDb } from '../../src/db.ts';
 import { dbPath } from '../../src/paths.ts';
-import { main } from '../../src/cli.ts';
+import { runInProcess } from '../inprocess.ts';
 import type { Ctx } from '../../src/engine.ts';
 import type { TmuxAdapter } from '../../src/adapters/tmux.ts';
 import { meminfo, pressureFile } from '../helpers.ts';
@@ -62,71 +62,27 @@ export interface CliResult {
   out: string;
 }
 
-class Exit extends Error {
-  code: number;
-  constructor(code: number) {
-    super(`exit ${code}`);
-    this.code = code;
-  }
-}
-
 const IDENTITY = ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH'] as const;
 
 /**
- * Runs one callboard command in this process, through the CLI's own main():
- * its lane checks, argument parsing, and handlers. A caller runs it as that
+ * Runs one callboard command in this process, through the CLI's own main()
+ * (test/inprocess.ts), in the world's environment. A caller runs it as that
  * session (its environment carries the session's identity); without one it
- * is the developer's. process.exit becomes a thrown Exit, and output is
- * captured instead of printed.
+ * is the developer's.
  */
 export function runCli(argv: string[], o: { cwd: string; caller?: Caller | null; stdin?: string; adapter: TmuxAdapter; db?: DB }): CliResult {
-  const saved = Object.fromEntries(IDENTITY.map((k) => [k, process.env[k]]));
+  const env = { ...process.env };
+  for (const k of IDENTITY) delete env[k];
   if (o.caller) {
-    process.env['CALLBOARD_PARTICIPANT'] = o.caller.participant;
-    process.env['CALLBOARD_TASK'] = o.caller.task;
-    process.env['CALLBOARD_LAUNCH'] = o.caller.launch;
-  } else {
-    for (const k of IDENTITY) delete process.env[k];
+    env['CALLBOARD_PARTICIPANT'] = o.caller.participant;
+    env['CALLBOARD_TASK'] = o.caller.task;
+    env['CALLBOARD_LAUNCH'] = o.caller.launch;
   }
-  const cwd = process.cwd();
-  process.chdir(o.cwd);
-  let out = '';
-  const write = (s: string | Uint8Array) => {
-    out += typeof s === 'string' ? s : Buffer.from(s).toString('utf8');
-    return true;
-  };
-  const stdout = process.stdout.write;
-  const stderr = process.stderr.write;
-  const exit = process.exit;
-  process.stdout.write = write as typeof process.stdout.write;
-  process.stderr.write = write as typeof process.stderr.write;
-  process.exit = ((code?: number | string | null) => {
-    throw new Exit(Number(code ?? 0));
-  }) as typeof process.exit;
-  process.exitCode = undefined;
-  let code = 0;
-  try {
-    // An agent's command opens no database of its own here: what it may open is the CLI's to decide.
-    main(argv, { adapter: o.adapter, stdin: o.stdin, db: o.caller ? undefined : o.db });
-    code = Number(process.exitCode ?? 0);
-  } catch (e) {
-    if (e instanceof Exit) code = e.code;
-    else {
-      code = 1;
-      out += `\n(uncaught) ${(e as Error).stack ?? String(e)}`;
-    }
-  } finally {
-    process.stdout.write = stdout;
-    process.stderr.write = stderr;
-    process.exit = exit;
-    process.exitCode = undefined;
-    process.chdir(cwd);
-    for (const k of IDENTITY) {
-      if (saved[k] === undefined) delete process.env[k];
-      else process.env[k] = saved[k];
-    }
-  }
-  return { code, out };
+  // An agent's command opens no database of its own here: what it may open is the CLI's to decide.
+  const r = runInProcess(argv, { cwd: o.cwd, env, ...(o.stdin !== undefined ? { stdin: o.stdin } : {}), adapter: o.adapter, ...(o.caller || !o.db ? {} : { db: o.db }) });
+  // The simulator runs commands only where they can run; as on main, a missing directory is its own bug.
+  if (r.status === null) throw new Error(`callboard ${argv.join(' ')}: ${o.cwd} cannot be entered`);
+  return { code: r.status, out: r.out };
 }
 
 /** Where a run's files go: CALLBOARD_TEST_TMP under npm test, else the system temp directory. */

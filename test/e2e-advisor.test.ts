@@ -283,7 +283,8 @@ test('a convergence with a PR open is briefed too, without holding the push, a j
     { match: 'is open: Callboard pushed', do: [{ commit: { file: 'draft.md', text: 'draft v2\n', message: 'Fix the draft' } }, { submit: { inputs: [] } }] },
     { match: 'is open: Callboard pushed', do: [{ commit: { file: entry, text: '---\nstatus: shipped\nprs: [7]\n---\n# Demo\n', message: 'Close the journal entry: PR #7' } }, { submit: { inputs: [] } }] },
   ]));
-  writeFileSync(join(prof, 'reviewer.script.json'), JSON.stringify([1, 2, 3, 4, 5, 6].map(() => ({ match: 'Review request|answered in round|review', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }))));
+  // Review prompts only: the launch's own text ("Do not start reviewing yet") must not set off a convergence.
+  writeFileSync(join(prof, 'reviewer.script.json'), JSON.stringify([1, 2, 3, 4, 5, 6].map(() => ({ match: 'Review request|answered in round|has verdict converged for commit', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }))));
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('config', 'set', 'pr-poll', '0');
   fakeAdvisor(e);
@@ -291,8 +292,15 @@ test('a convergence with a PR open is briefed too, without holding the push, a j
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
 
-  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length === 1);
-  e.cb('answer', 'Q1', 'open it');
+  const [body] = await e.tickUntil('the PR-body question', () => {
+    const open = rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'");
+    return open.length === 1 ? open : null;
+  });
+  // The first convergence is the review of the author's submission, not a round signed before it.
+  const firstSubmitted = rows<{ commit_sha: string; rounds_before: number }>(e, 'SELECT commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id LIMIT 1', task)[0]!;
+  assert.equal(firstSubmitted.rounds_before, 0, 'no round was signed before the first submission');
+  assert.equal(rows<{ commit_sha: string }>(e, "SELECT commit_sha FROM rounds WHERE task_id = ? AND verdict = 'converged' ORDER BY n LIMIT 1", task)[0]!.commit_sha, firstSubmitted.commit_sha);
+  e.cb('answer', `Q${body!.id}`, 'open it');
   const all = () => rows<{ round: number; status: string; commit_sha: string }>(e, 'SELECT round, status, commit_sha FROM briefings ORDER BY round');
   const pushed = () => rows<{ commit_sha: string }>(e, "SELECT commit_sha FROM publishes WHERE step = 'push' AND status = 'done' ORDER BY id").map((r) => r.commit_sha);
   const head = () => e.git('rev-parse', 'feat/demo');

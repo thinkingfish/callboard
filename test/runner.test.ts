@@ -170,17 +170,29 @@ test('a runner sent SIGTERM stops its tests, then removes its directory and free
   assert.doesNotMatch(logLines(dir).join('\n'), / finished /, 'a run that was stopped teaches nothing');
 });
 
+/** A wait whose only reason is an earlier run's ticket, or the admission that ends it, on the idle 16-core fixture. */
+const FIFO_ONLY = /^(waiting for the machine: CPU \d+\.\d of 16 cores busy(, plus [\d.]+ for a run started in the last \d+ s)?, (0 runs|1 run) in progress, 1 earlier run waiting first; next check in [\d.]+ s|admitted after waiting [\d.]+ s: CPU \d+\.\d of 16 cores busy(, plus [\d.]+ for a run started in the last \d+ s)?, (0 runs|1 run) in progress)$/;
+
 test('two runs started at once on an idle machine both run, and each admission is logged', async (t) => {
   const dir = testDir(t);
   const m = machine(t, dir);
   const a = runner(t, dir, 'a', m.env);
   const b = runner(t, dir, 'b', m.env);
   await until('both tests run', () => a.testPid() !== null && b.testPid() !== null);
-  assert.doesNotMatch(a.stderr() + b.stderr(), /waiting/);
+  // Nothing on the machine holds either run. One may still wait its turn
+  // behind the other's ticket, first come, first served, until that run is
+  // admitted: then that is the only reason it gives.
+  for (const line of (a.stderr() + b.stderr()).split('\n').filter((l) => /waiting/.test(l))) {
+    assert.match(line, FIFO_ONLY, 'a run waits on no reason but an earlier run');
+  }
+  assert.ok(!(/waiting/.test(a.stderr()) && /waiting/.test(b.stderr())), 'at most one of the two waits');
   const log = logLines(dir);
   assert.equal(log.length, 2);
   for (const r of [a, b]) assert.ok(log.some((l) => l.includes(` pid=${r.child.pid} `)), `a line for runner ${r.child.pid}`);
-  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:2% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room passed=0$/);
+  // The fixture writes its counters every 50 ms, rounded, and the runner
+  // samples them over its own window: an idle disk of 2% reads within a
+  // point of it, as idle CPU reads as some 0.x cores.
+  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:[123]% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room passed=0$/);
   assert.match(log[1]!, / in-progress=1 /);
 });
 
