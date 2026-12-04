@@ -283,6 +283,9 @@ threshold. The watcher starts waiting launches oldest first once the
 limits allow it. Memory pressure or the client's session limit can also
 delay launch. If the task is held or queued, its stage gives the unhold
 or plan command. If it waits on another task, the stage names that task.
+If a missing profile prevents the author or editor from launching, open
+the `[profile]` item in **Attention**. It shows how to bind the client's
+profile with `callboard client set`, then plan and start the task.
 Look for `running` while the author and editor work.
 
 When the author or editor asks for your judgment, **Attention** lists the
@@ -344,8 +347,9 @@ commands.
 If your launch prompt includes **Your lane**, use the readers and goals in
 that prompt. The views below are unavailable inside the lane. As the author,
 first read the brief under `Task:` in your launch prompt. For a writer-started
-task, it gives the writer's account of the need. If you need the original
-request, ask the developer with
+task, it gives the writer's account of the need. The editor's launch prompt
+omits the `Task:` section. Either role can ask the developer for the original
+request with
 `callboard ask --task setup.4 "What request led to this edit?"`.
 Callboard types the developer's answer into your session.
 
