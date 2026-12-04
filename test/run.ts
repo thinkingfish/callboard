@@ -62,7 +62,7 @@ import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { admit, announce, E2E_RUNS, gone, quickWhy, runCost, runSession } from './admission.ts';
-import { gateLine, gateWhy, openGate } from './cpugate.ts';
+import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
 import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
 
@@ -302,8 +302,8 @@ for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (or
 const root = mkdtempSync(join(base, 'cb-run-'));
 writeFileSync(join(root, 'runner.pid'), String(process.pid));
 const stopBusy = reportBusy(root);
-// A quick check says how many files it runs at once while the gate holds some back, so callboard tests shows it.
-const gate = gateSetting === 'off' ? null : await openGate(root, QUICK ? (n) => quickWhy(lockDir, gateWhy(n)) : undefined);
+/** The run's CPU gate, once it has measured its first window; opened below, after the cleanup is in place. */
+let gate: Gate | null = null;
 let finished = false;
 const finish = () => {
   if (finished) return;
@@ -334,6 +334,17 @@ delete env['CALLBOARD_TEST_GATE'];
 delete env['NODE_TEST_CONTEXT'];
 /** After a signal, the handler owns the exit: the run goes no further. */
 const halt = () => new Promise<never>(() => {});
+// A quick check says how many files it runs at once while the gate holds some back, so callboard tests shows it.
+if (gateSetting === 'on') {
+  const firstMs = count('CALLBOARD_TEST_GATE_FIRST_MS', FIRST_GATE_MS);
+  const opened = await openGate(root, QUICK ? (n) => quickWhy(lockDir, gateWhy(n)) : undefined, undefined, firstMs);
+  // A signal while it measured its first window: the run is ending.
+  if (finished || stopping) {
+    opened?.close();
+    await halt();
+  }
+  gate = opened;
+}
 const started = Date.now();
 const seconds = (ms: number) => `${(ms / 1000).toFixed(0)}s`;
 /** How a group of files ended: its exit status, how long it took, and how many files it ran when the reporter says. */

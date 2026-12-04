@@ -6,14 +6,20 @@
 // loads test/cpugate-preload.ts first (--import), which connects to this
 // gate, the runner's, over a Unix socket and waits for the word to go
 // before the file's own code runs. The gate grants a file when, with the
-// files it granted in the last window (whose use the measurement does not
-// show yet) and this one added at FILE_CPU cores each, busy CPU stays within
-// CPU_SHARE of the cores, admission's ceiling (test/admission.ts), measured
-// from /proc/stat over the last GATE_MS. A file the gate holds asks again at
+// files it granted in the last window that still run (whose use the
+// measurement does not show yet) and this one added at FILE_CPU cores each,
+// busy CPU stays within CPU_SHARE of the cores, admission's ceiling
+// (test/admission.ts), measured from /proc/stat over the last GATE_MS. The
+// run waits for a first window of FIRST_GATE_MS before it starts files
+// (CALLBOARD_TEST_GATE_FIRST_MS in tests). A file the gate holds asks again at
 // each window. It always grants a file when none of the run's is running, so
 // a run never stalls, and an unknown CPU never holds one. The connection
 // stays open while the file runs: its process's exit closes it, which tells
 // the gate the file ended.
+//
+// The socket goes in the run's root; where that path is too long for a
+// socket, in Linux's abstract namespace, passed to the preload as @name,
+// since no environment holds the NUL such an address starts with.
 //
 // The gate is the run's own: it takes no ticket, holds no lock, writes no
 // admission log line, and waits behind no other run. It lowers the number
@@ -91,7 +97,8 @@ export function controller(o: { read: () => CpuTimes | null; clock?: () => numbe
   let measuredFrom = lastAt;
   let running = 0;
   const waiting: { go: () => void; counted: boolean }[] = [];
-  let granted: number[] = [];
+  /** When each running file was granted: projected until a measurement shows it, or until it ends. */
+  let granted = new Map<object, number>();
   const stats: GateStats = { held: 0, heldMs: 0, fewest: null };
   let heldSince: number | null = null;
 
@@ -99,11 +106,12 @@ export function controller(o: { read: () => CpuTimes | null; clock?: () => numbe
   /** Starts what may start; `before` is what the gate did before the change that calls it. */
   const grant = (before = now()) => {
     while (waiting.length) {
-      const recent = granted.filter((t) => t >= measuredFrom).length;
+      let recent = 0;
+      for (const at of granted.values()) if (at >= measuredFrom) recent++;
       if (busy === 'unmeasured' ? running > 0 : !mayStart(busy, cores, running, recent, o.share)) break;
       const w = waiting.shift()!;
       running++;
-      granted.push(clock());
+      granted.set(w, clock());
       w.go();
     }
     // What is still waiting is held back for CPU.
@@ -132,8 +140,10 @@ export function controller(o: { read: () => CpuTimes | null; clock?: () => numbe
       return () => {
         if (state === 'ended') return;
         const before = now();
+        // A file that ended adds nothing more: its projection goes with it.
         if (state === 'running') running--;
         else waiting.splice(waiting.indexOf(entry), 1);
+        granted.delete(entry);
         state = 'ended';
         grant(before);
       };
@@ -149,7 +159,7 @@ export function controller(o: { read: () => CpuTimes | null; clock?: () => numbe
       } else if (!next) busy = null;
       last = next;
       lastAt = at;
-      granted = granted.filter((t) => t >= measuredFrom);
+      granted = new Map([...granted].filter(([, t]) => t >= measuredFrom));
       grant(before);
     },
     stats: () => {
@@ -179,7 +189,7 @@ export interface Gate {
  * null when it cannot listen: the run's files then start as node --test
  * starts them.
  */
-export async function openGate(root: string, changed?: (n: GateNow) => void, read: () => CpuTimes | null = () => readCpu(procPaths())): Promise<Gate | null> {
+export async function openGate(root: string, changed?: (n: GateNow) => void, read: () => CpuTimes | null = () => readCpu(procPaths()), firstMs = FIRST_GATE_MS): Promise<Gate | null> {
   const c = controller({ read, changed });
   const file = join(root, 'gate.sock');
   // sun_path holds 107 bytes and a terminating zero.
@@ -205,13 +215,14 @@ export async function openGate(root: string, changed?: (n: GateNow) => void, rea
   if (!listening) return null;
   server.unref();
   // The first window, measured before any file asks: a gate that has not measured the CPU yet starts one file at a time.
-  await new Promise((r) => setTimeout(r, FIRST_GATE_MS));
+  await new Promise((r) => setTimeout(r, firstMs));
   c.tick();
   const timer = setInterval(() => c.tick(), GATE_MS);
   timer.unref();
   return {
     args: ['--import', join(import.meta.dirname, 'cpugate-preload.ts')],
-    env: { [GATE_VAR]: address },
+    // A process's environment holds no NUL: an abstract address goes as @name, which the preload turns back.
+    env: { [GATE_VAR]: address.startsWith('\0') ? `@${address.slice(1)}` : address },
     stats: () => c.stats(),
     close: () => {
       clearInterval(timer);

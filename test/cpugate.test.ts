@@ -74,6 +74,18 @@ test('files the gate just started count before the CPU shows them, and the run r
   assert.equal(gateLine(g.c.stats()), 'held back 4 files for CPU, 1 s in all; ran 4 files at once at the busiest');
 });
 
+test('a file that ended within the window no longer counts against the CPU: short files turning over do not hold the next one', () => {
+  const g = gated(0);
+  g.ask(1);
+  // Eleven short files start and end before the next measurement.
+  for (let i = 0; i < 11; i++) g.c.ask(() => {})();
+  let started = false;
+  g.c.ask(() => (started = true));
+  assert.ok(started, 'two running files projected, at 0 busy: 2 of 12.8');
+  assert.deepEqual(g.c.now(), { running: 2, held: 0, cpu: 0, cores: 16 });
+  assert.equal(g.c.stats().held, 0);
+});
+
 test('before its first window the gate starts one file; an unreadable CPU never holds one', () => {
   const s = simulated(0);
   const c = controller({ read: s.read, clock: s.clock });

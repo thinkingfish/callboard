@@ -63,7 +63,10 @@ gate reads CPU only), and a full run's line in `callboard tests`.
 
 - **Where the gate sits.** `test/cpugate.ts` is a gate the runner opens
   per run: a Unix socket in the run's root (Linux's abstract namespace when
-  that path is too long for a socket). `node --test` gets
+  that path is too long for a socket, passed to the preload as `@name`:
+  no process environment holds the NUL such an address starts with, and
+  node refused to start the files when it was passed as is; review
+  round 1). `node --test` gets
   `--import test/cpugate-preload.ts`, and each test file's process
   connects, waits for `go`, and keeps the connection open while it runs;
   its exit closes it, which tells the gate the file ended. The preload
@@ -73,12 +76,21 @@ gate reads CPU only), and a full run's line in `callboard tests`.
   the run waits for before it starts files) the gate measures busy cores
   from `/proc/stat` through `src/resources.ts`, as admission does. A file
   starts when busy CPU, plus `FILE_CPU` (1 core) for each file the gate
-  granted since the start of the measured window and for this one, stays
+  granted since the start of the measured window that still runs, and for
+  this one, stays
   within `CPU_SHARE` (80 %) of the cores, admission's ceiling. A file
   always starts when none of the run's is running, and an unreadable CPU
   never holds one. Files start in the order they asked. The busy figure
   includes the run's own files, so a run on an otherwise idle machine
-  still uses its full concurrency (8 + 0.5 ≤ 12.8 on 16 cores).
+  still uses its full concurrency (8 + 0.5 ≤ 12.8 on 16 cores). A file
+  that ends takes its projection with it: in the first revision, short
+  files that started and ended within one window kept counting, and held
+  the next file back on an idle CPU (review round 1).
+- **Cleanup first.** The runner installs its signal handlers and exit
+  cleanup before it waits for the gate's first window, so a signal then
+  still removes the run's directory and its quick-check lock (review
+  round 1; `CALLBOARD_TEST_GATE_FIRST_MS` lengthens that window in the
+  test).
 - **Upper bounds stay.** `--test-concurrency` is still
   `CALLBOARD_TEST_UNIT_CONCURRENCY` or `CALLBOARD_TEST_CONCURRENCY`: a
   held file's process exists but waits, idle, in its preload.

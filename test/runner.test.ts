@@ -5,10 +5,11 @@
 // test/runner-admission.test.ts and test/runner-queue.test.ts.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { alive, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
+import { ROOT } from './helpers.ts';
+import { alive, inherited, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
 
 test('a runner sent SIGTERM stops its tests, then removes its directory and frees its place', async (t) => {
   const dir = testDir(t);
@@ -198,6 +199,36 @@ test('a full run on a busy CPU holds its files back too, and says so with its ti
   assert.equal(run.code, 0, run.out);
   assert.deepEqual(run.overlap, []);
   assert.match(run.out, /\n  end-to-end files, 4 at once: none\n  CPU gate: held back 1 file for CPU, \d+ s in all; ran 1 file at once at the busiest\nChecking that the run left nothing behind:\n/);
+});
+
+test('where the run\'s root is too long a path for a socket, the gate listens in the abstract namespace, and its files still reach it', async (t) => {
+  const dir = testDir(t);
+  const long = join(dir, 'a-temp-directory-whose-path-is-too-long-for-a-unix-socket-'.padEnd(90, 'x'));
+  mkdirSync(long);
+  const q = await quick(t, dir, [], { ...busy(t, dir, 15), RUNNER_OVERLAP_MS: '1500', CALLBOARD_TEST_TMP: long });
+  assert.equal(q.code, 0, q.out);
+  assert.deepEqual(q.overlap, [], 'the gate held one file while the other ran');
+  assert.match(summary(q.out), /\n  CPU gate: held back 1 file for CPU, /);
+});
+
+test('a quick check sent SIGTERM while its gate measures its first window removes its directory and its lock', async (t) => {
+  const dir = testDir(t);
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), '--quick'], {
+    env: { ...inherited(), ...busy(t, dir, 0.5), CALLBOARD_TEST_GATE_FIRST_MS: '60000', CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick') },
+    stdio: 'ignore',
+  });
+  const exited = new Promise<number | null>((ok) => child.on('exit', (code) => ok(code)));
+  t.after(() => {
+    child.kill('SIGKILL');
+    return exited;
+  });
+  const roots = () => readdirSync(dir).filter((n) => n.startsWith('cb-run-'));
+  await until('the gate listens', () => roots().some((r) => existsSync(join(dir, r, 'gate.sock'))));
+  assert.ok(existsSync(join(dir, `callboard-test-quick-${child.pid}.lock`)), 'callboard tests lists it');
+  child.kill('SIGTERM');
+  assert.equal(await exited, 130);
+  assert.deepEqual(roots(), [], 'its directory is gone');
+  assert.deepEqual(readdirSync(dir).filter((n) => n.includes(String(child.pid))), [], 'its lock is gone');
 });
 
 test('CALLBOARD_TEST_CPU_GATE takes on or off, and stops the run at once otherwise', async (t) => {
