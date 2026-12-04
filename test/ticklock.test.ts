@@ -1,14 +1,15 @@
 // The tick lock and the watcher lock (src/ticklock.ts): who holds them, for
 // what and since when; a holder kept past the pass threshold; the waiters'
-// tickets, and the watcher letting a waiter in before its next pass.
+// tickets, and the watcher letting a waiter in before its next pass;
+// contention between independent processes.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { useClockSource } from '../src/clock.ts';
-import { STUCK_AFTER_MS, TICK_LOCK, WATCH_LOCK, acquire, acquireForPass, acquireWaiting, holderOf, stuckTickHolder, waitersQueued } from '../src/ticklock.ts';
-import { tempDir } from './helpers.ts';
+import { STUCK_AFTER_MS, TICK_LOCK, WATCH_LOCK, acquire, acquireForPass, acquireWaiting, holderOf, olderHolder, stuckTickHolder, waitersQueued } from '../src/ticklock.ts';
+import { ROOT, tempDir } from './helpers.ts';
 
 const T0 = Date.parse('2026-12-03T10:00:00Z');
 
@@ -34,74 +35,144 @@ function other(t: TestContext): ChildProcess {
   return p;
 }
 
-test('the lock file names its holder, when it took the lock, and what for; release removes only its own', (t) => {
+/** Writes a lock as a holder does: the pid alone, taken at since, and what for in its sidecar (none for an older Callboard). */
+function hold(home: string, name: string, pid: number, since: number, what: string | null): void {
+  writeFileSync(join(home, name), String(pid));
+  utimesSync(join(home, name), new Date(since), new Date(since));
+  if (what !== null) writeFileSync(join(home, `${name}.${pid}`), `${what}\n`);
+}
+
+test('the lock file holds the pid alone, as older Callboards read it; its time and a sidecar say since when and what for', (t) => {
   const { home, clock } = world(t);
   const lock = acquire(TICK_LOCK, 'callboard say');
   assert.ok(!('heldBy' in lock));
-  assert.equal(readFileSync(join(home, TICK_LOCK), 'utf8'), `${process.pid}\n${T0}\ncallboard say\n`);
+  const text = readFileSync(join(home, TICK_LOCK), 'utf8');
+  assert.equal(text, String(process.pid));
+  assert.equal(Number(text), process.pid, 'an older Callboard reads the whole file as the pid');
+  assert.equal(statSync(join(home, TICK_LOCK)).mtimeMs, T0);
+  assert.equal(readFileSync(join(home, `${TICK_LOCK}.${process.pid}`), 'utf8'), 'callboard say\n');
   assert.deepEqual(holderOf(TICK_LOCK), { pid: process.pid, since: T0, what: 'callboard say' });
   lock.release();
-  assert.equal(existsSync(join(home, TICK_LOCK)), false);
+  assert.deepEqual(readdirSync(home), [], 'the lock and its sidecar are gone');
 
   // Taken by another process after this one let go: a second release leaves it.
   const again = acquire(TICK_LOCK, 'park');
   assert.ok(!('heldBy' in again));
   const w = other(t);
-  writeFileSync(join(home, TICK_LOCK), `${w.pid}\n${clock.now}\na watcher's pass\n`);
+  hold(home, TICK_LOCK, w.pid!, clock.now, "a watcher's pass");
   again.release();
-  assert.equal(readFileSync(join(home, TICK_LOCK), 'utf8').split('\n')[0], String(w.pid));
+  assert.equal(readFileSync(join(home, TICK_LOCK), 'utf8'), String(w.pid));
 });
 
-test('a live holder keeps the lock; an exited one loses it; an older pid-only lock dates from its file', (t) => {
+test('a live holder keeps the lock; an exited one loses it, sidecar and all; an older Callboard\'s says nothing of what for', (t) => {
   const { home } = world(t);
   const w = other(t);
-  writeFileSync(join(home, TICK_LOCK), `${w.pid}\n${T0}\na watcher's pass\n`);
+  hold(home, TICK_LOCK, w.pid!, T0, "a watcher's pass");
   assert.deepEqual(acquire(TICK_LOCK, 'callboard say'), { heldBy: { pid: w.pid, since: T0, what: "a watcher's pass" } });
+  assert.deepEqual(readdirSync(home).sort(), [TICK_LOCK, `${TICK_LOCK}.${w.pid}`], 'the refused take leaves no sidecar of its own');
 
-  // An older Callboard wrote the pid alone: the file's time stands in.
-  writeFileSync(join(home, TICK_LOCK), String(w.pid));
-  utimesSync(join(home, TICK_LOCK), new Date(T0 - 60_000), new Date(T0 - 60_000));
-  assert.deepEqual(holderOf(TICK_LOCK), { pid: w.pid, since: T0 - 60_000, what: 'an unnamed hold' });
+  // An older Callboard writes the pid alone: a watcher of one holds it for its life.
+  hold(home, TICK_LOCK, w.pid!, T0 - 60_000, null);
+  writeFileSync(join(home, `${TICK_LOCK}.${w.pid}`), '');
+  assert.deepEqual(holderOf(TICK_LOCK), { pid: w.pid, since: T0 - 60_000, what: null });
+  assert.equal(olderHolder()?.pid, w.pid);
 
-  // A holder that has exited: the lock is taken over.
-  writeFileSync(join(home, TICK_LOCK), `999999999\n${T0}\ncallboard tick\n`);
+  // A holder that has exited: the lock and its sidecar are taken over.
+  hold(home, TICK_LOCK, 999999999, T0, 'callboard tick');
   assert.equal(holderOf(TICK_LOCK), null);
   const lock = acquire(TICK_LOCK, 'callboard say');
   assert.ok(!('heldBy' in lock));
   assert.equal(holderOf(TICK_LOCK)?.pid, process.pid);
+  assert.equal(existsSync(join(home, `${TICK_LOCK}.999999999`)), false);
+  assert.equal(olderHolder(), null);
   lock.release();
+});
+
+test("an empty lock file is an older Callboard's still writing its pid: it is waited for, not taken over", (t) => {
+  const { home, clock } = world(t);
+  const w = other(t);
+  writeFileSync(join(home, TICK_LOCK), '');
+  utimesSync(join(home, TICK_LOCK), new Date(T0), new Date(T0));
+  clock.onSleep = () => {
+    if (clock.sleeps === 2) writeFileSync(join(home, TICK_LOCK), String(w.pid));
+  };
+  const lock = acquire(TICK_LOCK, 'callboard say');
+  assert.ok('heldBy' in lock);
+  assert.equal(lock.heldBy.pid, w.pid);
+  // One left empty by a process that died there is taken over once it is a second old.
+  writeFileSync(join(home, TICK_LOCK), '');
+  utimesSync(join(home, TICK_LOCK), new Date(clock.now - 1000), new Date(clock.now - 1000));
+  const mine = acquire(TICK_LOCK, 'callboard say');
+  assert.ok(!('heldBy' in mine));
+  mine.release();
+});
+
+test('a file system error is thrown, never taken for the lock', (t) => {
+  const { home } = world(t);
+  if (process.getuid?.() === 0) return t.skip('root writes through permissions');
+  chmodSync(home, 0o500);
+  try {
+    assert.throws(() => acquire(TICK_LOCK, 'a watcher\'s pass'), /EACCES/);
+  } finally {
+    chmodSync(home, 0o700);
+  }
+  // A home that is not a directory.
+  const file = join(home, 'plain');
+  writeFileSync(file, '');
+  process.env['CALLBOARD_HOME'] = file;
+  assert.throws(() => acquire(TICK_LOCK, 'a watcher\'s pass'), /EEXIST|ENOTDIR/);
+});
+
+test('independent processes contending for the lock never hold it at once, with an exited holder\'s lock to break first', (t) => {
+  const { home } = world(t);
+  useClockSource(null);
+  hold(home, TICK_LOCK, 999999999, Date.parse('2026-12-03T09:00:00Z'), 'callboard tick');
+  const marker = join(home, 'inside');
+  const violations = join(home, 'violations');
+  const taken = join(home, 'taken');
+  const script = join(ROOT, 'test', 'lock-contender.ts');
+  const procs = Array.from({ length: 6 }, () => spawn(process.execPath, [script, '300', marker, violations, taken], { env: { ...process.env, CALLBOARD_HOME: home }, stdio: 'inherit' }));
+  return Promise.all(procs.map((p) => new Promise<number | null>((r) => p.on('close', r)))).then((codes) => {
+    assert.deepEqual(codes, [0, 0, 0, 0, 0, 0]);
+    assert.equal(existsSync(violations) ? readFileSync(violations, 'utf8') : '', '');
+    const counts = readFileSync(taken, 'utf8').trim().split('\n').map(Number);
+    assert.equal(counts.length, 6);
+    assert.ok(counts.reduce((a, b) => a + b, 0) > 0, 'the lock was taken');
+    assert.deepEqual(readdirSync(home).filter((n) => n.startsWith(TICK_LOCK)), [], 'no lock, sidecar, or guard is left');
+  });
 });
 
 test('a holder is stuck once it has held the tick lock for the pass threshold', (t) => {
   const { home, clock } = world(t);
   const w = other(t);
-  writeFileSync(join(home, TICK_LOCK), `${w.pid}\n${T0}\ncallboard say\n`);
+  hold(home, TICK_LOCK, w.pid!, T0, 'callboard say');
   clock.now = T0 + STUCK_AFTER_MS - 1;
   assert.equal(stuckTickHolder(), null);
   clock.now = T0 + STUCK_AFTER_MS;
   assert.deepEqual(stuckTickHolder(), { pid: w.pid, since: T0, what: 'callboard say' });
   // The watcher lock is held for the watcher's whole life: it is not a stuck tick lock.
-  writeFileSync(join(home, TICK_LOCK), '');
-  writeFileSync(join(home, WATCH_LOCK), `${w.pid}\n${T0}\ncallboard watch\n`);
+  writeFileSync(join(home, TICK_LOCK), '0');
+  hold(home, WATCH_LOCK, w.pid!, T0, 'callboard watch');
   assert.equal(stuckTickHolder(), null);
 });
 
-test('a waiter announces itself while it waits and withdraws once it has the lock', (t) => {
+test('a waiter announces itself while it waits, its ticket whole from the start, and withdraws once it has the lock', (t) => {
   const { home, clock } = world(t);
   const w = other(t);
-  writeFileSync(join(home, TICK_LOCK), `${w.pid}\n${T0}\na watcher's pass\n`);
+  hold(home, TICK_LOCK, w.pid!, T0, "a watcher's pass");
   const seen: string[] = [];
   clock.onSleep = () => {
-    // A second process (the watcher, here) sees the waiter's ticket.
+    // A second process (the watcher, here) sees the waiter's ticket, named with its pid and deadline.
     seen.push(readdirSync(join(home, 'tick.waiters')).join(','));
-    if (clock.sleeps === 3) writeFileSync(join(home, TICK_LOCK), `999999999\n${T0}\na watcher's pass\n`);
+    assert.equal(waitersQueued(), false, 'this process does not wait for itself');
+    if (clock.sleeps === 3) hold(home, TICK_LOCK, 999999999, T0, "a watcher's pass");
   };
   const waits: number[] = [];
   const lock = acquireWaiting(TICK_LOCK, 'callboard say', 30, { onWait: (h) => waits.push(h.pid) });
   assert.ok(!('heldBy' in lock));
   assert.deepEqual(waits, [w.pid], 'told once');
   assert.equal(seen.length, 3);
-  assert.ok(seen.every((s) => s.startsWith(`${process.pid}-`)), seen.join(' '));
+  assert.ok(seen.every((s) => new RegExp(`^${process.pid}-${T0 + 30_000}-[0-9a-f]{8}$`).test(s)), seen.join(' '));
   assert.deepEqual(readdirSync(join(home, 'tick.waiters')), [], 'withdrawn');
   lock.release();
 });
@@ -109,7 +180,7 @@ test('a waiter announces itself while it waits and withdraws once it has the loc
 test('a waiter gives up after its wait, saying once that a holder past the threshold may be stuck', (t) => {
   const { home } = world(t);
   const w = other(t);
-  writeFileSync(join(home, TICK_LOCK), `${w.pid}\n${T0 - STUCK_AFTER_MS - 5000}\ncallboard say\n`);
+  hold(home, TICK_LOCK, w.pid!, T0 - STUCK_AFTER_MS - 5000, 'callboard say');
   const stuck: number[] = [];
   const lock = acquireWaiting(TICK_LOCK, 'callboard tick', 2, { onStuck: (h) => stuck.push(h.pid) });
   assert.ok('heldBy' in lock);
@@ -118,18 +189,18 @@ test('a waiter gives up after its wait, saying once that a holder past the thres
   assert.deepEqual(readdirSync(join(home, 'tick.waiters')), [], 'withdrawn');
 });
 
-test('waitersQueued counts live tickets in time, and removes the rest', (t) => {
+test('waitersQueued counts live tickets in time, empty as they are, and removes the rest', (t) => {
   const { home, clock } = world(t);
   const w = other(t);
   const dir = join(home, 'tick.waiters');
   mkdirSync(dir);
   assert.equal(waitersQueued(), false);
-  writeFileSync(join(dir, '999999999-aaaa'), String(T0 + 30_000)); // exited
-  writeFileSync(join(dir, `${w.pid}-bbbb`), String(T0 - 1)); // gave up
-  writeFileSync(join(dir, `${process.pid}-cccc`), String(T0 + 30_000)); // this process
+  writeFileSync(join(dir, `999999999-${T0 + 30_000}-aaaaaaaa`), ''); // exited
+  writeFileSync(join(dir, `${w.pid}-${T0 - 1}-bbbbbbbb`), ''); // gave up
+  writeFileSync(join(dir, `${process.pid}-${T0 + 30_000}-cccccccc`), ''); // this process
   assert.equal(waitersQueued(), false);
-  assert.deepEqual(readdirSync(dir), [], 'stale tickets removed');
-  writeFileSync(join(dir, `${w.pid}-dddd`), String(T0 + 30_000));
+  assert.deepEqual(readdirSync(dir), [`${process.pid}-${T0 + 30_000}-cccccccc`], "stale tickets removed; this process's own left for it to withdraw");
+  writeFileSync(join(dir, `${w.pid}-${T0 + 30_000}-dddddddd`), '');
   assert.equal(waitersQueued(), true);
   clock.now = T0 + 30_000;
   assert.equal(waitersQueued(), false);
@@ -138,18 +209,15 @@ test('waitersQueued counts live tickets in time, and removes the rest', (t) => {
 test('the watcher starts no pass while a waiter is queued, and takes the lock once it has gone', async (t) => {
   const { home, clock } = world(t);
   const w = other(t);
-  const ticket = join(home, 'tick.waiters', `${w.pid}-eeee`);
   mkdirSync(join(home, 'tick.waiters'));
-  writeFileSync(ticket, String(T0 + 30_000));
+  const ticket = join(home, 'tick.waiters', `${w.pid}-${T0 + 30_000}-eeeeeeee`);
+  writeFileSync(ticket, '');
   // The waiter takes the lock between two of the watcher's looks, and lets it go.
   clock.onSleep = () => {
-    if (clock.sleeps === 2) {
-      writeFileSync(ticket, String(T0 + 30_000));
-      writeFileSync(join(home, TICK_LOCK), `${w.pid}\n${clock.now}\ncallboard say\n`);
-    }
+    if (clock.sleeps === 2) hold(home, TICK_LOCK, w.pid!, clock.now, 'callboard say');
     if (clock.sleeps === 4) {
-      writeFileSync(ticket, String(0));
-      writeFileSync(join(home, TICK_LOCK), '');
+      rmSync(ticket);
+      rmSync(join(home, TICK_LOCK));
     }
   };
   const release = await acquireForPass();
@@ -162,9 +230,9 @@ test('the watcher starts no pass while a waiter is queued, and takes the lock on
 test('the watcher waits for a holder, and says once when it has held the lock past the threshold', async (t) => {
   const { home, clock } = world(t);
   const w = other(t);
-  writeFileSync(join(home, TICK_LOCK), `${w.pid}\n${T0}\ncallboard say\n`);
+  hold(home, TICK_LOCK, w.pid!, T0, 'callboard say');
   clock.onSleep = () => {
-    if (clock.now >= T0 + STUCK_AFTER_MS + 1000) writeFileSync(join(home, TICK_LOCK), '');
+    if (clock.now >= T0 + STUCK_AFTER_MS + 1000) rmSync(join(home, TICK_LOCK), { force: true });
   };
   const stuck: number[] = [];
   const release = await acquireForPass({ onStuck: (h) => stuck.push(h.pid) });

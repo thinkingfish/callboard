@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, advance, agentDid, basicInitiative, clockNow, rows, setup, waitFor, type Env } from './helpers.ts';
 
@@ -18,6 +18,14 @@ function background(e: Env, ...args: string[]) {
   proc.stderr.on('data', (d) => (out += d));
   const exited = new Promise<number | null>((r) => proc.on('close', (status) => r(status)));
   return { proc, out: () => out, exited };
+}
+
+/** Writes the tick lock as a holder does: its pid alone, taken at since, and what for in its sidecar (none for an older Callboard). */
+function hold(e: Env, pid: number, since: number, what: string | null): void {
+  const lock = join(e.home, 'tick.lock');
+  writeFileSync(lock, String(pid));
+  utimesSync(lock, new Date(since), new Date(since));
+  if (what !== null) writeFileSync(`${lock}.${pid}`, `${what}\n`);
 }
 
 function soloTask(e: Env, prof: string): string {
@@ -85,7 +93,7 @@ test('no pass runs while another process holds the tick lock; a holder kept past
   // A say that has the lock, standing in for one typing into a session.
   const holder = spawn('sleep', ['600']);
   t.after(() => holder.kill());
-  writeFileSync(join(e.home, 'tick.lock'), `${holder.pid}\n${clockNow(e)}\ncallboard say\n`);
+  hold(e, holder.pid!, clockNow(e), 'callboard say');
   e.cb('ask', '--task', 'demo.1', 'Is the pass waiting?');
   assert.doesNotMatch(e.cb('attention'), /\[lock\]/, 'a hold of seconds is not reported');
 
@@ -116,4 +124,31 @@ test('no pass runs while another process holds the tick lock; a holder kept past
   await waitFor('the watcher to take in the question', () => rows(e, 'SELECT 1 FROM questions').length > 0, { env: e });
   assert.doesNotMatch(e.cb('attention'), /\[lock\]/);
   w.proc.kill();
+});
+
+test('a watcher from before per-pass locks, which holds the tick lock for its life, keeps a new watcher from starting', async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  // An older watcher: the tick lock holds its pid alone, and there is no watcher lock.
+  const older = spawn('sleep', ['600']);
+  t.after(() => older.kill());
+  hold(e, older.pid!, clockNow(e) - 60 * 60_000, null);
+  const w = background(e, 'watch', '--interval', '1');
+  await waitFor('the new watcher to wait for the older one', () => /waiting up to 30s/.test(w.out()), { env: e });
+  assert.match(w.out(), new RegExp(`^waiting up to 30s for callboard process ${older.pid}, a Callboard from before per-pass locks that holds the tick lock \\(its watcher holds it for its whole life\\), to exit\\n`));
+  advance(e, 31_000);
+  assert.notEqual(await w.exited, 0);
+  assert.match(w.out(), new RegExp(`callboard process ${older.pid}, a Callboard from before per-pass locks, still holds the tick lock after 30s; it is most likely a watcher, which holds it for its whole life\\. If it is a watcher you meant to replace, stop it \\(kill ${older.pid}\\)`));
+  assert.doesNotMatch(w.out(), /watching every/);
+  assert.equal(existsSync(join(e.home, 'watch.lock')), false, 'the refused watcher let go of the watcher lock');
+
+  // Once it has gone, a new watcher starts and runs passes.
+  const gone = new Promise((r) => older.once('exit', r));
+  older.kill();
+  await gone;
+  const next = background(e, 'watch', '--interval', '1');
+  e.cb('ask', '--task', 'demo.1', 'Is the new watcher running?');
+  await waitFor('the new watcher to take in the question', () => rows(e, 'SELECT 1 FROM questions').length > 0, { env: e });
+  assert.match(next.out(), /^watching every 1s/);
+  next.proc.kill();
 });

@@ -1116,7 +1116,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       const h = watcherHealth(c.db, viewOf(c.db, o.client).client);
       const stuck = stuckTickHolder();
       // A stuck holder of the tick lock stops the passes whether or not a watcher runs.
-      const watcher = stuck ? `no pass runs: ${holderText(stuck)} has held the tick lock for ${ago(new Date(stuck.since!).toISOString()).replace(/ ago$/, '')}; ${stuckAction(stuck)}`
+      const watcher = stuck ? `no pass runs: ${holderText(stuck)} has held the tick lock for ${ago(new Date(stuck.since).toISOString()).replace(/ ago$/, '')}; ${stuckAction(stuck)}`
         : h.stale ? `watcher stopped ${h.lastPass ? ago(h.lastPass) : '(never ran)'}: ${watchCommand(h)}` : null;
       return { resources: resourceSummary(c, o.client), watcher };
     })(),

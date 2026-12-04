@@ -78,11 +78,21 @@ the visibility of refused signals in a client's narrowed view (below).
 - `tick.lock`: one process at a time reconciling or typing. The watcher
   takes it at the start of each pass (`acquireForPass`) and releases it at
   the end, sleeping without it.
-- Lock files hold `pid`, the time taken (on Callboard's clock, so tests
-  can advance past the threshold), and what for. A file holding the pid
-  alone (an older Callboard's) dates from its mtime.
+- Lock files hold the pid alone, which every older Callboard reads as the
+  whole file (`Number(readFileSync(lock))`). The file's mtime is when it
+  was taken, set on Callboard's clock so tests can advance past the
+  threshold, and a sidecar `<lock>.<pid>` says what for. A holder without
+  a sidecar is an older Callboard's.
+- Acquisition writes the file whole under a temporary name and
+  `linkSync`s it into place, which fails with `EEXIST` if a lock is
+  there. A stale lock (holder exited) is removed only under a guard,
+  `<lock>.break`, after a second look; an empty lock file under a second
+  old is an older Callboard's mid-write and is waited for. Any other file
+  system error is thrown.
+- A new watcher waits 30 s for a holder of the tick lock that has no
+  sidecar (an older Callboard's, most likely its watcher), then refuses.
 - Waiters get a turn: `acquireWaiting` on the tick lock writes a ticket
-  `tick.waiters/<pid>-<rand>` holding its deadline while it waits. The
+  `tick.waiters/<pid>-<deadline>-<rand>` while it waits. The
   watcher starts no pass while a live, unexpired ticket is there; it
   removes tickets of exited or expired waiters. A waiter polls every
   100 ms, so it takes the lock within one pass.
@@ -102,17 +112,44 @@ one process, one at a time, which is the order the per-pass lock gives.
 Its in-process commands find the lock file naming their own pid and take
 it, as before.
 
+### Review round 1
+
+The first revision (9f44f8f) wrote `pid`, time, and purpose into the lock
+file after creating it with `openSync(path, 'wx')`. Review found:
+
+- a contender could read the empty file, take it for stale, remove it, and
+  take the lock beside its first holder. Six processes taking the round-1
+  lock 300 times each overlapped 172 times (measured in this worktree);
+  with publish-by-link and the guarded break, none did;
+- any file system error fell through to the success return;
+- an older Callboard parsing the multiline file got `NaN` and removed a
+  live lock;
+- a new watcher started beside an older one, which holds only the tick
+  lock, then waited forever for its first pass;
+- a waiter's ticket was visible before its deadline was written, and the
+  watcher could remove it;
+- `resources` still said to start a watcher when a stuck holder was the
+  reason no pass ran.
+
+All six are fixed as described above.
+
 ## Outcome
 
 Open. Verification so far:
 
-- `test/ticklock.test.ts`: lock contents, takeover of an exited holder,
-  pid-only files, the stuck threshold, waiter tickets, the watcher
-  yielding to a waiter, the watcher waiting for and reporting a holder.
+- `test/ticklock.test.ts`: lock contents as older Callboards read them,
+  takeover of an exited holder, an older Callboard's lock mid-write, file
+  system errors, six independent processes contending
+  (`test/lock-contender.ts`), the stuck threshold, waiter tickets, the
+  watcher yielding to a waiter, the watcher waiting for and reporting a
+  holder.
 - `test/e2e-tick-lock.test.ts`: `say` while a watcher runs at 0.5 s
   intervals; `close` between passes; a second watcher refused; a pass
   that waits for a holder; a holder past the threshold reported by the
-  watcher, attention, status, and a waiting `tick`.
+  watcher, attention, status, and a waiting `tick`; a new watcher refused
+  beside an older Callboard's watcher.
+- `test/e2e-resources.test.ts`: a stuck holder in status, attention, and
+  `resources`, none of which then says to start a watcher.
 - `test/e2e-resources.test.ts` and `test/e2e-console.test.ts` updated for
   `watch.lock`.
 

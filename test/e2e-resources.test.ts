@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, advance, basicInitiative, rows, setup, waitFor, type Env } from './helpers.ts';
+import { ROOT, advance, basicInitiative, clockNow, rows, setup, waitFor, type Env } from './helpers.ts';
 
 interface P { id: string; status: string; state: string }
 const parts = (e: Env, task: string) => rows<P>(e, 'SELECT id, status, state FROM participants WHERE task_id = ? ORDER BY id', task);
@@ -178,6 +178,23 @@ test('status and attention say when the watcher has stopped while sessions run; 
   assert.match(status, /^! The watcher is not running: the last pass was at (\d{4}-\d\d-\d\d )?\d\d:\d\d \(16m ago\), while 1 Callboard session runs\. Until a pass runs, no submission, question, or hook event is processed and nothing is delivered\.\n {2}To start it, for example in tmux: tmux new-session -d -s callboard-watch '([^']+)'/m);
   assert.equal(/tmux new-session -d -s callboard-watch '([^']+)'/.exec(status)![1], cmd);
   assert.match(e.cb('attention'), /^1\. \[watcher\] - · - · 16m ago\n {3}The watcher is not running/);
+
+  // A holder of the tick lock past the pass threshold, not a stopped watcher, is why no pass runs:
+  // status, attention, and resources name it, and none says to start a watcher, which may be running.
+  const stuck = spawn('sleep', ['600']);
+  const lock = join(e.home, 'tick.lock');
+  writeFileSync(lock, String(stuck.pid));
+  const since = new Date(clockNow(e) - 5 * 60_000);
+  utimesSync(lock, since, since);
+  writeFileSync(`${lock}.${stuck.pid}`, "a watcher's pass\n");
+  for (const [cmd, first] of [['status', /^! The tick lock has been held for 5m \d\ds/], ['attention', /^1\. \[lock\] - · - · 5m ago/], ['resources', /\nTick lock {2}The tick lock has been held for 5m \d\ds/]] as const) {
+    const out = e.cb(cmd);
+    assert.match(out, first, cmd);
+    assert.match(out, new RegExp(`callboard process ${stuck.pid} \\(a watcher's pass\\)`), cmd);
+    assert.doesNotMatch(out, /watcher is not running|tmux new-session/, cmd);
+  }
+  stuck.kill();
+  await waitFor('the holder to exit', () => !/\[lock\]/.test(e.cb('attention')), { env: e });
 
   // A watcher started while the old one still holds the watcher lock waits for it to exit.
   const holder = spawn('sleep', ['3']);

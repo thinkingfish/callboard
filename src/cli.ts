@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
 import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, removeScratch, scratchProblem } from './lanes.ts';
-import { nowMs, sleep } from './clock.ts';
+import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
@@ -42,7 +42,7 @@ import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
 import { agentClient, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
-import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, heldMs, isStuck } from './ticklock.ts';
+import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, heldMs, isStuck, olderHolder } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
 import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
 import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, setReaders } from './docs.ts';
@@ -3697,6 +3697,19 @@ export function main(argv: string[], given: CliIo = {}): void {
         const pid = watching.heldBy.pid;
         die(`another watcher (callboard process ${pid}) is still running after ${LOCK_WAIT_S}s. If it is a watcher you meant to replace, stop it (kill ${pid}) and run callboard watch again; if it is a watcher you want, leave it running`);
       }
+      // A watcher from before per-pass locks takes no watcher lock: it holds
+      // the tick lock, without saying what for, for its whole life. Wait for
+      // it as for any watcher; an older command's hold lets go in seconds.
+      const end = nowMs() + LOCK_WAIT_S * 1000;
+      for (let told = false; olderHolder() && nowMs() < end; told = true) {
+        if (!told) say(`waiting up to ${LOCK_WAIT_S}s for callboard process ${olderHolder()?.pid}, a Callboard from before per-pass locks that holds the tick lock (its watcher holds it for its whole life), to exit`);
+        sleepSync(500);
+      }
+      const older = olderHolder();
+      if (older) {
+        watching.release();
+        die(`callboard process ${older.pid}, a Callboard from before per-pass locks, still holds the tick lock after ${LOCK_WAIT_S}s; it is most likely a watcher, which holds it for its whole life. If it is a watcher you meant to replace, stop it (kill ${older.pid}) and run callboard watch again; if it is a watcher you want, leave it running`);
+      }
       setSetting(db, WATCH_INTERVAL, String(ms / 1000));
       logEvent(db, 'watch-started', `pid ${process.pid}, every ${ms / 1000}s`);
       say(`watching every ${ms / 1000}s (Ctrl-C to stop)`);
@@ -3715,7 +3728,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           const release = await acquireForPass({
             onStuck: (h) => {
               say(`${stuckLine(h)} To ${stuckAction(h)}`);
-              logEvent(db, 'tick-lock', `held by ${holderText(h)} for ${Math.round((heldMs(h) ?? 0) / 1000)}s; the watcher's passes wait`);
+              logEvent(db, 'tick-lock', `held by ${holderText(h)} for ${Math.round(heldMs(h) / 1000)}s; the watcher's passes wait`);
             },
           });
           try {

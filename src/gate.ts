@@ -359,13 +359,12 @@ export function watcherAction(h: WatcherHealth): string {
 
 /** "callboard process 4242 (a watcher's pass)": who holds a lock. */
 export function holderText(h: Holder): string {
-  return `callboard process ${h.pid} (${h.what})`;
+  return `callboard process ${h.pid} (${h.what ?? 'a Callboard from before per-pass locks, whose watcher holds the lock for its whole life'})`;
 }
 
 /** How long a holder has held the tick lock: "for 12m 05s (since 10:02)". */
 function heldText(h: Holder): string {
-  const ms = heldMs(h);
-  return ms === null ? 'for an unknown time' : `for ${duration(ms / 1000)} (since ${clock(new Date(h.since!).toISOString())})`;
+  return `for ${duration(heldMs(h) / 1000)} (since ${clock(new Date(h.since).toISOString())})`;
 }
 
 /** A holder that has kept the tick lock much longer than a pass takes, and what that stops. */
@@ -381,7 +380,7 @@ export function stuckAction(h: Holder): string {
 function lockItem(): AttentionItem | null {
   const h = stuckTickHolder();
   if (!h) return null;
-  return { key: `lock:${h.pid}:${h.since ?? ''}`, kind: 'lock', initiative: '-', task: '-', at: h.since === null ? null : new Date(h.since).toISOString(), text: stuckLine(h), action: stuckAction(h) };
+  return { key: `lock:${h.pid}:${h.since}`, kind: 'lock', initiative: '-', task: '-', at: new Date(h.since).toISOString(), text: stuckLine(h), action: stuckAction(h) };
 }
 
 // ---------------------------------------------------------------- sweep
@@ -792,8 +791,9 @@ export function resourcesText(c: Ctx, client?: string): string {
   for (const w of waits) out.push(`${pad('Waiting')}${w.participant_id} since ${clock(w.since)} (${w.via}): ${w.reason}`);
   const h = watcherHealth(c.db, v.client);
   const stuck = stuckTickHolder();
+  // A stuck holder, not a stopped watcher, is why no pass runs: the watcher may be running, waiting for it.
   if (stuck) out.push(`${pad('Tick lock')}${stuckLine(stuck)} To ${stuckAction(stuck)}`);
-  out.push(`${pad('Watcher')}${h.stale ? `${watcherLine(h, v)} To ${watcherAction(h)}` : `last pass ${ago(h.lastPass)}`}`);
+  else out.push(`${pad('Watcher')}${h.stale ? `${watcherLine(h, v)} To ${watcherAction(h)}` : `last pass ${ago(h.lastPass)}`}`);
   return out.join('\n');
 }
 
