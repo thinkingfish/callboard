@@ -133,10 +133,15 @@ directory). A host run of `test/speakers.test.ts`, and once its root
 existed, a second runner on the same `CALLBOARD_TEST_TMP` under
 `bwrap --dev-bind / / --unshare-pid --proc /proc`:
 
-| Tree | Host root while its run was in progress, after the sandboxed runner started |
-| --- | --- |
-| main | removed, 3 of 3 trials |
-| fixed | present, 3 of 3 trials |
+| Host run | Sandboxed sweeper | Host root while its run was in progress, after the sweeper started |
+| --- | --- | --- |
+| main | main | removed, 4 of 4 trials |
+| `bf0c12c` | `bf0c12c` | present, 3 of 3 trials |
+| `e916333` | main (the older runner) | present, 3 of 3 trials |
+| `e916333` | `e916333` | present, 1 of 1 trial |
+
+The third row is the mixed-version case from review round 1. `bf0c12c`
+still wrote `runner.pid`, which main's sweeper reads.
 
 It struck this effort's own author-round quick check on `bf0c12c` too.
 At 15:12:33 a Codex reviewer's sandboxed `check:quick`
