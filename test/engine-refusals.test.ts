@@ -14,6 +14,8 @@ import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
 
+/** The environment before any test here changed it: each test puts it back when it ends. */
+const ENV_BEFORE = { home: process.env['CALLBOARD_HOME'], tmp: process.env['TMPDIR'] };
 const AT = '2026-01-01T00:00:00.000Z';
 
 interface World {
@@ -31,8 +33,14 @@ interface World {
 function world(tc: Cleanup): World {
   const home = tempDir(tc);
   process.env['CALLBOARD_HOME'] = home;
-  // The pass's sweep reads the temp directory: this test's own.
+  // The pass's sweep reads the temp directory: this test's own, until the test ends.
   process.env['TMPDIR'] = home;
+  tc.after(() => {
+    for (const [k, v] of [['CALLBOARD_HOME', ENV_BEFORE.home], ['TMPDIR', ENV_BEFORE.tmp]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
   const repo = join(home, 'repo');
   mkdirSync(repo);
   const db = openDb(join(home, 'callboard.db'));

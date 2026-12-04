@@ -15,14 +15,22 @@ import { promptsOf } from '../src/speakers.ts';
 import { readSpool } from '../src/spool.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
 
+/** The environment before any test here changed it: each test puts it back when it ends. */
+const ENV_BEFORE = { home: process.env['CALLBOARD_HOME'], tmp: process.env['TMPDIR'] };
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
 
 /** A delivery-on task whose reviewer (Codex unless named) is confirmed, with no turn ended yet. */
 function world(tc: Cleanup, harness: 'codex' | 'claude' = 'codex'): { c: Ctx; sent: string[] } {
   const home = tempDir(tc);
   process.env['CALLBOARD_HOME'] = home;
-  // The pass's sweep reads the temp directory: this test's own.
+  // The pass's sweep reads the temp directory: this test's own, until the test ends.
   process.env['TMPDIR'] = home;
+  tc.after(() => {
+    for (const [k, v] of [['CALLBOARD_HOME', ENV_BEFORE.home], ['TMPDIR', ENV_BEFORE.tmp]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
   // The hook runs as a session's would, not as the session running these tests (an author Callboard launched).
   for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete process.env[k];
   const repo = join(home, 'repo');

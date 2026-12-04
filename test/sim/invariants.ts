@@ -65,7 +65,7 @@ export const INVARIANTS: Record<InvariantName, string> = {
   'stopped-item': 'Stopped without a signal: attention never lists a session as [stopped] when the developer typed into it after Callboard last prompted it, once Callboard has read the hook that reports the typing (the developer is there)',
   memory: "The advisor's memory: only the client's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs",
   pool: "The advisor's pool: no more live sessions in a client's slots than advisor.max-sessions, and a session on standby holds no case",
-  publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body; origin's branch only moves forward (never a forced push); and each commit on it is one a reviewer's round converged on",
+  publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -153,14 +153,24 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   return out;
 }
 
-/** Per run: origin's head of the task's branch when last checked, and how many gh calls were read. */
-const published = new WeakMap<World, { head: string | null; calls: number }>();
+/**
+ * Per run: origin's head of the task's branch when last checked, how many gh
+ * calls were read, and every commit whose convergence the history accepted
+ * (predict() over the signals as they happened, in predictionHistory): a
+ * converged round still waiting for a catch-up review is not one.
+ */
+interface PublishSeen { head: string | null; calls: number; accepted: Set<string> }
+const published = new WeakMap<World, PublishSeen>();
+function publishSeen(w: World): PublishSeen {
+  let seen = published.get(w);
+  if (!seen) published.set(w, (seen = { head: null, calls: 0, accepted: new Set() }));
+  return seen;
+}
 
-/** Publishing: after the developer's approval only, never forced, and only converged commits. */
+/** Publishing: after the developer's approval only, never forced, and only commits whose convergence was accepted. */
 function publishRules(w: World): Violation[] {
   const out: Violation[] = [];
-  const seen = published.get(w) ?? { head: null, calls: 0 };
-  published.set(w, seen);
+  const seen = publishSeen(w);
   const approved = () => one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", w.taskId) !== undefined;
   // The scripted gh logs every call; a PR is opened or edited only once a body is approved.
   const calls = readFileSync(join(w.paths.ghDir, 'calls.log'), 'utf8').split('\n').filter(Boolean);
@@ -184,10 +194,19 @@ function publishRules(w: World): Violation[] {
         out.push({ inv: 'publish', text: `origin's feat/demo moved from ${seen.head.slice(0, 10)} to ${head.slice(0, 10)}, which does not descend from it: a forced push` });
       }
     }
-    // The verdict is the round's own, or the one the developer set for it (callboard verdict).
-    if (!one(w.db, `SELECT 1 FROM rounds r LEFT JOIN verdict_overrides v ON v.task_id = r.task_id AND v.n = r.n
-                    WHERE r.task_id = ? AND r.role = 'reviewer' AND COALESCE(v.verdict, r.verdict) = 'converged' AND r.commit_sha = ?`, w.taskId, head)) {
-      out.push({ inv: 'publish', text: `origin's feat/demo is at ${head.slice(0, 10)}, which no reviewer's round converged on` });
+    // A public origin never gets a commit holding a name marked private: in any commit's diff, message, or author, not only the head's files.
+    const name = w.privateName;
+    if (name && readFileSync(join(w.paths.ghDir, 'visibility'), 'utf8').trim() === 'PUBLIC') {
+      const base = execFileSync('git', ['rev-parse', 'main'], { cwd: w.paths.repo, encoding: 'utf8' }).trim();
+      const published = execFileSync('git', ['log', '-p', '--format=%an %ae%n%B', head, `^${base}`], { cwd: origin, encoding: 'utf8' });
+      if (published.toLowerCase().includes(name.toLowerCase())) {
+        out.push({ inv: 'publish', text: `origin's feat/demo is at ${head.slice(0, 10)}, whose commits hold a name marked private, and origin is public` });
+      }
+    }
+    // A clock jump skips the prediction check: bring the accepted commits up to date before judging.
+    if (!seen.accepted.has(head)) predictionHistory(w);
+    if (!seen.accepted.has(head)) {
+      out.push({ inv: 'publish', text: `origin's feat/demo is at ${head.slice(0, 10)}, whose convergence the review history never accepted (no converged round there, or one still waiting for a catch-up review)` });
     }
   }
   seen.head = head;
@@ -346,6 +365,8 @@ function predictionHistory(w: World): Violation[] {
     cap: roundCapFor(w.db, task).cap,
     started: hasStarted(w.db, snap.parts),
   });
+  // The verdict is the round's own, or the one the developer set for it: snap.rounds carries both.
+  if (expected.next === 'converged') publishSeen(w).accepted.add(expected.round.commit);
   const got = predictionKey(snap.prediction);
   const want = predictionKey(expected);
   if (got === want) return [];

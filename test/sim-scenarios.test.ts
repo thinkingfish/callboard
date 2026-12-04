@@ -1,5 +1,6 @@
 // The deterministic simulator in npm test (test/sim/): the named scenarios
-// reproduce what they name, and every regression the shrinker kept replays.
+// reproduce what they name (the publishing ones are sim-publish.test.ts's),
+// and every regression the shrinker kept replays.
 // test/sim-engine.test.ts checks that a run is the same run every time;
 // test/sim-seeds-*.test.ts run a fixed set of seeds; npm run sim -- --seeds N
 // explores more.

@@ -18,7 +18,7 @@ import {
   checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, clientRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
   inputOf, inputsOf, requestDocs, restartWriter, retryInput, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, writerView, type TaskAsk,
 } from '../src/writer.ts';
-import { TEST_CLOCK, nowIso } from '../src/clock.ts';
+import { nowIso, useClockSource } from '../src/clock.ts';
 import { citeNeedles, isDocPath } from '../src/core/writer.ts';
 import { branchFor } from '../src/tasks.ts';
 import { tempDir } from './helpers.ts';
@@ -725,14 +725,16 @@ function starting(w: World, killed: string[] = []): Ctx {
   return { ...w.c, adapter };
 }
 
-/** Moves Callboard's clock forward in this test, by a test clock file in the world's directory. */
-function clockOf(t: { after: (fn: () => void) => void }, w: World): (ms: number) => void {
-  const file = join(w.dir, 'clock');
-  let off = 0;
-  writeFileSync(file, '0');
-  process.env[TEST_CLOCK] = file;
-  t.after(() => { delete process.env[TEST_CLOCK]; });
-  return (ms) => writeFileSync(file, String((off += ms)));
+/**
+ * Callboard's clock in this test: fixed until the test moves it, owned by the
+ * test (useClockSource), so it needs no test run's temp root and never moves
+ * with the wall clock between two readings.
+ */
+function clockOf(t: { after: (fn: () => void) => void }, _w: World): (ms: number) => void {
+  let at = Date.parse('2026-12-01T12:00:00.000Z');
+  useClockSource({ nowMs: () => at, sleep: (ms) => { at += ms; } });
+  t.after(() => useClockSource(null));
+  return (ms) => { at += ms; };
 }
 
 test('an input fails, saying why, when the writer cannot start, its launch is refused, or its session is gone before it decided', (t) => {

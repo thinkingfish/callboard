@@ -82,6 +82,8 @@ export interface ActorHost {
   /** Records a prompt someone typed (no Callboard nonce); returns its id. */
   newTyped(ref: string, launchId: number, participant: string, text: string): number;
   findingsRounds: number;
+  /** A name the developer marked private, which the author's first draft holds; null for none. */
+  privateName: string | null;
 }
 
 type Step =
@@ -89,6 +91,8 @@ type Step =
   | { a: 'begin'; text: string; typed: number | null }
   | { a: 'submit-input' }
   | { a: 'commit'; file: string; text: string; msg: string }
+  /** Rewrites the branch since the base as one commit with this text, as Callboard's private-name prompt says to. */
+  | { a: 'rewrite'; file: string; text: string; msg: string }
   | { a: 'submit' }
   | { a: 'note'; role: Role; verdict: 'converged' | 'findings' | null; body: string; repliesTo?: number }
   | { a: 'checkout'; rev: string }
@@ -341,6 +345,14 @@ export class Actor {
         this.log.push(`● committed ${this.host.git(this.cwd, ['rev-parse', '--short', 'HEAD'])}`);
         return;
       }
+      case 'rewrite': {
+        this.host.git(this.cwd, ['reset', '--soft', this.base]);
+        writeFileSync(join(this.cwd, s.file), s.text);
+        this.host.git(this.cwd, ['add', s.file]);
+        this.host.git(this.cwd, ['commit', '-qm', s.msg]);
+        this.log.push(`● rewrote the branch as ${this.host.git(this.cwd, ['rev-parse', '--short', 'HEAD'])}`);
+        return;
+      }
       case 'submit': {
         const commit = this.host.git(this.cwd, ['rev-parse', 'HEAD']);
         const roundsBefore = this.host.thread().length;
@@ -551,7 +563,7 @@ export class Actor {
       // A relaunched author finds its draft already committed.
       if (Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) > 0) return [{ a: 'say', text: 'resuming' }];
       return this.maybeAsk([
-        { a: 'commit', file: 'draft.md', text: 'draft v1\n', msg: 'Draft the change' },
+        { a: 'commit', file: 'draft.md', text: `draft v1${this.host.privateName ? ` for ${this.host.privateName}` : ''}\n`, msg: 'Draft the change' },
         { a: 'submit' },
       ]);
     }
@@ -571,6 +583,15 @@ export class Actor {
         { a: 'checkout', rev },
         { a: 'note', role: 'reviewer', verdict: this.rng.chance(this.mis.noVerdict) ? null : verdict, body },
       ]);
+    }
+    // The developer's revise act (test/sim/developer.ts): another commit, submitted.
+    if (/^Revise the draft and submit it again\./.test(text)) {
+      const n = Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) + 1;
+      return [{ a: 'commit', file: 'draft.md', text: `draft v${n}\n`, msg: `Revise the draft (v${n})` }, { a: 'submit' }];
+    }
+    // Callboard holds the push of a branch holding a private name: the author rewrites it out of every commit and submits again.
+    if (/Do not push it, and do not open a PR: the branch holds a name the developer marked private/.test(text)) {
+      return [{ a: 'rewrite', file: 'draft.md', text: 'draft, without the private name\n', msg: 'Draft the change' }, { a: 'submit' }];
     }
     const findings = /signed review round (\d+) on \S+ \(commit [0-9a-f]+\) with verdict findings/.exec(text);
     if (findings) {

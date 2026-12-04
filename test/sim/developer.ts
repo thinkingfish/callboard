@@ -21,6 +21,8 @@ export type DevAct =
   | { act: 'retry'; who: Role }
   | { act: 'resume' }
   | { act: 'merge' }
+  /** Has the author revise the draft and submit it again: only in a run whose configuration offers it (dev.revise), never drawn from a seed. */
+  | { act: 'revise' }
   /** Asks the advisor about an idea of the client's, as from the console: a session on standby takes it, or one starts. */
   | { act: 'consult' }
   | { act: 'close' };
@@ -31,6 +33,7 @@ export function describeDev(a: DevAct): string {
     case 'resolve': return `resolve H${a.h}`;
     case 'verdict': return `verdict round ${a.n}`;
     case 'merge': return 'merge the PR';
+    case 'revise': return 'have the author revise the draft';
     case 'resume': return 'resume the task';
     case 'consult': return 'ask the advisor about idea I1';
     case 'close': return 'close the task';
@@ -39,6 +42,9 @@ export function describeDev(a: DevAct): string {
 }
 
 const ROLES: Role[] = ['author', 'reviewer'];
+
+/** What the developer types to have the author revise its draft (the revise act); the simulated author commits and submits. */
+export const REVISE = 'Revise the draft and submit it again.';
 
 /** How many prompts the developer types into sessions in one run, at most. */
 export const TYPED_LIMIT = 3;
@@ -82,6 +88,8 @@ export function devChoices(w: World, essentialOnly: boolean): { w: number; x: De
   // Once the advisor is set up (it briefed), the developer may ask it about an idea.
   if (!essentialOnly && one(w.db, "SELECT 1 FROM briefings WHERE status = 'written'")
     && (one<{ n: number }>(w.db, 'SELECT COUNT(*) AS n FROM advisor_consults')?.n ?? 0) < CONSULT_LIMIT) out.push({ w: 0.5, x: { act: 'consult' } });
+  const author = w.actorOf('author');
+  if (!essentialOnly && cfg.revise && author?.alive && !author.dialog && !author.input && !author.busy) out.push({ w: cfg.revise, x: { act: 'revise' } });
   const pr = w.gh.open();
   if (pr && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', w.taskId)) out.push({ w: 1, x: { act: 'merge' } });
   // Closed once its PR merged, or, without the PR flow, once the review converged.
@@ -165,6 +173,13 @@ export function devAct(w: World, a: DevAct): void {
     case 'merge':
       w.gh.merge();
       return;
+    case 'revise': {
+      const actor = w.actorOf('author')!;
+      actor.key(REVISE);
+      actor.key('Enter');
+      if (actor.input) w.drafts.add(actor.ref);
+      return;
+    }
     case 'consult':
       if (!one(w.db, "SELECT 1 FROM ideas WHERE client = 'acme'")) w.dev(['idea', 'add', 'Keep a retry budget per operation', '--client', 'acme']);
       w.dev(['advisor', 'consult', 'idea:I1', 'Would this change how retries are counted?']);
