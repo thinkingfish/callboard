@@ -1230,8 +1230,9 @@ carries what they would read instead:
   To check a delayed consult, the developer finds its `advisor-consult`
   handoff in `callboard handoff list`. Running `callboard handoff show H<n>`
   with that ID shows the trigger (such as `consult:C4`), the `created` and
-  `sent` times, and the exact prompt. A file path points to the copy
-  Callboard wrote when it created the handoff. If the prompt gives a
+  `sent` times, and the exact prompt. Callboard creates the handoff when
+  it assigns the question, so `created` is the assignment time. A file
+  path points to the copy Callboard wrote then. If the prompt gives a
   command, a successful read returns the item as it stands when the
   advisor runs the command after delivery. The `sent` time alone cannot
   identify that version.
