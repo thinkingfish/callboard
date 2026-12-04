@@ -62,6 +62,8 @@ change.
 
 Signals are CLI commands an agent runs from its shell:
 
+- `callboard check --task T` runs the repository's check command in the
+  current checkout and records the result by commit (see Recorded checks).
 - `callboard submit --task T --revision REV --input PATH…` names the
   revision and the inputs. The revision is resolved to a full commit when
   the command runs, in the directory it runs in, so `HEAD` is the author's
@@ -95,6 +97,47 @@ submission.
 From a session Callboard launched, every signal must name that session's
 own task. The CLI checks this when the command runs, and ingest checks
 it again (see Agent lanes).
+
+### Recorded checks (callboard.99, requested by Yao on 2026-12-03)
+
+AGENTS.md asks the author to pass the repository's check before it signs a
+round, and reviewers ran the same full suite again on the same commit, so a
+round cost two full runs. `callboard check --task T` runs the check once
+and records it, so the reviewer of that commit does not run it again.
+
+- **The command comes from the repository.** A `check` script in
+  `package.json` runs as `npm run check`; otherwise a `check` target in
+  the Makefile runs as `make check`. A repository that declares neither has
+  no recorded checks: `callboard check` says what to add, and review
+  requests say nothing about checks, as before.
+- **What is recorded.** The commit checked out when the run starts, whether
+  the tree was clean (no uncommitted changes, untracked files included and
+  ignored files aside, before or after the run, and HEAD unmoved), the
+  result and exit status, the duration, and the log. Each run is a JSON
+  record beside its log in `.git/callboard-checks/<commit>/` of the
+  repository's common git directory, where every worktree reads it: the
+  author's `submit`, the reviewer, and the engine. A lane binds that
+  directory read-write. Runs older than 14 days are removed when a new one
+  is recorded. The command needs no database, so it works in a lane, and,
+  like every task signal, a session runs it only for its own task.
+- **Which run counts.** The latest run on a clean tree. A run with
+  uncommitted changes never counts, since it did not test the commit.
+- **What each side is told.** `submit` prints the submitted commit's
+  standing, and the submission's event records it. A review request (first
+  review, re-review, or catch-up) for a commit whose counted run passed
+  shows the run and tells the reviewer not to run the full suite again: it
+  runs the tests that bear on a finding, and the full suite only when it
+  doubts the result, saying why in its round. For a failed run, an unclean
+  one, or none, the request says so and the reviewer runs the check itself
+  (`callboard check` records that run too). The author's briefing and the
+  findings prompt tell it to run `callboard check` before it submits or
+  signs a reply round.
+- **Trust.** A record is what a session wrote, like a submission: it shows
+  the reviewer what ran and where the log is, and the reviewer reruns the
+  suite when it doubts it. The request is written when the handoff is
+  created, so a check that finishes after the submission is not in it.
+- **Merges are unchanged.** The check before a merge runs the head merged
+  with current main, a different tree, so it still runs in full.
 
 ## When Callboard types into a session
 
@@ -948,6 +991,7 @@ worktree paths, and git metadata mean the same thing on both sides.
 | `/tmp` and `$HOME` | the session's scratch on disk (below), each empty at start | hides the host's `/tmp` (other sessions' files, the tmux socket in `/tmp/tmux-<uid>/`) and the developer's home |
 | C's repositories (its active initiatives' repos and its open tasks' repos), with their `.git` | read-only | sessions write in their worktrees; anything git or Callboard runs from `.git` stays as the developer left it (below) |
 | in each repository's common `.git`: `objects`, `refs`, `logs`, `reftable`, `rr-cache`, `lfs`, `review-feedback` (its `bin/` read-only) | read-write | what git writes when a worktree commits or fetches, and the review thread |
+| in each repository's common `.git`: `callboard-checks`, made if missing | read-write | `callboard check`'s records and logs (see Recorded checks) |
 | C's session worktrees, and each one's git directory under `.git/worktrees/` | read-write | where sessions work and commit |
 | each worktree's `.git` file, its git directory's `commondir` and `config.worktree` | read-only | the pointers git follows from a worktree |
 | `pr-bodies/` beside the worktrees | read-write | where an author writes its PR body |

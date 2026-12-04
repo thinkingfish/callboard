@@ -1,0 +1,112 @@
+// callboard check runs the repository's check command and records the run by
+// commit; submit shows the record, and the review request tells the reviewer
+// whether it still has to run the full suite.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { commonGitDir, readChecks } from '../src/check.ts';
+import type { Cleanup } from './helpers.ts';
+
+/**
+ * A task with an author and a reviewer started outside Callboard, and a
+ * branch whose check script prints a line and exits with CHECK_EXIT.
+ */
+function checkedRepo(t: Cleanup): { e: Env; task: string; tip: string } {
+  const e = setup(t);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
+  // Callboard composes handoffs only for an initiative it delivers to.
+  e.cb('delivery', 'on', 'demo');
+  e.git('checkout', '-qb', 'feat/demo');
+  writeFileSync(join(e.repo, 'package.json'), JSON.stringify({ name: 'demo', private: true, scripts: { check: 'node check.js' } }));
+  writeFileSync(join(e.repo, 'check.js'), "console.log('suite ran'); process.exit(Number(process.env.CHECK_EXIT ?? 0));\n");
+  e.git('add', '.');
+  e.git('commit', '-qm', 'work');
+  return { e, task, tip: e.git('rev-parse', 'HEAD') };
+}
+
+const check = (e: Env, task: string, exit = 0) => e.cbRaw({ CHECK_EXIT: String(exit) }, 'check', '--task', task, '--as', 'claude-author');
+const records = (e: Env, commit: string) => readChecks(commonGitDir(e.repo)!, commit);
+
+/** Submits HEAD, ingests it, and returns what submit printed and the review request Callboard composed. */
+function submitAndReview(e: Env, task: string): { said: string; request: string } {
+  const said = e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'first-review'");
+  assert.ok(h, 'a review request was composed');
+  return { said, request: h.prompt };
+}
+
+test('a passing check on a clean tree is recorded, shown by submit, and spares the reviewer the full suite', (t) => {
+  const { e, task, tip } = checkedRepo(t);
+  const r = check(e, task);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, new RegExp(`callboard check: running \`npm run check\` on ${tip.slice(0, 12)}; its output also goes to `));
+  assert.match(r.out, /suite ran/);
+  assert.match(r.out, new RegExp(`recorded for ${tip.slice(0, 12)}: \`npm run check\` passed on a clean tree \\(exit 0, `));
+
+  const [rec] = records(e, tip);
+  assert.ok(rec);
+  assert.deepEqual({ clean: rec.clean, result: rec.result, exit: rec.exit, command: rec.command, task: rec.task, by: rec.by },
+    { clean: true, result: 'pass', exit: 0, command: 'npm run check', task, by: 'claude-author' });
+  assert.ok(rec.log.startsWith(join(commonGitDir(e.repo)!, 'callboard-checks', tip)), rec.log);
+  assert.match(readFileSync(rec.log, 'utf8'), /suite ran/);
+  assert.equal(e.git('status', '--porcelain'), '', 'the record and its log stay out of the tree');
+
+  const { said, request } = submitAndReview(e, task);
+  assert.match(said, new RegExp(`recorded check of ${tip.slice(0, 12)}: \`npm run check\` passed on a clean tree .*The reviewer is told it need not run the full suite again\\.`));
+  assert.match(request, new RegExp(`Recorded check of ${tip.slice(0, 12)}: \`npm run check\` passed on a clean tree`));
+  assert.match(request, /so do not run the full suite again: run the specific tests that bear on a finding/);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'submission'")[0]!.detail, /; check passed on a clean tree \(`npm run check`, \d+s\)/);
+});
+
+test('a check on a tree with uncommitted changes is not counted, and the reviewer runs the suite', (t) => {
+  const { e, task, tip } = checkedRepo(t);
+  writeFileSync(join(e.repo, 'scratch.txt'), 'not committed\n');
+  const r = check(e, task);
+  assert.equal(r.status, 0, 'the command passed');
+  assert.match(r.out, /passed on a tree that was not clean \(before the run, uncommitted changes: scratch\.txt\)/);
+  assert.match(r.out, /does not count for the commit; commit or remove the changes and run it again/);
+  assert.equal(records(e, tip)[0]!.clean, false);
+  rmSync(join(e.repo, 'scratch.txt'));
+
+  const { said, request } = submitAndReview(e, task);
+  assert.match(said, new RegExp(`no counted check of ${tip.slice(0, 12)}: the latest, .* ran with uncommitted changes, which does not count\\.`));
+  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} counts: the latest, .*ran with changes that are not in the commit\\. Run the full check yourself`));
+  assert.doesNotMatch(request, /do not run the full suite/);
+});
+
+test('a failing check is recorded and exits as the command did; the reviewer is told it failed and runs the suite', (t) => {
+  const { e, task, tip } = checkedRepo(t);
+  const r = check(e, task, 3);
+  assert.equal(r.status, 3);
+  assert.match(r.out, /failed on a clean tree \(exit 3,/);
+  const { said, request } = submitAndReview(e, task);
+  assert.match(said, /failed on a clean tree \(exit 3,.*the reviewer runs the suite itself\./);
+  assert.match(request, new RegExp(`Recorded check of ${tip.slice(0, 12)}: \`npm run check\` failed on a clean tree \\(exit 3,`));
+  assert.match(request, /Run the full check yourself as part of this review \(callboard check --task demo\.1 runs `npm run check` and records the result\)/);
+});
+
+test('an unchecked commit is submitted as before, and its reviewer is told to run the check', (t) => {
+  const { e, task, tip } = checkedRepo(t);
+  const { said, request } = submitAndReview(e, task);
+  assert.match(said, new RegExp(`no recorded check of ${tip.slice(0, 12)}\\. .*next time, run callboard check --task ${task.replace('.', '\\.')} in this worktree before you submit\\.`));
+  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} is recorded\\. Run the full check yourself`));
+});
+
+test('check refuses a repository that declares no check command, and a task that is not the session\'s', (t) => {
+  const { e, task } = checkedRepo(t);
+  e.git('checkout', '-q', 'main');
+  const r = check(e, task);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /declares no check command: add a "check" script to its package\.json, or a check target to its Makefile/);
+  assert.equal(existsSync(join(commonGitDir(e.repo)!, 'callboard-checks', e.git('rev-parse', 'HEAD'))), false, 'nothing is recorded');
+  e.git('checkout', '-q', 'feat/demo');
+  const other = e.cbRaw({ CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task }, 'check', '--task', 'demo.9');
+  assert.notEqual(other.status, 0);
+  assert.match(other.out, new RegExp(`check: a session sends signals only for its own task, ${task.replace('.', '\\.')}`));
+});
