@@ -16,6 +16,7 @@ import { checkSkills, DOCS_CHARTER, DOCS_SKILLS, type SkillEntry } from './core/
 import { docsPreview, missingReaders, pinTracked, prepareTracked } from './docs.ts';
 import { partCtx, taskCtx } from './engine.ts';
 import { briefingFile, callboardBin, callboardHome, expandHome } from './paths.ts';
+import { checksDirFor } from './check.ts';
 import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
@@ -335,6 +336,8 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
       launchId: 0, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
       worktree: p.worktree, repoRoot: repoRoot(task.repo), profile: p.profile, sessionId: p.harness === 'codex' ? null : '<new uuid>',
       briefing: '<briefing>', briefingFile: null, callboardBin: callboardBin(), callboardHome: callboardHome(), homeId: homeId(db), tmpDir: tmpdir(),
+      // The check records it may write, as the launch names them.
+      writableDirs: [checksDirFor(repoRoot(task.repo), { make: false })].filter((d): d is string => d !== null),
       // The harness's flags as the launch sets them: in a lane, its own sandbox is off.
       lane: laneOn(db, q.initiative(db, task.initiative_id)!.client),
     });
@@ -605,7 +608,9 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
         // A lane's temp files are in its scratch, recorded below once the session has its name.
         p.id, sessionId, renderPrefs(tctx.prefs, tctx), laned ? null : sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now());
       const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
-      const writableDirs = advisor ? advisorDirs(db, p) : [];
+      // A task's session may write its repository's check records (callboard check); outside a lane, its harness's sandbox is told so.
+      const checks = advisor || writer ? null : checksDirFor(root);
+      const writableDirs = advisor ? advisorDirs(db, p) : checks ? [checks] : [];
       const readableDirs = writer ? writerReadDirs(db, p) : [];
       // In a lane, the advisor's directory or checkout and its case are bound like a worktree; its home is no repository.
       const extra = advisor
