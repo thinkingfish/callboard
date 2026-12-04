@@ -270,3 +270,34 @@ test('a link in place of the records directory itself: the check refuses before 
   assert.deepEqual(readdirSync(outside), [], 'nothing was written through the link');
   assert.deepEqual(records(e, tip), []);
 });
+
+test('with a declared scope, the review request says what the change needs, and a recorded quick run that covers it spares the reviewer', (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
+  e.cb('delivery', 'on', 'demo');
+  // The declaration and the check commands are on main, where the scope reads them; the branch changes docs only.
+  writeFileSync(join(e.repo, 'package.json'), JSON.stringify({ name: 'demo', private: true, scripts: { check: 'node check.js' } }));
+  writeFileSync(join(e.repo, 'check.js'), "console.log('suite ran');\n");
+  writeFileSync(join(e.repo, 'quick.js'), "console.log('quick ran');\n");
+  writeFileSync(join(e.repo, 'check-scope.json'), JSON.stringify({ quick: 'node quick.js', classes: [{ name: 'docs', check: 'quick', paths: ['docs/**'] }] }));
+  e.git('add', '.');
+  e.git('commit', '-qm', 'scope');
+  e.git('checkout', '-qb', 'feat/demo');
+  mkdirSync(join(e.repo, 'docs'));
+  writeFileSync(join(e.repo, 'docs', 'notes.md'), 'notes\n');
+  e.git('add', '.');
+  e.git('commit', '-qm', 'docs');
+  const tip = e.git('rev-parse', 'HEAD');
+  const r = e.cbRaw({}, 'check', '--task', task, '--quick', '--as', 'claude-author');
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /quick ran/);
+
+  const { said, request } = submitAndReview(e, task);
+  const needs = `${tip.slice(0, 12)}: its change against main needs the quick check, with no end-to-end file \\(docs \\(no end-to-end file\\): docs/notes\\.md\\)\\. A recorded check covers it: \`node quick\\.js\` passed on a clean tree`;
+  assert.match(said, new RegExp(needs));
+  assert.match(request, new RegExp(`${needs}.*Do not run it again: run the specific tests that bear on a finding\\.`));
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'submission'")[0]!.detail, /; check passed on a clean tree \(`node quick\.js`, \d+s\)/);
+});

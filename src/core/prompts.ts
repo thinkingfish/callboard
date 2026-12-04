@@ -3,7 +3,7 @@
 import { pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx } from './docs.ts';
 import { briefingLines, type BriefingNote } from './advisor.ts';
-import { describeRun, type CheckStanding } from './check.ts';
+import { describeRun, needCommand, needSentence, type CheckStanding, type NeedView } from './check.ts';
 
 export interface TaskCtx {
   taskId: string;
@@ -25,6 +25,8 @@ export interface TaskCtx {
   pair?: boolean;
   /** The check command the task's repository declares (`npm run check`), which callboard check runs and records; null or absent when it declares none. */
   check?: string | null;
+  /** For a prompt about one commit: what its change needs (src/scope.ts), or null where the repository declares no scope. */
+  need?: NeedView | null;
 }
 
 /** The docs section of a briefing, with the blank line before it, or ''. */
@@ -132,6 +134,20 @@ const CHECK_LINE = (t: TaskCtx) =>
 export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | undefined): string {
   if (!s) return '';
   const c = commit.slice(0, 12);
+  if (t.need) {
+    // The standing is the one for this need: only a run whose scope covers it counts (standingFor).
+    const head = `${c}: ${needSentence(t.need)}.`;
+    if (s.kind === 'passed') {
+      return `${head} A recorded check covers it: ${describeRun(s.record)}. Do not run it again: run the specific tests that bear on a finding. ` +
+        `Run it again only if you doubt the recorded result, and say why in your round.\n`;
+    }
+    const standing = s.kind === 'failed' ? `The recorded check that covers it failed: ${describeRun(s.record)}.`
+      : s.kind === 'unclean' ? `No recorded check covers it: the latest, ${describeRun(s.record)}, ran with changes that are not in the commit.`
+      : 'No recorded check covers it.';
+    return `${head} ${standing} Run the specific tests that bear on a finding. Before you sign --verdict converged, run ${needCommand(t.taskId, t.need.need)} on this commit, ` +
+      `which runs what it needs and records the result for the lead's check before merging to reuse, and converge only if it passes; a failure is a finding. ` +
+      `If you think the change needs more tests than that, say so as a finding.\n`;
+  }
   if (s.kind === 'passed') {
     return `Recorded check of ${c}: ${describeRun(s.record)}. It covers the full suite for this commit, so do not run the full suite again: ` +
       `run the specific tests that bear on a finding. Run the full suite only if you doubt the recorded result, and say why in your round.\n`;

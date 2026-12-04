@@ -10,8 +10,10 @@ import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, rem
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
-import { checkCommandAt, readChecks, runCheck } from './check.ts';
-import { type CheckRecord, checkStanding, describeRun, submitCheckLine } from './core/check.ts';
+import { checkCommandAt, commonGitDir, readCoverageMap, runCheck } from './check.ts';
+import { type CheckRecord, describeRun, submitCheckLine } from './core/check.ts';
+import { needWords, reasonLines } from './core/scope.ts';
+import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
@@ -183,12 +185,15 @@ Sessions
   release <participant>                 you are done typing into a session; Callboard may deliver to it again
 
 Signals (run by agents)
-  check --task T [--as NAME]            run the repository's check command (a "check" script in package.json, or a
+  check --task T [--quick] [--as NAME]  run the repository's check command (a "check" script in package.json, or a
                                         check target in its Makefile) in the current checkout, and record the result
-                                        by commit, with whether the tree was clean, so its reviewer need not run it again
+                                        by commit, with whether the tree was clean, so its reviewer need not run it again.
+                                        --quick: run what the commit's change needs instead, where check-scope.json
+                                        declares a quick check: its quick command with the end-to-end files the change
+                                        runs; refused when the change needs the full check
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--rebase-of OLD] [--as NAME]
                                         REV is resolved in the current checkout (HEAD is your worktree's HEAD).
-                                        Prints the commit's recorded check, or that there is none.
+                                        Prints what the commit's change needs and the recorded check that covers it.
                                         --rebase-of: REV rebases the branch that was at OLD; the reviewer compares the two
   pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh.
                                         A pair task's PR is opened by Callboard once you approve its body
@@ -2098,23 +2103,29 @@ export function main(argv: string[], given: CliIo = {}): void {
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
     process.stdout.write(`submission of ${shown} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
-    process.stdout.write(`${submitCheckLine(at.commit, checkStanding(readChecks(at.commonDir, at.commit)), checkCommandAt(process.cwd(), at.commit))}\n`);
+    const nv = needView(process.cwd(), at.commit, defaultBase(process.cwd()));
+    process.stdout.write(`${submitCheckLine(at.commit, standingWith(process.cwd(), at.commit, nv), checkCommandAt(process.cwd(), at.commit), nv, a.values.task)}\n`);
     return;
   }
   if (cmd === 'check') {
-    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, quick: { type: 'boolean' } });
     if (!a.values.task) die('check needs --task');
     const by = process.env['CALLBOARD_PARTICIPANT'] || a.values.as || null;
+    const cwd = process.cwd();
+    const plan = checkPlan(cwd, a.values.task, a.values.quick === true);
     let running: Promise<CheckRecord>;
     try {
-      running = runCheck({ cwd: process.cwd(), task: a.values.task, by, echo: (chunk) => process.stdout.write(chunk) }, (s) => {
-        process.stdout.write(`callboard check: running \`${s.command}\` on ${s.commit.slice(0, 12)}; its output also goes to ${s.log}\n`);
+      running = runCheck({ cwd, task: a.values.task, by, echo: (chunk) => process.stdout.write(chunk), ...plan }, (s) => {
+        const what = s.scope.kind === 'quick' ? `, ${needWords(s.scope).replace(/^the /, '')}, which this commit's change needs` : plan.map ? ', recording a coverage map of the end-to-end files' : '';
+        process.stdout.write(`callboard check: running \`${s.command}\` on ${s.commit.slice(0, 12)}${what}; its output also goes to ${s.log}\n`);
       });
     } catch (e) {
       die((e as Error).message);
     }
     void running.then((r) => {
       process.stdout.write(`\ncallboard check: recorded for ${r.commit.slice(0, 12)}: ${describeRun(r)}\n`);
+      if (r.map) process.stdout.write('callboard check: kept the coverage map of the end-to-end files for this commit\'s code; a quick check of a change from it runs only the end-to-end files that ran the changed code\n');
+      else if (plan.map && r.result === 'pass' && r.clean) process.stdout.write('callboard check: the run wrote no coverage map, so changes from this code still need the full check wherever they touch mapped code\n');
       if (!r.clean) process.stdout.write('callboard check: a run on a tree that was not clean does not count for the commit; commit or remove the changes and run it again\n');
       process.exitCode = r.result === 'pass' ? 0 : (r.exit || 1);
     }, (e: Error) => {
@@ -4007,3 +4018,27 @@ if (!existsSync(callboardHome())) {
 }
 // Run as the CLI, not when a test imports the lane table.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2));
+
+/**
+ * What callboard check runs in cwd: with --quick, the quick command and the
+ * end-to-end files the change's scope gives, refused when the scope needs
+ * the full check, since nobody runs less than it gives; without, the full
+ * check, which also records a coverage map when the commit's code maps
+ * coverage and has none recorded yet.
+ */
+function checkPlan(cwd: string, task: string, quick: boolean): { quick?: { command: string; e2e: string[]; base: string }; map?: { fingerprint: string } } {
+  if (quick) {
+    const sc = scopeFor(cwd, 'HEAD', defaultBase(cwd));
+    if (sc.kind === 'undeclared') die(`this repository declares no quick check (check-scope.json at its merge base); run callboard check --task ${task}, the full check`);
+    if (sc.kind === 'unknown') die(`cannot tell what this commit's change needs (${sc.why}), so it needs the full check: run callboard check --task ${task}`);
+    if (sc.scope.need.kind === 'full') {
+      die(`this commit's change against ${sc.baseRef} needs the full check, which --quick does not cover: run callboard check --task ${task}. Why:\n${reasonLines(sc.scope.reasons).map((l) => `  ${l}`).join('\n')}`);
+    }
+    return { quick: { command: sc.decl.quick, e2e: sc.scope.need.e2e, base: sc.base } };
+  }
+  const decl = scopeDeclAt(cwd, 'HEAD');
+  if (!decl || 'error' in decl || !decl.classes.some((c) => c.check === 'map')) return {};
+  const fp = fingerprint(cwd, 'HEAD', decl);
+  const common = commonGitDir(cwd);
+  return fp && common && !readCoverageMap(common, fp) ? { map: { fingerprint: fp } } : {};
+}

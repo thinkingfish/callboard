@@ -1,0 +1,43 @@
+{
+  "quick": "npm run check:quick --",
+  "classes": [
+    {
+      "name": "test runner and its helpers",
+      "check": "full",
+      "paths": [
+        "test/run.ts", "test/helpers.ts", "test/inprocess.ts", "test/fake-agent.ts", "test/tmux-server.ts", "test/admission.ts",
+        "test/cpugate.ts", "test/cpugate-preload.ts", "test/tier-times.ts", "test/leftovers.check.ts", "test/coverage.ts", "test/coverage-preload.ts"
+      ]
+    },
+    {
+      "name": "engine, tmux adapter, or database schema",
+      "check": "full",
+      "paths": ["src/engine.ts", "src/adapters/tmux.ts", "src/db.ts"]
+    },
+    {
+      "name": "docs",
+      "check": "quick",
+      "paths": ["docs/**", "**/*.md", "!src/**", "!test/**"]
+    },
+    {
+      "name": "console page",
+      "check": "quick",
+      "paths": ["src/console.html", "src/board.ts"]
+    },
+    {
+      "name": "end-to-end test",
+      "check": "self",
+      "paths": ["test/e2e-*.test.ts"]
+    },
+    {
+      "name": "unit or CLI test",
+      "check": "quick",
+      "paths": ["test/*.test.ts"]
+    },
+    {
+      "name": "code",
+      "check": "map",
+      "paths": ["src/**/*.ts", "test/**/*.ts"]
+    }
+  ]
+}

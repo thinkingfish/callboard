@@ -21,7 +21,8 @@ import { spawn, execFileSync } from 'node:child_process';
 import { closeSync, constants, createWriteStream, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { nowIso, nowMs } from './clock.ts';
-import { NO_CHECK_COMMAND, checkEntryOf, checkStanding, mergeCheckLine, type CheckEntry, type CheckRecord, type CheckStanding } from './core/check.ts';
+import { NO_CHECK_COMMAND, checkEntryOf, checkStanding, type CheckEntry, type CheckRecord, type CheckStanding } from './core/check.ts';
+import { asCoverageMap, type CoverageMap, type Need } from './core/scope.ts';
 
 export const CHECKS_DIR = 'callboard-checks';
 
@@ -33,9 +34,15 @@ const RECORD_MAX = 64 * 1024;
 
 /** A commit directory's name: a full SHA-1 or SHA-256 object name. */
 const COMMIT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-/** A run's files: <start ms>-<pid>.json and .log, and the record's temp file while it is written. */
+/** A run's files: <start ms>-<pid>.json and .log, the record's temp file while it is written, and the coverage map a full run writes. */
 const RUN_FILE = /^\d+-\d+\.(?:json|log)$/;
-const RUN_TEMP = /^\.\d+-\d+\.json\.tmp$/;
+const RUN_TEMP = /^\.\d+-\d+\.(?:json\.tmp|map\.json)$/;
+
+/** The coverage maps a full run records, by fingerprint (src/scope.ts): <common>/callboard-checks/coverage/<sha-256>.json. */
+const MAPS_DIR = 'coverage';
+const MAP_FILE = /^[0-9a-f]{64}\.json$/;
+/** The largest map read back. */
+const MAP_MAX = 64 * 1024 * 1024;
 
 /** True when the path is a directory itself, not a link to one. */
 function realDir(p: string): boolean {
@@ -145,37 +152,6 @@ export function taskCheckCommand(repo: string, branch: string, base: string): st
   return checkCommandAt(repo, onBranch ?? base);
 }
 
-/** The PR status reads for its Check line: its number, and its head and base's commit as last polled. */
-export interface PolledPr {
-  number: number;
-  head: string | null;
-  base: string | null;
-  polledAt: string | null;
-}
-
-/**
- * status's Check line for a pair task: the recorded check of the head a
- * merge would take, judged against the open PR's head and base as last
- * polled (mergeCheckLine), or the branch tip before there is a PR. Null when
- * there is no head, or it declares no check command and has no record.
- */
-export function mergeCheck(repo: string, branch: string, base: string, pr: PolledPr | null): string | null {
-  if (pr) {
-    const head = pr.head && COMMIT_NAME.test(pr.head) ? pr.head : null;
-    const at = pr.base && COMMIT_NAME.test(pr.base) ? pr.base : null;
-    const standing = head ? standingOf(repo, head) : { kind: 'none' as const };
-    if (head && standing.kind === 'none' && !checkCommandAt(repo, head)) return null;
-    const known = at !== null && git(repo, ['cat-file', '-e', `${at}^{commit}`]) !== null;
-    const contained = head && at && known ? git(repo, ['merge-base', '--is-ancestor', at, head]) !== null : null;
-    return mergeCheckLine({ kind: 'pr', number: pr.number, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing);
-  }
-  const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
-  if (!tip) return null;
-  const standing = standingOf(repo, tip);
-  if (standing.kind === 'none' && !checkCommandAt(repo, tip)) return null;
-  return mergeCheckLine({ kind: 'no-pr', tip }, standing);
-}
-
 /** Why the checkout's tree is not clean, or null: its uncommitted changes, tracked or not, ignored files aside. */
 function uncommitted(cwd: string): string | null {
   const out = git(cwd, ['status', '--porcelain', '--untracked-files=normal']);
@@ -219,6 +195,47 @@ export function standingOf(repo: string, commit: string): CheckStanding {
   return common ? checkStanding(readChecks(common, commit)) : { kind: 'none' };
 }
 
+/** The coverage map recorded for a fingerprint, or null when none is, or the file is not one. */
+export function readCoverageMap(common: string, fp: string): CoverageMap | null {
+  if (!/^[0-9a-f]{64}$/.test(fp)) return null;
+  return inDir(join(common, CHECKS_DIR), (root) => inDir(join(root, MAPS_DIR), (dir) => {
+    const text = readRegular(join(dir, `${fp}.json`), MAP_MAX);
+    if (text === null) return null;
+    try {
+      const m = asCoverageMap(JSON.parse(text));
+      return m && (m.fingerprint === undefined || m.fingerprint === fp) ? m : null;
+    } catch {
+      return null;
+    }
+  }) ?? null) ?? null;
+}
+
+/**
+ * Keeps the map a full run wrote (text) as the map of its fingerprint, with
+ * the commit it was recorded on; returns false when the text is not a map.
+ * Through the checks directory as opened, as a run's files are.
+ */
+function storeCoverageMap(rootAt: string, commit: string, fp: string, text: string): boolean {
+  let m: CoverageMap | null;
+  try {
+    m = asCoverageMap(JSON.parse(text));
+  } catch {
+    m = null;
+  }
+  if (!m) return false;
+  try {
+    mkdirSync(join(rootAt, MAPS_DIR));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+  }
+  return inDir(join(rootAt, MAPS_DIR), (dir) => {
+    const tmp = join(dir, `.${fp}.${process.pid}.tmp`);
+    writeFileSync(tmp, JSON.stringify({ ...m, commit, fingerprint: fp }), { flag: 'wx' });
+    renameSync(tmp, join(dir, `${fp}.json`));
+    return true;
+  }) ?? false;
+}
+
 /**
  * Removes runs and logs older than KEEP_MS, and commit directories left
  * empty. Only real commit directories and run files are touched, each
@@ -235,6 +252,17 @@ function prune(common: string): void {
     } catch {
       return;
     }
+    inDir(join(root, MAPS_DIR), (dir) => {
+      try {
+        for (const f of readdirSync(dir)) {
+          if (!MAP_FILE.test(f) && !/^\.[0-9a-f]{64}\.\d+\.tmp$/.test(f)) continue;
+          const st = lstatSync(join(dir, f));
+          if (st.isFile() && st.mtimeMs < cutoff) rmSync(join(dir, f));
+        }
+      } catch {
+        /* removed meanwhile */
+      }
+    });
     for (const c of commits) {
       inDir(join(root, c), (dir) => {
         try {
@@ -284,6 +312,14 @@ export interface CheckRun {
   by: string | null;
   /** Each chunk of the command's output, besides the log: the terminal, normally. */
   echo: (chunk: Buffer) => void;
+  /**
+   * Run the repository's quick command with these end-to-end files, which
+   * the scope of the commit's change gives (src/scope.ts), instead of the
+   * full check: the command check-scope.json declares at the merge base.
+   */
+  quick?: { command: string; e2e: string[]; base: string };
+  /** For a full run: the fingerprint of the commit's code, under which a coverage map the run writes is kept. */
+  map?: { fingerprint: string };
 }
 
 /** The commit and log a run is about to use, before it starts. */
@@ -291,7 +327,11 @@ export interface CheckStart {
   commit: string;
   command: string;
   log: string;
+  scope: Need;
 }
+
+/** A path as one shell word. */
+const shellWord = (s: string) => (/^[\w./@%+=:,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 
 /**
  * Runs the checkout's check command and records the run. Throws, before
@@ -305,11 +345,13 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
   if (!common || !commit) throw new Error(`${cwd} is not inside a git repository with a commit checked out; run callboard check in your worktree`);
   const top = toplevel(cwd);
   // What runs is what the checkout declares; it counts for the commit only if the commit declares the same, in the same file.
-  const entry = checkEntryIn(top);
+  // A quick run's command is the one check-scope.json declares at the merge base, as git has it, so no checkout file decides it.
+  const entry = o.quick ? { command: [o.quick.command, ...o.quick.e2e.map(shellWord)].join(' '), file: 'check-scope.json' } : checkEntryIn(top);
   if (!entry) throw new Error(`the repository at ${top} ${NO_CHECK_COMMAND}`);
-  const declared = checkEntryAt(top, commit);
+  const declared = o.quick ? entry : checkEntryAt(top, commit);
   const differs = declared?.file === entry.file && declared.command === entry.command ? null
     : `the command came from ${entry.file} in the checkout, ${declared ? `but commit ${commit.slice(0, 12)} declares \`${declared.command}\` in ${declared.file}` : `which commit ${commit.slice(0, 12)} does not declare`} (a file git ignores or does not track decides it)`;
+  const scope: Need = o.quick ? { kind: 'quick', e2e: [...o.quick.e2e] } : { kind: 'full' };
   const root = join(common, CHECKS_DIR);
   const dir = commitDir(common, commit);
   const notDir = (d: string) => new Error(`${d} is not a directory (a link or a file is in its place); remove it and run callboard check again`);
@@ -357,7 +399,9 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
     closeSync(dirFd);
     throw e;
   }
-  started({ commit, command: entry.command, log });
+  // A full run's test runner writes the coverage map here, if it maps coverage (test/run.ts); it is kept only from a passing run on a clean tree.
+  const mapTemp = o.map ? `.${stem}.map.json` : null;
+  started({ commit, command: entry.command, log, scope });
   return new Promise((done, fail) => {
     const finish = (e: unknown, r?: CheckRecord) => {
       try {
@@ -368,7 +412,8 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
       if (r) done(r);
       else fail(e);
     };
-    const child = spawn('sh', ['-c', entry.command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'] });
+    const env = mapTemp ? { ...process.env, CALLBOARD_COVERAGE_MAP: join(dir, mapTemp) } : process.env;
+    const child = spawn('sh', ['-c', entry.command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'], env });
     const take = (chunk: Buffer) => {
       out.write(chunk);
       o.echo(chunk);
@@ -384,9 +429,27 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
         const head = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
         const after = uncommitted(top);
         const unclean = before ? `before the run, ${before}` : head !== commit ? `HEAD moved to ${head?.slice(0, 12) ?? 'nothing'} during the run` : after ? `after the run, ${after}` : differs;
+        let map: string | null = null;
+        if (mapTemp) {
+          const text = readRegular(join(at, mapTemp), MAP_MAX);
+          if (text !== null && code === 0 && unclean === null && o.map) {
+            try {
+              const fp = o.map.fingerprint;
+              if (inDir(root, (rootAt) => storeCoverageMap(rootAt, commit, fp, text))) map = fp;
+            } catch {
+              /* not kept: the next full run records one */
+            }
+          }
+          try {
+            rmSync(join(at, mapTemp), { force: true });
+          } catch {
+            /* gone */
+          }
+        }
         const record: CheckRecord = {
           commit, clean: unclean === null, unclean, result: code === 0 ? 'pass' : 'fail', exit: code, signal: signal ?? null, command: entry.command,
-          started_at: startedAt, finished_at: nowIso(), duration_ms: nowMs() - startMs, log, task: o.task, by: o.by,
+          started_at: startedAt, finished_at: nowIso(), duration_ms: nowMs() - startMs, log, task: o.task, by: o.by, scope,
+          ...(o.quick ? { base: o.quick.base } : {}), ...(o.map ? { map } : {}),
         };
         try {
           const tmp = join(at, `.${stem}.json.tmp`);

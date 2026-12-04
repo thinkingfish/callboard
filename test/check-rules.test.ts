@@ -1,5 +1,5 @@
-// Which check a round needs: AGENTS.md holds the rule (a quick check each
-// round, the full check before a converged verdict), and Callboard's prompts
+// Which check a round needs: AGENTS.md holds the rule (what the change's
+// scope gives, src/core/scope.ts), and Callboard's prompts
 // point authors and reviewers at the repository's rule without naming a
 // command, since they serve every repository.
 import { test } from 'node:test';
@@ -30,12 +30,14 @@ test('every review request says the full check comes before a converged verdict,
   for (const [name, text] of Object.entries(prompts)) assert.doesNotMatch(text, /npm run/, `${name}: no repository's command`);
 });
 
-test("AGENTS.md: an author round passes the quick check, the reviewer runs the full check before converging, and check:quick is a script", () => {
+test("AGENTS.md: every round runs what the change's scope gives, the docs and console-page rules are cases of it, and check:quick is a script", () => {
   const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8').replace(/\s+/g, ' ');
-  assert.match(agents, /An author round needs `npm run check:quick` to pass, naming the end-to-end files that cover the change/);
-  assert.match(agents, /Before signing `--verdict converged`, it runs the full `npm run check` on that exact commit\. A failure there is a finding, not a convergence\./);
-  assert.match(agents, /A docs-only commit .* needs only `npm run check:quick`, from either side\./);
-  assert.match(agents, /Before merging, the lead runs the full check of the PR merged with current main/);
+  assert.match(agents, /Which check a round needs: what the change's scope gives\./);
+  assert.match(agents, /docs \(`docs\/`, and `\*\.md` outside `src\/` and `test\/`\), the console page \(`src\/console\.html` and `src\/board\.ts`, the board only it reads\), and unit and CLI tests need the quick check with no end-to-end file/);
+  assert.match(agents, /An author round needs `npm run check:quick` to pass; with no files named it runs the files the scope gives\./);
+  assert.match(agents, /nobody runs less than the scope gives\. Before signing `--verdict converged`, it runs what the review request names on that exact commit/);
+  assert.match(agents, /Before merging, the lead runs what the `Check` line says the PR's change needs, on the PR merged with current main/);
+  assert.doesNotMatch(agents, /A docs-only commit .* needs only `npm run check:quick`/, 'the docs rule is a case of the scope, not prose of its own');
   assert.doesNotMatch(agents, /must pass before you sign an author round/);
   const scripts = (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts;
   assert.equal(scripts['check:quick'], 'node --disable-warning=ExperimentalWarning test/run.ts --quick');

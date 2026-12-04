@@ -36,8 +36,9 @@ import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { publishPass } from './publish.ts';
-import { checkCommandAt, standingOf, taskCheckCommand } from './check.ts';
+import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
+import { needView, standingWith } from './scope.ts';
 import { collectUsage } from './agents.ts';
 import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
@@ -445,7 +446,7 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   // The rounds signed after it, by number: a round abandoned under its claim leaves a gap in the numbers, not in the count.
   const signed = thread.slice(rounds).map((r) => r.n);
   const later = signed.length ? `; submitted before round${signed.length > 1 ? `s ${signed.join(', ')}` : ` ${signed[0]}`}, signed before this pass read it` : '';
-  const checked = standingWords(standingOf(task.repo, commit));
+  const checked = standingWords(standingWith(task.repo, commit, needView(task.repo, commit, task.base)));
   logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}; ${checked}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   // A private name in what this revision would publish is raised now; the push it would lead to is held at convergence.
   try {
@@ -1322,32 +1323,36 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   }
   const inputs = p.submission ? (JSON.parse(q.latestSubmission(c.db, task.id)!.inputs_json) as string[]) : [];
   if (p.kind === 'catch-up') {
-    return P.catchUpPrompt(atCommit(t, task, p.round!.commit), pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip: p.round!.commit, check: standingOf(task.repo, p.round!.commit) });
+    const at = atCommit(t, task, p.round!.commit);
+    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip: p.round!.commit, check: standingWith(task.repo, p.round!.commit, at.need ?? null) });
   }
   const rebase = rebaseOf(c, task, p.submission);
   if (p.kind === 'first-review' && p.submission) {
     const sub = one<{ inputs_json: string; note: string }>(c.db, 'SELECT inputs_json, note FROM submissions WHERE id = ?', p.submission.id)!;
-    return P.firstReviewPrompt(atCommit(t, task, p.submission!.commit), pc, {
+    const at = atCommit(t, task, p.submission!.commit);
+    return P.firstReviewPrompt(at, pc, {
       id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note, rebase,
-      check: standingOf(task.repo, p.submission!.commit),
+      check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
     });
   }
   const prior = rounds.filter((r) => r.agent === target.agent_name && r.role === 'reviewer').map((r) => r.n);
   // An explicit submission names the revision to review; it wins over the round's branch tip.
   const commit = p.submission ? p.submission.commit : p.round!.commit;
-  return P.reReviewPrompt(atCommit(t, task, commit), pc, {
+  const at = atCommit(t, task, commit);
+  return P.reReviewPrompt(at, pc, {
     id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
-    author: p.round?.agent ?? 'the author', inputs, rebase, check: standingOf(task.repo, commit),
+    author: p.round?.agent ?? 'the author', inputs, rebase, check: standingWith(task.repo, commit, at.need ?? null),
   });
 }
 
 /**
  * The task's context for a prompt about one commit: the check command is the
  * one that commit declares, which may differ from the branch tip's (a
- * submission may name an earlier commit).
+ * submission may name an earlier commit), and the need is its change's,
+ * against its merge base with the task's base.
  */
 function atCommit(t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCtx {
-  return { ...t, check: checkCommandAt(task.repo, commit) };
+  return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, task.base) };
 }
 
 /** A submission made with --rebase-of: the old head, and how the reviewer compares the two. */
