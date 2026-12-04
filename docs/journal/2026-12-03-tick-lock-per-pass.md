@@ -108,7 +108,8 @@ the visibility of refused signals in a client's narrowed view (below).
   watcher holds the lock for its whole life.
 - A pid on file with a sidecar names the holder only while the kernel lock
   is held, so a dead holder's pid, given since to another process, is
-  never named or offered to `kill`.
+  never named or offered to `kill`; the sidecar records the writer's
+  process instance (boot id and start time), which must match.
   A waiter says so at once with the holder's pid, what it holds the lock
   for, and how long, and gives up after 30 s with the same words. The
   watcher prints it once and logs a `tick-lock` event. Attention lists
@@ -174,8 +175,7 @@ e0bbe0e introduced the kernel lock. Review found:
 - a live pid on file with a sidecar was honoured, and reported, with no
   process holding the kernel lock: a dead holder's pid that the system
   had given to another process. It is now trusted only while the kernel
-  lock is held, and a waiter wants two looks before calling a holder
-  stuck;
+  lock is held (round 7 below adds the process instance);
 - a file system error after taking the kernel lock, or while letting go
   of it, left it held. Everything after taking it is now under a
   `finally` that lets go of it;
@@ -186,6 +186,20 @@ e0bbe0e introduced the kernel lock. Review found:
 With the sidecar trusted only under the kernel lock, the contention
 script without the kernel lock overlapped 17 and 23 times in about 1,700
 takes, and never with it.
+
+### Review round 7
+
+a6e956d still named an unrelated process when a process holding the
+kernel lock was held up while clearing a dead holder's pid, which the
+system had given to that unrelated process: a busy kernel lock proves
+some process holds it, not that it is the one on file. Looking twice did
+not help. The sidecar now records the writer's process instance (boot id
+and start time from `/proc/<pid>/stat`), and a pid with a sidecar names
+the holder only when the live process with that pid is that instance.
+Otherwise the holder is unknown: no pid is named, nothing is called
+stuck, and no `kill` is offered. The two-look rule was dropped. A test of
+that state, with a real kernel-only holder kept alive throughout, fails
+against a6e956d and passes now.
 
 ## Outcome
 
@@ -199,8 +213,9 @@ Open. Verification so far:
   live kernel holder with no pid on file yet, a dead holder's pid given to
   another process, file system errors under the kernel lock, a nested
   take in one process, the watcher's words for a holder with no pid, a
-  holder stuck on one look only, the stuck threshold and an older Callboard's watcher told by
-  its passes, waiter tickets, the watcher yielding to a waiter, the
+  dead holder's pid given to another process while a process holds the
+  kernel lock, the stuck threshold and an older Callboard's watcher told
+  by its passes, waiter tickets, the watcher yielding to a waiter, the
   watcher waiting for and reporting a holder.
 - `test/e2e-tick-lock.test.ts`: `say` while a watcher runs at 0.5 s
   intervals; `close` between passes; a second watcher refused; a pass

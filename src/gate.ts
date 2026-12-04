@@ -359,8 +359,8 @@ export function watcherAction(h: WatcherHealth): string {
 
 /** "callboard process 4242 (a watcher's pass)": who holds a lock. */
 export function holderText(h: Holder): string {
-  // Between taking the lock and writing its pid, or between removing it and letting go.
-  if (!(h.pid > 0)) return 'a callboard process that has not yet written its pid';
+  // Between taking the lock and writing its pid, or clearing a dead holder's, which another process may have now.
+  if (!(h.pid > 0)) return 'a callboard process whose pid is not on file';
   return `callboard process ${h.pid} (${h.what ?? 'a Callboard from before per-pass locks, whose watcher holds the lock for its whole life'})`;
 }
 
@@ -379,14 +379,14 @@ export function stuckHolder(db: DB): Stuck | null {
 export function watcherWaitLine(h: Holder, waitS: number): string {
   return h.pid > 0
     ? `waiting up to ${waitS}s for the watcher already running (callboard process ${h.pid}) to exit`
-    : `waiting up to ${waitS}s for the watcher already running, which has not yet written its pid, to exit`;
+    : `waiting up to ${waitS}s for the watcher already running, whose pid is not on file, to exit`;
 }
 
 /** Why a second watcher did not start; a pid to stop only when one is known. */
 export function watcherRefusal(h: Holder, waitS: number): string {
   const keep = 'if it is a watcher you want, leave it running';
   if (h.pid > 0) return `another watcher (callboard process ${h.pid}) is still running after ${waitS}s. If it is a watcher you meant to replace, stop it (kill ${h.pid}) and run callboard watch again; ${keep}`;
-  return `another watcher is still running after ${waitS}s, and has not written its pid. If it is a watcher you meant to replace, find its pid (fuser -v ${kernelFile(WATCH_LOCK)} names the process that has the watcher lock), stop it, and run callboard watch again; ${keep}`;
+  return `another watcher is still running after ${waitS}s, and its pid is not on file. If it is a watcher you meant to replace, find its pid (fuser -v ${kernelFile(WATCH_LOCK)} names the process that has the watcher lock), stop it, and run callboard watch again; ${keep}`;
 }
 
 /** How long a holder has kept passes from running: "for 12m 05s (since 10:02)". */

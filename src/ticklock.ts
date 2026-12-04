@@ -82,8 +82,54 @@ function sidecar(path: string, pid: number): string {
   return `${path}.${pid}`;
 }
 
+/**
+ * What tells a process from a later one given its pid: the boot and the
+ * clock tick it started at (/proc/<pid>/stat, field 22), or null where they
+ * cannot be read (not Linux, or a process this one cannot see).
+ */
+function instanceOf(pid: number): string | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // Fields after the command name, which is in parentheses and may hold spaces; the start time is field 22.
+    const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    return start && boot ? `${boot}:${start}` : null;
+  } catch {
+    return null;
+  }
+}
+
+let ownInstance: string | null | undefined;
+function selfInstance(): string | null {
+  if (ownInstance === undefined) ownInstance = instanceOf(process.pid);
+  return ownInstance;
+}
+
+/** A lock file as read: its holder, and the process instance its sidecar records (null when it records none). */
+interface OnFile extends Holder {
+  instance: string | null;
+}
+
+function bare(r: OnFile): Holder {
+  return { pid: r.pid, since: r.since, what: r.what };
+}
+
+/**
+ * Whether the live process with the pid on file is the one that wrote it. An
+ * older Callboard's, its pid alone, is taken at its word. One of this
+ * Callboard's must be the instance its sidecar records: a holder that died
+ * left its pid behind, and the number may since have gone to an unrelated
+ * process. Only where no instance can be read at all is the pid taken alone.
+ */
+function isWriter(r: OnFile): boolean {
+  if (!alive(r.pid)) return false;
+  if (r.what === null) return true;
+  if (selfInstance() === null) return true;
+  return r.instance !== null && instanceOf(r.pid) === r.instance;
+}
+
 /** The lock file's holder, read from one open file, or null when there is none. */
-function readLockFile(path: string): Holder | null {
+function readLockFile(path: string): OnFile | null {
   let fd: number;
   try {
     fd = openSync(path, 'r');
@@ -100,30 +146,34 @@ function readLockFile(path: string): Holder | null {
     closeSync(fd);
   }
   let what: string | null = null;
+  let instance: string | null = null;
   if (pid > 0) {
     try {
-      what = readFileSync(sidecar(path, pid), 'utf8').trim() || null;
+      const [w, i] = readFileSync(sidecar(path, pid), 'utf8').split('\n');
+      what = w?.trim() || null;
+      instance = i?.trim() || null;
     } catch {
       /* an older Callboard's lock */
     }
   }
-  return { pid, since, what };
+  return { pid, since, what, instance };
 }
 
 /**
- * The process holding the lock, or null when it is free or its holder has
- * exited. A holder of this Callboard holds the kernel lock while its pid is
- * on file: a pid it left by dying may since have gone to another process,
- * which is not named. An older Callboard's, its pid alone, is the holder
- * while that pid lives.
+ * The process holding the lock, or null when it is free, its holder has
+ * exited, or no holder can be named. A holder of this Callboard is named
+ * only while it holds the kernel lock and is the process instance that
+ * wrote the pid: one it left by dying may since have gone to another
+ * process, which is never named. An older Callboard's, its pid alone, is
+ * the holder while that pid lives.
  */
 export function holderOf(name: string): Holder | null {
   const path = lockPath(name);
-  const h = readLockFile(path);
-  if (!h || !alive(h.pid)) return null;
-  if (h.what === null) return h;
-  if (h.pid === process.pid) return mine.has(name) ? h : null;
-  return kernelHeld(path) ? h : null;
+  const r = readLockFile(path);
+  if (!r || !alive(r.pid)) return null;
+  if (r.what === null) return bare(r);
+  if (r.pid === process.pid) return mine.has(name) ? bare(r) : null;
+  return isWriter(r) && kernelHeld(path) ? bare(r) : null;
 }
 
 /** Whether a process holds the kernel lock behind the lock at path: taken and let go at once if not. */
@@ -286,16 +336,17 @@ export function acquire(name: string, what: string): Lock {
     const k = kernelLock(path);
     if (!k) {
       const h = readLockFile(path);
-      if (h && alive(h.pid) && h.pid !== process.pid) return { heldBy: h };
+      if (h && h.pid !== process.pid && isWriter(h)) return { heldBy: bare(h) };
       // Its holder is between taking the kernel lock and writing its pid, or
-      // between removing its pid and letting go: a moment.
+      // between removing its pid and letting go (a moment), or is clearing a
+      // dead holder's pid, which another process may have now.
       sleepSync(5);
       continue;
     }
     let taken = false;
     try {
       const h = readLockFile(path);
-      if (h && h.what === null && alive(h.pid) && h.pid !== process.pid) return { heldBy: h };
+      if (h && h.what === null && alive(h.pid) && h.pid !== process.pid) return { heldBy: bare(h) };
       // An older Callboard creates the file, then writes its pid.
       if (h && h.pid === 0 && nowMs() - h.since < WRITING_MS) {
         sleepSync(5);
@@ -305,7 +356,7 @@ export function acquire(name: string, what: string): Lock {
         rmSync(path, { force: true });
         if (h.pid > 0 && h.pid !== process.pid) rmSync(sidecar(path, h.pid), { force: true });
       }
-      writeFileSync(side, `${what}\n`);
+      writeFileSync(side, `${what}\n${selfInstance() ?? ''}\n`);
       try {
         publish(path, String(process.pid));
       } catch (e) {
@@ -341,7 +392,7 @@ export function acquire(name: string, what: string): Lock {
     return take(name);
   }
   // Still being taken or let go after every look: contention, which the
-  // caller waits out like any other. Its holder has not written its pid.
+  // caller waits out like any other. Its holder's pid is not on file.
   return { heldBy: { pid: 0, since: nowMs(), what: null } };
 }
 
@@ -395,23 +446,6 @@ export interface WaitHooks {
 }
 
 /**
- * The holder as stuck once it has been found stuck on two looks in a row:
- * one look can catch a pid on file in the moment between another process
- * taking the kernel lock and replacing a dead holder's pid, which may since
- * have gone to another process.
- */
-function stuckTwice(hooks: WaitHooks): (h: Holder) => Stuck | null {
-  let last = '';
-  return (h) => {
-    const s = stuck(h, hooks.passes?.() ?? null);
-    const key = s ? `${s.pid}:${s.since}` : '';
-    const twice = s && key === last ? s : null;
-    last = key;
-    return twice;
-  };
-}
-
-/**
  * Takes the lock, waiting up to waitS seconds for its holder to let go. A
  * waiter for the tick lock announces itself, so the watcher lets it in
  * before its next pass.
@@ -421,7 +455,6 @@ export function acquireWaiting(name: string, what: string, waitS: number, hooks:
   let withdraw: (() => void) | null = null;
   let told = false;
   let toldStuck = false;
-  const seen = stuckTwice(hooks);
   try {
     for (;;) {
       const lock = acquire(name, what);
@@ -429,8 +462,8 @@ export function acquireWaiting(name: string, what: string, waitS: number, hooks:
       if (name === TICK_LOCK && !withdraw) withdraw = announce(end);
       if (!told) hooks.onWait?.(lock.heldBy);
       told = true;
-      const s = seen(lock.heldBy);
-      if (s && !toldStuck) {
+      const s: Stuck | null = toldStuck ? null : stuck(lock.heldBy, hooks.passes?.() ?? null);
+      if (s) {
         hooks.onStuck?.(s);
         toldStuck = true;
       }
@@ -450,13 +483,12 @@ export function acquireWaiting(name: string, what: string, waitS: number, hooks:
  */
 export async function acquireForPass(hooks: WaitHooks = {}): Promise<() => void> {
   let toldStuck: number | null = null;
-  const seen = stuckTwice(hooks);
   for (;;) {
     if (!waitersQueued()) {
       const lock = acquire(TICK_LOCK, "a watcher's pass");
       if (!('heldBy' in lock)) return lock.release;
-      const s = seen(lock.heldBy);
-      if (s && toldStuck !== s.pid) {
+      const s: Stuck | null = toldStuck === lock.heldBy.pid ? null : stuck(lock.heldBy, hooks.passes?.() ?? null);
+      if (s) {
         hooks.onStuck?.(s);
         toldStuck = s.pid;
       }

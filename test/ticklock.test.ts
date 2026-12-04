@@ -10,7 +10,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { useClockSource } from '../src/clock.ts';
-import { STUCK_AFTER_MS, TICK_LOCK, WATCH_LOCK, acquire, acquireForPass, acquireWaiting, holderOf, olderHolder, stuckTickHolder, waitersQueued } from '../src/ticklock.ts';
+import { STUCK_AFTER_MS, TICK_LOCK, WATCH_LOCK, acquire, acquireForPass, acquireWaiting, holderOf, olderHolder, stuck, stuckTickHolder, waitersQueued } from '../src/ticklock.ts';
 import { once } from 'node:events';
 import { holderText, watcherRefusal, watcherWaitLine } from '../src/gate.ts';
 import { ROOT, tempDir } from './helpers.ts';
@@ -72,7 +72,8 @@ test('the lock file holds the pid alone, as older Callboards read it; its time a
   assert.equal(text, String(process.pid));
   assert.equal(Number(text), process.pid, 'an older Callboard reads the whole file as the pid');
   assert.equal(statSync(join(home, TICK_LOCK)).mtimeMs, T0);
-  assert.equal(readFileSync(join(home, `${TICK_LOCK}.${process.pid}`), 'utf8'), 'callboard say\n');
+  // The sidecar says what for, and which process instance wrote it: its boot and start time, so a later process given the same pid is not taken for it.
+  assert.match(readFileSync(join(home, `${TICK_LOCK}.${process.pid}`), 'utf8'), /^callboard say\n[0-9a-f-]{36}:\d+\n$/);
   assert.deepEqual(holderOf(TICK_LOCK), { pid: process.pid, since: T0, what: 'callboard say' });
   lock.release();
   assert.deepEqual(readdirSync(home), [`${TICK_LOCK}.db`], 'the lock and its sidecar are gone; the kernel lock\'s file stays, for every process to lock the same one');
@@ -248,28 +249,50 @@ test('a live process with the kernel lock and no pid on file yet is contention: 
   release();
 });
 
-test('a watcher waiting for, or refused by, a watcher that has not written its pid names no pid to kill', () => {
+test('a watcher waiting for, or refused by, a watcher whose pid is not on file names no pid to kill', () => {
   const unknown = { pid: 0, since: T0, what: null };
-  assert.equal(holderText(unknown), 'a callboard process that has not yet written its pid');
-  assert.equal(watcherWaitLine(unknown, 30), 'waiting up to 30s for the watcher already running, which has not yet written its pid, to exit');
+  assert.equal(holderText(unknown), 'a callboard process whose pid is not on file');
+  assert.equal(watcherWaitLine(unknown, 30), 'waiting up to 30s for the watcher already running, whose pid is not on file, to exit');
   const refused = watcherRefusal(unknown, 30);
-  assert.match(refused, /^another watcher is still running after 30s, and has not written its pid\. If it is a watcher you meant to replace, find its pid \(fuser -v \S+watch\.lock\.db names the process that has the watcher lock\), stop it/);
+  assert.match(refused, /^another watcher is still running after 30s, and its pid is not on file\. If it is a watcher you meant to replace, find its pid \(fuser -v \S+watch\.lock\.db names the process that has the watcher lock\), stop it/);
   assert.doesNotMatch(refused, /kill/);
   const known = { pid: 4242, since: T0, what: 'callboard watch' };
   assert.equal(watcherWaitLine(known, 30), 'waiting up to 30s for the watcher already running (callboard process 4242) to exit');
   assert.match(watcherRefusal(known, 30), /^another watcher \(callboard process 4242\) is still running after 30s\. If it is a watcher you meant to replace, stop it \(kill 4242\)/);
 });
 
-test('a holder found stuck on one look only is not reported: it may be a pid on file a moment before it is replaced', async (t) => {
-  const { home, clock } = world(t);
-  await holder(t, home, TICK_LOCK, 'callboard say', T0 - STUCK_AFTER_MS - 5000);
-  clock.onSleep = () => {
-    if (clock.sleeps === 1) utimesSync(join(home, TICK_LOCK), new Date(clock.now), new Date(clock.now));
-  };
-  const told: number[] = [];
-  const lock = acquireWaiting(TICK_LOCK, 'callboard tick', 1, { onStuck: (s) => told.push(s.pid) });
-  assert.ok('heldBy' in lock);
-  assert.deepEqual(told, []);
+test('while a process holds the kernel lock, a dead holder\'s pid given to another process is never named: not by health, a waiter, or its timeout', async (t) => {
+  const { home } = world(t);
+  // The process holding the kernel lock is clearing a dead holder's lock, and is held up there.
+  const k = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'lock-holder.ts'), 'kernel'], { env: { ...process.env, CALLBOARD_HOME: home }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => k.kill('SIGKILL'));
+  await once(k.stdout!, 'data');
+  const recycled = other(t);
+  const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  // The dead holder's pid and sidecar, five minutes old; the pid now belongs to an unrelated process. Its sidecar records the dead holder's instance, or (as an unverifiable one) none.
+  for (const sidecar of [`callboard say\n${boot}:1\n`, 'callboard say\n']) {
+    hold(home, TICK_LOCK, recycled.pid!, T0 - 5 * 60_000, null);
+    writeFileSync(join(home, `${TICK_LOCK}.${recycled.pid}`), sidecar);
+    assert.equal(holderOf(TICK_LOCK), null, 'health names no holder');
+    assert.equal(stuckTickHolder(null), null, 'nor a stuck one');
+    const lock = acquire(TICK_LOCK, 'callboard say');
+    assert.ok('heldBy' in lock);
+    assert.equal(lock.heldBy.pid, 0, 'a waiter is told of a holder whose pid is not on file');
+    const told: number[] = [];
+    const waited = acquireWaiting(TICK_LOCK, 'callboard tick', 2, { onStuck: (h) => told.push(h.pid) });
+    assert.ok('heldBy' in waited);
+    assert.deepEqual(told, [], 'nothing is said to be stuck, so no kill is offered');
+    assert.equal(waited.heldBy.pid, 0);
+    assert.equal(stuck(waited.heldBy, null), null, 'its timeout offers no kill');
+    assert.equal(holderText(waited.heldBy), 'a callboard process whose pid is not on file');
+  }
+  // Once the process with the kernel lock has gone, the lock is taken, and the unrelated process left alone.
+  k.kill('SIGKILL');
+  await once(k, 'exit');
+  const lock = acquire(TICK_LOCK, 'callboard say');
+  assert.ok(!('heldBy' in lock));
+  assert.equal(recycled.exitCode, null);
+  lock.release();
 });
 
 test('a take of a lock this process already holds (the simulator runs commands in its own) counts, and the lock goes with the last', (t) => {

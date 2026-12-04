@@ -2903,15 +2903,20 @@ every command can name the holder. Only the holder of the kernel lock
 writes or removes it: it clears an exited holder's file and links its own
 into place, written whole under a temporary name. The file's modification
 time is when it was taken, on Callboard's clock, and a sidecar,
-`<lock>.<pid>`, says what for (`a watcher's pass`, `callboard say`). A
-pid on file with a sidecar names the holder only while some process
-holds the kernel lock: a holder that died left its pid behind, and the
-number may since have gone to an unrelated process, which is never named
-as the holder or offered to `kill`. Status, attention, and the other
-health reports check the kernel lock (taking and letting go of it at once
-when it is free) before naming such a holder, and a waiter reports one as
-stuck only when two looks in a row find it so, since a single look can
-fall in the moment before a new holder replaces the dead one's pid. An
+`<lock>.<pid>`, says what for (`a watcher's pass`, `callboard say`) and
+which process instance wrote it: the boot id and the start time in
+`/proc/<pid>/stat`. A holder that died left its pid behind, and the
+number may since have gone to an unrelated process, which must never be
+named as the holder or offered to `kill`. So a pid on file with a
+sidecar names the holder only while some process holds the kernel lock
+(status, attention, and the other health reports take and let go of it
+at once when it is free) and only while the live process with that pid
+is the instance the sidecar records. A busy kernel lock alone does not
+do: its holder may be the process clearing the dead holder's pid, held
+up there. A holder that cannot be named is reported as "a callboard
+process whose pid is not on file", is never called stuck, and is offered
+no `kill`. Where no instance can be read at all (not Linux), a live pid
+is taken alone. An
 older Callboard takes the pid file alone, with no sidecar, so its live pid
 is honoured whoever holds the kernel lock, and an empty file less than a
 second old is an older Callboard's between creating it and writing its
