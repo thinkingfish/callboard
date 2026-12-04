@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
 updated: 2026-12-04
+prs: [93]
+beta_skills: [pr-guide]
 ---
 
 # Console health, and an answer dialog that says what it waits on
@@ -172,11 +174,23 @@ the health tab shows ⚠.
 
 ## Outcome
 
-Open until the review converges. Criteria 1 to 3 pass in
-`test/cli-console-health.test.ts`, `test/consolelog.test.ts`, and
-`test/console-page.test.ts`. Criterion 4: the screen-poll pile-up is
-fixed; the stall at its source (a slow tmux) is left to catch with the
-health view.
+Shipped on branch `console-health`, which merges it, in PR #93, at
+commit `84fbc46`. The review converged at round 5 (codex-reviewer), after
+findings in rounds 1 and 3, all on how the dialog settles (above). The
+full `npm run check` passed on that commit on a clean tree, recorded
+through `callboard check` by the reviewer: 702 unit and CLI tests, 153
+end-to-end tests, and the leftovers check. Against the criteria:
+
+1. Met: `test/cli-console-health.test.ts` and `test/consolelog.test.ts`.
+2. Met: `test/console-page.test.ts`, including each network ordering the
+   review raised.
+3. Met: the `hello` event and the page's version in
+   `test/cli-console-health.test.ts`; the banner and the tab's ⚠ in
+   `test/console-page.test.ts`.
+4. Met by a fix and a way to catch the rest: the screen-poll pile-up is
+   fixed, and a slow tmux at its source shows in the health view. The
+   2026-12-03 hang itself was not reproduced, so the explanation above
+   stays the leading one, not a proven one.
 
 ## Deferred or Reopen Items
 
@@ -185,6 +199,20 @@ health view.
   needs care: the adapter's `inspect` takes any tmux error for a session
   that is not there, which the engine acts on. Proposed as an idea.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction** — The guide says not to impose a fixed word count. The
+  developer's standing preference is a PR body under about 400 words,
+  decisions first. The first draft ran 489 words; I trimmed it to 439
+  by tightening the opening and validation, and kept the review pointers
+  and the two behaviour changes whole.
+- **Confirmation** — "Report validation at its actual strength" held:
+  the body says the hang's explanation is the leading one, not a
+  reproduced one, and names the full check's revision.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the body of PR #93.
