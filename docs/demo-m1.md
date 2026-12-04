@@ -212,10 +212,12 @@ Use an existing client with an active initiative and repository. Replace
 writer needs the client's profile for its harness (Codex by default, set
 by `writer.harness`). If the profile is missing, `callboard writer status
 --client C` says `cannot start` and why, whether the writer is on or off.
-For a missing Codex profile, run `callboard client set C --codex DIR`,
-using the client account's `CODEX_HOME` directory for `DIR`. For a Claude
-writer, use `--claude DIR` with that account's `CLAUDE_CONFIG_DIR`
-directory (see [Profiles](design-m1.md#profiles)). Keep `callboard watch` running.
+For a missing Codex profile, run `callboard client set C --codex DIR`
+with the account's `CODEX_HOME` directory (default `~/.codex`).
+For Claude's default profile, run `callboard client set C --claude ~/.claude`.
+Callboard leaves `CLAUDE_CONFIG_DIR` unset for that profile. For a custom
+Claude profile, pass its `CLAUDE_CONFIG_DIR` directory to `--claude`.
+See [Profiles](design-m1.md#profiles). Keep `callboard watch` running.
 For the console, open the URL printed by `callboard console --client C`.
 
 **File the request.** In this fictional example, a service changed its
@@ -301,7 +303,8 @@ wait until you settle the check.
   to allow the omission. Only after the editor converges can you run
   `callboard verdict setup.4 skills return` to have the session use the
   skill and answer again.
-- **[docs-scope]** Review can proceed while you address this item.
+- **[docs-scope]** The editor can converge and you can approve the PR body
+  while this item is open.
   It names the role and path of a changed worktree
   that the task only reads. In **Workstreams**, press Enter on the
   workstream, then Enter on `setup.4`. Move to that role's running session
@@ -365,9 +368,7 @@ stays under `queue`. If your task is at that stage and no line names it,
 it started independently of the writer. Look among the docs ideas marked
 `in progress` for an open idea linked to your task. Use
 `callboard idea show I9` with each candidate's ID and check for `setup.4`
-under `tasks`. After closure or merge, a writer input can age out of
-`decided`. An idea the writer filed has the task's title, while an earlier
-idea keeps its own. If you find no linked idea, the author can read the
+under `tasks`. If you find no linked idea, the author can read the
 brief under `Task:` in the launch prompt. As the editor, ask the developer
 for the originating request with the `callboard ask` command above.
 
