@@ -12,7 +12,7 @@ import { homeId, openDb, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
 import { FIRST_TTL_MS, ORDER_FORMAT, arrivedBefore, firstFor, inOrder, parseRequest, placeOf, requestsFor, taskKey, usualTook, waitForNew, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
 import { moveFirst, readQueueFiles, testQueueView, testsText, waitingRunTask } from '../src/testqueue.ts';
-import { announce, queue, runSession, type Waiter } from './admission.ts';
+import { announce, queue, quickWhy, runSession, type Waiter } from './admission.ts';
 import { tempDir } from './helpers.ts';
 
 const T0 = 1_000_000_000;
@@ -269,8 +269,16 @@ test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees al
   assert.deepEqual(acme.runs.map((r) => r.task), ['demo.1', 'demo.1', 'demo.1', 'demo.1'], "only the client's own tasks' runs");
   assert.deepEqual(acme.others, { running: 0, waiting: 2, quick: 0 }, "another client's run, and a run of no task, as counts");
   assert.match(testsText(acme), /other clients' runs or runs of no task: 0 running, 2 waiting/);
+  // While its CPU gate holds files back, a quick check says how many it runs at once.
+  quickWhy(q, 'running 1 file at once; 7 held back for CPU (CPU 15.2 of 16 cores busy)');
+  assert.equal(view().runs[5]!.why, 'running 1 file at once; 7 held back for CPU (CPU 15.2 of 16 cores busy)');
+  assert.match(testsText(view()), /\(author\): quick check, with end-to-end files at fedcba9876, running \S+; running 1 file at once; 7 held back for CPU \(CPU 15\.2 of 16 cores busy\)\n/);
+  quickWhy(q, null);
+  assert.equal(view().runs[5]!.why, null, 'once it holds none back, it says nothing');
+  quickWhy(q, 'running 2 files at once; 6 held back for CPU');
   stop();
   assert.ok(!view().runs.some((r) => r.state === 'quick'), 'a quick check that ends disappears');
+  assert.deepEqual(readdirSync(q).filter((n) => n.startsWith(`callboard-test-quick-${process.pid}`)), [], 'with what it said');
 });
 
 test('with both end-to-end places taken, a unit-only waiter behind a full one is shown as next, and the full one as held by the limit', async (t) => {

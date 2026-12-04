@@ -42,8 +42,12 @@ text. Change it here, not in a harness-specific copy.
   `callboard tests first <task>|<pid>` moves one to the head of the queue.
   It runs unit and CLI files
   together, eight at once (`CALLBOARD_TEST_UNIT_CONCURRENCY`), then
-  end-to-end files four at once (`CALLBOARD_TEST_CONCURRENCY`), says how
-  long each tier took, puts its
+  end-to-end files four at once (`CALLBOARD_TEST_CONCURRENCY`), and within
+  those limits starts each file only while the CPU has room for it, fewer
+  at once, down to one, while the machine is busy (`test/cpugate.ts`;
+  `CALLBOARD_TEST_CPU_GATE=off` leaves the gate out). It says how
+  long each tier took, and how many files the gate held back, if any,
+  and for how long, puts its
   files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
   if a test leaves a directory, tmux session, or tmux server behind. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
@@ -78,8 +82,9 @@ text. Change it here, not in a harness-specific copy.
   enters the test queue: it starts at once, takes no place, and writes no
   admission log line, whatever else runs (`callboard tests` lists it,
   outside the queue). Everything else is as in
-  `npm test`: its own temp root, a tmux server per test home, and the
-  leftovers check. It ends with a summary of what it ran, and how each
+  `npm test`: its own temp root, a tmux server per test home, the CPU gate
+  (while it holds files back, `callboard tests` says how many the check
+  runs at once), and the leftovers check. It ends with a summary of what it ran, and how each
   part ended and how long it took; quote it in your round.
 
 ## Layout
@@ -107,6 +112,8 @@ text. Change it here, not in a harness-specific copy.
   `test/run.ts` is the runner behind `npm test` and
   `npm run check:quick`, which tells a file's tier by its name, and
   `test/tier-times.ts` its reporter of when each file ended;
+  `test/cpugate.ts` its CPU gate, which `test/cpugate-preload.ts`
+  makes each test file's process wait for;
   `test/tmux-server.ts` names, kills, and checks
   each test environment's tmux server, and says which tags a test home may
   take and which sessions a run may kill.
