@@ -1,0 +1,124 @@
+---
+status: open
+opened: 2026-12-03
+updated: 2026-12-03
+---
+
+# A session waiting on live work is waiting, not an idle turn
+
+Callboard task `callboard.97`. Single-PR lifecycle: this entry opens with
+the implementation and closes once the PR is open.
+
+## Goal
+
+Attention lists only what may need the developer. A session idle on its
+turn because it waits on background work that still makes progress, or on
+its place in the test queue, shows as waiting, not among the developer's
+idle turns.
+
+On 2026-12-03 the developer saw four idle-turn items in attention, all
+authors waiting for `npm run check` in the test queue (one for over an
+hour), and asked whether that was intended; on the lead's suggestion they
+queued this change.
+
+## Decision Criteria
+
+Written at the start of the work, from the brief:
+
+1. A session idle on its turn past `idle-after`, waiting on a command that
+   uses CPU time, is not in the developer's idle turns, and shows as
+   waiting in status, on the console (dimmed, with what it waits on and
+   how long), and in the delegate's list when its task is delegated.
+2. It is listed again when the work ends and the session does not go on,
+   when the work makes no progress for longer than `idle-after` (a command
+   with no CPU time; in-harness work as before), or when it has waited
+   longer than `waiting-after` (default 120 minutes).
+3. A run in the test queue is recognized, with the runs ahead of it:
+   "waiting for a test run: 3 runs ahead, 42m 05s so far".
+
+## Scope
+
+In: the idle-turn rule and its texts (status, attention, `callboard
+delegated`, the console's attention and delegated views and task glyph),
+the watcher's CPU sampling, the test-queue reader, `config set
+waiting-after`, the design note, the console help.
+
+Out: the `[stopped]` item's timing (it still waits while work makes
+progress, and now also gives way when a command stops using CPU time);
+notifications (they push idle turns, which now leave waiting sessions
+out by construction).
+
+## Evidence
+
+- `src/background.ts` before this change: a command in the session's
+  process tree always held the session back as "may not be stuck", and
+  the idle item stayed listed; only in-harness work could go stale.
+- `test/admission.ts`: a waiting run holds
+  `callboard-test-wait-<pid>.ticket`, locked by `flock -n -E 75 <ticket>
+  -c 'echo held; exec cat'`, a process in the runner's tree whose
+  arguments name the ticket.
+- `src/core/lanes.ts`: a lane runs with `--unshare-pid` and its own
+  `/tmp`, so a laned session's queue and the pids in its tickets are the
+  lane's own.
+
+## Design and Implementation
+
+- **Progress of a command.** A view cannot tell progress from one reading
+  of `/proc`, and the console opens the database read-only, so the watcher
+  samples: each pass, `trackBackground` reads the CPU time of every
+  command an idle session waits on (the command and everything under it,
+  `utime + stime + cutime + cstime`) into `background_cpu`, keyed by pid
+  and start time, with when it last moved. Views read it; a command not
+  yet sampled counts as making progress. Rows go when the command ends or
+  the session is no longer idle.
+- **The test queue** (`src/testqueue.ts`). Under the command, the process
+  whose arguments name a ticket is the queue's `flock`. The ticket and its
+  directory are read through that process's `/proc/<pid>/root`, and a
+  runner's liveness from `<root>/proc/<pid>`, so a lane's queue reads
+  right. Runs ahead follow the runner's own rule, `queue()`, now in
+  `src/testqueue.ts` and imported by `test/admission.ts`, so a unit-only
+  run that passes runs held by the end-to-end limit says so. The ticket's
+  name and parsing moved there too.
+- **Waiting.** `quietTurns` (`src/view.ts`) splits quiet turns into idle
+  items and waiting sessions: idle on its turn, with background work that
+  is not stale, for no longer than `waiting-after`. A waiting session is
+  waiting from the moment it goes idle on its turn, not only after
+  `idle-after`. It shows as a `Waiting` line in `status`; in `attention`
+  last, unnumbered, under a new heading, "Waiting on work they started"
+  (`src/core/attention.ts`; no item kind maps to it); in `callboard
+  delegated` under each delegate whose delegation covers the task; on the
+  console as dimmed panes under that heading, in the delegated view for
+  delegated tasks, with the task state `waiting` (`◔`, dim) and a count in
+  the status bar. The attention tab's count leaves them out.
+- **Listed again.** A stale command or in-harness work: "That work may be
+  hung". Past `waiting-after` with work still moving: "the session has
+  waited on it longer than 120 min, so look whether it should still be
+  waiting". Work that ended: the session has been idle on its turn since
+  before, so it is past `idle-after` at once, or `[stopped]` takes it.
+- `CALLBOARD_PROC` points the process table at a fake `/proc`, like the
+  other `CALLBOARD_*` figures in `src/resources.ts`, so tests of status
+  and attention text read the fake.
+
+## Outcome
+
+Open. Implemented; unit tests in `test/waiting.test.ts` (waiting on a
+progressing command, listed past `waiting-after`, stale and ended work,
+a command not yet sampled, the queue with runs ahead and a unit run
+passing held ones) and `test/console-page.test.ts` (the console's waiting
+panes) pass when run directly.
+
+## Derived Documents
+
+- `docs/design-m1.md`: Idle turns ("Waiting, not idle"), and Agents
+  ("Progress and the test queue").
+
+## Deferred or Reopen Items
+
+- A test run waits in the queue polling the machine, so it always uses
+  some CPU time: only `waiting-after` bounds its wait. If a stuck queue
+  turns out to be common, the queue's own log could tell a queue that
+  admits nobody.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.

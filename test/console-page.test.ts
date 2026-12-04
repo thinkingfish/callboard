@@ -946,6 +946,42 @@ test('attention lists its items under a heading for each section, with its count
   assert.equal(heads(p).length, 0);
 });
 
+test('a session waiting on work it started shows dimmed, last in attention under a heading of its own, in the delegated view when delegated, and as waiting on its task', () => {
+  const p = loadPage();
+  const wait = (task: string, delegates: string[]) => ({
+    key: `waiting:${task}:${task}.author`, initiative: 'Demo', task, name: '', participant: `${task}.author`, who: 'fake-author', since: '', ago: '42m ago',
+    text: 'waiting for a test run: 3 runs ahead, 42m 05s so far', delegates, section: 'waiting', attach: "tmux attach -t '=ref'", read: "tmux capture-pane -p -J -S -80 -t '=ref:'",
+  });
+  const board = {
+    ...BOARD, waitingAfter: 120,
+    tasks: [{ ...taskView('demo.1'), state: 'waiting' }, taskView('demo.2')],
+    attention: [inSection('wrong', 'stopped', 'stopped:demo.2.author:3', 'demo.2')],
+    waiting: [wait('demo.1', ['claude-lead']), wait('demo.3', [])],
+    counts: { ...BOARD.counts, attention: 1, waiting: 2 },
+  };
+  p.run(`${LAPTOP} B = ${JSON.stringify(board)}; runCommand(':attention'); render();`);
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['att:stopped:demo.2.author:3', 'wait:waiting:demo.1:demo.1.author', 'wait:waiting:demo.3:demo.3.author']);
+  assert.deepEqual(heads(p).map((e) => e.text), ['Something looks wrong(1)', 'Waiting on work they started(2)']);
+  const pane = p.run('panesNow()[1]') as { title: string; tone: string; body: () => unknown[] };
+  assert.equal(pane.title, '[waiting] demo.1');
+  assert.equal(pane.tone, 'dim');
+  const text = (e: unknown): string => (e instanceof El ? e.textContent + e.children.map(text).join('') : Array.isArray(e) ? e.map(text).join('') : '');
+  const body = text(pane.body());
+  assert.match(body, /waiting for a test run: 3 runs ahead, 42m 05s so far\./);
+  assert.match(body, /delegated to claude-lead/);
+  assert.match(body, /once it has waited 120 min \(callboard config set waiting-after <minutes>\)/);
+  // a shows how to look at the session without taking over.
+  p.run("S.focus = 1; key('a');");
+  assert.match(String(p.run('S.msg')), /tmux capture-pane -p -J -S -80 -t '=ref:'/);
+  // The tab counts what needs you, not what waits; the status bar says how many wait.
+  assert.equal((p.run("tabLabel('attention')") as { text: string }).text, 'attention (1)');
+  // The delegated view: the waiting session of the delegated task only.
+  p.run("runCommand(':delegated'); render();");
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['wait:waiting:demo.1:demo.1.author']);
+  // Its task, dimmed with the waiting glyph.
+  assert.equal(p.run("GLYPH['waiting'] + ' ' + STATE_TONE['waiting']"), '◔ dim');
+});
+
 test('a long list of attention items scrolls, keeping the focused pane, and its section\'s heading, in view as j and k move', (t) => {
   const p = loadPage();
   const attention = [

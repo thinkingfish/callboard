@@ -1040,6 +1040,22 @@ CREATE TABLE IF NOT EXISTS usage_subagents (
   description TEXT
 );
 
+-- The CPU time of each background command an idle session waits on, as the
+-- watcher last read it from /proc (src/background.ts), so a view can tell
+-- a command that makes progress from one that has stopped: changed_at is
+-- when its CPU time last moved (or when the watcher first saw it). A
+-- command is named by its pid and its start time, so a reused pid is
+-- another command. Rows go once the command ends or the session is no
+-- longer idle.
+CREATE TABLE IF NOT EXISTS background_cpu (
+  participant_id TEXT NOT NULL,
+  pid            INTEGER NOT NULL,
+  started        INTEGER NOT NULL,
+  cpu            INTEGER NOT NULL,
+  changed_at     TEXT NOT NULL,
+  PRIMARY KEY (participant_id, pid, started)
+);
+
 -- Signals sent by agents (ask, submit, derive, done) that failed validation.
 CREATE TABLE IF NOT EXISTS rejected_signals (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,

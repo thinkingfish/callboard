@@ -42,7 +42,10 @@
 //   has end-to-end files, locked like a run's lock file, and only the
 //   earliest live waiter may be admitted. A dead waiter's ticket is skipped
 //   and removed. Runners from before this one take their slot without a
-//   ticket.
+//   ticket. Callboard reads the tickets to tell the developer that a
+//   session waits for a test run, and how many runs are ahead of it
+//   (src/testqueue.ts, which holds the ticket's name and format): the flock
+//   that holds a ticket names it in its arguments.
 //   One exception: a run of unit files only goes ahead of an earlier run
 //   with end-to-end files that the end-to-end limit holds at this check,
 //   since that run cannot start before one in progress ends whatever else
@@ -70,6 +73,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { formatBytes, parseBytes, resolvePrefs, valueOf, type PrefRow } from '../src/core/prefs.ts';
 import { dbPath } from '../src/paths.ts';
 import { procPaths, readCpu, readDisks, readMemory, type CpuTimes } from '../src/resources.ts';
+import { TICKET, type Waiter, before, parseTicket, queue, ticketName } from '../src/testqueue.ts';
 
 const GiB = 1024 ** 3;
 /** The share of the cores that busy CPU, with a starting run projected, may reach. */
@@ -262,24 +266,7 @@ export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: 
   return { ok: !held, passing, alone: false, reasons, cpuHolds, summary };
 }
 
-/**
- * Of the waiters that arrived before `me`, how many go first (`ahead`) and
- * how many it goes ahead of (`passing`). A run with end-to-end files, or of
- * unknown kind, passes nobody. A run of unit files only passes an earlier
- * run with end-to-end files that the end-to-end limit holds now, judged
- * from the runs in progress rather than from that run's last check: such a
- * run cannot start before one of them ends, whatever else holds it. It
- * does not pass a unit run, a run of unknown kind, or a run with end-to-end
- * files that the limit lets go, which waits on the machine alone (or not
- * at all), so a stream of unit runs never starves it.
- */
-export function queue(me: Waiter, all: readonly Waiter[], inProgress: readonly Run[]): { ahead: number; passing: number } {
-  const earlier = all.filter((w) => w.pid !== me.pid && before(w, me));
-  if (me.e2e !== false) return { ahead: earlier.length, passing: 0 };
-  const inE2e = inProgress.filter((x) => x.e2e !== false).length;
-  const passing = earlier.filter((w) => w.e2e === true && w.e2eRuns !== undefined && inE2e >= w.e2eRuns).length;
-  return { ahead: earlier.length - passing, passing };
-}
+export { queue };
 
 /** "ahead of 2 earlier runs that wait on the end-to-end limit (this run has unit files only)". */
 export function passingNote(n: number): string {
@@ -492,15 +479,7 @@ async function holdSlots(lockDir: string, ours: ReadonlySet<number>): Promise<Ho
   return got;
 }
 
-export interface Waiter {
-  pid: number;
-  /** ms since the epoch. */
-  arrived: number;
-  /** Whether it has end-to-end files; absent on an older runner's ticket, which no run passes. */
-  e2e?: boolean;
-  /** The end-to-end limit it waits under (CALLBOARD_TEST_E2E_RUNS); present with e2e. */
-  e2eRuns?: number;
-}
+export type { Waiter } from '../src/testqueue.ts';
 
 /**
  * The runs waiting to be admitted: ticket files whose lock is held. A
@@ -510,28 +489,25 @@ export interface Waiter {
 export function waiters(lockDir: string, sweep: boolean): Waiter[] {
   const out: Waiter[] = [];
   for (const name of readdirSync(lockDir)) {
-    if (!/^callboard-test-wait-\d+\.ticket$/.test(name)) continue;
+    if (!TICKET.test(name)) continue;
     const file = join(lockDir, name);
     if (!held(file)) {
       if (sweep) rmSync(file, { force: true });
       continue;
     }
-    let w: Partial<Waiter> = {};
+    let w: Waiter | null = null;
     try {
-      w = JSON.parse(readFileSync(file, 'utf8')) as Partial<Waiter>;
+      w = parseTicket(readFileSync(file, 'utf8'));
     } catch {
-      w = {};
+      w = null;
     }
     // A locked ticket without a pid and an arrival is no place in line: never let it hold anyone.
-    if (!(Number(w.pid) > 0 && Number(w.arrived) > 0)) continue;
-    const kind = typeof w.e2e === 'boolean' && Number(w.e2eRuns) > 0 ? { e2e: w.e2e, e2eRuns: Number(w.e2eRuns) } : {};
-    out.push({ pid: Number(w.pid), arrived: Number(w.arrived), ...kind });
+    if (w) out.push(w);
   }
   return out;
 }
 
-/** Whether waiter a arrived before b; the pid breaks a tie. */
-export const before = (a: Waiter, b: Waiter) => a.arrived < b.arrived || (a.arrived === b.arrived && a.pid < b.pid);
+export { before };
 
 /**
  * Whether no process has this pid. Only ESRCH says so: a sandboxed runner
@@ -644,7 +620,7 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
   // A ticket marks this run's place in line until it is admitted, held like
   // a run's lock, so a waiter that dies leaves a ticket the others skip.
   const me: Waiter = { pid: process.pid, arrived: asked, e2e: o.e2e, e2eRuns: o.e2eRuns };
-  const ticketFile = join(o.lockDir, `callboard-test-wait-${process.pid}.ticket`);
+  const ticketFile = join(o.lockDir, ticketName(process.pid));
   // Registered under the admission lock, as a run's lock file is: a check
   // sweeps tickets whose lock is free, and this one has its file before its lock.
   const registering = await hold(join(o.lockDir, 'callboard-test-admit.lock'), true);

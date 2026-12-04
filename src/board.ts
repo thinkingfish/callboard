@@ -14,7 +14,7 @@ import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold }
 import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow, all, one, q } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
 import { type AttentionSection, attentionSection } from './core/attention.ts';
-import { type AttentionItem, ago, attention, clock, reportState, delegateLines, idleAfterMinutes, idleTurns, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
+import { type AttentionItem, type WaitingTurn, ago, attention, clock, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
@@ -62,12 +62,14 @@ export interface StreamView {
 /**
  * live: an agent has the turn. you: something on this task needs the
  * developer (an attention item). idle: the turn holder has gone quiet.
+ * waiting: the turn holder is idle, waiting on work it started that still
+ * makes progress (a test run in the queue, a build).
  * converged and finished: the agents are done. no-go: a solo task's worker
  * could not do the chore. planned: roles planned, no session started yet.
  * queued: no roles planned and nothing happened yet. error: the thread
  * cannot be read.
  */
-export type TaskState = 'live' | 'you' | 'idle' | 'converged' | 'finished' | 'no-go' | 'planned' | 'queued' | 'parked' | 'error';
+export type TaskState = 'live' | 'you' | 'idle' | 'waiting' | 'converged' | 'finished' | 'no-go' | 'planned' | 'queued' | 'parked' | 'error';
 
 export interface SessionView {
   /** Participant ID, e.g. callboard.3.author. */
@@ -325,6 +327,16 @@ export interface AttentionView extends AttentionItem {
   takeRef: string | null;
 }
 
+/** A session waiting on work it started (WaitingTurn), as the console shows it. */
+export interface WaitingView extends WaitingTurn {
+  /** How long it has been idle on its turn: "42m ago". */
+  ago: string;
+  section: 'waiting';
+  /** To look at the session: attach to it, or read its screen without taking over; null when it has no tmux session. */
+  attach: string | null;
+  read: string | null;
+}
+
 export interface WorktreeView {
   path: string;
   name: string;
@@ -441,14 +453,18 @@ export interface Board {
   at: string;
   client: string | null;
   idleAfter: number;
+  /** Minutes a session may wait on work that still makes progress before it is an idle turn anyway (waiting-after). */
+  waitingAfter: number;
   streams: StreamView[];
   tasks: TaskView[];
   attention: AttentionView[];
   repos: RepoView[];
   /** attention: the items that are the developer's; delegated: those a delegate holds, not counted as the developer's. */
-  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; typed: number; live: number; proposed: number; needsYou: number };
+  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; waiting: number; typed: number; live: number; proposed: number; needsYou: number };
   /** The one line attention keeps for the items delegates hold ("4 delegated to claude-lead"), or null when they hold none. */
   delegatedSummary: string | null;
+  /** Sessions idle on their turn that wait on work they started, still making progress: attention shows them dimmed, last, and the delegated view those of delegated tasks. */
+  waiting: WaitingView[];
   /** The status bar's machine line, and the watcher's state when it has stopped. */
   health: { resources: { text: string; tone: Tone }; watcher: string | null };
   /** What the new-task form offers: every template, and the clients in view with their profile bindings. */
@@ -582,7 +598,7 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
   return rows.map((r, i) => ({ r, i })).sort((a, b) => (a.r.at ?? '').localeCompare(b.r.at ?? '') || a.i - b.i).map((x) => x.r);
 }
 
-function taskState(p: Prediction | null, error: boolean, items: AttentionView[]): TaskState {
+function taskState(p: Prediction | null, error: boolean, items: AttentionView[], waiting = false): TaskState {
   if (error || !p) return 'error';
   const end = ended(p);
   if (end) return end;
@@ -590,6 +606,7 @@ function taskState(p: Prediction | null, error: boolean, items: AttentionView[])
   if (p.next === 'waiting-on-yao' || items.some((i) => !i.idle && isYours(i) && !news(i.kind) && i.kind !== 'ready')) return 'you';
   if (isNotStarted(p)) return p.next;
   if (items.some((i) => i.idle)) return 'idle';
+  if (waiting) return 'waiting';
   return 'live';
 }
 
@@ -598,7 +615,7 @@ function prOf(c: Ctx, taskId: string): TaskView['pr'] {
   return pr ? { summary: prSummary(pr)!, url: pr.url } : null;
 }
 
-function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs): TaskView {
+function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[] = []): TaskView {
   const parts = q.participantsOf(c.db, t.id);
   const questions = q.openQuestions(c.db, t.id);
   const pending = openHandoffs(c.db, t.id);
@@ -631,7 +648,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     next: describePrediction(snap.prediction),
     start: waits?.start ?? null,
     who: whoNext(snap.prediction),
-    state: base.parked && !ended(snap.prediction) ? 'parked' : taskState(snap.prediction, false, mine),
+    state: base.parked && !ended(snap.prediction) ? 'parked' : taskState(snap.prediction, false, mine, waiting.some((w) => w.task === t.id)),
     sessions: snap.parts.map((p) => sessionView(c, p, snap.prediction, questions, pending, procs)),
     thread: threadRows(c, t, snap.rounds),
     docs: docsStatusLines(c.db, t, snap.rounds, snap.prediction.next === 'converged' ? snap.prediction.round.n : null).map((l) => {
@@ -787,7 +804,7 @@ function itemAttach(c: Ctx, i: AttentionItem, question: QuestionView | null, rep
   return a;
 }
 
-function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs): AttentionView[] {
+function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs, idle: AttentionItem[]): AttentionView[] {
   const listed = attention(c, client);
   const held = listed.filter(isHeld);
   const seen = new Map<string, AttachView>();
@@ -802,7 +819,14 @@ function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs):
       takeRef: isHeld(i) ? takeRef(i, held) : null,
     };
   };
-  return [...listed.map((i) => view(i, false)), ...idleTurns(c, client, procs).map((i) => view(i, true))];
+  return [...listed.map((i) => view(i, false)), ...idle.map((i) => view(i, true))];
+}
+
+function waitingViews(c: Ctx, waiting: WaitingTurn[]): WaitingView[] {
+  return waiting.map((w) => {
+    const ref = q.participant(c.db, w.participant)?.adapter_ref ?? null;
+    return { ...w, ago: ago(w.since), section: 'waiting', attach: ref ? c.adapter.attachCommand(ref) : null, read: ref ? c.adapter.readCommand(ref) : null };
+  });
 }
 
 // ---------------------------------------------------------------- repositories
@@ -1058,10 +1082,12 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
     .filter((i) => !o.client || i.client === o.client);
   // One look at the sessions' process trees serves the whole board: the session lines and the agents view.
   const procs = lazyProcs(c);
-  const items = attentionViews(c, o.client, procs);
+  const quiet = quietTurns(c, o.client, procs);
+  const items = attentionViews(c, o.client, procs, quiet.idle);
+  const waiting = waitingViews(c, quiet.waiting);
   const openTasks = inis.flatMap((i) => q.tasksOf(c.db, i.id).filter((t) => !t.closed_at));
   // Repo keys need every repo's name first; tasks carry the key they open by.
-  const draft = openTasks.map((t) => taskView(c, t, '', items, o.client, procs));
+  const draft = openTasks.map((t) => taskView(c, t, '', items, o.client, procs, quiet.waiting));
   const repos = repoViews(c, inis, draft, o.client, o.prs);
   const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
   const sessions = tasks.flatMap((t) => t.sessions);
@@ -1071,6 +1097,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
     at: nowIso(),
     client: o.client ?? null,
     idleAfter: idleAfterMinutes(c.db),
+    waitingAfter: waitingAfterMinutes(c.db),
     streams: inis.map((i) => {
       const all = q.tasksOf(c.db, i.id);
       const open = all.filter((t) => !t.closed_at).map((t) => t.id);
@@ -1091,6 +1118,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       delegated: items.filter((i) => !isYours(i)).length,
       nearStale: items.filter((i) => isHeld(i) && i.delegated!.near).length,
       idle: items.filter((i) => i.idle).length,
+      waiting: waiting.length,
       typed: sessions.filter((s) => s.typed).length,
       live: sessions.filter((s) => s.status === 'running').length,
       proposed: ideas.filter((i) => i.status === 'proposed').length,
@@ -1098,6 +1126,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
       needsYou: ideas.filter((i) => i.status === 'open' && i.blockerKind === 'decision').length,
     },
     delegatedSummary: delegatedSummary(items.filter((i) => !i.idle)),
+    waiting,
     templates: listTemplates(c.db).map((x) => ({
       name: x.name, shape: shapeOf(x.template), roles: describeTemplate(x.template),
       labels: SHAPE_ROLES[shapeOf(x.template)].map((r) => roleLabel(x.template, r)), docs: !!x.template.docs,

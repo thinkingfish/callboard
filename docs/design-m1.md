@@ -1697,12 +1697,37 @@ stopped without a signal after Callboard's or a delegate's prompt is
 listed sooner, as `[stopped]`, and not here (see "Who is talking to a
 session").
 
-A launched session that finished its turn while a command it started still
-runs (for example `npm run check` waiting for a test slot) is idle, but not
-stuck. Its item says so: "idle on its turn since …, waiting on background
-work: npm run check, 12m 05s. It goes on once that finishes, so it may not
-be stuck." It stays listed, so a command that hangs still reaches you.
-How Callboard sees the command is under Agents below.
+**Waiting, not idle.** A launched session that finished its turn while
+work it started still runs and makes progress (for example `npm run check`
+waiting in the test queue, or a long build) needs nothing from you: it is
+waiting, not idle. It is not listed among the idle turns, so not pushed
+either (decided 2026-12-03, after four authors waiting on `npm run check`
+in the test queue, one for over an hour, showed as idle turns). It shows
+as waiting instead: a `Waiting` line in the task's `status` with what it
+waits on and since when; in `attention`, last and unnumbered, under
+"Waiting on work they started"; on the console, dimmed, under that heading
+in attention, with the task's glyph `◔`; and in `callboard delegated` and
+the console's delegated view under each delegate whose delegation covers
+the task. What it waits on reads "waiting for a test run: 3 runs ahead,
+42m 05s so far" for a run in the test queue, and "waiting on background
+work: <command>, <how long>" otherwise.
+
+It becomes an idle turn, under "Something looks wrong", once:
+
+- the work ends and the session still does not go on;
+- the work makes no progress for longer than `idle-after`: a command uses
+  no CPU time, itself or through any process under it, and in-harness work
+  writes nothing to its records (see Agents below; a command the watcher
+  has not measured yet counts as making progress); its item says the work
+  may be hung;
+- or the session has waited longer than `waiting-after` (default 120
+  minutes, `callboard config set waiting-after <minutes>`), however the
+  work goes, so a session that waits forever still reaches you; its item
+  says it has waited that long on work that still makes progress.
+
+A test run in the queue polls the machine every few seconds, so it always
+uses some CPU time: `waiting-after` is what bounds its wait. How Callboard
+sees the command and the queue is under Agents below.
 
 ## Converged and finished tasks, and pushes
 
@@ -2991,8 +3016,10 @@ the queries in `src/usage.ts`.
 
 **Idle, but waiting on background work.** A session idle while a command
 it started still runs is shown as `idle · waiting on background work:
-<command>, <how long>` in the agents view, in `status`, and on the
-console's session panes, and its idle-turn item says so (see Idle turns).
+<command>, <how long>` (or `waiting for a test run: …`) in the agents
+view, in `status`, and on the console's session panes; on its turn, it is
+waiting rather than an idle turn while that work makes progress (see Idle
+turns).
 Callboard sees the command in the session's process tree, never only on
 the screen: the pane's process is the harness, and each command an agent
 runs is a direct child of it. A child counts when it is a shell running a
@@ -3018,6 +3045,24 @@ idle-after setting shows how long it has been quiet ("no progress for
 not hide a stuck session. Codex runs its notify program at the end of a
 subagent's turn too, with the subagent's thread: only the session's own
 thread's turn ends count as its turns.
+
+**Progress and the test queue.** On each pass the watcher reads the CPU
+time of every command an idle session waits on, its own and that of the
+processes under it and the children they waited for (`utime`, `stime`,
+`cutime`, `cstime` in `/proc/<pid>/stat`), and keeps it in
+`background_cpu` with when it last moved; a command is named by its pid
+and start time, so a reused pid is another command, and the row goes
+once the command ends or the session is no longer idle. Views only read
+the table: the console opens the database read-only. A command with no
+CPU time for longer than `idle-after` is stale, like quiet in-harness
+work. A command waits for a test run when a process under it holds a
+ticket in the test runner's queue (`test/admission.ts`): the `flock` that
+holds `callboard-test-wait-<pid>.ticket` names it in its arguments. The
+ticket's JSON gives the run's arrival; the runs ahead are the other
+tickets that arrived earlier and whose runner lives. A session in a lane
+runs its tests in a pid namespace and a `/tmp` of its own, so the ticket
+and the pids in it are read through that `flock` process's
+`/proc/<pid>/root` (src/testqueue.ts).
 
 ## Memory and cleanup (decided with Yao)
 

@@ -20,7 +20,7 @@ import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
   type Role, type Template, type TemplateRole,
 } from './launch.ts';
-import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, type Ending, type TaskFilter } from './view.ts';
+import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
 import { NOTE_LIMIT as HANDOFF_NOTE_LIMIT, REPORT_LIMIT } from './core/prompts.ts';
 import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPass, parkState, parkTask, parkTimeout, requeueHandoff, resumeTask } from './park.ts';
 import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
@@ -136,6 +136,9 @@ Setup
   config set receipt-timeout <seconds>  list a prompt in attention when nothing shows it arrived after this long (default 60)
   config set delegate-stale <minutes>   list a delegated item as yours again after that long with no status
   config set idle-after <minutes>       list turns with no new round for that long in attention, as idle turns
+  config set waiting-after <minutes>    a session idle on its turn that waits on work it started, still making
+                                        progress (a test run in the queue, a build), shows as waiting, not as an
+                                        idle turn, until it has waited this long (default 120)
   config set stopped-after <minutes>    list a session that stopped on its turn without a signal, after a
                                         prompt from Callboard or a delegate, once it has sat that long (default 2)
   config set pr-poll <seconds>          poll each task's PR with gh at most this often (default 120)
@@ -2621,6 +2624,11 @@ export function main(argv: string[], given: CliIo = {}): void {
         say(`a turn with no new round for more than ${value} min is listed in attention, as an idle turn`);
         return;
       }
+      if (sub === 'set' && key === 'waiting-after' && value && Number(value) > 0) {
+        setSetting(db, 'waiting_after_min', String(Number(value)));
+        say(`a session idle on its turn that waits on work it started, still making progress, shows as waiting for up to ${value} min; after that it is listed in attention, as an idle turn`);
+        return;
+      }
       if (sub === 'set' && key === 'stopped-after' && value && Number(value) > 0) {
         setSetting(db, STOPPED_SETTING, String(Number(value)));
         say(`a session that stops on its turn without a signal is listed in attention after ${value} min`);
@@ -2697,7 +2705,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (sub === 'show') {
         say(`launch-timeout ${getSetting(db, 'launch_timeout_s', '60')}s, receipt-timeout ${getSetting(db, 'receipt_timeout_s', '60')}s`);
         say(`derive-limit ${getSetting(db, 'derive_limit', '2')} per task, derive-template ${getSetting(db, 'derive_template', 'pair')}`);
-        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, stopped-after ${stoppedAfterMinutes(db)} min, delegate-stale ${staleAfterMinutes(db)} min`);
+        say(`idle-after ${getSetting(db, 'idle_after_min', '30')} min, waiting-after ${waitingAfterMinutes(db)} min, stopped-after ${stoppedAfterMinutes(db)} min, delegate-stale ${staleAfterMinutes(db)} min`);
         say(`pr-poll ${getSetting(db, 'pr_poll_s', '120')}s`);
         say(`notify-command ${notifyCommand(db) || '(off)'}, notify-timeout ${notifyTimeout(db)}s`);
         say(`close-grace ${closeGrace(db)}s, park-timeout ${parkTimeout(db)}s, lost-grace ${lostGrace(db)}s`);
@@ -2706,7 +2714,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         for (const l of pricesText(db)) say(l);
         return;
       }
-      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | stopped-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | park-timeout <seconds> | lost-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
+      die("usage: config set launch-timeout <seconds> | receipt-timeout <seconds> | derive-limit <n> | derive-template <name> | idle-after <minutes> | waiting-after <minutes> | stopped-after <minutes> | delegate-stale <minutes> | pr-poll <seconds> | notify-command '<command>' | notify-timeout <seconds> | close-grace <seconds> | park-timeout <seconds> | lost-grace <seconds> | tmux-server <name>|default | price <model> input=… output=… | config unset price <model> | config show");
     }
     case 'plan': {
       if (rest[0] === 'show') {
