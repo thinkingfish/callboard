@@ -196,10 +196,16 @@ files failed at once, and is filed as an idea (see Deferred).
   once nothing holds that lock, whatever pid namespace it is read from.
   The probe (`lockHeld`) opens the lock read-only, so it never creates
   the file. A lock or root that disappears meanwhile, because another
-  runner is sweeping it, counts as not orphaned, and the runner's sweep
-  loop also survives a removal under it. These are both from review
+  runner is sweeping it, counts as not orphaned. Both are from review
   round 1: the reviewer removed a root between the existence check and
   the open, and the probe threw ENOENT out of the startup sweep.
+- **The startup sweep** is `sweepOrphans` in `test/admission.ts`. It
+  passes over a root that disappears under it (ENOENT), because another
+  runner removed it. It names any other failure to remove a root, with
+  the root's path and the error, on the runner's standard error, and goes
+  on with the run. This is from review round 3: round 2's catch-all hid a
+  permissions failure. The run goes on because a stale root it cannot
+  remove belongs to no test in this run.
 - **No `runner.pid` in a new root** (review round 1). A runner from
   before this change reads `runner.pid` alone and sweeps once its pid
   reads as gone. With the lock and a pid file, the reviewer's run of the
@@ -214,7 +220,9 @@ files failed at once, and is filed as an idea (see Deferred).
   `admission.test.ts` covers a live root looked at from a bwrap pid
   namespace, where `gone(pid)` is true and both this runner's `orphaned`
   and ce18f36's pid rule are false. It also covers a root removed between
-  finding its marker and opening its lock, and the older-root rule. The
+  finding its marker and opening its lock, the sweep's report of a root
+  it cannot remove (and its silence on one removed under it), and the
+  older-root rule. The
   namespace test fails under the previous rules, and so does the removal
   test.
 - AGENTS.md says how a test pins time.

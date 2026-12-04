@@ -88,6 +88,7 @@ import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileS
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { sweepRun } from './tmux-server.ts';
 import { formatBytes, parseBytes, resolvePrefs, valueOf, type PrefRow } from '../src/core/prefs.ts';
 import { DEFAULT_E2E_RUNS, ORDER_FORMAT, requestsFor, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
 import { dbPath } from '../src/paths.ts';
@@ -698,6 +699,34 @@ export function orphaned(root: string, o: { now?: number; beforeProbe?: () => vo
     }
   }));
   return gone(pid) && (o.now ?? Date.now()) - touched >= OLD_ROOT_IDLE_MS;
+}
+
+/**
+ * Removes the roots under base whose runs are gone (orphaned), with their
+ * tests' tmux servers and sessions (sweepRun), and says what could not be
+ * removed, with its path. A root another runner removes meanwhile is gone
+ * either way: only its disappearance (ENOENT) goes unsaid. beforeSweep is
+ * for tests: it runs between judging a root orphaned and removing it.
+ */
+export function sweepOrphans(base: string, say: (line: string) => void, o: { beforeSweep?: (root: string) => void } = {}): void {
+  let names: string[];
+  try {
+    names = readdirSync(base).filter((n) => n.startsWith('cb-run-'));
+  } catch (e) {
+    say(`could not look for orphaned test roots in ${base}: ${(e as Error).message}`);
+    return;
+  }
+  for (const n of names) {
+    const root = join(base, n);
+    try {
+      if (!orphaned(root)) continue;
+      o.beforeSweep?.(root);
+      sweepRun(root);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      say(`could not remove the orphaned test root ${root}: ${(e as Error).message}`);
+    }
+  }
 }
 
 /**

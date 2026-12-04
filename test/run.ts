@@ -61,7 +61,7 @@ import { createRequire } from 'node:module';
 import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
-import { admit, announce, E2E_RUNS, holdRoot, orphaned, quickWhy, runCost, runSession } from './admission.ts';
+import { admit, announce, E2E_RUNS, holdRoot, quickWhy, sweepOrphans, runCost, runSession } from './admission.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
 import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
@@ -283,14 +283,7 @@ const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.
 // A quick check never waits, but says it runs, so callboard tests lists it outside the queue.
 const unannounce = QUICK ? await announce(lockDir, { ...shown, e2e: e2eFiles.length > 0 }) : () => {};
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
-// Another runner may be sweeping one at the same time: what it removes first is gone either way.
-for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) {
-  try {
-    if (orphaned(join(base, n))) sweepRun(join(base, n));
-  } catch {
-    /* removed under this sweep by another */
-  }
-}
+sweepOrphans(base, (l) => process.stderr.write(`${l}\n`));
 const root = mkdtempSync(join(base, 'cb-run-'));
 // Held until this process exits, so no other runner, in any pid namespace, takes the root for an orphan.
 const rootLock = holdRoot(root);

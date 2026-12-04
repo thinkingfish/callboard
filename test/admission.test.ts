@@ -3,10 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
-import { added, admittedLine, before, capFor, DEFAULT, e2eLimit, gone, high, holdRoot, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
+import { added, admittedLine, before, capFor, DEFAULT, e2eLimit, gone, high, holdRoot, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, sweepOrphans, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
 
 const GiB = 1024 ** 3;
 const NOW = 1_000_000_000;
@@ -184,6 +184,42 @@ test('a root removed by another sweep while this one looks at it is not an orpha
   assert.equal(existsSync(join(part, ROOT_LOCK)), false, 'the lock is not made again');
   assert.equal(lockHeld(join(dir, 'missing.lock')), null);
   assert.equal(existsSync(join(dir, 'missing.lock')), false);
+});
+
+test('the startup sweep says which orphaned root it could not remove, and passes over one another runner removed meanwhile', { skip: process.getuid?.() === 0 && 'root removes through permissions' }, (t) => {
+  const base = tempDir(t);
+  const orphan = (name: string) => {
+    const r = join(base, name);
+    mkdirSync(join(r, 'cb-e2e-x'), { recursive: true });
+    writeFileSync(join(r, 'cb-e2e-x', 'callboard.db'), '');
+    holdRoot(r).close();
+    return r;
+  };
+  // A file the sweep cannot remove: its directory is read-only.
+  const stuck = orphan('cb-run-stuck');
+  chmodSync(join(stuck, 'cb-e2e-x'), 0o555);
+  const said: string[] = [];
+  try {
+    sweepOrphans(base, (l) => said.push(l));
+  } finally {
+    chmodSync(join(stuck, 'cb-e2e-x'), 0o755);
+  }
+  assert.equal(said.length, 1, said.join('\n'));
+  assert.match(said[0]!, new RegExp(`^could not remove the orphaned test root ${stuck}: .*EACCES`));
+  assert.ok(existsSync(join(stuck, 'cb-e2e-x', 'callboard.db')), 'left as it was');
+  rmSync(stuck, { recursive: true });
+  // Removed by another runner between being judged orphaned and being swept: gone either way, and nothing said.
+  const raced = orphan('cb-run-raced');
+  const racedSaid: string[] = [];
+  sweepOrphans(base, (l) => racedSaid.push(l), { beforeSweep: (r) => rmSync(r, { recursive: true, force: true }) });
+  assert.deepEqual(racedSaid, []);
+  assert.equal(existsSync(raced), false);
+  // And an orphan the sweep can remove goes, with nothing said.
+  const plain = orphan('cb-run-plain');
+  const plainSaid: string[] = [];
+  sweepOrphans(base, (l) => plainSaid.push(l));
+  assert.deepEqual(plainSaid, []);
+  assert.equal(existsSync(plain), false);
 });
 
 test('a root an older runner made, with no lock, is orphaned only once its pid is gone and it has lain untouched for a while', (t) => {
