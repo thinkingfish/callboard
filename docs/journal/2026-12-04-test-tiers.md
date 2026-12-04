@@ -141,8 +141,10 @@ sim-engine at 64 s, sim-seeds at 62 s, and runner.test at 58 s
   end-to-end limit (review round 3). It passes every argument that names
   no file to every `node --test` process it starts, in its place, so an
   option keeps the value that follows it (review round 5); an argument
-  after an option known to read one is that value, even when it names a
-  file. A path to no file or a glob that takes in nothing stops the run
+  after an option that reads one is that value, even when it names a
+  file; which options read one, `npm test` takes from `node --help` (those
+  shown as `--name=...`), as a list of its own missed the coverage
+  thresholds (review round 9). A path to no file or a glob that takes in nothing stops the run
   before admission, naming it, rather than leaving node --test, or the
   whole suite in its place, to run (review round 7); options alone still
   run the whole suite under them. A run that names its own reporter

@@ -120,6 +120,10 @@ test('npm test passes its arguments on to node --test in their order: a glob, ea
   const valued = await quick(t, dir, ['--require', 'node:assert', '--test-name-pattern', 'a unit', 'test/unit.test.ts'], env, 'full');
   assert.equal(valued.code, 0, valued.out);
   assert.deepEqual(valued.ran, ['unit']);
+  // So does any option that node --help shows with a value, such as a coverage threshold.
+  const threshold = await quick(t, dir, ['--experimental-test-coverage', '--test-coverage-lines', '0', '--test-coverage-functions', '0', 'test/unit.test.ts'], env, 'full');
+  assert.equal(threshold.code, 0, threshold.out);
+  assert.deepEqual(threshold.ran, ['unit']);
   // A report file holds the whole run when one node --test process writes it, and a run that would need two is refused before either starts.
   const one = join(dir, 'one.tap');
   const written = await quick(t, dir, ['--test-reporter=tap', `--test-reporter-destination=${one}`, 'test/cli-pass.test.ts', 'test/unit.test.ts'], { ...env, RUNNER_FAIL_CLI: '1' }, 'full');

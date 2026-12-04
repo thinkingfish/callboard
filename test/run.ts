@@ -50,7 +50,7 @@
 // The root goes under CALLBOARD_TEST_TMP when that is set, and under the
 // system temp directory otherwise. Tests see the run's root as
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
@@ -195,18 +195,32 @@ interface Arg {
 }
 
 /**
+ * The options this node reads a value for, which it may take as the next
+ * argument: those its --help shows as `--name=...` (with their aliases, as
+ * `-r, --require=...`), not those whose value is optional (`--inspect[=...]`).
+ * Those named here as well, in case a node's help reads otherwise.
+ */
+function valueOptions(): Set<string> {
+  const out = new Set(['-r', '-C', '--require', '--import', '--loader', '--experimental-loader', '--env-file', '--conditions', '--input-type']);
+  for (const o of ['name-pattern', 'skip-pattern', 'reporter', 'reporter-destination', 'concurrency', 'timeout', 'shard', 'isolation', 'coverage-include', 'coverage-exclude', 'coverage-lines', 'coverage-branches', 'coverage-functions', 'global-setup']) out.add(`--test-${o}`);
+  const help = spawnSync(process.execPath, ['--help'], { encoding: 'utf8' }).stdout ?? '';
+  for (const m of help.matchAll(/^\s+((?:-{1,2}[\w-]+, )*-{1,2}[\w-]+)=\S/gm)) for (const name of m[1]!.split(', ')) out.add(name);
+  return out;
+}
+
+/**
  * npm test's arguments, each a path, a glob, an option, or an option's
  * value, in the order given. A path names its file and a glob the files it
  * takes in, so each runs in its own tier, an end-to-end file under the
  * end-to-end limit; a path to no file or a glob that takes in nothing
  * names none, and the run stops (see below). An argument that follows an
- * option known to read a value (--require x, --test-name-pattern x) is
- * that value; any other option takes its value with =.
+ * option that reads a value (--require x, --test-coverage-lines 80) is that
+ * value.
  */
 function passThrough(list: string[]): Arg[] {
-  const takesValue = /^(-r|-C|--require|--import|--loader|--experimental-loader|--env-file|--conditions|--input-type|--test-(name-pattern|skip-pattern|reporter|reporter-destination|concurrency|timeout|shard|isolation|coverage-include|coverage-exclude|global-setup))$/;
+  const takesValue = valueOptions();
   return list.map((text, i): Arg => {
-    if (text.startsWith('-') || (i > 0 && takesValue.test(list[i - 1]!))) return { text };
+    if (text.startsWith('-') || (i > 0 && takesValue.has(list[i - 1]!))) return { text };
     if (/[*?[\]{}]/.test(text)) return { text, files: globSync(text, { cwd: PROJECT }).sort() };
     return { text, files: existsSync(resolve(PROJECT, text)) ? [text] : [] };
   });
