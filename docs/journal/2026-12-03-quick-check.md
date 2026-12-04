@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
+prs: [78]
+beta_skills: [pr-guide]
 ---
 
 # A quick check for rounds, the full check once at convergence
@@ -93,7 +95,31 @@ waiting first" at a CPU of 9 to 12 of 16 cores before it was stopped.
 
 ## Outcome
 
-Open: in review.
+Shipped on branch `quick-check` in PR #78, at commit `7ab06fe`. All four
+criteria are met, as observed in tests and review rather than over a day
+of real rounds:
+
+1. `test/runner.test.ts` runs the runner on `test/fixtures/quick`: with
+   no files named, the typecheck and the unit file ran and no
+   end-to-end file did; with one named, it ran too.
+2. The same file's "a quick check starts at once while a full run holds
+   the only place and another waits, and leaves no trace in admission":
+   the quick run finished while the waiting run still waited, the
+   admission log was unchanged, and no file in the lock directory named
+   its pid.
+3. A failing named file failed the run, with every group still run, and
+   the summary said which part failed. A missing named file stops the
+   run with exit 2, and `npm test` still takes globs and
+   `--test-name-pattern`. Both came from review findings.
+4. `test/check-rules.test.ts` checks the `AGENTS.md` rules and the
+   prompt lines.
+
+Measured: the author's quick checks with three end-to-end files took 152
+to 180 s and never waited. The reviewer's full `npm run check` on
+`7ab06fe` passed (typecheck, 534 unit tests, all 199 end-to-end tests,
+the leftovers check) after waiting 30 min 49 s in the queue, then ran
+814 s. Review converged on round 5, after findings in rounds 1 and 3. Not
+measured: how much shorter a whole task takes under the new rule.
 
 ## Deferred or Reopen Items
 
@@ -105,6 +131,21 @@ Open: in review.
   `AGENTS.md` and the prompts. Whichever lands second rebases; with this
   rule, the check worth recording is the reviewer's convergence check.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction**: asked to draft the body of PR #78. The skill says "Do not
+  impose a fixed word count", but the developer asks for bodies under
+  about 400 words. The first draft ran to 509 words; I cut it to 464,
+  mostly by folding the test list into one sentence and shortening
+  two decisions, and kept the quoted summary.
+- **Confirmation**: putting the reviewer's full check in the opening,
+  beside the quick check, kept the opening from implying that no full
+  run happens before merge.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
+- `review-exchange`: the author's rounds.
+- `pr-guide` (beta): the body of PR #78.
