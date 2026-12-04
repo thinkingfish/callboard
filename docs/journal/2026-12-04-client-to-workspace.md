@@ -107,7 +107,20 @@ Shipped on branch `client-to-workspace`, which merges it, in PR #96, at
 commit `d93bee1` (review converged at round 5). The full `npm run check`
 passed on a clean tree of that commit, run by the reviewer and recorded
 through `callboard check`: 65 unit, 16 CLI, and 36 end-to-end files, and
-the leftovers check. Against the criteria:
+the leftovers check.
+
+PR #96 then conflicted with main, where the test queue view (#84), the
+quick check's CPU gate (#97), and the docs-request walkthrough (#94) had
+merged, and main was merged into the branch (`5678c27`). The merge
+carried the rename into what they added: `callboard tests --client`
+became `--workspace`, and the queue's text in the CLI, the console, the
+tests, and the design note, and the walkthrough's commands in
+`docs/demo-m1.md`, say workspace. `npm run check:quick` passed on the
+merge with `test/e2e-console.test.ts`, `test/e2e-lanes.test.ts`,
+`test/e2e-delegation.test.ts`, `test/e2e-agents.test.ts`, and
+`test/e2e-writer.test.ts`.
+
+Against the criteria:
 
 1. Met, by reading: every changed line was read, and the surfaces in
    Scope say workspace. No automated check proves that nothing still
