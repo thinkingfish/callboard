@@ -873,7 +873,7 @@ checks them:
   in one of three lanes: a read, a signal, or the developer's action. A
   subcommand gets its own entry when its lane differs from the command's.
   A command without an entry never runs from a session, and
-  `test/e2e-lanes.test.ts` fails until the command has one.
+  `test/cli-lanes.test.ts` fails until the command has one.
 - **Reads** are `status`, `agents`, `attention`,
   `derive list`, `pref show`, `template list`, `resources`, `docs show`,
   and `help`.
@@ -1371,7 +1371,9 @@ Follow the sessions in `callboard advisor status --client <client>`.
 ### Tests
 
 `test/e2e-namespace.test.ts` runs wherever bwrap works and skips, saying
-why, where it does not:
+why, where it does not; the checks below that need neither bwrap nor a
+session (5 to 8, the refusals of `lanes.scratch`, and `plan`'s harness
+flags) are in `test/cli-namespace.test.ts`:
 
 1. **Nothing leaks.** From inside a Customer lane, a scripted shell fails
    to read the database and the rest of `$CALLBOARD_HOME`, iop's

@@ -2,8 +2,18 @@
 // a temp root of its own, then checks that it left nothing behind there or in
 // tmux, and removes the root whatever happened.
 //
-// npm run check:quick (--quick first): tsc --noEmit, every unit file, and
-// only the end-to-end files named after it. It never enters admission: no
+// Each test file is in a tier, by its name (tierOf):
+//
+// - end-to-end files (test/e2e-*.test.ts) run Callboard sessions in tmux,
+//   with fake agents;
+// - CLI files (test/cli-*.test.ts) run Callboard commands against a home of
+//   their own, with git and a fake gh, but start no session and no tmux
+//   server (setup in test/helpers.ts fails such a test that does);
+// - unit files are the rest: the pure core, the engine against a temp
+//   database, the simulator, and the runner's own tests.
+//
+// npm run check:quick (--quick first): tsc --noEmit, every unit and CLI
+// file, and only the end-to-end files named after it. It never enters admission: no
 // ticket, no lock, no log line, whatever else runs. End-to-end files run two
 // at once unless CALLBOARD_TEST_CONCURRENCY says otherwise. The rest is the
 // same: the temp root, a tmux server per test home, the leftovers check. It
@@ -23,11 +33,12 @@
 //   holds a flock(1) lock under $XDG_RUNTIME_DIR for the whole run, so a
 //   run killed outright frees its place. Where flock is missing, runs go
 //   one at a time with a pid lock file instead.
-// - Unit test files run CALLBOARD_TEST_UNIT_CONCURRENCY at once (default 8),
-//   then end-to-end files (test/e2e-*.test.ts), which run tmux sessions and a
-//   `callboard tick` process every 500 ms each, run
-//   CALLBOARD_TEST_CONCURRENCY at once (default 4; see the journal entry
-//   2026-11-29-resource-manager.md for the measurements behind it).
+// - Unit and CLI files run together, CALLBOARD_TEST_UNIT_CONCURRENCY at once
+//   (default 8), then end-to-end files, which run tmux sessions and fake
+//   agents, run CALLBOARD_TEST_CONCURRENCY at once (default 4; see the
+//   journal entry 2026-11-29-resource-manager.md for the measurements
+//   behind it). A reporter of its own (test/tier-times.ts) says when each
+//   file ended, so the run can say how long each tier took.
 //
 // While the suite runs, it writes how busy the machine is (runnable
 // processes per core) to <root>/busy every second; the tests' waits
@@ -45,6 +56,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync,
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { admit, E2E_RUNS, gone, runCost } from './admission.ts';
+import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -155,11 +167,15 @@ if (missing.length) {
   process.stderr.write(`no such test file: ${missing.join(', ')} (npm run check:quick takes the paths of test files)\n`);
   process.exit(2);
 }
-const isE2e = (f: string) => basename(f).startsWith('e2e-');
+type Tier = 'unit' | 'cli' | 'e2e';
+/** A test file's tier, by its name (see the top of this file). An option passed through goes with the unit files. */
+const tierOf = (f: string): Tier => (basename(f).startsWith('e2e-') ? 'e2e' : basename(f).startsWith('cli-') ? 'cli' : 'unit');
+const isE2e = (f: string) => tierOf(f) === 'e2e';
 const suite = readdirSync(join(PROJECT, 'test')).filter((f) => f.endsWith('.test.ts')).sort().map((f) => `test/${f}`);
-// A quick check runs every unit file, and the files named besides.
+// A quick check runs every unit and CLI file, and the files named besides.
 const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...named])] : named.length ? named : suite;
-const unitFiles = all.filter((f) => !isE2e(f));
+const unitFiles = all.filter((f) => tierOf(f) === 'unit');
+const cliFiles = all.filter((f) => tierOf(f) === 'cli');
 const e2eFiles = all.filter(isE2e);
 
 /**
@@ -177,7 +193,7 @@ function orphaned(root: string): boolean {
   return gone(pid);
 }
 
-const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`) });
+const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`) });
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
 for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
 const root = mkdtempSync(join(base, 'cb-run-'));
@@ -211,16 +227,27 @@ delete env['NODE_TEST_CONTEXT'];
 /** After a signal, the handler owns the exit: the run goes no further. */
 const halt = () => new Promise<never>(() => {});
 const started = Date.now();
+const seconds = (ms: number) => `${(ms / 1000).toFixed(0)}s`;
+/** How a group of files ended: its exit status, and how long it took. */
+interface Part {
+  code: number;
+  ms: number;
+}
 // Every group runs, whatever the one before returns.
-const types = QUICK ? await node([createRequire(import.meta.url).resolve('typescript/bin/tsc'), '--noEmit', '-p', PROJECT], env) : 0;
+const typesStart = Date.now();
+const types: Part = { code: QUICK ? await node([createRequire(import.meta.url).resolve('typescript/bin/tsc'), '--noEmit', '-p', PROJECT], env) : 0, ms: Date.now() - typesStart };
 if (stopping) await halt();
-const unit = unitFiles.length ? await node(['--test', `--test-concurrency=${UNIT}`, ...unitFiles], env) : 0;
+// Unit and CLI files run in one node --test process, so the CLI files fill the slots beside the unit files' longest.
+const first = await files([...unitFiles, ...cliFiles], UNIT);
+const unit = first(unitFiles);
+const cli = first(cliFiles);
 if (stopping) await halt();
-const e2e = e2eFiles.length ? await node(['--test', `--test-concurrency=${E2E}`, ...e2eFiles], env) : 0;
+const e2e = (await files(e2eFiles, E2E))(e2eFiles);
 if (stopping) await halt();
-const failed = types || unit || e2e;
-const took = `${((Date.now() - started) / 1000).toFixed(0)}s`;
-process.stdout.write(`\n${QUICK ? 'Quick check' : 'Suite'} took ${took} (unit files ${UNIT} at once, end-to-end files ${E2E} at once).\nChecking that the run left nothing behind:\n`);
+const failed = types.code || unit.code || cli.code || e2e.code;
+const took = seconds(Date.now() - started);
+// A quick check says the same in its summary, at the end.
+process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `Suite took ${took}:\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
 const check = await node(['--test', join(ROOT, 'test', 'leftovers.check.ts')], env);
 if (stopping) await halt();
 admission?.finished();
@@ -228,14 +255,59 @@ if (QUICK) process.stdout.write(`\n${quickSummary()}\n`);
 finish();
 process.exit(failed || check);
 
+/**
+ * Runs files in one node --test process, n at once, and resolves with how
+ * the files of a tier among them ended: a tier failed when a file of its
+ * failed, or when the process failed with no file to blame; it took until
+ * its last file ended. node --test starts files in the order of their
+ * paths, whatever order they are given in.
+ */
+async function files(list: string[], n: number): Promise<(tier: string[]) => Part> {
+  if (!list.length) return () => ({ code: 0, ms: 0 });
+  const out = join(root, `tier-times-${list.length}.json`);
+  const begin = Date.now();
+  // node --test's own reporter: spec on a terminal, tap otherwise, as when none is named.
+  const reporters = [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
+  const code = await node(['--test', `--test-concurrency=${n}`, ...reporters, ...list], env);
+  const ms = Date.now() - begin;
+  let times: FileTime[] = [];
+  try {
+    times = JSON.parse(readFileSync(out, 'utf8')) as FileTime[];
+  } catch {
+    /* no times: each tier gets the process's status and time */
+  }
+  const blamed = times.some((x) => x.failed);
+  return (tier) => {
+    if (!tier.length) return { code: 0, ms: 0 };
+    const paths = new Set(tier.map((f) => resolve(PROJECT, f)));
+    const mine = times.filter((x) => paths.has(x.file));
+    return { code: mine.some((x) => x.failed) || (code && !blamed) ? 1 : 0, ms: mine.length ? Math.max(...mine.map((x) => x.end)) - begin : ms };
+  };
+}
+
+/** Each tier the run ran: how many files, how many at once, how it ended, and how long it took. */
+function tierLines(): string[] {
+  const result = (n: number, p: Part) => (n ? `${n}, ${p.code ? 'failed' : 'passed'} in ${seconds(p.ms)}` : 'none');
+  return [
+    `  unit and CLI files, ${UNIT} at once:`,
+    `    unit files: ${result(unitFiles.length, unit)}`,
+    `    CLI files: ${result(cliFiles.length, cli)}`,
+    `  end-to-end files, ${E2E} at once: ${result(e2eFiles.length, e2e)}`,
+  ];
+}
+
 /** What a quick check ran and how each part ended, for a review round to quote. */
 function quickSummary(): string {
-  const result = (code: number) => (code ? 'failed' : 'passed');
-  const extra = unitFiles.filter((f) => !suite.includes(f));
+  const result = (p: Part) => `${p.code ? 'failed' : 'passed'} in ${seconds(p.ms)}`;
+  const every = (files: string[], kind: Tier) => {
+    const extra = files.filter((f) => !suite.includes(f));
+    return `every one in test/ (${suite.filter((f) => tierOf(f) === kind).length})${extra.length ? `, and ${extra.join(', ')}` : ''}`;
+  };
   return [
-    `Quick check ${result(failed || check)} (npm run check:quick, outside the test queue, ${took}):`,
+    `Quick check ${failed || check ? 'failed' : 'passed'} (npm run check:quick, outside the test queue, ${took}):`,
     `  typecheck (tsc --noEmit): ${result(types)}`,
-    `  unit files: ${unitFiles.length ? `${result(unit)}, every one in test/ (${unitFiles.length - extra.length})${extra.length ? `, and ${extra.join(', ')}` : ''}` : 'none'}`,
+    `  unit files: ${unitFiles.length ? `${result(unit)}, ${every(unitFiles, 'unit')}` : 'none'}`,
+    `  CLI files: ${cliFiles.length ? `${result(cli)}, ${every(cliFiles, 'cli')}` : 'none'}`,
     e2eFiles.length ? `  end-to-end files: ${result(e2e)}, ${e2eFiles.length} (${E2E} at once):` : '  end-to-end files: none named',
     ...e2eFiles.map((f) => `    ${f}`),
     `  left behind: ${check ? 'see the failure above' : 'nothing'}`,
