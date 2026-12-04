@@ -431,7 +431,9 @@ async function quick(t: TestContext, dir: string, files: string[], env: NodeJS.P
     child.kill('SIGTERM');
     return exited;
   });
-  const code = await Promise.race([exited, new Promise<'late'>((r) => setTimeout(() => r('late'), 60_000))]);
+  let timer: NodeJS.Timeout | undefined;
+  const code = await Promise.race([exited, new Promise<'late'>((r) => (timer = setTimeout(() => r('late'), 60_000)))]);
+  clearTimeout(timer);
   assert.notEqual(code, 'late', `the quick check ended within a minute:\n${out}`);
   const ran = readdirSync(probe).filter((n) => n.startsWith('ran-')).map((n) => n.slice(4)).sort();
   return { code, out, ran, pid: child.pid! };
@@ -462,6 +464,15 @@ test('a quick check fails when a file it names fails, and still runs the rest', 
   assert.equal(q.code, 1, q.out);
   assert.deepEqual(q.ran, ['e2e-fail', 'e2e-pass', 'unit']);
   assert.match(summary(q.out), /^Quick check failed .*\n  typecheck \(tsc --noEmit\): passed\n  unit files: passed, every one in test\/ \(1\)\n  end-to-end files: failed, 2 \(2 at once\):\n    test\/e2e-fail\.test\.ts\n    test\/e2e-pass\.test\.ts\n/);
+});
+
+test('a quick check that names a file that does not exist fails at once, naming it, and runs nothing', async (t) => {
+  const dir = testDir(t);
+  const q = await quick(t, dir, ['test/e2e-pass.test.ts', 'test/e2e-missing.test.ts']);
+  assert.equal(q.code, 2, q.out);
+  assert.match(q.out, /^no such test file: test\/e2e-missing\.test\.ts$/m);
+  assert.deepEqual(q.ran, []);
+  assert.doesNotMatch(q.out, /Quick check passed/);
 });
 
 test('a quick check starts at once while a full run holds the only place and another waits, and leaves no trace in admission', async (t) => {

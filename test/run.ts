@@ -41,7 +41,7 @@
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { admit, E2E_RUNS, gone, runCost } from './admission.ts';
@@ -147,6 +147,12 @@ function reportBusy(root: string): () => void {
 
 // Named as test/x.test.ts, whether given as ./test/x.test.ts or an absolute path.
 const named = (QUICK ? args.slice(1) : args).map((f) => relative(PROJECT, resolve(PROJECT, f)));
+// node --test skips a named path that matches nothing when another does, so a typo would pass unseen.
+const missing = named.filter((f) => !existsSync(resolve(PROJECT, f)));
+if (missing.length) {
+  process.stderr.write(`no such test file: ${missing.join(', ')}\n`);
+  process.exit(2);
+}
 const isE2e = (f: string) => basename(f).startsWith('e2e-');
 const suite = readdirSync(join(PROJECT, 'test')).filter((f) => f.endsWith('.test.ts')).sort().map((f) => `test/${f}`);
 // A quick check runs every unit file, and the files named besides.

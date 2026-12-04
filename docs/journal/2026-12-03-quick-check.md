@@ -57,7 +57,10 @@ waiting first" at a CPU of 9 to 12 of 16 cores before it was stopped.
   quick run is not counted by admission; `CALLBOARD_TEST_CONCURRENCY`
   still overrides. Named paths are normalized (`./test/x.test.ts` and an
   absolute path read as `test/x.test.ts`), so a named unit file does not
-  run twice.
+  run twice. A named file that does not exist stops the run before it
+  starts (exit 2, "no such test file: …"): `node --test` skips a path
+  that matches nothing when another path matches, so a typo in a round
+  would otherwise pass and be listed as run (found in review round 1).
 - Every group runs whatever the one before returned, as `npm test`
   already did for its two groups, so one run reports every failure.
 - Isolation is unchanged: the run's `cb-run-*` root, the busy file the
