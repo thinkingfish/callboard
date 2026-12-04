@@ -556,11 +556,16 @@ export const REVIEWER_STD = [
   { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Finding 1 resolved; dispute of 2 accepted. Nothing actionable.' } }] },
 ];
 
-export function basicInitiative(e: Env, opts: { id?: string; profileDir: string; client?: string; brief?: string }): string {
+/**
+ * A client, an initiative, and one queued task. The initiative starts with
+ * delivery off unless opts.delivery says on: the tests turn delivery on at
+ * the step they mean to, as they did when every initiative started in shadow.
+ */
+export function basicInitiative(e: Env, opts: { id?: string; profileDir: string; client?: string; brief?: string; delivery?: 'on' | 'off' }): string {
   const id = opts.id ?? 'demo';
   const client = opts.client ?? 'acme';
   e.cb('client', 'set', client, '--fake', opts.profileDir);
-  e.cb('initiative', 'add', id, '--client', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo);
+  e.cb('initiative', 'add', id, '--client', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo, '--delivery', opts.delivery ?? 'off');
   e.cb('task', 'add', id, '--repo', e.repo, '--branch', `feat/${id}`, '--title', `Task of ${id}`, '--brief', opts.brief ?? 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   return `${id}.1`;

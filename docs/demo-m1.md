@@ -20,7 +20,9 @@ There are two ways to run each demo:
   to demos.
 - **Live.** The steps below use real Claude Code and Codex sessions under
   your company profiles. They need you at two points: you turn delivery on
-  for the demo initiative yourself, and you answer the decision in demo 3.
+  for the demo initiative yourself (it is added with `--delivery off`, since
+  new initiatives are delivered by default), and you answer the decision in
+  demo 3.
 
 Use branches of this repo for the live demo. Claude Code asks you to trust
 a worktree of a repo it has never trusted, and Callboard will not answer
@@ -42,7 +44,7 @@ Keep `callboard watch` running in a spare terminal from demo 2 on, or run
 
 ```sh
 callboard initiative add demo-a --client iop --name "Demo A" \
-  --goal "Agree on a retry policy note" --repo .
+  --goal "Agree on a retry policy note" --repo . --delivery off
 callboard task add demo-a --repo . --branch demo/a --title "Retry policy note" \
   --brief-file docs/demo/brief-a.md
 callboard plan demo-a.1 --reviewer-context docs/demo/spec.md
