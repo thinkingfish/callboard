@@ -194,6 +194,23 @@ sim-engine at 64 s, sim-seeds at 62 s, and runner.test at 58 s
   so the order cannot be set from the command line; a driver around
   `run()` would lose the pass-through of `npm test`'s options.
 
+- **A queue reading that missed a held lock (review round 11).** The
+  reviewer's full checks, and two of my quick checks, failed a test of
+  Callboard's view of the test queue (`test/waiting.test.ts`, from #81):
+  Callboard counted one fewer run than the runner. On a mismatch, an
+  instrumented copy showed the missed lock present in the next reading of
+  `/proc/locks`. The kernel serves that file a page (about 4 KiB) at a
+  time, as `strace` showed, and starts each page at the index of the next
+  lock: a lock released earlier in the list between two pages makes the
+  next page start one lock late. `procLocks` (`src/testqueue.ts`) now reads
+  until two readings in a row agree (at most ten) and counts a holder in
+  any reading. In 16 copies of the test at once, under load 37 to 51:
+  unfixed, 2 of 128 and 7 of 192 copies failed; reading three times
+  regardless, 1 of 128; until two agree, 0 of 192 twice. Running the CLI
+  files beside the unit files, as this branch does, adds locks taken and
+  released while the queue test reads them, which may be why it showed
+  here first.
+
 ## Outcome
 
 Open until review. Criteria 1 and 2 hold: the guard checks the first on

@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, setSetting, type DB } from '../src/db.ts';
 import { all, run, q } from '../src/store.ts';
@@ -17,7 +17,7 @@ import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts
 import { unsignalledStop } from '../src/speakers.ts';
 import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { processTable } from '../src/resources.ts';
-import { flockHeld, heldInProcLocks, parseTicket, queue, queuePlace, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
+import { LOCK_READINGS, flockHeld, heldInProcLocks, parseTicket, procLocks, queue, queuePlace, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
 import { DEFAULT, inProgress, waiters } from './admission.ts';
 import { tempDir, waitFor, type Cleanup } from './helpers.ts';
 
@@ -374,6 +374,32 @@ test('/proc/locks shows the same held locks a try does, without taking one; a ti
   assert.deepEqual(waitersIn(dir, heldInProcLocks()!), []);
   assert.deepEqual(runsIn(dir, heldInProcLocks()!), [{ pid: 0, started: 0, e2e: true }], 'a held run file is a run of unknown kind');
   assert.equal(inProgress(dir, DEFAULT, false).length, 1);
+});
+
+test('a lock one reading of /proc/locks skips, as the kernel does when a lock before it goes between two pages, is still seen held', async (t) => {
+  const file = join(tempDir(t), 'held.lock');
+  writeFileSync(file, '');
+  const holder = await holdFlock(t, file);
+  const whole = readFileSync('/proc/locks', 'utf8');
+  const line = whole.split('\n').find((l) => l.split(/\s+/)[4] === String(holder));
+  assert.ok(line, 'the held lock has its line');
+  const skipped = whole.split('\n').filter((l) => l !== line).join('\n');
+  /** A reader that gives these readings in turn, and counts them. */
+  const readings = (...texts: string[]) => {
+    const r = { n: 0, read: () => texts[r.n++] ?? null };
+    return r;
+  };
+  // A reading that skipped it differs from the next, so the reading goes on until two agree; any that has it is enough.
+  const later = readings(skipped, whole, whole, skipped);
+  assert.deepEqual(procLocks(later.read)!(file), [holder]);
+  assert.equal(later.n, 3, 'it stops at the first two readings that agree');
+  // Readings that never agree stop at LOCK_READINGS, and count a holder in any of them.
+  const changing = readings(...Array.from({ length: LOCK_READINGS - 1 }, (_, i) => `${skipped}\n${'x'.repeat(i)}`), whole, whole);
+  assert.equal(heldInProcLocks(changing.read)!(file), true);
+  assert.equal(changing.n, LOCK_READINGS);
+  // Two that agree and lack it: nothing went between their pages, so nothing held it.
+  assert.equal(heldInProcLocks(readings(skipped, skipped, whole).read)!(file), false);
+  assert.equal(procLocks(() => null), null, 'no reading at all: /proc/locks cannot be read');
 });
 
 test('past waiting-after, work still making progress is listed even when idle-after is longer', (t) => {
