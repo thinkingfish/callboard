@@ -80,6 +80,8 @@ export function runCli(argv: string[], o: { cwd: string; caller?: Caller | null;
   }
   // An agent's command opens no database of its own here: what it may open is the CLI's to decide.
   const r = runInProcess(argv, { cwd: o.cwd, env, ...(o.stdin !== undefined ? { stdin: o.stdin } : {}), adapter: o.adapter, ...(o.caller || !o.db ? {} : { db: o.db }) });
+  // The simulator runs commands only where they can run; as on main, a missing directory is its own bug.
+  if (r.status === null) throw new Error(`callboard ${argv.join(' ')}: ${o.cwd} cannot be entered`);
   return { code: r.status, out: r.out };
 }
 

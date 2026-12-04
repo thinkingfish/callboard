@@ -276,7 +276,7 @@ export function setup(t: Cleanup): Env {
       return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
     }
     const r = runInProcess(args, { cwd, env: { ...env, ...extra }, stdin: input ?? '' });
-    return { status: r.status as number | null, out: r.stdout + r.stderr };
+    return { status: r.status, out: r.stdout + r.stderr };
   });
   const cbIn = (input: string | undefined, extra: Record<string, string>, ...args: string[]) => run(repo, input, extra, args);
   const cbAt = (cwd: string, ...args: string[]) => run(cwd, undefined, {}, args);

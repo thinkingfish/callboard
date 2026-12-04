@@ -92,6 +92,13 @@ two checks keep it so:
   `process.getActiveResourcesInfo()` before and after and fails the call
   when anything was left.
 
+Every change the runner makes to the process is made inside the block that
+puts it back, so a call that cannot start (its directory removed) leaves
+the test's environment as it was, and returns what a failed spawn returns:
+no status and no output. `test/inprocess.test.ts` checks the runner
+against the binary for refusals, for descriptors left open, and for a
+missing directory.
+
 `e.cb`, `e.cbRaw`, `e.cbIn`, and `e.cbAt` in `test/helpers.ts` use it, and
 so `e.tickUntil` does. `spawned()` names what still runs as
 `bin/callboard`: `watch` and `console` (they serve and loop),
@@ -110,6 +117,15 @@ What the CLI needed for it (`src/cli.ts`, `CliIo`):
 - The databases a command opens are collected (`io.opened`) for the
   runner to close. `private-check`'s read-only connection was never
   closed, which a process that exits never noticed.
+- Some commands caught their own refusal: a `die` inside a `try` whose
+  `catch` called `die` again (`writer status` without a client, `advisor
+  restart`, `pref set` without a value, `plan --role`, `task brief` with a
+  missing file). The binary exited at the first; in process, the caught
+  exit failed the call. Each refusal now comes before or outside the
+  `try`, with the same status and words.
+- `advisor reply` and the writer's signals refused from a session before
+  closing their read-only connection; the check now closes it in a
+  `finally`.
 
 Process-wide state that could carry one test's home into another:
 

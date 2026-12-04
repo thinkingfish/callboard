@@ -1805,12 +1805,17 @@ function advisorSignal(argv: string[]): void {
     } catch {
       return; // Ingest checks it.
     }
-    const problem = advisorSignalProblem(rdb, participant, task);
-    const caller = resolveCaller();
-    if (problem && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${problem}`);
-    // A check that needs the database, made here so the advisor hears at once; ingest makes it again.
-    const more = also ? also(rdb) : null;
-    rdb.close();
+    let more: string | null;
+    // Closed however the check ends, a refusal included: a process that runs many commands (a test's) would keep it open.
+    try {
+      const problem = advisorSignalProblem(rdb, participant, task);
+      const caller = resolveCaller();
+      if (problem && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${problem}`);
+      // A check that needs the database, made here so the advisor hears at once; ingest makes it again.
+      more = also ? also(rdb) : null;
+    } finally {
+      rdb.close();
+    }
     if (more) die(`${words}: ${more}`);
   };
   const base = { participant, as: v.as ?? null, at: now() };
@@ -1989,16 +1994,20 @@ function writerSignal(argv: string[]): void {
     } catch {
       return; // Ingest checks it.
     }
-    const caller = resolveCaller();
-    const p0 = problem(rdb);
-    if (p0 && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${p0}`);
     let more: string | null = null;
+    // Closed however the check ends, a refusal included: a process that runs many commands (a test's) would keep it open.
     try {
-      more = also ? also(rdb) : null;
-    } catch (e) {
-      more = (e as Error).message.replace(/^writer (task|close|memory): /, '');
+      const caller = resolveCaller();
+      const p0 = problem(rdb);
+      if (p0 && caller.kind === 'agent') refuseAgent(caller, argv, 'signal', `${words}: ${p0}`);
+      try {
+        more = also ? also(rdb) : null;
+      } catch (e) {
+        more = (e as Error).message.replace(/^writer (task|close|memory): /, '');
+      }
+    } finally {
+      rdb.close();
     }
-    rdb.close();
     if (more) die(`${words}: ${more}`);
   };
   // The session it came from: a decision from a session that has since ended decides nothing.
@@ -2434,8 +2443,10 @@ export function main(argv: string[], given: CliIo = {}): void {
         const [id, ...extra] = a.positionals;
         if (!id || extra.length || (a.values.brief === undefined) === (a.values['brief-file'] === undefined)) die('usage: task brief <task> --brief-file F (- reads stdin) | task brief <task> --brief TEXT');
         if (!q.task(db, id)) die(`no task ${id}`);
+        // Read before the try: a brief that cannot be read exits with its own message.
+        const brief = a.values.brief ?? readBrief(a.values['brief-file']!);
         try {
-          say(setBrief(db, id, a.values.brief ?? readBrief(a.values['brief-file']!)));
+          say(setBrief(db, id, brief));
         } catch (e) {
           die((e as Error).message);
         }
@@ -2542,13 +2553,13 @@ export function main(argv: string[], given: CliIo = {}): void {
         if (v.for !== undefined) die('--for goes with pref show');
         const [key, ...words] = a.positionals;
         if (!key) die(`usage: pref ${sub} [--client C | --initiative I | --repo PATH] <key>${sub === 'set' ? ' <value>' : ''}`);
+        if (sub === 'set' && !words.length) die(`pref set ${key} needs a value; to remove it, use callboard pref unset`);
+        if (sub !== 'set' && words.length) die('pref unset takes a key and no value');
         try {
           if (sub === 'set') {
-            if (!words.length) die(`pref set ${key} needs a value; to remove it, use callboard pref unset`);
             const value = maskedValue(key, setPref(db, scope, key, words.join(' ')));
             say(`${key} set on ${where}:${value.includes('\n') ? '\n' : ' '}${value}`);
           } else {
-            if (words.length) die('pref unset takes a key and no value');
             if (!unsetPref(db, scope, key)) {
               say(`${key} was not set on ${where}; nothing changed`);
               return;
@@ -2748,6 +2759,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       });
       const v = a.values;
       for (const h of [v['author-harness'], v['reviewer-harness'], v['worker-harness']]) if (h && !HARNESSES.includes(h as HarnessName)) die(`unknown harness ${h}`);
+      const roles = roleOpt(v.role);
       let parts;
       try {
         parts = planTask(db, task, {
@@ -2757,7 +2769,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           harness: { author: v['author-harness'] as HarnessName | undefined, reviewer: v['reviewer-harness'] as HarnessName | undefined, worker: v['worker-harness'] as HarnessName | undefined },
           context: { author: v['author-context'], reviewer: v['reviewer-context'], worker: v['worker-context'] },
           authorWorktree: v['author-worktree'],
-          roles: roleOpt(v.role),
+          roles,
         });
       } catch (e) {
         die((e as Error).message);
@@ -2876,8 +2888,9 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       if (sub === 'restart') {
+        const client = pick('advisor restart');
         try {
-          say(restartAdvisor(c, pick('advisor restart')));
+          say(restartAdvisor(c, client));
         } catch (e) {
           die((e as Error).message);
         }
@@ -2915,41 +2928,49 @@ export function main(argv: string[], given: CliIo = {}): void {
       const clients = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
       if (a.values.client !== undefined && !clients.includes(a.values.client)) die(`no client ${a.values.client}`);
       const pick = (what: string) => a.values.client ?? (clients.length === 1 ? clients[0]! : die(`${what} needs --client: ${clients.length ? `one of ${clients.join(', ')}` : 'no client is set up'}`));
-      try {
-        if (sub === 'status') {
-          const shown = a.values.client ? [a.values.client] : clients;
-          if (!shown.length) die('no client is set up: callboard client set <name> ...');
-          say(shown.map((cl) => writerStatusLines(c, cl).join('\n')).join('\n\n'));
-          return;
+      // What the writer's functions throw is the developer's to read. Checks that exit run outside it.
+      const attempt = <T>(f: () => T): T => {
+        try {
+          return f();
+        } catch (e) {
+          die((e as Error).message);
         }
-        if (sub === 'memory') {
-          say(writerMemoryText(db, pick('writer memory'), !!a.values.log));
-          return;
-        }
-        if (sub === 'ask') {
-          let text = a.positionals.join(' ');
-          if (a.values.file !== undefined) text = a.values.file === '-' ? stdinText() : readFileSync(a.values.file, 'utf8');
-          say(requestDocs(db, pick('writer ask'), text));
-          return;
-        }
-        if (sub === 'track' || sub === 'untrack') {
-          const [repo] = a.positionals;
-          if (!repo || a.positionals.length !== 1) die(`usage: writer ${sub} <repo> [--client C]`);
-          say(sub === 'track' ? trackRepo(db, pick(`writer ${sub}`), repo) : untrackRepo(db, pick(`writer ${sub}`), repo));
-          return;
-        }
-        if (sub === 'restart') {
-          say(restartWriter(c, pick('writer restart')));
-          return;
-        }
-        if (sub === 'retry') {
-          const [ref] = a.positionals;
-          if (!ref) die('usage: writer retry W<n>');
-          say(retryInput(db, ref));
-          return;
-        }
-      } catch (e) {
-        die((e as Error).message);
+      };
+      if (sub === 'status') {
+        const shown = a.values.client ? [a.values.client] : clients;
+        if (!shown.length) die('no client is set up: callboard client set <name> ...');
+        say(attempt(() => shown.map((cl) => writerStatusLines(c, cl).join('\n')).join('\n\n')));
+        return;
+      }
+      if (sub === 'memory') {
+        const client = pick('writer memory');
+        say(attempt(() => writerMemoryText(db, client, !!a.values.log)));
+        return;
+      }
+      if (sub === 'ask') {
+        const file = a.values.file;
+        const text = attempt(() => (file === undefined ? a.positionals.join(' ') : file === '-' ? stdinText() : readFileSync(file, 'utf8')));
+        const client = pick('writer ask');
+        say(attempt(() => requestDocs(db, client, text)));
+        return;
+      }
+      if (sub === 'track' || sub === 'untrack') {
+        const [repo] = a.positionals;
+        if (!repo || a.positionals.length !== 1) die(`usage: writer ${sub} <repo> [--client C]`);
+        const client = pick(`writer ${sub}`);
+        say(attempt(() => (sub === 'track' ? trackRepo(db, client, repo) : untrackRepo(db, client, repo))));
+        return;
+      }
+      if (sub === 'restart') {
+        const client = pick('writer restart');
+        say(attempt(() => restartWriter(c, client)));
+        return;
+      }
+      if (sub === 'retry') {
+        const [ref] = a.positionals;
+        if (!ref) die('usage: writer retry W<n>');
+        say(attempt(() => retryInput(db, ref)));
+        return;
       }
       die('usage: writer status|memory|restart [--client C] (memory: [--log]) | writer ask [--client C] "<request>" | --file F|- | writer track|untrack <repo> [--client C] | writer retry W<n>; the writer runs writer task, close, remember, and forget');
     }

@@ -11,15 +11,19 @@
 // it is put back before the call returns. That works only because a command
 // run this way is synchronous: one that leaves work for the event loop (a
 // server, a timer, a promise) would run it later under the test's own
-// environment, so it is refused here and must be spawned (see SPAWNED in
+// environment, so it is refused here and must be spawned (see spawned() in
 // test/helpers.ts).
 import { main, type CliIo } from '../src/cli.ts';
 import type { DB } from '../src/db.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 
 export interface InProcessResult {
-  /** The exit status bin/callboard would have exited with. */
-  status: number;
+  /**
+   * The exit status bin/callboard would have exited with; null, with no
+   * output, when cwd cannot be entered (a removed worktree), as spawnSync
+   * reports a command it could not start there.
+   */
+  status: number | null;
   stdout: string;
   stderr: string;
   /** Standard output and error as written, interleaved. */
@@ -74,21 +78,27 @@ export function runInProcess(
   let exits = 0;
   const opened: DB[] = [];
   const before = resources();
-  setEnv(o.env);
-  process.chdir(o.cwd);
-  process.stdout.write = capture('stdout') as typeof process.stdout.write;
-  process.stderr.write = capture('stderr') as typeof process.stderr.write;
-  // As through a pipe to the spawned command.
-  Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true, writable: true });
-  process.exit = ((code?: number | string | null) => {
-    exits++;
-    exited ??= Number(code ?? process.exitCode ?? 0);
-    throw new Exit(exited);
-  }) as typeof process.exit;
-  process.exitCode = undefined;
   let status = 0;
   let caughtExit = false;
+  // Everything the call changes is changed inside the try, so that the
+  // finally puts it back even when setting up fails part way.
   try {
+    setEnv(o.env);
+    try {
+      process.chdir(o.cwd);
+    } catch {
+      return { status: null, stdout: '', stderr: '', out: '' };
+    }
+    process.stdout.write = capture('stdout') as typeof process.stdout.write;
+    process.stderr.write = capture('stderr') as typeof process.stderr.write;
+    // As through a pipe to the spawned command.
+    Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true, writable: true });
+    process.exit = ((code?: number | string | null) => {
+      exits++;
+      exited ??= Number(code ?? process.exitCode ?? 0);
+      throw new Exit(exited);
+    }) as typeof process.exit;
+    process.exitCode = undefined;
     const io: CliIo = { stdin: o.stdin ?? '', opened, ...(o.adapter ? { adapter: o.adapter } : {}), ...(o.db ? { db: o.db } : {}) };
     main(argv, io);
     status = Number(process.exitCode ?? 0);
