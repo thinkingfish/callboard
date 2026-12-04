@@ -46,6 +46,10 @@ function world(tc: Cleanup): { c: Ctx; note: (...a: string[]) => void } {
   g('add', '.');
   g('commit', '-qm', 'init');
   g('checkout', '-qb', 'feat/demo');
+  // A commit beyond main: a branch with none converges to the no-PR decision instead of a follow-up.
+  writeFileSync(join(repo, 'b.txt'), 'b\n');
+  g('add', '.');
+  g('commit', '-qm', 'Add b');
   execFileSync('bash', [INSTALL], { cwd: repo, stdio: 'pipe' });
   const db: DB = openDb(join(home, 'callboard.db'));
   const t = '2026-01-01T00:00:00.000Z';

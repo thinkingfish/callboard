@@ -46,6 +46,8 @@ export const NEVER_DELEGATED: { cmd: string; sub?: string; what: string }[] = [
   { cmd: 'docs', sub: 'readers', what: "a docs task's readers" },
   { cmd: 'private-name', what: 'deciding that a name you marked private may be published' },
   { cmd: 'pr', sub: 'seen', what: 'your read of review on a PR, or of a PR closed without merging' },
+  { cmd: 'pr', sub: 'restore', what: 'the PR body you approved' },
+  { cmd: 'pr', sub: 'keep', what: 'the PR body you approved' },
   { cmd: 'delegate', sub: 'add', what: 'setting delegations' },
   { cmd: 'delegate', sub: 'rm', what: 'setting delegations' },
   { cmd: 'delegated', sub: 'take', what: 'taking a delegated item back' },
