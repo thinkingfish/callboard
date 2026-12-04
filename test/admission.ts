@@ -77,7 +77,8 @@
 //   one per run that ends, with what it added; the projection reads it.
 // - A quick check (npm run check:quick) never waits here, but holds
 //   callboard-test-quick-<pid>.lock while it runs (announce), so
-//   callboard tests lists it, outside the queue.
+//   callboard tests lists it, outside the queue, with how many files it
+//   runs at once while its CPU gate (test/cpugate.ts) holds files back.
 //
 // Tests point the figures at fake files (CALLBOARD_STAT,
 // CALLBOARD_DISKSTATS, CALLBOARD_MEMINFO, CALLBOARD_PRESSURE), and shorten
@@ -465,7 +466,7 @@ export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean)
       if (!/^callboard-test-quick-\d+\.lock$/.test(name)) continue;
       const file = join(lockDir, name);
       try {
-        if (Date.now() - statSync(file).mtimeMs > 60_000 && !held(file)) rmSync(file, { force: true });
+        if (Date.now() - statSync(file).mtimeMs > 60_000 && !held(file)) for (const f of [file, file.replace(/\.lock$/, '.why')]) rmSync(f, { force: true });
       } catch {
         /* gone already */
       }
@@ -478,7 +479,8 @@ export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean)
  * A quick check's presence: it never waits for admission, but holds
  * callboard-test-quick-<pid>.lock while it runs, with its directory,
  * commit, and files, so callboard tests lists it, outside the queue.
- * Returns what removes it.
+ * While its CPU gate (test/cpugate.ts) holds files back, it says so in
+ * callboard-test-quick-<pid>.why (quickWhy). Returns what removes both.
  */
 export async function announce(lockDir: string, what: { cwd: string; commit: string | null; named: number; e2e: boolean; session?: RunSession | null }): Promise<() => void> {
   if (!hasFlock()) return () => {};
@@ -493,7 +495,15 @@ export async function announce(lockDir: string, what: { cwd: string; commit: str
   return () => {
     h.release();
     rmSync(file, { force: true });
+    quickWhy(lockDir, null);
   };
+}
+
+/** What a quick check's CPU gate does while it holds files back, as callboard tests shows it; null when it holds none. */
+export function quickWhy(lockDir: string, why: string | null): void {
+  const file = join(lockDir, `callboard-test-quick-${process.pid}.why`);
+  if (why) put(file, JSON.stringify({ at: Date.now(), why }));
+  else for (const f of [file, `${file}.tmp`]) rmSync(f, { force: true });
 }
 
 /**

@@ -348,7 +348,9 @@ export function queuePlace(t: ProcTable, pid: number, locks?: string): QueuePlac
 // (callboard-test-run-<pid>.lock), each waiting run in the order it will be
 // admitted (callboard-test-wait-<pid>.ticket, with why it waits in
 // callboard-test-wait-<pid>.why), and each quick check, which runs outside
-// the queue (callboard-test-quick-<pid>.lock). A run maps to the task of
+// the queue (callboard-test-quick-<pid>.lock, with how many files it runs at
+// once in callboard-test-quick-<pid>.why while its CPU gate holds files
+// back). A run maps to the task of
 // the Callboard session it was started from, which its ticket records, else
 // to the task that owns the worktree it tests. Reading changes nothing, and
 // opens every file read-only: a sandboxed session may read the queue's
@@ -466,7 +468,7 @@ export interface QueueRun {
   e2eRuns: number | null;
   /** ORDER_FORMAT when its runner reads requests to move a run first. */
   format: number;
-  /** Why it waits, as it said at its last check, and when. */
+  /** Why it waits, as it said at its last check, and when; a quick check's, how many files it runs at once while its CPU gate holds files back. */
   why: string | null;
   whyAt: number | null;
   first: Moved | null;
@@ -554,10 +556,12 @@ function scan(dir: string, now: number, alive: (file: string, pid: number) => bo
     const f = readJson(join(dir, name));
     if (!f || !alive(join(dir, name), pid)) continue; // being written, not one of ours, or its run is gone
     if (kind === 'run') runs.push({ ...base(pid, 'running', f), started: numOr(f['started'], null) });
-    else if (kind === 'quick') runs.push({ ...base(pid, 'quick', f), started: numOr(f['started'], null) });
     else {
-      const why = readJson(join(dir, `callboard-test-wait-${pid}.why`));
-      runs.push({ ...base(pid, 'waiting', f), why: strOr(why?.['why']), whyAt: numOr(why?.['at'], null) });
+      // A waiter says why it waits; a quick check, while its CPU gate holds files back, how many it runs at once.
+      const why = readJson(join(dir, `callboard-test-${kind}-${pid}.why`));
+      const said = { why: strOr(why?.['why']), whyAt: numOr(why?.['at'], null) };
+      if (kind === 'quick') runs.push({ ...base(pid, 'quick', f), started: numOr(f['started'], null), ...said });
+      else runs.push({ ...base(pid, 'waiting', f), ...said });
     }
   }
   // An admitted run holds its run lock before it gives up its ticket.
@@ -887,7 +891,7 @@ export function testsText(q: TestQueueView): string {
   }
   if (quick.length) {
     out.push('', 'Outside the queue (quick checks start at once):');
-    for (const v of quick) out.push(`  pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}`);
+    for (const v of quick) out.push(`  pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${v.why ? `; ${v.why}` : ''}`);
   }
   if (q.pending.length) {
     out.push('', 'Next runs moved first (no run of theirs waits yet):');
