@@ -22,7 +22,7 @@ export interface ProcPaths {
 /**
  * Where the figures are read from. Tests point Callboard at fake files with
  * CALLBOARD_MEMINFO, CALLBOARD_PRESSURE, CALLBOARD_MOUNTS, CALLBOARD_STAT,
- * and CALLBOARD_DISKSTATS.
+ * and CALLBOARD_DISKSTATS, and at a fake process table with CALLBOARD_PROC.
  */
 export function procPaths(env: NodeJS.ProcessEnv = process.env): ProcPaths {
   return {
@@ -31,7 +31,7 @@ export function procPaths(env: NodeJS.ProcessEnv = process.env): ProcPaths {
     mounts: env['CALLBOARD_MOUNTS'] || '/proc/self/mounts',
     stat: env['CALLBOARD_STAT'] || '/proc/stat',
     diskstats: env['CALLBOARD_DISKSTATS'] || '/proc/diskstats',
-    proc: '/proc',
+    proc: env['CALLBOARD_PROC'] || '/proc',
   };
 }
 
@@ -172,7 +172,7 @@ export interface ProcTable {
 }
 
 /** Every process's parent, read once from /proc, so several trees can be measured from one snapshot. */
-export function processTable(procDir = '/proc'): ProcTable | null {
+export function processTable(procDir = procPaths().proc): ProcTable | null {
   if (process.platform !== 'linux' && procDir === '/proc') return null;
   const children = new Map<number, number[]>();
   let names: string[];
@@ -268,6 +268,47 @@ export function processAgeS(t: ProcTable, pid: number): number | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A process's start time and the CPU time it and the children it has
+ * waited for have used, both in clock ticks; null when it has exited.
+ */
+export function processTimes(t: ProcTable, pid: number): { start: number; cpu: number } | null {
+  try {
+    const rest = readFileSync(join(t.procDir, String(pid), 'stat'), 'utf8');
+    // After comm, field 3 is index 0: utime (14), stime (15), cutime (16), cstime (17), starttime (22).
+    const f = rest.slice(rest.lastIndexOf(')') + 2).split(' ').map(Number);
+    const cpu = f[11]! + f[12]! + f[13]! + f[14]!;
+    const start = f[19]!;
+    return Number.isFinite(cpu) && Number.isFinite(start) ? { start, cpu } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A process and all its descendants, the process first. */
+export function treeOf(t: ProcTable, pid: number): number[] {
+  const out: number[] = [];
+  const todo = [pid];
+  const seen = new Set<number>();
+  while (todo.length) {
+    const p = todo.shift()!;
+    if (seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+    todo.push(...(t.children.get(p) ?? []));
+  }
+  return out;
+}
+
+/** The CPU time a process and its descendants have used, in clock ticks; null when the process has exited. */
+export function treeCpu(t: ProcTable, pid: number): number | null {
+  const own = processTimes(t, pid);
+  if (!own) return null;
+  let total = own.cpu;
+  for (const p of treeOf(t, pid).slice(1)) total += processTimes(t, p)?.cpu ?? 0;
+  return total;
 }
 
 /** What a process's standard input is: a path such as /dev/pts/3 or /dev/null, or pipe:[n] or socket:[n]; null when unknown. */

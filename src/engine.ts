@@ -37,6 +37,7 @@ import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from '.
 import { remoteOf } from './derive.ts';
 import { publishPass } from './publish.ts';
 import { collectUsage } from './agents.ts';
+import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import {
@@ -1860,8 +1861,10 @@ function pass(c: Ctx): void {
   // Memory: a launch that waits starts once memory is available; a laned
   // session's scratch goes once it has ended; the sweep lists what Callboard
   // does not track; usage reads what sessions appended
-  // to their transcripts, for the agents view. None stops the pass.
-  for (const [what, step] of [['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)]] as const) {
+  // to their transcripts, for the agents view; background work reads the CPU
+  // time of idle sessions' commands, so a view can tell one that makes
+  // progress from one that has stopped. None stops the pass.
+  for (const [what, step] of [['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
     try {
       step();
     } catch (e) {

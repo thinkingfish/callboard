@@ -1,0 +1,424 @@
+// A session idle on its turn that waits on work it started, still making
+// progress (a test run in the queue, a build), is shown as waiting, not
+// listed among the developer's idle turns; it is listed once that work ends
+// or stops making progress, or once it has waited longer than waiting-after.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openDb, setSetting, type DB } from '../src/db.ts';
+import { all, run, q } from '../src/store.ts';
+import { tick, type Ctx } from '../src/engine.ts';
+import type { TmuxAdapter } from '../src/adapters/tmux.ts';
+import type { SessionInfo } from '../src/adapters/types.ts';
+import { TEST_CLOCK, nowMs } from '../src/clock.ts';
+import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts';
+import { unsignalledStop } from '../src/speakers.ts';
+import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
+import { processTable } from '../src/resources.ts';
+import { flockHeld, heldInProcLocks, parseTicket, queue, queuePlace, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
+import { DEFAULT, inProgress, waiters } from './admission.ts';
+import { tempDir, waitFor, type Cleanup } from './helpers.ts';
+
+const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
+const HARNESS = 1000;
+const COMMAND = 1001;
+
+interface Proc { pid: number; ppid: number; args: string[]; stdin: string; startTicks: number; cpu: number }
+
+/**
+ * A fake /proc: uptime 10000 s, and each process's stat (its parent, its
+ * CPU time as utime, its start time), command line, and standard input.
+ */
+function writeProc(dir: string, procs: Proc[]): void {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'uptime'), '10000.00 40000.00\n');
+  for (const p of procs) {
+    const d = join(dir, String(p.pid));
+    mkdirSync(join(d, 'fd'), { recursive: true });
+    // pid (comm) state ppid, fields 5–13, utime (14), stime..cstime (15–17), fields 18–21, starttime (22), vsize.
+    const fields = ['S', String(p.ppid), ...Array(9).fill('0'), String(p.cpu), '0', '0', '0', ...Array(4).fill('0'), String(p.startTicks), '0'];
+    writeFileSync(join(d, 'stat'), `${p.pid} (${p.args[0]}) ${fields.join(' ')}\n`);
+    writeFileSync(join(d, 'cmdline'), `${p.args.join('\0')}\0`);
+    symlinkSync(p.stdin, join(d, 'fd', '0'));
+  }
+}
+
+const harness: Proc = { pid: HARNESS, ppid: 1, args: ['codex'], stdin: '/dev/pts/0', startTicks: 100, cpu: 5000 };
+const check = (cpu: number): Proc => ({ pid: COMMAND, ppid: HARNESS, args: ['/bin/sh', '-c', 'npm run check'], stdin: '/dev/null', startTicks: 900_000, cpu });
+
+interface World { c: Ctx; db: DB; off: { ms: number; file: string }; proc: string }
+
+/**
+ * A delivery-on task whose author, a confirmed Codex session in tmux session
+ * "ref" (pane process 1000), has its turn; its reviewer is external, and
+ * claude-lead holds a delegation over the initiative.
+ */
+function world(tc: Cleanup): World {
+  const home = tempDir(tc);
+  process.env['CALLBOARD_HOME'] = home;
+  process.env['TMPDIR'] = home;
+  for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete process.env[k];
+  const off = { ms: 0, file: join(home, 'clock') };
+  writeFileSync(off.file, '0');
+  process.env[TEST_CLOCK] = off.file;
+  tc.after(() => { delete process.env[TEST_CLOCK]; });
+  const repo = join(home, 'repo');
+  mkdirSync(repo);
+  const db = openDb(join(home, 'callboard.db'));
+  const t = '2026-01-01T00:00:00.000Z';
+  run(db, "INSERT INTO clients (name, codex_profile) VALUES ('acme', '/p/codex')");
+  run(db, "INSERT INTO initiatives (id, name, client, delivery, created_at) VALUES ('demo', 'Demo', 'acme', 1, ?)", t);
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('demo.1', 'demo', ?, 'feat/demo', ?)", repo, t);
+  run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, adapter_ref, adapter_tag, harness_session, verified)
+           VALUES ('demo.1.author', 'demo.1', 'author', 'codex', ?, 'codex-author', '/p/codex', 'running', 'ref', 'tag', 'thread-1', 1)`, repo);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES ('demo.1.reviewer', 'demo.1', 'reviewer', 'claude', ?, 'me-reviewer', '/p/claude', 'external')", repo);
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at) VALUES (1, 'demo.1.author', 'confirmed', 'ref', 'thread-1', ?)", t);
+  run(db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES ('claude-lead', 'own-holds', 'initiative', 'demo', 'acme', ?)", t);
+  const info = (): SessionInfo => ({ tag: 'tag', launchId: 1, alive: true, exitStatus: null, screen: '› ', rawScreen: '› ' });
+  const adapter = {
+    inspect: () => info(),
+    screenLooksIdle: () => ({ idle: true, why: 'empty input prompt with no dialog' }),
+    settledIdle: () => ({ idle: true, why: 'empty input prompt with no dialog', info: info() }),
+    deliver: () => ({ accepted: true, detail: 'pasted and submitted' }),
+    attachCommand: (ref: string) => `tmux attach -t '=${ref}'`,
+    readCommand: (ref: string) => `tmux capture-pane -p -J -S -80 -t '=${ref}:'`,
+    sessions: () => new Map([['ref', { pid: HARNESS }]]),
+  } as unknown as TmuxAdapter;
+  // Every view reads this fake /proc.
+  const proc = join(home, 'proc');
+  writeProc(proc, [harness]);
+  process.env['CALLBOARD_PROC'] = proc;
+  tc.after(() => { delete process.env['CALLBOARD_PROC']; });
+  // The author's turn ends right after its briefing, through the real hook command: it is idle on its turn.
+  const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'thread-1', 'input-messages': ['[callboard launch L1]\nYou are the author on Callboard task demo.1 ...'] })], { env: process.env });
+  assert.equal(r.status, 0);
+  const c = { db, adapter, out: () => {} };
+  tick(c);
+  return { c, db, off, proc };
+}
+
+const minutes = (w: World, n: number) => {
+  w.off.ms += n * 60_000;
+  writeFileSync(w.off.file, String(w.off.ms));
+};
+/** A pass of the watcher, which reads the sessions' background work from the fake /proc. */
+const watch = (w: World) => tick(w.c);
+const procs = (w: World) => lazyProcs(w.c, w.proc);
+const author = (db: DB) => q.participant(db, 'demo.1.author')!;
+/**
+ * The developer's items for the author: its idle turn, or the [stopped]
+ * item attention lists in its place (it stopped after its briefing with no
+ * signal), each judged against the fake /proc.
+ */
+const listed = (w: World): { kind: string; text: string }[] => {
+  const stop = unsignalledStop(w.c, author(w.db), procs(w));
+  return [...(stop ? [{ kind: 'stopped', text: '' }] : []), ...idleTurns(w.c, undefined, procs(w)).filter((i) => i.participant === 'demo.1.author')];
+};
+const waiting = (w: World) => quietTurns(w.c, undefined, procs(w)).waiting;
+
+test('a session waiting on a command that makes progress is waiting, not an idle turn, until it has waited past waiting-after', (t) => {
+  const w = world(t);
+  assert.equal(author(w.db).state, 'idle');
+  let cpu = 100;
+  writeProc(w.proc, [harness, check(cpu)]);
+  watch(w);
+  for (let n = 0; n < 6; n++) {
+    minutes(w, 19);
+    cpu += 50;
+    writeProc(w.proc, [harness, check(cpu)]);
+    watch(w);
+  }
+  // 114 minutes idle on its turn, the command using CPU throughout.
+  assert.deepEqual(listed(w), [], 'not among the developer\'s items');
+  const [wt, ...more] = waiting(w);
+  assert.equal(more.length, 0);
+  assert.equal(wt!.task, 'demo.1');
+  assert.equal(wt!.who, 'codex-author');
+  assert.match(wt!.text, /^waiting on background work: npm run check, /);
+  assert.deepEqual(wt!.delegates, ['claude-lead']);
+  // Status says it waits; attention shows it last, unnumbered; the delegate's list shows it too.
+  assert.match(statusText(w.c), /\n {4}Waiting codex-author, idle on its turn since .*, is waiting on background work: npm run check, .*Not an idle turn while that work makes progress, for up to 120 min \(waiting-after\)\./);
+  const att = attentionText(w.c);
+  assert.match(att, /^Nothing needs your attention\.\n\nWaiting on work they started \(1\)\n- {2}Demo · demo\.1 .*· codex-author, idle on its turn since .*\n {3}waiting on background work: npm run check, /);
+  assert.match(att, /once it has waited 120 min \(callboard config set waiting-after <minutes> changes it\)/);
+  assert.match(attentionText(w.c, undefined, { delegated: true }), /Delegated to claude-lead \(0 items; 1 session waiting on work it started\):\n- \[waiting\] Demo · demo\.1 .*codex-author/);
+
+  // Past waiting-after (120 min), it is listed, though the work still makes progress.
+  minutes(w, 7);
+  writeProc(w.proc, [harness, check(cpu + 50)]);
+  watch(w);
+  const [item] = listed(w);
+  assert.equal(item?.kind, 'idle');
+  assert.match(item!.text, /, waiting on background work: npm run check, .*That work still makes progress, but the session has waited on it longer than 120 min, so look whether it should still be waiting/);
+  assert.deepEqual(waiting(w), []);
+
+  // The setting moves the limit.
+  setSetting(w.db, 'waiting_after_min', '240');
+  assert.deepEqual(listed(w), []);
+  assert.equal(waiting(w).length, 1);
+});
+
+test('a command that makes no progress for longer than idle-after no longer holds the session back, and nor does work that ended', (t) => {
+  const w = world(t);
+  writeProc(w.proc, [harness, check(100)]);
+  watch(w);
+  minutes(w, 20);
+  watch(w);
+  assert.deepEqual(listed(w), []);
+  assert.equal(waiting(w).length, 1);
+  // 31 minutes without CPU time: it may be hung.
+  minutes(w, 11);
+  watch(w);
+  assert.deepEqual(waiting(w), []);
+  assert.match(backgroundText(idleBackground(procs(w), author(w.db))!), /^waiting on background work: npm run check, .*, no progress for 31m 00s$/);
+  assert.equal(listed(w).length, 1, 'listed for the developer');
+  // It moves again: waiting again.
+  writeProc(w.proc, [harness, check(150)]);
+  watch(w);
+  assert.equal(waiting(w).length, 1);
+  assert.deepEqual(listed(w), []);
+  // It ends, and the session does not go on: listed.
+  writeProc(w.proc, [harness]);
+  watch(w);
+  assert.deepEqual(waiting(w), []);
+  assert.equal(listed(w).length, 1);
+  assert.deepEqual(all(w.db, 'SELECT * FROM background_cpu'), [], 'the ended command is forgotten');
+});
+
+test('a command the watcher has not read yet counts as making progress', (t) => {
+  const w = world(t);
+  writeProc(w.proc, [harness, check(100)]);
+  minutes(w, 40);
+  assert.equal(waiting(w).length, 1);
+  assert.deepEqual(listed(w), []);
+});
+
+/**
+ * Holds a file's flock, as a test run holds its ticket or lock file, until
+ * the test ends; resolves, once it is held, with the pid of the flock
+ * process that holds it, as /proc/locks names it. --no-fork: flock runs
+ * sleep in its own process, so the holder is that one process, and the
+ * lock goes when the test ends it.
+ */
+async function holdFlock(t: Cleanup & { after: (fn: () => Promise<void>) => void }, file: string): Promise<number> {
+  const child = spawn('flock', ['--no-fork', file, 'sleep', '600'], { stdio: 'ignore' });
+  const exited = new Promise<void>((done) => child.once('exit', () => done()));
+  t.after(async () => {
+    child.kill();
+    await exited;
+  });
+  await waitFor(`the flock on ${file}`, () => flockHeld(file));
+  return child.pid!;
+}
+
+/** A ticket in the queue: its file, written, and held by a live runner unless `dead`; the holder's pid, or 0. */
+async function ticket(t: Cleanup, dir: string, pid: number, w: object, dead = false): Promise<number> {
+  const file = join(dir, ticketName(pid));
+  writeFileSync(file, JSON.stringify({ pid, ...w }));
+  return dead ? 0 : holdFlock(t, file);
+}
+
+/**
+ * npm run check → node test/run.ts → the flock that holds its ticket
+ * (ticket 1003), in the fake /proc. `holder` is the real flock process
+ * that holds it: a ticket is the command's place in line only while a
+ * process of its tree holds the ticket's lock.
+ */
+const queuedTree = (lock: string, cpu: number, holder: number): Proc[] => [harness, check(cpu),
+  { pid: 1002, ppid: COMMAND, args: ['node', 'test/run.ts'], stdin: '/dev/null', startTicks: 900_010, cpu: 30 },
+  { pid: holder, ppid: 1002, args: ['flock', '-n', '-E', '75', join(lock, ticketName(1003)), '-c', 'echo held; exec cat'], stdin: 'pipe:[9]', startTicks: 900_020, cpu: 0 }];
+
+test('a session in the test queue is waiting for a test run, with the runs still waiting ahead of it', async (t) => {
+  const w = world(t);
+  const lock = tempDir(t);
+  const arrived = nowMs() - 42 * 60_000;
+  // Three earlier runs that still wait, one whose runner is gone (its ticket's lock is free), and one later.
+  for (const [n, at] of [arrived - 3000, arrived - 2000, arrived - 1000].entries()) await ticket(t, lock, 5000 + n, { arrived: at, e2e: true, e2eRuns: 2 });
+  await ticket(t, lock, 5003, { arrived: arrived - 500, e2e: true, e2eRuns: 2 }, true);
+  await ticket(t, lock, 5004, { arrived: arrived + 1000, e2e: true, e2eRuns: 2 });
+  const holder = await ticket(t, lock, 1003, { arrived, e2e: true, e2eRuns: 2 });
+  // The runner checks the machine every few seconds: it uses CPU time.
+  const queued = (cpu: number) => writeProc(w.proc, queuedTree(lock, cpu, holder));
+  queued(100);
+  assert.deepEqual(queuePlace(processTable(w.proc)!, COMMAND), { ahead: 3, arrived });
+  watch(w);
+  minutes(w, 20);
+  queued(110);
+  watch(w);
+  minutes(w, 20);
+  queued(120);
+  watch(w);
+  const [wt] = waiting(w);
+  assert.equal(wt?.text, 'waiting for a test run: 3 runs ahead, 1h 22m so far');
+  assert.deepEqual(listed(w), []);
+  assert.match(attentionText(w.c), /\n {3}waiting for a test run: 3 runs ahead, 1h 22m so far\n/);
+  // A run of unit files only passes the earlier runs that the end-to-end limit holds: two runs with end-to-end files are in progress.
+  writeFileSync(join(lock, ticketName(1003)), JSON.stringify({ pid: 1003, arrived, e2e: false, e2eRuns: 2 }));
+  for (const n of [1, 2]) {
+    const file = join(lock, `callboard-test-run-${6000 + n}.lock`);
+    writeFileSync(file, JSON.stringify({ pid: 6000 + n, started: arrived, e2e: true }));
+    await holdFlock(t, file);
+  }
+  assert.match(waiting(w)[0]!.text, /^waiting for a test run: next in line, /);
+  writeFileSync(join(lock, ticketName(1003)), JSON.stringify({ pid: 1003, arrived, e2e: true, e2eRuns: 2 }));
+  assert.match(waiting(w)[0]!.text, /^waiting for a test run: 3 runs ahead, /, 'a run with end-to-end files passes nobody');
+  // Next in line once the runs ahead have gone.
+  for (let n = 0; n < 3; n++) rmSync(join(lock, ticketName(5000 + n)));
+  assert.match(waiting(w)[0]!.text, /^waiting for a test run: next in line, /);
+  // Admitted: the ticket is gone, and the run is a command that makes progress.
+  writeProc(w.proc, [harness, check(400)]);
+  watch(w);
+  assert.match(waiting(w)[0]!.text, /^waiting on background work: npm run check, /);
+});
+
+test('the runs ahead are counted as the runner counts them: an older runner\'s slot is a run, a slot a run of this runner holds is not another', async (t) => {
+  const lock = tempDir(t);
+  const proc = join(tempDir(t), 'proc');
+  const arrived = nowMs();
+  /**
+   * Callboard's count, and the runner's own (test/admission.ts), for the run
+   * waiting with ticket 1003. Callboard's is taken with no flock command on
+   * the PATH: it reads /proc/locks, and never tries a lock, which could take
+   * a new ticket's lock before its runner does.
+   */
+  const counts = () => {
+    const me = { pid: 1003, arrived, e2e: false, e2eRuns: 1 };
+    const path = process.env['PATH'];
+    process.env['PATH'] = noFlock;
+    let view: number | undefined;
+    try {
+      view = queuePlace(processTable(proc)!, COMMAND)?.ahead;
+    } finally {
+      process.env['PATH'] = path;
+    }
+    return [view, queue(me, waiters(lock, false), inProgress(lock, DEFAULT, false)).ahead];
+  };
+  const noFlock = tempDir(t);
+  writeProc(proc, queuedTree(lock, 100, await ticket(t, lock, 1003, { arrived, e2e: false, e2eRuns: 1 })));
+  // An earlier run with end-to-end files, limited to one such run at once.
+  await ticket(t, lock, 5000, { arrived: arrived - 1000, e2e: true, e2eRuns: 1 });
+  assert.deepEqual(counts(), [1, 1], 'nothing runs: it goes first');
+  // An older runner holds slot 1 (it writes no pid): a run with end-to-end files, so the limit holds the earlier run, and this unit run passes it.
+  const slot = join(lock, 'callboard-test-slot-1.lock');
+  writeFileSync(slot, '');
+  await holdFlock(t, slot);
+  assert.deepEqual(counts(), [0, 0]);
+  // With a limit of two, one run is not enough to hold it.
+  writeFileSync(join(lock, ticketName(5000)), JSON.stringify({ pid: 5000, arrived: arrived - 1000, e2e: true, e2eRuns: 2 }));
+  assert.deepEqual(counts(), [1, 1]);
+  // A run of this runner that also holds slot 2, with its pid written in it, counts once: two runs, and the limit holds the earlier one.
+  const runFile = join(lock, 'callboard-test-run-7000.lock');
+  writeFileSync(runFile, JSON.stringify({ pid: 7000, started: arrived, e2e: true }));
+  await holdFlock(t, runFile);
+  const slot2 = join(lock, 'callboard-test-slot-2.lock');
+  writeFileSync(slot2, '7000');
+  await holdFlock(t, slot2);
+  assert.deepEqual(counts(), [0, 0]);
+  writeFileSync(slot, '7000');
+  assert.deepEqual(counts(), [1, 1], 'both slots name the run: one run, which does not hold the earlier run at a limit of two');
+});
+
+test('a lock a test holds is free once that test ends: its one holder process is gone', async (t) => {
+  const file = join(tempDir(t), 'held.lock');
+  writeFileSync(file, '');
+  let holder = 0;
+  await t.test('holds it', async (s) => {
+    holder = await holdFlock(s, file);
+    assert.ok(heldInProcLocks()!(file));
+  });
+  assert.equal(flockHeld(file), false, 'nothing holds it, sleep included');
+  assert.equal(spawnSync('kill', ['-0', String(holder)]).status, 1, 'its holder has exited');
+});
+
+test('a command that names a ticket it does not hold waits for no test run: a leftover ticket, or another run\'s', async (t) => {
+  const w = world(t);
+  const lock = tempDir(t);
+  const arrived = nowMs();
+  // A leftover ticket, its lock free, that the command watches (tail -f on it).
+  await ticket(t, lock, 1003, { arrived, e2e: true, e2eRuns: 2 }, true);
+  const watching = (holder: number): Proc[] => [harness, check(100),
+    { pid: holder, ppid: COMMAND, args: ['tail', '-f', join(lock, ticketName(1003))], stdin: '/dev/null', startTicks: 900_010, cpu: 0 }];
+  writeProc(w.proc, watching(1002));
+  assert.equal(queuePlace(processTable(w.proc)!, COMMAND), null);
+  assert.match(waiting(w)[0]!.text, /^waiting on background work: npm run check, /, 'its ordinary label');
+  // Another run holds that ticket now: still not this command's place.
+  await holdFlock(t, join(lock, ticketName(1003)));
+  assert.equal(queuePlace(processTable(w.proc)!, COMMAND), null);
+  assert.match(waiting(w)[0]!.text, /^waiting on background work: npm run check, /);
+  // Its own runner's flock: its place, behind the other run (the same arrival, a lower pid).
+  const own = await ticket(t, lock, 1004, { arrived, e2e: true, e2eRuns: 2 });
+  writeProc(w.proc, [harness, check(100), { pid: own, ppid: COMMAND, args: ['flock', '-n', '-E', '75', join(lock, ticketName(1004)), '-c', 'echo held; exec cat'], stdin: 'pipe:[9]', startTicks: 900_010, cpu: 0 }]);
+  assert.deepEqual(queuePlace(processTable(w.proc)!, COMMAND), { ahead: 1, arrived });
+});
+
+test('/proc/locks shows the same held locks a try does, without taking one; a ticket or run file that is not an object does not stop the reading', async (t) => {
+  const dir = tempDir(t);
+  const free = join(dir, 'free.lock');
+  const taken = join(dir, 'taken.lock');
+  writeFileSync(free, '');
+  writeFileSync(taken, '');
+  await holdFlock(t, taken);
+  const seen = heldInProcLocks()!;
+  assert.deepEqual([seen(free), seen(taken), seen(join(dir, 'missing.lock'))], [false, true, false]);
+  assert.deepEqual([flockHeld(free), flockHeld(taken)], [false, true], 'a try agrees');
+  // Held, but JSON that names no place in line, and a run file that says nothing usable.
+  for (const [name, text] of [[ticketName(1), 'null'], [ticketName(2), '7'], ['callboard-test-run-3.lock', 'null']] as const) {
+    writeFileSync(join(dir, name), text);
+    await holdFlock(t, join(dir, name));
+  }
+  assert.equal(parseTicket('null'), null);
+  assert.deepEqual(waiters(dir, false), [], 'the runner skips them');
+  assert.deepEqual(waitersIn(dir, heldInProcLocks()!), []);
+  assert.deepEqual(runsIn(dir, heldInProcLocks()!), [{ pid: 0, started: 0, e2e: true }], 'a held run file is a run of unknown kind');
+  assert.equal(inProgress(dir, DEFAULT, false).length, 1);
+});
+
+test('past waiting-after, work still making progress is listed even when idle-after is longer', (t) => {
+  const w = world(t);
+  setSetting(w.db, 'waiting_after_min', '5');
+  let cpu = 100;
+  writeProc(w.proc, [harness, check(cpu)]);
+  watch(w);
+  for (let n = 0; n < 3; n++) {
+    minutes(w, 2);
+    cpu += 10;
+    writeProc(w.proc, [harness, check(cpu)]);
+    watch(w);
+  }
+  // 6 minutes: past waiting-after (5), well short of idle-after (30).
+  assert.deepEqual(waiting(w), []);
+  const [item] = listed(w);
+  assert.equal(item?.kind, 'idle');
+  assert.match(item!.text, /the session has waited on it longer than 5 min/);
+});
+
+test('a monitor whose command the tree shows counts once, with the latest progress of either: its event, or the command\'s CPU time', (t) => {
+  const w = world(t);
+  writeProc(w.proc, [harness, check(100)]);
+  watch(w);
+  // The harness started the command as a monitor; the watcher read its events from the session's records.
+  const at = (ms: number) => new Date(ms).toISOString();
+  const start = nowMs();
+  const record = (progress: number) => {
+    const work = { asked: {}, work: { 'mon-1': { kind: 'monitor', what: 'watch the check', command: 'npm run check', since: at(start), progress: at(progress), open: true } } };
+    run(w.db, "INSERT OR REPLACE INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (1, '/p/codex/sessions/rollout-thread-1.jsonl', 1, 0, ?, ?)", JSON.stringify({ work }), at(progress));
+  };
+  record(start);
+  // 31 minutes with no CPU time, but an event a minute ago: making progress.
+  minutes(w, 30);
+  record(nowMs());
+  minutes(w, 1);
+  watch(w);
+  const bg = idleBackground(procs(w), author(w.db))!;
+  assert.equal(bg.stale, undefined);
+  assert.equal(backgroundText(bg), 'waiting on background work: npm run check, 16m 40s', 'once, as the command');
+  assert.equal(waiting(w).length, 1);
+  // No event either for longer than idle-after: stale, quiet since that event.
+  minutes(w, 31);
+  watch(w);
+  assert.match(backgroundText(idleBackground(procs(w), author(w.db))!), /, no progress for 32m 00s$/);
+  assert.deepEqual(waiting(w), []);
+});

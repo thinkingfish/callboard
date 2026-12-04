@@ -8,7 +8,7 @@ import { ATTENTION_SECTIONS, attentionSection, bySection } from '../src/core/att
 import { ROOT } from './helpers.ts';
 
 test('the sections, in order, named for what they ask of you', () => {
-  assert.deepEqual(ATTENTION_SECTIONS.map((s) => s.heading), ['PR bodies to approve', 'Questions for you', 'Finished work to read', 'Something looks wrong', 'Housekeeping']);
+  assert.deepEqual(ATTENTION_SECTIONS.map((s) => s.heading), ['PR bodies to approve', 'Questions for you', 'Finished work to read', 'Something looks wrong', 'Housekeeping', 'Waiting on work they started']);
 });
 
 test('each kind of item goes under the section for what it asks of you', () => {
