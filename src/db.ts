@@ -1057,6 +1057,20 @@ export type DB = DatabaseSync;
 export function openDb(path: string): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
+  // A database that cannot be set up (a home made read-only) is closed
+  // here: a process that runs many commands (a test's) would otherwise keep
+  // it open, and its WAL with it.
+  try {
+    setUp(db);
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+  return db;
+}
+
+/** Brings an open database to the current schema. */
+function setUp(db: DB): void {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
@@ -1136,7 +1150,6 @@ export function openDb(path: string): DB {
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('publishes_since', ?)").run(now());
   // Handoffs sent before Callboard recorded receipts are not checked for one.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipts_since', ?)").run(now());
-  return db;
 }
 
 /**
@@ -1286,7 +1299,12 @@ export function openDbReadOnly(path: string): DB {
   if (!existsSync(path)) throw new Error(`no Callboard database at ${path}`);
   try {
     const db = new DatabaseSync(path, { readOnly: true });
-    db.prepare('SELECT 1 FROM settings LIMIT 1').get();
+    try {
+      db.prepare('SELECT 1 FROM settings LIMIT 1').get();
+    } catch (e) {
+      db.close();
+      throw e;
+    }
     return db;
   } catch (e) {
     if (existsSync(`${path}-wal`)) throw e;

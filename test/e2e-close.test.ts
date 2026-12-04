@@ -6,10 +6,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { atPrompt, AUTHOR_STD, REVIEWER_STD, basicInitiative, closePastGrace, openGate, rows, screen, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
+import { agentDid, atPrompt, AUTHOR_STD, REVIEWER_STD, basicInitiative, closePastGrace, openGate, rows, screen, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
 
 
-interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string; worktree_created: number | null }
+interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string; worktree_created: number | null; profile: string }
 const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHERE id = ?', id)[0]!;
 /**
  * close-grace in these tests. Long, so a session that does exit never runs
@@ -17,10 +17,20 @@ const part = (e: Env, id: string) => rows<P>(e, 'SELECT * FROM participants WHER
  */
 const GRACE = 300;
 
+/**
+ * Runs passes until a session has ended its first turn, on its briefing, and
+ * is running and idle at its prompt. Until it takes in that first prompt, a
+ * session just started reads as idle.
+ */
+async function idleAfterBriefing(e: Env, id: string, role: string): Promise<void> {
+  await e.tickUntil(`the ${role}'s first turn to end`, () => agentDid(part(e, id)?.profile ?? '', 'turn-end', { role }) > 0);
+  await e.tickUntil(`the ${role} running and idle`, () => part(e, id).status === 'running' && part(e, id).state === 'idle');
+  await waitForScreen(e, part(e, id).adapter_ref!, `the ${role} at its prompt`, atPrompt);
+}
+
 /** Runs passes until both roles are confirmed, running, and idle at their prompts. */
 async function idleBoth(e: Env, task: string): Promise<void> {
-  await e.tickUntil('both roles running and idle', () => rows<P>(e, "SELECT * FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
-  for (const r of ['author', 'reviewer']) await waitForScreen(e, part(e, `${task}.${r}`).adapter_ref!, `the ${r} at its prompt`, atPrompt);
+  for (const r of ['author', 'reviewer']) await idleAfterBriefing(e, `${task}.${r}`, r);
 }
 
 test('closing a converged task ends both sessions with /exit, removes clean merged worktrees, and keeps a dirty one', async (t) => {
@@ -251,8 +261,7 @@ async function convergedWithStubbornAuthor(e: Env): Promise<{ task: string; auth
   e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
   e.cb('assign', task, '--role', 'reviewer', '--agent', 'their-reviewer', '--harness', 'codex', '--profile', e.dir);
   e.cb('start', task);
-  await e.tickUntil('the author idle', () => part(e, `${task}.author`).state === 'idle');
-  await waitForScreen(e, part(e, `${task}.author`).adapter_ref!, 'the author at its prompt', atPrompt);
+  await idleAfterBriefing(e, `${task}.author`, 'author');
   e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/demo', '-m', 'Nothing actionable.');
   e.cb('config', 'set', 'close-grace', String(GRACE));
   return { task, author: { profile: prof, role: 'author', graceS: GRACE } };

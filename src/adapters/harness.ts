@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { LaunchCommand } from './types.ts';
+import type { LaunchCommand, Pace } from './types.ts';
 import { TEST_CLOCK, testClock } from '../clock.ts';
 import { briefingFilePrompt } from '../core/prompts.ts';
 import { inside } from '../paths.ts';
@@ -72,7 +72,11 @@ const SCRUB = [
   'FAKE_PROFILE',
 ];
 
-const DEFAULT_CLAUDE = join(homedir(), '.claude');
+/** The fake harness's pace (see Pace): short, as its screen and input need no time to settle. */
+export const FAKE_PACE: Pace = { settleMs: 100, pasteMs: 50 };
+
+/** Claude Code's default profile, for the home directory in effect now. */
+const defaultClaude = () => join(homedir(), '.claude');
 
 export function profileEnvVar(h: HarnessName): string {
   return h === 'claude' ? 'CLAUDE_CONFIG_DIR' : h === 'codex' ? 'CODEX_HOME' : 'FAKE_PROFILE';
@@ -86,7 +90,7 @@ export function profileEnvVar(h: HarnessName): string {
  */
 export function profileSelection(h: HarnessName, profile: string): { env: Record<string, string>; describe: string } {
   const p = resolve(profile);
-  if (h === 'claude' && p === DEFAULT_CLAUDE) {
+  if (h === 'claude' && p === defaultClaude()) {
     return { env: {}, describe: `${p} (Claude default: CLAUDE_CONFIG_DIR unset)` };
   }
   return { env: { [profileEnvVar(h)]: p }, describe: `${p} (${profileEnvVar(h)}=${p})` };
@@ -190,12 +194,14 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     return { argv, env, unset, cwd: spec.worktree };
   }
 
-  // Fake harness for tests: a scripted TUI stand-in.
+  // Fake harness for tests: a scripted TUI stand-in. It draws each screen
+  // whole and reads a paste and its Enter in order, so it needs none of the
+  // real harnesses' settle and paste waits.
   const fake = resolve(import.meta.dirname, '..', '..', 'test', 'fake-agent.ts');
   const argv = ['node', '--disable-warning=ExperimentalWarning', fake, '--launch', String(spec.launchId)];
   if (spec.sessionId) argv.push('--session-id', spec.sessionId);
   argv.push(briefing);
-  return { argv, env, unset, cwd: spec.worktree };
+  return { argv, env, unset, cwd: spec.worktree, pace: FAKE_PACE };
 }
 
 function codexPermission(mode: string): string[] {

@@ -430,16 +430,19 @@ async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise
   busy = true;
   mark('prompt', promptKind(prompt, typed));
   if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt }) + '\n');
-  hook('UserPromptSubmit', { prompt });
   log.push(`❯ ${prompt.split('\n')[0]}${prompt.includes('\n') ? ` [+${prompt.split('\n').length - 1} lines]` : ''}`);
   agentName ||= /(?:review-exchange|Callboard) name is ([\w.-]+)\./.exec(reads)?.[1] ?? '';
   branch ||= /Branch: (\S+) \(base/.exec(reads)?.[1] ?? '';
   taskId ||= /Callboard task (\S+) /.exec(reads)?.[1] ?? '';
-  // Below the busy line, an empty input box, as Claude Code keeps one while
-  // it works: otherwise the last ❯ line on the screen is the submitted
-  // prompt echoed above, which reads as a draft still in the input box when
-  // Callboard looks before this turn ends (a slow turn on a loaded machine).
+  // Busy from the moment the prompt is taken in, as Claude Code shows it,
+  // and before the prompt hook, which takes a while to run: until then the
+  // screen would show an idle prompt that a pass could type into. Below the
+  // busy line, an empty input box, as Claude Code keeps one while it works:
+  // otherwise the last ❯ line on the screen is the submitted prompt echoed
+  // above, which reads as a draft still in the input box when Callboard
+  // looks before this turn ends (a slow turn on a loaded machine).
   draw('✻ Working… (esc to interrupt)\n\n❯ ');
+  hook('UserPromptSubmit', { prompt });
   const rule = rules.find((r) => !r.used && new RegExp(r.match).test(reads));
   try {
     if (rule) {

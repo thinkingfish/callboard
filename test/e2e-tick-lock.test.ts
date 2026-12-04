@@ -73,6 +73,10 @@ test('callboard say goes through while a watcher runs, and a second watcher stil
   assert.match(e.cb('release', 'ops.1.worker', '--as', 'claude-lead'), /ops\.1\.worker released/);
 
   // close, which brings sessions up to date first, does so between passes without a word about it.
+  // The worker signals done before its turn ends, and close rightly refuses a
+  // session still working, so wait for the turn's end (its Stop hook is sent
+  // first), not for the watcher to take it in: close's own update reads it.
+  await waitFor('the worker to end its report turn', () => agentDid(prof, 'turn-end') === 2, { env: e });
   assert.doesNotMatch(e.cb('close', task), /not brought up to date/);
 
   // A second watcher waits for the first to exit, and refuses once its wait is over.

@@ -2,6 +2,16 @@
 // Workflow state (SQLite) refers to sessions only by adapter name + ref + tag,
 // so a different adapter can replace tmux without migrating that state.
 
+/**
+ * How long a harness's terminal UI takes, in real milliseconds: to show a
+ * screen that has stopped changing (Callboard looks twice, settleMs apart,
+ * before it types), and to take in a paste before the Enter that submits it.
+ */
+export interface Pace {
+  settleMs: number;
+  pasteMs: number;
+}
+
 export interface LaunchCommand {
   argv: string[];
   /** Variables to set. */
@@ -9,6 +19,8 @@ export interface LaunchCommand {
   /** Variables to remove from the inherited environment. */
   unset: string[];
   cwd: string;
+  /** The harness's own pace, when it differs from the adapter's default (DEFAULT_PACE in tmux.ts). */
+  pace?: Pace;
 }
 
 export interface SessionInfo {
@@ -24,6 +36,8 @@ export interface SessionInfo {
   rawScreen: string;
   /** The terminal's width in columns, when the adapter knows it. */
   width?: number;
+  /** The pace the session was launched with, when it has one of its own. */
+  pace?: Pace;
 }
 
 export interface DeliveryResult {
