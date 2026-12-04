@@ -19,7 +19,7 @@ import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
 import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, watchCommand, watcherHealth } from './gate.ts';
-import { bridgeVersion, OBSERVER } from './core/thread.ts';
+import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
@@ -289,7 +289,7 @@ export function attachOf(c: Ctx, participantId: string | null, who: string): Att
   const nothing = `so there is nothing to attach to`;
   if (t?.closed_at && !(p.adapter_ref && LIVE.includes(p.status))) return { command: null, note: `${name}'s session has ended (${p.status}), ${nothing}; ${t.id} is closed (${t.outcome})` };
   if (p.adapter_ref && LIVE.includes(p.status)) {
-    const info = c.adapter.inspect(p.adapter_ref);
+    const info = c.adapter.status(p.adapter_ref);
     const launch = q.latestLaunch(c.db, p.id);
     // Gone or exited since the watcher's last pass: the watcher records it as failed on its next one, and retry starts it again then.
     const after = t?.closed_at ? `${t.id} is closed (${t.outcome})` : `once Callboard records that on its next pass: callboard retry ${p.id}`;
@@ -888,11 +888,13 @@ function worktreeViews(c: Ctx, root: string, parts: RepoPart[], client: string |
   if (!existsSync(dir)) return [];
   const prefix = `${real(dir)}/`;
   const out: WorktreeView[] = [];
+  // Each participant's worktree resolved once, not once for every worktree listed.
+  const partPaths = parts.map((p) => real(p.worktree));
   for (const w of worktreeEntries(root)) {
     const path = real(w.path);
     if (!path.startsWith(prefix) && !w.path.startsWith(`${dir}/`)) continue;
     // An open task's session first, then the most recent one.
-    const owners = parts.filter((p) => real(p.worktree) === path);
+    const owners = parts.filter((_, i) => partPaths[i] === path);
     const p = owners.find((x) => !x.closed_at && x.status !== 'ended') ?? owners.at(-1) ?? null;
     if (client && p && p.client !== client) continue;
     const created = !p ? null : p.worktree_created === 1 ? 'callboard' : p.worktree_created === 0 ? 'before' : 'unknown';
@@ -1054,6 +1056,11 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
 
 /** Everything the console shows, narrowed to one client when asked. */
 export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
+  // Every view in the build reads each thread at most once.
+  return threadPass(() => build(c, o));
+}
+
+function build(c: Ctx, o: BoardOpts): Board {
   const inis = all<InitiativeRow>(c.db, "SELECT * FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at")
     .filter((i) => !o.client || i.client === o.client);
   // One look at the sessions' process trees serves the whole board: the session lines and the agents view.

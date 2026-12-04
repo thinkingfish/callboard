@@ -51,10 +51,11 @@ function gitOut(cwd: string, args: string[]): string | null {
  * counts only once the task is closed. The decision is mergedDecision.
  */
 export function mergedInto(db: DB, t: TaskRow): string | null {
-  const round = one<{ n: number; commit_sha: string }>(db, 'SELECT n, commit_sha FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', t.id);
+  // The latest round, placed by how many rounds were recorded (what a submission's rounds_before counts), not by its number: a round abandoned under its claim leaves a gap in the numbers.
+  const round = one<{ commit_sha: string; k: number }>(db, 'SELECT commit_sha, (SELECT COUNT(*) FROM rounds WHERE task_id = ?) AS k FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', t.id, t.id);
   const sub = q.latestSubmission(db, t.id);
   return mergedDecision({
-    round: round ? { n: round.n, commit: round.commit_sha } : null,
+    round: round ? { n: round.k, commit: round.commit_sha } : null,
     submission: sub ? { commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
     report: !!q.currentReport(db, t.id),
   }, t.base, {
