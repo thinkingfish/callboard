@@ -6,7 +6,8 @@
 // assign, so no session starts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { advance, basicInitiative, rows, setup, type Env } from './helpers.ts';
 
@@ -281,6 +282,13 @@ test('a tests delegate moves a covered task\'s next test run to the head of the 
   e.cb('initiative', 'add', 'other', '--client', 'beta', '--name', 'Initiative other', '--repo', e.repo);
   const mine = addTask(e, 'demo', 'feat/two', false);
   const theirs = addTask(e, 'other', 'feat/beta', false);
+  // Each task's sessions in a worktree of its own: a directory several tasks share belongs to the latest open one.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const id of [mine, theirs]) {
+    mkdirSync(join(e.dir, `wt-${id}`));
+    db.prepare('UPDATE participants SET worktree = ? WHERE task_id = ?').run(join(e.dir, `wt-${id}`), id);
+  }
+  db.close();
 
   assert.match(e.cbRaw({}, 'tests', 'first', mine, '--as', 'claude-lead').out, /claude-lead holds no tests delegation for demo\.2/);
   e.cb('delegate', 'add', 'claude-lead', '--what', 'tests', '--initiative', 'demo');
