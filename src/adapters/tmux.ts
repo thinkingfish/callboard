@@ -3,7 +3,20 @@
 // and answer in the native TUI.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import type { DeliveryResult, LaunchCommand, RuntimeAdapter, SessionInfo } from './types.ts';
+import type { DeliveryResult, LaunchCommand, Pace, RuntimeAdapter, SessionInfo } from './types.ts';
+
+/**
+ * The pace of Claude Code and Codex (see Pace): their screens redraw in
+ * pieces, and they take an Enter that comes too soon after a paste as part
+ * of it. A harness whose launch names a pace of its own (the fake harness)
+ * has it stamped on its session.
+ */
+export const DEFAULT_PACE: Pace = { settleMs: 800, pasteMs: 400 };
+
+/** A session option's value as a pace's milliseconds, or null when unset. */
+function paceMs(v: string | undefined): number | null {
+  return v && /^\d+$/.test(v) ? Number(v) : null;
+}
 
 /** The variable that names the tmux server Callboard uses; it overrides the tmux-server setting. */
 export const TMUX_SERVER_ENV = 'CALLBOARD_TMUX_SERVER';
@@ -195,6 +208,7 @@ export class TmuxAdapter implements RuntimeAdapter {
       // The session was just created under this exact name, so a bare target is safe here.
       ';', 'set-option', '-t', ref, 'remain-on-exit', 'on',
       ';', 'set-option', '-t', ref, '@callboard_launch', String(launchId),
+      ...(cmd.pace ? [';', 'set-option', '-t', ref, '@callboard_settle_ms', String(cmd.pace.settleMs), ';', 'set-option', '-t', ref, '@callboard_paste_ms', String(cmd.pace.pasteMs)] : []),
     ]);
     this.tmux(respawnArgs(ref, cmd));
   }
@@ -204,12 +218,14 @@ export class TmuxAdapter implements RuntimeAdapter {
     try {
       line = this.tmux([
         'display-message', '-p', '-t', `=${ref}:`,
-        '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_width}',
+        '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_width}\t#{@callboard_settle_ms}\t#{@callboard_paste_ms}',
       ]).trim();
     } catch {
       return null;
     }
-    const [created, launch, dead, status, width] = line.split('\t');
+    const [created, launch, dead, status, width, settleMs, pasteMs] = line.split('\t');
+    const settle = paceMs(settleMs);
+    const paste = paceMs(pasteMs);
     // tmux 3.6 answers a target that matches no session, while its server runs, with empty fields and status 0:
     // a session has a creation time, so without one there is no session.
     if (!created) return null;
@@ -230,6 +246,7 @@ export class TmuxAdapter implements RuntimeAdapter {
       screen,
       rawScreen: raw,
       ...(width && Number(width) > 0 ? { width: Number(width) } : {}),
+      ...(settle !== null && paste !== null ? { pace: { settleMs: settle, pasteMs: paste } } : {}),
     };
   }
 
@@ -250,7 +267,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     if (!a) return { idle: false, why: 'session not found', info: null };
     const first = this.screenLooksIdle(a);
     if (!first.idle) return { ...first, info: a };
-    sleepMs(800);
+    sleepMs((a.pace ?? DEFAULT_PACE).settleMs);
     const b = this.inspect(ref);
     if (!b || b.tag !== a.tag) return { idle: false, why: 'session changed', info: b };
     if (b.screen !== a.screen) return { idle: false, why: 'screen still changing', info: b };
@@ -263,12 +280,21 @@ export class TmuxAdapter implements RuntimeAdapter {
       this.tmux(['load-buffer', '-b', buf, '-'], text);
       // -p: bracketed paste, so newlines do not submit early.
       this.tmux(['paste-buffer', '-p', '-d', '-b', buf, '-t', `=${ref}:`]);
-      sleepMs(400);
+      sleepMs(this.pasteMs(ref));
       this.tmux(['send-keys', '-t', `=${ref}:`, 'Enter']);
       return { accepted: true, detail: 'pasted and submitted' };
     } catch (e) {
       this.spawn(['delete-buffer', '-b', buf]);
       return { accepted: false, detail: (e as Error).message.split('\n')[0] ?? 'tmux error' };
+    }
+  }
+
+  /** How long to let a paste into this session land before its Enter: its own pace, or the default. */
+  private pasteMs(ref: string): number {
+    try {
+      return paceMs(this.tmux(['display-message', '-p', '-t', `=${ref}:`, '#{@callboard_paste_ms}']).trim()) ?? DEFAULT_PACE.pasteMs;
+    } catch {
+      return DEFAULT_PACE.pasteMs;
     }
   }
 

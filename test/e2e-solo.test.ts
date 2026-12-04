@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, atPrompt, basicInitiative, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
+import { ROOT, agentDid, atPrompt, basicInitiative, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
@@ -190,6 +190,8 @@ test('a solo worker asks, gets the answer, then finishes; ack clears the item', 
   assert.match(e.cb('ack', task, '--report', 'R1'), /ops\.1: report R1 acknowledged; the task stays open until: callboard close ops\.1/);
   assert.match(e.cb('ack', task), /report R1 was already acknowledged at \d\d:\d\d by callboard ack/);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
+  // close types /exit only into a session at rest: the worker's turn that signalled done has ended.
+  await waitFor('the worker to end its turn on the answer', () => agentDid(prof, 'turn-end', { role: 'worker', detail: 'answered your question' }) === 1, { env: e });
   assert.match(e.cb('close', '--all', '--yes'), /ops\.1 {2}Refresh skills: finished \(report R1\)[\s\S]*ops\.1 closed as finished/);
 });
 

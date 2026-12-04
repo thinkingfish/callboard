@@ -43,7 +43,13 @@ text. Change it here, not in a harness-specific copy.
   names it exactly (`kill-session -t =<name>`); a test of cleanup runs
   against a scratch default server (`test/e2e-cleanup.test.ts`). A test that
   would wait for a Callboard timer (close-grace, idle-after, a timeout)
-  calls `advance(e, ms)` from `test/helpers.ts` instead. A test that
+  calls `advance(e, ms)` from `test/helpers.ts` instead. The Callboard
+  commands a test runs with `e.cb` and its kin run in the test's own
+  process, against that test's environment (`test/inprocess.ts`); only
+  `watch`, `console`, `notify-run`, and `lanes run` are spawned, and a test
+  that checks the binary itself spawns it (`cbAsync`, `spawn(BIN)`).
+  `CALLBOARD_TEST_SPAWN=1` spawns every command, and
+  `CALLBOARD_TEST_PROFILE=<file>` writes where each test's time went. A test that
   waits for a real process waits for what happened, with `waitFor` or
   `e.tickUntil` (a generous budget, stretched on a busy machine), on a
   fake-agent marker (`agentDid`) or a database row where one exists;
@@ -65,6 +71,8 @@ text. Change it here, not in a harness-specific copy.
   and attention. `src/cli.ts` holds the commands.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes.
+  `test/inprocess.ts` runs a Callboard command through the CLI's `main()`
+  in the test's process, for the end-to-end tests and the simulator.
   `test/run.ts` is the runner behind `npm test`; `test/tmux-server.ts`
   names, kills, and checks each test environment's tmux server, and says
   which tags a test home may take and which sessions a run may kill.

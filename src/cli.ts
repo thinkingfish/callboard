@@ -542,7 +542,7 @@ function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment:
   let body: string | null = null;
   if (a.values.body !== undefined) {
     try {
-      body = a.values.body === '-' ? readFileSync(0, 'utf8') : readFileSync(a.values.body, 'utf8');
+      body = a.values.body === '-' ? stdinText() : readFileSync(a.values.body, 'utf8');
     } catch (e) {
       die(`cannot read the body from ${a.values.body === '-' ? 'stdin' : a.values.body}: ${(e as Error).message}`);
     }
@@ -560,18 +560,39 @@ function idNum(s: string | undefined, prefix: string): number {
 }
 
 /**
- * What a command runs against. The CLI uses the defaults; the deterministic
- * simulator (test/sim/) runs commands in its own process and passes its
- * simulated runtime, a hook's input, and its open database.
+ * What a command runs against. The CLI uses the defaults. Tests run commands
+ * in their own process (test/inprocess.ts): the deterministic simulator
+ * (test/sim/) passes its simulated runtime and its open database, and both
+ * it and the end-to-end tests pass the command's standard input and collect
+ * the databases it opens, to close them once it returns.
  */
 export interface CliIo {
   adapter?: TmuxAdapter;
-  /** Standard input, for hook. */
+  /** Standard input, all of it; when given, standard input is not a terminal. */
   stdin?: string;
   db?: DB;
+  /** When given, every database the command opens is added here, for its caller to close. */
+  opened?: DB[];
 }
 
 let io: CliIo = {};
+
+/** Opens the database read-write for this command, adding it to io.opened when the caller collects them. */
+function openOwn(): DB {
+  const own = openDb(dbPath());
+  io.opened?.push(own);
+  return own;
+}
+
+/** All of standard input. */
+function stdinText(): string {
+  return io.stdin ?? readFileSync(0, 'utf8');
+}
+
+/** Whether standard input is a terminal the developer can answer at. */
+function stdinIsTerminal(): boolean {
+  return io.stdin === undefined && Boolean(process.stdin.isTTY);
+}
 
 function ctx(db: DB): Ctx {
   // Read for each use: the watcher keeps this context for every pass. An
@@ -826,7 +847,7 @@ function hookCommand(argv: string[]): void {
     if (harness === 'codex') {
       payload = JSON.parse(a.positionals[a.positionals.length - 1] ?? '{}');
     } else {
-      payload = JSON.parse((io.stdin ?? readFileSync(0, 'utf8')) || '{}');
+      payload = JSON.parse(stdinText() || '{}');
     }
     let event: string, session: unknown;
     let prompts: string[] = [];
@@ -1268,7 +1289,7 @@ export function laneGate(argv: string[]): string[] {
     return argv;
   }
   if (spec.scope === 'none') return argv;
-  const db = openDb(dbPath());
+  const db = openOwn();
   const who = resolveCaller(db);
   if (who.kind !== 'agent') return argv;
   if (who.problem || !who.client) refuseAgent(who, argv, 'read', `${shown}: ${who.problem}`);
@@ -1329,7 +1350,7 @@ function delegateGate(argv: string[]): string[] {
     return argv;
   }
   if (as.length > 1 || !as[0]) die('--as names one agent');
-  const db = openDb(dbPath());
+  const db = openOwn();
   const r = checkDelegated(ctx(db), rest, as[0]);
   if ('refuse' in r) die(r.refuse);
   acting = r;
@@ -1343,7 +1364,7 @@ function delegateGate(argv: string[]): string[] {
  */
 function agentDelegateGate(caller: Agent, argv: string[], shown: string): string[] {
   const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${caller.task} "<what you need and why>" instead`;
-  const db = openDb(dbPath());
+  const db = openOwn();
   const who = resolveCaller(db);
   const part = q.participant(db, caller.participant);
   // A session Callboard does not know, or whose task is closed, holds no delegation: the plain refusal, as before delegations.
@@ -1395,7 +1416,7 @@ function noInitiative(db: DB, id: string): never {
 /** Reads a brief, or what names it: from the file, or from stdin when the file is -. */
 function readBrief(file: string, what = 'the brief'): string {
   try {
-    return file === '-' ? io.stdin ?? readFileSync(0, 'utf8') : readFileSync(file, 'utf8');
+    return file === '-' ? stdinText() : readFileSync(file, 'utf8');
   } catch (e) {
     die(`cannot read ${what} from ${file === '-' ? 'stdin' : file}: ${(e as Error).message}`);
   }
@@ -2051,7 +2072,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     const a = parseArgs({ args: rest, options: { launch: { type: 'string' } }, allowPositionals: true, strict: false });
     let stdin = '';
     try {
-      stdin = io.stdin ?? readFileSync(0, 'utf8');
+      stdin = stdinText();
     } catch {
       /* no input */
     }
@@ -2135,7 +2156,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     if (!a.values.task || !a.values.file) die('handoff-note needs --task and --file <note>');
     let text: string;
     try {
-      text = a.values.file === '-' ? (io.stdin ?? readFileSync(0, 'utf8')) : readFileSync(a.values.file, 'utf8');
+      text = a.values.file === '-' ? stdinText() : readFileSync(a.values.file, 'utf8');
     } catch (e) {
       die(`cannot read the note: ${(e as Error).message}`);
     }
@@ -2161,6 +2182,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     } catch (e) {
       die(`cannot read Callboard's database to check for private names: ${(e as Error).message}`);
     }
+    io.opened?.push(rdb);
     const t = q.task(rdb, a.values.task);
     if (!t) die(`no task ${a.values.task}`);
     const r = privateCheck(rdb, t, process.cwd(), (a.values.file ?? []).map((f) => resolve(f)));
@@ -2236,7 +2258,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     return writerSignal(argv);
   }
 
-  const db = io.db ?? openDb(dbPath());
+  const db = io.db ?? openOwn();
   const c = ctx(db);
   const say = (s: string) => process.stdout.write(`${s}\n`);
 
@@ -2857,7 +2879,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           }
           let question = words.join(' ');
           if (b.values.file !== undefined) {
-            question = b.values.file === '-' ? readFileSync(0, 'utf8') : readFileSync(b.values.file, 'utf8');
+            question = b.values.file === '-' ? stdinText() : readFileSync(b.values.file, 'utf8');
           }
           say(consult(db, ref, question));
         } catch (e) {
@@ -2891,7 +2913,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         if (sub === 'ask') {
           let text = a.positionals.join(' ');
-          if (a.values.file !== undefined) text = a.values.file === '-' ? readFileSync(0, 'utf8') : readFileSync(a.values.file, 'utf8');
+          if (a.values.file !== undefined) text = a.values.file === '-' ? stdinText() : readFileSync(a.values.file, 'utf8');
           say(requestDocs(db, pick('writer ask'), text));
           return;
         }
@@ -3292,7 +3314,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           for (const r of closeRefusals(c, t, { force: o.force })) say(`    refused if closed now: ${r}`);
         }
         if (!a.values.yes) {
-          if (!process.stdin.isTTY) die('close --all needs --yes when no terminal is attached; nothing was closed');
+          if (!stdinIsTerminal()) die('close --all needs --yes when no terminal is attached; nothing was closed');
           process.stdout.write(`Close ${todo.length === 1 ? 'this task' : `these ${todo.length} tasks`}? [y/N] `);
           const answer = stdinLines()();
           if (!/^\s*y(es)?\s*$/i.test(answer ?? '')) die('not confirmed; nothing was closed');
