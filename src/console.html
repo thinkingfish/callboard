@@ -4814,6 +4814,16 @@ function applyBoard(board) {
   setConn('live');
   // The banner's word on the board's age holds only for a board without an error.
   if (S.build) applyState(S.build);
+  // A board that could not be built is only its error, which the empty panes say: the rest needs a whole board.
+  if (board.error) {
+    renderTabs();
+    renderDelegatedBar();
+    if (holds($('panes'))) heldBoard = true;
+    else renderPanes();
+    renderStatus();
+    if (S.cmd === null) renderCmd();
+    return;
+  }
   // A quiet workstream you opened folds again once it is busy and then quiet again.
   const open = P.open.filter((id) => { const st = stream(id); return !st || st.quiet; });
   const openRepos = P.openRepos.filter((k) => { const r = repo(k); return !r || r.quiet; });

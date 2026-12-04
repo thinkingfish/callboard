@@ -63,11 +63,14 @@ build cheaper. callboard.88 does that.
   A board job carries a copy of the cache, and its answer lists the sections
   that are missing or stale. The main thread then fetches them as before.
 - `src/console.ts` now has `build()`, `refresh()`, and `fresh()` instead of
-  `current()`. Only one build runs at a time. `refresh()` starts a build when
-  a page or request is waiting and the board is out of date. When a build
-  finishes, `refresh()` runs again. If `data_version` moved or the console
-  was marked dirty while the build ran, that second call starts exactly one
-  more build. A failed build is retried under the same rules (on a change,
+  `current()`. The console counts the changes it has seen (`changes`): each
+  move of `data_version`, and each action, typed message, pull request
+  fetch, or worker stop. A build covers the count when it started, and the
+  board records the count its build covered. Only one build runs at a time.
+  `refresh()` starts a build when a page or request is waiting and changes
+  were seen after the last build started (or 10 s have passed). When a build
+  finishes, `refresh()` runs again, so changes made during the build start
+  exactly one more build. A failed build is retried under the same rules (on a change,
   or after 10 s), not right away, so a build that always fails does not
   spin. If the worker stops, the console waits 1 s before starting a new
   one. Each stop in a row doubles the wait, up to 60 s.
@@ -76,22 +79,32 @@ build cheaper. callboard.88 does that.
   failed build, and why a worker stopped (shown for 60 s). `staleText()` in
   `src/console.html` turns the event into a banner. The banner does not dim
   the board, because an old board is still correct as far as it goes. A
-  board that is itself an error now shows the error in the empty panes
-  (`panesNow` returns none). Before this change, `applyBoard` threw on such
-  a board.
+  board that is itself an error now shows the error in the empty panes:
+  `panesNow` returns none, and `applyBoard` returns early, before any step
+  that needs a whole board (such as the saved open workstreams and
+  repositories). Before this change, `applyBoard` threw on such a board.
+  The first revision fixed only `panesNow`, so a returning viewer with saved
+  open workstreams still hit the error (found in review round 2).
 - `/api/usage` runs in the usage worker with a 20 s deadline on Callboard's
   clock, which the console checks every second. When the deadline passes,
   the request answers 504 and the worker is replaced. A synchronous SQLite
   read cannot be interrupted, so replacing the worker stops the next read
   from waiting behind the slow one.
-- `GET /api/board` is used by scripts and tests, not by the page. It waits,
-  without blocking the event loop, for a board that covers every change made
-  before the request, for at most 15 s. This keeps the existing tests, which
-  read the board right after an action, correct.
+- `GET /api/board` is used by scripts and tests, not by the page. It
+  answers with a board that covers every change seen when the request came,
+  and joins the build that runs if that build covers them. It waits without
+  blocking the event loop. If the covering build fails, or none finishes
+  within 15 s, it answers 503 and says why. This keeps the existing tests,
+  which read the board right after an action, correct. The first revision
+  compared against the version a build saw when it started. A request made
+  while that build ran then got the board from before the action (found in
+  review round 2).
 - Test hook: with `CALLBOARD_TEST_WORKER_GATE=<dir>` set, and only for a
   home inside a test run, each job waits until `<dir>/<role>` exists, then
   appends a line to `<role>.passed`. The file `<role>.waiting` is present
   while the job waits, and the file `<role>.exit` makes the worker exit.
+  While `<role>.held` exists, a job that has its answer waits before sending
+  it.
   This follows the fake agent's gates and markers, so no test sleeps.
 
 ## Outcome
@@ -100,9 +113,13 @@ Open: the implementation is under review.
 
 The end-to-end test in `test/e2e-console.test.ts` ("a board build that does
 not finish holds up no request") holds the board worker at its gate and
-covers criteria 1 to 6. It checks criterion 3 as no more than three builds
-after the gate opens, following four changes. A queue of builds would have
-made at least five. `test/console-page.test.ts` checks the banner's
+covers criteria 1 to 6. For criterion 3 it holds a build after it has its
+answer, makes three changes, and checks that exactly one more build follows
+and shows the last of them. The first revision checked this across a worker
+restart, so it would have passed even if changes made during a build were
+dropped (found in review round 2). The test also checks that
+`GET /api/board` joins a build that covers the request, and answers 503
+when no build covers it in time. `test/console-page.test.ts` checks the banner's
 wording. The fix has not been measured on the loaded machine where the
 problem was reported.
 

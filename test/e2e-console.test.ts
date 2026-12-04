@@ -217,6 +217,7 @@ test('a board build that does not finish holds up no request: the page, the usag
   mkdirSync(gates);
   const gate = (name: string) => join(gates, name);
   const passed = (role: string) => (existsSync(gate(`${role}.passed`)) ? readFileSync(gate(`${role}.passed`), 'utf8').split('\n').filter(Boolean).length : 0);
+  const titleOf = (b: Board) => b.tasks.find((x) => x.id === 'demo.2')?.title;
   writeFileSync(gate('board'), '');
   writeFileSync(gate('usage'), '');
   const c = await startConsoleWith(e, { [WORKER_GATE]: gates }, 'console');
@@ -237,10 +238,6 @@ test('a board build that does not finish holds up no request: the page, the usag
   assert.equal((JSON.parse(usage.body) as { ok: boolean }).ok, true);
   const add = await prompt('task add', action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=while-held', '--template=fakepair', '--title=Added while the board was held']));
   assert.equal(add.ok, true, add.output);
-  // Each change while the build is held makes one more build after it, not one each.
-  for (const title of ['First retitle', 'Second retitle', 'Third retitle']) {
-    assert.equal((await prompt('task title', action(c, 'task', ['title', 'demo.2', title]))).ok, true);
-  }
   // The action's command exited, and the console reaped it.
   await waitFor('no unreaped children of the console', () => zombies(c.proc.pid!).length === 0, { env: e });
   assert.equal(sse.boards.length, shown, 'no board came while the build was held');
@@ -251,30 +248,57 @@ test('a board build that does not finish holds up no request: the page, the usag
   assert.ok(slow.age !== null && slow.age >= 5, JSON.stringify(slow));
   assert.equal(slow.error, null);
 
-  // The worker stops: the console says so and starts another, which waits at the gate too.
+  // The worker stops: the console says so and starts another, whose build covers the task added and waits at the gate too.
   writeFileSync(gate('board.exit'), '');
   const stopped = await waitFor('a state that says the worker stopped', () => sse.states.find((s) => s.restarted !== null), { env: e });
   assert.match(stopped.restarted!, /exited with code 3/);
   await waitFor('the new board worker waiting at its gate', () => existsSync(gate('board.waiting')), { env: e });
-  const before = passed('board');
 
-  // Open the gate: the board catches up, with no build left queued behind it.
+  // GET /api/board joins the build that covers the added task, rather than answering with the board from before it.
+  const joined = http(c, 'GET', '/api/board');
   writeFileSync(gate('board'), '');
-  await sse.until((b) => b.tasks.some((x) => x.id === 'demo.2' && x.title === 'Third retitle'), 'the task added while the build was held, with its last title');
+  const current = await prompt('the board request', joined);
+  assert.equal(current.status, 200, current.body);
+  assert.equal(titleOf(JSON.parse(current.body) as Board), 'Added while the board was held');
+  await sse.until((b) => titleOf(b) === 'Added while the board was held', 'the task added while the build was held');
+
+  // A request whose changes no build covers in time says so, rather than answering with an older board.
+  rmSync(gate('board'));
+  assert.equal((await prompt('task title', action(c, 'task', ['title', 'demo.2', 'Retitled while held']))).ok, true);
+  let late: Res | null = null;
+  void http(c, 'GET', '/api/board').then((r) => (late = r));
+  await waitFor('the board request past its deadline', () => {
+    if (!late) advance(e, 16_000);
+    return late;
+  }, { env: e });
+  assert.equal(late!.status, 503, late!.body);
+  assert.match((JSON.parse(late!.body) as { error: string }).error, /^the board does not show yet what changed before this request: no build covering it finished within 15s$/);
+  writeFileSync(gate('board'), '');
+  await sse.until((b) => titleOf(b) === 'Retitled while held', 'the title set while the build was held');
   await waitFor('a state with no build running', () => {
     const s = sse.states.at(-1);
     return s && s.building === null && s.error === null;
   }, { env: e });
-  assert.ok(passed('board') - before <= 3, `builds after the gate opened: ${passed('board') - before}`);
-  const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as Board;
-  assert.equal(board.tasks.find((x) => x.id === 'demo.2')?.title, 'Third retitle');
+
+  // Changes while a build that already has its answer is held: once it answers, one more build follows, with the last of them.
+  writeFileSync(gate('board.held'), '');
+  advance(e, 11_000);
+  await waitFor('a board build holding its answer', () => existsSync(gate('board.held.waiting')), { env: e });
+  const before = passed('board');
+  for (const title of ['First retitle', 'Second retitle', 'Third retitle']) {
+    assert.equal((await prompt('task title', action(c, 'task', ['title', 'demo.2', title]))).ok, true);
+  }
+  rmSync(gate('board.held'));
+  await sse.until((b) => titleOf(b) === 'Third retitle', 'the last title set while the answer was held');
+  assert.equal(passed('board') - before, 1, 'one build after the held one, not one for each change');
+  assert.ok(!sse.boards.some((b) => titleOf(b) === 'First retitle' || titleOf(b) === 'Second retitle'), 'no build ran for the titles in between');
 
   // A usage read that takes too long answers with an error, and the next one is served by a new worker.
   rmSync(gate('usage'));
-  const late = http(c, 'GET', '/api/usage?rows=task&since=all');
+  const slowUsage = http(c, 'GET', '/api/usage?rows=task&since=all');
   await waitFor('a usage read waiting at its gate', () => existsSync(gate('usage.waiting')), { env: e });
   advance(e, 21_000);
-  const timedOut = await prompt('the usage read past its deadline', late);
+  const timedOut = await prompt('the usage read past its deadline', slowUsage);
   assert.equal(timedOut.status, 504, timedOut.body);
   assert.match((JSON.parse(timedOut.body) as { error: string }).error, /reading the usage took longer than 20s, so Callboard stopped it: choose a shorter range or fewer dimensions/);
   writeFileSync(gate('usage'), '');

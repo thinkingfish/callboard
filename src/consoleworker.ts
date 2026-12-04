@@ -19,6 +19,8 @@
 // exists, with <dir>/<role>.waiting there while it waits, and adds a line
 // to <dir>/<role>.passed as it goes on. A worker that finds
 // <dir>/<role>.exit while it waits removes it and exits, as a crash would.
+// While <dir>/<role>.held exists, a job that has its answer waits before
+// it sends it, with <dir>/<role>.held.waiting there.
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -171,6 +173,19 @@ function gate(role: WorkerRole): void {
   appendFileSync(at(`${role}.passed`), 'passed\n');
 }
 
+/** Waits while the test holds this role's answers (<dir>/<role>.held), if a test set a gate. */
+function hold(role: WorkerRole): void {
+  const dir = process.env[WORKER_GATE];
+  const home = process.env['CALLBOARD_HOME'] ?? '';
+  if (!dir || !home || !insideTestRoot(home)) return;
+  const sleep = new Int32Array(new SharedArrayBuffer(4));
+  while (existsSync(join(dir, `${role}.held`))) {
+    writeFileSync(join(dir, `${role}.held.waiting`), '');
+    Atomics.wait(sleep, 0, 0, 50);
+  }
+  rmSync(join(dir, `${role}.held.waiting`), { force: true });
+}
+
 function buildIn(c: Ctx, client: string | null, prs: PrSnapshot): BoardDone {
   const cache = new Map(prs.entries);
   const wants = new Map<string, PrWant>();
@@ -203,6 +218,7 @@ function serve(role: WorkerRole, path: string): void {
     try {
       gate(role);
       const value = m.job.kind === 'board' ? buildIn(c, m.job.client, m.job.prs) : usageReport(db, m.job.query);
+      hold(role);
       parentPort!.postMessage({ id: m.id, ok: true, value });
     } catch (e) {
       parentPort!.postMessage({ id: m.id, ok: false, error: (e as Error).message.split('\n')[0] || 'failed' });

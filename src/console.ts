@@ -535,7 +535,14 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   let ghMissing = false;
   type Section = keyof RepoPrs;
   const prCache = new Map<string, PrEntry>();
-  let dirty = true;
+  /**
+   * Changes the console has seen: each commit by another connection (when
+   * data_version moves), and each thing it did or heard of itself (an
+   * action, typing, a pull request fetch, a worker that stopped). A build
+   * covers the changes seen when it started.
+   */
+  let changes = 0;
+  const touch = () => void changes++;
 
   /** One search's open pull requests, PR_LIMIT + 1 of them so a cut shows. Read only: the console never writes to GitHub. */
   const ghList = (remote: string, args: string[]): Promise<{ rows: Record<string, unknown>[] } | { error: string; missing: boolean }> => new Promise((done) => {
@@ -575,7 +582,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         e.more = merged.more;
         e.error = null;
       }
-      dirty = true;
+      touch();
       refresh();
     });
   };
@@ -598,31 +605,41 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   let compare = '';
   /** When the build that made the board started. */
   let boardAt = 0;
-  /** When the last build started, and data_version then. */
+  /** When the last build started, and the changes it covers. */
   let lastStart = 0;
-  let lastVersion = -1;
-  let builds = 0;
-  let building: { n: number; since: number } | null = null;
+  let started = -1;
+  /** The changes the board covers. */
+  let covered = -1;
+  let building: { since: number } | null = null;
   let buildError: string | null = null;
   let restarted: { at: number; reason: string } | null = null;
   /** Worker stops in a row, and the time before which none starts again: a worker that keeps stopping is restarted less and less often. */
   let stops = 0;
   let notBefore = 0;
-  /** GET /api/board requests waiting for build `need` to finish, until their deadline. */
-  const waiters: { need: number; deadline: number; done: () => void }[] = [];
+  /** GET /api/board requests waiting for a build that covers `need` changes, until their deadline: done(null) when one is built, or done(why not). */
+  const waiters: { need: number; deadline: number; done: (why: string | null) => void }[] = [];
 
   const boardWorker = helper('board', (reason) => {
     stops++;
     restarted = { at: nowMs(), reason };
     notBefore = nowMs() + Math.min(60_000, 1000 * 2 ** (stops - 1));
-    dirty = true;
+    touch();
   });
   const usageWorker = helper('usage', () => {});
 
   // data_version changes whenever another connection (a tick, a CLI command) commits.
-  const dataVersion = () => Number(one<{ data_version: number }>(db, 'PRAGMA data_version')!.data_version);
+  let version = -1;
+  /** The changes seen so far, counting a commit by another connection since the last look. */
+  const seen = (): number => {
+    const v = Number(one<{ data_version: number }>(db, 'PRAGMA data_version')!.data_version);
+    if (v !== version) {
+      version = v;
+      touch();
+    }
+    return changes;
+  };
   // A failed build is tried again on the same terms as a board is rebuilt, not at once, so a build that always fails does not spin.
-  const stale = () => (!board && !buildError) || dirty || dataVersion() !== lastVersion || nowMs() - lastStart >= SLOW_MS;
+  const stale = () => seen() > started || nowMs() - lastStart >= SLOW_MS;
   const watched = () => streams.size > 0 || waiters.length > 0;
   /** What the page shows: the last board, or before any, why there is none. */
   const shown = () => board || (buildError ? JSON.stringify({ error: `cannot build the board: ${buildError}` }) : '');
@@ -653,17 +670,17 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
 
   const build = () => {
     if (building || nowMs() < notBefore) return;
-    const n = ++builds;
     const since = nowMs();
+    const covers = seen();
     lastStart = since;
-    lastVersion = dataVersion();
-    dirty = false;
-    building = { n, since };
+    started = covers;
+    building = { since };
     const prs: PrSnapshot = { ghMissing, entries: [...prCache] };
     void boardWorker.call({ kind: 'board', client: o.client ?? null, prs }).then((d) => {
       buildError = null;
       stops = 0;
       boardAt = since;
+      covered = covers;
       if (d.same !== compare) {
         compare = d.same;
         board = d.json;
@@ -678,7 +695,10 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       if (!board) send('board', shown());
     }).finally(() => {
       building = null;
-      for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i]!.need <= n) waiters.splice(i, 1)[0]!.done();
+      // Those this build covered have their answer: its board, or why there is none.
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        if (waiters[i]!.need <= covers) waiters.splice(i, 1)[0]!.done(covered >= covers ? null : `cannot build the board: ${buildError}`);
+      }
       pushState();
       refresh();
     });
@@ -693,12 +713,18 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     }
   };
 
-  /** Waits, without blocking, for a board that covers what changed before now; at most BOARD_WAIT_MS. */
-  const fresh = (): Promise<void> => {
-    if (board && !stale()) return Promise.resolve();
+  /**
+   * Waits, without blocking, for a board that covers every change seen
+   * before now, joining the build that runs if it covers them: null once
+   * there is one, or why there is not, after at most BOARD_WAIT_MS.
+   */
+  const fresh = (): Promise<string | null> => {
+    const need = seen();
+    if (board && covered >= need) return Promise.resolve(null);
+    // The last build covered them, and failed: the next is tried on the usual terms.
+    if (!building && started >= need && buildError) return Promise.resolve(`cannot build the board: ${buildError}`);
     return new Promise((done) => {
-      waiters.push({ need: builds + 1, deadline: nowMs() + BOARD_WAIT_MS, done });
-      dirty = true;
+      waiters.push({ need, deadline: nowMs() + BOARD_WAIT_MS, done });
       refresh();
     });
   };
@@ -707,7 +733,9 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     boardWorker.expire();
     usageWorker.expire();
     const now = nowMs();
-    for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i]!.deadline < now) waiters.splice(i, 1)[0]!.done();
+    for (let i = waiters.length - 1; i >= 0; i--) {
+      if (waiters[i]!.deadline < now) waiters.splice(i, 1)[0]!.done(`the board does not show yet what changed before this request: no build covering it finished within ${BOARD_WAIT_MS / 1000}s`);
+    }
     refresh();
     pushState();
   }, o.refreshMs ?? 1000);
@@ -828,12 +856,11 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       return;
     }
     if (route === 'GET /api/board') {
-      // For a script or a test: the board as of this request, so it shows what a command it just ran changed.
-      await fresh();
-      const b = shown();
-      if (!b) throw new HttpError(503, 'Callboard is still building the board; ask again in a moment');
+      // For a script or a test: the board as of this request, so it shows what a command it just ran changed; else 503 and why not.
+      const why = await fresh();
+      if (why) throw new HttpError(503, why);
       res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(b);
+      res.end(board);
       return;
     }
     if (route === 'GET /events') {
@@ -997,7 +1024,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         if (repos.length === 1) checkRepo(repos[0]!);
       }
       const r = await runCli(plan.argv, plan.input);
-      dirty = true;
+      touch();
       refresh();
       sendJson(res, 200, { ok: r.code === 0, command: `callboard ${plan.argv.map((x) => (/^[\w.:=/-]+$/.test(x) ? x : JSON.stringify(x))).join(' ')}`, output: r.output });
       return;
@@ -1011,7 +1038,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       if (!judgePrompts([text]).typed) throw new HttpError(400, "this text looks like Callboard's own prompt or the harness's, so it would not hold delivery; reword it");
       const { p, ref } = ownSession(body?.participant);
       const r = c.adapter.deliver(ref, text);
-      dirty = true;
+      touch();
       sendJson(res, r.accepted ? 200 : 502, {
         ok: r.accepted,
         detail: r.accepted
@@ -1071,7 +1098,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         clearInterval(timer);
         clearInterval(ping);
         for (const s of streams) s.end();
-        for (const w of waiters.splice(0)) w.done();
+        for (const w of waiters.splice(0)) w.done('the console is closing');
         server.closeAllConnections();
         server.close(() => {
           void Promise.all([boardWorker.close(), usageWorker.close()]).then(() => {

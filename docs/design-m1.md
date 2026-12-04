@@ -2698,8 +2698,10 @@ old the board is and why. A worker that keeps stopping is started again
 after 1 s, then 2 s, and so on up to a minute. The usage pane's pivot runs
 in a second worker, so it waits on no build; a read that takes over 20 s
 answers with an error, and its worker is replaced. `GET /api/board`, for
-scripts and tests, waits (up to 15 s, without blocking anything) for a
-board that covers what changed before the request.
+scripts and tests, answers with a board that covers every change the
+console had seen when the request came, joining the build that runs if it
+covers them. If the build that covers them fails, or none finishes within
+15 s, it answers 503 and says why, rather than with an older board.
 
 **Never the tick lock.** The console reads through its own database
 connection and writes nothing itself. It runs beside a watcher, or inside
