@@ -1193,28 +1193,44 @@ not there.
 Two of the advisor's steps need the database, and in a lane Callboard
 carries what they would read instead:
 
-- **The item of a question or check.** Look in the prompt for the item
-  path or command. Callboard chooses it using the client's `lanes.enabled`
-  setting at assignment. A running advisor keeps the access it had at launch.
+- **The item of a question or check.** Follow the path or command in the
+  prompt. Callboard chooses between them from the client's `lanes.enabled`
+  setting at assignment. The advisor session keeps the lane it started in
+  until it is relaunched.
 
-  Suppose your advisor session started with the lane off. While you are
-  still serving `demo.4`, the developer turns the lane on. When Callboard
-  assigns question C4 about `briefing:demo.4`, it writes `item-C4.md`
-  beside `answer-C4.md`. Suppose the briefing changes while the prompt
-  waits for delivery. Which version will you read? Your session can open
-  `item-C4.md` at the path in the prompt. It contains the briefing as it
-  stood when Callboard assigned C4, before the edit.
+  | Lane at launch | Lane at assignment | Prompt gives | What the advisor can read |
+  |---|---|---|---|
+  | Off | Off | Item command | Current item when the command runs |
+  | Off | On | File path | Copy from assignment |
+  | On | On | File path | Copy from assignment |
+  | On | Off | Item command | Database read blocked by the lane |
 
-  Conversely, suppose your session started in the lane and the developer
-  turned it off before C4's assignment. The prompt gives
-  `callboard advisor item briefing:demo.4`. Your session still runs in the
-  lane, so it cannot run that database read. This assignment created no
-  item file.
+  Suppose the advisor started outside the lane and is still serving
+  `demo.4` when the developer turns the lane on. Callboard assigns C4
+  about `briefing:demo.4` and writes `item-C4.md` beside `answer-C4.md`.
+  The developer asks another question about that briefing while C4 waits
+  for delivery. The advisor opens `item-C4.md` at the path in C4's prompt.
+  It contains the briefing and the questions recorded at C4's assignment,
+  before the later question.
 
-  A PR-body check follows the same rule. With the lane on at assignment,
-  the prompt names `item-K<n>.md` beside the findings file. The copy
-  includes the author's draft, the developer's edit, and earlier questions
-  about the item.
+  In reverse, the advisor started in the lane and the developer turned it
+  off before C4's assignment. The prompt gives
+  `callboard advisor item briefing:demo.4`. This session cannot run the
+  database read, and C4's assignment created no item file. The advisor can
+  report the blocked read in its reply. To have a fresh session answer,
+  the developer can run `callboard advisor restart --client C` for the
+  client. Callboard reassigns waiting questions. If C4 already has a
+  reply, the developer can ask again.
+
+  For a PR-body check, the file is `item-K<n>.md` beside the findings
+  file `check-K<n>.md`. It includes the developer's edited body, the
+  author's draft, and the questions about the item so far.
+
+  To check a delayed consult, find its `advisor-consult` handoff in
+  `callboard handoff list`. Run `callboard handoff show H<n>` with that
+  handoff's ID to see the trigger (such as `consult:C4`), the creation
+  and send times, and the prompt. A path identifies the assignment-time
+  copy. A command reads the item when run and can fail inside a lane.
 - **Which sections a briefing needs.** `briefing submit` checks the
   briefing's `##` headings before it spools, against a code change's
   sections or a docs task's, which it learns from the task in the
