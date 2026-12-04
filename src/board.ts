@@ -18,7 +18,7 @@ import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { worktreeVerdict } from './close.ts';
 import { resourceSummary, viewOf, watchCommand, watcherHealth } from './gate.ts';
-import { bridgeVersion, OBSERVER } from './core/thread.ts';
+import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
@@ -1051,6 +1051,11 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
 
 /** Everything the console shows, narrowed to one client when asked. */
 export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
+  // Every view in the build reads each thread at most once.
+  return threadPass(() => build(c, o));
+}
+
+function build(c: Ctx, o: BoardOpts): Board {
   const inis = all<InitiativeRow>(c.db, "SELECT * FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at")
     .filter((i) => !o.client || i.client === o.client);
   // One look at the sessions' process trees serves the whole board: the session lines and the agents view.

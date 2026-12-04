@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { bridgeVersion, parseThreadList, readPosition, readThread, readThreadCommand, readThreadCounts, threadSignature } from '../src/core/thread.ts';
+import { bridgeVersion, commonDir, parseThreadList, readPosition, readThread, readThreadCommand, readThreadCounts, threadPass, threadSignature } from '../src/core/thread.ts';
 import { countReads, settle } from './thread-reads.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
 
@@ -138,4 +138,149 @@ test('a thread is read again only when a round file changes, and never through g
   assert.equal(readThread(repo, 'feat/x').length, 3);
   assert.equal(reads.git(), 1);
   assert.equal(threadSignature(repo, 'feat/x'), null);
+});
+
+test('within one pass a thread too fresh to keep is read once, and so is one read through the bridge\'s command', (t) => {
+  const repo = makeRepo(t);
+  const note = (...a: string[]) => execFileSync('git', ['review-note', ...a], { cwd: repo, stdio: 'pipe' });
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'one');
+  note('--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'two');
+  bridgeVersion(repo);
+  const reads = countReads(t);
+  assert.equal(threadSignature(repo, 'feat/x'), null, 'outside a pass a fresh thread is not kept');
+  let first: string | null = null;
+  threadPass(() => {
+    first = threadSignature(repo, 'feat/x');
+    assert.ok(first);
+    assert.equal(readThread(repo, 'feat/x').length, 2);
+    // A nested pass joins the one under way.
+    threadPass(() => readThread(repo, 'feat/x'));
+    readThread(repo, 'feat/x')[0]!.verdict = 'converged';
+    assert.equal(readThread(repo, 'feat/x')[0]!.verdict, 'findings', 'each caller has its own copy');
+    assert.equal(threadSignature(repo, 'feat/x'), first);
+  });
+  assert.equal(reads.roundFiles(), 2, 'the pass read each file once');
+  threadPass(() => {
+    assert.notEqual(threadSignature(repo, 'feat/x'), first, 'the next pass does not reuse it');
+    readThread(repo, 'feat/x');
+    readThread(repo, 'feat/x');
+  });
+  assert.equal(reads.roundFiles(), 4, 'the next pass reads it again, once');
+  // A new round within the pass still shows: its file is new.
+  threadPass(() => {
+    readThread(repo, 'feat/x');
+    note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--replies-to', '2', '-m', 'three');
+    assert.equal(readThread(repo, 'feat/x').length, 3);
+  });
+
+  writeFileSync(join(repo, '.git', 'review-feedback', 'VERSION'), '4\n');
+  reads.reset();
+  threadPass(() => {
+    assert.ok(threadSignature(repo, 'feat/x'));
+    assert.equal(readThread(repo, 'feat/x').length, 3);
+    readThread(repo, 'feat/x')[0]!.body = 'changed';
+    assert.equal(readThread(repo, 'feat/x')[0]!.body, 'one');
+  });
+  assert.equal(reads.git(), 1, 'the command runs once in the pass');
+  threadPass(() => readThread(repo, 'feat/x'));
+  assert.equal(reads.git(), 2, 'and once in the next');
+  assert.equal(threadSignature(repo, 'feat/x'), null);
+});
+
+test('a round the bridge is still writing is not read until it is complete', (t) => {
+  const repo = makeRepo(t);
+  const note = (...a: string[]) => execFileSync('git', ['review-note', ...a], { cwd: repo, stdio: 'pipe' });
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'one');
+  const dir = join(repo, '.git', 'review-feedback', 'threads', 'feat-x');
+  const one = readdirSync(dir).find((f) => f.startsWith('001-'))!;
+  const short = /-([0-9a-f]+)\.md$/.exec(one)![1]!;
+  const full = readFileSync(join(dir, one), 'utf8').replace(/^round: +1$/m, 'round:       2').replace('agent:       codex-reviewer', 'agent:       claude-author')
+    .replace('role:        reviewer', 'role:        author').replace(/^verdict:.*\n/m, '').replace(/\none\n$/, '\ntwo\n');
+  const two = join(dir, `002-claude-author-${short}.md`);
+  const claim = join(dir, '.claim-002');
+  const rounds = () => readThread(repo, 'feat/x').map((r) => r.n);
+
+  // The claim taken, the file opened: nothing in it, then the header's first lines.
+  writeFileSync(claim, '');
+  writeFileSync(two, '---\n');
+  assert.deepEqual(rounds(), [1]);
+  writeFileSync(two, full.slice(0, full.indexOf('base:')));
+  assert.deepEqual(rounds(), [1]);
+  // The header complete, the body still being written: the claim holds it back.
+  writeFileSync(two, full.slice(0, full.indexOf('two')));
+  assert.deepEqual(rounds(), [1]);
+  threadPass(() => assert.deepEqual(rounds(), [1]));
+  // The claim dropped: the round is read, and its whole body.
+  writeFileSync(two, full);
+  unlinkSync(claim);
+  assert.deepEqual(rounds(), [1, 2]);
+  assert.equal(readThread(repo, 'feat/x')[1]!.body, 'two');
+  settle(repo);
+  assert.deepEqual(rounds(), [1, 2]);
+
+  // Without a claim, a header that does not match its file name is not a round.
+  const three = join(dir, `003-codex-reviewer-${short}.md`);
+  writeFileSync(three, full.replace('round:       2', 'round:       4'));
+  assert.deepEqual(rounds(), [1, 2]);
+  writeFileSync(three, '---\nround:       3\n');
+  assert.deepEqual(rounds(), [1, 2], 'a header that does not close is not a round');
+  rmSync(three);
+
+  // A claim left by a writer that died, long ago: its round is read as it stands.
+  writeFileSync(join(dir, `003-claude-author-${short}.md`), full.replace('round:       2', 'round:       3'));
+  writeFileSync(join(dir, '.claim-003'), '');
+  assert.deepEqual(rounds(), [1, 2]);
+  const old = new Date(Date.now() - 3_600_000);
+  utimesSync(join(dir, '.claim-003'), old, old);
+  assert.deepEqual(rounds(), [1, 2, 3]);
+});
+
+test('a round file that cannot be read fails the read instead of being left out', { skip: process.getuid?.() === 0 && 'root reads any file' }, (t) => {
+  const repo = makeRepo(t);
+  const note = (...a: string[]) => execFileSync('git', ['review-note', ...a], { cwd: repo, stdio: 'pipe' });
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'one');
+  note('--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'two');
+  settle(repo);
+  assert.equal(readThread(repo, 'feat/x').length, 2);
+  const dir = join(repo, '.git', 'review-feedback', 'threads', 'feat-x');
+  const two = join(dir, readdirSync(dir).find((f) => f.startsWith('002-'))!);
+  // Its owner can still remove it, so the test's directory goes either way.
+  chmodSync(two, 0o000);
+  assert.throws(() => readThread(repo, 'feat/x'), /cannot read round file .*002-/);
+  assert.throws(() => threadPass(() => readThread(repo, 'feat/x')), /cannot read round file/);
+  chmodSync(two, 0o644);
+  assert.equal(readThread(repo, 'feat/x').length, 2);
+});
+
+test('the common git dir is asked again when the repository at a path changes', (t) => {
+  const a = makeRepo(t);
+  const b = makeRepo(t);
+  const common = (repo: string) => realpathSync(join(repo, '.git'));
+  const top = tempDir(t);
+  const link = join(top, 'repo');
+  symlinkSync(a, link);
+  const reads = countReads(t);
+  assert.equal(commonDir(link), common(a));
+  assert.equal(commonDir(link), common(a));
+  assert.equal(reads.git(), 1, 'asked once while the repository is the same');
+
+  // The path now leads to another repository.
+  unlinkSync(link);
+  symlinkSync(b, link);
+  assert.equal(commonDir(link), common(b));
+
+  // A linked worktree's gitfile rewritten in place to name another repository's worktree.
+  const wa = join(top, 'wa');
+  const wb = join(top, 'wb');
+  execFileSync('git', ['worktree', 'add', '-q', '--detach', wa], { cwd: a, stdio: 'pipe' });
+  execFileSync('git', ['worktree', 'add', '-q', '--detach', wb], { cwd: b, stdio: 'pipe' });
+  assert.equal(commonDir(wa), common(a));
+  writeFileSync(join(wa, '.git'), readFileSync(join(wb, '.git'), 'utf8'));
+  assert.equal(commonDir(wa), common(b));
+
+  // A repository replaced in place.
+  rmSync(join(a, '.git'), { recursive: true });
+  assert.equal(commonDir(a), null);
+  execFileSync('git', ['init', '-q'], { cwd: a });
+  assert.equal(commonDir(a), common(a));
 });

@@ -13,7 +13,7 @@ import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow,
   all, one, q, run,
 } from './store.ts';
-import { bridgeVersion, readPosition, readThread, threadSignature, threadSlug, type Round } from './core/thread.ts';
+import { bridgeVersion, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
 import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
@@ -1064,12 +1064,15 @@ export interface TaskSnapshot { rounds: Round[]; prediction: Prediction; bridge:
 const snapshots = new WeakMap<DB, Map<string, { key: string; value: TaskSnapshot }>>();
 
 /**
- * Everything a task's snapshot depends on, as one string, or null when it
- * cannot be known cheaply. The database: data_version moves when another
- * connection commits, total_changes when this one writes. The task's row as
- * the caller passed it. The thread: where its store is, the bridge format,
- * and each round file's stamp. The snapshot reads nothing else; prediction
- * does not read the clock.
+ * Everything a task's snapshot depends on, as one string, or null when the
+ * thread cannot be trusted unchanged (threadSignature: outside a pass, a
+ * file or claim too fresh, or a format read through the bridge's command).
+ * The database: data_version moves when another connection commits,
+ * total_changes when this one writes. The task's row as the caller passed
+ * it. The thread: where its store is, the bridge format, each round file's
+ * stamp and each live claim, or, for a thread trusted only for the current
+ * pass, that pass. The snapshot reads nothing else; prediction does not
+ * read the clock.
  */
 function snapshotKey(db: DB, task: TaskRow): string | null {
   const thread = threadSignature(task.repo, task.branch);
@@ -1658,7 +1661,12 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   deliverPending(c, task, snap.prediction, followUps);
 }
 
+/** One watcher pass: each thread is read at most once in it (threadPass), however many steps ask for it. */
 export function tick(c: Ctx): void {
+  threadPass(() => pass(c));
+}
+
+function pass(c: Ctx): void {
   ingestSpool(c);
   reconcileLaunches(c);
   refreshParticipants(c);

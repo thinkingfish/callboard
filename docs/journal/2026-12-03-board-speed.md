@@ -97,22 +97,51 @@ like a round marker followed by a header splits a round in the bridge's
 printout; a file has no markers, so the direct read keeps that round whole
 (`test/thread.test.ts`).
 
-**The common dir once per process.** `commonDir(repo)` asks git once per
-repository path and keeps the answer while the path and the dir exist. A
-path with no `.git` in it or above it is answered without git: the advisor
-tasks' directories under the Callboard home cost 6 spawns per build before
-this.
+A direct read can meet a round while the bridge writes it, which the
+bridge's own printout never had to guard against. The bridge takes a
+`.claim-NNN` file in the thread before it opens round NNN's file and drops
+it once the file is written. A round whose number has a live claim is left
+out, and so is a file whose header does not close, or does not name the
+round number, agent, and commit its file name does, a role, and the time
+written (the header's last line). A claim older than a minute was left by
+a writer that died, and its round is read as it stands. A file that cannot
+be read for any reason other than being gone fails the read, as the
+bridge's command failed on it, so the watcher puts the task in error for
+that pass instead of predicting from the rounds before it.
+
+**The common dir once per repository.** `commonDir(repo)` asks git once
+for the repository at a path and keeps the answer while the path's
+identity holds: its physical location, and the device and inode of the
+nearest `.git` at or above it (with a gitfile's size and modification
+time, since a rewrite keeps its inode). A symlink switched to another
+repository, a repository replaced in place, or a linked worktree's gitfile
+rewritten to name another repository is asked again. Finding that identity
+takes a `realpath` and a few `stat` calls, no git. A path with no `.git` in
+it or above it is answered without git: the advisor tasks' directories
+under the Callboard home cost 6 spawns per build before this.
 
 **A thread kept until a round file changes.** Each round file's stamp is
 its inode, size, modification time, and change time (ns). A thread whose
 file names and stamps match the last read is not read again; each caller
 gets its own copy of each round, since `taskSnapshot` changes verdicts in
-place. A file modified within the last 2 s is never trusted: a rewrite of
-the same size within one timestamp tick would keep its stamp, so, as git
-does for racily clean index entries, such a thread is read again on each
-call until its files settle. That comparison uses real time (a new
-`fileClockMs` in `src/clock.ts`), since no test clock moves a file's
-mtime.
+place. A file modified within the last 2 s is not trusted past the current
+pass: a rewrite of the same size within one timestamp tick would keep its
+stamp, as with git's racily clean index entries. That comparison uses real
+time (a new `fileClockMs` in `src/clock.ts`), since no test clock moves a
+file's mtime. A live claim is treated the same way, since it goes stale
+with no stamp changing.
+
+**One read per pass, even for a fresh thread.** A watcher pass (`tick`)
+and a board build (`buildBoard`) each run inside `threadPass`, which
+numbers the pass. Within it, a thread too fresh to keep is still read once
+and shared by every caller: its key is its stamps plus the pass number,
+so the next pass reads it again. A new file within the pass still shows,
+since it changes the listing; only a same-size rewrite within one tick
+waits for the next pass. A format read through the bridge's command is
+read once per pass the same way. Both entry points are synchronous, so
+no other work runs inside a pass. Before this, a build just after a round
+was written read that thread once per caller (51 file reads for a
+17-round thread, found in review).
 
 **One snapshot per change, not per caller.** `taskSnapshot` keeps each
 connection's last snapshot of each task with a key: `PRAGMA data_version`
@@ -124,7 +153,8 @@ the key holds, callers get a copy of the kept snapshot; this covers a
 build's five callers and a watcher pass's. Taking a snapshot can write (a
 docs check stores its result), so a snapshot is kept only when the key
 after taking it equals the key before; otherwise the next caller takes it
-again. A racy thread gives no key, so nothing is kept. The one other
+again. A thread too fresh to keep gives a key for the current pass only,
+and outside a pass none, so nothing is kept past it. The one other
 outside input is a docs task's skills check, which reads Codex rollouts
 while a check fails and its evidence has not settled; each such recheck
 stores its result (`INSERT OR REPLACE` in `store`, `src/docs.ts`), so a
@@ -133,7 +163,10 @@ snapshot that depends on one is never kept.
 The brief listed the branch head as an input to invalidate on. No part of
 `taskSnapshot` reads the branch head, so it is not in the key; the parts
 of the board that read heads (`mergedInto`, the worktree view) are not
-cached.
+cached. `test/board-speed.test.ts` moves only refs on a warm board: main
+taking a task's work makes the task waiting for it [ready], and the
+task's branch moving past main takes that back, with no thread read
+again.
 
 **Cheap fixes beside it.** `worktreeViews` resolved every participant's
 worktree with `realpathSync` once per listed worktree; it now resolves each
@@ -149,25 +182,31 @@ Open until review converges. Against the criteria, as measured so far:
 1. Met. `test/board-speed.test.ts` asserts that a build reads each round
    file once whatever the number of callers, that an unchanged build reads
    none and starts no git for a thread, and that a new round re-reads that
-   thread alone. On the live copy, `review-feedback` spawns went from 85
-   to 0.
+   thread alone, once per build or watcher pass while its file is fresh
+   and not at all once it settles. A format read through the command costs
+   one command per thread per build or pass. On the live copy,
+   `review-feedback` spawns went from 85 to 0.
 2. Not met on the loaded machine: 1.3 to 1.6 s, down from 7.4 to 10.7 s.
    The remaining time is the spawns and SQLite listed in Evidence, none of
    them thread reads, and it grows with tasks and sessions, not rounds.
 3. Tested in `test/board-speed.test.ts` (a new round, a new submission,
    a verdict and a question committed by another connection, a task row
-   passed with another cap) and `test/thread.test.ts` (a same-size rewrite
-   with its mtime put back, a format read through the command).
+   passed with another cap, a moved branch head) and `test/thread.test.ts`
+   (a same-size rewrite with its mtime put back, a format read through the
+   command, a round still being written, an unreadable round file, and a
+   path whose repository changes).
    Simulator: `npm run sim -- --seeds 200` closed 194 seeds and left one
    converged and four stalled. It failed seed 148 on the `memory`
    invariant (the memory-maker changed a note in the developer's own
    words on an advisor's inference). That seed fails the same way on main
    (`bacb8c3`), as do the four stalls, so none is this change's. The
    failure is proposed as an idea, and its shrunk regression is not
-   committed here. In the 200-seed run, at a load average near 15, a
-   session in seed 88 was reported stuck. Run alone, seed 88 has no stuck
-   session, on main or here. `npm run sim:core` passes. Single seeds run in about
-   half the time they take on main (seed 88: 6.8 s against 13.4 s).
+   committed here. Both 200-seed runs, on main and here, report the same
+   session stuck in seed 88, from the simulator's injected
+   `sim:stuck-working` event; run alone, seed 88 reports none on either.
+   The same results held after review round 1's fixes. `npm run sim:core`
+   passes. Single seeds run in about half the time they take on main
+   (seed 88: 6.8 s against 13.4 s).
 
 ## Deferred or Reopen Items
 

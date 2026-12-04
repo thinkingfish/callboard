@@ -6,8 +6,8 @@
 // moves: the commands run with --peek under an observer name.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { type BigIntStats, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileClockMs } from '../clock.ts';
 
 export const OBSERVER = 'callboard-observer';
@@ -39,38 +39,61 @@ function git(repo: string, args: string[]): string {
   });
 }
 
-/** Each repository path's common git dir, resolved as the bridge resolves it (physical path), once per process. */
-const commonDirs = new Map<string, string>();
+/** Each repository path's common git dir, resolved as the bridge resolves it (physical path), with the repository identity it was found for. */
+const commonDirs = new Map<string, { identity: string; dir: string }>();
 
 /**
- * The repository's common git dir, or null when it is not a repository. A
- * path's common dir does not change while the directory exists, so a found
- * one is kept and checked only for existence; a failure is not kept, so a
- * repository created later is found.
+ * The repository's common git dir, or null when it is not a repository. Git
+ * is asked once for each repository at a path: the answer is kept while the
+ * path resolves to the same directory and the .git entry that makes it a
+ * repository is the same (repoIdentity), so a symlink switched to another
+ * repository, a repository replaced in place, or a linked worktree's
+ * rewritten gitfile is asked again. A failure is not kept, so a repository
+ * created later is found.
  */
 export function commonDir(repo: string): string | null {
-  const known = commonDirs.get(repo);
-  if (known !== undefined && existsSync(known) && existsSync(repo)) return known;
-  commonDirs.delete(repo);
+  const identity = repoIdentity(repo);
   // A directory with no .git in it or above it is no repository: say so without starting git.
-  if (!underGit(repo)) return null;
+  if (identity === null) {
+    commonDirs.delete(repo);
+    return null;
+  }
+  const known = commonDirs.get(repo);
+  if (known !== undefined && known.identity === identity && existsSync(known.dir)) return known.dir;
+  commonDirs.delete(repo);
   try {
     const dir = realpathSync(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
-    commonDirs.set(repo, dir);
+    commonDirs.set(repo, { identity, dir });
     return dir;
   } catch {
     return null;
   }
 }
 
-/** Whether the directory exists and it or a directory above it holds a .git entry. */
-function underGit(repo: string): boolean {
-  let dir = resolve(repo);
-  if (!existsSync(dir)) return false;
-  for (;;) {
-    if (existsSync(join(dir, '.git'))) return true;
+/**
+ * Which repository a path is in, as far as the file system says without
+ * git: the path's physical location, and the device and inode of the
+ * nearest .git entry at or above it (with a gitfile's size and modification
+ * time, since rewriting one in place keeps its inode). Null when the path
+ * does not exist or no .git is found.
+ */
+function repoIdentity(repo: string): string | null {
+  let real: string;
+  try {
+    real = realpathSync(repo);
+  } catch {
+    return null;
+  }
+  for (let dir = real; ; ) {
+    let st: BigIntStats | undefined;
+    try {
+      st = statSync(join(dir, '.git'), { bigint: true });
+    } catch {
+      st = undefined;
+    }
+    if (st) return `${real}\0${dir}\0${st.dev}:${st.ino}${st.isFile() ? `:${st.size}:${st.mtimeNs}` : ''}`;
     const up = dirname(dir);
-    if (up === dir) return false;
+    if (up === dir) return null;
     dir = up;
   }
 }
@@ -106,54 +129,137 @@ function directStore(repo: string): string | null {
 
 /** The bridge's round files: three digits, a dash, then the agent and commit, as its glob `[0-9][0-9][0-9]-*.md` matches. */
 const ROUND_FILE = /^[0-9]{3}-.*\.md$/s;
+/** A round file's name as the bridge writes it: `%03d-<agent>-<short commit>.md`. */
+const ROUND_NAME = /^([0-9]{3})-(.+)-([0-9a-f]+)\.md$/s;
+/** The claim a writer holds on a round number while it writes that round's file (`.claim-%03d`). */
+const CLAIM_FILE = /^\.claim-([0-9]{3})$/;
 
 /**
  * How recently a file may have changed and still not be trusted to show a
  * later change in its stamp. A file rewritten at the same size within one
  * timestamp tick keeps its stamp, so, as git does for its index, a file
- * changed this recently is read again each time instead of kept.
+ * changed this recently is not kept past the current pass (threadPass).
  */
 const RACY_MS = 2000;
+
+/**
+ * How long a claim keeps its round unread. The bridge takes the claim
+ * before it opens the round file and drops it once the file is written,
+ * which takes milliseconds; a claim older than this was left by a writer
+ * that died, and its round is read as it stands.
+ */
+const CLAIM_MS = 60_000;
 
 interface RoundFile {
   name: string;
   path: string;
   /** Inode, size, and change times: what changes when the file does. */
   stamp: string;
-  /** Changed within RACY_MS: its stamp may not show the next change. */
+}
+
+interface Listing {
+  /** The round files, in the order the bridge prints them. */
+  files: RoundFile[];
+  /** Round numbers a writer holds a live claim on: their files may be half written. */
+  writing: Set<number>;
+  /** Each file's name and stamp, and each live claim: equal listings read the same. */
+  signature: string;
+  /** A file changed within RACY_MS, or a claim is live: the signature may not show the next change. */
   racy: boolean;
 }
 
-/** A thread's round files in the order the bridge prints them. */
-function roundFiles(dir: string): RoundFile[] {
+/** Whether an error says the file is not there (any more). */
+function gone(e: unknown): boolean {
+  const code = (e as NodeJS.ErrnoException).code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+/**
+ * A thread's directory as it stands. A thread with no directory has no
+ * rounds; any other failure to list or stat it is thrown, as the bridge's
+ * command fails, so no caller takes part of a thread for all of it.
+ */
+function listThread(dir: string): Listing {
   let names: string[];
   try {
     names = readdirSync(dir);
-  } catch {
-    return [];
+  } catch (e) {
+    if (gone(e)) return { files: [], writing: new Set(), signature: '', racy: false };
+    throw e;
   }
   const now = fileClockMs();
-  const out: RoundFile[] = [];
-  for (const name of names.filter((n) => ROUND_FILE.test(n)).sort()) {
+  const files: RoundFile[] = [];
+  const writing = new Set<number>();
+  const lines: string[] = [];
+  let racy = false;
+  for (const name of names.sort()) {
+    const claim = CLAIM_FILE.exec(name);
+    if (!claim && !ROUND_FILE.test(name)) continue;
     const path = join(dir, name);
+    let st: BigIntStats;
     try {
-      const st = statSync(path, { bigint: true });
-      if (!st.isFile()) continue;
-      out.push({ name, path, stamp: `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`, racy: now - Number(st.mtimeMs) < RACY_MS });
-    } catch {
+      st = statSync(path, { bigint: true });
+    } catch (e) {
       // Gone between the listing and the stat: not part of the thread now.
+      if (gone(e)) continue;
+      throw e;
     }
+    if (claim) {
+      if (now - Number(st.mtimeMs) >= CLAIM_MS) continue;
+      writing.add(Number(claim[1]));
+      lines.push(`${name} writing`);
+      // The claim goes stale with no change to any stamp.
+      racy = true;
+      continue;
+    }
+    if (!st.isFile()) continue;
+    const stamp = `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+    files.push({ name, path, stamp });
+    lines.push(`${name} ${stamp}`);
+    if (now - Number(st.mtimeMs) < RACY_MS) racy = true;
   }
-  return out;
+  return { files, writing, signature: lines.join('\n'), racy };
+}
+
+/**
+ * The pass under way (threadPass), or null outside one. Within a pass, a
+ * thread whose stamps are too fresh to trust is still read once and shared
+ * by every caller; the next pass reads it again.
+ */
+let pass: number | null = null;
+let passes = 0;
+
+/**
+ * Runs one watcher pass or board build: every read of a thread inside it is
+ * shared by its callers, including a thread changed too recently to keep
+ * across passes and a format read through the bridge's command. Synchronous
+ * by design, so no other work runs inside the pass. A nested call joins the
+ * pass under way.
+ */
+export function threadPass<T>(fn: () => T): T {
+  if (pass !== null) return fn();
+  pass = ++passes;
+  try {
+    return fn();
+  } finally {
+    pass = null;
+  }
+}
+
+/** A listing's key for keeping what was read from it: its signature, limited to this pass when it cannot be trusted past it; null when it cannot be kept at all. */
+function keepKey(l: Listing): string | null {
+  if (!l.racy) return l.signature;
+  return pass === null ? null : `${l.signature}\npass ${pass}`;
 }
 
 /**
  * What readThread and bridgeVersion would return for the thread depends on,
  * as one string: where the repository's store is, the bridge format, and,
- * for a format read directly, each round file's name and stamp. Equal
- * signatures mean equal results. Null when nothing can be kept: a format
- * read through the bridge's command, or a round file changed too recently
- * for its stamp to be trusted.
+ * for a format read directly, each round file's name and stamp and each
+ * live claim. Equal signatures mean equal results. A thread that can be
+ * trusted only for the current pass (a fresh file or claim, or a format
+ * read through the bridge's command) has a signature for this pass alone,
+ * and outside a pass none (null).
  */
 export function threadSignature(repo: string, branch: string): string | null {
   const common = commonDir(repo);
@@ -161,14 +267,9 @@ export function threadSignature(repo: string, branch: string): string | null {
   const store = join(common, 'review-feedback');
   const version = versionAt(store);
   if (version === 0) return `${store} no bridge`;
-  if (!DIRECT_FORMATS.has(version)) return null;
-  const files = roundFiles(join(store, 'threads', threadSlug(branch)));
-  if (files.some((f) => f.racy)) return null;
-  return `${store} format ${version}\n${signatureOf(files)}`;
-}
-
-function signatureOf(files: RoundFile[]): string {
-  return files.map((f) => `${f.name} ${f.stamp}`).join('\n');
+  if (!DIRECT_FORMATS.has(version)) return pass === null ? null : `${store} format ${version} pass ${pass}`;
+  const key = keepKey(listThread(join(store, 'threads', threadSlug(branch))));
+  return key === null ? null : `${store} format ${version}\n${key}`;
 }
 
 const ROUND_MARK = /^--- (\d{3,})-(.+)-([0-9a-f]{4,}) ---$/;
@@ -230,46 +331,89 @@ export function parseRoundFile(fileText: string): Round {
   };
 }
 
-/** Each directly read thread's last rounds, by its directory, with the signature they were read at. */
-const threads = new Map<string, { signature: string; rounds: Round[] }>();
+/** Each directly read thread's last rounds, by its directory, with the key they were read at (keepKey). */
+const threads = new Map<string, { key: string; rounds: Round[] }>();
+/** Each thread read through the bridge's command in the current pass, by repository and branch. */
+const commandReads = new Map<string, { pass: number; rounds: Round[] }>();
+
+const copyRounds = (rounds: Round[]): Round[] => rounds.map((r) => ({ ...r }));
 
 /**
- * A thread's rounds, oldest first. A format Callboard reads directly is read
- * from the round files, and a thread whose files have not changed since the
- * last read is not read again; the caller gets its own copy of each round.
+ * A thread's rounds, oldest first, each caller with its own copy. A format
+ * Callboard reads directly is read from the round files: a thread whose
+ * files have not changed since the last read is not read again, and one
+ * changed too recently to trust is read once per pass. Any other format
+ * is read through the bridge's command, once per pass.
  */
 export function readThread(repo: string, branch: string): Round[] {
   const store = directStore(repo);
-  if (store === null) return readThreadCommand(repo, branch);
+  if (store === null) return copyRounds(readThroughCommand(repo, branch));
   const dir = join(store, 'threads', threadSlug(branch));
-  const files = roundFiles(dir);
-  const signature = signatureOf(files);
-  let kept = threads.get(dir);
-  if (!kept || kept.signature !== signature) {
-    const rounds: Round[] = [];
-    let whole = true;
-    for (const f of files) {
-      let text: string;
-      try {
-        text = readFileSync(f.path, 'utf8');
-      } catch {
-        whole = false;
-        continue;
-      }
-      // The bridge prints each file, then a blank line; parseFeedback drops the trailing blank lines and ends the file with one newline.
-      const fileText = text.replace(/\n+$/, '') + '\n';
-      // A file the bridge is still writing has no header yet: it is not a round until it does.
-      if (!fileText.startsWith('---\n')) {
-        whole = false;
-        continue;
-      }
-      rounds.push(parseRoundFile(fileText));
+  const listing = listThread(dir);
+  const key = keepKey(listing);
+  const kept = key === null ? undefined : threads.get(dir);
+  if (kept && kept.key === key) return copyRounds(kept.rounds);
+  const { rounds, whole } = readRounds(listing);
+  if (whole && key !== null) threads.set(dir, { key, rounds });
+  else threads.delete(dir);
+  return copyRounds(rounds);
+}
+
+/**
+ * The complete rounds among a thread's files. A round a writer still holds
+ * a claim on, or whose header is not complete and does not match its file
+ * name, is not a round yet: it is left out, and the thread is not whole, so
+ * it is not kept. A file that cannot be read for any reason but being gone
+ * is thrown, as the bridge's command fails on it.
+ */
+function readRounds(l: Listing): { rounds: Round[]; whole: boolean } {
+  const rounds: Round[] = [];
+  let whole = true;
+  for (const f of l.files) {
+    if (l.writing.has(Number(f.name.slice(0, 3)))) {
+      whole = false;
+      continue;
     }
-    kept = { signature, rounds };
-    if (whole && !files.some((f) => f.racy)) threads.set(dir, kept);
-    else threads.delete(dir);
+    let text: string;
+    try {
+      text = readFileSync(f.path, 'utf8');
+    } catch (e) {
+      if (!gone(e)) throw new Error(`cannot read round file ${f.path}: ${(e as Error).message}`);
+      whole = false;
+      continue;
+    }
+    // The bridge prints each file, then a blank line; parseFeedback drops the trailing blank lines and ends the file with one newline.
+    const round = completeRound(f.name, text.replace(/\n+$/, '') + '\n');
+    if (round) rounds.push(round);
+    else whole = false;
   }
-  return kept.rounds.map((r) => ({ ...r }));
+  return { rounds, whole };
+}
+
+/**
+ * The round in a file, or null while it is not a complete round: its header
+ * must open and close, and name the round number and agent its file name
+ * does, a role, the commit its file name abbreviates, and the time written
+ * (the header's last line).
+ */
+function completeRound(name: string, fileText: string): Round | null {
+  const m = ROUND_NAME.exec(name);
+  const lines = fileText.split('\n');
+  if (!m || lines[0] !== '---' || lines.indexOf('---', 1) < 0) return null;
+  const r = parseRoundFile(fileText);
+  const complete = r.n === Number(m[1]) && r.agent === m[2] && (r.role === 'author' || r.role === 'reviewer') && r.commit.startsWith(m[3]!) && r.written !== '';
+  return complete ? r : null;
+}
+
+/** The thread through the bridge's command, read once per pass and not kept past it. */
+function readThroughCommand(repo: string, branch: string): Round[] {
+  if (pass === null) return readThreadCommand(repo, branch);
+  const k = `${repo}\0${branch}`;
+  const kept = commandReads.get(k);
+  if (kept?.pass === pass) return kept.rounds;
+  const rounds = readThreadCommand(repo, branch);
+  commandReads.set(k, { pass, rounds });
+  return rounds;
 }
 
 /** The thread as the bridge's own command prints it, for a format Callboard does not read directly. */
@@ -325,9 +469,13 @@ export function readThreadCounts(repo: string): Record<string, number> | null {
     } catch {
       return counts;
     }
-    for (const slug of slugs) {
-      const n = roundFiles(join(store, 'threads', slug)).length;
-      if (n > 0) counts[slug] = n;
+    try {
+      for (const slug of slugs) {
+        const n = listThread(join(store, 'threads', slug)).files.length;
+        if (n > 0) counts[slug] = n;
+      }
+    } catch {
+      return null;
     }
     return counts;
   }
@@ -362,7 +510,7 @@ function unreadCount(repo: string, branch: string, agent: string): number | null
     }
     return null;
   }
-  const files = roundFiles(join(store, 'threads', slug));
+  const { files } = listThread(join(store, 'threads', slug));
   if (!files.length) return null;
   // The bridge's get_cursor: the file's digits, else 0.
   let cursor = 0;

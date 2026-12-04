@@ -1,8 +1,10 @@
 // The board reads each task's review thread at most once per build, and not
 // at all while no round file changed; it never starts git or the bridge to
-// read one. Anything a task's snapshot depends on (a round, a submission,
-// a database row written here or by another connection, the task's row)
-// still shows at once.
+// read one. A round written a moment ago is read once per build or watcher
+// pass, as is a thread read through the bridge's command. Anything a
+// task's snapshot depends on (a round, a submission, a database row written
+// here or by another connection, the task's row) still shows at once, and
+// so does a moved branch head.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -10,7 +12,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { openDb, now, type DB } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
-import { taskSnapshot, type Ctx } from '../src/engine.ts';
+import { taskSnapshot, tick, type Ctx } from '../src/engine.ts';
 import { buildBoard } from '../src/board.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
@@ -20,11 +22,13 @@ const INSTALL = resolve(import.meta.dirname, '../bridge/install.sh');
 const TASKS = 8;
 const ROUNDS = 16;
 
-interface World { c: Ctx; db: DB; home: string; repo: string; head: string; round: (task: number, n: number, verdict?: string | null) => void }
+interface World { c: Ctx; db: DB; home: string; repo: string; head: string; git: (...a: string[]) => string; round: (task: number, n: number, verdict?: string | null) => void }
 
 /** TASKS pair tasks in one repository, each with a thread of ROUNDS rounds written as the bridge writes them. */
 function world(t: Cleanup): World {
   const home = tempDir(t);
+  // A watcher pass (tick) keeps its spool and scratch in this home.
+  process.env['CALLBOARD_HOME'] = home;
   const repo = join(home, 'repo');
   mkdirSync(repo);
   const g = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -62,7 +66,7 @@ function world(t: Cleanup): World {
     for (let n = 1; n <= ROUNDS; n++) round(i, n);
   }
   settle(repo);
-  return { c, db, home, repo, head, round };
+  return { c, db, home, repo, head, git: g, round };
 }
 
 const threadSpawns = (calls: string[][]) => calls.filter((a) => a.includes('review-feedback') || a.includes('--git-common-dir'));
@@ -145,4 +149,65 @@ test('a task\'s snapshot shows each change it depends on at once', (t) => {
   const capped = taskSnapshot(w.c, { ...row, cap: 2 });
   assert.deepEqual(capped.cap, { cap: 2, from: 'task' });
   assert.notDeepEqual(taskSnapshot(w.c, row).cap, capped.cap);
+});
+
+test('a round written a moment ago is read once by a build or a watcher pass, and a format read through the command once too', (t) => {
+  const w = world(t);
+  buildBoard(w.c);
+  const reads = countReads(t);
+
+  // Fresh, the new file's stamp cannot be kept past the build, but every caller in it shares one read.
+  w.round(3, ROUNDS + 1);
+  buildBoard(w.c);
+  assert.equal(reads.roundFiles(), ROUNDS + 1, 'the build reads the fresh thread once');
+  assert.ok(reads.roundFileReads().every((p) => p.includes('/feat-t3/')));
+  reads.reset();
+  buildBoard(w.c);
+  assert.equal(reads.roundFiles(), ROUNDS + 1, 'the next build reads it again, once');
+  reads.reset();
+  tick(w.c);
+  assert.equal(reads.roundFiles(), ROUNDS + 1, 'a watcher pass reads it once');
+  assert.ok(reads.roundFileReads().every((p) => p.includes('/feat-t3/')));
+
+  // Settled, it is kept again.
+  settle(w.repo);
+  buildBoard(w.c);
+  reads.reset();
+  buildBoard(w.c);
+  tick(w.c);
+  assert.equal(reads.roundFiles(), 0);
+
+  // A format Callboard does not read directly: one bridge command per thread per build or pass.
+  writeFileSync(join(w.repo, '.git', 'review-feedback', 'VERSION'), '4\n');
+  reads.reset();
+  buildBoard(w.c);
+  const commands = () => reads.gitCalls().filter((a) => a.includes('review-feedback') && a.includes('--all'));
+  assert.equal(commands().length, TASKS, 'each thread through the command once in the build');
+  reads.reset();
+  tick(w.c);
+  assert.equal(commands().length, TASKS, 'and once in the pass');
+});
+
+test('a moved branch head shows on a warm board, with no thread read again', (t) => {
+  const w = world(t);
+  // demo.9 waits for demo.1, which submitted a commit on its branch that main does not hold yet.
+  const work = w.git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'the work of demo.1');
+  w.git('update-ref', 'refs/heads/feat/t1', work);
+  run(w.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('demo.1', 'HEAD', ?, '[]', ?, ?)", work, ROUNDS, now());
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.9', 'demo', ?, 'feat/t9', 'main', 'Task 9', ?)", w.repo, now());
+  run(w.db, "INSERT INTO task_after (task_id, after, at) VALUES ('demo.9', 'demo.1', ?)", now());
+  const ready = () => buildBoard(w.c).attention.some((a) => a.key === 'ready:demo.9');
+  assert.equal(ready(), false, 'demo.1 has not merged');
+  assert.equal(ready(), false);
+  const reads = countReads(t);
+
+  // Only main moves: demo.1's work is in it now.
+  w.git('update-ref', 'refs/heads/main', work);
+  assert.equal(ready(), true, 'demo.1 merged into main');
+
+  // Only demo.1's branch head moves, to a commit main does not hold.
+  const more = w.git('commit-tree', 'HEAD^{tree}', '-p', work, '-m', 'more work');
+  w.git('update-ref', 'refs/heads/feat/t1', more);
+  assert.equal(ready(), false, 'demo.1 has work main does not hold');
+  assert.equal(reads.roundFiles(), 0, 'no thread is read again for a moved head');
 });
