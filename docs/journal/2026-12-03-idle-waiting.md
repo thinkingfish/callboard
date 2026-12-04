@@ -101,11 +101,27 @@ out by construction).
 
 ## Outcome
 
-Open. Implemented; unit tests in `test/waiting.test.ts` (waiting on a
-progressing command, listed past `waiting-after`, stale and ended work,
-a command not yet sampled, the queue with runs ahead and a unit run
-passing held ones) and `test/console-page.test.ts` (the console's waiting
-panes) pass when run directly.
+Open until the PR. Implemented and tested:
+
+- `test/waiting.test.ts`: waiting on a command that makes progress (status,
+  attention, `callboard delegated`); listed past `waiting-after`, and the
+  setting moves the limit; a command with no CPU time for longer than
+  `idle-after` is listed and waits again once it moves; ended work is
+  listed and its row forgotten; a command not yet sampled counts as
+  making progress; the queue, with runs ahead, a dead runner's ticket
+  skipped, a unit run passing runs the end-to-end limit holds, and the
+  run once admitted.
+- `test/console-page.test.ts`: the waiting panes, last and dimmed under
+  their heading, in the delegated view for a delegated task, and the
+  task glyph.
+- `test/e2e-agents.test.ts` now asserts the new behavior end to end: a
+  session waiting on a `while … sleep` loop is waiting, then, since the
+  loop uses next to no CPU time, listed once it has gone past `idle-after`
+  without progress the watcher saw.
+- Live, read-only: `queuePlace` on this machine's `/proc`, with this
+  session's own `npm run check` queued, read 2 runs ahead, matching the
+  tickets on disk; the runner's own line still said 4, as it repeats a
+  line whose only change is a number once a minute.
 
 ## Derived Documents
 
