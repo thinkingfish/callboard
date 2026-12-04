@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
 updated: 2026-12-04
+prs: [91]
+beta_skills: [pr-guide]
 ---
 
 # Drop tests another test covers, and test the behavior none asserts
@@ -151,7 +153,19 @@ is why its late answer is refused. Comment fixed; no code change.
 
 ## Outcome
 
-Open until review converges.
+Shipped on branch `test-pruning-gaps`, which merges it, in PR #91, at
+commit `12e27cb` (review converged at round 5). The full `npm run check`
+passed on a clean tree of that commit, recorded by the reviewer through
+`callboard check`. `src/` is unchanged. Against the criteria:
+
+1. Met. Each removal names the test on main that covers it, in the
+   table above. e2e-docs' publish test, which §4.1 marked only "likely",
+   stays.
+2. Met. Each gap in the brief's list has a test in a unit or CLI file,
+   except the publish invariant, which is the simulator's.
+3. Met. The helper that wrote the derive and repository-search tests
+   reports breaking each rule and seeing its test fail. The simulator's
+   rules were checked as below.
 
 - 100 simulator seeds (`npm run sim -- --seeds 100 --no-shrink`) pass
   with the new invariant. 23 of them run the private-name hold. The
@@ -174,7 +188,9 @@ Open until review converges.
 - Time saved was not measured on a like-for-like run. The assessment's
   verify-98 figures for what was removed sum to about 50 s of end-to-end
   time (e2e-typed-internal 25.3 s, e2e-docs 10.0 s, close-race 6.0 s, and
-  the tails, estimated at 3–5 s each), a derived figure.
+  the tails, estimated at 3–5 s each), a derived figure. Refuted: that
+  sum counts e2e-docs' 10.0 s, but the test was kept (review round 1).
+  Without it, the figure is about 40 s, still derived, not measured.
 
 ## Deferred or Reopen Items
 
@@ -188,6 +204,22 @@ Open until review converges.
   visibility, notify, close and park refusals, `discardTask`, `setTitle`,
   `removeEndedScratch`, `claimTyping`) were outside the brief's list.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction**: asked to draft the PR body. The skill sets no word
+  count, but the developer asks for bodies under about 400 words. The
+  draft ran to 444. I shortened one sentence, to 438, and kept the rest,
+  because each remaining passage was a decision, a place to look, or
+  validation.
+- **Confirmation**: the skill separates an observed check from the
+  author's report. That led the body to name the reviewer's recorded
+  full check on `12e27cb` as the evidence, not a general "the check
+  passes". Its rule to read each cited line before publishing confirmed
+  `test/sim/invariants.ts:371` at that commit.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the body of PR #91.
