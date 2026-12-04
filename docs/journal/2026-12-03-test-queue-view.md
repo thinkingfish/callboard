@@ -361,6 +361,22 @@ runner's brief wait for its new lock) to `test/runner-queue.test.ts`.
 #93's health command sits beside this branch's `tests` in the console's
 command list.
 
+### Review round 18
+
+The reviewer (round 18, at the merge `ebc416b`) found two ways
+`callboard tests` misdescribed a run after #89. The runner counted the
+files a run names from its argument tokens, so `npm test --
+--test-name-pattern demo` read "1 file named" for the whole suite, and a
+quoted glob read as one file whatever it took in. The count now comes
+from the paths the runner itself selects, each file once by its
+resolved path, with no path read as the full suite. And with #89's CLI
+tier, a run without end-to-end files is no longer unit files only: the
+view, its place text, and the runner's own message now say "no
+end-to-end files", the recorded fact. Admission's rule is unchanged. A
+test in `test/runner-queue.test.ts` holds three runs of the quick
+fixture in the queue (options only, a glob, a CLI file named twice
+beside a unit file) and checks how each is listed.
+
 ## Deferred or Reopen Items
 
 - Show a task's recorded check commit (`callboard.99`) once it merges.

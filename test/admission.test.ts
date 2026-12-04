@@ -210,16 +210,16 @@ test('a run of unit files only goes ahead of earlier runs that wait on the end-t
   const v = judge({ ...idle, cpu: 12 }, twoFull, oneFile, roomy, NOW, 0, false, 2);
   assert.equal(v.ok, true, '12 + 0.4 is within 12.8');
   assert.equal(admittedLine(v, 0, false),
-    'starting ahead of 2 earlier runs that wait on the end-to-end limit (this run has unit files only): CPU 12.0 of 16 cores busy, 2 runs in progress');
+    'starting ahead of 2 earlier runs that wait on the end-to-end limit (this run has no end-to-end files): CPU 12.0 of 16 cores busy, 2 runs in progress');
   assert.equal(admittedLine(v, 30_000, true),
-    'admitted after waiting 30 s, ahead of 2 earlier runs that wait on the end-to-end limit (this run has unit files only): CPU 12.0 of 16 cores busy, 2 runs in progress');
+    'admitted after waiting 30 s, ahead of 2 earlier runs that wait on the end-to-end limit (this run has no end-to-end files): CPU 12.0 of 16 cores busy, 2 runs in progress');
   assert.equal(admittedLine({ ...v, passing: 0 }, 0, false), null, 'a run that passed nobody and never waited says nothing');
 
   // Passing frees it from the line, not from the machine: one that would push the CPU over waits, and says whom it will pass.
   const hot = judge({ ...idle, cpu: 12.6 }, twoFull, oneFile, roomy, NOW, 0, false, 2);
   assert.equal(hot.ok, false);
   assert.equal(waitingLine(hot, 10_000),
-    'waiting for the machine: CPU 12.6 of 16 cores busy (this run adds about 0.4, and starts while the total stays within 12.8), 2 runs in progress; ahead of 2 earlier runs that wait on the end-to-end limit (this run has unit files only); next check in 10 s');
+    'waiting for the machine: CPU 12.6 of 16 cores busy (this run adds about 0.4, and starts while the total stays within 12.8), 2 runs in progress; ahead of 2 earlier runs that wait on the end-to-end limit (this run has no end-to-end files); next check in 10 s');
 
   // Only unit runs pass, and only full runs the limit holds now.
   assert.deepEqual(queue({ ...me, e2e: true }, two, twoFull), { ahead: 2, passing: 0 }, 'a full run keeps its place in line');

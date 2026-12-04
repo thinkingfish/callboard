@@ -160,7 +160,7 @@ export function inOrder<T extends Placed>(ws: readonly T[], requests: readonly F
  * Of the waiters that go before `me` in the order, how many go first
  * (`ahead`) and how many it goes ahead of (`passing`), given how many runs
  * with end-to-end files are in progress. A run with end-to-end files, or
- * of unknown kind, passes nobody. A run of unit files only passes an
+ * of unknown kind, passes nobody. A run with no end-to-end files passes an
  * earlier run with end-to-end files that the end-to-end limit holds now:
  * such a run cannot start before one in progress ends, whatever else holds
  * it. It does not pass a unit run, a run of unknown kind, or a run with

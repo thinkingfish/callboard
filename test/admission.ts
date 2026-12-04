@@ -286,9 +286,9 @@ export function judge(u: Usage, inProgress: readonly Run[], mine: Footprint, r: 
 
 export { queue };
 
-/** "ahead of 2 earlier runs that wait on the end-to-end limit (this run has unit files only)". */
+/** "ahead of 2 earlier runs that wait on the end-to-end limit (this run has no end-to-end files)". */
 export function passingNote(n: number): string {
-  return `ahead of ${n} earlier run${n === 1 ? ' that waits' : 's that wait'} on the end-to-end limit (this run has unit files only)`;
+  return `ahead of ${n} earlier run${n === 1 ? ' that waits' : 's that wait'} on the end-to-end limit (this run has no end-to-end files)`;
 }
 
 /** "1 run is in its end-to-end tests (at most 1 run with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it)". */

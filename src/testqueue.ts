@@ -10,7 +10,7 @@
 // its arguments name the ticket. The runner removes the ticket once the run
 // is admitted. Runs that arrived earlier, or were moved to the head of the
 // queue (callboard tests first, below), and still wait go first, except
-// that a run of unit files only passes a run that the end-to-end limit
+// that a run with no end-to-end files passes a run that the end-to-end limit
 // holds (queue, which the runner uses too); an admitted run holds
 // callboard-test-run-<pid>.lock, which says whether it has end-to-end
 // files.
@@ -679,7 +679,7 @@ export interface TestRunView {
   /** The directory, with ~ for the home directory. */
   dir: string | null;
   commit: string | null;
-  /** "full suite", "3 files named", "quick check"; with ", unit files only" when it has no end-to-end files. */
+  /** "full suite", "3 files named", "quick check"; with ", no end-to-end files" when it has none (unit and CLI files only). */
   kind: string;
   /** How long it has waited (waiting) or run (running, quick). */
   forMs: number | null;
@@ -715,7 +715,7 @@ const tilde = (p: string) => {
 function kindText(r: QueueRun): string {
   if (r.slot !== null) return `end-to-end files, by an older test runner holding slot ${r.slot}`;
   const what = r.state === 'quick' ? 'quick check' : r.named ? `${r.named} file${r.named === 1 ? '' : 's'} named` : 'full suite';
-  return r.e2e === false ? `${what}, unit files only` : r.state === 'quick' && r.e2e ? `${what}, with end-to-end files` : what;
+  return r.e2e === false ? `${what}, no end-to-end files` : r.state === 'quick' && r.e2e ? `${what}, with end-to-end files` : what;
 }
 
 /**
@@ -841,13 +841,13 @@ export function runTime(v: TestRunView): string {
 /**
  * Where a waiting run stands, as admission counts it: "next, once an
  * end-to-end place frees", "next, once the machine has room", or "after 2
- * runs"; and, for a unit-only run, the runs held by the end-to-end limit it
- * goes ahead of.
+ * runs"; and, for a run with no end-to-end files, the runs held by the
+ * end-to-end limit it goes ahead of.
  */
 export function placeText(v: TestRunView): string {
   if (v.ahead === null) return '';
   const when = v.ahead > 0 ? `after ${plural(v.ahead, 'run')}` : v.held ? 'next, once an end-to-end place frees' : 'next, once the machine has room';
-  return v.passing ? `${when}; ahead of ${plural(v.passing, 'earlier run')} the end-to-end limit holds (unit files only)` : when;
+  return v.passing ? `${when}; ahead of ${plural(v.passing, 'earlier run')} the end-to-end limit holds (no end-to-end files)` : when;
 }
 
 export function movedText(m: Moved): string {

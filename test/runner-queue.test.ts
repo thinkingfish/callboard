@@ -12,7 +12,7 @@ import { openDb } from '../src/db.ts';
 import { moveFirst, testQueueView } from '../src/testqueue.ts';
 import { taskKey } from '../src/core/testqueue.ts';
 import { ROOT } from './helpers.ts';
-import { atEnd, logLines, machine, runner, testDir, until } from './runner-helpers.ts';
+import { atEnd, logLines, machine, quick, runner, testDir, until } from './runner-helpers.ts';
 
 test('the cap holds, and a run killed with kill -9 frees its place', async (t) => {
   const dir = testDir(t);
@@ -91,7 +91,7 @@ test('a waiting run is listed with its place and why it waits, moves to running 
   assert.match(runs[1]!.why!, /at most 1 at once \(CALLBOARD_TEST_SLOTS\)/);
   assert.match(runs[2]!.why!, /1 earlier run waiting first/);
   assert.equal(runs[1]!.dir, ROOT.replace(homedir(), '~'), 'the directory it tests');
-  assert.equal(runs[1]!.kind, '1 file named, unit files only');
+  assert.equal(runs[1]!.kind, '1 file named, no end-to-end files');
 
   c.child.kill('SIGKILL');
   await c.exited;
@@ -101,6 +101,28 @@ test('a waiting run is listed with its place and why it waits, moves to running 
   assert.deepEqual(q.runs().map((r) => [r.pid, r.state]), [[b.child.pid, 'running']]);
   // Its run lock is written just before its ticket goes.
   await until('why it waited goes with its ticket', () => !existsSync(join(dir, `callboard-test-wait-${b.child.pid}.why`)) && !existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)));
+});
+
+test('a waiting run is listed by the files it runs: each path once, a glob as the files it takes in, options as none, and with no end-to-end file as that', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const q = queueOf(t, dir);
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  // npm test's arguments on the quick fixture's project (unit, CLI, and two end-to-end files), each run waiting behind the first.
+  const asked: [string[], string][] = [
+    [['--test-name-pattern', 'unit'], 'full suite'], // options only: the whole suite
+    [['test/*.test.ts'], '4 files named'], // one glob, as a shell passes it quoted
+    [['test/cli-pass.test.ts', './test/cli-pass.test.ts', 'test/unit.test.ts'], '2 files named, no end-to-end files'], // a CLI file is not an end-to-end one
+  ];
+  const runs = [];
+  for (const [args] of asked) {
+    runs.push(quick(t, dir, args, env, 'full'));
+    await until(`the run of ${args.join(' ')} waits`, () => q.runs().filter((r) => r.state === 'waiting').length === runs.length);
+  }
+  assert.deepEqual(q.runs().filter((r) => r.state === 'waiting').map((r) => r.kind), asked.map(([, kind]) => kind));
+  a.release();
+  for (const r of runs) await r;
 });
 
 test('a run moved to the head of the queue is admitted before earlier waiters, and the rest follow in order', async (t) => {
@@ -184,7 +206,7 @@ test('two runs with end-to-end files start side by side, and a third waits; a un
   assert.match(d.stderr(), /3 runs in progress, 2 runs are in their end-to-end tests \(at most 2 runs with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it\); next check/);
   const e = runner(t, dir, 'e', m.env); // unit files only, behind the third in line
   await until('a unit-only run goes ahead of the third', () => e.testPid() !== null);
-  assert.match(e.stderr(), /^starting ahead of 1 earlier run that waits on the end-to-end limit \(this run has unit files only\): CPU /m);
+  assert.match(e.stderr(), /^starting ahead of 1 earlier run that waits on the end-to-end limit \(this run has no end-to-end files\): CPU /m);
   assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${e.child.pid} .* e2e=no .* passed=1$`));
   e.release();
   c.release();

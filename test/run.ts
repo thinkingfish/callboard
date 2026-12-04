@@ -270,7 +270,8 @@ if (reportFiles.length && e2eFiles.length && unitFiles.length + cliFiles.length)
   process.exit(2);
 }
 // What callboard tests shows of this run: the directory it tests, which maps it to a task's worktree; the Callboard session it was
-// started from, which a request for a task's next run matches; and its commit.
+// started from, which a request for a task's next run matches; its commit; and how many files it names, once each, with each glob
+// as the files it takes in (none: the whole suite).
 const shown = (() => {
   const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: PROJECT, encoding: 'utf8' });
   let cwd = PROJECT;
@@ -279,7 +280,7 @@ const shown = (() => {
   } catch {
     /* as given */
   }
-  return { cwd, session: runSession(), commit: commit.status === 0 ? commit.stdout.trim() : null, named: QUICK ? named.length : named.filter((a) => !a.startsWith('-')).length };
+  return { cwd, session: runSession(), commit: commit.status === 0 ? commit.stdout.trim() : null, named: new Set((QUICK ? named : paths).map((f) => resolve(PROJECT, f))).size };
 })();
 const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown });
 // A quick check never waits, but says it runs, so callboard tests lists it outside the queue.

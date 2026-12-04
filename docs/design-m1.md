@@ -3285,7 +3285,7 @@ runner counts them, by the same code (src/testqueue.ts, which
 `test/admission.ts` uses): waiters are tickets whose lock is held, runs in
 progress are run files whose lock is held and held slot locks of an older
 runner that name none of those runs, runs moved to the head of the queue
-(`callboard tests first`, below) go first, and a run of unit files only
+(`callboard tests first`, below) go first, and a run with no end-to-end files
 passes earlier runs the end-to-end limit holds. The runner sees a lock is held
 by trying it, under its admission lock, where a run also registers its
 ticket. The watcher never tries one: a try could take a new ticket's free
@@ -3687,7 +3687,7 @@ day). `test/admission.ts` decides:
   unit runs cannot starve them: once the limit lets a full run go, no
   new run passes it. Such a run says so, waiting or starting ("starting
   ahead of 2 earlier runs that wait on the end-to-end limit (this run
-  has unit files only): …"), and its admission logs `passed=<n>`. Asked
+  has no end-to-end files): …"), and its admission logs `passed=<n>`. Asked
   on 2026-12-03 after a one-file unit rerun waited over 40 minutes
   behind three full runs at 12 of 16 cores busy.
 

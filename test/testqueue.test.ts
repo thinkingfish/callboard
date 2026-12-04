@@ -249,7 +249,7 @@ test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees al
   assert.equal(running.waitedMs, 480_000);
   assert.equal(v.runs[2]!.kind, '2 files named');
   assert.equal(v.runs[2]!.why, 'CPU 13.0 of 16 cores busy, 1 run in progress, 1 earlier run waiting first');
-  assert.equal(v.runs[3]!.kind, 'full suite, unit files only');
+  assert.equal(v.runs[3]!.kind, 'full suite, no end-to-end files');
   assert.equal(v.runs[3]!.dir, '/nowhere/known');
   assert.equal(v.runs[5]!.kind, 'quick check, with end-to-end files');
   assert.deepEqual(v.runs.slice(1, 4).map((r) => [r.ahead, r.movable, r.place]), [
@@ -282,7 +282,7 @@ test('with both end-to-end places taken, a unit-only waiter behind a full one is
   const v = view().runs.filter((r) => r.state === 'waiting');
   assert.deepEqual(v.map((r) => [r.pid, r.ahead, r.passing, r.held, r.movable]), [[w1, 0, 0, true, false], [w2, 0, 1, false, false]]);
   assert.equal(v[0]!.place, 'next, once an end-to-end place frees');
-  assert.equal(v[1]!.place, 'next, once the machine has room; ahead of 1 earlier run the end-to-end limit holds (unit files only)');
+  assert.equal(v[1]!.place, 'next, once the machine has room; ahead of 1 earlier run the end-to-end limit holds (no end-to-end files)');
 });
 
 test('a new run\'s wait follows the end-to-end limit runs record, or the one the caller set', async (t) => {
