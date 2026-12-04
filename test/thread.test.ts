@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { bridgeVersion, commonDir, parseThreadList, readPosition, readThread, readThreadCommand, readThreadCounts, threadPass, threadSignature } from '../src/core/thread.ts';
 import { countReads, settle } from './thread-reads.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
@@ -226,13 +226,86 @@ test('a round the bridge is still writing is not read until it is complete', (t)
   assert.deepEqual(rounds(), [1, 2], 'a header that does not close is not a round');
   rmSync(three);
 
-  // A claim left by a writer that died, long ago: its round is read as it stands.
-  writeFileSync(join(dir, `003-claude-author-${short}.md`), full.replace('round:       2', 'round:       3'));
+  // A writer that died after the header, its claim left behind: the unfinished round, a converged verdict with no body, stays out however old the claim.
+  const header = full.replace('round:       2', 'round:       3').replace('agent:       claude-author', 'agent:       codex-reviewer')
+    .replace('role:        author', 'role:        reviewer').replace(/^(role:.*)$/m, '$1\nverdict:     converged');
+  const abandoned = join(dir, `003-codex-reviewer-${short}.md`);
   writeFileSync(join(dir, '.claim-003'), '');
+  writeFileSync(abandoned, header.slice(0, header.indexOf('two')));
   assert.deepEqual(rounds(), [1, 2]);
   const old = new Date(Date.now() - 3_600_000);
   utimesSync(join(dir, '.claim-003'), old, old);
+  utimesSync(abandoned, old, old);
+  assert.deepEqual(rounds(), [1, 2], 'an old claim still keeps its round out');
+  assert.deepEqual(threadPass(() => rounds()), [1, 2]);
+  assert.ok(threadSignature(repo, 'feat/x'), 'settled, a thread with an abandoned claim is kept');
+
+  // The reader's position counts the rounds given: with round 3 held back, a cursor at 2 is round 2, read.
+  writeFileSync(join(repo, '.git', 'review-feedback', 'cursors', 'feat-x', 'codex-reviewer'), '2\n');
+  assert.equal(readPosition(repo, 'feat/x', 'codex-reviewer', readThread(repo, 'feat/x')), 2);
+  writeFileSync(join(repo, '.git', 'review-feedback', 'cursors', 'feat-x', 'codex-reviewer'), '1\n');
+  assert.equal(readPosition(repo, 'feat/x', 'codex-reviewer', readThread(repo, 'feat/x')), 1);
+
+  // Published: the claim dropped once the file is whole.
+  writeFileSync(abandoned, header);
+  unlinkSync(join(dir, '.claim-003'));
   assert.deepEqual(rounds(), [1, 2, 3]);
+  assert.equal(readThread(repo, 'feat/x')[2]!.verdict, 'converged');
+  assert.equal(readThread(repo, 'feat/x')[2]!.body, 'two');
+});
+
+test('a read position with the next round still being written is the last round read', (t) => {
+  const repo = makeRepo(t);
+  const note = (...a: string[]) => execFileSync('git', ['review-note', ...a], { cwd: repo, stdio: 'pipe' });
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'one');
+  // claude-author reads round 1: its cursor moves to 1.
+  execFileSync('git', ['review-feedback', '--as', 'claude-author'], { cwd: repo, stdio: 'pipe' });
+  const dir = join(repo, '.git', 'review-feedback', 'threads', 'feat-x');
+  const one = readdirSync(dir).find((f) => f.startsWith('001-'))!;
+  writeFileSync(join(dir, '.claim-002'), '');
+  writeFileSync(join(dir, one.replace(/^001-codex-reviewer/, '002-codex-reviewer')), '---\nround:       2\n');
+  const rounds = readThread(repo, 'feat/x');
+  assert.deepEqual(rounds.map((r) => r.n), [1]);
+  assert.equal(readPosition(repo, 'feat/x', 'claude-author', rounds), 1, 'round 1 is read');
+  assert.equal(readPosition(repo, 'feat/x', 'codex-reviewer', rounds), 1);
+  assert.equal(readPosition(repo, 'feat/x', 'nobody', rounds), 0);
+});
+
+test('a VERSION that is there but cannot be read fails the read instead of hiding the thread', { skip: process.getuid?.() === 0 && 'root reads any file' }, (t) => {
+  const repo = makeRepo(t);
+  execFileSync('git', ['review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'one'], { cwd: repo, stdio: 'pipe' });
+  const version = join(repo, '.git', 'review-feedback', 'VERSION');
+  assert.equal(bridgeVersion(repo), 3);
+  chmodSync(version, 0o000);
+  assert.throws(() => bridgeVersion(repo), /EACCES/);
+  assert.throws(() => readThread(repo, 'feat/x'), /EACCES/);
+  assert.throws(() => threadSignature(repo, 'feat/x'), /EACCES/);
+  chmodSync(version, 0o644);
+  assert.equal(readThread(repo, 'feat/x').length, 1);
+  // No VERSION at all: no bridge.
+  rmSync(version);
+  assert.equal(bridgeVersion(repo), 0);
+});
+
+test('a bare repository\'s bridge is found, and a directory in no repository costs no git', (t) => {
+  const top = tempDir(t);
+  const bare = join(top, 'bare.git');
+  execFileSync('git', ['init', '-q', '--bare', bare]);
+  execFileSync('bash', [INSTALL], { cwd: bare, stdio: 'pipe' });
+  const reads = countReads(t);
+  assert.equal(commonDir(bare), realpathSync(bare));
+  assert.equal(bridgeVersion(bare), 3);
+  assert.equal(reads.git(), 1);
+  const plain = join(top, 'plain');
+  execFileSync('mkdir', [plain]);
+  assert.equal(commonDir(plain), null);
+  assert.equal(bridgeVersion(plain), 0);
+  // A stray .git above the temp directory (an empty /tmp/.git, say) makes the path look like a repository's, and git is asked.
+  const above: string[] = [];
+  for (let d = top; dirname(d) !== d; d = dirname(d)) above.push(dirname(d));
+  const stray = above.find((d) => existsSync(join(d, '.git')));
+  if (stray) t.diagnostic(`${stray}/.git exists: not checking that a directory in no repository costs no git`);
+  else assert.equal(reads.git(), 1, 'no git for a directory in no repository');
 });
 
 test('a round file that cannot be read fails the read instead of being left out', { skip: process.getuid?.() === 0 && 'root reads any file' }, (t) => {

@@ -74,8 +74,10 @@ export function commonDir(repo: string): string | null {
  * Which repository a path is in, as far as the file system says without
  * git: the path's physical location, and the device and inode of the
  * nearest .git entry at or above it (with a gitfile's size and modification
- * time, since rewriting one in place keeps its inode). Null when the path
- * does not exist or no .git is found.
+ * time, since rewriting one in place keeps its inode), or of the nearest
+ * directory that is itself a git directory (a bare repository, or a .git
+ * directory), checked at each level after .git as git does. Null when the
+ * path does not exist or neither is found.
  */
 function repoIdentity(repo: string): string | null {
   let real: string;
@@ -92,10 +94,19 @@ function repoIdentity(repo: string): string | null {
       st = undefined;
     }
     if (st) return `${real}\0${dir}\0${st.dev}:${st.ino}${st.isFile() ? `:${st.size}:${st.mtimeNs}` : ''}`;
+    if (isGitDir(dir)) {
+      const own = statSync(dir, { bigint: true });
+      return `${real}\0${dir}\0bare ${own.dev}:${own.ino}`;
+    }
     const up = dirname(dir);
     if (up === dir) return null;
     dir = up;
   }
+}
+
+/** Whether a directory is itself a git directory, by git's own test: HEAD, objects, and refs in it. */
+function isGitDir(dir: string): boolean {
+  return existsSync(join(dir, 'HEAD')) && existsSync(join(dir, 'objects')) && existsSync(join(dir, 'refs'));
 }
 
 /** Bridge format installed in the repo's common git dir, or 0 when absent. */
@@ -105,12 +116,14 @@ export function bridgeVersion(repo: string): number {
   return versionAt(join(common, 'review-feedback'));
 }
 
+/** The store's format: 0 when no VERSION is there; a VERSION that is there but cannot be read is thrown, so a task's thread is not taken for empty. */
 function versionAt(store: string): number {
   let text: string;
   try {
     text = readFileSync(join(store, 'VERSION'), 'utf8');
-  } catch {
-    return 0;
+  } catch (e) {
+    if (gone(e)) return 0;
+    throw e;
   }
   const v = Number.parseInt(text.trim(), 10);
   return Number.isFinite(v) ? v : 0;
@@ -142,14 +155,6 @@ const CLAIM_FILE = /^\.claim-([0-9]{3})$/;
  */
 const RACY_MS = 2000;
 
-/**
- * How long a claim keeps its round unread. The bridge takes the claim
- * before it opens the round file and drops it once the file is written,
- * which takes milliseconds; a claim older than this was left by a writer
- * that died, and its round is read as it stands.
- */
-const CLAIM_MS = 60_000;
-
 interface RoundFile {
   name: string;
   path: string;
@@ -160,11 +165,11 @@ interface RoundFile {
 interface Listing {
   /** The round files, in the order the bridge prints them. */
   files: RoundFile[];
-  /** Round numbers a writer holds a live claim on: their files may be half written. */
+  /** Round numbers a writer holds a claim on: their files may be half written. */
   writing: Set<number>;
-  /** Each file's name and stamp, and each live claim: equal listings read the same. */
+  /** Each file's name and stamp, and each claim: equal listings read the same. */
   signature: string;
-  /** A file changed within RACY_MS, or a claim is live: the signature may not show the next change. */
+  /** A file changed within RACY_MS: the signature may not show the next change. */
   racy: boolean;
 }
 
@@ -205,11 +210,9 @@ function listThread(dir: string): Listing {
       throw e;
     }
     if (claim) {
-      if (now - Number(st.mtimeMs) >= CLAIM_MS) continue;
+      // The bridge drops a claim only once its round is written; a claim left by a writer that died keeps its unfinished round out for good.
       writing.add(Number(claim[1]));
       lines.push(`${name} writing`);
-      // The claim goes stale with no change to any stamp.
-      racy = true;
       continue;
     }
     if (!st.isFile()) continue;
@@ -256,8 +259,8 @@ function keepKey(l: Listing): string | null {
  * What readThread and bridgeVersion would return for the thread depends on,
  * as one string: where the repository's store is, the bridge format, and,
  * for a format read directly, each round file's name and stamp and each
- * live claim. Equal signatures mean equal results. A thread that can be
- * trusted only for the current pass (a fresh file or claim, or a format
+ * claim. Equal signatures mean equal results. A thread that can be
+ * trusted only for the current pass (a fresh file, or a format
  * read through the bridge's command) has a signature for this pass alone,
  * and outside a pass none (null).
  */
@@ -487,38 +490,39 @@ export function readThreadCounts(repo: string): Record<string, number> | null {
 }
 
 /**
- * Highest round number the agent has read, derived from the bridge's own
- * `--list` unread count so Callboard does not depend on the cursor layout.
+ * Highest round number, among the rounds given, that the agent has read.
+ * For a format read directly, that is the highest at or below the agent's
+ * cursor, so a round left out of the rounds (one still being written)
+ * does not shift it. For any other format it is derived from the bridge's
+ * own `--list` unread count, so Callboard does not depend on that format's
+ * cursor layout.
  */
 export function readPosition(repo: string, branch: string, agent: string, rounds: Round[]): number {
-  const unread = unreadCount(repo, branch, agent);
-  if (unread === null) return 0;
-  const sorted = rounds.map((r) => r.n).sort((a, b) => a - b);
-  const readCount = sorted.length - unread;
-  return readCount <= 0 ? 0 : sorted[readCount - 1]!;
-}
-
-/** The thread's unread rounds for the agent, as `--list` counts them; null when the thread holds no round. */
-function unreadCount(repo: string, branch: string, agent: string): number | null {
   const slug = threadSlug(branch);
   const store = directStore(repo);
-  if (store === null) {
-    const out = git(repo, ['review-feedback', '--as', agent, '--list']);
-    for (const line of out.split('\n')) {
-      const m = LIST_LINE.exec(line);
-      if (m && m[1] === slug) return Number(m[3]);
-    }
-    return null;
+  const sorted = rounds.map((r) => r.n).sort((a, b) => a - b);
+  if (store !== null) {
+    const cursor = cursorOf(store, slug, agent);
+    return sorted.filter((n) => n <= cursor).at(-1) ?? 0;
   }
-  const { files } = listThread(join(store, 'threads', slug));
-  if (!files.length) return null;
-  // The bridge's get_cursor: the file's digits, else 0.
-  let cursor = 0;
+  const out = git(repo, ['review-feedback', '--as', agent, '--list']);
+  for (const line of out.split('\n')) {
+    const m = LIST_LINE.exec(line);
+    if (!m || m[1] !== slug) continue;
+    const readCount = sorted.length - Number(m[3]);
+    return readCount <= 0 ? 0 : sorted[readCount - 1]!;
+  }
+  return 0;
+}
+
+/** The agent's cursor in the thread, as the bridge's get_cursor reads it: the file's digits, else 0. */
+function cursorOf(store: string, slug: string, agent: string): number {
+  let v: string;
   try {
-    const v = readFileSync(join(store, 'cursors', slug, agent), 'utf8').replace(/\n+$/, '');
-    if (/^[0-9]+$/.test(v)) cursor = Number(v);
+    v = readFileSync(join(store, 'cursors', slug, agent), 'utf8').replace(/\n+$/, '');
   } catch {
-    // No cursor: nothing read.
+    // No cursor, or none the bridge could read ([ -r ]): nothing read.
+    return 0;
   }
-  return files.filter((f) => Number(f.name.slice(0, 3)) > cursor).length;
+  return /^[0-9]+$/.test(v) ? Number(v) : 0;
 }

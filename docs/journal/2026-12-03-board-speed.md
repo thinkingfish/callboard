@@ -100,14 +100,19 @@ printout; a file has no markers, so the direct read keeps that round whole
 A direct read can meet a round while the bridge writes it, which the
 bridge's own printout never had to guard against. The bridge takes a
 `.claim-NNN` file in the thread before it opens round NNN's file and drops
-it once the file is written. A round whose number has a live claim is left
+it once the file is written. A round whose number has a claim is left
 out, and so is a file whose header does not close, or does not name the
 round number, agent, and commit its file name does, a role, and the time
-written (the header's last line). A claim older than a minute was left by
-a writer that died, and its round is read as it stands. A file that cannot
-be read for any reason other than being gone fails the read, as the
-bridge's command failed on it, so the watcher puts the task in error for
-that pass instead of predicting from the rounds before it.
+written (the header's last line). A claim stays live however old it is: a
+writer that died after the header leaves a round that was never signed
+(the bridge refuses an empty body), and the bridge's next writer takes the
+next number. A file that cannot be read for any reason other than being
+gone fails the read, as the bridge's command failed on it, so the watcher
+puts the task in error for that pass instead of predicting from the
+rounds before it. The same holds for a `VERSION` that is there but cannot
+be read; only a missing one means no bridge. An agent's read position is
+the highest round given at or below its cursor, so a round left out does
+not shift it.
 
 **The common dir once per repository.** `commonDir(repo)` asks git once
 for the repository at a path and keeps the answer while the path's
@@ -115,8 +120,10 @@ identity holds: its physical location, and the device and inode of the
 nearest `.git` at or above it (with a gitfile's size and modification
 time, since a rewrite keeps its inode). A symlink switched to another
 repository, a repository replaced in place, or a linked worktree's gitfile
-rewritten to name another repository is asked again. Finding that identity
-takes a `realpath` and a few `stat` calls, no git. A path with no `.git` in
+rewritten to name another repository is asked again. A directory that is
+itself a git directory (a bare repository) counts too, checked at each
+level after `.git` as git does. Finding that identity takes a `realpath`
+and a few `stat` calls, no git. A path with no `.git` in
 it or above it is answered without git: the advisor tasks' directories
 under the Callboard home cost 6 spawns per build before this.
 
@@ -128,8 +135,8 @@ place. A file modified within the last 2 s is not trusted past the current
 pass: a rewrite of the same size within one timestamp tick would keep its
 stamp, as with git's racily clean index entries. That comparison uses real
 time (a new `fileClockMs` in `src/clock.ts`), since no test clock moves a
-file's mtime. A live claim is treated the same way, since it goes stale
-with no stamp changing.
+file's mtime. Claims are part of the signature, so dropping one is a
+change.
 
 **One read per pass, even for a fresh thread.** A watcher pass (`tick`)
 and a board build (`buildBoard`) each run inside `threadPass`, which
@@ -193,8 +200,9 @@ Open until review converges. Against the criteria, as measured so far:
    a verdict and a question committed by another connection, a task row
    passed with another cap, a moved branch head) and `test/thread.test.ts`
    (a same-size rewrite with its mtime put back, a format read through the
-   command, a round still being written, an unreadable round file, and a
-   path whose repository changes).
+   command, a round still being written or abandoned under its claim, a
+   read position with the next round claimed, an unreadable round file or
+   `VERSION`, a path whose repository changes, and a bare repository).
    Simulator: `npm run sim -- --seeds 200` closed 194 seeds and left one
    converged and four stalled. It failed seed 148 on the `memory`
    invariant (the memory-maker changed a note in the developer's own
@@ -204,7 +212,7 @@ Open until review converges. Against the criteria, as measured so far:
    committed here. Both 200-seed runs, on main and here, report the same
    session stuck in seed 88, from the simulator's injected
    `sim:stuck-working` event; run alone, seed 88 reports none on either.
-   The same results held after review round 1's fixes. `npm run sim:core`
+   The same results held after review rounds 1 and 3. `npm run sim:core`
    passes. Single seeds run in about half the time they take on main
    (seed 88: 6.8 s against 13.4 s).
 

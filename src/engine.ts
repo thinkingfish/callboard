@@ -1066,11 +1066,11 @@ const snapshots = new WeakMap<DB, Map<string, { key: string; value: TaskSnapshot
 /**
  * Everything a task's snapshot depends on, as one string, or null when the
  * thread cannot be trusted unchanged (threadSignature: outside a pass, a
- * file or claim too fresh, or a format read through the bridge's command).
+ * file too fresh, or a format read through the bridge's command).
  * The database: data_version moves when another connection commits,
  * total_changes when this one writes. The task's row as the caller passed
  * it. The thread: where its store is, the bridge format, each round file's
- * stamp and each live claim, or, for a thread trusted only for the current
+ * stamp and each claim, or, for a thread trusted only for the current
  * pass, that pass. The snapshot reads nothing else; prediction does not
  * read the clock.
  */
