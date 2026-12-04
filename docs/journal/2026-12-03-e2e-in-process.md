@@ -218,9 +218,11 @@ concurrency (end-to-end files 4 at once, unit files 8), from a copy of the
 commit outside `/tmp`, on 2026-12-03 (measured). Typecheck passed; 526
 unit tests, 199 end-to-end tests, and the leftover check passed. The run
 waited 43 min 21 s in the test queue and was admitted with 4.9 of 16 cores
-busy. From admission it took 360 s (derived: 2,961 s from start to end,
-less the wait), of which the suite took 343 s. The end-to-end tests'
-profile:
+busy. The whole check took 360 s besides that wait (derived: 2,961 s from
+start to end, less the 2,601 s wait), typecheck included, which runs
+before the test runner asks for admission. From admission to finish took
+344 s (the admission log), of which the suite took 343 s. The end-to-end
+tests' profile:
 
 | | before | after | change |
 | --- | ---: | ---: | ---: |
@@ -249,8 +251,9 @@ codex-reviewer, converged in round 5). Against the criteria:
 - **Summed duration at least halves: met.** 979 s against 3,404 s on main
   at the same concurrency (−71%), and against the lead's 2,382 s at
   concurrency 2, with the caveat on load above.
-- **`npm run check` well under ~10 minutes: met.** 360 s from admission
-  at default concurrency, not counting time waiting in the test queue.
+- **`npm run check` well under ~10 minutes: met.** 360 s at default
+  concurrency, typecheck included, not counting time waiting in the test
+  queue.
 - **Nothing the tests prove weakened: met.** The race fixes add waits for
   events and change no assertion; the leftover check passed; the
   simulator's tests (`sim-seeds`, `sim-engine`) passed in the unit files.
