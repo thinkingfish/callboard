@@ -382,11 +382,11 @@ if (stopping) await halt();
 const last = await files(e2eFiles, E2E, coverageEnv);
 const e2e = last.tier('e2e', e2eFiles);
 /** The coverage map written for callboard check: how many files it maps, and which test files' coverage is incomplete. */
-let mapped: { files: number; incomplete: string[] } | { error: string } | null = null;
+let mapped: { files: number; incomplete: string[]; cut: string[] } | { error: string } | null = null;
 if (mapOut && coverageDir) {
   try {
     const m = writeCoverageMap(coverageDir, e2eFiles, mapOut);
-    mapped = { files: Object.keys(m.files).length, incomplete: m.incomplete };
+    mapped = { files: Object.keys(m.files).length, incomplete: m.incomplete, cut: m.cut ?? [] };
   } catch (e) {
     mapped = { error: (e as Error).message };
   }
@@ -452,7 +452,7 @@ function tierLines(): string[] {
     `    CLI files: ${result(cliFiles, cli)}`,
     `  end-to-end files, ${E2E} at once: ${result(e2eFiles, e2e)}`,
     ...(held ? [`  CPU gate: ${held}`] : []),
-    ...(mapped ? [`  coverage map: ${'error' in mapped ? `not written: ${mapped.error}` : `${mapped.files} files${mapped.incomplete.length ? `; incomplete for ${mapped.incomplete.join(', ')}, which run for every mapped change` : ''}`}`] : []),
+    ...(mapped ? [`  coverage map: ${'error' in mapped ? `not written: ${mapped.error}` : `${mapped.files} files${mapped.incomplete.length ? `; incomplete for ${mapped.incomplete.join(', ')}, which run for every mapped change` : ''}${mapped.cut.length ? `; a signal ended a process of ${mapped.cut.length} file${mapped.cut.length === 1 ? '' : 's'} after its last write` : ''}`}`] : []),
   ];
 }
 

@@ -156,6 +156,8 @@ export interface CoverageMap {
   fingerprint?: string;
   tests: string[];
   incomplete: string[];
+  /** The test files a process of which a signal ended after it wrote what it had run (informational: the map counts what it wrote). */
+  cut?: string[];
   files: Record<string, [number, number, number[]][]>;
 }
 
