@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
 updated: 2026-12-04
+prs: [97]
+beta_skills: [pr-guide]
 ---
 
 # Hold back test files while the CPU is busy
@@ -123,15 +125,22 @@ gate reads CPU only), and a full run's line in `callboard tests`.
 
 ## Outcome
 
-Open: under review. Criteria 1–5 pass in the tests above.
+Shipped: branch `quick-check-cpu-gate`, PR #97, which merges this entry.
+Criteria 1–5 pass in the tests above. The reviewer (`codex-reviewer`)
+converged on c966673 in round 5, with a passing `callboard check`
+(the full `npm run check`) on a clean tree of that commit: 67 unit, 15 CLI,
+and 36 end-to-end files, 5 min 13 s.
 
 On this machine, shared with other agents' sessions, the first
 `npm run check:quick` of this change (its first revision) took 110 s and
 ended with `CPU gate: held back 36 files for CPU, 18 s in all; ran 2 files
-at once at the busiest` (measured, one run). How much the gate lowers
-real load peaks, or what it costs a quick check on a quiet machine, was
-not measured: there is no paired run without the gate under the same
-load.
+at once at the busiest` (measured, one run). At c966673 it took 107 s and
+held back 47 files for 15 s, running as few as 2 at once; under a temp
+root of 133 bytes, where the gate listens in the abstract namespace, it
+took 111 s (measured, one run each). How much the gate lowers real load
+peaks, or what it costs a quick check on a quiet machine, was not
+measured: there is no paired run without the gate under the same load.
+The entry ships on criteria 1–5; that effect stays unmeasured.
 
 ## Derived Documents
 
@@ -149,6 +158,21 @@ load.
   still push the load past the ceiling, learn a per-tier figure from the
   admission log as admission does.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Report validation at its actual strength" kept the
+  body's claims apart: the reviewer's full check at c966673 (an independent
+  check), the author's two quick checks, and a bolded "Not measured" line
+  for peak load and quiet-machine cost, which the opening then does not
+  claim either way.
+- **Confirmation** — "Use a commit-pinned link" and "state which commit
+  the locations refer to": the body's "Where to look" pins its three
+  citations to c966673 and says so in one line, and each cited line was
+  read before the body went to the developer.
+
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+- `engineering-journal` — this entry, opened and closed.
+- `pr-guide` (beta) — the body of PR #97.
