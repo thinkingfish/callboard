@@ -30,14 +30,15 @@ import { layoutPanes } from './core/layout.ts';
 import { ATTENTION_SECTIONS } from './core/attention.ts';
 import { CONSOLE_VIEWS } from './core/views.ts';
 import { judgePrompts } from './adapters/harness.ts';
-import { PR_LIMIT, PR_SEARCHES, type PrSection, type RepoPrs, bothPrs, buildBoard, githubRepo, mergePrSearches, prViews } from './board.ts';
+import { PR_LIMIT, PR_SEARCHES, PR_TTL_MS, type PrEntry, type PrSource, type RepoPrs, bothPrs, mergePrSearches, readPrs } from './board.ts';
+import { type PrSnapshot, WorkerTimeout, helper, prKey } from './consoleworker.ts';
 import { parseTrack } from './core/docs.ts';
 import { branchFor, branchTaken, branchUseAsync, defaultBranch, freeBranchAsync, initiativeRepos, nextTaskId, validBranch } from './tasks.ts';
 import { repoRoot } from './launch.ts';
 import { repoAt, repoInScope, rootsFor, scanRoots, searchRepos } from './reposearch.ts';
 import { remoteOf } from './derive.ts';
 import { ideaView } from './ideas.ts';
-import { type UsageQuery, queryError, usageReport } from './usage.ts';
+import { type UsageQuery, queryError } from './usage.ts';
 import { DIMENSIONS, MEASURES, type Dimension, type Measure, type Where, parseWhen, parseWhere } from './core/usage.ts';
 import { parseIdeaId } from './core/ideas.ts';
 import { bridgeVersion } from './core/thread.ts';
@@ -109,10 +110,16 @@ function writeSaved(s: Saved): void {
   renameSync(tmp, file);
 }
 
-/** How long a repository's pull request list is reused before gh is asked again. */
-const PR_TTL_MS = 60_000;
 /** A board is rebuilt at least this often while a page is connected, so ages and idle turns move. */
 const SLOW_MS = 10_000;
+/** A build that runs longer than this makes the page say how old the board it shows is. */
+const STALE_MS = 3_000;
+/** How long the page says that the board's worker stopped and was restarted. */
+const RESTART_NOTE_MS = 60_000;
+/** How long GET /api/board waits for a board that covers what changed before the request. */
+const BOARD_WAIT_MS = 15_000;
+/** How long the usage pane's pivot may take before its request answers with an error. */
+const USAGE_TIMEOUT_MS = 20_000;
 /** A request: room for a document and a comment (each at most DOC_LIMIT) in JSON. */
 const BODY_LIMIT = 512 * 1024;
 const TYPE_LIMIT = 16 * 1024;
@@ -523,13 +530,11 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   let port = 0;
 
   // ---------------------------------------------------------- pull requests
-  // Only yours and those you review, each section cached by itself: on a busy
-  // repository everyone else's would bury them, and the fetch would be spent on them.
+  // Only yours and those you review (readPrs), fetched here, where the event
+  // loop runs gh; the board's worker reads a copy of this cache.
   let ghMissing = false;
   type Section = keyof RepoPrs;
-  interface PrEntry { at: number; rows: Record<string, unknown>[] | null; more: string[]; error: string | null; busy: boolean }
   const prCache = new Map<string, PrEntry>();
-  const prKey = (remote: string, section: Section) => `${remote}\t${section}`;
   let dirty = true;
 
   /** One search's open pull requests, PR_LIMIT + 1 of them so a cut shows. Read only: the console never writes to GitHub. */
@@ -574,71 +579,138 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       refresh();
     });
   };
-
-  const EMPTY: Record<Section, string> = { yours: 'no open PRs of yours', review: 'no open PRs for you to review' };
-
-  const prSection = (remote: string, repo: string, section: Section, tasks: { id: string; branch: string }[], leaveOut: Set<number>): PrSection => {
-    const e = prCache.get(prKey(remote, section));
-    if (!e || (!e.busy && nowMs() - e.at > PR_TTL_MS)) fetchPrs(remote, repo, section);
-    if (!e || (e.rows === null && e.error === null)) return { status: 'loading', note: 'asking gh', prs: [] };
-    if (e.error) return { status: 'error', note: `gh pr list failed: ${e.error}`, prs: [] };
-    const rows = e.rows!.filter((r) => !leaveOut.has(Number(r['number'])));
-    const ago = `from gh ${Math.round((nowMs() - e.at) / 1000)}s ago`;
-    return { status: 'ok', note: rows.length ? ago : `${EMPTY[section]} (${ago})`, prs: prViews(rows, tasks), ...(e.more.length ? { more: e.more } : {}) };
+  const prSource: PrSource = {
+    get ghMissing() {
+      return ghMissing;
+    },
+    entry: (remote, section) => prCache.get(prKey(remote, section)),
+    fetch: fetchPrs,
   };
-
-  const prs = (remote: string | null, tasks: { id: string; branch: string }[]): RepoPrs => {
-    if (!remote) return bothPrs({ status: 'unavailable', note: 'origin is missing or not a URL Callboard reads, so no pull requests to show', prs: [] });
-    const repo = githubRepo(remote);
-    if (!repo) return bothPrs({ status: 'unavailable', note: `${remote} is not a GitHub remote, so no pull requests to show`, prs: [] });
-    if (ghMissing) return bothPrs({ status: 'unavailable', note: 'gh is not installed, so pull requests are not shown', prs: [] });
-    const yours = prSection(remote, repo, 'yours', tasks, new Set());
-    // The searches leave your own out; this keeps one there even if GitHub did not.
-    const own = new Set(yours.status === 'ok' ? (prCache.get(prKey(remote, 'yours'))?.rows ?? []).map((r) => Number(r['number'])) : []);
-    return { yours, review: prSection(remote, repo, 'review', tasks, own) };
-  };
+  const prs = (remote: string | null, tasks: { id: string; branch: string }[]): RepoPrs => readPrs(prSource, remote, tasks);
 
   // ---------------------------------------------------------- the board, live
+  // A worker builds the board (src/consoleworker.ts), one build at a time:
+  // requests are served from the last board it sent and never wait on a
+  // build, and a change while one runs is covered by one more build after it.
   const streams = new Set<ServerResponse>();
+  /** The last board built, as JSON; '' before the first. */
   let board = '';
   let compare = '';
-  let builtAt = 0;
+  /** When the build that made the board started. */
+  let boardAt = 0;
+  /** When the last build started, and data_version then. */
+  let lastStart = 0;
   let lastVersion = -1;
+  let builds = 0;
+  let building: { n: number; since: number } | null = null;
+  let buildError: string | null = null;
+  let restarted: { at: number; reason: string } | null = null;
+  /** Worker stops in a row, and the time before which none starts again: a worker that keeps stopping is restarted less and less often. */
+  let stops = 0;
+  let notBefore = 0;
+  /** GET /api/board requests waiting for build `need` to finish, until their deadline. */
+  const waiters: { need: number; deadline: number; done: () => void }[] = [];
+
+  const boardWorker = helper('board', (reason) => {
+    stops++;
+    restarted = { at: nowMs(), reason };
+    notBefore = nowMs() + Math.min(60_000, 1000 * 2 ** (stops - 1));
+    dirty = true;
+  });
+  const usageWorker = helper('usage', () => {});
 
   // data_version changes whenever another connection (a tick, a CLI command) commits.
   const dataVersion = () => Number(one<{ data_version: number }>(db, 'PRAGMA data_version')!.data_version);
-
-  const current = (): string => {
-    const v = dataVersion();
-    if (board && v === lastVersion && !dirty && nowMs() - builtAt < SLOW_MS) return board;
-    lastVersion = v;
-    dirty = false;
-    builtAt = nowMs();
-    let b: Record<string, unknown>;
-    try {
-      b = buildBoard(c, { client: o.client, prs }) as unknown as Record<string, unknown>;
-    } catch (e) {
-      b = { error: `cannot build the board: ${(e as Error).message.split('\n')[0]}` };
-    }
-    const next = JSON.stringify(b);
-    const same = JSON.stringify({ ...b, at: '' });
-    if (same !== compare) {
-      compare = same;
-      board = next;
-      for (const s of streams) s.write(`event: board\ndata: ${board}\n\n`);
-    }
-    return board;
+  // A failed build is tried again on the same terms as a board is rebuilt, not at once, so a build that always fails does not spin.
+  const stale = () => (!board && !buildError) || dirty || dataVersion() !== lastVersion || nowMs() - lastStart >= SLOW_MS;
+  const watched = () => streams.size > 0 || waiters.length > 0;
+  /** What the page shows: the last board, or before any, why there is none. */
+  const shown = () => board || (buildError ? JSON.stringify({ error: `cannot build the board: ${buildError}` }) : '');
+  const send = (event: string, data: string) => {
+    for (const s of streams) s.write(`event: ${event}\ndata: ${data}\n\n`);
   };
 
+  /** How the board stands, for the page: how long a slow build has run, the board's age, a failed build, a restarted worker. */
+  const stateNow = (): string => {
+    const now = nowMs();
+    const running = building ? now - building.since : 0;
+    const slow = running >= STALE_MS;
+    const note = restarted && now - restarted.at < RESTART_NOTE_MS ? restarted.reason : null;
+    return JSON.stringify({
+      building: slow ? Math.floor(running / 1000) : null,
+      age: board && (slow || buildError || note) ? Math.floor((now - boardAt) / 1000) : null,
+      error: buildError,
+      restarted: note,
+    });
+  };
+  let lastState = '';
+  const pushState = () => {
+    const st = stateNow();
+    if (st === lastState) return;
+    lastState = st;
+    send('state', st);
+  };
+
+  const build = () => {
+    if (building || nowMs() < notBefore) return;
+    const n = ++builds;
+    const since = nowMs();
+    lastStart = since;
+    lastVersion = dataVersion();
+    dirty = false;
+    building = { n, since };
+    const prs: PrSnapshot = { ghMissing, entries: [...prCache] };
+    void boardWorker.call({ kind: 'board', client: o.client ?? null, prs }).then((d) => {
+      buildError = null;
+      stops = 0;
+      boardAt = since;
+      if (d.same !== compare) {
+        compare = d.same;
+        board = d.json;
+        send('board', board);
+      }
+      for (const w of d.wants) {
+        const e = prCache.get(prKey(w.remote, w.section));
+        if (!e || (!e.busy && nowMs() - e.at > PR_TTL_MS)) fetchPrs(w.remote, w.repo, w.section);
+      }
+    }, (e: Error) => {
+      buildError = e.message;
+      if (!board) send('board', shown());
+    }).finally(() => {
+      building = null;
+      for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i]!.need <= n) waiters.splice(i, 1)[0]!.done();
+      pushState();
+      refresh();
+    });
+  };
+
+  /** Starts a build if a page or a request waits on the board and it is out of date; a build that runs now is followed by one more. */
   const refresh = () => {
-    if (!streams.size) return;
     try {
-      current();
+      if (watched() && stale()) build();
     } catch {
       /* the next interval tries again */
     }
   };
-  const timer = setInterval(refresh, o.refreshMs ?? 1000);
+
+  /** Waits, without blocking, for a board that covers what changed before now; at most BOARD_WAIT_MS. */
+  const fresh = (): Promise<void> => {
+    if (board && !stale()) return Promise.resolve();
+    return new Promise((done) => {
+      waiters.push({ need: builds + 1, deadline: nowMs() + BOARD_WAIT_MS, done });
+      dirty = true;
+      refresh();
+    });
+  };
+
+  const timer = setInterval(() => {
+    boardWorker.expire();
+    usageWorker.expire();
+    const now = nowMs();
+    for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i]!.deadline < now) waiters.splice(i, 1)[0]!.done();
+    refresh();
+    pushState();
+  }, o.refreshMs ?? 1000);
   const ping = setInterval(() => {
     for (const s of streams) s.write(': ping\n\n');
   }, 15_000);
@@ -756,16 +828,24 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       return;
     }
     if (route === 'GET /api/board') {
+      // For a script or a test: the board as of this request, so it shows what a command it just ran changed.
+      await fresh();
+      const b = shown();
+      if (!b) throw new HttpError(503, 'Callboard is still building the board; ask again in a moment');
       res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(current());
+      res.end(b);
       return;
     }
     if (route === 'GET /events') {
+      // The last board at once, if there is one; each later board and change of state as it comes.
       res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive' });
       res.write('retry: 2000\n\n');
       streams.add(res);
       req.on('close', () => streams.delete(res));
-      res.write(`event: board\ndata: ${current()}\n\n`);
+      res.write(`event: state\ndata: ${stateNow()}\n\n`);
+      const b = shown();
+      if (b) res.write(`event: board\ndata: ${b}\n\n`);
+      refresh();
       return;
     }
     if (route === 'GET /api/usage') {
@@ -796,7 +876,15 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       };
       const err = queryError(query);
       if (err) throw new HttpError(400, err);
-      sendJson(res, 200, { ok: true, usage: usageReport(db, query) });
+      // In a worker of its own, so it waits on neither a board build nor the requests behind it.
+      try {
+        sendJson(res, 200, { ok: true, usage: await usageWorker.call({ kind: 'usage', query }, nowMs() + USAGE_TIMEOUT_MS) });
+      } catch (e) {
+        if (e instanceof WorkerTimeout) {
+          throw new HttpError(504, `reading the usage took longer than ${USAGE_TIMEOUT_MS / 1000}s, so Callboard stopped it: choose a shorter range or fewer dimensions and ask again`);
+        }
+        throw e;
+      }
       return;
     }
     if (route === 'GET /api/idea') {
@@ -946,6 +1034,8 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const stop = () => {
     clearInterval(timer);
     clearInterval(ping);
+    void boardWorker.close();
+    void usageWorker.close();
     db.close();
   };
   // The port asked for; or, with none, the one this console served on last time, then any.
@@ -981,10 +1071,13 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         clearInterval(timer);
         clearInterval(ping);
         for (const s of streams) s.end();
+        for (const w of waiters.splice(0)) w.done();
         server.closeAllConnections();
         server.close(() => {
-          db.close();
-          done();
+          void Promise.all([boardWorker.close(), usageWorker.close()]).then(() => {
+            db.close();
+            done();
+          });
         });
       }),
     };

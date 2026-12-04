@@ -1,0 +1,119 @@
+---
+status: open
+opened: 2026-12-03
+updated: 2026-12-03
+---
+
+# The console builds its board in a worker thread
+
+## Goal
+
+No console request waits on a board build. Before this change the console
+built the board on the thread that serves every request, so one slow build
+made the page, the usage pane, and every action wait, and left the
+console's finished child processes unreaped.
+
+## Decision Criteria
+
+Written from the task brief (callboard.100) before the work started:
+
+1. While a build is held and does not finish, `GET /`, `GET /api/usage`, and
+   `POST /api/action` answer.
+2. The board updates once the held build finishes.
+3. Changes made while a build runs lead to one more build after it, not a
+   queue of builds.
+4. After a build has run longer than a few seconds, after a build fails, or
+   after the worker stops, the page says how old its board is and why.
+5. A usage read that runs too long answers with an error.
+6. While a build is held, the console leaves no unreaped child process.
+
+## Scope
+
+In scope: the board build and the usage pivot, the page's banner, and the
+tests. Out of scope: the other request handlers that still run synchronous
+work on the main thread (`/api/diff` reads the review thread, `/api/repos`
+runs `git`, `/api/screen` runs `tmux`). Each of those does one bounded piece
+of work per request, and none runs on a timer. Also out of scope: making the
+build cheaper. callboard.88 does that.
+
+## Evidence
+
+- The lead's report of 2026-12-03 (in the task brief): `current()` in
+  `src/console.ts` called `buildBoard` synchronously each time
+  `PRAGMA data_version` changed, from a 1 s `setInterval`. One client's build
+  took 10 to 21 s at a load of about 19 on 16 cores (measured by the lead).
+  `GET /` gave no answer within 300 s, `GET /api/usage` timed out, and the
+  `gh` children stayed `<defunct>` for minutes.
+- The developer chose a worker thread over making the build async on
+  2026-12-03 ("we can go with 2"). The build's `git`, `tmux`, and `gh` calls
+  are synchronous deep in code the watcher's pass shares (`src/engine.ts`,
+  `src/core/thread.ts`).
+
+## Design and Implementation
+
+- `src/consoleworker.ts` holds the worker and the main thread's handle to it
+  (`helper`). The console keeps one worker per role. The `board` worker runs
+  `buildBoard` unchanged and the `usage` worker runs `usageReport`. Each
+  worker opens its own read-only connection (`openDbReadOnly`). An answer
+  comes back as a message, so the main thread never blocks on one. A worker
+  that stops rejects its pending calls, and the next call starts a new one.
+- The pull request cache stays on the main thread, because `gh` runs there
+  on the event loop. `readPrs` and `PrSource` in `src/board.ts` replace the
+  console's own `prSection` and `prs` functions, and both threads use them.
+  A board job carries a copy of the cache, and its answer lists the sections
+  that are missing or stale. The main thread then fetches them as before.
+- `src/console.ts` now has `build()`, `refresh()`, and `fresh()` instead of
+  `current()`. Only one build runs at a time. `refresh()` starts a build when
+  a page or request is waiting and the board is out of date. When a build
+  finishes, `refresh()` runs again. If `data_version` moved or the console
+  was marked dirty while the build ran, that second call starts exactly one
+  more build. A failed build is retried under the same rules (on a change,
+  or after 10 s), not right away, so a build that always fails does not
+  spin. If the worker stops, the console waits 1 s before starting a new
+  one. Each stop in a row doubles the wait, up to 60 s.
+- The page receives a `state` event beside each board. It carries how long
+  a slow build has run (after 3 s), how old the board is, the error from a
+  failed build, and why a worker stopped (shown for 60 s). `staleText()` in
+  `src/console.html` turns the event into a banner. The banner does not dim
+  the board, because an old board is still correct as far as it goes. A
+  board that is itself an error now shows the error in the empty panes
+  (`panesNow` returns none). Before this change, `applyBoard` threw on such
+  a board.
+- `/api/usage` runs in the usage worker with a 20 s deadline on Callboard's
+  clock, which the console checks every second. When the deadline passes,
+  the request answers 504 and the worker is replaced. A synchronous SQLite
+  read cannot be interrupted, so replacing the worker stops the next read
+  from waiting behind the slow one.
+- `GET /api/board` is used by scripts and tests, not by the page. It waits,
+  without blocking the event loop, for a board that covers every change made
+  before the request, for at most 15 s. This keeps the existing tests, which
+  read the board right after an action, correct.
+- Test hook: with `CALLBOARD_TEST_WORKER_GATE=<dir>` set, and only for a
+  home inside a test run, each job waits until `<dir>/<role>` exists, then
+  appends a line to `<role>.passed`. The file `<role>.waiting` is present
+  while the job waits, and the file `<role>.exit` makes the worker exit.
+  This follows the fake agent's gates and markers, so no test sleeps.
+
+## Outcome
+
+Open: the implementation is under review.
+
+The end-to-end test in `test/e2e-console.test.ts` ("a board build that does
+not finish holds up no request") holds the board worker at its gate and
+covers criteria 1 to 6. It checks criterion 3 as no more than three builds
+after the gate opens, following four changes. A queue of builds would have
+made at least five. `test/console-page.test.ts` checks the banner's
+wording. The fix has not been measured on the loaded machine where the
+problem was reported.
+
+## Deferred or Reopen Items
+
+- The other request handlers listed under Scope still run synchronously on
+  the main thread.
+- `watch --console` runs the watcher's pass on the same thread as the
+  console, so the console is unresponsive during each pass. This change does
+  not affect that.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — this entry.

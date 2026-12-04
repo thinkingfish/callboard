@@ -372,6 +372,8 @@ let B = null;
 const S = {
   mode: 'streams', level: 0, stream: null, repo: null, task: null, focus: 0, only: false,
   msg: '', tone: '', out: null, cmd: null, confirm: null, conn: 'connecting', insert: false,
+  /** How the console's board stands (its state event): a build running long, one that failed, a worker restarted. */
+  build: null,
   /** The repository search: its query, results, and marked paths; searching while its bar has focus. */
   search: null, searching: false,
   /** The first key of a two-key command (z), while the second is awaited. */
@@ -2258,7 +2260,8 @@ function agentsFilter(args) {
 }
 
 function panesNow() {
-  if (!B) return [];
+  // A board that could not be built is its error, which the empty panes say (emptyText).
+  if (!B || B.error) return [];
   if (S.mode === 'agents') return agentsPanes();
   if (S.mode === 'ideas') return ideasPanes();
   if (S.mode === 'delegated') return heldItems().map(heldPane);
@@ -4731,11 +4734,27 @@ document.addEventListener('visibilitychange', pollScreens);
 let ES = null;
 const lost = () => S.conn === 'reconnecting' || S.conn === 'refused';
 
+/** A number of seconds as the banner says it. */
+const span = (n) => (n < 120 ? `${n}s` : n < 7200 ? `${Math.floor(n / 60)} min` : `${Math.floor(n / 3600)} h`);
+
+/** What the banner says when the board shown is out of date, or null when it is not. */
+function staleText() {
+  const b = S.build;
+  if (!b || !B || B.error) return null;
+  const said = [];
+  if (b.error) said.push(`Callboard could not build a newer one: ${b.error}. It tries again by itself.`);
+  else if (b.building !== null) said.push(`Callboard has been building a newer one for ${span(b.building)}, and the page shows it as soon as it is done. Your actions still go through.`);
+  if (b.restarted) said.push(`The console's board worker stopped (${b.restarted}), and Callboard started it again.`);
+  if (!said.length) return null;
+  return { head: b.age === null ? 'This board may be out of date. ' : `This board is from ${span(b.age)} ago. `, text: said.join(' ') };
+}
+
 function renderBanner() {
   const el = $('banner');
-  el.hidden = !lost();
+  const st = lost() ? null : staleText();
+  el.hidden = !lost() && !st;
   $('app').className = lost() ? 'app lost' : 'app';
-  if (!lost()) { el.replaceChildren(); return; }
+  if (!lost()) { el.replaceChildren(...(st ? [h('b', null, st.head), h('span', null, st.text)] : [])); return; }
   el.replaceChildren(
     h('b', null, 'This page lost its connection; what you see may be out of date. '),
     h('span', null, S.conn === 'refused'
@@ -4764,6 +4783,16 @@ function connect() {
     else setConn('reconnecting');
   });
   es.addEventListener('board', (e) => applyBoard(JSON.parse(e.data)));
+  es.addEventListener('state', (e) => applyState(JSON.parse(e.data)));
+}
+
+/** The console's word on its board: the banner says how old the board is while a newer one is slow to come or failed. */
+function applyState(st) {
+  const shown = !$('banner').hidden;
+  S.build = st;
+  renderBanner();
+  // The banner takes room from the panes.
+  if (shown !== !$('banner').hidden) relayout();
 }
 
 /** After a refused stream: a 403 is a token this console does not take. Either way, try again later. */
@@ -4783,6 +4812,8 @@ function applyBoard(board) {
   const first = !B;
   B = board;
   setConn('live');
+  // The banner's word on the board's age holds only for a board without an error.
+  if (S.build) applyState(S.build);
   // A quiet workstream you opened folds again once it is busy and then quiet again.
   const open = P.open.filter((id) => { const st = stream(id); return !st || st.quiet; });
   const openRepos = P.openRepos.filter((k) => { const r = repo(k); return !r || r.quiet; });

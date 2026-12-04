@@ -24,7 +24,7 @@ import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { delegatedSummary, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
-import { nowIso } from './clock.ts';
+import { nowIso, nowMs } from './clock.ts';
 import { type Procs, backgroundText, idleBackground, lazyProcs } from './background.ts';
 import { type AgentsView, agentsView } from './agents.ts';
 import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
@@ -992,6 +992,52 @@ export function mergePrSearches(repo: string, found: { query: string; rows: Reco
 /** One state for both sections: no GitHub remote, no gh, no repository. */
 export const bothPrs = (s: PrSection): RepoPrs => ({ yours: s, review: s });
 const NO_PRS = bothPrs({ status: 'unavailable', note: 'pull requests are not fetched here', prs: [] });
+
+/** How long a repository's pull request list is reused before gh is asked again. */
+export const PR_TTL_MS = 60_000;
+
+/** One section's cached gh searches, as the console keeps them. */
+export interface PrEntry { at: number; rows: Record<string, unknown>[] | null; more: string[]; error: string | null; busy: boolean }
+
+/**
+ * Where pull requests are read from: the console's cache, and a way to ask
+ * for a section to be fetched. On the console's main thread the fetch runs
+ * gh; in its board worker (src/consoleworker.ts) the cache is a copy and the
+ * fetch is a request the main thread carries out after the build.
+ */
+export interface PrSource {
+  ghMissing: boolean;
+  entry(remote: string, section: keyof RepoPrs): PrEntry | undefined;
+  fetch(remote: string, repo: string, section: keyof RepoPrs): void;
+}
+
+const EMPTY_PRS: Record<keyof RepoPrs, string> = { yours: 'no open PRs of yours', review: 'no open PRs for you to review' };
+
+function prSection(src: PrSource, remote: string, repo: string, section: keyof RepoPrs, tasks: { id: string; branch: string }[], leaveOut: Set<number>): PrSection {
+  const e = src.entry(remote, section);
+  if (!e || (!e.busy && nowMs() - e.at > PR_TTL_MS)) src.fetch(remote, repo, section);
+  if (!e || (e.rows === null && e.error === null)) return { status: 'loading', note: 'asking gh', prs: [] };
+  if (e.error) return { status: 'error', note: `gh pr list failed: ${e.error}`, prs: [] };
+  const rows = e.rows!.filter((r) => !leaveOut.has(Number(r['number'])));
+  const ago = `from gh ${Math.round((nowMs() - e.at) / 1000)}s ago`;
+  return { status: 'ok', note: rows.length ? ago : `${EMPTY_PRS[section]} (${ago})`, prs: prViews(rows, tasks), ...(e.more.length ? { more: e.more } : {}) };
+}
+
+/**
+ * A repository's pull requests, only yours and those you review, each
+ * section cached by itself: on a busy repository everyone else's would bury
+ * them, and the fetch would be spent on them.
+ */
+export function readPrs(src: PrSource, remote: string | null, tasks: { id: string; branch: string }[]): RepoPrs {
+  if (!remote) return bothPrs({ status: 'unavailable', note: 'origin is missing or not a URL Callboard reads, so no pull requests to show', prs: [] });
+  const repo = githubRepo(remote);
+  if (!repo) return bothPrs({ status: 'unavailable', note: `${remote} is not a GitHub remote, so no pull requests to show`, prs: [] });
+  if (src.ghMissing) return bothPrs({ status: 'unavailable', note: 'gh is not installed, so pull requests are not shown', prs: [] });
+  const yours = prSection(src, remote, repo, 'yours', tasks, new Set());
+  // The searches leave your own out; this keeps one there even if GitHub did not.
+  const own = new Set(yours.status === 'ok' ? (src.entry(remote, 'yours')?.rows ?? []).map((r) => Number(r['number'])) : []);
+  return { yours, review: prSection(src, remote, repo, 'review', tasks, own) };
+}
 
 function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: string | undefined, prs: BoardOpts['prs']): RepoView[] {
   const ids = inis.map((i) => i.id);
