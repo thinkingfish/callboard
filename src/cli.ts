@@ -10,7 +10,7 @@ import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, rem
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
-import { checkCommandIn, readChecks, runCheck } from './check.ts';
+import { checkCommandAt, readChecks, runCheck } from './check.ts';
 import { type CheckRecord, checkStanding, describeRun, submitCheckLine } from './core/check.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
@@ -2086,7 +2086,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
     process.stdout.write(`submission of ${shown} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
-    process.stdout.write(`${submitCheckLine(at.commit, checkStanding(readChecks(at.commonDir, at.commit)), checkCommandIn(process.cwd()), a.values.task)}\n`);
+    process.stdout.write(`${submitCheckLine(at.commit, checkStanding(readChecks(at.commonDir, at.commit)), checkCommandAt(process.cwd(), at.commit), a.values.task)}\n`);
     return;
   }
   if (cmd === 'check') {

@@ -36,7 +36,7 @@ import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { publishPass } from './publish.ts';
-import { standingOf, taskCheckCommand } from './check.ts';
+import { checkCommandAt, standingOf, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
 import { collectUsage } from './agents.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
@@ -1257,12 +1257,12 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   }
   const inputs = p.submission ? (JSON.parse(q.latestSubmission(c.db, task.id)!.inputs_json) as string[]) : [];
   if (p.kind === 'catch-up') {
-    return P.catchUpPrompt(t, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip: p.round!.commit, check: standingOf(task.repo, p.round!.commit) });
+    return P.catchUpPrompt(atCommit(t, task, p.round!.commit), pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip: p.round!.commit, check: standingOf(task.repo, p.round!.commit) });
   }
   const rebase = rebaseOf(c, task, p.submission);
   if (p.kind === 'first-review' && p.submission) {
     const sub = one<{ inputs_json: string; note: string }>(c.db, 'SELECT inputs_json, note FROM submissions WHERE id = ?', p.submission.id)!;
-    return P.firstReviewPrompt(t, pc, {
+    return P.firstReviewPrompt(atCommit(t, task, p.submission!.commit), pc, {
       id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note, rebase,
       check: standingOf(task.repo, p.submission!.commit),
     });
@@ -1270,10 +1270,19 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const prior = rounds.filter((r) => r.agent === target.agent_name && r.role === 'reviewer').map((r) => r.n);
   // An explicit submission names the revision to review; it wins over the round's branch tip.
   const commit = p.submission ? p.submission.commit : p.round!.commit;
-  return P.reReviewPrompt(t, pc, {
+  return P.reReviewPrompt(atCommit(t, task, commit), pc, {
     id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
     author: p.round?.agent ?? 'the author', inputs, rebase, check: standingOf(task.repo, commit),
   });
+}
+
+/**
+ * The task's context for a prompt about one commit: the check command is the
+ * one that commit declares, which may differ from the branch tip's (a
+ * submission may name an earlier commit).
+ */
+function atCommit(t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCtx {
+  return { ...t, check: checkCommandAt(task.repo, commit) };
 }
 
 /** A submission made with --rebase-of: the old head, and how the reviewer compares the two. */

@@ -6,10 +6,17 @@
 // directory (<common>/callboard-checks/<commit>/), where every worktree of
 // the repository reads it: the author's submit, the reviewer, and the engine
 // composing the review request. A lane binds that directory read-write
-// (src/lanes.ts). The records are what an agent's session wrote, as a
-// submission is: the reviewer is told to rerun the suite when it doubts one.
+// (src/lanes.ts), and a launch outside a lane names it as writable to the
+// harness's own sandbox (checksDirFor, src/launch.ts). The records are what
+// an agent's session wrote, as a submission is: the reviewer is told to rerun
+// the suite when it doubts one.
+//
+// Sessions can write the directory, so its readers trust nothing in it: they
+// open only real directories and regular files with the names Callboard
+// gives them, never follow a link, and read a bounded amount without
+// blocking (the engine reads records inside its pass).
 import { spawn, execFileSync } from 'node:child_process';
-import { createWriteStream, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, createWriteStream, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { nowIso, nowMs } from './clock.ts';
 import { NO_CHECK_COMMAND, checkCommandOf, checkStanding, type CheckRecord, type CheckStanding } from './core/check.ts';
@@ -21,6 +28,51 @@ const KEEP_MS = 14 * 24 * 3600 * 1000;
 
 /** The largest record read back; a larger file is not a record Callboard wrote. */
 const RECORD_MAX = 64 * 1024;
+
+/** A commit directory's name: a full SHA-1 or SHA-256 object name. */
+const COMMIT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** A run's files: <start ms>-<pid>.json and .log, and the record's temp file while it is written. */
+const RUN_FILE = /^\d+-\d+\.(?:json|log)$/;
+const RUN_TEMP = /^\.\d+-\d+\.json\.tmp$/;
+
+/** True when the path is a directory itself, not a link to one. */
+function realDir(p: string): boolean {
+  try {
+    const st = lstatSync(p);
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The text of a regular file of at most max bytes, or null: opened without
+ * following a link and without blocking, so a FIFO or a device returns null
+ * at once instead of stalling the reader.
+ */
+function readRegular(p: string, max: number): string | null {
+  let fd: number;
+  try {
+    fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > max) return null;
+    const buf = Buffer.alloc(max + 1);
+    let n = 0;
+    for (let got = -1; got !== 0 && n <= max;) {
+      got = readSync(fd, buf, n, buf.length - n, null);
+      n += got;
+    }
+    return n > max ? null : buf.subarray(0, n).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 function git(cwd: string, args: string[]): string | null {
   try {
@@ -51,13 +103,20 @@ export function checkCommandIn(cwd: string): string | null {
       return null;
     }
   };
-  return checkCommandOf({ packageJson: read('package.json'), makefile: read('Makefile') ?? read('makefile') ?? read('GNUmakefile') });
+  return checkCommandOf({ packageJson: read('package.json'), makefile: MAKEFILES.map(read).find((x) => x !== null) ?? null });
 }
 
-/** The check command a repository declares at a revision, or null (for briefings, which Callboard writes outside any checkout). */
+/** The makefile GNU make reads when none is named: the first of these that exists. */
+const MAKEFILES = ['GNUmakefile', 'makefile', 'Makefile'];
+
+/**
+ * The check command a repository declares at a revision, or null: what
+ * `callboard check` would run on a checkout of that commit. Prompts about a
+ * commit read it at that commit.
+ */
 export function checkCommandAt(repo: string, rev: string): string | null {
   const show = (f: string) => git(repo, ['show', `${rev}:${f}`]);
-  return checkCommandOf({ packageJson: show('package.json'), makefile: show('Makefile') ?? show('makefile') ?? show('GNUmakefile') });
+  return checkCommandOf({ packageJson: show('package.json'), makefile: MAKEFILES.map(show).find((x) => x !== null) ?? null });
 }
 
 /** The check command a task's repository declares on its branch, or at its base before the branch exists. */
@@ -76,21 +135,23 @@ function uncommitted(cwd: string): string | null {
   return `uncommitted changes: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}`;
 }
 
-/** Every recorded run of a commit in the repository whose common git directory is given. Unreadable files are skipped. */
+/** Every recorded run of a commit in the repository whose common git directory is given. Anything else in the directory is skipped. */
 export function readChecks(common: string, commit: string): CheckRecord[] {
+  if (!COMMIT_NAME.test(commit) || !realDir(join(common, CHECKS_DIR))) return [];
   const dir = commitDir(common, commit);
+  if (!realDir(dir)) return [];
   let names: string[];
   try {
-    names = readdirSync(dir).filter((n) => n.endsWith('.json') && !n.startsWith('.'));
+    names = readdirSync(dir).filter((n) => RUN_FILE.test(n) && n.endsWith('.json'));
   } catch {
     return [];
   }
   const out: CheckRecord[] = [];
   for (const n of names) {
+    const text = readRegular(join(dir, n), RECORD_MAX);
+    if (text === null) continue;
     try {
-      const p = join(dir, n);
-      if (statSync(p).size > RECORD_MAX) continue;
-      const r = JSON.parse(readFileSync(p, 'utf8')) as CheckRecord;
+      const r = JSON.parse(text) as CheckRecord;
       // Only a record of this commit, with the fields a reader relies on.
       if (r.commit !== commit || typeof r.clean !== 'boolean' || (r.result !== 'pass' && r.result !== 'fail') || typeof r.started_at !== 'string' || typeof r.command !== 'string') continue;
       out.push(r);
@@ -107,30 +168,57 @@ export function standingOf(repo: string, commit: string): CheckStanding {
   return common ? checkStanding(readChecks(common, commit)) : { kind: 'none' };
 }
 
-/** Removes runs and logs older than KEEP_MS, and commit directories left empty. */
+/**
+ * Removes runs and logs older than KEEP_MS, and commit directories left
+ * empty. Only real commit directories and run files are touched: a link is
+ * never followed, and a directory is removed only while it is empty, so a run
+ * started meanwhile keeps its files.
+ */
 function prune(common: string): void {
   const root = join(common, CHECKS_DIR);
+  if (!realDir(root)) return;
   const cutoff = nowMs() - KEEP_MS;
   let commits: string[];
   try {
-    commits = readdirSync(root);
+    commits = readdirSync(root).filter((c) => COMMIT_NAME.test(c));
   } catch {
     return;
   }
   for (const c of commits) {
     const dir = join(root, c);
+    if (!realDir(dir)) continue;
     try {
-      let left = 0;
       for (const f of readdirSync(dir)) {
+        if (!RUN_FILE.test(f) && !RUN_TEMP.test(f)) continue;
         const p = join(dir, f);
-        if (statSync(p).mtimeMs < cutoff) rmSync(p, { force: true });
-        else left++;
+        const st = lstatSync(p);
+        if (st.isFile() && st.mtimeMs < cutoff) rmSync(p);
       }
-      if (!left) rmSync(dir, { recursive: true, force: true });
+      rmdirSync(dir);
     } catch {
-      /* removed meanwhile, or not a directory */
+      /* not empty, or removed meanwhile */
     }
   }
+}
+
+/**
+ * The directory a launch names as writable to the harness's sandbox, so its
+ * session can record checks: made if missing (unless make is false, for a
+ * preview). Null outside a repository, or
+ * when something other than a real directory is in its place.
+ */
+export function checksDirFor(repo: string, opts: { make: boolean } = { make: true }): string | null {
+  const common = commonGitDir(repo);
+  if (!common) return null;
+  const root = join(common, CHECKS_DIR);
+  // plan shows the launch without making anything.
+  if (!opts.make) return root;
+  try {
+    mkdirSync(root, { recursive: true });
+  } catch {
+    return null;
+  }
+  return realDir(root) ? root : null;
 }
 
 export interface CheckRun {
@@ -162,13 +250,22 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
   if (!command) throw new Error(`the repository at ${toplevel(cwd)} ${NO_CHECK_COMMAND}`);
   const top = toplevel(cwd);
   const dir = commitDir(common, commit);
-  mkdirSync(dir, { recursive: true });
+  // Each level is made here and must be a real directory: a link in its place would put the files elsewhere.
+  for (const d of [join(common, CHECKS_DIR), dir]) {
+    try {
+      mkdirSync(d);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(`cannot make ${d}: ${(e as Error).message}`);
+    }
+    if (!realDir(d)) throw new Error(`${d} is not a directory (a link or a file is in its place); remove it and run callboard check again`);
+  }
   const startMs = nowMs();
   const startedAt = nowIso();
   const stem = `${startMs}-${process.pid}`;
   const log = join(dir, `${stem}.log`);
   const before = uncommitted(top);
-  const out = createWriteStream(log);
+  // wx: a new file, never one already there (or a link someone left in its place).
+  const out = createWriteStream('', { fd: openSync(log, 'wx') });
   started({ commit, command, log });
   return new Promise((done, fail) => {
     const child = spawn('sh', ['-c', command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -193,7 +290,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
         };
         try {
           const tmp = join(dir, `.${stem}.json.tmp`);
-          writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
+          writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
           renameSync(tmp, join(dir, `${stem}.json`));
           prune(common);
           done(record);

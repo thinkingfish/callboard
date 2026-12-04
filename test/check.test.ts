@@ -2,7 +2,7 @@
 // which run counts for a commit, and what the author and reviewer are told.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkCommandOf, checkStanding, submitCheckLine, type CheckRecord } from '../src/core/check.ts';
+import { checkCommandOf, checkStanding, ruleTargets, submitCheckLine, type CheckRecord } from '../src/core/check.ts';
 import { briefing, catchUpPrompt, findingsPrompt, firstReviewPrompt, reReviewPrompt, reviewCheckLine, type PartCtx, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 
@@ -22,6 +22,13 @@ test('a repository declares its check command in package.json, else in its Makef
   assert.equal(checkCommandOf({ packageJson: '{"scripts":{"check":""}}', makefile: null }), null);
   assert.equal(checkCommandOf({ packageJson: 'not json', makefile: 'check := yes\n' }), null, 'a variable named check is not a target');
   assert.equal(checkCommandOf({ packageJson: null, makefile: null }), null);
+});
+
+test('a check target counts in a list of targets, but not as a prerequisite or a variable', () => {
+  assert.deepEqual([...ruleTargets('.PHONY: check test\ncheck test: build\n\tnpm test\ncheck := 1\nfoo ::= 2\nbar::\nx ?= y\n# lint: no\n')], ['.PHONY', 'check', 'test', 'bar']);
+  assert.equal(checkCommandOf({ packageJson: null, makefile: '.PHONY: check test\ncheck test:\n\ttrue\n' }), 'make check');
+  assert.equal(checkCommandOf({ packageJson: null, makefile: '.PHONY: check\nall: check\n' }), null, 'named only as .PHONY and as a prerequisite');
+  assert.equal(checkCommandOf({ packageJson: null, makefile: 'unit \\\n  check: build\n' }), 'make check', 'a continued line');
 });
 
 test('the latest run on a clean tree counts for a commit; a run with uncommitted changes never does', () => {

@@ -76,6 +76,25 @@ rewriting a handoff whose check finishes after the handoff was composed.
   as before. The author's briefing and the findings prompt name
   `callboard check` only when the repository declares a command
   (`TaskCtx.check`, read at the branch tip or the base).
+- **Harness sandboxes.** Review round 1 found that Codex's workspace-write
+  sandbox makes the common git directory read-only, so a Codex session
+  could not record a check. The launch now names the records directory as
+  writable: `--add-dir` for Codex, as for the spool, and an `Edit` rule
+  for Claude Code (`checksDirFor`, `src/launch.ts`). Before adding it, a
+  check against Codex 0.173.0's own sandbox (`codex sandbox -P :workspace`)
+  showed that a writable root inside `.git` is writable while `.git/config`
+  beside it stays read-only. `codex sandbox` does not take `--add-dir`, so
+  the working directory stood in for the added root.
+- **Hostile contents.** Round 1 also found that pruning followed links and
+  that a FIFO named like a record would block the engine's read. Readers
+  now take only real directories and regular files with Callboard's names,
+  opened with `O_NOFOLLOW | O_NONBLOCK` and read up to 64 KiB. Pruning
+  removes only run files and uses `rmdir`, and a run refuses a link in
+  place of a directory and creates its files with `wx`.
+- **The command at the commit.** Round 1 found that a request read the
+  command at the branch tip while it read the record at the submitted
+  commit. Both now read the submitted commit. Makefiles follow GNU make's
+  order, and `check` counts in a list of targets (`ruleTargets`).
 - **Trust.** A record is what a session wrote, like a submission. The
   request shows what ran and where the log is, and tells the reviewer to
   rerun the full suite when it doubts the result and to say why.

@@ -3,7 +3,8 @@
 // whether it still has to run the full suite.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { basicInitiative, rows, setup, type Env } from './helpers.ts';
 import { commonGitDir, readChecks } from '../src/check.ts';
@@ -109,4 +110,86 @@ test('check refuses a repository that declares no check command, and a task that
   const other = e.cbRaw({ CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task }, 'check', '--task', 'demo.9');
   assert.notEqual(other.status, 0);
   assert.match(other.out, new RegExp(`check: a session sends signals only for its own task, ${task.replace('.', '\\.')}`));
+});
+
+test('a review request and submit read the check command at the submitted commit, not at the branch tip', (t) => {
+  const { e, task, tip: checked } = checkedRepo(t);
+  // The branch tip drops the check script; the earlier commit, submitted, still declares it.
+  rmSync(join(e.repo, 'package.json'));
+  e.git('commit', '-qam', 'drop the check');
+  const said = e.cb('submit', '--task', task, '--revision', checked, '--as', 'claude-author');
+  assert.match(said, new RegExp(`no recorded check of ${checked.slice(0, 12)}\\. .*next time, run callboard check`));
+  e.cb('tick');
+  const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'first-review'");
+  assert.match(h!.prompt, new RegExp(`No check of ${checked.slice(0, 12)} is recorded\\. Run the full check yourself as part of this review \\(callboard check --task demo\\.1 runs \`npm run check\``));
+});
+
+test('a makefile is read as make reads it: the first of GNUmakefile, makefile, and Makefile, with check in a list of targets', (t) => {
+  const { e, task } = checkedRepo(t);
+  rmSync(join(e.repo, 'package.json'));
+  writeFileSync(join(e.repo, 'Makefile'), '.PHONY: check test\ncheck test:\n\t@node check.js\n');
+  e.git('add', '-A');
+  e.git('commit', '-qm', 'make');
+  const r = check(e, task);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /running `make check` on/);
+  writeFileSync(join(e.repo, 'GNUmakefile'), 'all:\n\ttrue\n');
+  e.git('add', '-A');
+  e.git('commit', '-qm', 'gnu');
+  assert.match(check(e, task).out, /declares no check command/, 'make would read GNUmakefile, which has no check target');
+});
+
+test('a codex session launched for a task may write its repository\'s check records', (t) => {
+  const e = setup(t);
+  const claude = join(e.dir, 'acme-claude');
+  const codex = join(e.dir, 'acme-codex');
+  mkdirSync(claude);
+  mkdirSync(codex);
+  e.cb('client', 'set', 'acme', '--claude', claude, '--codex', codex);
+  e.cb('initiative', 'add', 'one', '--client', 'acme', '--name', 'One', '--repo', e.repo);
+  e.cb('task', 'add', 'one', '--repo', e.repo, '--branch', 'feat/one');
+  const records = join(commonGitDir(e.repo)!, 'callboard-checks');
+  const plan = e.cb('plan', 'one.1');
+  assert.match(plan, new RegExp(`REVIEWER[\\s\\S]*command[^\\n]*codex[^\\n]*--add-dir [^\\n]*/spool --add-dir ${records}`));
+  assert.match(plan, new RegExp(`AUTHOR[\\s\\S]*command[^\\n]*claude[^\\n]*`));
+  assert.equal(existsSync(records), false, 'plan makes nothing');
+});
+
+test('the records directory is never followed out through a link, and a FIFO in it does not stall a reader', (t) => {
+  const { e, task, tip } = checkedRepo(t);
+  const root = join(commonGitDir(e.repo)!, 'callboard-checks');
+  mkdirSync(root);
+  const old = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+  // Outside: an old file a link in the records directory points at.
+  const outside = join(e.dir, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, '1-1.log'), 'keep me\n');
+  utimesSync(join(outside, '1-1.log'), old, old);
+  symlinkSync(outside, join(root, 'b'.repeat(40)));
+  // An old real run is pruned; a file Callboard did not name is left.
+  const stale = join(root, 'c'.repeat(40));
+  mkdirSync(stale);
+  for (const f of ['5-5.log', '5-5.json', 'notes.txt']) {
+    writeFileSync(join(stale, f), 'x');
+    utimesSync(join(stale, f), old, old);
+  }
+  // A FIFO named like a record of the checked commit.
+  const dir = join(root, tip);
+  mkdirSync(dir);
+  execFileSync('mkfifo', [join(dir, '9-9.json')]);
+  assert.deepEqual(records(e, tip), [], 'the FIFO is skipped at once');
+
+  assert.equal(check(e, task).status, 0);
+  assert.equal(readFileSync(join(outside, '1-1.log'), 'utf8'), 'keep me\n', 'nothing outside is removed');
+  assert.deepEqual(readdirSync(stale), ['notes.txt']);
+  assert.equal(records(e, tip).length, 1);
+  assert.match(e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author'), /passed on a clean tree/);
+
+  // A link in place of the commit's directory: the check refuses, and writes nothing through it.
+  rmSync(dir, { recursive: true });
+  symlinkSync(outside, dir);
+  const r = check(e, task);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /is not a directory \(a link or a file is in its place\)/);
+  assert.deepEqual(readdirSync(outside), ['1-1.log']);
 });

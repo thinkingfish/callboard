@@ -117,9 +117,25 @@ and records it, so the reviewer of that commit does not run it again.
   record beside its log in `.git/callboard-checks/<commit>/` of the
   repository's common git directory, where every worktree reads it: the
   author's `submit`, the reviewer, and the engine. A lane binds that
-  directory read-write. Runs older than 14 days are removed when a new one
-  is recorded. The command needs no database, so it works in a lane, and,
-  like every task signal, a session runs it only for its own task.
+  directory read-write. Outside a lane, the launch makes it and names it
+  to the harness's own sandbox: Codex gets `--add-dir` for it, as for the
+  spool, and Claude Code an `Edit` rule, so a session in Codex's
+  workspace-write sandbox can record a check without asking. Runs older
+  than 14 days are removed when a new one is recorded. The command needs no
+  database, so it works in a lane, and, like every task signal, a session
+  runs it only for its own task.
+- **Sessions write the directory, so nothing in it is trusted.** Readers
+  open only real directories and regular files with the names Callboard
+  gives them (a commit's full object name; `<ms>-<pid>.json` and `.log`),
+  never follow a link, and read at most 64 KiB without blocking, so a FIFO
+  cannot stall the engine's pass. Pruning removes only such run files and
+  then a commit directory only while it is empty. A run refuses a link in
+  place of either directory and creates its files exclusively.
+- **The command is read at the commit.** A review request and `submit`
+  read the check command at the commit they are about, which may not be
+  the branch tip. A makefile is the first of `GNUmakefile`, `makefile`,
+  and `Makefile`, as GNU make reads them, and `check` counts anywhere in a
+  rule's list of targets.
 - **Which run counts.** The latest run on a clean tree. A run with
   uncommitted changes never counts, since it did not test the commit.
 - **What each side is told.** `submit` prints the submitted commit's

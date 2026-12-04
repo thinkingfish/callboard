@@ -46,8 +46,25 @@ export function checkCommandOf(s: CheckSources): string | null {
       /* not JSON: no script */
     }
   }
-  if (s.makefile !== null && /^check\s*:(?!=)/m.test(s.makefile)) return 'make check';
+  if (s.makefile !== null && ruleTargets(s.makefile).has('check')) return 'make check';
   return null;
+}
+
+/**
+ * The targets a makefile's rules name, as far as a plain reading shows: each
+ * line outside a recipe whose first colon comes before any `=` and is not
+ * part of `:=` or `::=`, split at whitespace. `.PHONY: check` names .PHONY,
+ * not check; `check := x` is a variable.
+ */
+export function ruleTargets(makefile: string): Set<string> {
+  const out = new Set<string>();
+  for (const line of makefile.replace(/\\\n/g, ' ').split('\n')) {
+    if (line.startsWith('\t') || /^\s*#/.test(line)) continue;
+    const m = /^([^:=#]+?)\s*::?(?![:=])/.exec(line);
+    if (!m || /[?+!]$/.test(m[1]!)) continue;
+    for (const target of m[1]!.trim().split(/\s+/)) out.add(target);
+  }
+  return out;
 }
 
 /** What a repository must add for `callboard check` to have a command to run. */
