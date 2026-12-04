@@ -273,9 +273,7 @@ test('the console shows only its workspace\'s ideas, reads one with its brief, a
   assert.equal(r.json['ok'], true, JSON.stringify(r.json));
   assert.deepEqual(rows<Record<string, unknown>>(e, 'SELECT title, brief, blocker_kind, blocker FROM ideas WHERE id = 1').map((x) => ({ ...x })),
     [{ title: '-Shows ideas, first', brief: '# Tab\n\nAn ideas tab, with filters.\n', blocker_kind: 'decision', blocker: 'which order' }]);
-  // Answer: the dialog's text reaches the CLI on stdin; the tab counts the ideas that need you, its workspace's only.
-  const needing = async () => ((await http(c, 'GET', '/api/board')).json as { counts: { needsYou: number } }).counts.needsYou;
-  assert.equal(await needing(), 1);
+  // Answer: the dialog's text reaches the CLI on stdin.
   assert.equal((await act(c, 'idea', ['answer', 'I2', 'leak'])).status, 404, 'another workspace\'s idea cannot be answered here');
   assert.equal((await act(c, 'idea', ['answer', 'I1'])).status, 400, 'an answer needs its text');
   r = await act(c, 'idea', ['answer', 'I1', '-By status, then\nby age.']);
@@ -283,7 +281,6 @@ test('the console shows only its workspace\'s ideas, reads one with its brief, a
   assert.equal(r.json['command'], 'callboard idea answer I1 --answer-file -');
   assert.deepEqual(rows<Record<string, unknown>>(e, 'SELECT idea_id, question, answer FROM idea_answers ORDER BY id').map((x) => ({ ...x })),
     [{ idea_id: 1, question: 'which order', answer: '-By status, then\nby age.' }]);
-  assert.equal(await needing(), 0);
   const answered = ((await http(c, 'GET', '/api/board')).json as { ideas: { id: string; blockerKind: string; answers: { question: string; answer: string }[] }[] }).ideas.find((i) => i.id === 'I1')!;
   assert.deepEqual([answered.blockerKind, answered.answers.map((a) => [a.question, a.answer])], ['none', [['which order', '-By status, then\nby age.']]]);
   // The dialog's question goes with its answer or drop: once the idea asks another, Callboard refuses it.

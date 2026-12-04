@@ -2305,7 +2305,7 @@ function withIdeas(o: { storage?: Store } = {}) {
 
 const rowsOf = (p: Page) => p.byId('panes').all().filter((e) => e.tagName === 'TR' && e.dataset['idea']).map((e) => e.dataset['idea']);
 
-test('the ideas view: a table of the proposed and open ideas, proposed first and marked; A adds done and dropped; :filter narrows it; the tab counts proposals', async () => {
+test('the ideas view: a table of the proposed and open ideas, proposed first and marked; A adds done and dropped; :filter narrows it; the tab shows no count', async () => {
   const p = withIdeas();
   assert.equal(p.run('S.mode'), 'ideas');
   assert.deepEqual(rowsOf(p), ['I5', 'I4', 'I3']);
@@ -2315,7 +2315,7 @@ test('the ideas view: a table of the proposed and open ideas, proposed first and
   assert.match(text, /consolesoonI4Shows ideas in the consolein progress2 tasks: 1 merged, 1 runningwaits on demo\.22026-11-20—/);
   assert.match(text, /soonI3Keeps ideas in Callboardopenneeds you2026-11-10/);
   assert.match(text, /2 done or dropped ideas not shown: A shows them\./);
-  assert.equal(p.byId('tabs').children[4]!.text, ':5 ideas (1 proposed)');
+  assert.equal(p.byId('tabs').children[4]!.text, ':5 ideas', 'the tab counts neither proposals nor ideas that need you');
   p.run("key('A');");
   assert.deepEqual(rowsOf(p), ['I5', 'I4', 'I3', 'I2', 'I1']);
   p.run("key('A');");
@@ -2574,12 +2574,11 @@ test('Drop needs a reason, which becomes the drop reason; a refusal keeps the di
   assert.equal(dialog(p).hidden, true);
 });
 
-test('the answer dialog waits for a written brief and renders it, with the tasks so far and your earlier answers; the pane lists them too, and the tab counts ideas that need you', async () => {
+test('the answer dialog waits for a written brief and renders it, with the tasks so far and your earlier answers; the pane lists them too', async () => {
   const p = withIdeas();
   p.run(`Object.assign(B.ideas.find((x) => x.id === 'I4'), { blockerKind: 'decision', blocker: 'which order', blockerLabel: 'needs you',
     answers: [{ at: 't', when: '2026-11-29 10:00', question: 'which tab it goes after', answer: 'After repositories.\\nBefore agents.' }] });
-    B.counts.needsYou = 2; IDEA = null; renderTabs();`);
-  assert.equal(p.byId('tabs').children[4]!.text, ':5 ideas (1 proposed · 2 need you)');
+    IDEA = null;`);
   p.run("S.ideas.pick = 'I4'; key('a');");
   assert.equal(p.run('DLG'), null, 'no dialog while the brief is being read');
   await settle(); await settle(); await settle();
