@@ -80,7 +80,7 @@ test('a quick check that names a file that does not exist fails at once, naming 
   assert.doesNotMatch(q.out, /Quick check passed/);
 });
 
-test('npm test still passes its arguments to node --test as they are: a glob, a test name filter, and a reporter', async (t) => {
+test('npm test passes its arguments on to node --test: a glob, each file it takes in run in its own tier, a test name filter, and a reporter', async (t) => {
   const dir = testDir(t);
   const env = machine(t, dir).env;
   const glob = await quick(t, dir, ['test/e2e-pas*.test.ts'], env, 'full');
@@ -94,6 +94,11 @@ test('npm test still passes its arguments to node --test as they are: a glob, a 
   assert.equal(failing.code, 1, failing.out);
   assert.deepEqual(failing.ran, ['e2e-fail', 'e2e-pass']);
   assert.match(failing.out, /\n  end-to-end files, 4 at once: 2, failed in \d+s\n/);
+  // A glob over every tier runs each file it takes in with its own tier: here the end-to-end files after the rest.
+  const mixed = await quick(t, dir, ['test/*.test.ts'], env, 'full');
+  assert.equal(mixed.code, 1, mixed.out);
+  assert.deepEqual(mixed.ran, ['cli', 'e2e-fail', 'e2e-pass', 'unit']);
+  assert.match(mixed.out, /\n    unit files: 1, passed in \d+s\n    CLI files: 1, passed in \d+s\n  end-to-end files, 4 at once: 2, failed in \d+s\n/);
   // A reporter the run names is node's only one; the runner adds its own beside it only when none is named.
   const reporter = await quick(t, dir, ['--test-reporter=spec', 'test/unit.test.ts'], env, 'full');
   assert.equal(reporter.code, 0, reporter.out);

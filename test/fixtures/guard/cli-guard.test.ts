@@ -1,6 +1,6 @@
-// A CLI file for test/tier-guard.test.ts: its name puts it in the CLI tier,
-// where setup (test/helpers.ts) fails a test that starts a tmux server. It
-// lives outside test/'s top level, so the suite does not run it.
+// A CLI file for test/e2e-tier-guard.test.ts: its name puts it in the CLI
+// tier, where setup (test/helpers.ts) fails a test that starts a tmux
+// server. It lives outside test/'s top level, so the suite does not run it.
 import { test } from 'node:test';
 import { setup } from '../../helpers.ts';
 

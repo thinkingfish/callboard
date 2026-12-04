@@ -126,7 +126,7 @@ sim-engine at 64 s, sim-seeds at 62 s, and runner.test at 58 s
   end-to-end file. It runs as an `after` hook added before the cleanup,
   and the cleanup looks first too, so a test that calls `e.cleanup()`
   itself cannot hide the server it started (review round 1).
-  `test/tier-guard.test.ts` runs a fixture CLI file under it.
+  `test/e2e-tier-guard.test.ts` runs a fixture CLI file under it.
 - **How each tier went.** A reporter of its own, `test/tier-times.ts`,
   runs beside node's (spec on a terminal, TAP otherwise, as before) and
   records for each file when it ended, how long it took, and whether it
@@ -135,8 +135,11 @@ sim-engine at 64 s, sim-seeds at 62 s, and runner.test at 58 s
   summary gives each tier's result and the time from the phase's start to
   its last file's end; a full run prints the same.
   Each process's exit status counts toward the run whatever its tiers
-  say, and a glob's files count by the names the reporter gives: before
-  review round 1, a glob that took in a failing file passed the run. A run
+  say: before review round 1, a glob that took in a failing file passed
+  the run. `npm test` expands a glob itself (`fs.globSync`), so each file
+  it takes in runs in its own tier, an end-to-end one under the
+  end-to-end limit (review round 3), and passes options such as
+  `--test-name-pattern` to every `node --test` process it starts. A run
   that names its own reporter (`npm test -- --test-reporter=...`) keeps
   node's reporters as it named them, and each tier then gets its
   process's status and time.

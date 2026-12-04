@@ -1,7 +1,8 @@
 // The CLI tier's guard (setup in test/helpers.ts): a test in a cli-* file
 // that starts a tmux server fails, whether its cleanup runs at the end or it
 // calls e.cleanup() itself, and the cleanup still ends the server and
-// removes the test's directory. Runs test/fixtures/guard/cli-guard.test.ts.
+// removes the test's directory. Runs test/fixtures/guard/cli-guard.test.ts,
+// whose tests start tmux sessions, so this is an end-to-end file.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

@@ -52,7 +52,7 @@
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { admit, E2E_RUNS, gone, runCost } from './admission.ts';
@@ -157,7 +157,8 @@ function reportBusy(root: string): () => void {
   return () => clearInterval(timer);
 }
 
-// npm test passes its arguments to node --test as they are: paths, globs, and options such as --test-name-pattern.
+// npm test passes its arguments to node --test: paths, globs (which it expands first, to run each file in its own
+// tier), and options such as --test-name-pattern, which go to every node --test process it starts.
 // A quick check takes file paths only, named as test/x.test.ts whether given as ./test/x.test.ts or an absolute
 // path, and each must exist: node --test skips a path that matches nothing when another does, and the summary
 // would list a typo as run.
@@ -168,15 +169,40 @@ if (missing.length) {
   process.exit(2);
 }
 type Tier = 'unit' | 'cli' | 'e2e';
-/** A test file's tier, by its name (see the top of this file). An option passed through goes with the unit files. */
+/** A test file's tier, by its name (see the top of this file). */
 const tierOf = (f: string): Tier => (basename(f).startsWith('e2e-') ? 'e2e' : basename(f).startsWith('cli-') ? 'cli' : 'unit');
 const isE2e = (f: string) => tierOf(f) === 'e2e';
 const suite = readdirSync(join(PROJECT, 'test')).filter((f) => f.endsWith('.test.ts')).sort().map((f) => `test/${f}`);
+const { options, paths } = QUICK ? { options: [], paths: named } : passThrough(named);
 // A quick check runs every unit and CLI file, and the files named besides.
-const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...named])] : named.length ? named : suite;
+const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...named])] : paths.length ? paths : suite;
 const unitFiles = all.filter((f) => tierOf(f) === 'unit');
 const cliFiles = all.filter((f) => tierOf(f) === 'cli');
 const e2eFiles = all.filter(isE2e);
+
+/**
+ * npm test's arguments, apart: the options, which go to every node --test
+ * process (an option node --test reads a value from keeps the value that
+ * follows it), and the paths, each glob among them expanded here, so each
+ * file it takes in runs in its own tier, under the end-to-end limit when
+ * it is one. A glob that takes in nothing stays, for node --test to say so.
+ */
+function passThrough(list: string[]): { options: string[]; paths: string[] } {
+  const takesValue = /^--test-(name-pattern|skip-pattern|reporter|reporter-destination|concurrency|timeout|shard|isolation|coverage-include|coverage-exclude)$/;
+  const options: string[] = [];
+  const paths: string[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i]!;
+    if (a.startsWith('-')) {
+      options.push(a);
+      if (takesValue.test(a) && i + 1 < list.length) options.push(list[++i]!);
+    } else if (/[*?[\]{}]/.test(a)) {
+      const found = globSync(a, { cwd: PROJECT }).sort();
+      paths.push(...(found.length ? found : [a]));
+    } else paths.push(a);
+  }
+  return { options, paths: [...new Set(paths)] };
+}
 
 /**
  * Whether the run that made a root is gone: killed (kill -9 runs no cleanup),
@@ -271,11 +297,11 @@ process.exit(failed || check);
 async function files(list: string[], n: number): Promise<{ code: number; tier: (t: Tier, given: string[]) => Part }> {
   if (!list.length) return { code: 0, tier: () => ({ code: 0, ms: 0 }) };
   const out = join(root, `tier-times-${list.length}.json`);
-  const own = list.some((a) => a.startsWith('--test-reporter'));
+  const own = options.some((a) => a.startsWith('--test-reporter'));
   // node --test's own reporter: spec on a terminal, tap otherwise, as when none is named.
   const reporters = own ? [] : [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
   const begin = Date.now();
-  const code = await node(['--test', `--test-concurrency=${n}`, ...reporters, ...list], env);
+  const code = await node(['--test', `--test-concurrency=${n}`, ...reporters, ...options, ...list], env);
   const ms = Date.now() - begin;
   let times: FileTime[] | null = null;
   try {
@@ -297,8 +323,8 @@ async function files(list: string[], n: number): Promise<{ code: number; tier: (
 
 /** Each tier the run ran: how many files, how many at once, how it ended, and how long it took. */
 function tierLines(): string[] {
-  // The files the reporter saw run, or else the files named (an option passed through to node --test is not one).
-  const result = (given: string[], p: Part) => (given.length ? `${p.n ?? given.filter((a) => !a.startsWith('-')).length}, ${p.code ? 'failed' : 'passed'} in ${seconds(p.ms)}` : 'none');
+  // The files the reporter saw run, or else the files named.
+  const result = (given: string[], p: Part) => (given.length ? `${p.n ?? given.length}, ${p.code ? 'failed' : 'passed'} in ${seconds(p.ms)}` : 'none');
   return [
     `  unit and CLI files, ${UNIT} at once:`,
     `    unit files: ${result(unitFiles, unit)}`,
