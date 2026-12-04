@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
 updated: 2026-12-04
+prs: [85]
+beta_skills: [pr-guide]
 ---
 
 # Seed the converged pair task for end-to-end tests
@@ -165,7 +167,12 @@ upper bound: not every turn is on a test's critical path).
 
 ## Outcome
 
-Open until the PR merges. Against the criteria:
+Shipped on branch `seeded-convergence`, which merges it, in PR #85, at
+commit `1174a4b` (review converged at round 3). The full `npm run check`
+passed on that commit, recorded through `callboard check`: 585 unit and
+204 end-to-end tests, and the leftovers check. The developer accepted the
+measured timings for adoption (Q150), with criterion 2 unmet as below.
+Against the criteria:
 
 1. Met: every converted test asserts what it asserted; the differences
    above are in the waits, not the assertions.
@@ -173,9 +180,9 @@ Open until the PR merges. Against the criteria:
    at the same load), under the 20% refutation line; the 34 converted
    tests fell 28%, and the 21 outside the advisor files 40%. The criterion
    counted whole files, which also hold the 22 tests this change leaves
-   alone, and assumed the assessment's advisor estimate. Whether a 28%
-   cut in the converted tests (31% in those files' wall time) is worth
-   the fixture is the developer's call.
+   alone, and assumed the assessment's advisor estimate. The developer
+   judged a 28% cut in the converted tests (31% in those files' wall
+   time) worth the fixture (Q150).
 3. Met: measured and recorded above; no change.
 
 ## Deferred or Reopen Items
@@ -189,6 +196,23 @@ Open until the PR merges. Against the criteria:
 - The full-run comparison could not be made at the same load on this
   machine; the side-by-side run of the converted files stands in for it.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction**: asked to draft the PR body. The skill says not to impose
+  a fixed word count, but the developer asks for bodies under about 400
+  words. The draft ran to 466 words; I cut it to 419 by shortening the
+  network-call and fake-agent items and dropping a validation bullet that
+  repeated the timing paragraph, keeping every decision and number.
+- **Confirmation**: the skill's warning against implying that reported
+  fixes were independently verified caught a sentence saying the reviewer
+  had reproduced each round-1 fix; the record showed only that round 3
+  confirmed them resolved, so the sentence went. Checking validation
+  against the record also corrected the draft's claim that the full check
+  ran on an earlier commit.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the body of PR #85.
