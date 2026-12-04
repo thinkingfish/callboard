@@ -77,7 +77,7 @@ test('a check on a tree with uncommitted changes is not counted, and the reviewe
 
   const { said, request } = submitAndReview(e, task);
   assert.match(said, new RegExp(`no counted check of ${tip.slice(0, 12)}: the latest, .* ran with uncommitted changes, which does not count\\.`));
-  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} counts: the latest, .*ran with changes that are not in the commit\\. Before you sign --verdict converged, run the full check`));
+  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} counts: the latest, .*ran with changes that are not in the commit\\. Run the specific tests that bear on a finding\\. If the repository's agent instructions keep a full check`));
   assert.doesNotMatch(request, /do not run the full suite/);
 });
 
@@ -87,17 +87,17 @@ test('a failing check is recorded and exits as the command did; the reviewer is 
   assert.equal(r.status, 3);
   assert.match(r.out, /failed on a clean tree \(exit 3,/);
   const { said, request } = submitAndReview(e, task);
-  assert.match(said, /failed on a clean tree \(exit 3,.*The review request says it failed; the reviewer records a passing full check on the commit before it converges\./);
+  assert.match(said, /failed on a clean tree \(exit 3,.*The review request says it failed; where the repository keeps a full check for converging on this revision, the reviewer records a passing one on the commit before it converges\./);
   assert.match(request, new RegExp(`Recorded check of ${tip.slice(0, 12)}: \`npm run check\` failed on a clean tree \\(exit 3,`));
-  assert.match(request, /Before you sign --verdict converged, run the full check on this commit with callboard check --task demo\.1 \(it runs `npm run check` and records the result/);
+  assert.match(request, /If the repository's agent instructions keep a full check for converging on this revision, run it on this commit with callboard check --task demo\.1, which runs `npm run check` and records the result/);
 });
 
 test('an unchecked commit is submitted as before, and its reviewer is told to record the check before it converges', (t) => {
   const { e, task, tip } = checkedRepo(t);
   const { said, request } = submitAndReview(e, task);
-  assert.match(said, new RegExp(`no recorded check of ${tip.slice(0, 12)}; the reviewer records a passing full check on the commit before it converges\\.`));
+  assert.match(said, new RegExp(`no recorded check of ${tip.slice(0, 12)}; where the repository keeps a full check for converging on this revision, the reviewer records a passing one on the commit before it converges\\.`));
   assert.doesNotMatch(said, /before you submit|next time/);
-  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} is recorded\\. Before you sign --verdict converged, run the full check`));
+  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} is recorded\\. Run the specific tests that bear on a finding\\. If the repository's agent instructions keep a full check`));
 });
 
 test('check refuses a repository that declares no check command, and a task that is not the session\'s', (t) => {
@@ -119,10 +119,10 @@ test('a review request and submit read the check command at the submitted commit
   rmSync(join(e.repo, 'package.json'));
   e.git('commit', '-qam', 'drop the check');
   const said = e.cb('submit', '--task', task, '--revision', checked, '--as', 'claude-author');
-  assert.match(said, new RegExp(`no recorded check of ${checked.slice(0, 12)}; the reviewer records a passing full check`));
+  assert.match(said, new RegExp(`no recorded check of ${checked.slice(0, 12)}; where the repository keeps a full check for converging on this revision`));
   e.cb('tick');
   const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'first-review'");
-  assert.match(h!.prompt, new RegExp(`No check of ${checked.slice(0, 12)} is recorded\\. Before you sign --verdict converged, run the full check on this commit with callboard check --task demo\\.1 \\(it runs \`npm run check\``));
+  assert.match(h!.prompt, new RegExp(`No check of ${checked.slice(0, 12)} is recorded\\. Run the specific tests that bear on a finding\\. If the repository's agent instructions keep a full check for converging on this revision, run it on this commit with callboard check --task demo\\.1, which runs \`npm run check\``));
 });
 
 test('a makefile is read as make reads it: the first of GNUmakefile, makefile, and Makefile, with check in a list of targets', (t) => {

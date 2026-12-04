@@ -124,8 +124,9 @@ const CHECK_LINE = (t: TaskCtx) =>
  * What a review request says about the recorded check of the commit under
  * review. A passing run on a clean tree covers the full suite, so the
  * reviewer runs only the tests that bear on a finding. Otherwise the reviewer
- * runs targeted tests while it has findings, and records the full check on
- * the commit before it converges, so the lead's merge can reuse that run.
+ * runs targeted tests, and, where the repository keeps a full check for
+ * converging on this revision, records it on the commit before it converges,
+ * so the lead's merge can reuse that run.
  * Empty when the repository declares no check command and none is recorded.
  */
 export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | undefined): string {
@@ -135,10 +136,9 @@ export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | u
     return `Recorded check of ${c}: ${describeRun(s.record)}. It covers the full suite for this commit, so do not run the full suite again: ` +
       `run the specific tests that bear on a finding. Run the full suite only if you doubt the recorded result, and say why in your round.\n`;
   }
-  const how = t.check
-    ? `run the full check on this commit with callboard check --task ${t.taskId} (it runs \`${t.check}\` and records the result, which the lead's check before merging can reuse)`
-    : 'run the full check on this commit';
-  const converge = `Before you sign --verdict converged, ${how}, and converge only if it passes; a failure is a finding. Until then, run the specific tests that bear on a finding.`;
+  // Whether this revision needs the full check before convergence is the repository's rule (a docs-only commit may need only a quick one), so this defers to it.
+  const how = t.check ? ` with callboard check --task ${t.taskId}, which runs \`${t.check}\` and records the result for the lead's check before merging to reuse` : '';
+  const converge = `Run the specific tests that bear on a finding. If the repository's agent instructions keep a full check for converging on this revision, run it on this commit${how ? `${how},` : ''} before you sign --verdict converged, and converge only if it passes; a failure is a finding.`;
   if (s.kind === 'failed') return `Recorded check of ${c}: ${describeRun(s.record)}. ${converge}\n`;
   if (s.kind === 'unclean') return `No check of ${c} counts: the latest, ${describeRun(s.record)}, ran with changes that are not in the commit. ${converge}\n`;
   return t.check ? `No check of ${c} is recorded. ${converge}\n` : '';

@@ -47,7 +47,7 @@ test('a review request for a commit with a passing check on a clean tree tells t
   const first = firstReviewPrompt(t, reviewer, { id: 7, revision: C, commit: C, inputs: [], note: '', check: passed });
   assert.match(first, /Recorded check of a{12}: `npm run check` passed on a clean tree \(exit 0, 9m 12s, finished 2026-12-03T10:09:12\.000Z, run by demo\.1\.author\); log: \/r\/\.git\/callboard-checks\/a\/1\.log\./);
   assert.match(first, /so do not run the full suite again: run the specific tests that bear on a finding\. Run the full suite only if you doubt the recorded result, and say why in your round\.\n\nSteps:/);
-  assert.doesNotMatch(first, /Before you sign --verdict converged/);
+  assert.doesNotMatch(first, /If the repository's agent instructions keep a full check for converging on this revision/);
   for (const p of [
     reReviewPrompt(t, reviewer, { id: 8, round: 2, repliesTo: 1, commit: C, priorRounds: [1], author: 'claude-author', inputs: [], check: passed }),
     catchUpPrompt(t, reviewer, { id: 9, round: 3, reviewed: 'b'.repeat(40), tip: C, check: passed }),
@@ -55,18 +55,29 @@ test('a review request for a commit with a passing check on a clean tree tells t
 });
 
 test('a review request for a commit with a failed, unclean, or no check tells the reviewer to record the full check before it converges', () => {
-  const yourself = /Before you sign --verdict converged, run the full check on this commit with callboard check --task demo\.1 \(it runs `npm run check` and records the result, which the lead's check before merging can reuse\), and converge only if it passes; a failure is a finding\. Until then, run the specific tests that bear on a finding\./;
+  const yourself = /Run the specific tests that bear on a finding\. If the repository's agent instructions keep a full check for converging on this revision, run it on this commit with callboard check --task demo\.1, which runs `npm run check` and records the result for the lead's check before merging to reuse, before you sign --verdict converged, and converge only if it passes; a failure is a finding\./;
   const failed = firstReviewPrompt(t, reviewer, { id: 7, revision: C, commit: C, inputs: [], note: '', check: checkStanding([run({ result: 'fail', exit: 1 })]) });
   assert.match(failed, /Recorded check of a{12}: `npm run check` failed on a clean tree \(exit 1,/);
   assert.match(failed, yourself);
   const unclean = reviewCheckLine(t, C, checkStanding([run({ clean: false, unclean: 'after the run, uncommitted changes: x' })]));
   assert.match(unclean, /^No check of a{12} counts: the latest, `npm run check` passed on a tree that was not clean \(after the run, uncommitted changes: x\)/);
   assert.match(unclean, yourself);
-  assert.match(reviewCheckLine(t, C, { kind: 'none' }), /^No check of a{12} is recorded\. Before you sign --verdict converged, run the full check/);
+  assert.match(reviewCheckLine(t, C, { kind: 'none' }), /^No check of a{12} is recorded\. Run the specific tests that bear on a finding\. If the repository's agent instructions keep a full check/);
   assert.doesNotMatch(reviewCheckLine(t, C, { kind: 'none' }), /do not run the full suite/);
   // A repository with no check command, and nothing recorded: the request says nothing, as before.
   assert.equal(reviewCheckLine({ ...t, check: null }, C, { kind: 'none' }), '');
-  assert.doesNotMatch(firstReviewPrompt({ ...t, check: null }, reviewer, { id: 7, revision: C, commit: C, inputs: [], note: '', check: { kind: 'none' } }), /recorded check|full check|full suite/);
+  assert.doesNotMatch(firstReviewPrompt({ ...t, check: null }, reviewer, { id: 7, revision: C, commit: C, inputs: [], note: '', check: { kind: 'none' } }), /Recorded check of|No check of|callboard check/, 'nothing about this commit; the generic line that follows the repository rule remains');
+});
+
+test('an unchecked revision, docs-only or code, is not told unconditionally to run the full check: the repository decides which revisions need it', () => {
+  // A journal close reaches the reviewer as a catch-up; a code revision as a first review. Neither has a record.
+  const docsOnly = catchUpPrompt(t, reviewer, { id: 9, round: 8, reviewed: 'b'.repeat(40), tip: C, check: { kind: 'none' } });
+  const code = firstReviewPrompt(t, reviewer, { id: 7, revision: C, commit: C, inputs: [], note: '', check: { kind: 'none' } });
+  for (const p of [docsOnly, code]) {
+    assert.match(p, /If the repository's agent instructions keep a full check for converging on this revision, run it on this commit with callboard check --task demo\.1/);
+    assert.doesNotMatch(p, /Before you sign --verdict converged, run the full check/);
+  }
+  assert.doesNotMatch(submitCheckLine(C, { kind: 'none' }, 'npm run check'), /the reviewer records a passing full check on the commit before/);
 });
 
 test('the author is told to run its full check through callboard check, when the repository declares one', () => {
@@ -101,8 +112,8 @@ test('status says the check before merging may reuse a run only on the PR\'s pol
 
 test('submit tells the author what is recorded for the submitted commit, and what the reviewer does, not when to run it', () => {
   assert.match(submitCheckLine(C, checkStanding([run({})]), 'npm run check'), /^recorded check of a{12}: `npm run check` passed on a clean tree .*The reviewer is told it need not run the full suite again\.$/);
-  assert.match(submitCheckLine(C, checkStanding([run({ result: 'fail', exit: 2 })]), 'npm run check'), /failed on a clean tree \(exit 2,.*The review request says it failed; the reviewer records a passing full check on the commit before it converges\.$/);
-  assert.equal(submitCheckLine(C, { kind: 'none' }, 'npm run check'), 'no recorded check of aaaaaaaaaaaa; the reviewer records a passing full check on the commit before it converges.');
+  assert.match(submitCheckLine(C, checkStanding([run({ result: 'fail', exit: 2 })]), 'npm run check'), /failed on a clean tree \(exit 2,.*The review request says it failed; where the repository keeps a full check for converging on this revision, the reviewer records a passing one on the commit before it converges\.$/);
+  assert.equal(submitCheckLine(C, { kind: 'none' }, 'npm run check'), 'no recorded check of aaaaaaaaaaaa; where the repository keeps a full check for converging on this revision, the reviewer records a passing one on the commit before it converges.');
   assert.equal(submitCheckLine(C, { kind: 'none' }, null), 'no recorded check of aaaaaaaaaaaa; this repository declares no check command.');
   for (const s of [checkStanding([run({})]), { kind: 'none' as const }]) assert.doesNotMatch(submitCheckLine(C, s, 'npm run check'), /before you submit|next time/);
 });

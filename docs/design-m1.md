@@ -155,9 +155,12 @@ and records it, so the reviewer of that commit does not run it again.
   the full suite again: it runs the tests that bear on a finding, and the
   full suite only when it doubts the result, saying why in its round. For
   a failed run, an unclean one, or none, the request says so and tells the
-  reviewer to run targeted tests while it has findings, and to record the
-  full check on the commit with `callboard check` before it signs
-  `--verdict converged`, converging only if it passes. The author's
+  reviewer to run targeted tests, and, if the repository's agent
+  instructions keep a full check for converging on that revision, to record
+  it on the commit with `callboard check` before it signs `--verdict
+  converged`, converging only if it passes. Which revisions need it is the
+  repository's rule: here, a docs-only commit needs only the quick check.
+  `submit` says the same. The author's
   briefing says to run the full check through `callboard check` so it is
   recorded; when an author runs it is AGENTS.md's rule.
 - **Trust.** A record is what a session wrote, like a submission: it shows

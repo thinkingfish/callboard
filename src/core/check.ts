@@ -184,7 +184,7 @@ export function mergeCheckLine(target: MergeTarget, s: CheckStanding): string {
  */
 export function submitCheckLine(commit: string, s: CheckStanding, command: string | null): string {
   const short = commit.slice(0, 12);
-  const converge = 'the reviewer records a passing full check on the commit before it converges';
+  const converge = 'where the repository keeps a full check for converging on this revision, the reviewer records a passing one on the commit before it converges';
   if (s.kind === 'passed') return `recorded check of ${short}: ${describeRun(s.record)}. The reviewer is told it need not run the full suite again.`;
   if (s.kind === 'failed') return `recorded check of ${short}: ${describeRun(s.record)}. The review request says it failed; ${converge}.`;
   if (s.kind === 'unclean') return `no counted check of ${short}: the latest, ${describeRun(s.record)}, ran with uncommitted changes, which does not count. The review request says so; ${converge}.`;
