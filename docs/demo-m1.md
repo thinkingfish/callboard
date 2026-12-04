@@ -339,7 +339,7 @@ P number to the N number cited by its change.
 | `codex-advisor-2: no session (last: L22 ended, on standby; ended to free memory (…))` | The watcher shed L22. L21 still serves demo-a.1. | Once memory recovers and a replacement standby is confirmed, start again. |
 | Pool says `standby refills on the next pass` or `(now: another launch is starting)` | The watcher is preparing to refill standby. | Wait for a confirmed standby. |
 | Pool says `standby refills when it may (now: memory is below resources.min-available)` | Memory is too low for standby. | Free memory and leave the watcher running. Once a standby is confirmed, continue where you were. If L22 was shed, follow the shed row. Check the memory log separately for P7. |
-| Pool says `standby was ended to free memory …` | Memory recovered during the ten-minute pause after shedding. | Wait for the watcher to refill standby after the pause. Then check L22’s status against the shed row. |
+| Pool says `standby was ended to free memory …` | Memory has recovered, but the watcher waits ten minutes after shedding before it refills standby. | Wait for the watcher to refill standby after the pause. Then check L22’s status against the shed row. |
 | Maker says `its launch waits for memory` | The maker needs memory to start. | Free memory or wait for it to recover. The watcher retries. |
 | `memory-maker: starts on the next pass` | The maker is due to start. | Let the watcher run or run `callboard tick`. |
 | `memory-maker:` followed by a launch problem | The maker could not start. | Resolve the named problem, such as a missing client profile. Leave the watcher running. It retries the launch on its next pass. |
@@ -382,8 +382,8 @@ Look for “Your notes changed since you started” and N4. If the case lacks
 that text, compare the launch on the serving participant’s status line with
 the standby launch you recorded. If they differ, a replacement that started
 after N4 was applied received N4 in its first prompt. Its answer can show whether it
-used N4. If the launches match, the recorded standby was already running
-before the correction, so Callboard made the case before N4 was applied.
+used N4. If the launches match, the standby took the case before N4 was applied.
+That happens only if you asked before N4 appeared under `Changes`.
 Either way, to see the note arrive in a case prompt, start again with a
 fresh correction. Ask about a new idea only after the new note appears
 under `Changes`.
