@@ -355,7 +355,7 @@ function predictionHistory(w: World): Violation[] {
   const author = snap.parts.find((p) => p.role === 'author');
   const reviewer = snap.parts.find((p) => p.role === 'reviewer');
   const as = (p: typeof author) => (p ? { participantId: p.id, agentName: p.agent_name, profile: p.profile, harness: p.harness } : null);
-  const expected = predict({
+  const input = {
     rounds: snap.rounds,
     author: as(author),
     reviewer: as(reviewer),
@@ -364,9 +364,12 @@ function predictionHistory(w: World): Violation[] {
     openQuestions: holdingQuestions(w.db, task.id),
     cap: roundCapFor(w.db, task).cap,
     started: hasStarted(w.db, snap.parts),
-  });
+  };
+  const expected = predict(input);
   // The verdict is the round's own, or the one the developer set for it: snap.rounds carries both.
-  if (expected.next === 'converged') publishSeen(w).accepted.add(expected.round.commit);
+  // An open question holds the turn, not the review's outcome: a convergence under one is accepted, as the engine publishes it.
+  const outcome = expected.next === 'waiting-on-yao' && expected.why === 'question' ? predict({ ...input, openQuestions: [] }) : expected;
+  if (outcome.next === 'converged') publishSeen(w).accepted.add(outcome.round.commit);
   const got = predictionKey(snap.prediction);
   const want = predictionKey(expected);
   if (got === want) return [];

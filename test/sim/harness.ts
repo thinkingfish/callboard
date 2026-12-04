@@ -584,6 +584,8 @@ export class Actor {
         { a: 'note', role: 'reviewer', verdict: this.rng.chance(this.mis.noVerdict) ? null : verdict, body },
       ]);
     }
+    // The developer's author-asks act (test/sim/developer.ts): an ordinary question.
+    if (/^Ask me whether the retry budget should change\./.test(text)) return [{ a: 'ask', text: 'Should the retry budget change?' }];
     // The developer's revise act (test/sim/developer.ts): another commit, submitted.
     if (/^Revise the draft and submit it again\./.test(text)) {
       const n = Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) + 1;

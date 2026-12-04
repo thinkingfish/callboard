@@ -119,7 +119,9 @@ is why its late answer is refused. Comment fixed; no code change.
   GitHub (`pr create`, `pr edit`) before a PR body is approved; origin's
   branch only moves forward; each commit on it is one whose convergence
   the review history accepted, as `predict()` read it at the time, so a
-  converged round still waiting for a catch-up review does not count; and
+  converged round still waiting for a catch-up review does not count. An
+  open question holds the turn, not the outcome, so a convergence under
+  one counts, as the engine publishes it (`taskSnapshot`'s `review`); and
   while origin is public, no commit on it holds a name marked private, in
   its diff, its message, or its author.
 - The simulator's private-name runs: with the PR flow, half the seeds
@@ -132,9 +134,11 @@ is why its late answer is refused. Comment fixed; no code change.
   converges on a public origin; only its rewrite is pushed. In the
   second, the PR is open on W when the developer has the author revise
   twice (X, then Y), and the reviewer converges on X after Y is
-  submitted; nothing is pushed until Y's catch-up review converges. The
-  second uses a new developer act, `revise`, which only a configuration
-  that sets `dev.revise` offers, so no seed draws it.
+  submitted; nothing is pushed until Y's catch-up review converges. A
+  question the author asks before the catch-up signs is still open when
+  Y is pushed. The second uses two new developer acts, `revise` and
+  `author-asks`, which only a configuration that sets `dev.revise`
+  offers, so no seed draws them.
 
 ### Review round 1
 
@@ -153,8 +157,9 @@ Open until review converges.
   with the new invariant. 23 of them run the private-name hold. The
   invariant's first version took the rounds table's verdict and missed one
   the developer set (`verdict_overrides`); review round 1 found it also
-  accepted a converged round still waiting for a catch-up review. It now
-  takes what `predict()` accepted.
+  accepted a converged round still waiting for a catch-up review, and
+  round 3 that it refused a valid push made while a question was open.
+  It now takes what `predict()` accepted, with a question's hold lifted.
 - Each rule was checked by breaking `src/` and reverting:
   - `publishPass` pushing before the approval: seed 16 fails `publish`
     ("reached origin's feat/demo before the developer approved a PR

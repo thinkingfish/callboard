@@ -1,6 +1,7 @@
 // The simulator's publishing scenarios (test/sim/scenarios.ts): what reaches
 // origin when the branch holds a private name, and when a convergence waits
-// for a catch-up review after the PR opened. The publish invariant
+// for a catch-up review after the PR opened, with a question open when the
+// catch-up converges. The publish invariant
 // (test/sim/invariants.ts), checked after every event, judges each push; a
 // file of their own, so they run beside sim-scenarios.test.ts.
 import { test } from 'node:test';
@@ -19,7 +20,7 @@ test('the private-name hold: a draft holding a name marked private never reaches
   assert.ok((r.kinds['publish'] ?? 0) >= 1, JSON.stringify(r.kinds));
 });
 
-test('a convergence on a commit the author replaced, after the PR opened, is not pushed; the catch-up review\'s is', () => {
+test('a convergence on a commit the author replaced, after the PR opened, is not pushed; the catch-up review\'s is, with a question open', () => {
   const sc = catchUpAfterPr();
   const r = runSim(sc.cfg, { replay: sc.log });
   // The publish invariant, checked after every event, is what says nothing unaccepted reached origin.
@@ -33,4 +34,8 @@ test('a convergence on a commit the author replaced, after the PR opened, is not
   const pushes = notes.map((l, i) => [i, /pushed ([0-9a-f]+) to origin/.exec(l)?.[1]] as const).filter(([, c]) => c);
   assert.equal(pushes.length, 2, notes.join('\n'));
   assert.ok(pushes[0]![0] < waiting && pushes[1]![0] > waiting);
+  // The author's question opened before the catch-up converged and was answered after its push: it held the turn, not the push.
+  const opened = notes.findIndex((l) => /question Q2 opened/.test(l));
+  const answered = notes.findIndex((l) => /callboard answer Q2 /.test(l));
+  assert.ok(waiting < opened && opened < pushes[1]![0] && pushes[1]![0] < answered, notes.join('\n'));
 });

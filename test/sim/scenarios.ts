@@ -76,8 +76,11 @@ export const PRIVATE_NAME: Scenario = {
  * pass that records X hands its review to the reviewer; before the reviewer
  * signs, the developer has the author revise again (Y). The reviewer then
  * converges on X, but Y waits for review: the history never accepted X's
- * convergence, so Callboard must not push X, only Y once its review
- * converges. The publish invariant judges every push.
+ * convergence, so Callboard must not push X. The pass that sees it hands Y's
+ * catch-up review to the reviewer; before the reviewer signs, the developer
+ * has the author ask a question. The catch-up converges while the question
+ * is open: it holds the turn, not the review's outcome, so Callboard pushes
+ * Y then. The publish invariant judges every push.
  *
  * The log is the quiet run's own up to the pass that opened the PR, then
  * the interleaving above: built by running the quiet run once.
@@ -103,7 +106,14 @@ export function catchUpAfterPr(): Scenario {
       // Y, before the reviewer signs X.
       revise,
       ...steps('author', 8),
-      // The reviewer converges on X.
+      // The reviewer converges on X; the next pass hands it Y's catch-up review.
+      ...steps('reviewer', 8),
+      { e: { k: 'tick' } },
+      // A question, opened before the catch-up signs.
+      { e: { k: 'dev', a: { act: 'author-asks' } } },
+      ...steps('author', 8),
+      { e: { k: 'tick' } },
+      // The catch-up converges on Y while the question is open.
       ...steps('reviewer', 8),
       { e: { k: 'tick' } },
     ],
