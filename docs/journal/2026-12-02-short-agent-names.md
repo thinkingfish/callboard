@@ -2,7 +2,7 @@
 status: shipped
 opened: 2026-12-02
 updated: 2026-12-04
-prs: [64]
+prs: [90]
 beta_skills: [pr-guide]
 ---
 
@@ -203,6 +203,13 @@ harness, or tmux session, and relay and handoff text that left two
 sessions of one name indistinguishable; round 3 found the same ambiguity
 in the park text. Verified by `npm run check` at `0a8454e`: typecheck clean, 663
 tests, 0 failures.
+
+PR #90 on branch `shared-session-names` corrects the explanation of the
+collision in PR #64. The walkthrough shows how to assign an external
+author the planned reviewer’s name. The coverage section identifies
+which displays the two SQLite regression tests check. Review of the
+correction converged in round 9 at `29bb286`, where `npm run check`
+passed.
 
 ## Skill Feedback
 
