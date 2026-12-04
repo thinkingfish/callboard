@@ -32,6 +32,7 @@ import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
 import { writerItems } from './writer.ts';
+import { scheduleItems, taskScheduleLines } from './schedule.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
 import { DEFERRED, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { taskName, titleBeyond } from './core/names.ts';
@@ -243,6 +244,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       for (const w of waiting.filter((x) => x.task === t.id)) {
         out.push(`    Waiting ${w.who}, idle on its turn since ${clock(w.since)}, is ${w.text}. Not an idle turn while that work makes progress, for up to ${waitingAfterMinutes(c.db)} min (waiting-after).`);
       }
+      for (const l of taskScheduleLines(c.db, t.id)) out.push(`    Schedule ${l}`);
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
       for (const l of delegateLines(c.db, t.id)) out.push(`    ${l}`);
     }
@@ -842,6 +844,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   }
   // The writer's questions to you, inputs it could not decide, and one it has worked on too long.
   items.push(...writerItems(c, client));
+  // Schedules: a run that could not be queued, due times skipped in a row, an auto-merge run's PR that needs you.
+  items.push(...scheduleItems(c, client));
   // Every advisor session of a workspace is busy and work waits for one: said at once, so you can free one or allow more.
   for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
     const f = advisorsFull(c.db, cl.name);

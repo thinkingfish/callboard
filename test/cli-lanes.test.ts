@@ -116,6 +116,11 @@ test('a session of one workspace sees none of another workspace\'s identifiers i
   // An idea of each workspace: I1 is iop's, I2 customer's.
   e.cb('idea', 'add', 'Iop idea', '--workspace', 'iop');
   e.cb('idea', 'add', 'CUST-IDEA for later', '--workspace', 'customer', '--initiative', 'custwork', '--source', 'CUST-SOURCE');
+  // A schedule of each workspace.
+  writeFileSync(join(e.dir, 'routine.md'), 'Run the routine from {{since}} to {{until}}.\n');
+  e.cb('schedule', 'add', 'iop-weekly', '--initiative', 'iopwork', '--every', 'week', '--brief-file', join(e.dir, 'routine.md'));
+  writeFileSync(join(e.dir, 'cust-routine.md'), 'CUST-ROUTINE from {{since}}\n');
+  e.cb('schedule', 'add', 'cust-secret-digest', '--initiative', 'custwork', '--every', 'day', '--title', 'CUST-DIGEST', '--brief-file', join(e.dir, 'cust-routine.md'));
 
   const reads = [
     ['status'], ['status', '--all'], ['status', '--workspace', 'iop'], ['attention'], ['attention', '--workspace=iop'],
@@ -130,6 +135,7 @@ test('a session of one workspace sees none of another workspace\'s identifiers i
     ['advisor', 'status'], ['advisor', 'memory'], ['advisor', 'memory', '--log', '--workspace', 'iop'], ['advisor', 'item', 'idea:I1'],
     ['writer', 'status'], ['writer', 'memory'], ['writer', 'memory', '--log', '--workspace', 'iop'],
     ['park', 'show', 'iopwork.1'], ['tests'], ['tests', '--workspace', 'iop'], ['tests', '--json'],
+    ['schedule', 'list'], ['schedule', 'list', '--workspace', 'iop'], ['schedule', 'show', 'iop-weekly'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
@@ -144,6 +150,11 @@ test('a session of one workspace sees none of another workspace\'s identifiers i
   assert.match(e.cbRaw(IOP, 'idea', 'list').out, /I1 {2}open .* Iop idea/);
   assert.match(e.cbRaw(IOP, 'usage').out, /workspace iop · by task[\s\S]*\n {2}iopwork\.1 +100% /);
   assert.match(e.cbRaw(IOP, 'usage', 'export', '--csv').out, /\n[^\n]*,iopwork\.1,iopwork,iop,/, 'the export, its own workspace\'s calls');
+  assert.match(e.cbRaw(IOP, 'schedule', 'list').out, /^S1 iop-weekly {2}iop\/iopwork · every Sunday after 00:00 UTC/m);
+  // Another workspace's schedule is refused as one that does not exist.
+  const other = e.cbRaw(IOP, 'schedule', 'show', 'S2');
+  assert.equal(other.status, 2);
+  assert.match(other.out, /no schedule S2 in workspace iop; there is iop-weekly/);
 
   // Naming the other workspace, its task, or its initiative is refused, as one that does not exist is.
   const scoped = /you can read only your own workspace's work \(workspace iop\); leave out --workspace, or pass --workspace iop/;
@@ -161,7 +172,7 @@ test('a session of one workspace sees none of another workspace\'s identifiers i
     assert.match(got.out, /you can read only your own workspace's items \(workspace iop\): name one of its briefings, briefs, reports, PR bodies, or ideas/, r.join(' '));
     for (const id of ids) assert.doesNotMatch(got.out, id);
   }
-  for (const r of [['idea', 'list', '--workspace', 'customer'], ['status', '--workspace', 'customer'], ['attention', '--workspace', 'customer'], ['derive', 'list', '--workspace', 'nosuch'], ['delegated', '--workspace', 'customer'], ['agents', '--workspace', 'customer'], ['usage', '--workspace', 'customer'], ['advisor', 'status', '--workspace', 'customer'], ['advisor', 'memory', '--workspace', 'customer'], ['status', '--workspace', 'iop', '--workspace', 'customer']]) {
+  for (const r of [['idea', 'list', '--workspace', 'customer'], ['status', '--workspace', 'customer'], ['attention', '--workspace', 'customer'], ['derive', 'list', '--workspace', 'nosuch'], ['delegated', '--workspace', 'customer'], ['agents', '--workspace', 'customer'], ['usage', '--workspace', 'customer'], ['advisor', 'status', '--workspace', 'customer'], ['advisor', 'memory', '--workspace', 'customer'], ['status', '--workspace', 'iop', '--workspace', 'customer'], ['schedule', 'list', '--workspace', 'customer']]) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
     assert.match(got.out, scoped, r.join(' '));
@@ -290,7 +301,7 @@ const DEVELOPER: string[][] = [
   ['idea', 'done', 'I999'], ['park', 'nosuch'], ['resume', 'nosuch'], ['lanes', 'show', 'iop'],
   ['advisor', 'restart', '--workspace', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],
   ['advisor', 'consult', 'idea:I999', 'x'], ['advisor', 'consults', 'idea:I999'], ['advisor', 'check', 'Q999'], ['briefing', 'read', 'iopwork.1'],
-  ['writer', 'restart', '--workspace', 'nosuch'], ['tests', 'first', 'nosuch'],
+  ['writer', 'restart', '--workspace', 'nosuch'], ['tests', 'first', 'nosuch'], ['schedule', 'pause', 'nosuch'],
 ];
 
 test('each developer command is refused from a session and works from the developer\'s shell', (t) => {

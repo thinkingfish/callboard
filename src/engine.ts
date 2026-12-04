@@ -42,6 +42,7 @@ import { collectUsage } from './agents.ts';
 import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
+import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
@@ -592,9 +593,12 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`pr names unknown task "${d['task']}"`);
   refuseClosed(task, 'pr');
-  if (isSolo(c.db, task.id)) throw new Error(`pr for ${task.id}, which is a solo task: its worker never opens a pull request`);
+  // A scheduled run's worker records the PR its routine opened; any other solo worker opens none.
+  const solo = isSolo(c.db, task.id);
+  if (solo && !runOfTask(c.db, task.id)) throw new Error(`pr for ${task.id}, which is a solo task: its worker never opens a pull request`);
   const by = resolveParticipant(c, task, d);
-  if (by && (by.task_id !== task.id || by.role !== 'author')) throw new Error(`pr for ${task.id} came from ${by.id}, which is not that task's author`);
+  const role = solo ? 'worker' : 'author';
+  if (by && (by.task_id !== task.id || by.role !== role)) throw new Error(`pr for ${task.id} came from ${by.id}, which is not that task's ${role}`);
   const url = String(d['url'] ?? '').trim();
   const pr = parsePrUrl(url);
   if (!pr) throw new Error(`pr for ${task.id}: "${url}" is not a GitHub pull request URL (https://github.com/<owner>/<repo>/pull/<number>)`);
@@ -1097,7 +1101,7 @@ function assigned(p: ParticipantRow | undefined, parts: ParticipantRow[]): Assig
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base) };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), scheduled: scheduledCtx(db, t.id) };
 }
 
 /**
@@ -1873,13 +1877,14 @@ function pass(c: Ctx): void {
       }
     }
   }
-  // Memory: a launch that waits starts once memory is available; a laned
+  // Schedules: a due time queues its run's task, and an auto-merge run's PR
+  // merges once it may. Memory: a launch that waits starts once memory is available; a laned
   // session's scratch goes once it has ended; the sweep lists what Callboard
   // does not track; usage reads what sessions appended
   // to their transcripts, for the agents view; background work reads the CPU
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
-  for (const [what, step] of [['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
+  for (const [what, step] of [['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
     try {
       step();
     } catch (e) {

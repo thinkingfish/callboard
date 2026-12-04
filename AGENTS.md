@@ -212,6 +212,12 @@ text. Change it here, not in a harness-specific copy.
   the docs tasks it starts and follows to their PRs, its memory, and
   `callboard writer`; `src/core/writer.ts` holds its prompt text, the
   memory's kinds, and what counts as a doc and as a citation of a file.
+- `src/schedule.ts` is `callboard schedule`: a workspace's recurring tasks,
+  which the watcher queues from a saved brief at each due time (skipping
+  while the last run's task is open), each run's window (`{{since}}`,
+  `{{until}}`, `{{previous}}`), and the merge of an auto-merge run's PR;
+  `src/core/schedule.ts` holds the cadences and due times, the brief's
+  placeholders, and the briefing's section.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard);

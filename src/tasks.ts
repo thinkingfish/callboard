@@ -296,6 +296,8 @@ export function discardTask(db: DB, taskId: string): string {
       // A launch waiting for memory, which has not started.
       for (const table of tablesWith(db, 'participant_id')) run(db, `DELETE FROM ${JSON.stringify(table)} WHERE participant_id = ?`, p);
     }
+    // A schedule's run keeps its due time, so it is not queued again: it failed, and the next run covers its window.
+    run(db, "UPDATE schedule_runs SET task_id = NULL, status = 'failed', reason = ?, settled_at = ? WHERE task_id = ?", `${taskId} was discarded`, now(), taskId);
     for (const table of tablesWith(db, 'task_id')) run(db, `DELETE FROM ${JSON.stringify(table)} WHERE task_id = ?`, taskId);
     run(db, 'DELETE FROM tasks WHERE id = ?', taskId);
     logEvent(db, 'discard', `${taskId} discarded before any session started (branch ${t.branch}${t.title ? `, "${t.title}"` : ''})`, { task: taskId });

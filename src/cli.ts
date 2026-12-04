@@ -56,8 +56,10 @@ import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, checkDelegated, claimTyping, delegationsText,
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
-import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setTitle } from './tasks.ts';
+import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setTitle, validBranch } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
+import { addSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
+import { CATCH_UPS, PR_POLICIES, parseCadence, type CatchUp, type PrPolicy } from './core/schedule.ts';
 import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, checkedAnswer, staleQuestion, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, labelsOf, markDone, reopenIdea, splitIdea } from './ideas.ts';
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
@@ -129,6 +131,27 @@ Setup
                                         by you or a delegate that covers the task. Without one, the title's
                                         first words are shown. The branch keeps the name it was given
   task discard <task>                   remove a task no session has started, with its plan
+  schedule add <name> --initiative I --every day|week [--on sun] [--after HH:MM] [--tz UTC] --brief-file F
+               [--title T] [--template solo|pair|docs|<saved>] [--repo PATH] [--base B] [--branch-prefix P]
+               [--model M] [--pr review|auto-merge|auto-merge-unless-asked] [--start] [--catch-up latest|all]
+               [--from YYYY-MM-DD] [--reader "<reader and goal>"]...
+                                        a recurring task: at each due time the watcher queues a task from the
+                                        brief, named and branched with its due date, planned from the template
+                                        (solo by default; --model for its worker, or author), and [ready];
+                                        --start starts it too. While the last run's task is open, a due time is
+                                        skipped. A due time missed while the watcher was stopped runs once
+                                        (--catch-up all: each one, in turn). The brief's {{since}}, {{until}},
+                                        and {{previous}} are the window the run covers, from where the last
+                                        successful run stopped (or --from), and that run's PR and report.
+                                        --pr: the run's PR waits for you (review, the default), or Callboard
+                                        merges it once the run reports done and its checks pass (auto-merge),
+                                        unless the run asked you anything (auto-merge-unless-asked)
+  schedule list [--workspace W]         each schedule: its cadence, last run, next run, and state
+  schedule show <name> [--workspace W]  one schedule, every run it made or skipped, and its brief
+  schedule pause|resume <name> [--workspace W]
+                                        stop queueing runs, or start again from now; the next run's window
+                                        still starts where the last successful run stopped
+  schedule rm <name> [--workspace W]    queue no more runs; a run already queued goes on, the history is kept
   template set <name> --author H --reviewer H [--author-model M] [--reviewer-model M] [--author-permission P] [--reviewer-permission P]
                                         a pair template: an author and a reviewer exchange review rounds
   template set <name> --worker H [--worker-model M] [--worker-permission P]
@@ -950,6 +973,8 @@ export const LANES: Record<string, LaneEntry> = {
   initiative: { subs: { list: READ }, other: DEV },
   delivery: DEV,
   task: DEV,
+  // A workspace's schedules are its own to read; adding and changing them is the developer's.
+  schedule: { subs: { list: READ, show: READ }, other: DEV },
   template: { subs: { list: { lane: 'read', scope: 'none' } }, other: DEV },
   pref: { subs: { show: { lane: 'read', scope: prefShowScope } }, other: DEV },
   config: DEV,
@@ -1755,6 +1780,72 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   return id;
 }
 
+const SCHEDULE_USAGE = 'usage: schedule add <name> --initiative I --every day|week [...] --brief-file F | schedule list [--workspace W] | schedule show|pause|resume|rm <name> [--workspace W]';
+
+/** schedule add, list, show, pause, resume, and rm. */
+function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void {
+  const [sub] = rest;
+  const workspaceOpt = (v: { workspace?: string }) => {
+    if (v.workspace !== undefined && !q.client(db, v.workspace)) die(`no workspace ${v.workspace}`);
+    return v.workspace ?? null;
+  };
+  switch (sub) {
+    case 'add': {
+      const a = args(rest.slice(1), {
+        initiative: { type: 'string' }, every: { type: 'string' }, on: { type: 'string' }, after: { type: 'string' }, tz: { type: 'string' },
+        'brief-file': { type: 'string' }, title: { type: 'string' }, template: { type: 'string' }, repo: { type: 'string' }, base: { type: 'string' },
+        'branch-prefix': { type: 'string' }, model: { type: 'string' }, pr: { type: 'string' }, start: { type: 'boolean' }, 'catch-up': { type: 'string' },
+        from: { type: 'string' }, reader: { type: 'string', multiple: true },
+      });
+      const v = a.values;
+      const [name, ...extra] = a.positionals;
+      if (!name || extra.length) die(SCHEDULE_USAGE);
+      if (!v.initiative) die(`schedule add needs --initiative: the initiative each run's task goes in`);
+      if (!q.initiative(db, v.initiative)) noInitiative(db, v.initiative);
+      if (!v['brief-file']) die('schedule add needs --brief-file F: what each run does ({{since}}, {{until}}, and {{previous}} are filled for each run; - reads stdin)');
+      if (v.pr !== undefined && !(PR_POLICIES as readonly string[]).includes(v.pr)) die(`--pr is ${PR_POLICIES.join(', ')}, not "${v.pr}"`);
+      if (v['catch-up'] !== undefined && !(CATCH_UPS as readonly string[]).includes(v['catch-up'])) die(`--catch-up is ${CATCH_UPS.join(' or ')}, not "${v['catch-up']}"`);
+      if (v['branch-prefix'] !== undefined && !validBranch(process.cwd(), `${v['branch-prefix']}2026-01-01`)) die(`--branch-prefix ${v['branch-prefix']} does not make a branch name git takes`);
+      let s: ScheduleRow;
+      try {
+        s = addSchedule(db, {
+          name, initiative: v.initiative, cadence: parseCadence(v), brief: v['brief-file'] === '-' ? stdinText() : readBrief(v['brief-file']),
+          title: v.title, template: v.template, repo: v.repo === undefined ? undefined : resolve(expandHome(v.repo)), base: v.base, branchPrefix: v['branch-prefix'],
+          model: v.model, policy: v.pr as PrPolicy | undefined, start: v.start, catchUp: v['catch-up'] as CatchUp | undefined,
+          readers: (v.reader ?? []).map((r) => r.trim()).filter(Boolean), from: v.from,
+        });
+      } catch (e) {
+        die((e as Error).message);
+      }
+      const view = scheduleView(db, s, 0);
+      say(`schedule ${s.name} (${view.id}) added in ${s.initiative_id}, workspace ${view.workspace}: ${view.cadence}`);
+      say(`each run is a ${s.template} task in ${s.repo}, on a branch ${s.branch_prefix}<due date>, ${s.start ? 'started once queued' : '[ready] for you to start'}; its PR: ${s.pr_policy}`);
+      say(`the first run is due ${view.next!.at}, and covers from ${s.since}`);
+      return;
+    }
+    case 'list': {
+      const a = args(rest.slice(1), { workspace: { type: 'string' } });
+      say(scheduleListText(db, workspaceOpt(a.values)));
+      return;
+    }
+    case 'show': case 'pause': case 'resume': case 'rm': {
+      const a = args(rest.slice(1), { workspace: { type: 'string' } });
+      const [ref, ...extra] = a.positionals;
+      if (!ref || extra.length) die(SCHEDULE_USAGE);
+      let s: ScheduleRow;
+      try {
+        s = findSchedule(db, ref, workspaceOpt(a.values));
+      } catch (e) {
+        die((e as Error).message);
+      }
+      say(sub === 'show' ? scheduleShowText(db, s) : sub === 'pause' ? pauseSchedule(db, s) : sub === 'resume' ? resumeSchedule(db, s) : removeSchedule(db, s));
+      return;
+    }
+    default:
+      die(SCHEDULE_USAGE);
+  }
+}
+
 /**
  * advisor ask, answer, propose, reply, checked, and briefing submit (the
  * advisor's), and remember, forget, and decline (the memory-maker's):
@@ -2529,6 +2620,8 @@ export function main(argv: string[], given: CliIo = {}): void {
       taskAdd(db, ini, rest.slice(2), say);
       return;
     }
+    case 'schedule':
+      return scheduleCommand(db, rest, say);
     case 'idea':
       return ideaCommand(db, rest, say);
     case 'template': {

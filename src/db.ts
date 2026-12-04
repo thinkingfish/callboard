@@ -958,6 +958,58 @@ CREATE TABLE IF NOT EXISTS writer_memory_log (
   at          TEXT NOT NULL
 );
 
+-- A recurring task (src/schedule.ts, callboard schedule): at each due time
+-- the watcher queues a task in its initiative from the saved brief, with the
+-- window the run covers filled in. Removing one keeps its row and its runs,
+-- for the history; a name is taken only by a schedule not removed.
+CREATE TABLE IF NOT EXISTS schedules (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  initiative_id TEXT NOT NULL REFERENCES initiatives(id),
+  name          TEXT NOT NULL,
+  title         TEXT NOT NULL,       -- each run's task title, before its due date
+  brief         TEXT NOT NULL,       -- with {{since}}, {{until}}, and {{previous}}, filled for each run
+  every         TEXT NOT NULL,       -- day | week
+  on_day        INTEGER,             -- week: 0 (Sunday) to 6
+  at_min        INTEGER NOT NULL,    -- the time of day, in minutes after midnight in tz
+  tz            TEXT NOT NULL,
+  template      TEXT NOT NULL,
+  repo          TEXT NOT NULL,
+  base          TEXT,                -- NULL: the repository's default branch when a run is queued
+  branch_prefix TEXT NOT NULL,       -- a run's branch is this and its due date
+  model         TEXT,                -- the model of the role that runs it (worker, or author); NULL: the template's
+  pr_policy     TEXT NOT NULL,       -- review | auto-merge | auto-merge-unless-asked
+  start         INTEGER NOT NULL DEFAULT 0, -- 1: a run's task is started once queued, as a delegate with ready would
+  catch_up      TEXT NOT NULL DEFAULT 'latest', -- latest | all
+  readers_json  TEXT NOT NULL DEFAULT '[]', -- a docs template's readers, given to each run
+  since         TEXT NOT NULL,       -- the first run's {{since}}
+  counts_from   TEXT NOT NULL,       -- only due times after this count: when added, or resumed
+  paused_at     TEXT,
+  removed_at    TEXT,
+  created_at    TEXT NOT NULL
+);
+
+-- Each due time of a schedule that Callboard acted on: a task queued for it,
+-- a skip (the last run's task was still open), or an error (no task could
+-- be queued). A queued run's outcome is its task's, settled when the task
+-- closes; until then it is read from the task.
+CREATE TABLE IF NOT EXISTS schedule_runs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  schedule_id INTEGER NOT NULL REFERENCES schedules(id),
+  due_at      TEXT NOT NULL,
+  since       TEXT NOT NULL,         -- the window it covers, or would have
+  until       TEXT NOT NULL,
+  missed      INTEGER NOT NULL DEFAULT 0, -- earlier due times it covers too, missed while nothing ran
+  status      TEXT NOT NULL,         -- queued | skipped | error | succeeded | failed
+  task_id     TEXT REFERENCES tasks(id),
+  reason      TEXT,                  -- skipped: the open task; error: why; succeeded or failed: how its task ended
+  merge_head  TEXT,                  -- the PR head Callboard last tried to merge
+  merge_error TEXT,                  -- why that merge failed, until one succeeds
+  merged_at   TEXT,                  -- when Callboard merged the run's PR
+  at          TEXT NOT NULL,
+  settled_at  TEXT,
+  UNIQUE (schedule_id, due_at)
+);
+
 -- Timestamped observations and events: the short history per task.
 CREATE TABLE IF NOT EXISTS events (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,

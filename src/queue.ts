@@ -14,6 +14,9 @@ import { mergedDecision } from './core/merged.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import type { AttentionItem } from './view.ts';
 
+/** The origin a schedule's run records on its task: "schedule <name>". */
+export const SCHEDULE_ORIGIN = 'schedule ';
+
 /** The tasks a task waits for, oldest first. */
 export function afterOf(db: DB, taskId: string): string[] {
   return all<{ after: string }>(db, 'SELECT after FROM task_after WHERE task_id = ? ORDER BY at, after', taskId).map((r) => r.after);
@@ -130,13 +133,14 @@ export function readyItem(db: DB, t: TaskRow & { ini_name: string }, p: Predicti
   const ws = waited(db, t.id, client);
   if (ws.some((w) => !w.done)) return null;
   const at = ws.length ? ws.map((w) => w.at).filter((x): x is string => !!x).sort().at(-1) ?? null : t.created_at;
-  const how = ws.length ? ws.map((w) => `${w.id} ${w.done}`).join(', ') : 'nothing to wait for';
+  const scheduled = t.origin.startsWith(SCHEDULE_ORIGIN);
+  const how = ws.length ? ws.map((w) => `${w.id} ${w.done}`).join(', ') : scheduled ? `schedule ${t.origin.slice(SCHEDULE_ORIGIN.length)} queued it at its due time` : 'nothing to wait for';
   return {
     key: `ready:${t.id}`, kind: 'ready', initiative: t.ini_name, task: t.id, at,
-    text: `Task ${t.id} "${t.title || t.branch}" can start now: ${how}. It is ${p.next === 'queued' ? 'queued, with no roles planned' : 'planned, not started'}; Callboard does not start it by itself.`,
+    text: `Task ${t.id} "${t.title || t.branch}" can start now: ${how}. It is ${p.next === 'queued' ? 'queued, with no roles planned' : 'planned, not started'}; ${scheduled ? 'the schedule leaves starting it to you' : 'Callboard does not start it by itself'}.`,
     action: startCommand(t.id, p),
-    // Waiting for nothing, it became ready when the developer added or released it: nothing to push.
-    ...(ws.length ? {} : { noPush: true }),
+    // Waiting for nothing, it became ready when the developer added or released it: nothing to push. A schedule's run came by itself, so it is pushed.
+    ...(ws.length || scheduled ? {} : { noPush: true }),
   };
 }
 

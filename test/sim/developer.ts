@@ -8,7 +8,7 @@ import { receiptOverdue, typedHold } from '../../src/engine.ts';
 import { all, one, q, type HandoffRow, type ParticipantRow } from '../../src/store.ts';
 import { resumeRefusal } from '../../src/park.ts';
 import type { Role } from './harness.ts';
-import type { World } from './scheduler.ts';
+import { SIM_SCHEDULE, type World } from './scheduler.ts';
 
 export type DevAct =
   | { act: 'type'; who: Role }
@@ -30,7 +30,11 @@ export type DevAct =
   | { act: 'author-asks' }
   /** Asks the advisor about an idea of the workspace's, as from the console: a session on standby takes it, or one starts. */
   | { act: 'consult' }
-  | { act: 'close' };
+  | { act: 'close' }
+  /** With a schedule (cfg.schedule): the developer closes a run's task, or pauses or resumes the schedule. */
+  | { act: 'end-run'; task: string }
+  | { act: 'pause-schedule' }
+  | { act: 'resume-schedule' };
 
 export function describeDev(a: DevAct): string {
   switch (a.act) {
@@ -43,6 +47,9 @@ export function describeDev(a: DevAct): string {
     case 'resume': return 'resume the task';
     case 'consult': return 'ask the advisor about idea I1';
     case 'close': return 'close the task';
+    case 'end-run': return `close ${a.task}, a run of the schedule`;
+    case 'pause-schedule': return 'pause the schedule';
+    case 'resume-schedule': return 'resume the schedule';
     default: return `${a.act} ${a.who}`;
   }
 }
@@ -62,6 +69,12 @@ export const CONSULT_LIMIT = 2;
 /** The developer's possible actions now, each with how likely it is to be taken. */
 export function devChoices(w: World, essentialOnly: boolean): { w: number; x: DevAct }[] {
   const out: { w: number; x: DevAct }[] = [];
+  // The schedule's runs wait for the developer, who closes them sooner or later; the schedule is paused and resumed now and then.
+  if (w.cfg.schedule && !essentialOnly) {
+    for (const r of all<{ id: string }>(w.db, "SELECT t.id FROM schedule_runs r JOIN tasks t ON t.id = r.task_id WHERE t.closed_at IS NULL ORDER BY t.id")) out.push({ w: 0.5, x: { act: 'end-run', task: r.id } });
+    const paused = one<{ paused_at: string | null }>(w.db, 'SELECT paused_at FROM schedules WHERE removed_at IS NULL')?.paused_at;
+    out.push({ w: 0.1, x: { act: paused ? 'resume-schedule' : 'pause-schedule' } });
+  }
   const task = q.task(w.db, w.taskId);
   if (!task || task.closed_at) return out;
   const cfg = w.cfg.dev;
@@ -193,6 +206,13 @@ export function devAct(w: World, a: DevAct): void {
     case 'consult':
       if (!one(w.db, "SELECT 1 FROM ideas WHERE client = 'acme'")) w.dev(['idea', 'add', 'Keep a retry budget per operation', '--workspace', 'acme']);
       w.dev(['advisor', 'consult', 'idea:I1', 'Would this change how retries are counted?']);
+      return;
+    case 'end-run':
+      w.dev(['close', a.task, '--abandon', '--reason', 'read it']);
+      return;
+    case 'pause-schedule':
+    case 'resume-schedule':
+      w.dev(['schedule', a.act === 'pause-schedule' ? 'pause' : 'resume', SIM_SCHEDULE]);
       return;
     case 'close': {
       const r = w.dev(['close', w.taskId]);

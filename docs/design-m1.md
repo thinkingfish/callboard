@@ -4301,6 +4301,97 @@ turn it on: `callboard pref set --workspace W writer on`.
     fresh prompt lists the open question at `callboard@bacb8c3:src/core/writer.ts:286`.
     Callboard captures read errors at `callboard@bacb8c3:src/writer.ts:1235`.
 
+## Recurring tasks (callboard.73, requested by Yao on 2026-12-03)
+
+A workspace's routine maintenance (a weekly summary, a daily pass over a
+notes repository, a weekly research digest) runs on a schedule: at each
+due time the watcher queues a task from a saved brief, so the developer
+does not start it.
+
+```sh
+callboard schedule add <name> --initiative I --every day|week [--on sun] [--after HH:MM] [--tz UTC] --brief-file F
+    [--title T] [--template solo|pair|docs|<saved>] [--repo PATH] [--base B] [--branch-prefix P] [--model M]
+    [--pr review|auto-merge|auto-merge-unless-asked] [--start] [--catch-up latest|all] [--from YYYY-MM-DD] [--reader R]...
+callboard schedule list|show|pause|resume|rm
+```
+
+- **A run.** Each due time queues a task in the schedule's initiative and
+  repository: its title is the schedule's title with `(due <date>)`, its
+  name the schedule's name and the month and day, its branch the prefix
+  (the name and a hyphen by default) and the date, its origin `schedule
+  <name>`. It is planned from the template (solo by default), with
+  `--model` on the role that runs it (the worker, or the author). It is
+  `[ready]`, and attention says the schedule queued it and pushes it;
+  with `--start`, Callboard starts it as a delegate with `ready` would:
+  only when it is `[ready]`, and a launch waits for memory as any does.
+  Due times are in the schedule's zone (any IANA name; UTC by default), on
+  its wall clock across a change of offset, and read `nowMs()`.
+- **No pile-ups.** While the last run's task is open, a due time queues
+  nothing: it is recorded as skipped, the open task's `Schedule` line in
+  status says so, and two or more in a row are a `[schedule-skipped]`
+  item until that task closes. A run's task that reported done still
+  holds the next run until it closes: the developer closes it under
+  review, and Callboard closes it after an auto-merge.
+- **Missed due times.** Due times that passed while nothing ran (the
+  watcher stopped, the machine off) queue one run on the next pass, which
+  counts them (`covering N missed due times too`). With `--catch-up all`,
+  each runs, oldest first, the next once the last one's task closes;
+  none is skipped. Pausing stops runs; resuming counts due times from
+  then on, so those that passed while paused queue nothing.
+- **The window.** The brief's `{{since}}`, `{{until}}`, and `{{previous}}`
+  are filled for each run: from the end of the last successful run's
+  window (or `--from`, else when the schedule was added) to the run's due
+  time, and that run's task, PR, and report (at most 4 KiB of it). A run
+  succeeds when its task reports done, its PR merges, or it closes as
+  finished or converged; one that fails (a no-go, an abandon, a discard)
+  leaves its window to the next run, so windows never skip or overlap.
+  Keeping findings from repeating is the routine's job. Any other
+  `{{...}}` in the brief is refused when the schedule is added.
+- **The briefing.** A run's sessions get a `Scheduled run` section: the
+  schedule, the due date, the window, the last successful run, how its PR
+  is handled, and that a decision only a human can make goes through
+  `callboard ask`, never only in a PR description. A solo run reports with
+  `done`, or `done --outcome no-go` saying what failed, which stays open
+  for the developer as any `[no-go]`.
+- **Pull requests.** A pair or docs run goes through review, and Callboard
+  publishes it once the developer approves its body, as any pair task. A
+  solo run's routine opens its own PR (a routine's runner may own
+  publishing): the scheduled worker may push its own branch, never forced,
+  open a PR from it, and record it with `callboard pr`, which a solo task
+  takes only from a scheduled run's worker. The schedule's PR policy:
+  - `review` (the default): the PR waits for the developer.
+  - `auto-merge`: Callboard merges once the run reported done (solo) or
+    its review converged on the PR's head (pair), no question is open,
+    and the PR is mergeable with passing (or no) checks and no requested
+    changes: `gh pr merge <url> --squash --match-head-commit <head>`,
+    the head as last polled, as the lead merges. It then closes the task
+    (`finished` or `converged`); a run that reported done with no PR is
+    closed at once. A merge that fails is not tried again on the same
+    head.
+  - `auto-merge-unless-asked`: the same, unless the run asked the
+    developer anything; then its PR waits for the developer.
+  Anything that keeps an auto-merge PR from merging and needs the
+  developer (failing checks, a conflict, requested changes, a closed PR, a
+  failed merge or close, a run that asked) is a `[schedule-merge]` item
+  with the command to merge by hand.
+- **Errors.** A run that cannot be queued (its repository gone, its
+  template removed) is recorded, with why, as a `[schedule-error]` item;
+  the next due time tries again.
+- **Removing and discarding.** `schedule rm` stops new runs and frees the
+  name; a run already queued goes on, and the history is kept. Discarding
+  a run's task fails the run, so its due time is not queued again.
+- **Where it shows.** `schedule list` and `show` (a session reads only its
+  own workspace's), status's `Schedule` lines on a run's task, and in the
+  console's ideas view a `schedules · <workspace>` pane per workspace: each
+  schedule's cadence, template, policy, last run, next run, and state, and
+  its recent runs.
+- **The simulator.** A run configured with `schedule` (never drawn from a
+  seed) adds a daily schedule beside the pair task, half-day clock jumps,
+  and the developer closing runs and pausing the schedule; the `schedule`
+  invariant holds after every event: at most one run of a schedule has an
+  open task, runs come only at its due times and in order, and each
+  queued run's window starts where the last successful one ended.
+
 ## Stored data
 
 SQLite holds:
@@ -4347,6 +4438,10 @@ SQLite holds:
   typed with callboard say (`says`), with its text and the evidence that
   the session submitted it
 - each change to a round the developer acknowledged (`round_change_acks`)
+- each workspace's schedules (`schedules`), removed ones kept, and every
+  due time Callboard acted on (`schedule_runs`): the window, the task it
+  queued or the open task it skipped for, why none was queued, and what
+  Callboard's merge of its PR did
 - for each launch's transcript or rollout, the offset the watcher read to
   and the latest reading (`session_usage`): model, effort, tokens in
   context, and Codex's rate limits; each
