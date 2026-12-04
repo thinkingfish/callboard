@@ -3312,6 +3312,28 @@ wait, and whether the run started on room or because it was alone) and a
 measured alone or shared); the projection reads the `finished` lines.
 Without flock, runs go one at a time with a pid lock file.
 
+**Quick check (decided with Yao, 2026-12-03).** Every author round used
+to pass `npm run check`, and the reviewer reran it each round: a
+three-round task cost about seven full runs of 16 to 21 minutes, each
+through admission, and on 2026-12-03 full runs waited 30 to 80 minutes.
+Only the converged commit's full run matters for the merge. So
+`npm run check:quick` (`test/run.ts --quick`) runs `tsc --noEmit`, every
+unit file, and only the end-to-end files named after `--`, two at once
+(`CALLBOARD_TEST_CONCURRENCY` overrides). It never enters admission: no
+ticket, no lock, no log line, whatever else runs ("quick check doesnt
+enter the test queue and is allowed to run freely", the developer's
+words). It keeps the rest: its own `cb-run-*` root, a tmux server per test
+home, and the leftovers check. It ends with a summary of what ran and how
+each part ended, for a round to quote. An author round passes it, naming
+the end-to-end files that cover the change; the reviewer reviews with it
+and runs the full `npm run check` on the exact commit before
+`--verdict converged`; a docs-only commit needs only the quick check; the
+lead's full check before a merge is unchanged (`AGENTS.md`, Review
+exchange). Callboard's prompts point at the repository's rule rather
+than name a command, since they serve every repository. Admission does
+not see quick runs, so a full run's `finished` line may count a quick
+run's use as its own.
+
 Callboard reads the time through one clock, `src/clock.ts` (`nowMs()`,
 `nowIso()`); `test/clock.test.ts` fails if any other file in `src/` calls
 `Date.now()` or `new Date()`. With `CALLBOARD_TEST_CLOCK=<file>`, the clock

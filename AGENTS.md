@@ -50,7 +50,16 @@ text. Change it here, not in a harness-specific copy.
   fake-agent marker (`agentDid`) or a database row where one exists;
   a fake agent that must stay busy waits at a gate the test opens
   (`openGate`), never a scripted sleep.
-- `npm run check`: runs both. It must pass before you sign an author round.
+- `npm run check`: runs both, the full check. The reviewer runs it before
+  converging, and the lead before merging (see Review exchange).
+- `npm run check:quick -- [test/e2e-<name>.test.ts ...]`: runs
+  `tsc --noEmit`, every unit file, and only the end-to-end files named
+  (none by default), two at once (`CALLBOARD_TEST_CONCURRENCY`). It never
+  enters the test queue: it starts at once, takes no place, and writes no
+  admission log line, whatever else runs. Everything else is as in
+  `npm test`: its own temp root, a tmux server per test home, and the
+  leftovers check. It ends with a summary of what it ran and how each part
+  ended; quote it in your round.
 
 ## Layout
 
@@ -66,9 +75,10 @@ text. Change it here, not in a harness-specific copy.
   and attention. `src/cli.ts` holds the commands.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes.
-  `test/run.ts` is the runner behind `npm test`; `test/tmux-server.ts`
-  names, kills, and checks each test environment's tmux server, and says
-  which tags a test home may take and which sessions a run may kill.
+  `test/run.ts` is the runner behind `npm test` and
+  `npm run check:quick`; `test/tmux-server.ts` names, kills, and checks
+  each test environment's tmux server, and says which tags a test home may
+  take and which sessions a run may kill.
 - `test/sim/` holds the deterministic simulator: the real engine and CLI,
   in process, against a simulated runtime, harnesses, developer, clock, and
   `gh`, under a seeded scheduler, with invariants checked after every
@@ -174,6 +184,22 @@ agent that authors a change does not review it.
   `--branch <name>` on every bridge command.
 - Read threads with `--peek` whenever you are not the participant whose
   position should move.
+
+Which check a round needs:
+
+- An author round needs `npm run check:quick` to pass, naming the
+  end-to-end files that cover the change: the ones it touches, and the
+  ones that exercise the code it changed. The round quotes the summary,
+  which says which files ran.
+- The reviewer reviews with the quick check, and may ask for more
+  end-to-end files as a finding. Before signing `--verdict converged`, it
+  runs the full `npm run check` on that exact commit. A failure there is a
+  finding, not a convergence.
+- A docs-only commit (only `docs/`, or a journal entry, like the close
+  Callboard asks for once the PR is open) needs only `npm run check:quick`,
+  from either side.
+- Before merging, the lead runs the full check of the PR merged with
+  current main, as before.
 
 ## Engineering journal
 
