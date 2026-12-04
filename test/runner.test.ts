@@ -7,6 +7,9 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { openDb } from '../src/db.ts';
+import { moveFirst, testQueueView } from '../src/testqueue.ts';
 import { meminfo, pressureFile, ROOT, tempDir } from './helpers.ts';
 
 const alive = (pid: number) => {
@@ -332,6 +335,66 @@ test("a waiter killed with kill -9 loses its place, and the next waiter's ticket
   await until('the third runs', () => c.testPid() !== null);
   assert.equal(b.testPid(), null);
   assert.ok(!existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)), "the dead waiter's ticket was removed");
+});
+
+/** The test queue as callboard tests shows it, read from the test's lock directory. */
+function queueOf(t: TestContext, dir: string) {
+  const db = openDb(join(dir, 'queue.db'));
+  atEnd(t, () => db.close());
+  return { db, runs: () => testQueueView(db, { dir }).runs };
+}
+
+test('a waiting run is listed with its place and why it waits, moves to running once admitted, and one killed disappears', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const q = queueOf(t, dir);
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', env);
+  await until('the second waits', () => /waiting for the machine/.test(b.stderr()));
+  const c = runner(t, dir, 'c', env);
+  await until('the third waits behind it', () => /1 earlier run waiting first/.test(c.stderr()));
+  await until('both say why in the queue', () => q.runs().filter((r) => r.state === 'waiting' && r.why).length === 2);
+  const runs = q.runs();
+  assert.deepEqual(runs.map((r) => [r.pid, r.state, r.position]), [[a.child.pid, 'running', null], [b.child.pid, 'waiting', 1], [c.child.pid, 'waiting', 2]]);
+  assert.match(runs[1]!.why!, /at most 1 at once \(CALLBOARD_TEST_SLOTS\)/);
+  assert.match(runs[2]!.why!, /1 earlier run waiting first/);
+  assert.equal(runs[1]!.dir, ROOT.replace(homedir(), '~'), 'the directory it tests');
+  assert.equal(runs[1]!.kind, '1 file named, unit files only');
+
+  c.child.kill('SIGKILL');
+  await c.exited;
+  assert.deepEqual(q.runs().map((r) => r.pid), [a.child.pid, b.child.pid], 'a waiter killed outright is gone from the list at once');
+  a.release();
+  await until('the second runs', () => q.runs().some((r) => r.pid === b.child.pid && r.state === 'running'));
+  assert.deepEqual(q.runs().map((r) => [r.pid, r.state]), [[b.child.pid, 'running']]);
+  // Its run lock is written just before its ticket goes.
+  await until('why it waited goes with its ticket', () => !existsSync(join(dir, `callboard-test-wait-${b.child.pid}.why`)) && !existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)));
+});
+
+test('a run moved to the head of the queue is admitted before earlier waiters, and the rest follow in order', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const q = queueOf(t, dir);
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', env);
+  await until('the second waits', () => /waiting for the machine/.test(b.stderr()));
+  const c = runner(t, dir, 'c', env);
+  await until('the third waits behind it', () => /1 earlier run waiting first/.test(c.stderr()));
+  assert.match(moveFirst(q.db, String(c.child.pid), 'developer', { dir }), /moved to the head of the test queue/);
+  assert.deepEqual(q.runs().filter((r) => r.state === 'waiting').map((r) => r.pid), [c.child.pid, b.child.pid], 'listed first at once');
+  await until('the third says it was moved', () => /moved to the head of the queue by the developer/.test(c.stderr()));
+  await until('the second counts it ahead', () => /1 earlier run waiting first/.test(b.stderr()));
+  a.release();
+  await until('the third runs', () => c.testPid() !== null);
+  assert.equal(b.testPid(), null, 'the earlier waiter did not go first');
+  const admitted = logLines(dir).filter((l) => / admitted /.test(l));
+  assert.match(admitted.at(-1)!, new RegExp(` admitted pid=${c.child.pid} .* first=developer$`));
+  assert.ok(!readdirSync(dir).some((n) => n.startsWith('callboard-test-first-')), 'the request is spent');
+  assert.equal(q.runs().find((r) => r.pid === c.child.pid)?.first?.by, 'developer', 'the running run still says who moved it');
+  c.release();
+  await until('the second runs next: no waiter is stuck', () => b.testPid() !== null);
 });
 
 test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them, and ahead of the third', async (t) => {

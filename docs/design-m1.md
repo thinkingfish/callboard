@@ -1462,6 +1462,7 @@ Each kind names the items it covers and the actions it allows:
 | `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
 | `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose client is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--client` delegation |
+| `tests` | no attention item | `tests first <task>\|<pid> [--undo]` for a test run of a task the delegation covers: a waiting run, by pid, that tests one of the task's worktrees, or the task's next run. A run of no task stays the developer's to move (see "Test queue view") |
 
 A launch the developer started, or one from before Callboard recorded
 who started it, stays the developer's to retry and to abandon: `retry:
@@ -3340,6 +3341,56 @@ exchange). Callboard's prompts point at the repository's rule rather
 than name a command, since they serve every repository. Admission does
 not see quick runs, so a full run's `finished` line may count a quick
 run's use as its own.
+
+**Test queue view (callboard.102, 2026-12-03).** The developer asked
+"how do you check the state of the test queue?": the lead pieced it
+together from the log (no waiting runs in it), `pgrep` (no task), and
+`uptime`, while a waiting run said why only in its own output. Each run
+now announces itself under `$XDG_RUNTIME_DIR`. A waiting run's ticket
+also carries the directory it tests (a real path), its commit, its cost,
+how many files it names, and `format: 2`; at every check the waiter
+writes why it waits to `callboard-test-wait-<pid>.why`, which goes with
+its ticket. A run's lock file carries the same, its arrival, and who
+moved it first. A quick check holds `callboard-test-quick-<pid>.lock`
+while it runs: it still takes no place and waits for nothing.
+
+`callboard tests [--client C] [--json]` (`src/testqueue.ts`) reads these
+files and changes nothing: an entry whose pid is gone is left out, and
+the next admission check removes its file. It lists the runs in
+progress, those waiting in the order they will start, and the quick
+checks outside the queue, each with its task (when its directory is a
+participant's worktree, an author's or a reviewer's) or its directory,
+full suite or files named, its commit, how long it has waited or run,
+and why it waits. A run in progress shows about how long it has left:
+the median `took=` of the last five finished runs of its cost, less the
+time it has run. The summary gives the load and about how long a new
+full run would wait, modeled on the end-to-end limit alone (the runs in
+progress free their places as they end, and each waiter with end-to-end
+files ahead takes the next place for its usual time). From a session
+Callboard launched, and in a client's console, runs of other clients'
+tasks and runs of no task are counts only. The console shows the same
+in a test queue pane in the agents view.
+
+`callboard tests first <task>|<pid> [--undo]` moves a waiting run, or a
+task's next run, to the head of the queue ("having the ability to get to
+the head of the test queue is valuable", 2026-12-03). It writes a
+request beside the tickets, `callboard-test-first-pid-<pid>.json` or
+`callboard-test-first-task-<task>.json` (with the task's worktrees),
+whole, with a rename; it never edits a ticket, whose arrival each waiter
+keeps in memory. Every waiter reads every request at each check, under
+the admission lock, and orders the waiters by one rule
+(`src/core/testqueue.ts`): a run moved first goes before every run that
+was not, of two the one moved later goes first, and otherwise arrival.
+So all waiters agree on the head, and `callboard tests` lists the order
+they start in. A run moved first still waits for room on the machine.
+The admitted run removes the requests that named it, so a task's
+request moves only its next run; one that no run took within a day is
+ignored and removed. A ticket without `format: 2`, from a runner that
+has not merged this, is never moved, so an older runner, which orders by
+arrival alone, and a new one never each count the other ahead. The
+admitted log line ends with `first=<who>` for a run a request moved. It
+is the developer's, or a delegate's under the `tests` kind for a task the
+delegation covers.
 
 Callboard reads the time through one clock, `src/clock.ts` (`nowMs()`,
 `nowIso()`); `test/clock.test.ts` fails if any other file in `src/` calls

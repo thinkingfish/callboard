@@ -39,12 +39,12 @@
 // The root goes under CALLBOARD_TEST_TMP when that is set, and under the
 // system temp directory otherwise. Tests see the run's root as
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
-import { admit, E2E_RUNS, gone, runCost } from './admission.ts';
+import { admit, announce, E2E_RUNS, gone, runCost } from './admission.ts';
 import { sweepRun } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -177,7 +177,20 @@ function orphaned(root: string): boolean {
   return gone(pid);
 }
 
-const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`) });
+// What callboard tests shows of this run: the directory it tests, which maps it to a task's worktree, and its commit.
+const shown = (() => {
+  const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: PROJECT, encoding: 'utf8' });
+  let cwd = PROJECT;
+  try {
+    cwd = realpathSync(PROJECT);
+  } catch {
+    /* as given */
+  }
+  return { cwd, commit: commit.status === 0 ? commit.stdout.trim() : null, named: QUICK ? named.length : named.filter((a) => !a.startsWith('-')).length };
+})();
+const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown });
+// A quick check never waits, but says it runs, so callboard tests lists it outside the queue.
+const unannounce = QUICK ? await announce(lockDir, { ...shown, e2e: e2eFiles.length > 0 }) : () => {};
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
 for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
 const root = mkdtempSync(join(base, 'cb-run-'));
@@ -190,6 +203,7 @@ const finish = () => {
   stopBusy();
   sweepRun(root);
   admission?.release();
+  unannounce();
 };
 process.once('exit', finish);
 let stopping = false;

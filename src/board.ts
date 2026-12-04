@@ -27,6 +27,7 @@ import { delegatedSummary, isHeld, isYours, notesOf, yoursLabel } from './delega
 import { nowIso } from './clock.ts';
 import { type Procs, backgroundText, idleBackground, lazyProcs } from './background.ts';
 import { type AgentsView, agentsView } from './agents.ts';
+import { type TestQueueView, testQueueView } from './testqueue.ts';
 import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from './launch.ts';
 import { defaultBranch, startedReason } from './tasks.ts';
 import { type IdeaView, ideaViews } from './ideas.ts';
@@ -456,6 +457,8 @@ export interface Board {
   clients: ClientView[];
   /** The agents view: each session Callboard launched, with its use, and each profile's quota. */
   agents: AgentsView;
+  /** The test queue (callboard tests), in the agents view: for a client's console, its tasks' runs, and the rest as counts. */
+  tests: TestQueueView;
   /** The ideas view: every idea of the clients in view, in the list's order, without brief text (GET /api/idea has it), with the writer's input for it, if it took one. */
   ideas: (IdeaView & { writer: ReturnType<typeof inputForIdea> })[];
   /** Each client's writer in view, set up or on: its session, its queue, what it decided, and what it tracks (the agents and ideas views). */
@@ -1110,6 +1113,7 @@ export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
           .filter(([, p]) => p).map(([harness, profile]) => ({ harness, profile: profile! })),
       })),
     agents: agentsView(c, { client: o.client, all: true }, procs),
+    tests: testQueueView(c.db, { client: o.client ?? null, coarse: true }),
     ideas,
     writers: all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !o.client || x.name === o.client)
       .map((x) => writerView(c, x.name)).filter((w): w is NonNullable<typeof w> => !!w),

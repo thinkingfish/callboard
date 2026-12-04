@@ -611,7 +611,7 @@ CREATE TABLE IF NOT EXISTS docs_reads (
 CREATE TABLE IF NOT EXISTS delegations (
   id     INTEGER PRIMARY KEY AUTOINCREMENT,
   agent  TEXT NOT NULL,
-  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park
+  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park | tests
   layer  TEXT NOT NULL,              -- client | initiative | repo
   scope  TEXT NOT NULL,              -- the client, initiative id, or repository root
   client TEXT NOT NULL,              -- the client whose work it covers

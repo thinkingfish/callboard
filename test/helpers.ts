@@ -200,6 +200,9 @@ export function setup(t: Cleanup): Env {
   }
   // Callboard under test sweeps its own temp directory, not the whole run's.
   delete env['CALLBOARD_TEST_TMP'];
+  // callboard tests, and the console's test queue, read the test's own queue, never the developer's.
+  mkdirSync(join(dir, 'test-queue'), { recursive: true });
+  env['CALLBOARD_TEST_QUEUE'] = join(dir, 'test-queue');
   record('tags.txt', tag);
   // A tmux server of the test's own: tmux runs one command at a time per
   // server, so tests on a shared server queue behind each other and behind

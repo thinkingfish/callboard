@@ -273,3 +273,30 @@ test('the developer may start a held task, which ends the hold; a hold is refuse
   assert.equal(r.status, 2, r.out);
   assert.match(r.out, /demo\.1 cannot be held: demo\.1\.\w+ has started/);
 });
+
+test('a tests delegate moves a covered task\'s next test run to the head of the queue; the developer moves any; a session reads only its own client\'s runs', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('client', 'set', 'beta', '--fake', e.profile('beta'));
+  e.cb('initiative', 'add', 'other', '--client', 'beta', '--name', 'Initiative other', '--repo', e.repo);
+  const mine = addTask(e, 'demo', 'feat/two', false);
+  const theirs = addTask(e, 'other', 'feat/beta', false);
+
+  assert.match(e.cbRaw({}, 'tests', 'first', mine, '--as', 'claude-lead').out, /claude-lead holds no tests delegation for demo\.2/);
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'tests', '--initiative', 'demo');
+  assert.match(e.cb('tests', 'first', mine, '--as', 'claude-lead'), /demo\.2's next test run goes to the head of the queue when it starts waiting/);
+  assert.match(e.cb('tests'), /Next runs moved first \(no run of theirs waits yet\):\n {2}demo\.2 Task on feat\/two: by claude-lead/);
+  assert.match(e.cbRaw({}, 'tests', 'first', theirs, '--as', 'claude-lead').out, /claude-lead holds no tests delegation for other\.1/);
+  assert.match(e.cbRaw({}, 'tests', 'first', '999999999', '--as', 'claude-lead').out, /no test run with pid 999999999 is waiting/);
+  assert.match(e.cb('tests', 'first', theirs), /other\.1's next test run goes to the head/);
+  assert.ok(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'delegated'").some((r) => /tests first demo\.2 by claude-lead under delegation \(tests\)/.test(r.detail)));
+  assert.match(e.cb('tests', 'first', mine, '--undo'), /demo\.2's runs go back to their places by arrival/);
+
+  // From a session Callboard launched for demo.2: its own client's runs; another's is refused, and moving one is not its own to do.
+  const env = { CALLBOARD_PARTICIPANT: `${mine}.author`, CALLBOARD_TASK: mine, CALLBOARD_LAUNCH: '1' };
+  const own = e.cbRaw(env, 'tests');
+  assert.equal(own.status, 0, own.out);
+  assert.doesNotMatch(own.out, /other\.1/, "another client's task is not named");
+  assert.notEqual(e.cbRaw(env, 'tests', '--client', 'beta').status, 0);
+  assert.notEqual(e.cbRaw(env, 'tests', 'first', mine).status, 0, "moving a run is the developer's, or a delegate's");
+});

@@ -22,14 +22,18 @@ text. Change it here, not in a harness-specific copy.
   end-to-end tests use a fake harness and never start Claude or Codex.
   A run starts when the machine has room for it: it waits, and says why,
   while CPU, disk, or memory use, with what earlier runs added, would not
-  take one more run, starts in the order runs arrived, and starts at once
+  take one more run, starts in the order runs arrived (unless one was
+  moved to the head), and starts at once
   when no other run is in progress or waiting. At most two runs with
   end-to-end files go at once (`CALLBOARD_TEST_E2E_RUNS`; 1 runs them one
   at a time); runs of unit files only start beside anything, and ahead
   of earlier runs that wait on that limit (`test/admission.ts`;
   `CALLBOARD_TEST_SLOTS`, when set, is the most runs at once; admissions
   and what each run added are logged to
-  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). It runs end-to-end files four at once
+  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). `callboard tests` lists the
+  runs in progress and waiting, with each one's task and why it waits, and
+  `callboard tests first <task>|<pid>` moves one to the head of the queue.
+  It runs end-to-end files four at once
   (`CALLBOARD_TEST_CONCURRENCY`), unit files eight at once
   (`CALLBOARD_TEST_UNIT_CONCURRENCY`), puts its
   files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
@@ -56,7 +60,8 @@ text. Change it here, not in a harness-specific copy.
   `tsc --noEmit`, every unit file, and only the end-to-end files named
   (none by default), two at once (`CALLBOARD_TEST_CONCURRENCY`). It never
   enters the test queue: it starts at once, takes no place, and writes no
-  admission log line, whatever else runs. Everything else is as in
+  admission log line, whatever else runs (`callboard tests` lists it,
+  outside the queue). Everything else is as in
   `npm test`: its own temp root, a tmux server per test home, and the
   leftovers check. It ends with a summary of what it ran and how each part
   ended; quote it in your round.
@@ -90,6 +95,10 @@ text. Change it here, not in a harness-specific copy.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it (`CALLBOARD_TEST_CLOCK`).
+- `src/testqueue.ts` is `callboard tests`: the test runs as they announce
+  themselves, and moving one to the head of the queue;
+  `src/core/testqueue.ts` holds the order, which `test/admission.ts` reads
+  too, and the estimates.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, and the watcher's health.
 - `src/publish.ts` is what Callboard publishes once the developer approves
