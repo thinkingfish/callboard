@@ -92,7 +92,9 @@ text. Change it here, not in a harness-specific copy.
   items under, in the console and the CLI. `src/cli.ts` holds the commands.
 - `src/console.ts` is the web console; `src/consoleworker.ts` its worker
   threads, which build the board and read the usage pane's pivot, so no
-  request waits on either.
+  request waits on either; `src/consolelog.ts` its record of itself (each
+  action and what it waited on, its requests, and the times its event loop
+  was held up), which the console health view shows.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes.
   `test/inprocess.ts` runs a Callboard command through the CLI's `main()`
