@@ -212,9 +212,10 @@ Use an existing client with an active initiative and repository. Replace
 writer needs the client's profile for its harness (Codex by default, set
 by `writer.harness`). If the profile is missing, `callboard writer status
 --client C` says `cannot start` and why, whether the writer is on or off.
-To bind a missing profile, use
-`callboard client set C --codex DIR` with the client's profile directory
-(or `--claude DIR` for a Claude writer). Keep `callboard watch` running.
+For a missing Codex profile, run `callboard client set C --codex DIR`,
+using the client account's `CODEX_HOME` directory for `DIR`. For a Claude
+writer, use `--claude DIR` with that account's `CLAUDE_CONFIG_DIR`
+directory (see [Profiles](design-m1.md#profiles)). Keep `callboard watch` running.
 For the console, open the URL printed by `callboard console --client C`.
 
 **File the request.** In this fictional example, a service changed its
@@ -284,8 +285,10 @@ Look for `running` while the author and editor work.
 When the author or editor asks for your judgment, **Attention** lists the
 question on `setup.4`. Answer by its Q number.
 Read each docs check in **Attention** to see what needs a decision or a fix.
-An open `[behavior-change]` or `[skills]` item holds convergence. The
-`[converged]` item and the PR-body question wait until the check is settled.
+The editor can sign a converged round while a check is open. If a
+`[behavior-change]` or `[skills]` item is still open when the editor signs,
+Callboard holds that round. The `[converged]` item and the PR-body question
+wait until you settle the check.
 
 - **[behavior-change]** The item names the commit and the changes flagged as
   code or configuration. Run `git show <commit>` in the local checkout Callboard
@@ -298,7 +301,8 @@ An open `[behavior-change]` or `[skills]` item holds convergence. The
   to allow the omission. Only after the editor converges can you run
   `callboard verdict setup.4 skills return` to have the session use the
   skill and answer again.
-- **[docs-scope]** The item names the role and path of a changed worktree
+- **[docs-scope]** Review can proceed while you address this item.
+  It names the role and path of a changed worktree
   that the task only reads. In **Workstreams**, press Enter on the
   workstream, then Enter on `setup.4`. Move to that role's running session
   with `h` or `l` and press `i` to type to it. Tell it to move
@@ -363,7 +367,9 @@ it started independently of the writer. Look among the docs ideas marked
 `callboard idea show I9` with each candidate's ID and check for `setup.4`
 under `tasks`. After closure or merge, a writer input can age out of
 `decided`. An idea the writer filed has the task's title, while an earlier
-idea keeps its own. If you find no linked idea, use the task brief.
+idea keeps its own. If you find no linked idea, the author can read the
+brief under `Task:` in the launch prompt. As the editor, ask the developer
+for the originating request with the `callboard ask` command above.
 
 Check the edit against each goal under `Readers`. Here the reader needs to
 connect on port 3000 on a first local install. If the writer asked a
