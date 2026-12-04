@@ -99,6 +99,9 @@ text. Change it here, not in a harness-specific copy.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it (`CALLBOARD_TEST_CLOCK`).
+- `src/ticklock.ts` holds the tick lock, which the watcher takes only
+  while a pass runs, so `say`, `park`, `close`, and `tick` take it between
+  passes, and the watcher lock, which keeps one watcher at a time.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, and the watcher's health.
 - `src/publish.ts` is what Callboard publishes once the developer approves

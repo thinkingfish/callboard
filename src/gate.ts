@@ -16,6 +16,8 @@ import { diskUsage, processTable, readMemory, tmpfsUsage, treeRss, type Memory, 
 import { taskSnapshot, type Ctx } from './engine.ts';
 import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
 import { ago, clock, idleAfterMinutes, plural, type AttentionItem } from './view.ts';
+import { duration } from './background.ts';
+import { type Holder, type Passes, type Stuck, WATCH_LOCK, kernelFile, stuckTickHolder } from './ticklock.ts';
 
 // ---------------------------------------------------------------- thresholds
 
@@ -353,6 +355,64 @@ export function watcherAction(h: WatcherHealth): string {
   return `start it, for example in tmux: tmux new-session -d -s callboard-watch '${watchCommand(h)}'`;
 }
 
+// ---------------------------------------------------------------- tick lock
+
+/** "callboard process 4242 (a watcher's pass)": who holds a lock. */
+export function holderText(h: Holder): string {
+  // Between taking the lock and writing its pid, or clearing a dead holder's, which another process may have now.
+  if (!(h.pid > 0)) return 'a callboard process whose pid is not on file';
+  return `callboard process ${h.pid} (${h.what ?? 'a Callboard from before per-pass locks, whose watcher holds the lock for its whole life'})`;
+}
+
+/** The watcher's passes as recorded: when the last ran, on Callboard's clock (null when none has), and how often a pass runs. */
+export function passesOf(db: DB): Passes {
+  const at = getSetting(db, LAST_PASS, '');
+  return { last: at ? Date.parse(at) : null, everyMs: (Number(getSetting(db, WATCH_INTERVAL, '3')) || 3) * 1000 };
+}
+
+/** The tick lock's holder when it keeps passes from running, or null; an older Callboard's watcher is told by its passes. */
+export function stuckHolder(db: DB): Stuck | null {
+  return stuckTickHolder(passesOf(db));
+}
+
+/** What a second watcher says while it waits for the one that holds the watcher lock. */
+export function watcherWaitLine(h: Holder, waitS: number): string {
+  return h.pid > 0
+    ? `waiting up to ${waitS}s for the watcher already running (callboard process ${h.pid}) to exit`
+    : `waiting up to ${waitS}s for the watcher already running, whose pid is not on file, to exit`;
+}
+
+/** Why a second watcher did not start; a pid to stop only when one is known. */
+export function watcherRefusal(h: Holder, waitS: number): string {
+  const keep = 'if it is a watcher you want, leave it running';
+  if (h.pid > 0) return `another watcher (callboard process ${h.pid}) is still running after ${waitS}s. If it is a watcher you meant to replace, stop it (kill ${h.pid}) and run callboard watch again; ${keep}`;
+  return `another watcher is still running after ${waitS}s, and its pid is not on file. If it is a watcher you meant to replace, find its pid (fuser -v ${kernelFile(WATCH_LOCK)} names the process that has the watcher lock), stop it, and run callboard watch again; ${keep}`;
+}
+
+/** How long a holder has kept passes from running: "for 12m 05s (since 10:02)". */
+function heldText(s: Stuck): string {
+  return `for ${duration((nowMs() - s.stuckSince) / 1000)} (since ${clock(new Date(s.stuckSince).toISOString())})`;
+}
+
+/** A holder that has kept passes from running much longer than a pass takes, and what that stops. */
+export function stuckLine(s: Stuck): string {
+  const why = s.what === null
+    ? `The tick lock is held by ${holderText(s)}, and no pass has run ${heldText(s)}, so it may be stuck.`
+    : `The tick lock has been held ${heldText(s)} by ${holderText(s)}; a pass takes seconds, so it may be stuck.`;
+  return `${why} Until it lets go, no pass runs, nothing is delivered, and callboard say, park, close, and tick wait for it.`;
+}
+
+export function stuckAction(h: Holder): string {
+  return `free it, if process ${h.pid} is stuck: kill ${h.pid}`;
+}
+
+/** [lock]: the tick lock held much longer than a pass takes. It stops every client's work, so every view lists it. */
+function lockItem(db: DB): AttentionItem | null {
+  const h = stuckHolder(db);
+  if (!h) return null;
+  return { key: `lock:${h.pid}:${h.stuckSince}`, kind: 'lock', initiative: '-', task: '-', at: new Date(h.stuckSince).toISOString(), text: stuckLine(h), action: stuckAction(h) };
+}
+
 // ---------------------------------------------------------------- sweep
 
 /** Session names Callboard gives: cb<home tag>-<task>-<role>-L<launch>. */
@@ -631,7 +691,10 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   const v = viewOf(c.db, client);
   const items: AttentionItem[] = [];
   const health = watcherHealth(c.db, v.client);
-  if (health.stale) {
+  const lock = lockItem(c.db);
+  // A stuck holder is why no pass runs: the watcher may be running, waiting for it.
+  if (lock) items.push(lock);
+  else if (health.stale) {
     items.push({ key: `watcher:${health.lastPass ?? 'never'}`, kind: 'watcher', initiative: '-', task: '-', at: health.lastPass, text: watcherLine(health, v), action: watcherAction(health) });
   }
   const waits = all<WaitRow & { task_id: string; client: string }>(c.db,
@@ -757,7 +820,10 @@ export function resourcesText(c: Ctx, client?: string): string {
      JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client);
   for (const w of waits) out.push(`${pad('Waiting')}${w.participant_id} since ${clock(w.since)} (${w.via}): ${w.reason}`);
   const h = watcherHealth(c.db, v.client);
-  out.push(`${pad('Watcher')}${h.stale ? `${watcherLine(h, v)} To ${watcherAction(h)}` : `last pass ${ago(h.lastPass)}`}`);
+  const stuck = stuckHolder(c.db);
+  // A stuck holder, not a stopped watcher, is why no pass runs: the watcher may be running, waiting for it.
+  if (stuck) out.push(`${pad('Tick lock')}${stuckLine(stuck)} To ${stuckAction(stuck)}`);
+  else out.push(`${pad('Watcher')}${h.stale ? `${watcherLine(h, v)} To ${watcherAction(h)}` : `last pass ${ago(h.lastPass)}`}`);
   return out.join('\n');
 }
 

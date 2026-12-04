@@ -16,7 +16,7 @@ test('each kind of item goes under the section for what it asks of you', () => {
     'pr-body': ['pr-body-edited'],
     question: ['decision', 'derive', 'hold-no-verdict', 'hold-round-cap', 'hold-missing-role', 'behavior-change', 'skills', 'docs-scope', 'permission', 'private-name', 'pr-review', 'pr-closed'],
     finished: ['converged', 'finished', 'no-go', 'merged'],
-    wrong: ['watcher', 'stopped', 'idle', 'signal-rejected', 'launch-failed', 'launch-unconfirmed', 'launch-ambiguous', 'profile',
+    wrong: ['watcher', 'lock', 'stopped', 'idle', 'signal-rejected', 'launch-failed', 'launch-unconfirmed', 'launch-ambiguous', 'profile',
       'handoff-unconfirmed', 'handoff-uncertain', 'handoff-blocked', 'advisor-waiting', 'advisor-full', 'session-ended', 'submission-warning',
       'round-changed', 'close-left', 'memory', 'waiting: memory', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish'],
     housekeeping: ['cleanup', 'typed', 'relay', 'ready', 'parked'],

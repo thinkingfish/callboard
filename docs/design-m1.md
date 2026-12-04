@@ -232,8 +232,11 @@ the file starts with the launch nonce, so it too reads as Callboard's
 
 **`callboard say <participant> --as <agent> "<text>"`** (or `--file F`)
 is how a delegate types into a session. It needs the `own-holds`
-delegation, and it runs under the tick lock, so no pass types into the
-session meanwhile. It refuses a session that is not idle at an empty input
+delegation, and it types under the tick lock, so no pass types into the
+session meanwhile. The watcher holds that lock only while a pass runs, so
+`say` takes it between passes; one that asks during a pass waits for that
+pass, and the watcher lets it in before starting the next (see "The tick
+lock is held per pass"). It refuses a session that is not idle at an empty input
 box, one the developer typed into and has not released, and text that
 starts with `[callboard`, holds a Callboard marker anywhere, or starts
 with another agent's tag. It types
@@ -2683,9 +2686,9 @@ fetched in the background and kept for 60 s.
 
 **Never the tick lock.** The console reads through its own database
 connection and writes nothing itself. It runs beside a watcher, or inside
-one, where the watcher holds the lock. A `:close` behaves exactly as
+one, and takes no lock of its own. A `:close` behaves exactly as
 `callboard close` typed in a terminal, including its brief look at hook
-events when no watcher holds the lock.
+events, which it takes between the watcher's passes.
 
 **One URL across restarts (requested by Yao on 2026-11-29).** Each start
 used to make a new token, so after a restart an open page's event stream
@@ -3166,14 +3169,123 @@ leaves the sweep's findings out, as they belong to no client.
 `tmux respawn-pane -k` and exited within seconds, most likely because the
 old process still held the tick lock; the pane closed with the message,
 and for 16 minutes nothing was processed. `watch` now waits up to 30 s
-for the lock's holder to exit, saying so, before it gives up with the
-command to stop the other process. Each pass records its time
+for the watcher already running to exit (it holds `watch.lock`), saying so,
+before it gives up with the command to stop the other process. Each pass records its time
 (`last_pass_at`) and `watch` its interval. When no pass has run for three
 intervals (and at least 30 s), counted from the last pass or from the
 latest launch if that is later, while Callboard sessions run, `status`
 opens with a warning, attention lists `[watcher]` first, and the console's
 status bar shows it, each with the command that starts a watcher for this
 home.
+
+**The tick lock is held per pass (2026-12-03).** The watcher used to take
+the tick lock once and keep it for its whole life, so every command that
+needs it failed while a watcher ran: `say` waited 30 s and died, `park`'s
+immediate pass and the refresh before `close` skipped their work without a
+word, and a lead's messages to a session waited hours for a gap between
+two watchers. Now two locks do the two jobs (`src/ticklock.ts`):
+
+- `watch.lock` keeps one watcher at a time; a watcher holds it for its
+  whole life, and a second `watch` waits 30 s for it, then refuses.
+- `tick.lock` keeps one process at a time reconciling and typing into
+  sessions. The watcher takes it at the start of each pass and lets it go
+  at the end, sleeping without it; `say`, `park`, `tick`, and the refresh
+  before `close` (and `archive --close-tasks`, `resume`) take it between
+  passes. A command that finds it held waits up to 30 s, and leaves a
+  ticket under `tick.waiters/` while it does; the watcher starts no pass
+  while a live ticket is there, so a waiter gets the lock within a pass.
+  The ticket's name carries the waiter's pid and deadline, so it is whole
+  the moment it appears.
+  A refresh that still could not take it says so and goes on with what the
+  last pass recorded; `park` says its requests go in on the next pass.
+
+Who holds a lock is decided by a kernel lock: SQLite's exclusive lock on
+`<lock>.db`, taken with `BEGIN EXCLUSIVE` through `node:sqlite`, so
+Callboard takes no dependency for it. It is a POSIX record lock, which the
+kernel lets go of when its process exits, however it exits, so a holder
+that crashes leaves nothing another process has to break, and no step of
+taking the lock has to be undone after a crash. A first design without
+one, a pid file broken under a guard file when its holder had exited,
+still let two processes in when one died while breaking a dead holder's
+lock: whoever removes a dead guard can always be overtaken. The `.db`
+file is never removed, so every process locks the same one; nothing is
+written to it, and its journal is kept in memory. Once a process has the
+kernel lock, everything it does to the pid file is under it, and the
+kernel lock is let go of if any of it fails, as it is when letting go of
+the pid file fails. A take of a
+lock the process already holds (the simulator runs commands in its own
+process) counts, and the lock goes with the last.
+
+Each lock is also a file holding its holder's pid alone, as every
+Callboard before this one writes and reads it, so an older command run
+against the same home still sees a held lock and never removes it, and
+every command can name the holder. Only the holder of the kernel lock
+writes or removes it: it clears an exited holder's file and links its own
+into place, written whole under a temporary name. The file's modification
+time is when it was taken, on Callboard's clock, and a sidecar,
+`<lock>.<pid>`, says what for (`a watcher's pass`, `callboard say`) and
+which process instance wrote it: the boot id and the start time in
+`/proc/<pid>/stat`. A holder that died left its pid behind, and the
+number may since have gone to an unrelated process, which must never be
+named as the holder or offered to `kill`. So a pid on file with a
+sidecar names the holder only while some process holds the kernel lock
+(status, attention, and the other health reports take and let go of it
+at once when it is free) and only while the live process with that pid
+is the instance the sidecar records. A busy kernel lock alone does not
+do: its holder may be the process clearing the dead holder's pid, held
+up there. A holder that cannot be named is reported as "a callboard
+process whose pid is not on file", is never called stuck, and is offered
+no `kill`. That includes every holder whose writer cannot be shown: a
+sidecar that cannot be read, says nothing, or records no instance, and
+any holder where process identity cannot be read at all (a system
+without `/proc`, where no holder of this Callboard is named or reported
+stuck). Only a pid file with no sidecar at all is an older Callboard's. An
+older Callboard takes the pid file alone, with no sidecar, so its live pid
+is honoured whoever holds the kernel lock, and an empty file less than a
+second old is an older Callboard's between creating it and writing its
+pid, and is waited for. (An older command and a new one that both find
+an exited holder's file can still race to replace it, as two older
+commands always could; only an upgrade can bring that about.) A process
+that holds the kernel lock but has not yet written its pid is
+contention like any other: a waiter waits out its time for it, and what
+it says names no pid. A second watcher refused by such a holder of the
+watcher lock says how to find its pid (`fuser -v <home>/watch.lock.db`)
+instead of giving one to kill. A file
+system error (no space, no permission) fails the command; it is never
+taken for the lock.
+
+A watcher from before this change takes no watcher lock and holds the
+tick lock, pid alone and no sidecar, for its whole life. A new `watch`
+waits 30 s for such a holder, as for any watcher (an older command's hold
+lets go in seconds), then refuses with the command to stop it.
+
+When the tick lock has been held for two minutes (a pass takes seconds)
+by a holder of this Callboard, or by an older Callboard's when its
+passes are overdue too: none for two minutes and for three of the
+watcher's recorded intervals, as the watcher's health counts them (its
+watcher's hold is its whole life, and its passes run all the while, every
+`--interval`), a waiter says so at once, naming the
+pid, what it holds the lock for, and how long (for an older Callboard's,
+how long no pass has run), and gives up after its wait with the same
+words; the watcher prints it once and logs a `tick-lock`
+event; attention lists `[lock]` in place of `[watcher]`, first under
+"Something looks wrong", since the watcher may be running and waiting
+for it; `status` opens with it;
+`resources` shows it in place of its `Watcher` line; and the console's
+status bar shows it. Each says how to free it: `kill <pid>`.
+
+`submit`, `ask`, `done`, and the other agent signals take no lock: they
+write to the spool, and the next pass takes them in. They were never
+blocked by the watcher. A signal the pass refuses is listed in the
+developer's full attention as `[signal-rejected]`, but not in a view
+narrowed to a client, so a lead working in one does not see it; that is
+left for another change.
+
+The simulator needed no change: it runs whole passes and whole commands
+in one process, one at a time, which is the order the per-pass lock
+gives. Its passes call `tick` without the lock, and its commands take
+the lock in its own process, where a take of a lock the process already
+holds counts.
 
 **Tests clean up after themselves.** `setup(t)` and `tempDir(t)` in
 `test/helpers.ts` register a `t.after` that kills the test's tmux

@@ -3,9 +3,10 @@
 // commands in the test's own process (see spawned). Everything a test
 // creates lives in one temp directory, which its cleanup removes with the
 // tmux sessions the test started, whether the test passed or failed.
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runInProcess } from './inprocess.ts';
@@ -610,6 +611,20 @@ function endProcessesOf(home: string): void {
   }
   const after = Date.now() + 2000;
   while (processesOf(home).length > 0 && Date.now() < after) sleep(50);
+}
+
+/**
+ * A process that holds the tick lock for what, as a command of this
+ * Callboard does (the kernel lock, its pid, and a sidecar), as if it took
+ * it at since; killed at cleanup if it still runs. Killing it lets go.
+ */
+export async function tickLockHolder(e: Env, what: string, since: number): Promise<ChildProcess> {
+  const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'lock-holder.ts'), 'hold', 'tick.lock', what], { env: e.env, stdio: ['ignore', 'pipe', 'inherit'] });
+  e.stopFirst(() => p.kill('SIGKILL'));
+  const [ready] = await once(p.stdout!, 'data');
+  if (String(ready) !== 'ready\n') throw new Error(`the tick lock holder did not take the lock: ${ready}`);
+  utimesSync(join(e.home, 'tick.lock'), new Date(since), new Date(since));
+  return p;
 }
 
 export function rows<T>(e: Env, sql: string, ...params: (string | number)[]): T[] {
