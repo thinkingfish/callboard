@@ -1,6 +1,6 @@
-// Shared setup for end-to-end tests: an isolated Callboard home, a git repo
-// with the bridge, fake-harness profiles, and a CLI runner, which runs most
-// commands in the test's own process (see spawned). Everything a test
+// Shared setup for end-to-end and CLI tests: an isolated Callboard home, a
+// git repo with the bridge, fake-harness profiles, and a CLI runner, which
+// runs most commands in the test's own process (see spawned). Everything a test
 // creates lives in one temp directory, which its cleanup removes with the
 // tmux sessions the test started, whether the test passed or failed.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -8,10 +8,10 @@ import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { runInProcess } from './inprocess.ts';
 import { ensureExclude } from '../src/launch.ts';
-import { defaultSocket, killServer, killSessions, ownSharedSessions, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
+import { defaultSocket, killServer, killSessions, ownSharedSessions, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
@@ -212,6 +212,13 @@ export function freeHomeDir(taken = takenTags(), make = () => mkdtempSync(join(t
   throw new Error('no free Callboard home tag in 100 tries');
 }
 
+/**
+ * Whether this process runs a CLI file (test/cli-*.test.ts; node --test runs
+ * each file in a process of its own): its tests run Callboard commands with
+ * no session, so they run beside the unit files (test/run.ts).
+ */
+const CLI_FILE = basename(process.argv[1] ?? '').startsWith('cli-');
+
 export function setup(t: Cleanup): Env {
   const began = performance.now();
   prof = {};
@@ -298,9 +305,17 @@ export function setup(t: Cleanup): Env {
     if (server) killServer(server);
     else killSessions(socket, ownSharedSessions(socket, tag, dir));
   };
+  // Whether this test started a tmux server (or, on the shared server, a
+  // session), looked at before anything ends it: a CLI file's test fails if
+  // it did (see below), even when it called e.cleanup() itself.
+  let startedTmux = false;
+  const lookForTmux = () => {
+    if (CLI_FILE && !startedTmux) startedTmux = server ? serverRunning(server) || existsSync(serverSocket(server)) : sessions().length > 0;
+  };
   const first: (() => void)[] = [];
   const cleanup = track(() => {
     const c0 = performance.now();
+    lookForTmux();
     // The sessions' turns, as their prompt hooks reached Callboard: what the fake agents' own cost scales with.
     if (PROFILE) {
       try {
@@ -329,6 +344,16 @@ export function setup(t: Cleanup): Env {
       prof = {};
     }
   });
+  // A CLI file's test that started a session, or only a tmux server, fails:
+  // it belongs in an end-to-end file. Hooks run in the order they were
+  // added, so this looks before the cleanup ends the server; an earlier
+  // e.cleanup() looked before it did.
+  if (CLI_FILE) {
+    t.after(() => {
+      lookForTmux();
+      if (startedTmux) throw new Error(`this test started a tmux ${server ? `server (${server})` : 'session'}; a test that does belongs in a test/e2e-*.test.ts file, not a CLI file`);
+    });
+  }
   t.after(cleanup);
   const e: Env = {
     dir, env, home, repo, tag, cb, cbRaw, cbIn, cbAt, git, sessions, cleanup, memory, clock, server, tmux,

@@ -2,8 +2,18 @@
 // a temp root of its own, then checks that it left nothing behind there or in
 // tmux, and removes the root whatever happened.
 //
-// npm run check:quick (--quick first): tsc --noEmit, every unit file, and
-// only the end-to-end files named after it. It never enters admission: no
+// Each test file is in a tier, by its name (tierOf):
+//
+// - end-to-end files (test/e2e-*.test.ts) run Callboard sessions in tmux,
+//   with fake agents;
+// - CLI files (test/cli-*.test.ts) run Callboard commands against a home of
+//   their own, with git and a fake gh, but start no session and no tmux
+//   server (setup in test/helpers.ts fails such a test that does);
+// - unit files are the rest: the pure core, the engine against a temp
+//   database, the simulator, and the runner's own tests.
+//
+// npm run check:quick (--quick first): tsc --noEmit, every unit and CLI
+// file, and only the end-to-end files named after it. It never enters admission: no
 // ticket, no lock, no log line, whatever else runs. End-to-end files run two
 // at once unless CALLBOARD_TEST_CONCURRENCY says otherwise. The rest is the
 // same: the temp root, a tmux server per test home, the leftovers check. It
@@ -23,11 +33,12 @@
 //   holds a flock(1) lock under $XDG_RUNTIME_DIR for the whole run, so a
 //   run killed outright frees its place. Where flock is missing, runs go
 //   one at a time with a pid lock file instead.
-// - Unit test files run CALLBOARD_TEST_UNIT_CONCURRENCY at once (default 8),
-//   then end-to-end files (test/e2e-*.test.ts), which run tmux sessions and a
-//   `callboard tick` process every 500 ms each, run
-//   CALLBOARD_TEST_CONCURRENCY at once (default 4; see the journal entry
-//   2026-11-29-resource-manager.md for the measurements behind it).
+// - Unit and CLI files run together, CALLBOARD_TEST_UNIT_CONCURRENCY at once
+//   (default 8), then end-to-end files, which run tmux sessions and fake
+//   agents, run CALLBOARD_TEST_CONCURRENCY at once (default 4; see the
+//   journal entry 2026-11-29-resource-manager.md for the measurements
+//   behind it). A reporter of its own (test/tier-times.ts) says when each
+//   file ended, so the run can say how long each tier took.
 //
 // While the suite runs, it writes how busy the machine is (runnable
 // processes per core) to <root>/busy every second; the tests' waits
@@ -39,12 +50,13 @@
 // The root goes under CALLBOARD_TEST_TMP when that is set, and under the
 // system temp directory otherwise. Tests see the run's root as
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { admit, E2E_RUNS, gone, runCost } from './admission.ts';
+import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -145,7 +157,8 @@ function reportBusy(root: string): () => void {
   return () => clearInterval(timer);
 }
 
-// npm test passes its arguments to node --test as they are: paths, globs, and options such as --test-name-pattern.
+// npm test passes its arguments to node --test, in their order: paths, globs (which it expands first, to run each
+// file in its own tier), and options such as --test-name-pattern, which go to every node --test process it starts.
 // A quick check takes file paths only, named as test/x.test.ts whether given as ./test/x.test.ts or an absolute
 // path, and each must exist: node --test skips a path that matches nothing when another does, and the summary
 // would list a typo as run.
@@ -155,12 +168,85 @@ if (missing.length) {
   process.stderr.write(`no such test file: ${missing.join(', ')} (npm run check:quick takes the paths of test files)\n`);
   process.exit(2);
 }
-const isE2e = (f: string) => basename(f).startsWith('e2e-');
+type Tier = 'unit' | 'cli' | 'e2e';
+/** A test file's tier, by its name (see the top of this file). */
+const tierOf = (f: string): Tier => (basename(f).startsWith('e2e-') ? 'e2e' : basename(f).startsWith('cli-') ? 'cli' : 'unit');
+const isE2e = (f: string) => tierOf(f) === 'e2e';
 const suite = readdirSync(join(PROJECT, 'test')).filter((f) => f.endsWith('.test.ts')).sort().map((f) => `test/${f}`);
-// A quick check runs every unit file, and the files named besides.
-const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...named])] : named.length ? named : suite;
-const unitFiles = all.filter((f) => !isE2e(f));
+const given = QUICK ? named.map((text) => ({ text, files: [text] })) : passThrough(named);
+const paths = [...new Set(given.flatMap((a) => a.files ?? []))];
+// A path or glob that names no file stops the run: the rest of the selection, or the whole suite in its place,
+// is not what was asked for. Run with no path at all (options only), the run takes the whole suite.
+const unmatched = given.filter((a) => a.files?.length === 0).map((a) => a.text);
+if (unmatched.length) {
+  process.stderr.write(`no test file matches: ${unmatched.join(', ')} (npm test takes paths and globs of test files, and node --test options; an option not known to read the next argument takes its value with =)\n`);
+  process.exit(2);
+}
+// A quick check runs every unit and CLI file, and the files named besides.
+const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...named])] : paths.length ? paths : suite;
+const unitFiles = all.filter((f) => tierOf(f) === 'unit');
+const cliFiles = all.filter((f) => tierOf(f) === 'cli');
 const e2eFiles = all.filter(isE2e);
+
+/** One of npm test's arguments: its text, and when it is a path or a glob, the test files it names (none when it names nothing). */
+interface Arg {
+  text: string;
+  files?: string[];
+}
+
+/**
+ * The options this node reads a value for, which it may take as the next
+ * argument: those its --help shows as `--name=...` (with their aliases, as
+ * `-r, --require=...`), not those whose value is optional (`--inspect[=...]`).
+ * Those named here as well, in case a node's help reads otherwise.
+ */
+function valueOptions(): Set<string> {
+  const out = new Set(['-r', '-C', '--require', '--import', '--loader', '--experimental-loader', '--env-file', '--conditions', '--input-type']);
+  for (const o of ['name-pattern', 'skip-pattern', 'reporter', 'reporter-destination', 'concurrency', 'timeout', 'shard', 'isolation', 'coverage-include', 'coverage-exclude', 'coverage-lines', 'coverage-branches', 'coverage-functions', 'global-setup']) out.add(`--test-${o}`);
+  const help = spawnSync(process.execPath, ['--help'], { encoding: 'utf8' }).stdout ?? '';
+  for (const m of help.matchAll(/^\s+((?:-{1,2}[\w-]+, )*-{1,2}[\w-]+)=\S/gm)) for (const name of m[1]!.split(', ')) out.add(name);
+  return out;
+}
+
+/**
+ * npm test's arguments, each a path, a glob, an option, or an option's
+ * value, in the order given. A path names its file and a glob the files it
+ * takes in, so each runs in its own tier, an end-to-end file under the
+ * end-to-end limit; a path to no file or a glob that takes in nothing
+ * names none, and the run stops (see below). An argument that follows an
+ * option that reads a value (--require x, --test-coverage-lines 80) is that
+ * value.
+ */
+function passThrough(list: string[]): Arg[] {
+  const takesValue = valueOptions();
+  return list.map((text, i): Arg => {
+    if (text.startsWith('-') || (i > 0 && takesValue.has(list[i - 1]!))) return { text };
+    if (/[*?[\]{}]/.test(text)) return { text, files: globSync(text, { cwd: PROJECT }).sort() };
+    return { text, files: existsSync(resolve(PROJECT, text)) ? [text] : [] };
+  });
+}
+
+/**
+ * The arguments for the node --test process that runs these files: every
+ * argument that names no file, in its place; each path or glob as the files
+ * of its among these; and last, the files no argument named (a quick
+ * check's unit and CLI files, or the whole suite). Each file is named, as
+ * node --test given none would run its own default set.
+ */
+function argsFor(files: string[]): string[] {
+  const these = new Set(files);
+  const named = new Set(given.flatMap((a) => a.files ?? []));
+  const out = given.flatMap((a) => (a.files ? a.files.filter((f) => these.has(f)) : [a.text]));
+  return [...out, ...files.filter((f) => !named.has(f))];
+}
+
+/** Where the run's arguments send node --test's reports: the destinations they name. */
+function destinations(): string[] {
+  return given.flatMap((a, i) => {
+    if (a.text.startsWith('--test-reporter-destination=')) return [a.text.slice('--test-reporter-destination='.length)];
+    return given[i - 1]?.text === '--test-reporter-destination' ? [a.text] : [];
+  });
+}
 
 /**
  * Whether the run that made a root is gone: killed (kill -9 runs no cleanup),
@@ -177,7 +263,13 @@ function orphaned(root: string): boolean {
   return gone(pid);
 }
 
-const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`) });
+// Unit and CLI files run in one node --test process and end-to-end files in another: a report file each writes would hold the second's alone.
+const reportFiles = destinations().filter((d) => d !== 'stdout' && d !== 'stderr');
+if (reportFiles.length && e2eFiles.length && unitFiles.length + cliFiles.length) {
+  process.stderr.write(`--test-reporter-destination=${reportFiles[0]} with end-to-end files and others: they run in two node --test processes, and the second would write over the first's report. Run the end-to-end files apart from the rest, or report to stdout.\n`);
+  process.exit(2);
+}
+const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`) });
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
 for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
 const root = mkdtempSync(join(base, 'cb-run-'));
@@ -211,16 +303,30 @@ delete env['NODE_TEST_CONTEXT'];
 /** After a signal, the handler owns the exit: the run goes no further. */
 const halt = () => new Promise<never>(() => {});
 const started = Date.now();
+const seconds = (ms: number) => `${(ms / 1000).toFixed(0)}s`;
+/** How a group of files ended: its exit status, how long it took, and how many files it ran when the reporter says. */
+interface Part {
+  code: number;
+  ms: number;
+  n?: number;
+}
 // Every group runs, whatever the one before returns.
-const types = QUICK ? await node([createRequire(import.meta.url).resolve('typescript/bin/tsc'), '--noEmit', '-p', PROJECT], env) : 0;
+const typesStart = Date.now();
+const types: Part = { code: QUICK ? await node([createRequire(import.meta.url).resolve('typescript/bin/tsc'), '--noEmit', '-p', PROJECT], env) : 0, ms: Date.now() - typesStart };
 if (stopping) await halt();
-const unit = unitFiles.length ? await node(['--test', `--test-concurrency=${UNIT}`, ...unitFiles], env) : 0;
+// Unit and CLI files run in one node --test process, so the CLI files fill the slots beside the unit files' longest.
+const first = await files([...unitFiles, ...cliFiles], UNIT);
+const unit = first.tier('unit', unitFiles);
+const cli = first.tier('cli', cliFiles);
 if (stopping) await halt();
-const e2e = e2eFiles.length ? await node(['--test', `--test-concurrency=${E2E}`, ...e2eFiles], env) : 0;
+const last = await files(e2eFiles, E2E);
+const e2e = last.tier('e2e', e2eFiles);
 if (stopping) await halt();
-const failed = types || unit || e2e;
-const took = `${((Date.now() - started) / 1000).toFixed(0)}s`;
-process.stdout.write(`\n${QUICK ? 'Quick check' : 'Suite'} took ${took} (unit files ${UNIT} at once, end-to-end files ${E2E} at once).\nChecking that the run left nothing behind:\n`);
+// Each process's own status counts, whatever its tiers say: a failure no tier was blamed for still fails the run.
+const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code;
+const took = seconds(Date.now() - started);
+// A quick check says the same in its summary, at the end.
+process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `Suite took ${took}:\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
 const check = await node(['--test', join(ROOT, 'test', 'leftovers.check.ts')], env);
 if (stopping) await halt();
 admission?.finished();
@@ -228,14 +334,67 @@ if (QUICK) process.stdout.write(`\n${quickSummary()}\n`);
 finish();
 process.exit(failed || check);
 
+/**
+ * Runs files in one node --test process, n at once, and resolves with its
+ * exit status and how the files of a tier among them ended. The reporter
+ * names each file that ran, so a glob's files count by their own names: a
+ * tier failed when a file of its failed, or when the process failed with no
+ * file to blame; it took until its last file ended. A run that names a
+ * reporter of its own (npm test -- --test-reporter=...) keeps it alone, and
+ * each tier gets the process's status and time. node --test starts files in
+ * the order of their paths, whatever order they are given in.
+ */
+async function files(list: string[], n: number): Promise<{ code: number; tier: (t: Tier, given: string[]) => Part }> {
+  if (!list.length) return { code: 0, tier: () => ({ code: 0, ms: 0 }) };
+  const out = join(root, `tier-times-${list.length}.json`);
+  const own = given.some((a) => !a.files && a.text.startsWith('--test-reporter'));
+  // node --test's own reporter: spec on a terminal, tap otherwise, as when none is named.
+  const reporters = own ? [] : [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
+  const begin = Date.now();
+  const code = await node(['--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)], env);
+  const ms = Date.now() - begin;
+  let times: FileTime[] | null = null;
+  try {
+    if (!own) times = JSON.parse(readFileSync(out, 'utf8')) as FileTime[];
+  } catch {
+    /* no times: each tier gets the process's status and time */
+  }
+  const blamed = times?.some((x) => x.failed) ?? false;
+  return {
+    code,
+    tier: (t, given) => {
+      if (!given.length) return { code: 0, ms: 0 };
+      if (!times) return { code, ms };
+      const mine = times.filter((x) => tierOf(x.file) === t);
+      return { code: mine.some((x) => x.failed) || (code && !blamed) ? 1 : 0, ms: mine.length ? Math.max(...mine.map((x) => x.end)) - begin : ms, n: mine.length };
+    },
+  };
+}
+
+/** Each tier the run ran: how many files, how many at once, how it ended, and how long it took. */
+function tierLines(): string[] {
+  // The files the reporter saw run, or else the files named.
+  const result = (given: string[], p: Part) => (given.length ? `${p.n ?? given.length}, ${p.code ? 'failed' : 'passed'} in ${seconds(p.ms)}` : 'none');
+  return [
+    `  unit and CLI files, ${UNIT} at once:`,
+    `    unit files: ${result(unitFiles, unit)}`,
+    `    CLI files: ${result(cliFiles, cli)}`,
+    `  end-to-end files, ${E2E} at once: ${result(e2eFiles, e2e)}`,
+  ];
+}
+
 /** What a quick check ran and how each part ended, for a review round to quote. */
 function quickSummary(): string {
-  const result = (code: number) => (code ? 'failed' : 'passed');
-  const extra = unitFiles.filter((f) => !suite.includes(f));
+  const result = (p: Part) => `${p.code ? 'failed' : 'passed'} in ${seconds(p.ms)}`;
+  const every = (files: string[], kind: Tier) => {
+    const extra = files.filter((f) => !suite.includes(f));
+    return `every one in test/ (${suite.filter((f) => tierOf(f) === kind).length})${extra.length ? `, and ${extra.join(', ')}` : ''}`;
+  };
   return [
-    `Quick check ${result(failed || check)} (npm run check:quick, outside the test queue, ${took}):`,
+    `Quick check ${failed || check ? 'failed' : 'passed'} (npm run check:quick, outside the test queue, ${took}):`,
     `  typecheck (tsc --noEmit): ${result(types)}`,
-    `  unit files: ${unitFiles.length ? `${result(unit)}, every one in test/ (${unitFiles.length - extra.length})${extra.length ? `, and ${extra.join(', ')}` : ''}` : 'none'}`,
+    `  unit files: ${unitFiles.length ? `${result(unit)}, ${every(unitFiles, 'unit')}` : 'none'}`,
+    `  CLI files: ${cliFiles.length ? `${result(cli)}, ${every(cliFiles, 'cli')}` : 'none'}`,
     e2eFiles.length ? `  end-to-end files: ${result(e2e)}, ${e2eFiles.length} (${E2E} at once):` : '  end-to-end files: none named',
     ...e2eFiles.map((f) => `    ${f}`),
     `  left behind: ${check ? 'see the failure above' : 'nothing'}`,

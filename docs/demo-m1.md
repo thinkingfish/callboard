@@ -655,7 +655,7 @@ Numbers in Demo refer to the demos above. Numbers in Walkthrough refer to steps 
 | `one role alone: an external author is never launched; the reviewer starts by itself` | 1 | — |
 | `a handoff to an in-scope repo starts a new task; outside the scope it waits for approval` | — | — |
 | `signature mismatch and missing verdict are held for the developer` | — | limits |
-| [`a task without its own cap stops after review.max-rounds reviewer rounds, 10 by default; callboard cap overrides it`](../test/e2e-restart.test.ts) — By default, nine reviewer rounds without convergence are below the cap. After the tenth, `callboard attention` shows `[hold-round-cap]`. Author replies between reviewer rounds do not count. The [default cap](design-m1.md#pauses-caps-and-signatures) rose from the kickoff letter’s five to 10 on 2026-12-01. | — | limits |
+| [`a task without its own cap stops after review.max-rounds reviewer rounds, 10 by default; callboard cap overrides it`](../test/cli-restart.test.ts) — By default, nine reviewer rounds without convergence are below the cap. After the tenth, `callboard attention` shows `[hold-round-cap]`. Author replies between reviewer rounds do not count. The [default cap](design-m1.md#pauses-caps-and-signatures) rose from the kickoff letter’s five to 10 on 2026-12-01. | — | limits |
 | `shadow mode predicts without delivering, and the review commands are gone` | shadow | rollout test |
 | `a question names its own task: an asker from another task is rejected` | — | limits |
 | `a submission after an author round reaches the reviewer with the submitted commit` | — | — |

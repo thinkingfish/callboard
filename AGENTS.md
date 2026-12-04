@@ -18,20 +18,28 @@ text. Change it here, not in a harness-specific copy.
 ## Commands
 
 - `npm run typecheck`: runs `tsc --noEmit`.
-- `npm test`: runs the unit tests and the tmux end-to-end tests. The
-  end-to-end tests use a fake harness and never start Claude or Codex.
+- `npm test`: runs every test file. A file's name puts it in one of three
+  tiers: end-to-end files (`test/e2e-*.test.ts`) run sessions in tmux with
+  a fake harness, and never start Claude or Codex; CLI files
+  (`test/cli-*.test.ts`) run Callboard commands against a home of their
+  own, with git and a fake `gh`, but start no session (a test there that
+  starts a tmux server fails, saying it belongs in an end-to-end file);
+  unit files are the rest: the pure core, the engine against a temp
+  database, the simulator, and the runner. A new test that needs no
+  session goes in a CLI or unit file.
   A run starts when the machine has room for it: it waits, and says why,
   while CPU, disk, or memory use, with what earlier runs added, would not
   take one more run, starts in the order runs arrived, and starts at once
   when no other run is in progress or waiting. At most two runs with
   end-to-end files go at once (`CALLBOARD_TEST_E2E_RUNS`; 1 runs them one
-  at a time); runs of unit files only start beside anything, and ahead
+  at a time); runs with no end-to-end file start beside anything, and ahead
   of earlier runs that wait on that limit (`test/admission.ts`;
   `CALLBOARD_TEST_SLOTS`, when set, is the most runs at once; admissions
   and what each run added are logged to
-  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). It runs end-to-end files four at once
-  (`CALLBOARD_TEST_CONCURRENCY`), unit files eight at once
-  (`CALLBOARD_TEST_UNIT_CONCURRENCY`), puts its
+  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). It runs unit and CLI files
+  together, eight at once (`CALLBOARD_TEST_UNIT_CONCURRENCY`), then
+  end-to-end files four at once (`CALLBOARD_TEST_CONCURRENCY`), says how
+  long each tier took, puts its
   files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
   if a test leaves a directory, tmux session, or tmux server behind. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
@@ -61,13 +69,13 @@ text. Change it here, not in a harness-specific copy.
 - `npm run check`: runs both, the full check. The reviewer runs it before
   converging, and the lead before merging (see Review exchange).
 - `npm run check:quick -- [test/e2e-<name>.test.ts ...]`: runs
-  `tsc --noEmit`, every unit file, and only the end-to-end files named
+  `tsc --noEmit`, every unit and CLI file, and only the end-to-end files named
   (none by default), two at once (`CALLBOARD_TEST_CONCURRENCY`). It never
   enters the test queue: it starts at once, takes no place, and writes no
   admission log line, whatever else runs. Everything else is as in
   `npm test`: its own temp root, a tmux server per test home, and the
-  leftovers check. It ends with a summary of what it ran and how each part
-  ended; quote it in your round.
+  leftovers check. It ends with a summary of what it ran, and how each
+  part ended and how long it took; quote it in your round.
 
 ## Layout
 
@@ -90,7 +98,9 @@ text. Change it here, not in a harness-specific copy.
   `test/inprocess.ts` runs a Callboard command through the CLI's `main()`
   in the test's process, for the end-to-end tests and the simulator.
   `test/run.ts` is the runner behind `npm test` and
-  `npm run check:quick`; `test/tmux-server.ts` names, kills, and checks
+  `npm run check:quick`, which tells a file's tier by its name, and
+  `test/tier-times.ts` its reporter of when each file ended;
+  `test/tmux-server.ts` names, kills, and checks
   each test environment's tmux server, and says which tags a test home may
   take and which sessions a run may kill.
 - `test/sim/` holds the deterministic simulator: the real engine and CLI,
@@ -98,7 +108,8 @@ text. Change it here, not in a harness-specific copy.
   `gh`, under a seeded scheduler, with invariants checked after every
   event. `npm run sim -- --seeds N` explores seeds; a failure not listed in
   `test/sim/known.ts` is shrunk to a regression in `test/sim/regressions/`.
-  `test/sim-seeds.test.ts` and `test/sim-engine.test.ts` run it in
+  `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),
+  `test/sim-engine.test.ts`, and `test/sim-scenarios.test.ts` run it in
   `npm test`. `npm run sim:core` checks the pure core exhaustively.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests

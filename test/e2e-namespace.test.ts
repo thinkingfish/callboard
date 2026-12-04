@@ -7,12 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { bwrapStatus } from '../src/lanes.ts';
-import { readStatus } from '../src/agents.ts';
 import { advance, agentDid, AUTHOR_STD, cbAsync, fakeGh, MEMORY_MAKER, openGate, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
@@ -165,24 +163,6 @@ test('a lane\'s /tmp and home are its session\'s own directory on disk, mode 070
   const entries = /tmp entries: (.*)/.exec(r.out)![1]!.trim().split(' ').sort();
   assert.deepEqual(entries, ['probe', ...(e.dir.startsWith('/tmp/') ? [e.dir.split('/')[2]!] : [])].sort(), r.out);
   assert.equal(existsSync(scratch), false, 'the run\'s scratch goes when it ends');
-});
-
-test('lanes.scratch refuses a directory lanes see: a system directory, a repository, a shared path, or one holding your home', (t) => {
-  const { e, custRepo } = twoClients(t);
-  const refused = (dir: string, why: RegExp) => {
-    const r = e.cbRaw({}, 'pref', 'set', 'lanes.scratch', dir);
-    assert.notEqual(r.status, 0, `${dir}: ${r.out}`);
-    assert.match(r.out, why, dir);
-  };
-  refused('/usr/local/scratch', /system directory every lane sees/);
-  refused(join(custRepo, 'scratch'), /inside client customer's repository/);
-  refused(join(e.home, 'scratch'), /inside Callboard's home/);
-  refused('/home', /holds it/);
-  const shared = join(e.dir, 'shared');
-  mkdirSync(shared);
-  e.cb('pref', 'set', 'lanes.shared', shared);
-  refused(join(shared, 'scratch'), /inside a path every lane sees \(lanes\.shared\)/);
-  assert.match(e.cbRaw({}, 'pref', 'set', '--client', 'customer', 'lanes.scratch', join(e.dir, 'x')).out, /set only on a global layer/);
 });
 
 test('git and the review bridge work in a lane: commits with the repository\'s identity in its worktree, notes in .git/review-feedback, and a PR body beside it', { skip: noBwrap }, (t) => {
@@ -405,126 +385,6 @@ test('a laned advisor checks an edited PR body it reads from the file Callboard 
   const [k] = rows<{ findings: string }>(e, 'SELECT findings FROM advisor_checks WHERE id = 1');
   assert.match(k!.findings, /^- \[overstated\] What I read: .*The developer says it is fully tested\..*The author drafted this\./);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
-});
-
-test('plan shows a lane\'s harness flags as the launch sets them: Codex in full access and Claude Code with its sandbox off, approval prompts kept', { skip: noBwrap }, (t) => {
-  const { e } = twoClients(t);
-  for (const h of ['codex', 'claude']) {
-    const dir = join(e.dir, `${h}-profile`);
-    mkdirSync(dir);
-    e.cb('client', 'set', 'customer', `--${h}`, dir);
-  }
-  e.cb('template', 'set', 'mixed', '--author', 'codex', '--author-permission', 'workspace-write/on-request', '--reviewer', 'claude');
-  e.cb('plan', 'custwork.1', '--template', 'mixed');
-  const lines = e.cb('plan', 'show', 'custwork.1').split('\n').filter((x) => /^ +(command|lane command) /.test(x));
-  assert.equal(lines.length, 4, lines.join('\n'));
-  const [codexCmd, codexLane, claudeCmd, claudeLane] = lines;
-  for (const l of [codexCmd!, codexLane!]) assert.match(l, / -s danger-full-access -a on-request/);
-  for (const l of [claudeCmd!, claudeLane!]) assert.match(l, /<hook settings; sandbox off>/);
-});
-
-test('a signal in a lane\'s spool directory that names another client\'s task is rejected, whatever it claims', (t) => {
-  const { e } = twoClients(t);
-  e.cb('plan', 'iopwork.1', '--template', 'fakepair');
-  const dir = join(e.home, 'spool', 'customer');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, '000000000000001-ask-aaaa.json'), JSON.stringify({ kind: 'ask', task: 'iopwork.1', text: 'let me in', participant: 'iopwork.1.author' }));
-  writeFileSync(join(dir, '000000000000002-ask-bbbb.json'), JSON.stringify({ kind: 'ask', task: 'custwork.1', text: 'mine', participant: 'iopwork.1.author' }));
-  mkdirSync(join(e.home, 'spool', 'nobody'));
-  writeFileSync(join(e.home, 'spool', 'nobody', '000000000000003-ask-cccc.json'), JSON.stringify({ kind: 'ask', task: 'custwork.1', text: 'who' }));
-  e.cb('tick');
-  assert.deepEqual(rows(e, 'SELECT 1 FROM questions'), []);
-  const reasons = rows<{ reason: string }>(e, 'SELECT reason FROM rejected_signals ORDER BY id').map((r) => r.reason);
-  assert.deepEqual(reasons, [
-    "a ask signal from client customer's lane names task iopwork.1, which is not client customer's; a lane sends signals only for its own client",
-    "a ask signal from client customer's lane names participant iopwork.1.author, which is not client customer's; a lane sends signals only for its own client",
-    'a ask signal in spool directory nobody, which belongs to no client',
-  ]);
-  assert.deepEqual(readdirSync(dir), []);
-});
-
-test('a derive from a lane into a repository that is not its client\'s waits for the developer, naming the client that owns it', (t) => {
-  const { e, custRepo } = twoClients(t);
-  e.cb('plan', 'custwork.1', '--template', 'fakepair');
-  // Delivery stays off, so nothing starts; the lane's reason comes before the others.
-  const dir = join(e.home, 'spool', 'customer');
-  mkdirSync(dir, { recursive: true });
-  const note = (repo: string, branch: string, n: number) => writeFileSync(join(dir, `00000000000000${n}-derive-aaa${n}.json`),
-    JSON.stringify({ kind: 'derive', task: 'custwork.1', participant: 'custwork.1.author', repo, branch, base: 'main', title: 'More', note: 'go on', inputs: [] }));
-  const elsewhere = gitRepo(e, 'unowned-repo');
-  note(e.repo, 'feat/x', 1);
-  note(elsewhere, 'feat/y', 2);
-  note(custRepo, 'feat/z', 3);
-  e.cb('tick');
-  const dvs = rows<{ repo: string; status: string; reason: string | null }>(e, 'SELECT repo, status, reason FROM derivations ORDER BY id');
-  assert.equal(dvs.length, 3, JSON.stringify(rows(e, 'SELECT reason FROM rejected_signals')));
-  assert.equal(dvs[0]!.status, 'proposed');
-  assert.match(dvs[0]!.reason!, /^this derive came from client customer's lane, and .* is client iop's repository: starting it would bind that repository into the lane$/);
-  assert.equal(dvs[1]!.status, 'proposed');
-  assert.match(dvs[1]!.reason!, /is not one of client customer's repositories: starting it would bind .* into the lane/);
-  // Its own repository is judged as before.
-  assert.match(dvs[2]!.reason!, /^custwork is in shadow mode/);
-});
-
-test('a lane\'s status-line figures count only for its own client\'s launches', (t) => {
-  const { e } = twoClients(t);
-  e.cb('plan', 'iopwork.1', '--template', 'fakepair');
-  e.cb('plan', 'custwork.1', '--template', 'fakepair');
-  const w = new DatabaseSync(join(e.home, 'callboard.db'), { timeout: 5000 });
-  const ins = w.prepare("INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (?, ?, 'ended', 'x', '2026-01-01T00:00:00Z')");
-  ins.run(901, 'iopwork.1.author');
-  ins.run(902, 'custwork.1.author');
-  t.after(() => w.close());
-  const record = (n: number) => JSON.stringify({ at: '2026-01-01T00:00:00Z', cost: n });
-  mkdirSync(join(e.home, 'status', 'customer'), { recursive: true });
-  writeFileSync(join(e.home, 'status', 'customer', 'L901.json'), record(1));
-  writeFileSync(join(e.home, 'status', 'customer', 'L902.json'), record(2));
-  const saved = process.env['CALLBOARD_HOME'];
-  process.env['CALLBOARD_HOME'] = e.home;
-  t.after(() => {
-    if (saved === undefined) delete process.env['CALLBOARD_HOME'];
-    else process.env['CALLBOARD_HOME'] = saved;
-  });
-  assert.equal(readStatus(w, 901), null, "customer's lane wrote a file for iop's launch");
-  assert.deepEqual(readStatus(w, 902), { at: '2026-01-01T00:00:00Z', cost: 2 });
-});
-
-test('lanes.shared and lanes.paths refuse the home directory, Callboard\'s home, and other clients\' repositories and profiles', (t) => {
-  const { e, custRepo, iopProfile } = twoClients(t);
-  const refused = (args: string[], re: RegExp) => {
-    const r = e.cbRaw({}, 'pref', 'set', ...args);
-    assert.equal(r.status, 2, r.out);
-    assert.match(r.out, re);
-  };
-  refused(['lanes.shared', '~'], /is your home directory/);
-  refused(['lanes.shared', e.home], /is inside Callboard's home/);
-  refused(['lanes.shared', e.dir], /holds Callboard's home/);
-  refused(['lanes.shared', custRepo], /is inside client customer's repository/);
-  refused(['lanes.shared', `/usr/share,${iopProfile}`], /is inside client iop's fake profile/);
-  refused(['--client', 'customer', 'lanes.paths', e.repo], /is inside client iop's repository/);
-  // A link is judged where it leads, as bwrap would follow it.
-  const alias = join(e.dir, 'shared-alias');
-  symlinkSync(e.home, alias);
-  refused(['lanes.shared', alias], new RegExp(`${alias} is a link to ${e.home}; .* is inside Callboard's home`));
-  const toIop = join(e.dir, 'iop-alias');
-  symlinkSync(iopProfile, toIop);
-  refused(['--client', 'customer', 'lanes.paths', toIop], /is a link to .*; .* is inside client iop's fake profile/);
-  refused(['--client', 'customer', 'lanes.shared', '/usr/share'], /set only on a global layer/);
-  refused(['lanes.paths', '/usr/share'], /set only on a client layer/);
-  refused(['lanes.enabled', 'on'], /set only on a client layer/);
-  // A client's own repository may go in its own paths; another's may not.
-  assert.match(e.cb('pref', 'set', '--client', 'customer', 'lanes.paths', `${custRepo}:rw`), /lanes\.paths set on client customer/);
-  // A profile the developer's own sessions use outside lanes is named in lanes show.
-  const codexHome = join(e.dir, 'codex-default');
-  mkdirSync(codexHome);
-  e.cb('client', 'set', 'customer', '--codex', codexHome);
-  assert.match(e.cbRaw({ CODEX_HOME: codexHome }, 'lanes', 'show', 'customer').out,
-    /Warning: profile .*codex-default is the default codex profile, which your own sessions outside lanes use too: this lane can read the transcripts and memory of every project in it/);
-  assert.doesNotMatch(e.cb('lanes', 'show', 'customer'), /default codex profile/);
-  // lanes.env values never reach the event log.
-  e.cb('pref', 'set', '--client', 'customer', 'lanes.env', 'API_TOKEN=hunter2');
-  assert.deepEqual(rows(e, "SELECT 1 FROM events WHERE detail LIKE '%hunter2%'"), []);
-  assert.match(e.cb('pref', 'show', '--client', 'customer'), /lanes\.env +API_TOKEN=hunter2/);
 });
 
 test('with lanes.enabled on and no bubblewrap, a launch is blocked and says how to fix it; plan and lanes show say so too', (t) => {

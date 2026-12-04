@@ -958,7 +958,7 @@ checks them:
   in one of three lanes: a read, a signal, or the developer's action. A
   subcommand gets its own entry when its lane differs from the command's.
   A command without an entry never runs from a session, and
-  `test/e2e-lanes.test.ts` fails until the command has one.
+  `test/cli-lanes.test.ts` fails until the command has one.
 - **Reads** are `status`, `agents`, `attention`,
   `derive list`, `pref show`, `template list`, `resources`, `docs show`,
   and `help`.
@@ -1457,7 +1457,9 @@ Follow the sessions in `callboard advisor status --client <client>`.
 ### Tests
 
 `test/e2e-namespace.test.ts` runs wherever bwrap works and skips, saying
-why, where it does not:
+why, where it does not; the checks below that need neither bwrap nor a
+session (5 to 8, the refusals of `lanes.scratch`, and `plan`'s harness
+flags) are in `test/cli-namespace.test.ts`:
 
 1. **Nothing leaks.** From inside a Customer lane, a scripted shell fails
    to read the database and the rest of `$CALLBOARD_HOME`, iop's
@@ -3517,8 +3519,12 @@ the tests back on the default server, to compare. Each test's Callboard gets its
 memory files inside that directory. The fake agent ends its own tmux
 session when its test directory is gone, or after ten minutes. `npm test`
 runs `test/run.ts`, which first waits until the machine has room for the
-run (see Test admission below). It runs unit files `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
-(default 8) and end-to-end files `CALLBOARD_TEST_CONCURRENCY` at once
+run (see Test admission below). A file's name gives its tier:
+`test/e2e-*.test.ts` run sessions in tmux, `test/cli-*.test.ts` run
+Callboard commands against a home of their own but start no session
+(`setup` fails a test there that starts a tmux server), and the rest are
+unit files. It runs unit and CLI files together, `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
+(default 8), then end-to-end files `CALLBOARD_TEST_CONCURRENCY` at once
 (default 4; at Node's default of 15 the load reached 50 on 16 cores and
 seven timing-dependent tests failed). It
 puts the run's files in a new `cb-run-*` directory under
