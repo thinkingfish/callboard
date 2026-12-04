@@ -7,20 +7,19 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { openDb, now } from '../src/db.ts';
+import { join } from 'node:path';
+import { homeId, openDb, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
 import { FIRST_TTL_MS, ORDER_FORMAT, arrivedBefore, firstFor, inOrder, parseRequest, placeOf, requestsFor, taskKey, usualTook, waitForNew, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
 import { moveFirst, readQueueFiles, testQueueView, testsText, waitingRunTask } from '../src/testqueue.ts';
-import { homeSpellings } from '../src/paths.ts';
 import { announce, queue, type Waiter } from './admission.ts';
 import { tempDir } from './helpers.ts';
 
 const T0 = 1_000_000_000;
 const w = (pid: number, arrived: number, more: Partial<Waiter> = {}): Waiter => ({ pid, arrived, e2e: true, e2eRuns: 2, format: ORDER_FORMAT, cwd: `/w/${pid}`, ...more });
 /** A run started from a session of `task` in the Callboard home `home`. */
-const of = (task: string, home = '/h'): { session: RunSession } => ({ session: { task, homes: [home], participant: `${task}.author` } });
-const taskReq = (task: string, at: number, home = '/h'): FirstRequest => ({ key: taskKey(home, task), at, by: 'developer', task, homes: [home] });
+const of = (task: string, home = '/h'): { session: RunSession } => ({ session: { task, home, participant: `${task}.author` } });
+const taskReq = (task: string, at: number, home = '/h'): FirstRequest => ({ key: taskKey(home, task), at, by: 'developer', task, home });
 
 /**
  * Sets CALLBOARD_TEST_E2E_RUNS for this test, or clears it (undefined), and
@@ -62,7 +61,7 @@ test('a task\'s one request moves one run, its earliest waiting; admitting that 
   // An unrelated run waits first; then the task's author and reviewer, both before either is admitted.
   const unrelated = w(1, T0);
   const author = w(2, T0 + 1, of('demo.1'));
-  const reviewer = w(3, T0 + 2, { session: { task: 'demo.1', homes: ['/h'], participant: 'demo.1.reviewer' } });
+  const reviewer = w(3, T0 + 2, { session: { task: 'demo.1', home: '/h', participant: 'demo.1.reviewer' } });
   const ws = [unrelated, author, reviewer];
   const reqs = [taskReq('demo.1', T0 + 10)];
   assert.deepEqual(inOrder(ws, reqs, T0).map((x) => x.pid), [2, 1, 3], 'the author\'s run goes first; the reviewer\'s keeps its place');
@@ -169,15 +168,13 @@ function world(t: TestContext) {
   const dir = tempDir(t);
   const q = join(dir, 'queue');
   mkdirSync(q);
-  // The home's physical path; a test may reach it through a symlink too.
-  mkdirSync(join(dir, 'home'));
-  const home = realpathSync(join(dir, 'home'));
   const wt = (name: string) => {
     mkdirSync(join(dir, name));
     return realpathSync(join(dir, name));
   };
   const db = openDb(join(dir, 'callboard.db'));
   t.after(() => db.close());
+  const home = homeId(db)!;
   run(db, 'INSERT INTO clients (name) VALUES (?), (?)', 'acme', 'globex');
   run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?), (?, ?, ?, ?, ?)', 'demo', 'Demo', 'acme', 'g', now(), 'side', 'Side', 'globex', 'g', now());
   const task = (id: string, ini: string, branch: string) =>
@@ -213,9 +210,9 @@ function world(t: TestContext) {
   const ticket = (pid: number, agoMs: number, more: object = {}) =>
     put(`callboard-test-wait-${pid}.ticket`, { pid, arrived: Date.now() - agoMs, e2e: true, e2eRuns: 2, format: ORDER_FORMAT, cost: 8, named: 0, ...more });
   /** A run's session: one of this home's, unless another is named. */
-  const session = (participant: string, h = home) => ({ session: { task: participant.replace(/\.[^.]*$/, ''), homes: homeSpellings(h), participant } });
-  const view = (more: { client?: string; home?: string } = {}) => testQueueView(db, { dir: q, home, ...more });
-  const move = (ref: string, by: string, more: { undo?: boolean; waitS?: number; home?: string } = {}) => moveFirst(db, ref, by, { dir: q, home, ...more });
+  const session = (participant: string, h = home) => ({ session: { task: participant.replace(/\.[^.]*$/, ''), home: h, participant } });
+  const view = (more: { client?: string } = {}) => testQueueView(db, { dir: q, ...more });
+  const move = (ref: string, by: string, more: { undo?: boolean; waitS?: number } = {}) => moveFirst(db, ref, by, { dir: q, ...more });
   return { dir, q, db, home, author, reviewer, other, put, ticket, session, view, move, task, part };
 }
 
@@ -335,7 +332,7 @@ test('tests first moves a waiting run, or a task\'s next run, to the head, and s
   const v = view();
   assert.deepEqual(v.pending.map((p) => [p.task, p.by]), [['demo.2', 'developer']]);
   assert.match(testsText(v), /Next runs moved first \(no run of theirs waits yet\):\n {2}demo\.2 title demo\.2: by the developer/);
-  assert.deepEqual(readQueueFiles(q).requests.map((r) => [r.task, r.homes]), [['demo.2', [home]]]);
+  assert.deepEqual(readQueueFiles(q).requests.map((r) => [r.task, r.home]), [['demo.2', home]]);
   assert.ok(existsSync(join(q, `callboard-test-first-${taskKey(home, 'demo.2')}.json`)));
   assert.deepEqual(view({ client: 'globex' }).pending, [], "another client's console does not list it");
   assert.deepEqual(readdirSync(q).filter((n) => n.endsWith('.tmp')), [], 'written whole');
@@ -379,45 +376,54 @@ test('a task\'s pending request moves only a run of its own sessions: a worktree
 });
 
 test('a run of another Callboard home\'s session is no task of this home: not shown as one, not moved for one, not a delegate\'s, and its home\'s request stays', async (t) => {
-  const { q, db, home, reviewer, ticket, session, view, move } = world(t);
-  const elsewhere = '/another/callboard/home';
+  const { q, db, reviewer, ticket, session, view, move } = world(t);
+  const elsewhere = 'another-home-id';
   const foreign = pidOf();
   // Of a task with the same ID as this home's demo.1, in demo.1's reviewer worktree.
   await ticket(foreign, 200_000, { cwd: reviewer, ...session('demo.1.reviewer', elsewhere) });
   // Its own home asked for its task's next run.
   const req = taskReq('demo.1', Date.now(), elsewhere);
-  writeFileSync(join(q, `callboard-test-first-${req.key}.json`), JSON.stringify({ at: req.at, by: 'developer', task: 'demo.1', homes: [elsewhere] }));
+  writeFileSync(join(q, `callboard-test-first-${req.key}.json`), JSON.stringify({ at: req.at, by: 'developer', task: 'demo.1', home: elsewhere }));
   const v = view();
   assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.client, r.first?.task ?? null]), [[foreign, null, null, 'demo.1']], 'moved by its own home\'s request, but none of this home\'s tasks');
   assert.deepEqual(v.pending, [], 'another home\'s request is not this home\'s to list');
   const acme = view({ client: 'acme' });
   assert.deepEqual([acme.runs, acme.others], [[], { running: 0, waiting: 1, quick: 0 }], 'demo.1\'s client counts it as another\'s');
-  assert.deepEqual(waitingRunTask(db, foreign, q, home), { found: true, task: null }, 'so moving it is the developer\'s, never a delegate\'s for demo.1');
+  assert.deepEqual(waitingRunTask(db, foreign, q), { found: true, task: null }, 'so moving it is the developer\'s, never a delegate\'s for demo.1');
   assert.match(move('demo.1', 'developer'), /demo\.1's next test run goes to the head of the queue when it starts waiting/, 'demo.1 has no run waiting: the foreign one is not taken for it');
   assert.match(move(String(foreign), 'developer', { undo: true }), /was not moved first; nothing to undo/);
   assert.ok(existsSync(join(q, `callboard-test-first-${req.key}.json`)), 'its own home\'s request is not this home\'s to take back');
 });
 
-test('a home reached through a symlink is the same home: a request from either spelling moves a run whose session used the other', async (t) => {
-  const { dir, q, author, ticket, session, view, move, home } = world(t);
-  const alias = join(dir, 'home-link');
-  symlinkSync(home, alias);
-  assert.deepEqual(homeSpellings(alias), [home, alias]);
-  const first = pidOf();
-  await ticket(first, 300_000, { cwd: '/nowhere/known' }); // a run of no task, ahead of the rest
-  // The CLI through the alias asks; the session was launched with the physical path.
-  assert.match(move('demo.1', 'developer', { home: alias }), /demo\.1's next test run goes to the head/);
-  const p1 = pidOf();
-  await ticket(p1, 200_000, { cwd: author, ...session('demo.1.author', home) });
-  for (const h of [alias, home]) assert.deepEqual(view({ home: h }).runs.map((r) => [r.pid, r.task, r.first?.task ?? null]), [[p1, 'demo.1', 'demo.1'], [first, null, null]], `read as ${h}`);
-  assert.match(move('demo.1', 'developer', { undo: true, home }), /go back to their places/, 'taken back by the other spelling');
-  assert.deepEqual(readQueueFiles(q).requests, []);
-  // The other way: the CLI by the physical path asks; the session was launched through the alias.
-  assert.match(move('demo.2', 'developer', { home }), /demo\.2's next test run goes to the head/);
-  const p2 = pidOf();
-  await ticket(p2, 100_000, { cwd: '/nowhere/else', ...session('demo.2.author', alias) });
-  assert.deepEqual(view({ home }).runs.map((r) => [r.pid, r.task, r.first?.task ?? null]), [[p2, 'demo.2', 'demo.2'], [first, null, null], [p1, 'demo.1', null]]);
-  assert.deepEqual(readQueueFiles(q).requests.map((r) => r.homes), [[home]], 'a request carries the spellings of the home that wrote it');
+test('a home is its database\'s identity, not a path: reached through a symlink it is the same home, and a symlink moved to another home takes nothing of the first', async (t) => {
+  const { dir, q, db, home, author, ticket, session } = world(t);
+  assert.match(home, /^[0-9a-f-]{36}$/, 'made when the database was first opened');
+  // The developer's "current" symlink names this home; the same database through it is the same home.
+  const current = join(dir, 'current');
+  symlinkSync(dir, current);
+  const viaLink = openDb(join(current, 'callboard.db'));
+  t.after(() => viaLink.close());
+  assert.equal(homeId(viaLink), home);
+  // Asked through the symlink, while no run of demo.1 waits.
+  assert.match(moveFirst(viaLink, 'demo.1', 'developer', { dir: q }), /demo\.1's next test run goes to the head/);
+  // Then "current" is moved to another home, which has a demo.1 too; one of its sessions starts a run.
+  const other = tempDir(t);
+  const otherDb = openDb(join(other, 'callboard.db'));
+  t.after(() => otherDb.close());
+  const otherHome = homeId(otherDb)!;
+  assert.notEqual(otherHome, home, 'each home its own');
+  run(otherDb, 'INSERT INTO clients (name) VALUES (?)', 'acme');
+  run(otherDb, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', 'demo', 'Demo', 'acme', 'g', now());
+  run(otherDb, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', 'demo.1', 'demo', other, 'b', 'main', 't', now());
+  const [theirs, ours] = [pidOf(), pidOf()];
+  await ticket(theirs, 200_000, { cwd: '/nowhere/known', ...session('demo.1.author', otherHome) });
+  const fromOther = testQueueView(otherDb, { dir: q });
+  assert.deepEqual(fromOther.runs.map((r) => [r.pid, r.task, r.first]), [[theirs, 'demo.1', null]], 'the other home\'s demo.1 does not take the first home\'s request');
+  assert.deepEqual(fromOther.pending, []);
+  assert.deepEqual(testQueueView(db, { dir: q }).pending.map((p) => p.task), ['demo.1'], 'it still waits for the first home\'s run');
+  // A run of the first home's own demo.1 session takes it, read through the symlink or not.
+  await ticket(ours, 100_000, { cwd: author, ...session('demo.1.author') });
+  for (const d of [db, viaLink]) assert.deepEqual(testQueueView(d, { dir: q }).runs.map((r) => [r.pid, r.first?.task ?? null]), [[ours, 'demo.1'], [theirs, null]]);
 });
 
 test('a task\'s one request moves the earliest of its waiting runs only, author\'s or reviewer\'s', async (t) => {

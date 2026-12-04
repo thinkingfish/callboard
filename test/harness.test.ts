@@ -26,6 +26,14 @@ test('launch command scrubs inherited profile variables and carries the nonce', 
   assert.deepEqual(cmd.argv.slice(-1), ['[callboard launch L7]\nbrief']);
   assert.ok(cmd.argv.includes('-s') && cmd.argv.includes('workspace-write') && cmd.argv.includes('on-request'));
   assert.ok(cmd.argv.some((a) => a.startsWith('notify=["/cb/bin/callboard","hook","codex","--launch","7"]')));
+  assert.equal(cmd.env['CALLBOARD_HOME_ID'], undefined, 'none given');
+  const withId = buildLaunch({
+    launchId: 7, participantId: 't.1.reviewer', taskId: 't.1', harness: 'codex', model: 'm', permissionMode: 'workspace-write/on-request',
+    worktree: '/w', repoRoot: '/r', profile: '/p/codex', sessionId: null, briefing: 'brief', briefingFile: null, callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t',
+    homeId: 'the-home-id',
+  });
+  // The home's identity, which the session's test runs record: a path could name another home later.
+  assert.deepEqual([withId.env['CALLBOARD_HOME'], withId.env['CALLBOARD_HOME_ID'], withId.env['CALLBOARD_TASK']], ['/h', 'the-home-id', 't.1']);
 });
 
 test('Claude Code keeps a session\'s temp files under its worktree slug; Codex keeps none', () => {

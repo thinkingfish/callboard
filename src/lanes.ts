@@ -702,7 +702,7 @@ export function lanesShowText(db: DB, client?: string): string {
     out.push(`  Scratch: each session's /tmp and home are a directory of its own on disk, mode 0700, under ${dirname(dirname(lane.scratch))}; no other lane sees it, and Callboard removes it when the session ends. To put it elsewhere: callboard pref set lanes.scratch <dir>`);
     out.push('  Read-only: each repository outside the client\'s worktrees, and git\'s hooks, config, and the pointers it follows, so nothing a session writes runs outside the lane.');
     out.push('  Absent: Callboard\'s database and the rest of its home, the rest of your home directory, other clients\' repositories, worktrees, and profiles, and the tmux socket.');
-    out.push(`  Environment: ${[...Object.keys(lane.env).filter((k) => !lane.clientEnv.includes(k)), 'TERM', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH', 'the profile variable'].join(', ')}`
+    out.push(`  Environment: ${[...Object.keys(lane.env).filter((k) => !lane.clientEnv.includes(k)), 'TERM', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID', 'the profile variable'].join(', ')}`
       + `${lane.clientEnv.length ? `; from lanes.env: ${lane.clientEnv.join(', ')}` : ''}. Nothing else from your shell.`);
     if (!lane.binds.some((b) => b.source === 'client')) out.push(`  Cannot: ${credentialsNote(c)}.`);
     else out.push('  Credentials: only those in its lanes.paths, above. Without ~/.ssh, ~/.config/gh, or a credential helper among them, its sessions cannot push or open PRs.');

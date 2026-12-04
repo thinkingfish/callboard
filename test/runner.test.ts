@@ -11,7 +11,6 @@ import { homedir } from 'node:os';
 import { openDb } from '../src/db.ts';
 import { moveFirst, testQueueView } from '../src/testqueue.ts';
 import { taskKey } from '../src/core/testqueue.ts';
-import { homeSpellings } from '../src/paths.ts';
 import { meminfo, pressureFile, ROOT, tempDir } from './helpers.ts';
 
 const alive = (pid: number) => {
@@ -102,7 +101,7 @@ function machine(t: TestContext, dir: string) {
 function inherited(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   // A session's own task (CALLBOARD_TASK and the rest) is not the runners': a test names theirs.
-  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO', 'CALLBOARD_TASK', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_LAUNCH']) delete env[k];
+  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO', 'CALLBOARD_TASK', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID']) delete env[k];
   return env;
 }
 
@@ -403,8 +402,8 @@ test('a run moved to the head of the queue is admitted before earlier waiters, a
 test('a task\'s request moves only the earliest of its runs waiting, started from its sessions; the run admitted spends it', async (t) => {
   const dir = testDir(t);
   const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
-  const homes = homeSpellings(join(dir, 'home')); // the runners' CALLBOARD_HOME
-  const ofTask = (role: string) => ({ ...env, CALLBOARD_TASK: 'demo.1', CALLBOARD_PARTICIPANT: `demo.1.${role}` });
+  const home = 'the-home-id'; // as Callboard gives its sessions, in CALLBOARD_HOME_ID
+  const ofTask = (role: string) => ({ ...env, CALLBOARD_TASK: 'demo.1', CALLBOARD_PARTICIPANT: `demo.1.${role}`, CALLBOARD_HOME_ID: home });
   const a = runner(t, dir, 'a', env);
   await until('the first test runs', () => a.testPid() !== null);
   const b = runner(t, dir, 'b', env); // started by hand
@@ -414,8 +413,8 @@ test('a task\'s request moves only the earliest of its runs waiting, started fro
   const d = runner(t, dir, 'd', ofTask('reviewer'));
   await until('the fourth waits', () => /2 earlier runs waiting first/.test(d.stderr()));
   // As callboard tests first demo.1 writes it while no run of demo.1 waits.
-  const file = join(dir, `callboard-test-first-${taskKey(homes[0]!, 'demo.1')}.json`);
-  writeFileSync(`${file}.tmp`, JSON.stringify({ at: Date.now(), by: 'developer', task: 'demo.1', homes }));
+  const file = join(dir, `callboard-test-first-${taskKey(home, 'demo.1')}.json`);
+  writeFileSync(`${file}.tmp`, JSON.stringify({ at: Date.now(), by: 'developer', task: 'demo.1', home }));
   renameSync(`${file}.tmp`, file);
   await until('the author\'s run says it was moved', () => /moved to the head of the queue by the developer/.test(c.stderr()));
   const q = queueOf(t, dir);

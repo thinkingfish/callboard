@@ -1,6 +1,7 @@
 // SQLite store for Callboard's own state. The review thread stays the record of
 // what agents exchanged; this store holds what Callboard decided and observed.
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 import { nowIso } from './clock.ts';
 import { approvedBefore } from './core/document.ts';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -1060,6 +1061,8 @@ export function openDb(path: string): DB {
   db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
+  // The home's identity, made once: a path can name another home later (a symlink moved), and a lane sees another layout.
+  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(HOME_ID, randomUUID());
   addColumn(db, 'tasks', 'derived_from', 'TEXT');
   for (const col of ['closed_at', 'outcome', 'close_reason', 'close_started_at', 'close_progress_at', 'close_finished_at', 'template']) addColumn(db, 'tasks', col, 'TEXT');
   backfillTemplates(db);
@@ -1279,6 +1282,19 @@ export function addColumn(db: DB, table: string, column: string, decl: string): 
  * neither -wal nor -shm exists, everything is in the main file and no writer
  * is open, so it is opened immutable, which needs no shared memory.
  */
+const HOME_ID = 'home-id';
+
+/**
+ * This Callboard home's identity: made once, when its database is first
+ * opened to write, and kept with it. Every session Callboard launches
+ * carries it (CALLBOARD_HOME_ID), so what a session's run records names
+ * its home by what the home is, never by a path to it. Null only in a
+ * database no version that makes it has opened to write.
+ */
+export function homeId(db: DB): string | null {
+  return (db.prepare('SELECT value FROM settings WHERE key = ?').get(HOME_ID) as { value: string } | undefined)?.value ?? null;
+}
+
 export function openDbReadOnly(path: string): DB {
   if (!existsSync(path)) throw new Error(`no Callboard database at ${path}`);
   try {

@@ -3349,8 +3349,8 @@ together from the log (no waiting runs in it), `pgrep` (no task), and
 now announces itself under `$XDG_RUNTIME_DIR`. A waiting run's ticket
 also carries the directory it tests (a real path), the Callboard session
 it was started from (`CALLBOARD_TASK`, `CALLBOARD_PARTICIPANT`, and
-`CALLBOARD_HOME`, which every session Callboard launches carries; none
-for a run started by hand), its commit, its cost, how many files it
+`CALLBOARD_HOME_ID`, which every session Callboard launches carries;
+none for a run started by hand), its commit, its cost, how many files it
 names, and `format: 2`; at every check the waiter
 writes why it waits to `callboard-test-wait-<pid>.why`, which goes with
 its ticket. A run's lock file carries the same, its arrival, and who
@@ -3375,11 +3375,11 @@ waited or run, and why it waits. A run started from a session belongs
 to the session's task when the session is of this Callboard home, and to
 none of this home's tasks otherwise: a session of another home in a
 shared worktree is never shown as, moved for, or delegated with a local
-task. A home is known by its spellings (`homeSpellings` in
-`src/paths.ts`: its physical path, and the path as given when a symlink
-makes them differ), and two name one home when they share one, so a CLI
-reached through a symlink and a session launched by the physical path
-agree. A run started by hand belongs to the task that owns its
+task. A home is known by an identity made once in its database
+(`homeId` in `src/db.ts`, a random UUID in `settings`), never by a path:
+a symlink can name another home later, and a lane sees a layout of its
+own. Callboard gives it to every session it launches, in a lane or not,
+as `CALLBOARD_HOME_ID`. A run started by hand belongs to the task that owns its
 directory: of the tasks that used one worktree (reused on a later
 branch), an open one, then the latest. The waiting runs are numbered in
 queue order, and each says when it can start, as admission counts it (the same `placeOf`): next, once the
@@ -3402,7 +3402,7 @@ task's next run, to the head of the queue ("having the ability to get to
 the head of the test queue is valuable", 2026-12-03). It writes a
 request beside the tickets, `callboard-test-first-pid-<pid>.json` or
 `callboard-test-first-task-<home tag>-<task>.json` (with the task and
-its home's spellings), whole, with a rename; it never edits a ticket, whose arrival each waiter
+its home's identity), whole, with a rename; it never edits a ticket, whose arrival each waiter
 keeps in memory. It reads the queue and writes the request under the
 admission lock, so no run is admitted between the two, and a check never
 removes a request on an older reading. A task with a run waiting moves

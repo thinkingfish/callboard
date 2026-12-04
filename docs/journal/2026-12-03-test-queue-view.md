@@ -82,8 +82,8 @@ rev-parse HEAD` at start) instead, and the view shows it for every run.
   and it is the one `callboard tests` lists first.
 - **What a run announces.** The ticket adds the directory the run tests
   (a real path), the Callboard session it was started from (task,
-  participant, and home, from the environment every launched session
-  has), its commit, cost, and how many files it names. A waiter
+  participant, and the home's identity, from the environment every
+  launched session has), its commit, cost, and how many files it names. A waiter
   writes why it waits to `callboard-test-wait-<pid>.why` at every check;
   it goes with the ticket. The run lock adds the same fields, its
   arrival, and who moved it first. A quick check holds
@@ -210,12 +210,28 @@ resolved, and found two problems, both fixed:
    run started by hand.
 2. The CLI and the runner compared homes as resolved paths, so a home
    reached through a symlink and the same home by its physical path did
-   not match, and a pending request was stranded. Both sides now record
-   the home's spellings (physical, and as given when they differ), and two
-   match when they share one. Recording both, rather than only the
-   physical path, keeps a lane working: it binds only the home's `spool`
-   and `status` under the path as given, so inside a lane that path is the
-   only spelling there is.
+   not match, and a pending request was stranded. The first fix matched
+   any shared spelling; round 7 replaced it (below).
+
+### Review round 7
+
+The reviewer (round 7, at `718f730`) found that matching homes by any
+shared spelling breaks when a symlink moves. A request made through
+`current` while it named home A recorded `[A, current]`. A session of
+home B, launched after `current` moved to B, recorded `[B, current]`. The
+two shared `current`, so B's task of the same ID could spend A's request.
+
+No path can fix this: a path can name another home later, and a lane
+sees only the home's `spool` and `status`, bound at the path as given, so
+a lane cannot compute the physical path at all. A home now has an
+identity of its own: a random UUID that `openDb` makes once in the
+`settings` table (`homeId`). Callboard passes it to every session it
+launches as `CALLBOARD_HOME_ID`, in a lane or not, and the runner records
+it. Requests and sessions match on it alone, and paths play no part. The
+same database reached through a symlink has the same identity, and a
+symlink moved to another home reaches another identity. A session
+launched before this change has no `CALLBOARD_HOME_ID`, so its runs count
+as started by hand until it is relaunched.
 
 ## Deferred or Reopen Items
 
