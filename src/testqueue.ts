@@ -440,6 +440,12 @@ export interface QueueRun {
   why: string | null;
   whyAt: number | null;
   first: Moved | null;
+  /**
+   * A run of an older runner, which knows only slots, holding
+   * callboard-test-slot-<n>.lock: n. It has end-to-end files, as admission
+   * counts it, and no pid, start, or directory recorded. Null for the rest.
+   */
+  slot: number | null;
 }
 
 export interface QueueFiles {
@@ -507,7 +513,7 @@ function scan(dir: string, now: number, alive: (file: string, pid: number) => bo
   const base = (pid: number, state: QueueRun['state'], f: Record<string, unknown>): QueueRun => ({
     pid, state, arrived: numOr(f['arrived'], null), started: null, cwd: strOr(f['cwd']), session: sessionOf(f['session']), commit: strOr(f['commit']), cost: numOr(f['cost'], null),
     named: numOr(f['named'], 0) ?? 0, e2e: typeof f['e2e'] === 'boolean' ? f['e2e'] : null, e2eRuns: numOr(f['e2eRuns'], null),
-    format: numOr(f['format'], 0) ?? 0, why: null, whyAt: null, first: movedOf(f['first']),
+    format: numOr(f['format'], 0) ?? 0, why: null, whyAt: null, first: movedOf(f['first']), slot: null,
   });
   for (const name of names) {
     const m = /^callboard-test-(run|wait|quick)-(\d+)\.(lock|ticket)$/.exec(name);
@@ -526,6 +532,18 @@ function scan(dir: string, now: number, alive: (file: string, pid: number) => bo
   }
   // An admitted run holds its run lock before it gives up its ticket.
   const running = new Set(runs.filter((x) => x.state === 'running').map((x) => x.pid));
+  // A held slot lock is an older runner's run with end-to-end files, unless it names a run of this runner, which holds
+  // the older runners' slots so they wait for it: counted as admission counts it (runsIn).
+  for (const name of names) {
+    const m = /^callboard-test-slot-(\d+)\.lock$/.exec(name);
+    if (!m) continue;
+    const file = join(dir, name);
+    if (running.has(Number((read(file) ?? '').trim()) || 0) || !alive(file, 0)) continue;
+    runs.push({
+      pid: 0, state: 'running', arrived: null, started: null, cwd: null, session: null, commit: null, cost: null, named: 0, e2e: true, e2eRuns: null,
+      format: 0, why: null, whyAt: null, first: null, slot: Number(m[1]),
+    });
+  }
   const kept = runs.filter((x) => x.state !== 'waiting' || !running.has(x.pid));
   const waiting = new Set(kept.filter((x) => x.state === 'waiting').map((x) => x.pid));
   return { runs: kept, requests: requestsIn(dir, waiting, now), history: tookHistory(dir) };
@@ -607,7 +625,10 @@ export function runTask(db: DB, r: Pick<QueueRun, 'cwd' | 'session'>, owners: Re
 // ---------------------------------------------------------------- the view
 
 export interface TestRunView {
+  /** 0 for an older runner's run that holds a slot (`slot`), whose pid is not recorded. */
   pid: number;
+  /** The slot an older runner's run holds; null for the rest. */
+  slot: number | null;
   state: QueueRun['state'];
   /** The client of the task it maps to. */
   client: string | null;
@@ -650,6 +671,8 @@ export interface TestQueueView {
   load: string;
   /** About how long a new full run would wait, from the end-to-end limit and recent runs; null when not known. */
   newWaitMs: number | null;
+  /** Why newWaitMs is not known: an older runner's run, whose start is not recorded, is in progress; or no finished run of a size in the log. */
+  newWaitUnknown: 'older-runner' | 'history' | null;
   /** Tasks whose next run goes first, with no run of theirs waiting yet. */
   pending: { task: string; taskName: string; by: string; at: number }[];
 }
@@ -660,6 +683,7 @@ const tilde = (p: string) => {
 };
 
 function kindText(r: QueueRun): string {
+  if (r.slot !== null) return `end-to-end files, by an older test runner holding slot ${r.slot}`;
   const what = r.state === 'quick' ? 'quick check' : r.named ? `${r.named} file${r.named === 1 ? '' : 's'} named` : 'full suite';
   return r.e2e === false ? `${what}, unit files only` : r.state === 'quick' && r.e2e ? `${what}, with end-to-end files` : what;
 }
@@ -717,7 +741,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
     const since = r.state === 'waiting' ? r.arrived : r.started;
     const moved = r.state === 'waiting' ? moves.get(r.pid)?.[0] ?? null : null;
     return {
-      pid: r.pid, state: r.state, client: t?.client ?? null, position: place?.position ?? null, ahead: place?.ahead ?? null, passing: place?.passing ?? 0,
+      pid: r.pid, slot: r.slot, state: r.state, client: t?.client ?? null, position: place?.position ?? null, ahead: place?.ahead ?? null, passing: place?.passing ?? 0,
       held: !!place && r.e2e !== false && inE2e >= (r.e2eRuns ?? limit),
       movable: !!place && place.ahead > 0 && !older(placed(r)), place: '',
       task: t?.task ?? null, taskName: t?.name ?? null, role: t?.role ?? null, dir: r.cwd ? tilde(r.cwd) : null, commit: r.commit,
@@ -740,6 +764,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
   // A waiter of a size no finished run had yet counts as a full run.
   const ahead = waiting.filter((w) => w.run.e2e !== false).map((w) => usual(w.run) ?? usualTook(files.history, fullCost));
   const newWaitMs = waitForNew(left, ahead, limit);
+  const newWaitUnknown = newWaitMs !== null ? null : running.some((r) => r.slot !== null) ? 'older-runner' : 'history';
 
   const inView = (v: TestRunView) => !o.client || v.client === o.client;
   const shown = every.filter(inView);
@@ -759,6 +784,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
     others: o.client ? { running: hidden.filter((v) => v.state === 'running').length, waiting: hidden.filter((v) => v.state === 'waiting').length, quick: hidden.filter((v) => v.state === 'quick').length } : null,
     load: o.coarse ? '' : `load ${(one ?? 0).toFixed(1)} on ${availableParallelism()} cores`,
     newWaitMs: min(newWaitMs),
+    newWaitUnknown,
     pending,
   };
 }
@@ -804,7 +830,8 @@ export function queueSummary(q: TestQueueView): string {
   const others = q.others && q.others.running + q.others.waiting + q.others.quick
     ? `; other clients' runs or runs of no task: ${q.others.running} running, ${q.others.waiting} waiting${q.others.quick ? `, ${q.others.quick} quick` : ''}`
     : '';
-  const wait = q.newWaitMs === null ? 'a new full run\'s wait is not known yet (no finished run of its size in the log)'
+  const wait = q.newWaitMs === null
+    ? `a new full run's wait is not known ${q.newWaitUnknown === 'older-runner' ? '(an older test runner\'s run is in progress, and its start is not recorded)' : 'yet (no finished run of its size in the log)'}`
     : q.newWaitMs < 60_000 ? 'a new full run would start once the machine has room'
       : `a new full run would wait about ${spanText(q.newWaitMs)} for the end-to-end limit (CPU, disk, or memory can hold it longer)`;
   const load = q.load ? `${q.load[0]!.toUpperCase()}${q.load.slice(1)}; ` : '';
@@ -819,7 +846,7 @@ export function testsText(q: TestQueueView): string {
   const quick = q.runs.filter((r) => r.state === 'quick');
   if (running.length) {
     out.push('', 'Running:');
-    for (const v of running) out.push(`  pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${v.first ? `; ${movedText(v.first)}` : ''}`);
+    for (const v of running) out.push(`  ${v.slot !== null ? `slot ${v.slot}` : `pid ${v.pid}`}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${v.first ? `; ${movedText(v.first)}` : ''}`);
   }
   if (waiting.length) {
     out.push('', 'Waiting, in queue order (each says when it can start):');

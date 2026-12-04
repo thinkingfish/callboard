@@ -298,6 +298,24 @@ The two `src/testqueue.ts` files are now one: #81's readers first, then
   that tries a new ticket's lock as its run registers does not lose the
   run its place…" (`test/runner.test.ts`).
 
+### Review round 13
+
+The reviewer (round 13, at the merge commit `6dfcd74`) found that
+`callboard tests` and the console left out a run of an older runner that
+holds only a slot lock. Admission and #81's watcher count such a run. So
+with an older runner holding slot 1 and the end-to-end limit at one, the
+view said "0 running": it placed an earlier full run as "next, once the
+machine has room", where admission held it, and a later unit-only run
+"after 1 run", where admission let it pass. The view now reads the held
+slot locks as `runsIn` does, leaving out a slot that names a run of this
+runner. Such a run is listed by its slot, counts toward the limit, and
+makes the summary say that a new run's wait is not known.
+`test/waiting.test.ts` now checks the view against the runner's count in
+#81's held-slot fixture, including a run of this runner that holds a
+slot. The round also made a test from main deterministic: its "31m 00s"
+assertion now allows for the seconds the test itself takes, because the
+test clock is the real clock plus an offset.
+
 ## Deferred or Reopen Items
 
 - Show a task's recorded check commit (`callboard.99`) once it merges.

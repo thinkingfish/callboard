@@ -3574,7 +3574,11 @@ namespace, `/proc/locks` leaves out the locks of processes outside it. It lists 
 in progress, those waiting in queue order, and the quick checks outside
 the queue, each with its task or
 its directory, full suite or files named, its commit, how long it has
-waited or run, and why it waits. A run started from a session belongs
+waited or run, and why it waits. The runs in progress are the ones
+admission counts: a held slot lock that names no run of this runner is an
+older runner's run with end-to-end files. It is listed by its slot, since
+its pid and start are not recorded, and it counts toward the end-to-end
+limit. While one runs, the summary says a new run's wait is not known. A run started from a session belongs
 to the session's task when the session is of this Callboard home, and to
 none of this home's tasks otherwise: a session of another home in a
 shared worktree is never shown as, moved for, or delegated with a local

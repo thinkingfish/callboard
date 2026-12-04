@@ -17,7 +17,7 @@ import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts
 import { unsignalledStop } from '../src/speakers.ts';
 import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { processTable } from '../src/resources.ts';
-import { flockHeld, heldInProcLocks, parseTicket, queue, queuePlace, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
+import { flockHeld, heldInProcLocks, parseTicket, queue, queuePlace, runsIn, testQueueView, testsText, ticketName, waitersIn } from '../src/testqueue.ts';
 import { DEFAULT, firstRequests, inProgress, waiters } from './admission.ts';
 import { ORDER_FORMAT } from '../src/core/testqueue.ts';
 import { tempDir, waitFor, type Cleanup } from './helpers.ts';
@@ -165,6 +165,8 @@ test('a session waiting on a command that makes progress is waiting, not an idle
 test('a command that makes no progress for longer than idle-after no longer holds the session back, and nor does work that ended', (t) => {
   const w = world(t);
   writeProc(w.proc, [harness, check(100)]);
+  // The test clock is the real clock plus the minutes added: the seconds this test takes count too.
+  const realStart = Date.now();
   watch(w);
   minutes(w, 20);
   watch(w);
@@ -174,7 +176,10 @@ test('a command that makes no progress for longer than idle-after no longer hold
   minutes(w, 11);
   watch(w);
   assert.deepEqual(waiting(w), []);
-  assert.match(backgroundText(idleBackground(procs(w), author(w.db))!), /^waiting on background work: npm run check, .*, no progress for 31m 00s$/);
+  const quiet = /^waiting on background work: npm run check, .*, no progress for (\d+)m (\d\d)s$/.exec(backgroundText(idleBackground(procs(w), author(w.db))!));
+  assert.ok(quiet, 'it says how long it made no progress');
+  const quietS = Number(quiet[1]) * 60 + Number(quiet[2]);
+  assert.ok(quietS >= 31 * 60 && quietS <= 31 * 60 + Math.ceil((Date.now() - realStart) / 1000), `no progress for 31 minutes, and the seconds this test took: ${quiet[0]}`);
   assert.equal(listed(w).length, 1, 'listed for the developer');
   // It moves again: waiting again.
   writeProc(w.proc, [harness, check(150)]);
@@ -279,13 +284,26 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
   const lock = tempDir(t);
   const proc = join(tempDir(t), 'proc');
   const arrived = nowMs();
+  const db = openDb(join(tempDir(t), 'callboard.db'));
+  t.after(() => db.close());
   /**
    * Callboard's count, and the runner's own (test/admission.ts), for the run
    * waiting with ticket 1003. Callboard's is taken with no flock command on
    * the PATH: it reads /proc/locks, and never tries a lock, which could take
-   * a new ticket's lock before its runner does.
+   * a new ticket's lock before its runner does. callboard tests and the
+   * console's pane (testQueueView) must say the same: as many runs in
+   * progress as the runner counts, and the same place.
    */
   const counts = () => {
+    const shown = testQueueView(db, { dir: lock });
+    const running = shown.runs.filter((r) => r.state === 'running').length;
+    assert.equal(running, inProgress(lock, DEFAULT, false).length, 'callboard tests counts the runs in progress the runner counts');
+    assert.match(testsText(shown), new RegExp(`^Test queue: ${running} running, 2 waiting`));
+    const [watcher, runner] = countsOf();
+    assert.equal(shown.runs.find((r) => r.pid === 1003)?.ahead, runner, 'callboard tests places the run as the runner does');
+    return [watcher, runner];
+  };
+  const countsOf = () => {
     const me = { pid: 1003, arrived, e2e: false, e2eRuns: 1 };
     const path = process.env['PATH'];
     process.env['PATH'] = noFlock;
@@ -307,6 +325,12 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
   writeFileSync(slot, '');
   await holdFlock(t, slot);
   assert.deepEqual(counts(), [0, 0]);
+  const older = testQueueView(db, { dir: lock });
+  assert.deepEqual(older.runs.filter((r) => r.state === 'running').map((r) => [r.pid, r.slot, r.kind]), [[0, 1, 'end-to-end files, by an older test runner holding slot 1']]);
+  assert.equal(older.runs.find((r) => r.pid === 5000)?.held, true, 'the end-to-end limit holds the earlier run');
+  assert.equal(older.newWaitUnknown, 'older-runner');
+  assert.match(testsText(older), /\n {2}slot 1 {2}an older runner \(directory not recorded\): end-to-end files, by an older test runner holding slot 1, running\n/);
+  assert.match(testsText(older), /a new full run's wait is not known \(an older test runner's run is in progress, and its start is not recorded\)/);
   // With a limit of two, one run is not enough to hold it.
   writeFileSync(join(lock, ticketName(5000)), JSON.stringify({ pid: 5000, arrived: arrived - 1000, e2e: true, e2eRuns: 2 }));
   assert.deepEqual(counts(), [1, 1]);

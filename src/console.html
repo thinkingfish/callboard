@@ -2000,7 +2000,7 @@ function testsPane() {
   const at = (r) => (r.commit ? h('span', { class: 'dim' }, ` at ${r.commit.slice(0, 8)}`) : '');
   const others = T.others && T.others.running + T.others.waiting + T.others.quick
     ? `Other clients' runs, or runs of no task: ${T.others.running} running, ${T.others.waiting} waiting${T.others.quick ? `, ${T.others.quick} quick` : ''}.` : '';
-  const wait = T.newWaitMs === null ? 'not known yet' : T.newWaitMs < 60_000 ? 'none beyond room on the machine' : `about ${testsSpan(T.newWaitMs)}`;
+  const wait = T.newWaitMs === null ? (T.newWaitUnknown === 'older-runner' ? 'not known: an older test runner\'s run is in progress, its start not recorded' : 'not known yet') : T.newWaitMs < 60_000 ? 'none beyond room on the machine' : `about ${testsSpan(T.newWaitMs)}`;
   return {
     key: 'agents:tests', kind: 'item', title: 'test queue',
     tag: `${running.length} running · ${waiting.length} waiting${quick.length ? ` · ${quick.length} quick` : ''}`,
