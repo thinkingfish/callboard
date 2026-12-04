@@ -416,10 +416,10 @@ test('a waiting run registers its ticket under the admission lock, so no check c
  * (test/fixtures/quick), naming the files given, and resolves with its exit
  * code and output once it ends.
  */
-async function quick(t: TestContext, dir: string, files: string[], env: NodeJS.ProcessEnv = {}) {
+async function quick(t: TestContext, dir: string, files: string[], env: NodeJS.ProcessEnv = {}, mode: '--quick' | 'full' = '--quick') {
   const probe = join(dir, `probe-quick-${readdirSync(dir).length}`);
   mkdirSync(probe);
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), '--quick', ...files], {
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), ...(mode === 'full' ? [] : [mode]), ...files], {
     env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick'), RUNNER_PROBE: probe, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -470,9 +470,20 @@ test('a quick check that names a file that does not exist fails at once, naming 
   const dir = testDir(t);
   const q = await quick(t, dir, ['test/e2e-pass.test.ts', 'test/e2e-missing.test.ts']);
   assert.equal(q.code, 2, q.out);
-  assert.match(q.out, /^no such test file: test\/e2e-missing\.test\.ts$/m);
+  assert.match(q.out, /^no such test file: test\/e2e-missing\.test\.ts \(npm run check:quick takes the paths of test files\)$/m);
   assert.deepEqual(q.ran, []);
   assert.doesNotMatch(q.out, /Quick check passed/);
+});
+
+test('npm test still passes its arguments to node --test as they are: a glob, and a test name filter', async (t) => {
+  const dir = testDir(t);
+  const env = machine(t, dir).env;
+  const glob = await quick(t, dir, ['test/e2e-pas*.test.ts'], env, 'full');
+  assert.equal(glob.code, 0, glob.out);
+  assert.deepEqual(glob.ran, ['e2e-pass']);
+  const filter = await quick(t, dir, ['--test-name-pattern=a unit file', 'test/unit.test.ts'], env, 'full');
+  assert.equal(filter.code, 0, filter.out);
+  assert.deepEqual(filter.ran, ['unit']);
 });
 
 test('a quick check starts at once while a full run holds the only place and another waits, and leaves no trace in admission', async (t) => {

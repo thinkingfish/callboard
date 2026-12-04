@@ -61,6 +61,9 @@ waiting first" at a CPU of 9 to 12 of 16 cores before it was stopped.
   starts (exit 2, "no such test file: …"): `node --test` skips a path
   that matches nothing when another path matches, so a typo in a round
   would otherwise pass and be listed as run (found in review round 1).
+  `npm test` keeps passing its arguments to `node --test` as they are,
+  so a quoted glob and `--test-name-pattern` still work there (review
+  round 3).
 - Every group runs whatever the one before returned, as `npm test`
   already did for its two groups, so one run reports every failure.
 - Isolation is unchanged: the run's `cb-run-*` root, the busy file the

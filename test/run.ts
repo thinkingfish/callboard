@@ -145,12 +145,14 @@ function reportBusy(root: string): () => void {
   return () => clearInterval(timer);
 }
 
-// Named as test/x.test.ts, whether given as ./test/x.test.ts or an absolute path.
-const named = (QUICK ? args.slice(1) : args).map((f) => relative(PROJECT, resolve(PROJECT, f)));
-// node --test skips a named path that matches nothing when another does, so a typo would pass unseen.
-const missing = named.filter((f) => !existsSync(resolve(PROJECT, f)));
+// npm test passes its arguments to node --test as they are: paths, globs, and options such as --test-name-pattern.
+// A quick check takes file paths only, named as test/x.test.ts whether given as ./test/x.test.ts or an absolute
+// path, and each must exist: node --test skips a path that matches nothing when another does, and the summary
+// would list a typo as run.
+const named = QUICK ? args.slice(1).map((f) => relative(PROJECT, resolve(PROJECT, f))) : args;
+const missing = QUICK ? named.filter((f) => !existsSync(resolve(PROJECT, f))) : [];
 if (missing.length) {
-  process.stderr.write(`no such test file: ${missing.join(', ')}\n`);
+  process.stderr.write(`no such test file: ${missing.join(', ')} (npm run check:quick takes the paths of test files)\n`);
   process.exit(2);
 }
 const isE2e = (f: string) => basename(f).startsWith('e2e-');
