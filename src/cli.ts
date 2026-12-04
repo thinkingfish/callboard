@@ -1,7 +1,7 @@
 // callboard — command-line interface.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { closeSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, rmSync, statSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +43,8 @@ import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
 import { keepBody, privateInBody, prRemote, prTitle, restoreBody, retryPublish } from './publish.ts';
-import { agentClient, viewOf, cleanupSize, dirs, fmt, homeTagOf, insideTempRoot, liveTempDirs, resourcesText, SESSION_NAME, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL } from './gate.ts';
+import { agentClient, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
+import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
 import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
 import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, setReaders } from './docs.ts';
@@ -591,80 +592,36 @@ function ctx(db: DB): Ctx {
   };
 }
 
-/** Takes the tick lock, or reports the live process that holds it. */
-function acquireLock(): { release: () => void } | { heldBy: number } {
-  const lock = join(callboardHome(), 'tick.lock');
-  for (let i = 0; i < 2; i++) {
-    try {
-      const fd = openSync(lock, 'wx');
-      writeFileSync(fd, String(process.pid));
-      closeSync(fd);
-      break;
-    } catch {
-      const pid = Number(readFileSync(lock, 'utf8') || '0');
-      let alive = false;
-      try {
-        if (pid) process.kill(pid, 0);
-        alive = pid > 0;
-      } catch {
-        alive = false;
-      }
-      if (alive && pid !== process.pid) return { heldBy: pid };
-      rmSync(lock, { force: true });
-    }
-  }
-  // Removes the lock once, and only while it is still ours: a watcher may
-  // take it after a short hold (close) releases it.
-  let held = true;
-  const release = () => {
-    if (!held) return;
-    held = false;
-    process.removeListener('exit', release);
-    try {
-      if (Number(readFileSync(lock, 'utf8')) === process.pid) rmSync(lock, { force: true });
-    } catch {
-      /* already gone */
-    }
-  };
-  process.once('exit', release);
-  return { release };
+/** How long a command waits for the tick lock: a pass takes seconds. */
+const LOCK_WAIT_S = 30;
+
+/**
+ * Takes the tick lock for what, waiting for a pass (or another command) to
+ * let it go, and saying so when its holder has held it much longer than a
+ * pass takes.
+ */
+function tickLock(db: DB, what: string, say: (s: string) => void, onWait?: (h: Holder) => void): Lock {
+  return acquireWaiting(TICK_LOCK, what, LOCK_WAIT_S, { onWait, onStuck: (h) => say(`${stuckLine(h)} To ${stuckAction(h)}`), passes: () => passesOf(db) });
+}
+
+/** Why a command that needs the tick lock did not get it. */
+function notTaken(db: DB, h: Holder): string {
+  const s = stuck(h, passesOf(db));
+  return s ? `${stuckLine(s)} To ${stuckAction(s)}` : `${holderText(h)} still holds the tick lock after ${LOCK_WAIT_S}s; try again`;
 }
 
 /**
- * Takes the tick lock, waiting up to waitS seconds for its holder to let go:
- * a watcher restarted in place (tmux respawn-pane -k) starts while the old
- * one is still exiting.
+ * Brings hook events and session states up to date before close and its kin
+ * judge the sessions. It waits for a pass that is running; if the lock is
+ * not let go, it says so and the command goes on with what the last pass
+ * recorded.
  */
-function acquireLockWaiting(waitS: number, onWait: (pid: number) => void): ReturnType<typeof acquireLock> {
-  const end = nowMs() + waitS * 1000;
-  let told = false;
-  for (;;) {
-    const lock = acquireLock();
-    if (!('heldBy' in lock) || nowMs() >= end) return lock;
-    if (!told) onWait(lock.heldBy);
-    told = true;
-    sleepSync(500);
+function freshenSessions(c: Ctx, say: (s: string) => void = c.out): void {
+  const lock = tickLock(c.db, 'bringing sessions up to date', say);
+  if ('heldBy' in lock) {
+    say(`sessions not brought up to date first: ${holderText(lock.heldBy)} held the tick lock for ${LOCK_WAIT_S}s; going on with what the last pass recorded`);
+    return;
   }
-}
-
-function withLock<T>(fn: () => T): T {
-  const lock = acquireLock();
-  if ('heldBy' in lock) die(`another callboard process (pid ${lock.heldBy}) is reconciling`);
-  try {
-    return fn();
-  } finally {
-    lock.release();
-  }
-}
-
-/**
- * Brings hook events and session states up to date before close judges the
- * sessions. A running watcher holds the lock and does this every few seconds
- * itself, so close goes on without it.
- */
-function freshenSessions(c: Ctx): void {
-  const lock = acquireLock();
-  if ('heldBy' in lock) return;
   try {
     ingestSpool(c);
     reconcileLaunches(c);
@@ -3348,14 +3305,16 @@ export function main(argv: string[], given: CliIo = {}): void {
       for (const l of attempt(() => parkTask(c, t, { reason: a.values.reason, now: a.values.now, by: acting?.agent }))) say(l);
       if (acting) logDelegated(db, acting, `park of ${t.id}`, t.id);
       // Typed in now when the session is free, rather than on the watcher's next pass.
-      const lock = acquireLock();
-      if (!('heldBy' in lock)) {
-        try {
-          const now = q.task(db, t.id)!;
-          if (parkState(now)?.kind === 'parking') parkPass(c, now);
-        } finally {
-          lock.release();
-        }
+      const lock = tickLock(db, 'park', say);
+      if ('heldBy' in lock) {
+        say(`the park requests go in on the watcher's next pass: ${holderText(lock.heldBy)} held the tick lock for ${LOCK_WAIT_S}s`);
+        return;
+      }
+      try {
+        const now = q.task(db, t.id)!;
+        if (parkState(now)?.kind === 'parking') parkPass(c, now);
+      } finally {
+        lock.release();
       }
       return;
     }
@@ -3802,8 +3761,9 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (!text.trim()) die(`usage: say <participant> --as ${acting!.agent} "<text>" | --file F`);
       // Under the tick lock: no pass types into the session while say does.
-      const lock = acquireLockWaiting(30, (pid) => say(`waiting up to 30s for callboard process ${pid}, which holds the tick lock`));
-      if ('heldBy' in lock) die(`another callboard process (pid ${lock.heldBy}) holds the tick lock; try again`);
+      // A pass that is running finishes first; the watcher lets say in before its next one.
+      const lock = tickLock(db, 'callboard say', say, (h) => say(`waiting up to ${LOCK_WAIT_S}s for the tick lock, which ${holderText(h)} holds`));
+      if ('heldBy' in lock) die(`say: nothing was typed. ${notTaken(db, lock.heldBy)}`);
       let r: ReturnType<typeof sayInto>;
       try {
         ingestSpool(c);
@@ -3829,12 +3789,17 @@ export function main(argv: string[], given: CliIo = {}): void {
       say(`${p.id}: the hold your typing causes in the next 10 min is yours to release, with: callboard release ${p.id} --as ${acting!.agent}`);
       return;
     }
-    case 'tick':
-      withLock(() => {
+    case 'tick': {
+      const lock = tickLock(db, 'callboard tick', say);
+      if ('heldBy' in lock) die(`no pass ran. ${notTaken(db, lock.heldBy)}`);
+      try {
         tick(c);
         notifyPass(c);
-      });
+      } finally {
+        lock.release();
+      }
       return;
+    }
     case 'console': {
       const a = args(rest, { port: { type: 'string' }, client: { type: 'string' }, 'new-token': { type: 'boolean' } });
       const o = consoleOpts(db, a.values);
@@ -3854,9 +3819,22 @@ export function main(argv: string[], given: CliIo = {}): void {
       const ms = Number(a.values.interval ?? '3') * 1000;
       const o = a.values.console ? consoleOpts(db, a.values) : null;
       if (!(ms > 0)) die(`--interval is a number of seconds, not ${a.values.interval}`);
-      const lock = acquireLockWaiting(30, (pid) => say(`waiting up to 30s for callboard process ${pid}, which holds the tick lock, to exit`));
-      if ('heldBy' in lock) {
-        die(`another callboard process (pid ${lock.heldBy}) is still reconciling after 30s. If it is a watcher you meant to replace, stop it (kill ${lock.heldBy}) and run callboard watch again; if it is a watcher you want, leave it running`);
+      // One watcher at a time, for its whole life. A watcher restarted in
+      // place (tmux respawn-pane -k) starts while the old one is still exiting.
+      const watching = acquireWaiting(WATCH_LOCK, 'callboard watch', LOCK_WAIT_S, { onWait: (h) => say(watcherWaitLine(h, LOCK_WAIT_S)) });
+      if ('heldBy' in watching) die(watcherRefusal(watching.heldBy, LOCK_WAIT_S));
+      // A watcher from before per-pass locks takes no watcher lock: it holds
+      // the tick lock, without saying what for, for its whole life. Wait for
+      // it as for any watcher; an older command's hold lets go in seconds.
+      const end = nowMs() + LOCK_WAIT_S * 1000;
+      for (let told = false; olderHolder() && nowMs() < end; told = true) {
+        if (!told) say(`waiting up to ${LOCK_WAIT_S}s for callboard process ${olderHolder()?.pid}, a Callboard from before per-pass locks that holds the tick lock (its watcher holds it for its whole life), to exit`);
+        sleepSync(500);
+      }
+      const older = olderHolder();
+      if (older) {
+        watching.release();
+        die(`callboard process ${older.pid}, a Callboard from before per-pass locks, still holds the tick lock after ${LOCK_WAIT_S}s; it is most likely a watcher, which holds it for its whole life. If it is a watcher you meant to replace, stop it (kill ${older.pid}) and run callboard watch again; if it is a watcher you want, leave it running`);
       }
       setSetting(db, WATCH_INTERVAL, String(ms / 1000));
       logEvent(db, 'watch-started', `pid ${process.pid}, every ${ms / 1000}s`);
@@ -3870,9 +3848,22 @@ export function main(argv: string[], given: CliIo = {}): void {
             die(`console: ${(e as Error).message}`);
           }
         }
+        // The tick lock is held only while a pass runs, so say, park, close,
+        // and tick take it between passes; one that is waiting goes first.
         for (;;) {
-          tick(c);
-          notifyPass(c);
+          const release = await acquireForPass({
+            onStuck: (h) => {
+              say(`${stuckLine(h)} To ${stuckAction(h)}`);
+              logEvent(db, 'tick-lock', `held by ${holderText(h)}; no pass has run for ${Math.round((nowMs() - h.stuckSince) / 1000)}s; the watcher's passes wait`);
+            },
+            passes: () => passesOf(db),
+          });
+          try {
+            tick(c);
+            notifyPass(c);
+          } finally {
+            release();
+          }
           await sleep(ms);
         }
       })();
