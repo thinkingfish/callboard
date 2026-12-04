@@ -6,10 +6,11 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { openDb } from '../src/db.ts';
 import { moveFirst, testQueueView } from '../src/testqueue.ts';
+import { taskKey } from '../src/core/testqueue.ts';
 import { meminfo, pressureFile, ROOT, tempDir } from './helpers.ts';
 
 const alive = (pid: number) => {
@@ -99,7 +100,8 @@ function machine(t: TestContext, dir: string) {
  */
 function inherited(): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO']) delete env[k];
+  // A session's own task (CALLBOARD_TASK and the rest) is not the runners': a test names theirs.
+  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO', 'CALLBOARD_TASK', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_LAUNCH']) delete env[k];
   return env;
 }
 
@@ -395,6 +397,38 @@ test('a run moved to the head of the queue is admitted before earlier waiters, a
   assert.equal(q.runs().find((r) => r.pid === c.child.pid)?.first?.by, 'developer', 'the running run still says who moved it');
   c.release();
   await until('the second runs next: no waiter is stuck', () => b.testPid() !== null);
+});
+
+test('a task\'s request moves only the earliest of its runs waiting, started from its sessions; the run admitted spends it', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const home = resolve(dir, 'home'); // the runners' CALLBOARD_HOME
+  const ofTask = (role: string) => ({ ...env, CALLBOARD_TASK: 'demo.1', CALLBOARD_PARTICIPANT: `demo.1.${role}` });
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', env); // started by hand
+  await until('the second waits', () => /waiting for the machine/.test(b.stderr()));
+  const c = runner(t, dir, 'c', ofTask('author'));
+  await until('the third waits', () => /1 earlier run waiting first/.test(c.stderr()));
+  const d = runner(t, dir, 'd', ofTask('reviewer'));
+  await until('the fourth waits', () => /2 earlier runs waiting first/.test(d.stderr()));
+  // As callboard tests first demo.1 writes it while no run of demo.1 waits.
+  const file = join(dir, `callboard-test-first-${taskKey(home, 'demo.1')}.json`);
+  writeFileSync(`${file}.tmp`, JSON.stringify({ at: Date.now(), by: 'developer', task: 'demo.1', home }));
+  renameSync(`${file}.tmp`, file);
+  await until('the author\'s run says it was moved', () => /moved to the head of the queue by the developer/.test(c.stderr()));
+  const q = queueOf(t, dir);
+  assert.deepEqual(q.runs().filter((r) => r.state === 'waiting').map((r) => [r.pid, r.ahead, r.first?.task ?? null]),
+    [[c.child.pid, 0, 'demo.1'], [b.child.pid, 1, null], [d.child.pid, 2, null]], 'the reviewer\'s run keeps its place');
+  await until('the reviewer\'s run counts two ahead', () => q.runs().find((r) => r.pid === d.child.pid)?.why?.includes('2 earlier runs waiting first') === true);
+  a.release();
+  await until('the author\'s run starts', () => c.testPid() !== null);
+  assert.match(logLines(dir).filter((l) => / admitted /.test(l)).at(-1)!, new RegExp(` admitted pid=${c.child.pid} .* first=developer$`));
+  assert.ok(!existsSync(file), 'the request is spent');
+  c.release();
+  await until('the run started by hand goes next, not the reviewer\'s', () => b.testPid() !== null);
+  assert.equal(d.testPid(), null);
+  assert.match(logLines(dir).filter((l) => / admitted /.test(l)).at(-1)!, new RegExp(` admitted pid=${b.child.pid} .* passed=0$`));
 });
 
 test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them, and ahead of the third', async (t) => {

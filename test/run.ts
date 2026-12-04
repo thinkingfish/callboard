@@ -44,7 +44,7 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
-import { admit, announce, E2E_RUNS, gone, runCost } from './admission.ts';
+import { admit, announce, E2E_RUNS, gone, runCost, runSession } from './admission.ts';
 import { sweepRun } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -177,7 +177,8 @@ function orphaned(root: string): boolean {
   return gone(pid);
 }
 
-// What callboard tests shows of this run: the directory it tests, which maps it to a task's worktree, and its commit.
+// What callboard tests shows of this run: the directory it tests, which maps it to a task's worktree; the Callboard session it was
+// started from, which a request for a task's next run matches; and its commit.
 const shown = (() => {
   const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: PROJECT, encoding: 'utf8' });
   let cwd = PROJECT;
@@ -186,7 +187,7 @@ const shown = (() => {
   } catch {
     /* as given */
   }
-  return { cwd, commit: commit.status === 0 ? commit.stdout.trim() : null, named: QUICK ? named.length : named.filter((a) => !a.startsWith('-')).length };
+  return { cwd, session: runSession(), commit: commit.status === 0 ? commit.stdout.trim() : null, named: QUICK ? named.length : named.filter((a) => !a.startsWith('-')).length };
 })();
 const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown });
 // A quick check never waits, but says it runs, so callboard tests lists it outside the queue.

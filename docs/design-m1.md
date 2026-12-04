@@ -1462,7 +1462,7 @@ Each kind names the items it covers and the actions it allows:
 | `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
 | `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose client is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--client` delegation |
-| `tests` | no attention item | `tests first <task>\|<pid> [--undo]` for a test run of a task the delegation covers: a waiting run, by pid, that tests one of the task's worktrees, or the task's next run. A run of no task stays the developer's to move (see "Test queue view") |
+| `tests` | no attention item | `tests first <task>\|<pid> [--undo]` for a test run of a task the delegation covers: a waiting run of the task, by pid (started from one of its sessions, or testing a worktree it owns), or the task's next run. A run of no task stays the developer's to move (see "Test queue view") |
 
 A launch the developer started, or one from before Callboard recorded
 who started it, stays the developer's to retry and to abandon: `retry:
@@ -3347,8 +3347,11 @@ run's use as its own.
 together from the log (no waiting runs in it), `pgrep` (no task), and
 `uptime`, while a waiting run said why only in its own output. Each run
 now announces itself under `$XDG_RUNTIME_DIR`. A waiting run's ticket
-also carries the directory it tests (a real path), its commit, its cost,
-how many files it names, and `format: 2`; at every check the waiter
+also carries the directory it tests (a real path), the Callboard session
+it was started from (`CALLBOARD_TASK`, `CALLBOARD_PARTICIPANT`, and
+`CALLBOARD_HOME`, which every session Callboard launches carries; none
+for a run started by hand), its commit, its cost, how many files it
+names, and `format: 2`; at every check the waiter
 writes why it waits to `callboard-test-wait-<pid>.why`, which goes with
 its ticket. A run's lock file carries the same, its arrival, and who
 moved it first. A quick check holds `callboard-test-quick-<pid>.lock`
@@ -3360,14 +3363,19 @@ as admission judges it, not by its pid: a session in a sandbox with a pid
 namespace of its own cannot see the runner's pid, but it can test the
 lock. It tests the locks under the admission lock, which a run holds
 while it makes and locks its ticket or run lock, so it never meets a file
-between the two; without flock, or with that lock busy for 2 s, the pid
-stands in. It lists the runs in progress, those waiting in the order they
-will start, and the quick checks outside the queue, each with its task or
+between the two. It opens every file read-only, the admission lock
+included, and makes none: a sandboxed session may see the directory
+read-only. With the admission lock busy for 2 s, or not made yet, it
+tests the locks all the same, and can miss only a run registering at
+that moment; only without flock does the pid stand in. It lists the runs
+in progress, those waiting in queue order, and the quick checks outside
+the queue, each with its task or
 its directory, full suite or files named, its commit, how long it has
-waited or run, and why it waits. A run's task is the one that owns its
+waited or run, and why it waits. A run's task is its session's, when
+the session is of this Callboard home; else the one that owns its
 directory: of the tasks that used one worktree (reused on a later
-branch), an open one, then the latest. Each waiting run says where it
-stands as admission counts it (the same `placeOf`): next, once the
+branch), an open one, then the latest. The waiting runs are numbered in
+queue order, and each says when it can start, as admission counts it (the same `placeOf`): next, once the
 machine has room; next, once an end-to-end place frees; or after how
 many runs; and a unit-only run that goes ahead of runs the end-to-end
 limit holds says so. A run in progress shows about how long it has left:
@@ -3386,12 +3394,18 @@ in a test queue pane in the agents view.
 task's next run, to the head of the queue ("having the ability to get to
 the head of the test queue is valuable", 2026-12-03). It writes a
 request beside the tickets, `callboard-test-first-pid-<pid>.json` or
-`callboard-test-first-task-<task>.json` (with the task's worktrees),
-whole, with a rename; it never edits a ticket, whose arrival each waiter
+`callboard-test-first-task-<home tag>-<task>.json` (with the task and
+its home), whole, with a rename; it never edits a ticket, whose arrival each waiter
 keeps in memory. It reads the queue and writes the request under the
 admission lock, so no run is admitted between the two, and a check never
-removes a request on an older reading. A task names only the worktrees
-it owns now. Every waiter reads every request at each check, under the
+removes a request on an older reading. A task with a run waiting moves
+that run by pid. A task with none gets a request for its next run, which
+only a run started from one of its own sessions takes: not a run started
+by hand in its worktree, nor a run of a task that took the worktree over
+since, which a request bound to the directory would have moved. A
+request moves one run: a task's request moves the earliest of the task's
+waiting runs, so of an author's and a reviewer's run waiting together,
+the reviewer's keeps its place. Every waiter reads every request at each check, under the
 admission lock, and orders the waiters by one rule
 (`src/core/testqueue.ts`, `inOrder`): a run moved first goes before
 every run that was not, of two the one moved later goes first, and
@@ -3403,8 +3417,8 @@ the runs within its segment; `tests first` then says the run moved up
 to a place behind it rather than to the head. Every waiter, old or new,
 counts ahead of it the runs listed before it, so no two wait on each
 other. A run moved first still waits for room on the machine. The
-admitted run removes the requests that named it, so a task's request
-moves only its next run; one that no run took within a day, or a pid's
+admitted run removes the requests that moved it, and no other: no run
+moves when another is admitted. A task's request that no run took within a day, or a pid's
 whose run no longer waits, is ignored and removed. `--undo` with a pid
 takes back whatever moved that run, its task's request for its next run
 included. The admitted log line ends with `first=<who>` for a run a

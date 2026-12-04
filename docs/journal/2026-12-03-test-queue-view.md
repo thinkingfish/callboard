@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2026-12-03
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # Show the test queue, and move a run to its head
@@ -61,17 +61,19 @@ rev-parse HEAD` at start) instead, and the view shows it for every run.
 
 - **Order as requests, not edited tickets.** `callboard tests first`
   writes `callboard-test-first-pid-<pid>.json` (a waiting run) or
-  `callboard-test-first-task-<task>.json` (a task's next run, with the
-  task's worktrees), each written whole with a rename. Every waiter reads
+  `callboard-test-first-task-<home tag>-<task>.json` (a task's next run,
+  with the task and its Callboard home), each written whole with a
+  rename. Every waiter reads
   every request at each check, under the admission lock, and orders the
   waiters with `goesBefore` (`src/core/testqueue.ts`): a run moved first
   goes before every run that was not; of two moved first, the one moved
   later goes first; otherwise arrival. The brief suggested a field in the
   tickets. A separate file serves both cases, including a task with no
   run waiting yet, and never rewrites a file another waiter holds locked.
-  The admitted run removes the requests that named it, so a task's
-  request moves only its next run. A task's request no run took within a
-  day is ignored and swept.
+  A request moves one run: a task's moves the earliest of its waiting
+  runs that one of its sessions started. The admitted run removes the
+  requests that moved it, and no other run moves. A task's request no run
+  took within a day is ignored and swept.
 - **No deadlock with older runners.** A ticket carries `format: 2` when
   its runner reads requests. A ticket without it, from a branch that has
   not merged this change, is never moved, so a runner that orders by
@@ -79,7 +81,9 @@ rev-parse HEAD` at start) instead, and the view shows it for every run.
   checks 300 seeded queues: exactly one waiter sees itself at the head,
   and it is the one `callboard tests` lists first.
 - **What a run announces.** The ticket adds the directory the run tests
-  (a real path), its commit, cost, and how many files it names. A waiter
+  (a real path), the Callboard session it was started from (task,
+  participant, and home, from the environment every launched session
+  has), its commit, cost, and how many files it names. A waiter
   writes why it waits to `callboard-test-wait-<pid>.why` at every check;
   it goes with the ticket. The run lock adds the same fields, its
   arrival, and who moved it first. A quick check holds
@@ -88,8 +92,8 @@ rev-parse HEAD` at start) instead, and the view shows it for every run.
   gains `first=<by>` when a request moved the run.
 - **Reading.** `src/testqueue.ts` reads the files and changes nothing; an
   entry whose pid is gone is left out at once, and the next admission
-  check removes its file. A run maps to a task when its directory is a
-  participant's worktree. Time left is the median `took=` of the last
+  check removes its file. A run maps to its session's task, else to the
+  task that owns the worktree it tests. Time left is the median `took=` of the last
   five finished runs of the same cost, less the time run so far. A new
   full run's wait is modeled on the end-to-end limit alone: the runs in
   progress free their places as they end, and each waiter with
@@ -151,6 +155,46 @@ The reviewer (round 1, at `786d856`) found eight problems, all fixed:
 8. A request file holding JSON `null` threw in every admission check and
    board. It is now no request; tickets and run locks holding `null` are
    treated as empty too.
+
+### Review round 3
+
+The reviewer (round 3, at `d943e45`) confirmed round 1's findings 3, 5,
+6, 7, and 8, and found six problems, all fixed:
+
+1. A task's request made while no run of it waited still matched by
+   directory. If the task closed and another client's task took over the
+   worktree, the other task's run took the request. Directory ownership
+   can change after a request is written, and the runner cannot read the
+   database to check it. So the task's identity now comes from the run
+   itself: every session Callboard launches carries `CALLBOARD_TASK` and
+   `CALLBOARD_HOME`, and the runner records them in its ticket. A task's
+   request matches only those, so a run started by hand in the worktree,
+   or by another home's task of the same ID, takes nothing. A run already
+   waiting is still moved by pid, judged by the view's mapping at the
+   moment of the move.
+2. The reader opened the admission lock to append, which a read-only
+   sandbox refuses (`EROFS`). It then fell back to pids, which that
+   sandbox cannot see, so the queue looked empty. Every read now opens
+   read-only, an empty queue gets no lock file, and the held flocks decide
+   whether a run is alive even when the gate is busy or missing.
+3. One task request credited every waiting run of the task, so the list
+   showed the reviewer's run ahead of an earlier waiter, and that changed
+   as soon as the author's run spent the request. A request now credits
+   one run, the task's earliest waiting (`credits`), and admission spends
+   exactly the requests that moved the admitted run. The seeded test now
+   checks, for every queue, that admitting any run leaves the rest in
+   the order they had.
+4. The list was labeled "in the order they start", but a unit-only run
+   listed second can start before a held full run listed first. The
+   numbers are now labeled queue order, and each line says when it can
+   start.
+5. Two estimate tests read the caller's `CALLBOARD_TEST_E2E_RUNS`. They
+   now set or clear it for the test and restore it afterward.
+6. The seeded generator multiplied past 2^53 and lost its low bits: of
+   500 queues, one had a request and none reordered. It is now mulberry32
+   in 32-bit integers, and the test asserts how many queues a request
+   reordered (223 of 500), how many of those include an older runner's
+   waiter (135), and how many a task's request moved (107).
 
 ## Deferred or Reopen Items
 

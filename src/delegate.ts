@@ -633,7 +633,7 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       if (/^\d+$/.test(ref)) {
         const r = waitingRunTask(db, Number(ref));
         if (!r.found) return { refuse: `tests first: no test run with pid ${ref} is waiting; callboard tests lists those that are` };
-        if (!r.task) return none(`the run with pid ${ref} tests no task's worktree, so moving it stays the developer's`);
+        if (!r.task) return none(`the run with pid ${ref} belongs to no task (no session of one started it, and it tests no task's worktree), so moving it stays the developer's`);
         task = r.task;
       } else if (!taskScope(db, ref)) return { refuse: `tests first: no task ${ref}` };
       if (!mine('tests', task)) return none(`${agent} holds no tests delegation for ${task}`);

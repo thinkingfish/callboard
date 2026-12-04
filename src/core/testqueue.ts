@@ -10,8 +10,13 @@
 // (callboard-test-first-<key>.json), never by editing a ticket: each waiter
 // keeps its own arrival in memory, and every waiter reads every request, so
 // all of them agree on the order. A request names a waiting run by pid, or
-// a task's next run by the task's worktrees. A run that goes first still
-// waits for room on the machine; it only goes ahead of earlier waiters.
+// a task's next run by the task: a run started from one of the task's
+// sessions, which records the task (CALLBOARD_TASK) and its Callboard home
+// in its ticket. A worktree another task takes over never inherits a
+// request: the task is the session's, not the directory's. Each request
+// moves one run: a task's moves the earliest of its waiting runs. A run
+// that goes first still waits for room on the machine; it only goes ahead
+// of earlier waiters.
 //
 // A runner from before this order (a ticket without ORDER_FORMAT) counts
 // as ahead of it exactly the waiters that arrived before it. So no move
@@ -38,9 +43,17 @@ export interface FirstRequest {
   by: string;
   /** A waiting run, by pid. */
   pid?: number;
-  /** A task's next run: the task, and its worktrees (real paths), one of which the run's directory must be. */
+  /** A task's next run: the task, and the Callboard home it is a task of (a resolved path). */
   task?: string;
-  dirs?: string[];
+  home?: string;
+}
+
+/** The Callboard session a run was started from, as its runner read it from CALLBOARD_TASK, CALLBOARD_HOME, and CALLBOARD_PARTICIPANT. */
+export interface RunSession {
+  task: string;
+  /** The Callboard home, a resolved path. */
+  home: string;
+  participant: string | null;
 }
 
 /** What the order reads of a waiter. */
@@ -51,6 +64,8 @@ export interface Placed {
   format?: number;
   /** The directory the run tests (real path). */
   cwd?: string | null;
+  /** The session it was started from; absent when it was started by hand. */
+  session?: RunSession | null;
   /** Whether it has end-to-end files; absent on a ticket of unknown kind, which no run passes. */
   e2e?: boolean;
   /** The end-to-end limit it waits under (CALLBOARD_TEST_E2E_RUNS); present with e2e. */
@@ -62,23 +77,55 @@ export function live(r: FirstRequest, now: number): boolean {
   return r.pid !== undefined || now - r.at < FIRST_TTL_MS;
 }
 
-/** The request that moves this waiter first, the latest of those that name it; null when none does or its runner does not read requests. */
-export function firstFor(w: Placed, requests: readonly FirstRequest[], now: number): FirstRequest | null {
-  if ((w.format ?? 0) < ORDER_FORMAT) return null;
-  let best: FirstRequest | null = null;
-  for (const r of requests) {
-    if (!live(r, now)) continue;
-    const hit = r.pid !== undefined ? r.pid === w.pid : !!w.cwd && !!r.dirs?.includes(w.cwd);
-    if (hit && (!best || r.at > best.at)) best = r;
-  }
-  return best;
-}
-
 /** Whether waiter a arrived before b; the pid breaks a tie. */
 export const arrivedBefore = (a: Placed, b: Placed) => a.arrived < b.arrived || (a.arrived === b.arrived && a.pid < b.pid);
 
 /** Whether a waiter's runner predates the order: it never reads a request. */
 export const older = (w: Placed) => (w.format ?? 0) < ORDER_FORMAT;
+
+/** The file key of a request for a task's next run: the task, and a tag of its home, so two homes' tasks of one ID never share a file. */
+export function taskKey(home: string, task: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < home.length; i++) h = Math.imul(h ^ home.charCodeAt(i), 0x01000193) >>> 0;
+  return `task-${h.toString(16).padStart(8, '0')}-${task}`;
+}
+
+/** Whether a run was started from a session of this request's task. */
+const ofTask = (r: FirstRequest, w: Placed) => !!w.session && w.session.task === r.task && w.session.home === r.home;
+
+/**
+ * The requests in force that move each waiter first, the latest first. A
+ * pid request moves its run. A task's request moves one run: the earliest
+ * to arrive of the task's waiting runs, so the task's other runs keep their
+ * places, and the run admitted with it spends it. An older runner's waiter
+ * is never moved.
+ */
+export function credits(ws: readonly Placed[], requests: readonly FirstRequest[], now: number): Map<number, FirstRequest[]> {
+  const out = new Map<number, FirstRequest[]>();
+  const add = (pid: number, r: FirstRequest) => out.set(pid, [...(out.get(pid) ?? []), r]);
+  const movable = ws.filter((w) => !older(w));
+  for (const r of requests) {
+    if (!live(r, now)) continue;
+    if (r.pid !== undefined) {
+      if (movable.some((w) => w.pid === r.pid)) add(r.pid, r);
+      continue;
+    }
+    const next = movable.filter((w) => ofTask(r, w)).sort((a, b) => (arrivedBefore(a, b) ? -1 : 1))[0];
+    if (next) add(next.pid, r);
+  }
+  for (const rs of out.values()) rs.sort((a, b) => b.at - a.at);
+  return out;
+}
+
+/** The requests that move waiter `w`, of the waiters `ws`, the latest first: the first one is what moved it. */
+export function requestsFor(w: Placed, ws: readonly Placed[], requests: readonly FirstRequest[], now: number): FirstRequest[] {
+  return credits([...ws.filter((x) => x.pid !== w.pid), w], requests, now).get(w.pid) ?? [];
+}
+
+/** The request that moves waiter `w` first, the latest of those that move it; null when none does or its runner does not read requests. */
+export function firstFor(w: Placed, ws: readonly Placed[], requests: readonly FirstRequest[], now: number): FirstRequest | null {
+  return requestsFor(w, ws, requests, now)[0] ?? null;
+}
 
 /**
  * The waiters in the order they go: a total order every waiter computes
@@ -89,9 +136,10 @@ export const older = (w: Placed) => (w.format ?? 0) < ORDER_FORMAT;
  */
 export function inOrder<T extends Placed>(ws: readonly T[], requests: readonly FirstRequest[], now: number): T[] {
   const olds = ws.filter(older);
+  const moved = credits(ws, requests, now);
   const key = (w: T): number[] => {
     const segment = olds.filter((o) => o.pid === w.pid || arrivedBefore(o, w)).length;
-    const f = firstFor(w, requests, now);
+    const f = moved.get(w.pid)?.[0];
     return [segment, older(w) ? 0 : 1, f ? 0 : 1, f ? -f.at : 0, w.arrived, w.pid];
   };
   const keys = new Map(ws.map((w) => [w, key(w)]));
@@ -137,8 +185,9 @@ export function parseRequest(key: string, text: string): FirstRequest | null {
     const pid = Number(key.slice(4));
     return pid > 0 ? { key, at: Number(r.at), by: r.by, pid } : null;
   }
-  const dirs = Array.isArray(r.dirs) ? r.dirs.filter((d): d is string => typeof d === 'string') : [];
-  return { key, at: Number(r.at), by: r.by, task: typeof r.task === 'string' ? r.task : key.slice(5), dirs };
+  // A task's request names its task and home: one without them could move any run.
+  if (typeof r.task !== 'string' || !r.task || typeof r.home !== 'string' || !r.home) return null;
+  return { key, at: Number(r.at), by: r.by, task: r.task, home: r.home };
 }
 
 // ---------------------------------------------------------------- estimates

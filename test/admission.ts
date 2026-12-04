@@ -48,9 +48,12 @@
 //   (callboard-test-first-<key>.json; src/core/testqueue.ts holds the
 //   order). Every waiter reads every request, its own included, under the
 //   admission lock, so all of them agree on who is first; a run moved first
-//   still waits for room on the machine. The run a request moved takes it
-//   away when it is admitted. A ticket carries ORDER_FORMAT, its directory,
-//   commit, cost, and how many files it names, for callboard tests, and the
+//   still waits for room on the machine. A request moves one run: a pid's,
+//   or a task's earliest waiting run started from one of its sessions (the
+//   ticket's session: CALLBOARD_TASK and CALLBOARD_HOME). The run takes away
+//   the requests that moved it when it is admitted. A ticket carries
+//   ORDER_FORMAT, its directory, session, commit, cost, and how many files
+//   it names, for callboard tests, and the
 //   waiter writes why it waits to callboard-test-wait-<pid>.why at each
 //   check. A ticket without ORDER_FORMAT, an older runner's, is never moved.
 //   One exception: a run of unit files only goes ahead of an earlier run
@@ -78,10 +81,10 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { formatBytes, parseBytes, resolvePrefs, valueOf, type PrefRow } from '../src/core/prefs.ts';
-import { arrivedBefore, DEFAULT_E2E_RUNS, FIRST_FILE, firstFor, live, ORDER_FORMAT, parseRequest, placeOf, type FirstRequest } from '../src/core/testqueue.ts';
+import { arrivedBefore, DEFAULT_E2E_RUNS, FIRST_FILE, live, ORDER_FORMAT, parseRequest, placeOf, requestsFor, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
 import { dbPath } from '../src/paths.ts';
 import { procPaths, readCpu, readDisks, readMemory, type CpuTimes } from '../src/resources.ts';
 
@@ -495,7 +498,7 @@ export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean)
  * commit, and files, so callboard tests lists it, outside the queue.
  * Returns what removes it.
  */
-export async function announce(lockDir: string, what: { cwd: string; commit: string | null; named: number; e2e: boolean }): Promise<() => void> {
+export async function announce(lockDir: string, what: { cwd: string; commit: string | null; named: number; e2e: boolean; session?: RunSession | null }): Promise<() => void> {
   if (!hasFlock()) return () => {};
   const file = join(lockDir, `callboard-test-quick-${process.pid}.lock`);
   const h = await hold(file, false);
@@ -552,6 +555,28 @@ export interface Waiter {
   format?: number;
   /** The directory it tests, a real path; absent on an older runner's ticket. */
   cwd?: string;
+  /** The Callboard session it was started from; absent when started by hand, or on an older runner's ticket. */
+  session?: RunSession;
+}
+
+/**
+ * The Callboard session this run was started from: a session Callboard
+ * launched carries its task, home, and participant in the environment. Null
+ * for a run started by hand. A request for a task's next run moves only a
+ * run whose session is the task's.
+ */
+export function runSession(env: NodeJS.ProcessEnv = process.env): RunSession | null {
+  const task = env['CALLBOARD_TASK'];
+  const home = env['CALLBOARD_HOME'];
+  return task && home ? { task, home: resolve(home), participant: env['CALLBOARD_PARTICIPANT'] || null } : null;
+}
+
+/** A ticket's session, when it names a task and a home. */
+function sessionOf(v: unknown): RunSession | null {
+  if (!v || typeof v !== 'object') return null;
+  const x = v as Record<string, unknown>;
+  if (typeof x['task'] !== 'string' || !x['task'] || typeof x['home'] !== 'string' || !x['home']) return null;
+  return { task: x['task'], home: x['home'], participant: typeof x['participant'] === 'string' ? x['participant'] : null };
 }
 
 /**
@@ -581,7 +606,8 @@ export function waiters(lockDir: string, sweep: boolean): Waiter[] {
     // A locked ticket without a pid and an arrival is no place in line: never let it hold anyone.
     if (!(Number(w.pid) > 0 && Number(w.arrived) > 0)) continue;
     const kind = typeof w.e2e === 'boolean' && Number(w.e2eRuns) > 0 ? { e2e: w.e2e, e2eRuns: Number(w.e2eRuns) } : {};
-    const order = Number(w.format) >= ORDER_FORMAT ? { format: Number(w.format), ...(typeof w.cwd === 'string' ? { cwd: w.cwd } : {}) } : {};
+    const session = sessionOf(w.session);
+    const order = Number(w.format) >= ORDER_FORMAT ? { format: Number(w.format), ...(typeof w.cwd === 'string' ? { cwd: w.cwd } : {}), ...(session ? { session } : {}) } : {};
     out.push({ pid: Number(w.pid), arrived: Number(w.arrived), ...kind, ...order });
   }
   return out;
@@ -730,6 +756,8 @@ export interface AdmitOptions {
   cwd?: string;
   commit?: string | null;
   named?: number;
+  /** The Callboard session it was started from (runSession), which a request for a task's next run matches. */
+  session?: RunSession | null;
 }
 
 export interface Admission {
@@ -748,7 +776,7 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
   const asked = Date.now();
   // A ticket marks this run's place in line until it is admitted, held like
   // a run's lock, so a waiter that dies leaves a ticket the others skip.
-  const me: Waiter = { pid: process.pid, arrived: asked, e2e: o.e2e, e2eRuns: o.e2eRuns, format: ORDER_FORMAT, ...(o.cwd ? { cwd: o.cwd } : {}) };
+  const me: Waiter = { pid: process.pid, arrived: asked, e2e: o.e2e, e2eRuns: o.e2eRuns, format: ORDER_FORMAT, ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.session ? { session: o.session } : {}) };
   const shown = { commit: o.commit ?? null, cost: o.cost, named: o.named ?? 0 };
   const ticketFile = join(o.lockDir, `callboard-test-wait-${process.pid}.ticket`);
   // Registered under the admission lock, as a run's lock file is: a check
@@ -786,6 +814,7 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
     }
     let v: Verdict;
     let first: FirstRequest | null = null;
+    let spent: FirstRequest[] = [];
     try {
       const now = takeSample();
       const u = usage(sampled, now);
@@ -795,13 +824,14 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
       othersBefore = others.length;
       const ws = waiters(o.lockDir, true);
       const requests = firstRequests(o.lockDir, true, now.at, new Set([...ws.map((w) => w.pid), process.pid]));
-      first = firstFor(me, requests, now.at);
+      spent = requestsFor(me, ws, requests, now.at);
+      first = spent[0] ?? null;
       const line = queue(me, ws, others, requests, now.at);
       v = judge(u, others, footprint, { ...rules, cap: capFor(o.slots, u.cores, footprint.cpu) }, now.at, line.ahead, o.e2e, line.passing);
       if (v.ok) {
         const file = join(o.lockDir, `callboard-test-run-${process.pid}.lock`);
         const moved = first ? { first: { by: first.by, at: first.at, ...(first.task ? { task: first.task } : {}) } } : {};
-        writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, footprint, e2e: o.e2e, e2eRuns: o.e2eRuns, arrived: asked, ...(o.cwd ? { cwd: o.cwd } : {}), ...shown, ...moved }));
+        writeFileSync(file, JSON.stringify({ pid: process.pid, started: now.at, footprint, e2e: o.e2e, e2eRuns: o.e2eRuns, arrived: asked, ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.session ? { session: o.session } : {}), ...shown, ...moved }));
         let mine = await hold(file, false);
         const ours = new Set(others.filter((x) => x.e2e !== false && x.pid > 0).map((x) => x.pid));
         const slots = mine && o.e2e ? await holdSlots(o.lockDir, ours) : [];
@@ -814,8 +844,8 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
         }
         if (mine) {
           leaveLine(); // its run lock is held, so it is never in neither
-          // The requests that moved it are spent: a task's goes to its next run only.
-          for (const r of requests) if (r.pid === process.pid || (r.dirs && o.cwd && r.dirs.includes(o.cwd))) rmSync(join(o.lockDir, `callboard-test-first-${r.key}.json`), { force: true });
+          // The requests that moved it are spent: a task's moves its next run only. Another run of the task keeps its own.
+          for (const r of spent) rmSync(join(o.lockDir, `callboard-test-first-${r.key}.json`), { force: true });
           const waited = now.at - asked;
           append(o.lockDir, [
             'admitted', `pid=${process.pid}`, `cpu=${known(u.cpu, (n) => n.toFixed(1))}/${u.cores}`, `disk=${known(u.disk, (n) => `${u.device}:${n.toFixed(0)}%`)}`,
