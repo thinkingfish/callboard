@@ -40,17 +40,20 @@ Which kind went where:
 
 | Section | Kinds |
 | --- | --- |
-| PR bodies to approve | `decision` whose question has kind `pr-body` |
+| PR bodies to approve | `decision` whose question has kind `pr-body`, `pr-body-edited` |
 | Questions for you | other `decision`, `derive`, `hold-*` (no verdict, round cap, missing role), `behavior-change`, `skills`, `docs-scope`, `permission`, `private-name`, `pr-review`, `pr-closed`, and any kind not named |
 | Finished work to read | `converged`, `finished`, `no-go`, `merged` |
-| Something looks wrong | `watcher`, `stopped`, `idle`, `signal-rejected`, `launch-*`, `profile`, `handoff-*`, `advisor-waiting`, `advisor-full`, `session-ended`, `submission-warning`, `round-changed`, `close-left`, `memory`, `waiting: memory`, `pr-watch`, `writer-failed`, `writer-repo`, `writer-waiting` |
+| Something looks wrong | `watcher`, `stopped`, `idle`, `signal-rejected`, `launch-*`, `profile`, `handoff-*`, `advisor-waiting`, `advisor-full`, `session-ended`, `submission-warning`, `round-changed`, `close-left`, `memory`, `waiting: memory`, `pr-watch`, `writer-failed`, `writer-repo`, `writer-waiting`, `publish` |
 | Housekeeping | `cleanup`, `typed`, `relay`, `ready`, `parked` |
 
 Judgment calls: `pr-review` and `pr-closed` ask the developer to decide
 what happens next, so they are questions. `round-changed` says what the
 next agent reads may differ from what was seen, so it looks wrong. `relay`,
 `typed`, `ready`, and `parked` are routine steps of delivery, a hold, the
-queue, and parking, so they are housekeeping. A new kind lands under
+queue, and parking, so they are housekeeping. Two kinds arrived from main after review
+(#71): `publish`, Callboard failing to push or open a PR, looks wrong;
+`pr-body-edited`, a PR body edited on GitHub, asks which body stands
+(`callboard pr restore` or `pr keep`), so it goes with the PR bodies. A new kind lands under
 questions until placed; `test/attention-sections.test.ts` scans `src/` for
 the kinds attention makes and fails on one it does not place.
 
