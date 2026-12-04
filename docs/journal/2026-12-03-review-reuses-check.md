@@ -27,7 +27,13 @@ These were written after implementation started.
    whose check failed, ran on a dirty tree, or is missing tells it to run
    the check.
 4. A check on a dirty tree does not count.
-5. The check before a merge does not change.
+5. The check before a merge does not change. Replaced on 2026-12-03
+   (below): the merge may reuse a passing record on the PR's exact head
+   when that head contains current main.
+6. Added on 2026-12-03, on the developer's decision that rounds before
+   convergence skip the full suite: the reviewer records the full check
+   on the commit it converges on, each run says who ran it, and `status`
+   shows whether the lead's check before merging can reuse it.
 
 The cost claim, one full run saved per review round, is not measured here.
 It needs the test queue's log for a period after this ships.
@@ -35,9 +41,10 @@ It needs the test queue's log for a period after this ships.
 ## Scope
 
 In scope are the `check` signal, its records, `submit`'s output, the
-first-review, re-review, and catch-up requests, the author's briefing and
-findings prompt, the lane bind for the records, AGENTS.md, and the design
-notes. Out of scope: showing checks in `status` or the console, and
+first-review, re-review, and catch-up requests, the author's briefing,
+the lane bind for the records, AGENTS.md, and the design
+notes, and `status`'s `Check` line for the merge. Out of scope: showing
+checks in the console, and
 rewriting a handoff whose check finishes after the handoff was composed.
 
 ## Evidence
@@ -73,9 +80,11 @@ rewriting a handoff whose check finishes after the handoff was composed.
   (`submitCheckLine`). The submission's event records it. The review
   request carries a line from `reviewCheckLine`. When the repository
   declares no command and nothing is recorded, the request says nothing,
-  as before. The author's briefing and the findings prompt name
-  `callboard check` only when the repository declares a command
-  (`TaskCtx.check`, read at the branch tip or the base).
+  as before. The author's briefing names `callboard check` only when the
+  repository declares a command (`TaskCtx.check`, read at the branch tip
+  or the base). The findings prompt named it too, until the developer's
+  2026-12-03 decision left when an author runs the full check to
+  callboard.101.
 - **Harness sandboxes.** Review round 1 found that Codex's workspace-write
   sandbox makes the common git directory read-only, so a Codex session
   could not record a check. The launch now names the records directory as
@@ -95,13 +104,28 @@ rewriting a handoff whose check finishes after the handoff was composed.
   command at the branch tip while it read the record at the submitted
   commit. Both now read the submitted commit. Makefiles follow GNU make's
   order, and `check` counts in a list of targets (`ruleTargets`).
+- **The reviewer's check, and the merge's.** The developer decided on
+  2026-12-03, relayed by the lead, that rounds before convergence do not
+  run the full suite. The full check runs once on the commit that
+  converges: the reviewer runs it before signing `--verdict converged`,
+  and the lead before merging. So the review request now tells a reviewer
+  whose commit has no passing record to run targeted tests while it has
+  findings, and to record the full check with `callboard check` before it
+  converges. `describeRun` names who ran a check. `mergeCheck`
+  (`src/check.ts`) gives `status` a `Check` line for the open PR's head,
+  or the branch tip. It says the check before merging can reuse a passing
+  clean record only when that record is for that exact head and the head
+  contains `origin/<base>` (or the local base when there is no remote
+  ref). The round rules themselves are callboard.101's to write in
+  AGENTS.md; this change states only how a check is recorded and when a
+  merge can reuse it.
 - **Trust.** A record is what a session wrote, like a submission. The
   request shows what ran and where the log is, and tells the reviewer to
   rerun the full suite when it doubts the result and to say why.
 - **Timing.** The request is composed when its handoff is created, the
   pass after the submission or the author's round. A check that finishes
-  later is not in it. The briefing and the findings prompt tell the author
-  to run the check first.
+  later is not in it. A reviewer's own check, run before it converges,
+  needs no request: the reviewer has just seen the result.
 
 ## Outcome
 
@@ -114,7 +138,10 @@ records, `submit`, and the composed request).
 - A handoff composed before its commit's check finished keeps saying no
   check is recorded. Recompose pending review handoffs when a check lands,
   if authors turn out to submit before their checks finish.
-- `status` and the console do not show checks.
+- The console does not show checks.
+- Callboard does not hold a `--verdict converged` round that has no passing
+  record for its commit; the review request asks for one. Hold it if
+  reviewers converge without recording.
 
 ## Appendix: Skills Invoked
 

@@ -99,10 +99,10 @@ export function ending(r: CheckRecord): string {
   return r.signal ? `killed by ${r.signal}` : `exit ${r.exit ?? '?'}`;
 }
 
-/** One line for a run: "`npm run check` passed on a clean tree (exit 0, 9m 12s, finished 2026-12-03T10:14:00Z); log: <path>". */
+/** One line for a run: "`npm run check` passed on a clean tree (exit 0, 9m 12s, finished 2026-12-03T10:14:00Z, run by demo.1.reviewer); log: <path>". */
 export function describeRun(r: CheckRecord): string {
   const tree = r.clean ? 'on a clean tree' : `on a tree that was not clean (${r.unclean ?? 'uncommitted changes'})`;
-  return `\`${r.command}\` ${r.result === 'pass' ? 'passed' : 'failed'} ${tree} (${ending(r)}, ${duration(r.duration_ms)}, finished ${r.finished_at}); log: ${r.log}`;
+  return `\`${r.command}\` ${r.result === 'pass' ? 'passed' : 'failed'} ${tree} (${ending(r)}, ${duration(r.duration_ms)}, finished ${r.finished_at}${r.by ? `, run by ${r.by}` : ''}); log: ${r.log}`;
 }
 
 /** A standing in a few words, for the event log: "check passed on a clean tree", "no check recorded". */
@@ -111,6 +111,26 @@ export function standingWords(s: CheckStanding): string {
   if (s.kind === 'failed') return `check failed on a clean tree (\`${s.record.command}\`, ${ending(s.record)})`;
   if (s.kind === 'unclean') return 'no counted check: the latest ran on a tree that was not clean';
   return 'no check recorded';
+}
+
+/**
+ * The status line for the head a merge would take (a PR's head, or the
+ * branch tip): its standing, and whether the lead's check before merging can
+ * reuse it. It can when a passing run on a clean tree is recorded for that
+ * exact head and the head already contains the base as it is now, so the
+ * merge adds nothing the run did not test.
+ */
+export function mergeCheckLine(head: { commit: string; what: string }, s: CheckStanding, base: { ref: string; commit: string; contained: boolean } | null): string {
+  const h = `${head.commit.slice(0, 12)} (${head.what})`;
+  if (s.kind !== 'passed') {
+    const why = s.kind === 'failed' ? `its check failed: ${describeRun(s.record)}` : s.kind === 'unclean' ? 'its only check ran on a tree that was not clean' : 'no check is recorded for it';
+    return `${h}: ${why}. The check before merging runs in full.`;
+  }
+  const run = describeRun(s.record);
+  if (!base) return `${h}: ${run}. Whether it contains the base could not be read, so the check before merging runs in full.`;
+  return base.contained
+    ? `${h}: ${run}. It contains ${base.ref} (${base.commit.slice(0, 12)}), so the check before merging can reuse this run.`
+    : `${h}: ${run}. It does not contain ${base.ref} (${base.commit.slice(0, 12)}), so the check before merging runs on the merged tree.`;
 }
 
 /** What `callboard submit` tells the author about the submitted commit's check. */

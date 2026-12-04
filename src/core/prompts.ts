@@ -109,36 +109,39 @@ export const IDEA_LINE = (t: TaskCtx, role: PartCtx['role']) =>
   `callboard idea propose --task ${t.taskId} "<what it would do for the developer>" [--note-file <file>]\n`;
 
 /**
- * How the author checks a revision: callboard check runs the repository's
- * check command and records it by commit, and the reviewer of a commit with a
- * passing check on a clean tree does not run the full suite again.
+ * How the author records a full check: callboard check runs the repository's
+ * check command and records it by commit. When the author runs the full
+ * check is AGENTS.md's to say; the briefing says how to run it so it counts.
  */
 const CHECK_LINE = (t: TaskCtx) =>
   t.check
-    ? `Before you submit, commit everything and run the repository's check in your worktree with callboard check --task ${t.taskId}, instead of running \`${t.check}\` by itself. ` +
-      `It runs \`${t.check}\` and records the result for the commit, with whether the tree was clean. ` +
-      `callboard submit shows the submitted commit's recorded check. The reviewer is told when it passed on a clean tree, and then does not run the full suite again.\n`
+    ? `When you run the repository's full check, run it in your worktree with everything committed, as callboard check --task ${t.taskId}, instead of \`${t.check}\` by itself. ` +
+      `It runs \`${t.check}\` and records the result for the commit, with whether the tree was clean, and callboard submit shows it. ` +
+      `A reviewer of a commit with a passing check on a clean tree does not run it again.\n`
     : '';
 
 /**
  * What a review request says about the recorded check of the commit under
- * review: a passing run on a clean tree covers the full suite, so the
- * reviewer runs only the tests that bear on a finding; otherwise the reviewer
- * runs the check itself, as before. Empty when the repository declares no
- * check command and none is recorded.
+ * review. A passing run on a clean tree covers the full suite, so the
+ * reviewer runs only the tests that bear on a finding. Otherwise the reviewer
+ * runs targeted tests while it has findings, and records the full check on
+ * the commit before it converges, so the lead's merge can reuse that run.
+ * Empty when the repository declares no check command and none is recorded.
  */
 export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | undefined): string {
   if (!s) return '';
   const c = commit.slice(0, 12);
-  const how = t.check ? ` (callboard check --task ${t.taskId} runs \`${t.check}\` and records the result)` : '';
-  const yourself = `Run the full check yourself as part of this review${how}, and say in your round what fails.`;
   if (s.kind === 'passed') {
     return `Recorded check of ${c}: ${describeRun(s.record)}. It covers the full suite for this commit, so do not run the full suite again: ` +
       `run the specific tests that bear on a finding. Run the full suite only if you doubt the recorded result, and say why in your round.\n`;
   }
-  if (s.kind === 'failed') return `Recorded check of ${c}: ${describeRun(s.record)}. ${yourself}\n`;
-  if (s.kind === 'unclean') return `No check of ${c} counts: the latest, ${describeRun(s.record)}, ran with changes that are not in the commit. ${yourself}\n`;
-  return t.check ? `No check of ${c} is recorded. ${yourself}\n` : '';
+  const how = t.check
+    ? `run the full check on this commit with callboard check --task ${t.taskId} (it runs \`${t.check}\` and records the result, which the lead's check before merging can reuse)`
+    : 'run the full check on this commit';
+  const converge = `Before you sign --verdict converged, ${how}, and converge only if it passes; a failure is a finding. Until then, run the specific tests that bear on a finding.`;
+  if (s.kind === 'failed') return `Recorded check of ${c}: ${describeRun(s.record)}. ${converge}\n`;
+  if (s.kind === 'unclean') return `No check of ${c} counts: the latest, ${describeRun(s.record)}, ran with changes that are not in the commit. ${converge}\n`;
+  return t.check ? `No check of ${c} is recorded. ${converge}\n` : '';
 }
 
 /**
@@ -378,7 +381,7 @@ export function findingsPrompt(
     `\nSteps:\n` +
     `1. Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
     `2. Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.\n` +
-    `3. Commit your fixes${t.check ? `, run callboard check --task ${t.taskId} on the commit` : ''}, then sign one round:\n` +
+    `3. Commit your fixes, then sign one round:\n` +
     `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round} -F <file>\n` +
     `Signing the round returns the work to the same reviewer.\n` +
     SIGNALS(t)

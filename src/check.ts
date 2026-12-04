@@ -19,7 +19,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { closeSync, constants, createWriteStream, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { nowIso, nowMs } from './clock.ts';
-import { NO_CHECK_COMMAND, checkCommandOf, checkStanding, type CheckRecord, type CheckStanding } from './core/check.ts';
+import { NO_CHECK_COMMAND, checkCommandOf, checkStanding, mergeCheckLine, type CheckRecord, type CheckStanding } from './core/check.ts';
 
 export const CHECKS_DIR = 'callboard-checks';
 
@@ -123,6 +123,29 @@ export function checkCommandAt(repo: string, rev: string): string | null {
 export function taskCheckCommand(repo: string, branch: string, base: string): string | null {
   const onBranch = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
   return checkCommandAt(repo, onBranch ?? base);
+}
+
+/**
+ * status's Check line for a pair task: the head a merge would take (the open
+ * PR's head as last polled, else the branch tip) and whether the lead's check
+ * before merging can reuse its recorded run. The base is origin's when the
+ * repository has it, as a merge on GitHub takes it, else the local branch.
+ * Null when there is no head, or the head declares no check command and has
+ * no record.
+ */
+export function mergeCheck(repo: string, branch: string, base: string, prHead: { number: number; oid: string } | null): string | null {
+  const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
+  const head = prHead ? { commit: prHead.oid, what: `PR #${prHead.number}'s head` } : tip ? { commit: tip, what: 'branch tip' } : null;
+  if (!head || !COMMIT_NAME.test(head.commit)) return null;
+  const standing = standingOf(repo, head.commit);
+  if (standing.kind === 'none' && !checkCommandAt(repo, head.commit)) return null;
+  const remote = git(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]);
+  const local = remote ? null : git(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
+  const baseCommit = remote ?? local;
+  const at = baseCommit
+    ? { ref: remote ? `origin/${base}` : base, commit: baseCommit, contained: git(repo, ['merge-base', '--is-ancestor', baseCommit, head.commit]) !== null }
+    : null;
+  return mergeCheckLine(head, standing, at);
 }
 
 /** Why the checkout's tree is not clean, or null: its uncommitted changes, tracked or not, ignored files aside. */

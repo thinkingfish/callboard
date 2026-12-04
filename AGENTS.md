@@ -50,16 +50,11 @@ text. Change it here, not in a harness-specific copy.
   a fake agent that must stay busy waits at a gate the test opens
   (`openGate`), never a scripted sleep.
 - `npm run check`: runs both. It must pass before you sign an author round.
-  Authors run it as `callboard check --task <task>`, with everything
-  committed: that runs `npm run check` and records the result for the
-  commit, with whether the tree was clean, and the review request shows
-  it. A passing recorded check on a clean tree covers the full suite for
-  that commit, so its reviewer does not run the full suite again: it runs
-  the tests that bear on a finding, and the full suite only when it doubts
-  the recorded result, saying why in its round. When the commit has no
-  passing check, the reviewer runs it. The check before a merge, of the
-  head merged with current main, is a different tree and still runs in
-  full.
+  Run it as `callboard check --task <task>`, with everything committed,
+  to record the result for the commit (see Signals). The lead's check
+  before merging can reuse a passing recorded check on a clean tree when
+  it is for the PR's exact head and that head already contains current
+  main; `callboard status` shows whether it does (its `Check` line).
 
 ## Layout
 
@@ -210,7 +205,8 @@ convention.
 
 - `callboard check --task <task>`: runs the repository's check command
   (here `npm run check`) in your checkout and records the result for the
-  commit. `submit` shows what is recorded for the submitted commit.
+  commit, with who ran it. The author or the reviewer runs it; `submit`
+  and the review request show what is recorded for the commit.
 - `callboard submit --task <task> --revision <rev> [--input <path>]...`:
   the author submits a revision for review with the named inputs.
 - `callboard ask --task <task> --kind pr-body --title "<title>" --file <body> "<question>"`:

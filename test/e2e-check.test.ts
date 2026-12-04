@@ -77,7 +77,7 @@ test('a check on a tree with uncommitted changes is not counted, and the reviewe
 
   const { said, request } = submitAndReview(e, task);
   assert.match(said, new RegExp(`no counted check of ${tip.slice(0, 12)}: the latest, .* ran with uncommitted changes, which does not count\\.`));
-  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} counts: the latest, .*ran with changes that are not in the commit\\. Run the full check yourself`));
+  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} counts: the latest, .*ran with changes that are not in the commit\\. Before you sign --verdict converged, run the full check`));
   assert.doesNotMatch(request, /do not run the full suite/);
 });
 
@@ -89,14 +89,14 @@ test('a failing check is recorded and exits as the command did; the reviewer is 
   const { said, request } = submitAndReview(e, task);
   assert.match(said, /failed on a clean tree \(exit 3,.*the reviewer runs the suite itself\./);
   assert.match(request, new RegExp(`Recorded check of ${tip.slice(0, 12)}: \`npm run check\` failed on a clean tree \\(exit 3,`));
-  assert.match(request, /Run the full check yourself as part of this review \(callboard check --task demo\.1 runs `npm run check` and records the result\)/);
+  assert.match(request, /Before you sign --verdict converged, run the full check on this commit with callboard check --task demo\.1 \(it runs `npm run check` and records the result/);
 });
 
-test('an unchecked commit is submitted as before, and its reviewer is told to run the check', (t) => {
+test('an unchecked commit is submitted as before, and its reviewer is told to record the check before it converges', (t) => {
   const { e, task, tip } = checkedRepo(t);
   const { said, request } = submitAndReview(e, task);
   assert.match(said, new RegExp(`no recorded check of ${tip.slice(0, 12)}\\. .*next time, run callboard check --task ${task.replace('.', '\\.')} in this worktree before you submit\\.`));
-  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} is recorded\\. Run the full check yourself`));
+  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} is recorded\\. Before you sign --verdict converged, run the full check`));
 });
 
 test('check refuses a repository that declares no check command, and a task that is not the session\'s', (t) => {
@@ -121,7 +121,7 @@ test('a review request and submit read the check command at the submitted commit
   assert.match(said, new RegExp(`no recorded check of ${checked.slice(0, 12)}\\. .*next time, run callboard check`));
   e.cb('tick');
   const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'first-review'");
-  assert.match(h!.prompt, new RegExp(`No check of ${checked.slice(0, 12)} is recorded\\. Run the full check yourself as part of this review \\(callboard check --task demo\\.1 runs \`npm run check\``));
+  assert.match(h!.prompt, new RegExp(`No check of ${checked.slice(0, 12)} is recorded\\. Before you sign --verdict converged, run the full check on this commit with callboard check --task demo\\.1 \\(it runs \`npm run check\``));
 });
 
 test('a makefile is read as make reads it: the first of GNUmakefile, makefile, and Makefile, with check in a list of targets', (t) => {
@@ -192,4 +192,26 @@ test('the records directory is never followed out through a link, and a FIFO in 
   assert.notEqual(r.status, 0);
   assert.match(r.out, /is not a directory \(a link or a file is in its place\)/);
   assert.deepEqual(readdirSync(outside), ['1-1.log']);
+});
+
+test('a reviewer records the check from its own worktree, and status says when the merge can reuse it', (t) => {
+  const { e, task, tip } = checkedRepo(t);
+  const wt = join(e.dir, 'reviewer-wt');
+  e.git('worktree', 'add', '-q', '--detach', wt, tip);
+  const r = e.cbAt(wt, 'check', '--task', task, '--as', 'codex-reviewer');
+  assert.equal(r.status, 0, r.out);
+  const [rec] = records(e, tip);
+  assert.equal(rec!.by, 'codex-reviewer');
+  assert.equal(rec!.clean, true, 'a detached reviewer worktree at the commit is clean');
+
+  const line = () => /^ {4}Check {3}(.*)$/m.exec(e.cb('status'))?.[1] ?? '';
+  assert.match(line(), new RegExp(`^${tip.slice(0, 12)} \\(branch tip\\): \`npm run check\` passed on a clean tree \\(exit 0, .*, run by codex-reviewer\\); log: \\S+\\. It contains main \\([0-9a-f]{12}\\), so the check before merging can reuse this run\\.$`));
+  // main moves on: the head no longer contains it, so the merge checks the merged tree.
+  const moved = e.git('commit-tree', '-p', 'main', '-m', 'main moves on', 'main^{tree}');
+  e.git('update-ref', 'refs/heads/main', moved);
+  assert.match(line(), new RegExp(`It does not contain main \\(${moved.slice(0, 12)}\\), so the check before merging runs on the merged tree\\.$`));
+  // A new head with no record of its own: nothing to reuse.
+  e.git('commit', '-q', '--allow-empty', '-m', 'more');
+  assert.match(line(), /\(branch tip\): no check is recorded for it\. The check before merging runs in full\.$/);
+  e.git('worktree', 'remove', '--force', wt);
 });

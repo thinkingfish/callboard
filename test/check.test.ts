@@ -2,7 +2,7 @@
 // which run counts for a commit, and what the author and reviewer are told.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkCommandOf, checkStanding, ruleTargets, submitCheckLine, type CheckRecord } from '../src/core/check.ts';
+import { checkCommandOf, checkStanding, mergeCheckLine, ruleTargets, submitCheckLine, type CheckRecord } from '../src/core/check.ts';
 import { briefing, catchUpPrompt, findingsPrompt, firstReviewPrompt, reReviewPrompt, reviewCheckLine, type PartCtx, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 
@@ -45,36 +45,48 @@ test('the latest run on a clean tree counts for a commit; a run with uncommitted
 test('a review request for a commit with a passing check on a clean tree tells the reviewer not to rerun the full suite', () => {
   const passed = checkStanding([run({})]);
   const first = firstReviewPrompt(t, reviewer, { id: 7, revision: C, commit: C, inputs: [], note: '', check: passed });
-  assert.match(first, /Recorded check of a{12}: `npm run check` passed on a clean tree \(exit 0, 9m 12s, finished 2026-12-03T10:09:12\.000Z\); log: \/r\/\.git\/callboard-checks\/a\/1\.log\./);
+  assert.match(first, /Recorded check of a{12}: `npm run check` passed on a clean tree \(exit 0, 9m 12s, finished 2026-12-03T10:09:12\.000Z, run by demo\.1\.author\); log: \/r\/\.git\/callboard-checks\/a\/1\.log\./);
   assert.match(first, /so do not run the full suite again: run the specific tests that bear on a finding\. Run the full suite only if you doubt the recorded result, and say why in your round\.\n\nSteps:/);
-  assert.doesNotMatch(first, /Run the full check yourself/);
+  assert.doesNotMatch(first, /Before you sign --verdict converged/);
   for (const p of [
     reReviewPrompt(t, reviewer, { id: 8, round: 2, repliesTo: 1, commit: C, priorRounds: [1], author: 'claude-author', inputs: [], check: passed }),
     catchUpPrompt(t, reviewer, { id: 9, round: 3, reviewed: 'b'.repeat(40), tip: C, check: passed }),
   ]) assert.match(p, /do not run the full suite again/);
 });
 
-test('a review request for a commit with a failed, unclean, or no check tells the reviewer to run it', () => {
-  const yourself = /Run the full check yourself as part of this review \(callboard check --task demo\.1 runs `npm run check` and records the result\), and say in your round what fails\./;
+test('a review request for a commit with a failed, unclean, or no check tells the reviewer to record the full check before it converges', () => {
+  const yourself = /Before you sign --verdict converged, run the full check on this commit with callboard check --task demo\.1 \(it runs `npm run check` and records the result, which the lead's check before merging can reuse\), and converge only if it passes; a failure is a finding\. Until then, run the specific tests that bear on a finding\./;
   const failed = firstReviewPrompt(t, reviewer, { id: 7, revision: C, commit: C, inputs: [], note: '', check: checkStanding([run({ result: 'fail', exit: 1 })]) });
   assert.match(failed, /Recorded check of a{12}: `npm run check` failed on a clean tree \(exit 1,/);
   assert.match(failed, yourself);
   const unclean = reviewCheckLine(t, C, checkStanding([run({ clean: false, unclean: 'after the run, uncommitted changes: x' })]));
   assert.match(unclean, /^No check of a{12} counts: the latest, `npm run check` passed on a tree that was not clean \(after the run, uncommitted changes: x\)/);
   assert.match(unclean, yourself);
-  assert.match(reviewCheckLine(t, C, { kind: 'none' }), /^No check of a{12} is recorded\. Run the full check yourself/);
+  assert.match(reviewCheckLine(t, C, { kind: 'none' }), /^No check of a{12} is recorded\. Before you sign --verdict converged, run the full check/);
   assert.doesNotMatch(reviewCheckLine(t, C, { kind: 'none' }), /do not run the full suite/);
   // A repository with no check command, and nothing recorded: the request says nothing, as before.
   assert.equal(reviewCheckLine({ ...t, check: null }, C, { kind: 'none' }), '');
   assert.doesNotMatch(firstReviewPrompt({ ...t, check: null }, reviewer, { id: 7, revision: C, commit: C, inputs: [], note: '', check: { kind: 'none' } }), /recorded check|full check|full suite/);
 });
 
-test('the author is told to record its check before it submits or answers findings, when the repository declares one', () => {
+test('the author is told to run its full check through callboard check, when the repository declares one', () => {
   const b = briefing(t, author);
-  assert.match(b, /Before you submit, commit everything and run the repository's check in your worktree with callboard check --task demo\.1, instead of running `npm run check` by itself\./);
+  assert.match(b, /When you run the repository's full check, run it in your worktree with everything committed, as callboard check --task demo\.1, instead of `npm run check` by itself\./);
   assert.doesNotMatch(briefing({ ...t, check: null }, author), /callboard check/);
-  assert.match(findingsPrompt(t, author, { id: 3, round: 1, commit: C, reviewer: 'codex-reviewer' }), /3\. Commit your fixes, run callboard check --task demo\.1 on the commit, then sign one round:/);
-  assert.match(findingsPrompt({ ...t, check: null }, author, { id: 3, round: 1, commit: C, reviewer: 'codex-reviewer' }), /3\. Commit your fixes, then sign one round:/);
+  // When an author runs it is AGENTS.md's rule (callboard.101), so the findings prompt does not say.
+  assert.match(findingsPrompt(t, author, { id: 3, round: 1, commit: C, reviewer: 'codex-reviewer' }), /3\. Commit your fixes, then sign one round:/);
+});
+
+test('status says the check before merging can reuse a run only on the exact head, with the base in it', () => {
+  const head = { commit: C, what: "PR #4's head" };
+  const base = { ref: 'origin/main', commit: 'd'.repeat(40), contained: true };
+  const passed = checkStanding([run({ by: 'demo.1.reviewer' })]);
+  assert.match(mergeCheckLine(head, passed, base), /^a{12} \(PR #4's head\): `npm run check` passed on a clean tree \(exit 0, 9m 12s, finished [^,]+, run by demo\.1\.reviewer\); log: \S+\. It contains origin\/main \(d{12}\), so the check before merging can reuse this run\.$/);
+  assert.match(mergeCheckLine(head, passed, { ...base, contained: false }), /It does not contain origin\/main \(d{12}\), so the check before merging runs on the merged tree\.$/);
+  assert.match(mergeCheckLine(head, passed, null), /could not be read, so the check before merging runs in full\.$/);
+  assert.match(mergeCheckLine(head, { kind: 'none' }, base), /: no check is recorded for it\. The check before merging runs in full\.$/);
+  assert.match(mergeCheckLine(head, checkStanding([run({ clean: false, unclean: 'x' })]), base), /its only check ran on a tree that was not clean\. The check before merging runs in full\.$/);
+  assert.match(mergeCheckLine(head, checkStanding([run({ result: 'fail', exit: 1 })]), base), /its check failed: .*The check before merging runs in full\.$/);
 });
 
 test('submit tells the author what is recorded for the submitted commit', () => {

@@ -139,21 +139,31 @@ and records it, so the reviewer of that commit does not run it again.
 - **Which run counts.** The latest run on a clean tree. A run with
   uncommitted changes never counts, since it did not test the commit.
 - **What each side is told.** `submit` prints the submitted commit's
-  standing, and the submission's event records it. A review request (first
-  review, re-review, or catch-up) for a commit whose counted run passed
-  shows the run and tells the reviewer not to run the full suite again: it
-  runs the tests that bear on a finding, and the full suite only when it
-  doubts the result, saying why in its round. For a failed run, an unclean
-  one, or none, the request says so and the reviewer runs the check itself
-  (`callboard check` records that run too). The author's briefing and the
-  findings prompt tell it to run `callboard check` before it submits or
-  signs a reply round.
+  standing, and the submission's event records it. Each run says who ran
+  it. A review request (first review, re-review, or catch-up) for a commit
+  whose counted run passed shows the run and tells the reviewer not to run
+  the full suite again: it runs the tests that bear on a finding, and the
+  full suite only when it doubts the result, saying why in its round. For
+  a failed run, an unclean one, or none, the request says so and tells the
+  reviewer to run targeted tests while it has findings, and to record the
+  full check on the commit with `callboard check` before it signs
+  `--verdict converged`, converging only if it passes. The author's
+  briefing says to run the full check through `callboard check` so it is
+  recorded; when an author runs it is AGENTS.md's rule.
 - **Trust.** A record is what a session wrote, like a submission: it shows
   the reviewer what ran and where the log is, and the reviewer reruns the
   suite when it doubts it. The request is written when the handoff is
   created, so a check that finishes after the submission is not in it.
-- **Merges are unchanged.** The check before a merge runs the head merged
-  with current main, a different tree, so it still runs in full.
+- **The merge reuses a run on its exact head.** On 2026-12-03 the
+  developer decided that rounds before convergence do not run the full
+  suite: the reviewer runs it on the commit it converges on, and the lead
+  before merging. The lead's check can reuse the reviewer's (or anyone's)
+  recorded run when it passed on a clean tree, it is for the PR's exact
+  head, and that head already contains current main (`origin/<base>`
+  when the repository has it), so the merge adds nothing the run did not
+  test. `callboard status` shows this as the task's `Check` line, for the
+  open PR's head as last polled, or the branch tip before there is a PR.
+  Otherwise the check before merging runs as before.
 
 ## When Callboard types into a session
 
