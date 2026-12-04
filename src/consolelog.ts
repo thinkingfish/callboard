@@ -75,6 +75,8 @@ export interface ActionEntry {
 
 const OUTPUT_LIMIT = 4000;
 
+const cut = (output: string): string => (output.length > OUTPUT_LIMIT ? `${output.slice(0, OUTPUT_LIMIT)}…` : output);
+
 export interface ActionLog {
   add(e: Omit<ActionEntry, 'waits' | 'startedAt' | 'finishedAt' | 'pid' | 'exit' | 'output' | 'stopping'> & Partial<ActionEntry>): ActionEntry;
   get(id: string): ActionEntry | undefined;
@@ -94,7 +96,9 @@ export function actionLog(onChange: (e: ActionEntry) => void = () => {}, limit =
   const byId = new Map<string, ActionEntry>();
   const log: ActionLog = {
     add(x) {
+      // One added already ended (refused) carries its outcome in its one event.
       const e: ActionEntry = { startedAt: null, finishedAt: null, pid: null, exit: null, output: '', waits: [], stopping: null, ...x };
+      e.output = cut(e.output);
       entries.push(e);
       byId.set(e.id, e);
       // The oldest finished one goes first; one still in flight stays however old it is.
@@ -125,7 +129,7 @@ export function actionLog(onChange: (e: ActionEntry) => void = () => {}, limit =
       e.state = state;
       e.finishedAt = at;
       e.exit = exit;
-      e.output = output.length > OUTPUT_LIMIT ? `${output.slice(0, OUTPUT_LIMIT)}…` : output;
+      e.output = cut(output);
       onChange(e);
     },
   };

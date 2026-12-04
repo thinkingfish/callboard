@@ -3605,17 +3605,99 @@ test('a cancel the console does not confirm changes nothing: the dialog says you
   assert.match(dialog(p).text, /The cancel did not reach the console, so your answer may still go: this waits for the console's word on it\./);
   assert.equal(button(p, 'Approve')!.disabled, true);
   assert.doesNotMatch(dialog(p).text, /Cancelled/);
-  // The console says the action already ended: still nothing settles until its outcome comes.
-  cancelReply = () => Promise.resolve({ ok: true, id: a.id, state: 'done', detail: 'it had already ended: done' });
+  assert.equal(p.run('MINE.size'), 1, 'it still follows the attempt');
+});
+
+test('a cancel the console answers with how the action already ended settles it, though neither its reply nor its word came', async () => {
+  let cancelReply: (id: string) => unknown = () => null;
+  const srv = handConsole(null, { cancel: (id) => Promise.resolve(cancelReply(id)) });
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const a = srv.actions[0]!;
+  // It failed; the reply and the event are held up somewhere: the cancel's answer says how it ended.
+  cancelReply = (id) => ({ ok: true, id, state: 'failed', detail: 'it had already ended: failed', action: { ok: false, id, state: 'failed', command: 'callboard answer Q7 --approve', output: 'Q7 was already answered at 10:00' } });
   button(p, 'Cancel')!.fire('click');
   await settle();
   await settle();
-  assert.equal(a.aborted, false);
   assert.equal(dialog(p).hidden, false);
+  assert.equal(progressText(p), '');
+  assert.match(dialog(p).text, /Q7 was already answered at 10:00/);
+  assert.equal(button(p, 'Approve')!.disabled, false, 'the outcome is in: you can send it again');
+  assert.equal(p.run('MINE.size'), 0);
+  // Its reply, late, changes nothing.
   a.reply({ ok: true, id: a.id, state: 'done', output: 'Q7 answered' });
   await settle();
-  assert.equal(dialog(p).hidden, true, 'the outcome came: done, so it closes');
+  assert.equal(dialog(p).hidden, false);
+
+  // Done: the dialog closes, and says the cancel came too late.
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  cancelReply = (id) => ({ ok: true, id, state: 'done', detail: 'it had already ended: done', action: { ok: true, id, state: 'done', command: 'callboard answer Q7 --approve', output: 'Q7 answered' } });
+  button(p, 'Cancel')!.fire('click');
+  await settle();
+  await settle();
+  assert.equal(dialog(p).hidden, true);
   assert.equal(p.run('S.msg'), 'Q7: Your cancel came too late: your answer went.');
+  assert.equal(p.run('MINE.size'), 0);
+});
+
+test('a cancel the console confirms it never received settles the dialog, even when the request had already failed', async () => {
+  let release: (r: unknown) => void = () => {};
+  const srv = handConsole(null, { cancel: () => new Promise((ok) => (release = ok)) });
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  type(areas(p)[1]!, 'keep this');
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const a = srv.actions[0]!;
+  button(p, 'Cancel')!.fire('click');
+  await settle();
+  // The request fails while the cancel is on its way: for now, the outcome is unknown.
+  a.fail(new Error('Failed to fetch'));
+  await settle();
+  assert.match(dialog(p).text, /The console's reply did not arrive/);
+  release({ ok: true, id: a.id, state: 'not-received', detail: 'the console has not received it; if it comes, it is refused, not run' });
+  await settle();
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.doesNotMatch(dialog(p).text, /did not arrive/);
+  assert.match(dialog(p).text, /Cancelled before the console received it: it refuses it if it still comes, so nothing was sent\. Your drafts are kept/);
+  assert.equal(areas(p)[1]!.value, 'keep this');
+  assert.equal(p.run('MINE.size'), 0);
+});
+
+test('the page lets go of an attempt it no longer follows: one the board shows answered, and one whose dialog you closed', async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.unreadable();
+  await settle();
+  await settle();
+  assert.equal(p.run('MINE.size'), 1, 'a lost reply: it still listens for the console\'s word');
+  const answered = { ...QBOARD, tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'x', tone: 'dim', at: null, status: 'answered' }] } : t)) };
+  p.run(`applyBoard(${JSON.stringify(answered)});`);
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.run('MINE.size'), 0, 'the board confirmed it');
+  p.run(`applyAction(${JSON.stringify(actEvent(srv.actions[0]!.id, 'done'))});`);
+  assert.equal(p.run('Object.keys(ACTS).length'), 0);
+
+  // Lost, and you close the dialog without waiting for the board.
+  p.run(`B = ${JSON.stringify(QBOARD)}; convos.length = 0; S.focus = 2; render(); key('a');`);
+  type(areas(p)[0]!, 'per request');
+  button(p, 'Send answer')!.fire('click');
+  await settle();
+  srv.actions[1]!.fail(new Error('Failed to fetch'));
+  await settle();
+  assert.equal(p.run('MINE.size'), 1);
+  button(p, 'Cancel')!.fire('click');
+  assert.equal(dialog(p).hidden, true);
+  assert.equal(p.run('MINE.size'), 0, 'dismissed');
+  p.run(`applyAction(${JSON.stringify(actEvent(srv.actions[1]!.id, 'done'))});`);
+  assert.equal(p.run('Object.keys(ACTS).length'), 0);
 });
 
 test("a lost reply whose task has left the board is not taken for an answer: the dialog keeps your drafts and says the outcome is unknown", async () => {

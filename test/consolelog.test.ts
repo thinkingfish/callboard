@@ -29,6 +29,16 @@ test('the log keeps the newest actions and every one in flight; waits end when t
   assert.equal(e?.finishedAt, 99);
 });
 
+test('an action added already ended, as a refused one is, is told once, with its reason, cut like any output', () => {
+  const told: ActionEntry[] = [];
+  const log = actionLog((e) => told.push({ ...e }));
+  log.add({ id: 'r', command: 'callboard bogus', target: '', state: 'refused', receivedAt: 1, finishedAt: 2, output: 'y'.repeat(5000) });
+  assert.equal(told.length, 1);
+  assert.equal(told[0]!.state, 'refused');
+  assert.equal(told[0]!.finishedAt, 2);
+  assert.equal(told[0]!.output.length, 4001);
+});
+
 test('requests: those in flight, the slow ones, and a hold-up names those that ran in it', () => {
   const s = activity();
   // A board read that ended before the hold-up began is not named in it.

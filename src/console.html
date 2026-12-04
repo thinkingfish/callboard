@@ -3288,6 +3288,8 @@ function openReport(rep) {
 
 function closeDialog() {
   if (!DLG) return;
+  // Dismissed: the page stops following its answer; the console's reply, if it comes, shows on the status line.
+  stopFollowing(DLG);
   // A dialog whose closing means something (the plan step's Esc is Queue) does that.
   if (DLG.close) return DLG.close();
   DLG.keep();
@@ -3322,7 +3324,7 @@ async function submitAnswer(approve, anyway) {
   if (edited) args.push(`--body=${d.body.value()}`);
   if (anyway) args.push('--anyway');
   // An earlier attempt whose reply was lost: its word no longer counts.
-  if (d.track) forget(d.track.id);
+  stopFollowing(d);
   const tr = { id: actionId(), sent: Date.now(), cancelling: false, cancelConfirmed: false, settled: false, lost: false, abort: null };
   MINE.add(tr.id);
   d.track = tr;
@@ -3347,9 +3349,7 @@ async function submitAnswer(approve, anyway) {
  */
 function settleAnswer(d, tr, r) {
   if (tr.settled || d.track !== tr) return;
-  tr.settled = true;
-  d.track = null;
-  forget(tr.id);
+  stopFollowing(d);
   d.busy = false;
   if (DLG !== d) return;
   d.progress.textContent = '';
@@ -3370,19 +3370,11 @@ function settleAnswer(d, tr, r) {
  */
 function replyLost(d, tr) {
   if (tr.settled || d.track !== tr) return;
+  if (tr.cancelConfirmed) return cancelledUnsent(d, tr);
   d.busy = false;
-  if (tr.cancelConfirmed) {
-    tr.settled = true;
-    d.track = null;
-    forget(tr.id);
-  } else tr.lost = true;
+  tr.lost = true;
   if (DLG !== d) return;
   d.progress.textContent = '';
-  if (tr.cancelConfirmed) {
-    d.err.textContent = `Cancelled before the console received it: it refuses it if it still comes, so nothing was sent. Your drafts are kept: ${retryText(d)}`;
-    d.sync();
-    return;
-  }
   d.lost = Date.now();
   if (answerState(d) === 'answered') return answerDone(d, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
   d.err.textContent = lostText(d);
@@ -3404,10 +3396,36 @@ function endedAs(a) {
   return { ok: a.state === 'done', id: a.id, state: a.state, command: a.command, output: a.output };
 }
 
+/**
+ * The console confirmed it had not received the attempt, and refuses it
+ * if it still comes: nothing was sent, whether or not the request is still
+ * in the browser (it is aborted) or has already failed.
+ */
+function cancelledUnsent(d, tr) {
+  if (tr.settled || d.track !== tr) return;
+  stopFollowing(d);
+  d.busy = false;
+  if (tr.abort) tr.abort();
+  if (DLG !== d) return;
+  d.progress.textContent = '';
+  d.lost = null;
+  d.err.textContent = `Cancelled before the console received it: it refuses it if it still comes, so nothing was sent. Your drafts are kept: ${retryText(d)}`;
+  d.sync();
+}
+
 /** Lets go of an action this page sent: its events are no longer kept. */
 function forget(id) {
   MINE.delete(id);
   delete ACTS[id];
+}
+
+/** The dialog stops following its attempt, however it ended: settled, confirmed by the board, or dismissed. */
+function stopFollowing(d) {
+  const tr = d.track;
+  if (!tr) return;
+  tr.settled = true;
+  d.track = null;
+  forget(tr.id);
 }
 
 /** How to send it again, from the dialog or a terminal. */
@@ -3436,11 +3454,11 @@ function answerState(d) {
 function answerDone(d, r, why) {
   if (d.finished) return;
   d.finished = true;
+  stopFollowing(d);
   const output = r ? r.output || '' : '';
   // Your edited body went to the advisor's check, not to the author: the dialog stays, showing it, until the approval goes.
   if (r && /the advisor checks your body/.test(output)) {
     d.busy = false;
-    d.track = null;
     d.progress.textContent = '';
     d.checking = true;
     d.sync();
@@ -3499,10 +3517,11 @@ function trackText(tr, a, now) {
 /**
  * Cancel while the answer goes. The console drops it from its queue or
  * stops its command, and the action's reply or its word says how it ended
- * (done, when the command ended first). One it has not received, it
+ * (done, when the command ended first). One that had already ended, the
+ * console says how, and that settles it. One it has not received, it
  * refuses if it comes: only once it says so does this page stop waiting
- * for the request. A cancel that does not reach it changes nothing, and
- * the dialog says your answer may still go.
+ * for the request, and nothing was sent. A cancel that does not reach it
+ * changes nothing, and the dialog says your answer may still go.
  */
 async function cancelTracked(d) {
   const tr = d.track;
@@ -3518,9 +3537,11 @@ async function cancelTracked(d) {
   if (tr.settled || d.track !== tr) return;
   if (r && r.ok && r.state === 'not-received') {
     tr.cancelConfirmed = true;
-    if (tr.abort) tr.abort();
-    return;
+    return cancelledUnsent(d, tr);
   }
+  // It had already ended: the console says how, as its reply would have.
+  const ended = r && r.ok ? endedAs(r.action) : null;
+  if (ended) return settleAnswer(d, tr, ended);
   if (r && r.ok) return;
   tr.cancelling = false;
   d.err.textContent = `The cancel did not reach the console${r && r.error ? ` (${r.error})` : ''}, so your answer may still go: this waits for the console's word on it.`;

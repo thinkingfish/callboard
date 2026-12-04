@@ -60,6 +60,7 @@ interface Reply {
   output?: string;
   error?: string;
   detail?: string;
+  action?: { ok: boolean; id: string; state: string; command: string; output: string };
 }
 
 const post = async (c: Console, path: string, body: unknown): Promise<Reply> => {
@@ -154,6 +155,8 @@ test('each action is logged from its request to its exit; a refused one too, and
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const c = await startConsole(e);
+  const sse = subscribe(c);
+  t.after(() => sse.close());
   const ok = await action(c, 'delivery', ['on', 'demo'], 'act-1');
   assert.equal(ok.ok, true, ok.output);
   assert.equal(ok.id, 'act-1');
@@ -177,6 +180,11 @@ test('each action is logged from its request to its exit; a refused one too, and
   assert.equal(refused.state, 'refused');
   assert.equal(refused.startedAt, null);
   assert.match(refused.output, /the console does not run "bogus"/);
+  // The page hears it once, ended, with why: a dialog settles on its first word that an action ended.
+  const heard = () => sse.events.filter((x) => x.name === 'action' && (x.data as Entry).id === 'act-2');
+  await waitFor('the refusal on the event stream', () => heard().length, { env: e });
+  const told = heard();
+  assert.deepEqual(told.map((x) => [(x.data as Entry).state, (x.data as Entry).output]), [['refused', refused.output]]);
 
   // The same id again is refused, so a dialog never follows another action's log.
   const again = await action(c, 'delivery', ['off', 'demo'], 'act-1');
@@ -255,6 +263,8 @@ test('an action says it waits for the tick lock and who holds it; one on the sam
   assert.equal(done.exit, a.state === 'done' ? 0 : done.exit);
   const ended = await cancel(c, 'act-a');
   assert.match(ended.detail!, /it had already ended/);
+  // With how it ended, as its reply said it, for a page that did not hear.
+  assert.deepEqual(ended.action, { ok: a.ok, id: 'act-a', state: a.state, command: done.command, output: done.output });
   // The third ran only after the first ended.
   await third;
   const d = (await health(c)).actions.find((x) => x.id === 'act-d')!;

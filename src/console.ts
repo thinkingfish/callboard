@@ -1262,8 +1262,8 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         }
       } catch (err) {
         // Refused: recorded too, without what it named, which may be out of this console's scope.
-        const e = log.add({ id, command: `callboard ${cmd ? shownArg(cmd) : '(no command)'}`, target: '', state: 'refused', receivedAt });
-        log.finish(e, 'refused', nowMs(), null, (err as Error).message);
+        // Added already ended, so its one event carries the reason.
+        log.add({ id, command: `callboard ${cmd ? shownArg(cmd) : '(no command)'}`, target: '', state: 'refused', receivedAt, finishedAt: nowMs(), output: (err as Error).message });
         if (err instanceof HttpError) throw new HttpError(err.status, err.message, { id, state: 'refused' });
         throw err;
       }
@@ -1297,7 +1297,9 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       }
       const cancel = cancels.get(id);
       if (!cancel) {
-        sendJson(res, 200, { ok: true, id, state: e.state, detail: `it had already ended: ${e.state}` });
+        // How it ended, as its reply said it: the dialog settles on this when it has not heard.
+        const action = { ok: e.state === 'done', id, state: e.state, command: e.command, output: e.output };
+        sendJson(res, 200, { ok: true, id, state: e.state, detail: `it had already ended: ${e.state}`, action });
         return;
       }
       const was = e.state;

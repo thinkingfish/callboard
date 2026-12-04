@@ -154,7 +154,15 @@ unconfirmed cancel, and a task gone from the board, for outcomes;
 leaving a failure event unheeded; treating an unreadable reply as a
 reply; releasing a screen read's guard before its body was read; and
 keeping every tab's action events. Each has a test in
-`test/console-page.test.ts` that fails on the first version.
+`test/console-page.test.ts` that fails on the first version. Round 3
+found three more: a cancel the console answered with how the action
+had already ended, or confirmed after the request had already failed,
+left the dialog waiting; a refusal reached the page as two events, the
+first without its reason; and an attempt the board confirmed, or whose
+dialog was closed, stayed followed. The console now answers such a cancel
+with the action's outcome, which settles the dialog; a confirmed early
+cancel settles it directly; a refusal is one event with its reason; and
+every way a dialog stops following an attempt lets it go.
 
 **Version.** The console reads its commit (and whether `src/` or `bin/`
 has changes not committed) and hashes its page at start. The page
