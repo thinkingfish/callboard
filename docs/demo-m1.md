@@ -209,8 +209,9 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 
 Use an existing client with an active initiative and repository. Replace
 `C` with your client and the example IDs with the ones you receive. The
-writer needs the client's profile for its harness (Codex by default, set
-by `writer.harness`). If the profile is missing, `callboard writer status
+writer uses Codex by default. To use Claude, run
+`callboard pref set --client C writer.harness claude`. If the client has
+no profile for the selected harness, `callboard writer status
 --client C` says `cannot start` and why, whether the writer is on or off.
 For a missing Codex profile, run `callboard client set C --codex DIR`
 with the account's `CODEX_HOME` directory (default `~/.codex`).
@@ -341,8 +342,10 @@ commands.
 ### For the docs task's author or editor
 
 If your launch prompt includes **Your lane**, use the readers and goals in
-that prompt. The views below are unavailable inside the lane. Ask the
-developer for the originating request with
+that prompt. The views below are unavailable inside the lane. As the author,
+first read the brief under `Task:` in your launch prompt. For a writer-started
+task, it gives the writer's account of the need. If you need the original
+request, ask the developer with
 `callboard ask --task setup.4 "What request led to this edit?"`.
 Callboard types the developer's answer into your session.
 
@@ -356,10 +359,12 @@ callboard idea list --label docs --all  # each idea's source follows "from"
 ```
 
 The line with `started setup.4` identifies the input. For this example,
-`W7 your request` shows the developer's words, up to 70 characters. If the
-quoted text ends in `…`, ask the developer for the rest. Find the idea whose source names `W7`, then run `callboard idea show I9` with
-its ID. Confirm that `tasks` includes `setup.4` and read the brief for
-the writer's account of the need. An `idea I<n>` input gives you the idea
+`W7 your request` shows the developer's words, up to 70 characters.
+Find the idea whose source names `W7`, then run `callboard idea show I9`
+with its ID. Confirm that `tasks` includes `setup.4` and read the brief for
+the writer's account of the need. If the request ends in `…` and the brief
+leaves the need unclear, ask the developer for the rest.
+An `idea I<n>` input gives you the idea
 ID directly. For `drift in <repo>`, match the W number to the filed idea's
 source as you would for a request.
 
