@@ -740,10 +740,11 @@ wait until you settle the check.
   skill and answer again.
 - **[docs-scope]** The editor can converge and you can approve the PR body
   while this item is open.
-  It names the role and path of a changed worktree
-  that the task only reads. In **Workstreams**, press Enter on the
-  workstream, then Enter on `setup.4`. Move to that role's running session
-  with `h` or `l` and press `i` to type to it. Tell it to move
+  It names the role and path of a changed worktree that the task only reads.
+  In **Workstreams**, press Enter on the workstream, then Enter on `setup.4`.
+  If the item names `reviewer`, use the `editor` session pane. For `author`,
+  use the `author` pane. Move to that pane with `h` or `l` and press `i`
+  to type to the running session. Tell it to move
   the docs change to the task branch and restore the tracked worktree.
   The next submission clears the item if all tracked worktrees are clean
   and at their pinned revisions.
