@@ -332,6 +332,18 @@ combined, and none of 441 three-reading tries. `procLocks` now combines
 three readings (`LOCK_READS`). A lock freed during them still shows, so
 a run that has just gone counts for one more look.
 
+### Review round 15
+
+The reviewer (round 15, at `f7b9215`) found that the fixture of the
+three-readings test built the file's `/proc/locks` name from only the
+low 8 bits of the device's minor and 12 of its major. On a temp
+filesystem with device 0:300 it wrote `00:2c` where the watcher looks
+for `00:12c`, and the test failed. The decoding is now one function,
+`lockKey`, which the watcher and the fixture share, and a test checks
+it against known devices, 0:300 among them. That test also found the
+decoder let a major past 12 bits spill into the minor, which no Linux
+device has; its masks now match glibc's `major()` and `minor()`.
+
 ## Deferred or Reopen Items
 
 - Show a task's recorded check commit (`callboard.99`) once it merges.

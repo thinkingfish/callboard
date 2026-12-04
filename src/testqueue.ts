@@ -109,12 +109,22 @@ export function procLocks(locks = '/proc/locks', readOnce: () => string | null =
     } catch {
       return [];
     }
-    // Linux's dev_t: the major in bits 8–19 and above 32, the minor in bits 0–7 and 20–31.
-    const major = ((st.dev >> 8n) & 0xfffn) | ((st.dev >> 32n) & ~0xfffn);
-    const minor = (st.dev & 0xffn) | ((st.dev >> 12n) & ~0xffn);
-    const hex = (n: bigint) => n.toString(16).padStart(2, '0');
-    return holders.get(`${hex(major)}:${hex(minor)}:${st.ino}`) ?? [];
+    return holders.get(lockKey(st.dev, st.ino)) ?? [];
   };
+}
+
+/**
+ * How /proc/locks names a file: <major>:<minor>:<inode>, the device's
+ * numbers in hex (two digits at least), from stat's device and inode.
+ */
+export function lockKey(dev: bigint, ino: bigint): string {
+  // Linux's dev_t, as glibc's major() and minor() read it: the major in bits 8–19
+  // and 44–63, the minor in bits 0–7 and 20–43. The kernel's majors have 12 bits
+  // and its minors 20.
+  const major = ((dev >> 8n) & 0xfffn) | ((dev >> 32n) & 0xfffff000n);
+  const minor = (dev & 0xffn) | ((dev >> 12n) & 0xffffff00n);
+  const hex = (n: bigint) => n.toString(16).padStart(2, '0');
+  return `${hex(major)}:${hex(minor)}:${ino}`;
 }
 
 /** Whether someone holds the flock on a file, from readings of /proc/locks (procLocks). */

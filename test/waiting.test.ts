@@ -17,7 +17,7 @@ import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts
 import { unsignalledStop } from '../src/speakers.ts';
 import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { processTable } from '../src/resources.ts';
-import { LOCK_READS, flockHeld, heldInProcLocks, parseTicket, procLocks, queue, queuePlace, runsIn, testQueueView, testsText, ticketName, waitersIn } from '../src/testqueue.ts';
+import { LOCK_READS, flockHeld, heldInProcLocks, lockKey, parseTicket, procLocks, queue, queuePlace, runsIn, testQueueView, testsText, ticketName, waitersIn } from '../src/testqueue.ts';
 import { DEFAULT, firstRequests, inProgress, waiters } from './admission.ts';
 import { ORDER_FORMAT } from '../src/core/testqueue.ts';
 import { tempDir, waitFor, type Cleanup } from './helpers.ts';
@@ -450,9 +450,7 @@ test('a lock held all along is seen though one reading of /proc/locks leaves it 
   const file = join(tempDir(t), 'held.lock');
   writeFileSync(file, '');
   const st = statSync(file, { bigint: true });
-  const hex = (n: bigint) => n.toString(16).padStart(2, '0');
-  const key = `${hex((st.dev >> 8n) & 0xfffn)}:${hex(st.dev & 0xffn)}:${st.ino}`;
-  const line = `1: FLOCK  ADVISORY  WRITE 4242 ${key} 0 EOF\n`;
+  const line = `1: FLOCK  ADVISORY  WRITE 4242 ${lockKey(st.dev, st.ino)} 0 EOF\n`;
   const other = '2: FLOCK  ADVISORY  WRITE 77 00:01:1 0 EOF\n';
   // Readings like those the kernel gives while other locks change: the held lock only in the second.
   const readings = [other, other + line, other];
@@ -467,6 +465,22 @@ test('a lock held all along is seen though one reading of /proc/locks leaves it 
   n = 0;
   assert.deepEqual(procLocks('/proc/locks', () => other)!(file), []);
   assert.equal(procLocks('/proc/locks', () => null), null, 'unreadable: not known');
+});
+
+test('a file is named in /proc/locks by its device\'s whole major and minor numbers, in hex, however the system numbers its devices', () => {
+  // st.dev as glibc's makedev encodes it, and the name the kernel prints for that device.
+  const makedev = (major: bigint, minor: bigint) =>
+    ((major & 0xfffn) << 8n) | ((major & 0xfffff000n) << 32n) | (minor & 0xffn) | ((minor & 0xffffff00n) << 12n);
+  for (const [major, minor, name] of [
+    [0n, 0x2cn, '00:2c'], // a small anonymous device
+    [0n, 300n, '00:12c'], // anonymous devices past 255, as tmpfs and overlay mounts get on a busy machine
+    [259n, 3n, '103:03'], // an NVMe partition
+    [0xabcn, 0xfffffn, 'abc:fffff'], // the largest numbers the kernel gives: a 12-bit major, a 20-bit minor
+    [0x1234n, 0x56789n, '1234:56789'], // and past them, as glibc encodes them
+  ] as const) {
+    assert.equal(lockKey(makedev(major, minor), 77n), `${name}:77`, `${major}:${minor}`);
+  }
+  assert.equal(makedev(0n, 300n), 0x10002cn, 'the encoding the reviewer\'s case used');
 });
 
 test('past waiting-after, work still making progress is listed even when idle-after is longer', (t) => {
