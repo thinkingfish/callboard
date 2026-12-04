@@ -81,7 +81,8 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { homeSpellings } from '../src/paths.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { formatBytes, parseBytes, resolvePrefs, valueOf, type PrefRow } from '../src/core/prefs.ts';
 import { arrivedBefore, DEFAULT_E2E_RUNS, FIRST_FILE, live, ORDER_FORMAT, parseRequest, placeOf, requestsFor, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
@@ -568,15 +569,16 @@ export interface Waiter {
 export function runSession(env: NodeJS.ProcessEnv = process.env): RunSession | null {
   const task = env['CALLBOARD_TASK'];
   const home = env['CALLBOARD_HOME'];
-  return task && home ? { task, home: resolve(home), participant: env['CALLBOARD_PARTICIPANT'] || null } : null;
+  return task && home ? { task, homes: homeSpellings(home), participant: env['CALLBOARD_PARTICIPANT'] || null } : null;
 }
 
 /** A ticket's session, when it names a task and a home. */
 function sessionOf(v: unknown): RunSession | null {
   if (!v || typeof v !== 'object') return null;
   const x = v as Record<string, unknown>;
-  if (typeof x['task'] !== 'string' || !x['task'] || typeof x['home'] !== 'string' || !x['home']) return null;
-  return { task: x['task'], home: x['home'], participant: typeof x['participant'] === 'string' ? x['participant'] : null };
+  const homes = Array.isArray(x['homes']) ? x['homes'].filter((h): h is string => typeof h === 'string' && !!h) : [];
+  if (typeof x['task'] !== 'string' || !x['task'] || !homes.length) return null;
+  return { task: x['task'], homes, participant: typeof x['participant'] === 'string' ? x['participant'] : null };
 }
 
 /**

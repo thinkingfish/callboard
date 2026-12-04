@@ -3371,8 +3371,15 @@ that moment; only without flock does the pid stand in. It lists the runs
 in progress, those waiting in queue order, and the quick checks outside
 the queue, each with its task or
 its directory, full suite or files named, its commit, how long it has
-waited or run, and why it waits. A run's task is its session's, when
-the session is of this Callboard home; else the one that owns its
+waited or run, and why it waits. A run started from a session belongs
+to the session's task when the session is of this Callboard home, and to
+none of this home's tasks otherwise: a session of another home in a
+shared worktree is never shown as, moved for, or delegated with a local
+task. A home is known by its spellings (`homeSpellings` in
+`src/paths.ts`: its physical path, and the path as given when a symlink
+makes them differ), and two name one home when they share one, so a CLI
+reached through a symlink and a session launched by the physical path
+agree. A run started by hand belongs to the task that owns its
 directory: of the tasks that used one worktree (reused on a later
 branch), an open one, then the latest. The waiting runs are numbered in
 queue order, and each says when it can start, as admission counts it (the same `placeOf`): next, once the
@@ -3395,7 +3402,7 @@ task's next run, to the head of the queue ("having the ability to get to
 the head of the test queue is valuable", 2026-12-03). It writes a
 request beside the tickets, `callboard-test-first-pid-<pid>.json` or
 `callboard-test-first-task-<home tag>-<task>.json` (with the task and
-its home), whole, with a rename; it never edits a ticket, whose arrival each waiter
+its home's spellings), whole, with a rename; it never edits a ticket, whose arrival each waiter
 keeps in memory. It reads the queue and writes the request under the
 admission lock, so no run is admitted between the two, and a check never
 removes a request on an older reading. A task with a run waiting moves
@@ -3421,7 +3428,7 @@ admitted run removes the requests that moved it, and no other: no run
 moves when another is admitted. A task's request that no run took within a day, or a pid's
 whose run no longer waits, is ignored and removed. `--undo` with a pid
 takes back whatever moved that run, its task's request for its next run
-included. The admitted log line ends with `first=<who>` for a run a
+included, but never another home's task's request. The admitted log line ends with `first=<who>` for a run a
 request moved. It is the developer's, or a delegate's under the `tests`
 kind for a task the delegation covers.
 

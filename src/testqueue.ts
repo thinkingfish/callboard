@@ -25,14 +25,14 @@
 import { spawnSync } from 'node:child_process';
 import { closeSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir, loadavg, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { type DB } from './db.ts';
 import { nowMs } from './clock.ts';
 import { all } from './store.ts';
-import { callboardHome } from './paths.ts';
+import { homeSpellings } from './paths.ts';
 import { taskName } from './core/names.ts';
 import {
-  DEFAULT_E2E_RUNS, FIRST_FILE, ORDER_FORMAT, type FirstRequest, type Placed, type RunSession, type Took, credits, inOrder, live, older, parseRequest,
+  DEFAULT_E2E_RUNS, FIRST_FILE, ORDER_FORMAT, type FirstRequest, type Placed, type RunSession, type Took, credits, inOrder, live, older, parseRequest, sameHome,
   placeOf, requestsFor, spanText, taskKey, usualTook, waitForNew,
 } from './core/testqueue.ts';
 
@@ -161,8 +161,8 @@ const sessionOf = (v: unknown): RunSession | null => {
   if (!v || typeof v !== 'object') return null;
   const x = v as Record<string, unknown>;
   const task = strOr(x['task']);
-  const home = strOr(x['home']);
-  return task && home ? { task, home, participant: strOr(x['participant']) } : null;
+  const homes = Array.isArray(x['homes']) ? x['homes'].filter((h): h is string => typeof h === 'string' && !!h) : [];
+  return task && homes.length ? { task, homes, participant: strOr(x['participant']) } : null;
 };
 const movedOf = (v: unknown): Moved | null => {
   if (!v || typeof v !== 'object') return null;
@@ -288,20 +288,21 @@ export function worktreeTasks(db: DB): Map<string, RunTask> {
   return out;
 }
 
-/** This Callboard's home, as a run's session names it (resolved). */
-export const thisHome = () => resolve(callboardHome());
-
 /**
- * The task a run belongs to: the task of the Callboard session it was
- * started from, when that session is this home's and its task is known;
- * else the task that owns the worktree it tests (`owners`, from
- * worktreeTasks). The session decides first, so a run of a task's session
- * stays the task's whatever the directory, and a worktree another task took
- * over gives that task only the runs its own sessions start.
+ * The task a run belongs to. A run started from a Callboard session
+ * belongs to that session's task when the session is of this home
+ * (`homes`, its spellings) and the task is known here, and to no task of
+ * this home otherwise: a session of another home sharing a worktree with
+ * one of this home's tasks is not that task's, to show or to move. A run
+ * started by hand belongs to the task that owns the worktree it tests
+ * (`owners`, from worktreeTasks). So a worktree another task took over
+ * gives that task only the runs its own sessions start, and the runs
+ * started there by hand.
  */
-export function runTask(db: DB, r: Pick<QueueRun, 'cwd' | 'session'>, owners: ReadonlyMap<string, RunTask>, home: string): RunTask | null {
+export function runTask(db: DB, r: Pick<QueueRun, 'cwd' | 'session'>, owners: ReadonlyMap<string, RunTask>, homes: readonly string[]): RunTask | null {
   const s = r.session;
-  if (s && s.home === home) {
+  if (s) {
+    if (!sameHome(s.homes, homes)) return null;
     const t = all<{ id: string; name: string | null; title: string; branch: string; client: string; closed_at: string | null }>(db,
       'SELECT t.id, t.name, t.title, t.branch, i.client, t.closed_at FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', s.task)[0];
     if (t) {
@@ -309,6 +310,7 @@ export function runTask(db: DB, r: Pick<QueueRun, 'cwd' | 'session'>, owners: Re
         ?? (s.participant?.startsWith(`${t.id}.`) ? s.participant.slice(t.id.length + 1) : 'session');
       return { task: t.id, name: taskName({ name: t.name ?? '', title: t.title, branch: t.branch }), role, client: t.client, closed: t.closed_at !== null };
     }
+    return null;
   }
   return r.cwd ? owners.get(r.cwd) ?? null : null;
 }
@@ -402,10 +404,10 @@ function waitingInOrder(files: QueueFiles, now: number): { run: QueueRun; ahead:
  */
 export function testQueueView(db: DB, o: { client?: string | null; dir?: string; coarse?: boolean; home?: string } = {}): TestQueueView {
   const now = nowMs();
-  const home = o.home ?? thisHome();
+  const homes = homeSpellings(o.home);
   const files = readQueueFiles(o.dir ?? queueDir(), now);
   const owners = worktreeTasks(db);
-  const taskOf = (r: QueueRun) => runTask(db, r, owners, home);
+  const taskOf = (r: QueueRun) => runTask(db, r, owners, homes);
   const fullCost = files.history.filter((h) => h.cost >= 8).at(-1)?.cost ?? 8;
   const usual = (r: QueueRun) => usualTook(files.history, r.cost ?? fullCost);
   const inE2e = files.runs.filter((r) => r.state === 'running' && r.e2e !== false).length;
@@ -457,7 +459,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
     'SELECT t.name, t.title, t.branch, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)[0];
   const spent = new Set([...moves.values()].flat());
   const pending = files.requests
-    .filter((r) => r.task && r.home === home && !spent.has(r))
+    .filter((r) => r.task && sameHome(r.homes, homes) && !spent.has(r))
     .map((r) => ({ r, t: taskRow(r.task!) }))
     .filter(({ t }) => !o.client || t?.client === o.client)
     .map(({ r, t }) => ({ task: r.task!, taskName: t ? taskName({ name: t.name ?? '', title: t.title, branch: t.branch }) : r.task!, by: r.by, at: r.at }));
@@ -562,10 +564,10 @@ function writeRequest(dir: string, key: string, body: Record<string, unknown>): 
 }
 
 /** The task a pid's waiting run belongs to (runTask), for the delegation check; null when it maps to none. */
-export function waitingRunTask(db: DB, pid: number, dir = queueDir(), home = thisHome()): { found: boolean; task: string | null } {
+export function waitingRunTask(db: DB, pid: number, dir = queueDir(), home?: string): { found: boolean; task: string | null } {
   const r = readQueueFiles(dir).runs.find((x) => x.pid === pid && x.state === 'waiting');
   if (!r) return { found: false, task: null };
-  return { found: true, task: runTask(db, r, worktreeTasks(db), home)?.task ?? null };
+  return { found: true, task: runTask(db, r, worktreeTasks(db), homeSpellings(home))?.task ?? null };
 }
 
 /**
@@ -579,12 +581,12 @@ export function waitingRunTask(db: DB, pid: number, dir = queueDir(), home = thi
 export function moveFirst(db: DB, ref: string, by: string, o: { undo?: boolean; dir?: string; waitS?: number; home?: string } = {}): string {
   const dir = o.dir ?? queueDir();
   const waitS = o.waitS ?? 30;
-  const done = withAdmissionLock(dir, waitS, () => move(db, dir, o.home ?? thisHome(), ref, by, o.undo === true), true);
+  const done = withAdmissionLock(dir, waitS, () => move(db, dir, homeSpellings(o.home), ref, by, o.undo === true), true);
   if (done === null) throw new Error(`the test queue is busy, or flock is missing: no admission check let go of it for ${waitS} s; nothing changed; try again`);
   return done;
 }
 
-function move(db: DB, dir: string, home: string, ref: string, by: string, undo: boolean): string {
+function move(db: DB, dir: string, homes: string[], ref: string, by: string, undo: boolean): string {
   const now = nowMs();
   const files = scan(dir, now, lockAlive);
   const waiting = waitingInOrder(files, now).map((w) => w.run);
@@ -607,8 +609,8 @@ function move(db: DB, dir: string, home: string, ref: string, by: string, undo: 
     const pid = Number(ref);
     const r = waiting.find((x) => x.pid === pid);
     if (undo) {
-      // Whatever moved it: a request for it, or its task's request for the task's next run.
-      const mine = r ? requestsFor(placed(r), ps, files.requests, now) : [];
+      // Whatever moved it: a request for it, or its task's request for the task's next run; never another home's task's.
+      const mine = r ? requestsFor(placed(r), ps, files.requests, now).filter((q) => q.pid !== undefined || sameHome(q.homes, homes)) : [];
       drop(mine);
       if (!mine.length) return `pid ${pid} was not moved first; nothing to undo`;
       const tasks = mine.filter((q) => q.task).map((q) => q.task!);
@@ -623,16 +625,16 @@ function move(db: DB, dir: string, home: string, ref: string, by: string, undo: 
   }
   const task = one(db, ref);
   const owners = worktreeTasks(db);
-  const ofTask = waiting.filter((x) => runTask(db, x, owners, home)?.task === task);
+  const ofTask = waiting.filter((x) => runTask(db, x, owners, homes)?.task === task);
   if (undo) {
-    const mine = files.requests.filter((q) => (q.task === task && q.home === home) || (q.pid !== undefined && ofTask.some((w) => w.pid === q.pid)));
+    const mine = files.requests.filter((q) => (q.task === task && sameHome(q.homes, homes)) || (q.pid !== undefined && ofTask.some((w) => w.pid === q.pid)));
     drop(mine);
     return mine.length ? `${task}'s runs go back to their places by arrival` : `${task} has no run moved first; nothing to undo`;
   }
   const w = ofTask.find((x) => x.format >= ORDER_FORMAT);
   if (w) return moveRun(w, `${task}'s waiting run (pid ${w.pid})`);
   if (ofTask[0]) throw new Error(oldRunner(ofTask[0]));
-  writeRequest(dir, taskKey(home, task), { at: now, by, task, home });
+  writeRequest(dir, taskKey(homes[0]!, task), { at: now, by, task, homes });
   return `${task}'s next test run goes to the head of the queue when it starts waiting (within ${spanText(24 * 3600_000)}), if one of its sessions starts it; it still waits for room on the machine`;
 }
 

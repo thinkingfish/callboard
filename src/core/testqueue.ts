@@ -11,7 +11,7 @@
 // keeps its own arrival in memory, and every waiter reads every request, so
 // all of them agree on the order. A request names a waiting run by pid, or
 // a task's next run by the task: a run started from one of the task's
-// sessions, which records the task (CALLBOARD_TASK) and its Callboard home
+// sessions, which records the task (CALLBOARD_TASK) and its Callboard home's
 // in its ticket. A worktree another task takes over never inherits a
 // request: the task is the session's, not the directory's. Each request
 // moves one run: a task's moves the earliest of its waiting runs. A run
@@ -43,16 +43,16 @@ export interface FirstRequest {
   by: string;
   /** A waiting run, by pid. */
   pid?: number;
-  /** A task's next run: the task, and the Callboard home it is a task of (a resolved path). */
+  /** A task's next run: the task, and the spellings of the Callboard home it is a task of (homeSpellings in src/paths.ts). */
   task?: string;
-  home?: string;
+  homes?: string[];
 }
 
 /** The Callboard session a run was started from, as its runner read it from CALLBOARD_TASK, CALLBOARD_HOME, and CALLBOARD_PARTICIPANT. */
 export interface RunSession {
   task: string;
-  /** The Callboard home, a resolved path. */
-  home: string;
+  /** The spellings of its Callboard home (homeSpellings in src/paths.ts): physical, then as given when they differ. */
+  homes: string[];
   participant: string | null;
 }
 
@@ -83,7 +83,12 @@ export const arrivedBefore = (a: Placed, b: Placed) => a.arrived < b.arrived || 
 /** Whether a waiter's runner predates the order: it never reads a request. */
 export const older = (w: Placed) => (w.format ?? 0) < ORDER_FORMAT;
 
-/** The file key of a request for a task's next run: the task, and a tag of its home, so two homes' tasks of one ID never share a file. */
+/** Whether two lists of a home's spellings name one home: they share a path. */
+export function sameHome(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  return !!a && !!b && a.some((x) => b.includes(x));
+}
+
+/** The file key of a request for a task's next run: the task, and a tag of its home (its first spelling, the physical path), so two homes' tasks of one ID never share a file. */
 export function taskKey(home: string, task: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < home.length; i++) h = Math.imul(h ^ home.charCodeAt(i), 0x01000193) >>> 0;
@@ -91,7 +96,7 @@ export function taskKey(home: string, task: string): string {
 }
 
 /** Whether a run was started from a session of this request's task. */
-const ofTask = (r: FirstRequest, w: Placed) => !!w.session && w.session.task === r.task && w.session.home === r.home;
+const ofTask = (r: FirstRequest, w: Placed) => !!w.session && w.session.task === r.task && sameHome(w.session.homes, r.homes);
 
 /**
  * The requests in force that move each waiter first, the latest first. A
@@ -186,8 +191,9 @@ export function parseRequest(key: string, text: string): FirstRequest | null {
     return pid > 0 ? { key, at: Number(r.at), by: r.by, pid } : null;
   }
   // A task's request names its task and home: one without them could move any run.
-  if (typeof r.task !== 'string' || !r.task || typeof r.home !== 'string' || !r.home) return null;
-  return { key, at: Number(r.at), by: r.by, task: r.task, home: r.home };
+  const homes = Array.isArray(r.homes) ? r.homes.filter((h): h is string => typeof h === 'string' && !!h) : [];
+  if (typeof r.task !== 'string' || !r.task || !homes.length) return null;
+  return { key, at: Number(r.at), by: r.by, task: r.task, homes };
 }
 
 // ---------------------------------------------------------------- estimates

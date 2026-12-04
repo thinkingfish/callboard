@@ -196,6 +196,27 @@ The reviewer (round 3, at `d943e45`) confirmed round 1's findings 3, 5,
    reordered (223 of 500), how many of those include an older runner's
    waiter (135), and how many a task's request moved (107).
 
+### Review round 5
+
+The reviewer (round 5, at `38e577a`) confirmed every earlier finding
+resolved, and found two problems, both fixed:
+
+1. A run whose session named another Callboard home fell through to the
+   worktree owner, so it showed as a local task's run in that task's
+   client's view. A local delegate could then move it, or undo by its pid
+   the other home's request for its task. A session of another home now
+   belongs to none of this home's tasks. Undo by pid never removes
+   another home's task request. The worktree's owner decides only for a
+   run started by hand.
+2. The CLI and the runner compared homes as resolved paths, so a home
+   reached through a symlink and the same home by its physical path did
+   not match, and a pending request was stranded. Both sides now record
+   the home's spellings (physical, and as given when they differ), and two
+   match when they share one. Recording both, rather than only the
+   physical path, keeps a lane working: it binds only the home's `spool`
+   and `status` under the path as given, so inside a lane that path is the
+   only spelling there is.
+
 ## Deferred or Reopen Items
 
 - Show a task's recorded check commit (`callboard.99`) once it merges.

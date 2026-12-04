@@ -11,6 +11,25 @@ export function callboardHome(): string {
   return process.env['CALLBOARD_HOME'] ?? defaultHome();
 }
 
+/**
+ * The ways a Callboard home is spelled: its physical path first, then the
+ * path as given (resolved) when a symlink makes the two differ. Two
+ * spellings name one home when their lists share a path: a home reached
+ * through a symlink, and the same home by its physical path. In a lane,
+ * where only some of the home's directories are bound at the path as
+ * given, the two are one.
+ */
+export function homeSpellings(home = callboardHome()): string[] {
+  const given = resolve(home);
+  let real = given;
+  try {
+    real = realpathSync(given);
+  } catch {
+    /* not there: as given */
+  }
+  return real === given ? [given] : [real, given];
+}
+
 export function dbPath(): string {
   return join(callboardHome(), 'callboard.db');
 }
