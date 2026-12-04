@@ -1,7 +1,7 @@
 // Shrinks a failing run to a minimal event log that still fails the same
 // invariant (delta debugging over the log's events, including those that
 // happened while Callboard waited inside a pass), and writes it as a
-// regression under test/sim/regressions/, which test/sim-engine.test.ts
+// regression under test/sim/regressions/, which test/sim-scenarios.test.ts
 // replays on every npm test.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';

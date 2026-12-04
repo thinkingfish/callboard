@@ -111,6 +111,8 @@ export interface ThreadRow {
   body?: string;
   /** A report, which the console opens in its report dialog. */
   report?: ReportView;
+  /** A question's status (open, answered, withdrawn, waiting): the answer dialog reads it when its reply was lost. */
+  status?: string;
 }
 
 /** A solo task's report as the console's report dialog shows it. */
@@ -585,7 +587,7 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
   }
   for (const x of all<{ id: number; text: string; status: string; answered_via: string | null; created_at: string }>(c.db,
     'SELECT id, text, status, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
-    rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at });
+    rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at, status: x.status });
   }
   for (const r of all<ReportRow>(c.db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
     const state = r.superseded_at ? 'superseded' : r.acked_at ? 'acknowledged' : 'not acknowledged';

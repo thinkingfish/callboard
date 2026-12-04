@@ -1,15 +1,15 @@
 // The deterministic simulator in npm test: the real engine and CLI against a
 // simulated runtime, harnesses, developer, clock, and gh (test/sim/). A run
-// is the same run every time; the named scenarios reproduce what they name;
-// and every regression the shrinker kept replays. test/sim-seeds.test.ts
-// runs a fixed set of seeds; npm run sim -- --seeds N explores more.
+// is the same run every time. Seed 30 stays: of 50 seeds from 0 to 54 run
+// on 2026-12-04, no other had every kind of event its run has (typed
+// prompts, the PR flow, the advisor's standby, a session that left), and
+// the nearest ran more events. This test has a file of its own,
+// so its three runs go beside the rest. test/sim-scenarios.test.ts holds
+// the named scenarios and the regressions; test/sim-seeds-*.test.ts run a
+// fixed set of seeds; npm run sim -- --seeds N explores more.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { configFor, runSim } from './sim/scheduler.ts';
-import { HANDOFF_RACE } from './sim/scenarios.ts';
-import { REGRESSIONS, type Regression } from './sim/shrink.ts';
 
 test('a run is the same run every time: the same seed gives the same events and the same outcome', () => {
   const a = runSim(configFor(30));
@@ -22,31 +22,3 @@ test('a run is the same run every time: the same seed gives the same events and 
   assert.deepEqual(c.log, a.log);
   assert.deepEqual(c.kinds, a.kinds);
 });
-
-test('the handoff race: the reviewer replies before Callboard records the delivery, and the exchange goes on', () => {
-  const r = runSim(HANDOFF_RACE.cfg, { replay: HANDOFF_RACE.log });
-  assert.equal(r.failure, null, r.failure?.message);
-  // The interleaving happened: the reviewer's whole turn ran inside the delivering pass, right after the Enter.
-  assert.deepEqual(r.log.find((x) => x.e.k === 'tick')?.during, [[2, Array.from({ length: 4 }, () => ({ k: 'actor', who: 'reviewer' }))]]);
-  // Until callboard.31, Callboard's record of the delivery ordered after the reviewer's Stop, and held it working for good.
-  assert.equal(r.stuck, null);
-  assert.equal(r.outcome, 'closed', r.why);
-  // The same every time.
-  assert.deepEqual(runSim(HANDOFF_RACE.cfg, { replay: HANDOFF_RACE.log }).log, r.log);
-});
-
-const regressions = (() => {
-  try {
-    return readdirSync(REGRESSIONS).filter((f) => f.endsWith('.json')).sort();
-  } catch {
-    return [];
-  }
-})();
-
-for (const f of regressions) {
-  const reg = JSON.parse(readFileSync(join(REGRESSIONS, f), 'utf8')) as Regression;
-  test(`regression ${f}: ${reg.name}`, reg.todo ? { todo: reg.todo } : {}, () => {
-    const r = runSim(reg.cfg, { replay: reg.log });
-    assert.equal(r.failure, null, r.failure?.message);
-  });
-}

@@ -1,0 +1,260 @@
+// Delegations: the developer lets a named agent take some developer actions.
+// Attention lists the items those actions answer under Delegated, not as the
+// developer's, until they go quiet; the delegate acts with --as, or under its
+// own agent name from a session Callboard launched, and every action records
+// who took it. Tasks converge through a reviewer recorded with callboard
+// assign, so no session starts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { advance, basicInitiative, rows, setup, type Env } from './helpers.ts';
+
+/** Adds a task on a new branch with an external reviewer, converged at round 1 unless `converge` is false. */
+function addTask(e: Env, ini: string, branch: string, converge = true, commit = false): string {
+  const out = e.cb('task', 'add', ini, '--repo', e.repo, '--branch', branch, '--title', `Task on ${branch}`);
+  const id = /task (\S+) added/.exec(out)![1]!;
+  e.git('branch', branch);
+  if (commit) {
+    // A commit beyond main: a branch with none converges to the no-PR decision, and its PR-body question is withdrawn.
+    e.git('checkout', '-q', branch);
+    writeFileSync(join(e.repo, `${branch.replace('/', '-')}.md`), 'work\n');
+    e.git('add', '.');
+    e.git('commit', '-qm', `Work on ${branch}`);
+    e.git('checkout', '-q', 'main');
+  }
+  e.cb('assign', id, '--role', 'reviewer', '--agent', `rev-${ini}`, '--harness', 'codex', '--profile', e.dir);
+  e.cb('assign', id, '--role', 'author', '--agent', 'claude-author', '--harness', 'claude', '--profile', e.dir);
+  if (converge) e.git('review-note', '--as', `rev-${ini}`, '--role', 'reviewer', '--verdict', 'converged', '--branch', branch, '-m', 'Nothing actionable.');
+  return id;
+}
+
+/** The developer's part of attention, before the line for delegated items. */
+const yours = (att: string) => att.split(/\n\n\d+ delegated to /)[0]!;
+
+test('a converged task delegated to claude-lead is listed by callboard delegated, and only the author\'s PR-body question counts', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  // demo.1 is not part of this test: held, so it is not [ready] and lists nothing.
+  e.cb('task', 'hold', 'demo.1');
+  const task = addTask(e, 'demo', 'feat/two');
+  e.cb('tick');
+  assert.match(yours(e.cb('attention')), /1\. \[converged\] Initiative demo · demo\.2/, 'before any delegation, the developer acks it');
+
+  const added = e.cb('delegate', 'add', 'claude-lead', '--what', 'converged,ready,own-holds,cleanup', '--initiative', 'demo');
+  assert.match(added, /claude-lead now handles converged, ready, own-holds, cleanup for initiative demo/);
+  assert.match(added, /Never delegated: delivery on\|off/);
+  assert.match(e.cb('log', task, '-n', '1').concat(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'delegation'").map((r) => r.detail).join('\n')),
+    /developer delegated converged, ready, own-holds, cleanup to claude-lead for initiative demo/);
+
+  let att = e.cb('attention');
+  assert.match(yours(att), /^Nothing needs your attention\./);
+  assert.match(att, /\n\n1 delegated to claude-lead: see callboard delegated\n?$/);
+  assert.doesNotMatch(att, /\[converged\]/, 'attention keeps one line for it, not the item');
+  assert.match(e.cb('delegated'), /^Delegated to claude-lead \(1 item\):\n- \[converged\] Initiative demo · demo\.2 [^·\n]+ · .*\n {3}claude-lead has posted no status yet\n {3}comes back to you in 30 min unless claude-lead posts a status\n/);
+  assert.equal(e.cb('attention', '--delegated').replace(/\d+s ago/g, ''), e.cb('delegated').replace(/\d+s ago/g, ''));
+
+  // The delegate's status line.
+  assert.match(e.cb('note', task, 'drafting the PR body', '--as', 'claude-lead'), /demo\.2: status from claude-lead recorded/);
+  assert.match(e.cb('delegated'), /\n {3}claude-lead: "drafting the PR body" \(\d+s ago\)/);
+  assert.match(e.cb('status'), /Delegate claude-lead \(converged, ready, own-holds, cleanup\): "drafting the PR body", \d+s ago/);
+
+  // The author asks for the PR body's approval: that is the one item that is the developer's.
+  e.cb('ask', '--task', task, 'Approve the PR body in pr-body.md?', '--as', 'claude-author');
+  e.cb('tick');
+  att = e.cb('attention');
+  assert.match(yours(att), /^Questions for you \(1\)\n1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · .*\n {3}Q1 from claude-author, blocking task demo\.2 "Task on feat\/two": Approve the PR body in pr-body\.md\?/);
+  assert.doesNotMatch(yours(att), /\n2\. /, 'only the question counts');
+  // While the question is open the task is held on it, so its [converged] item steps aside; the delegate stays on the task.
+  assert.doesNotMatch(att, /\[converged\]/);
+  assert.match(e.cb('status'), /Delegate claude-lead \(converged, ready, own-holds, cleanup\): "drafting the PR body"/);
+  e.cb('answer', 'Q1', 'Approved.');
+  e.cb('tick');
+  att = e.cb('attention');
+  assert.match(yours(att), /^Nothing needs your attention\./);
+  assert.match(e.cb('delegated'), /\[converged\] Initiative demo · demo\.2/);
+
+  // The note does not answer for the delegate forever: with no update for delegate-stale minutes (30 by default), it is the developer's again.
+  assert.match(e.cb('config', 'show'), /delegate-stale 30 min/);
+  advance(e, 31 * 60_000);
+  att = e.cb('attention');
+  assert.match(yours(att), /1\. \[converged\] Initiative demo · demo\.2 [^·\n]+ · .* · delegated to claude-lead, no update for 31 min\n {3}claude-lead: "drafting the PR body"/);
+  assert.doesNotMatch(att, /delegated to claude-lead: see/);
+  assert.match(e.cb('delegated'), /^Nothing is delegated right now/);
+});
+
+test('an author\'s pr-body question is the developer\'s, even when the converged follow-up is delegated', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  // demo.1 is not part of this test: held, so it is not [ready] and lists nothing.
+  e.cb('task', 'hold', 'demo.1');
+  const task = addTask(e, 'demo', 'feat/two', true, true);
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged,ready,own-holds,cleanup', '--initiative', 'demo');
+  const body = join(e.dir, 'pr-body.md');
+  writeFileSync(body, '# Delegations\n\nThe body.\n');
+  e.cb('ask', '--task', task, '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
+  e.cb('tick');
+  const att = e.cb('attention');
+  assert.match(yours(att), /^PR bodies to approve \(1\)\n1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · [^\n]*\n {3}Q1 from claude-author, [^\n]*Approve this PR body\? \(the body to approve: /);
+  assert.doesNotMatch(yours(att).split('\n')[0]!, /delegated/);
+  // The question is never delegated, whatever else of the task is.
+  assert.doesNotMatch(e.cb('delegated'), /decision|Q1/);
+  // Never answered under a delegation.
+  const r = e.cbRaw({}, 'answer', 'Q1', '--approve', '--as', 'claude-lead');
+  assert.equal(r.status, 2);
+  assert.match(r.out, /answering a task's question stays the developer's/);
+  assert.equal(rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length, 1);
+});
+
+test('a delegate acts only where a delegation covers it, and never on what stays the developer\'s', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  // demo.1 is not part of this test: held, so it is not [ready] and lists nothing.
+  e.cb('task', 'hold', 'demo.1');
+  const two = addTask(e, 'demo', 'feat/two');
+  // Queued behind demo.1, which is open with no work, so it is not [ready]; later it waits for demo.2 instead.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/next', '--title', 'Next task', '--after', 'demo.1');
+  const next = 'demo.3';
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged,ready,own-holds,cleanup', '--initiative', 'demo');
+  e.cb('ask', '--task', two, 'A question?', '--as', 'claude-author');
+  e.cb('tick');
+
+  // Never delegable, whatever the delegation names.
+  for (const argv of [['delivery', 'on', 'demo'], ['answer', 'Q1', 'yes'], ['answered', 'Q1'], ['verdict', two, '1', 'converged'],
+    ['client', 'set', 'acme', '--fake', e.dir], ['pref', 'set', 'notes', 'x'], ['delegate', 'add', 'claude-lead', '--what', 'ready', '--client', 'acme']]) {
+    const r = e.cbRaw({}, ...argv, '--as', 'claude-lead');
+    assert.equal(r.status, 2, `${argv.join(' ')}: ${r.out}`);
+    assert.match(r.out, /stays the developer's; no delegation covers it, whatever kinds it names/, argv.join(' '));
+  }
+  assert.equal(rows(e, "SELECT 1 FROM initiatives WHERE delivery = 1").length, 0);
+  assert.equal(rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length, 1);
+  e.cb('answer', 'Q1', 'yes');
+  e.cb('tick');
+
+  // An agent with no delegation, an action no kind covers, and a task the kind does not fit.
+  assert.match(e.cbRaw({}, 'ack', two, '--as', 'someone-else').out, /ack: someone-else holds no delegation to ack demo\.2\. No delegation of someone-else's covers it/);
+  assert.match(e.cbRaw({}, 'cap', two, '5', '--as', 'claude-lead').out, /cap: cap is not an action a delegation covers/);
+  assert.match(e.cbRaw({}, 'ack', 'demo.1', '--as', 'claude-lead').out, /demo\.1 has not converged/);
+  assert.match(e.cbRaw({}, 'ack', '--all', '--as', 'claude-lead').out, /--all stays the developer's/);
+  assert.match(e.cbRaw({}, 'close', two, '--force', '--as', 'claude-lead').out, /--abandon and --force stay the developer's/);
+  assert.match(e.cbRaw({}, 'plan', next, '--as', 'claude-lead').out, /demo\.3 is not \[ready\]/);
+  assert.match(e.cbRaw({}, 'note', two, 'x').out, /note is how a delegate reports on work you delegated to it: run it with --as <agent>/);
+  assert.match(e.cbRaw({}, 'note', two, 'x', '--as', 'someone-else').out, /someone-else holds no delegation for demo\.2/);
+  assert.equal(rows(e, "SELECT 1 FROM acks").length, 0);
+
+  // Covered: ack, then close, each recorded as the delegate's.
+  assert.match(e.cb('ack', two, '--as', 'claude-lead'), /demo\.2: convergence at round 1 acknowledged/);
+  assert.match(e.cb('log', two), /delegated\s+ack of convergence at round 1 by claude-lead under delegation \(converged\)/);
+  assert.match(e.cb('log', two), /ack\s+claude-lead under delegation acknowledged convergence at round 1/);
+  assert.match(e.cb('close', two, '--as', 'claude-lead'), /closed/i);
+  assert.match(e.cb('status', '--all'), /Last {4}close of demo\.2 by claude-lead under delegation \(converged\), \d+s ago/);
+
+  // The next task is [ready] once it waits only for the closed demo.2, and delegated: plan is the delegate's; start --force never is.
+  e.cb('task', 'after', next, two);
+  e.cb('task', 'after', next, '--clear', 'demo.1');
+  assert.match(e.cb('delegated'), /Delegated to claude-lead \(1 item\):\n- \[ready\] Initiative demo · demo\.3 [^·\n]+ · /);
+  assert.match(e.cbRaw({}, 'start', next, '--force', '--as', 'claude-lead').out, /starting past the memory gate stays the developer's/);
+  e.cb('plan', next, '--template', 'fakepair', '--as', 'claude-lead');
+  assert.match(e.cb('log', next), /plan of demo\.3 \(author fake, reviewer fake\) by claude-lead under delegation \(ready\)/);
+
+  // Removing the delegation hands the item back.
+  assert.match(e.cb('delegate', 'rm', 'claude-lead', '--what', 'ready'), /removed ready for initiative demo from claude-lead/);
+  assert.match(yours(e.cb('attention')), /\[ready\] Initiative demo · demo\.3/);
+  assert.match(e.cbRaw({}, 'plan', next, '--as', 'claude-lead').out, /claude-lead holds no ready delegation for demo\.3/);
+});
+
+test('delegate list --client shows only that client\'s delegations, and a delegation must name a client', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('client', 'set', 'beta', '--fake', e.profile('beta'));
+  e.cb('initiative', 'add', 'other', '--client', 'beta', '--name', 'Initiative other');
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--initiative', 'demo');
+  e.cb('delegate', 'add', 'beta-lead', '--what', 'ready,cleanup', '--client', 'beta');
+
+  const full = e.cb('delegate', 'list');
+  assert.match(full, /claude-lead {2}initiative demo: converged/);
+  assert.match(full, /beta-lead {2}client beta: ready, cleanup/);
+  const scoped = e.cb('delegate', 'list', '--client', 'beta');
+  assert.match(scoped, /beta-lead {2}client beta: ready, cleanup/);
+  assert.doesNotMatch(scoped, /claude-lead|demo/);
+  assert.match(e.cb('delegate', 'list', '--client', 'acme'), /claude-lead/);
+
+  assert.match(e.cbRaw({}, 'delegate', 'add', 'x', '--what', 'converged').out, /name what it covers: --client C, --initiative I, or --repo PATH/);
+  assert.match(e.cbRaw({}, 'delegate', 'add', 'x', '--what', 'everything', '--client', 'acme').out, /unknown kind everything; the kinds are converged, ready, own-holds, cleanup/);
+  // The repo holds work of acme only, so --repo names acme.
+  assert.match(e.cb('delegate', 'add', 'repo-lead', '--what', 'converged', '--repo', e.repo), /repo-lead now handles converged for repository .* \(client acme\)/);
+});
+
+test('from a session Callboard launched, a developer action runs only under its own agent name\'s delegation, within its client', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('client', 'set', 'beta', '--fake', e.profile('beta'));
+  e.cb('initiative', 'add', 'other', '--client', 'beta', '--name', 'Initiative other', '--repo', e.repo);
+  const two = addTask(e, 'demo', 'feat/two');
+  const three = addTask(e, 'demo', 'feat/three');
+  const theirs = addTask(e, 'other', 'feat/beta');
+  // A session of demo.2's reviewer, rev-demo.
+  const env = { CALLBOARD_PARTICIPANT: `${two}.reviewer`, CALLBOARD_TASK: two, CALLBOARD_LAUNCH: '1' };
+
+  let r = e.cbRaw(env, 'ack', three);
+  assert.equal(r.status, 2);
+  assert.match(r.out, /ack: this is the developer's action; raise it with callboard ask --task demo\.2/);
+
+  e.cb('delegate', 'add', 'rev-demo', '--what', 'converged', '--initiative', 'demo');
+  // The same name holds a delegation in beta too; from an acme session it still reaches only acme.
+  e.cb('delegate', 'add', 'rev-demo', '--what', 'converged', '--client', 'beta');
+  r = e.cbRaw(env, 'ack', three);
+  assert.equal(r.status, 0, r.out);
+  assert.match(e.cb('log', three), /by rev-demo under delegation \(converged\)/);
+
+  r = e.cbRaw(env, 'ack', theirs);
+  assert.equal(r.status, 2);
+  assert.match(r.out, /rev-demo holds no delegation to ack other\.1/);
+  r = e.cbRaw(env, 'ack', two, '--as', 'claude-lead');
+  assert.match(r.out, /this session acts only as rev-demo, its own agent name/);
+  r = e.cbRaw(env, 'delivery', 'on', 'demo');
+  assert.match(r.out, /turning delivery on or off stays the developer's/);
+  assert.equal(rows(e, `SELECT 1 FROM acks WHERE task_id = '${theirs}'`).length, 0);
+  // Delegations are the developer's to set and to list, even for a session that holds one.
+  for (const argv of [['delegate', 'list'], ['delegate', 'list', '--client', 'acme'], ['delegate', 'rm', 'rev-demo']]) {
+    r = e.cbRaw(env, ...argv);
+    assert.equal(r.status, 2, `${argv.join(' ')}: ${r.out}`);
+    assert.doesNotMatch(r.out, /client beta|rev-demo {2}/, argv.join(' '));
+  }
+  assert.equal(rows(e, "SELECT 1 FROM delegations WHERE agent = 'rev-demo'").length, 2);
+});
+
+test('a tests delegate moves a covered task\'s next test run to the head of the queue; the developer moves any; a session reads only its own client\'s runs', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('client', 'set', 'beta', '--fake', e.profile('beta'));
+  e.cb('initiative', 'add', 'other', '--client', 'beta', '--name', 'Initiative other', '--repo', e.repo);
+  const mine = addTask(e, 'demo', 'feat/two', false);
+  const theirs = addTask(e, 'other', 'feat/beta', false);
+  // Each task's sessions in a worktree of its own: a directory several tasks share belongs to the latest open one.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const id of [mine, theirs]) {
+    mkdirSync(join(e.dir, `wt-${id}`));
+    db.prepare('UPDATE participants SET worktree = ? WHERE task_id = ?').run(join(e.dir, `wt-${id}`), id);
+  }
+  db.close();
+
+  assert.match(e.cbRaw({}, 'tests', 'first', mine, '--as', 'claude-lead').out, /claude-lead holds no tests delegation for demo\.2/);
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'tests', '--initiative', 'demo');
+  assert.match(e.cb('tests', 'first', mine, '--as', 'claude-lead'), /demo\.2's next test run goes to the head of the queue when it starts waiting/);
+  assert.match(e.cb('tests'), /Next runs moved first \(no run of theirs waits yet\):\n {2}demo\.2 Task on feat\/two: by claude-lead/);
+  assert.match(e.cbRaw({}, 'tests', 'first', theirs, '--as', 'claude-lead').out, /claude-lead holds no tests delegation for other\.1/);
+  assert.match(e.cbRaw({}, 'tests', 'first', '999999999', '--as', 'claude-lead').out, /no test run with pid 999999999 is waiting/);
+  assert.match(e.cb('tests', 'first', theirs), /other\.1's next test run goes to the head/);
+  assert.ok(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'delegated'").some((r) => /tests first demo\.2 by claude-lead under delegation \(tests\)/.test(r.detail)));
+  assert.match(e.cb('tests', 'first', mine, '--undo'), /demo\.2's runs go back to their places by arrival/);
+
+  // From a session Callboard launched for demo.2: its own client's runs; another's is refused, and moving one is not its own to do.
+  const env = { CALLBOARD_PARTICIPANT: `${mine}.author`, CALLBOARD_TASK: mine, CALLBOARD_LAUNCH: '1' };
+  const own = e.cbRaw(env, 'tests');
+  assert.equal(own.status, 0, own.out);
+  assert.doesNotMatch(own.out, /other\.1/, "another client's task is not named");
+  assert.notEqual(e.cbRaw(env, 'tests', '--client', 'beta').status, 0);
+  assert.notEqual(e.cbRaw(env, 'tests', 'first', mine).status, 0, "moving a run is the developer's, or a delegate's");
+});

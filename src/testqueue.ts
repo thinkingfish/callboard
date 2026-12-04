@@ -69,39 +69,44 @@ export function flockHeld(file: string): boolean {
   return existsSync(file) && spawnSync('flock', ['-n', '-E', '75', file, 'true']).status === 75;
 }
 
-/**
- * How many times procLocks reads /proc/locks. The kernel makes the file a
- * page at a time, by position in its list of locks, so a lock taken or
- * freed elsewhere while it is read shifts the list, and a lock held all
- * along can be left out of one reading (2 to 5 in 100 readings, with eight
- * unit test files at once). A lock held all along is in at least one of
- * three readings, all but certainly; a lock freed during them still shows,
- * which counts a run that has just gone for one more look.
- */
-export const LOCK_READS = 3;
+/** The most times procLocks reads /proc/locks, looking for two readings in a row that agree. */
+export const LOCK_READINGS = 10;
 
 /**
- * Who holds each file's flock, from LOCK_READS readings of /proc/locks
- * (each from `readOnce`), which take no lock: the holders' pids, as this
- * process's /proc numbers them, by file, in any of the readings. A FLOCK
+ * Who holds each file's flock, from /proc/locks, which takes no lock: the
+ * holders' pids, as this process's /proc numbers them, by file. A FLOCK
  * line names the file as <major>:<minor>:<inode>, the device's numbers in
  * hex, after its holder's pid. Null when it cannot be read (not Linux).
+ *
+ * One reading can miss a lock held throughout it. The kernel serves the
+ * file a page (about 4 KiB) at a time and starts each page at the index of
+ * the next lock; a lock released between two pages, earlier in the list,
+ * moves the rest up one place, so the next page starts one lock late and
+ * that lock is in no page. So the file is read until two readings in a
+ * row are the same, which no lock came or went during, or LOCK_READINGS
+ * times, and a holder in any reading counts. A lock released during the
+ * readings may count as held, as it would had it been released just after
+ * one reading. `locks` is the file, or what reads it, for a test.
  */
-export function procLocks(locks = '/proc/locks', readOnce: () => string | null = () => read(locks)): ((file: string) => number[]) | null {
-  const holders = new Map<string, number[]>();
-  for (let i = 0; i < LOCK_READS; i++) {
-    const text = readOnce();
-    if (text === null) return null;
+export function procLocks(locks: string | (() => string | null) = '/proc/locks'): ((file: string) => number[]) | null {
+  const holders = new Map<string, Set<number>>();
+  let readable = false;
+  let last: string | null = null;
+  for (let i = 0; i < LOCK_READINGS; i++) {
+    const text = typeof locks === 'string' ? read(locks) : locks();
+    if (text === null) continue;
+    readable = true;
+    if (text === last) break;
+    last = text;
     for (const line of text.split('\n')) {
       const f = line.trim().split(/\s+/);
       // "1: FLOCK  ADVISORY  WRITE 2648640 103:03:16934039 0 EOF"; a waiter's line starts "1: -> FLOCK".
       if (f[1] !== 'FLOCK' || !f[5]) continue;
       const key = f[5].toLowerCase();
-      const pid = Number(f[4]);
-      const known = holders.get(key) ?? [];
-      if (!known.includes(pid)) holders.set(key, [...known, pid]);
+      holders.set(key, (holders.get(key) ?? new Set()).add(Number(f[4])));
     }
   }
+  if (!readable) return null;
   return (file) => {
     let st;
     try {
@@ -109,7 +114,7 @@ export function procLocks(locks = '/proc/locks', readOnce: () => string | null =
     } catch {
       return [];
     }
-    return holders.get(lockKey(st.dev, st.ino)) ?? [];
+    return [...(holders.get(lockKey(st.dev, st.ino)) ?? [])];
   };
 }
 
@@ -127,8 +132,8 @@ export function lockKey(dev: bigint, ino: bigint): string {
   return `${hex(major)}:${hex(minor)}:${ino}`;
 }
 
-/** Whether someone holds the flock on a file, from readings of /proc/locks (procLocks). */
-export function heldInProcLocks(locks = '/proc/locks'): ((file: string) => boolean) | null {
+/** Whether someone holds the flock on a file, from /proc/locks (procLocks). */
+export function heldInProcLocks(locks: string | (() => string | null) = '/proc/locks'): ((file: string) => boolean) | null {
   const holders = procLocks(locks);
   return holders && ((file) => holders(file).length > 0);
 }
@@ -317,7 +322,7 @@ export function queuePlace(t: ProcTable, pid: number, locks?: string): QueuePlac
     if (!ticket) continue;
     // The process's view of the filesystem; a fake /proc may have none, and then the paths are this machine's.
     const root = existsSync(join(t.procDir, String(p), 'root')) ? join(t.procDir, String(p), 'root') : '/';
-    // Who holds what, read once, and never by taking a lock (see the top of this file).
+    // Who holds what, read once for the whole tree, and never by taking a lock (see the top of this file).
     if (holders === undefined) holders = procLocks(locks);
     if (!holders) return null;
     // A ticket is this command's place in line only while a process of its tree holds its lock: a command that names a

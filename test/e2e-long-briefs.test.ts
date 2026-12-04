@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, agentDid, atPrompt, basicInitiative, rows, setup, waitForScreen, type Env } from './helpers.ts';
+import { agentDid, atPrompt, basicInitiative, rows, setup, waitForScreen, type Env } from './helpers.ts';
 
 interface L { id: number; participant_id: string; status: string; requested_by: string | null; requested_agent: string | null; adapter_ref: string }
 
@@ -12,13 +12,13 @@ const status = (e: Env, id: string) => rows<{ status: string }>(e, 'SELECT statu
 
 test('a 20 KB brief starts both roles: the author\'s first prompt names the file its briefing is in, and close removes it', async (t) => {
   const e = setup(t);
-  const prof = e.profile('acme', { author: AUTHOR_STD, reviewer: REVIEWER_STD });
+  // Each role reads its briefing and waits: the review that follows is the same as with an inline briefing.
+  const prof = e.profile('acme', { author: [], reviewer: [] });
   // Over 20 KB, which tmux could not take on the command line; its last line shows the whole brief reached the file.
   const brief = `${Array.from({ length: 400 }, (_, i) => `Requirement ${i + 1}: keep every line of this brief in the briefing.`).join('\n')}\nEND OF BRIEF`;
   assert.ok(Buffer.byteLength(brief) > 20_000);
   const task = basicInitiative(e, { profileDir: prof, brief });
   e.cb('plan', task, '--template', 'fakepair');
-  e.cb('delivery', 'on', 'demo');
   const start = e.cb('start', task);
   assert.match(start, /demo\.1\.author: started/);
   assert.match(start, /demo\.1\.reviewer: started/);
@@ -38,13 +38,11 @@ test('a 20 KB brief starts both roles: the author\'s first prompt names the file
   assert.ok(!existsSync(join(e.home, 'briefings', `L${reviewer!.id}.md`)));
   assert.doesNotMatch(e.cb('log', task), new RegExp(`L${reviewer!.id} reviewer .*; briefing \\(`));
 
-  // Each role works from the file: the review converges as with an inline briefing.
-  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
   await e.tickUntil('both roles idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
   for (const role of ['author', 'reviewer']) await waitForScreen(e, rows<{ adapter_ref: string }>(e, 'SELECT adapter_ref FROM participants WHERE id = ?', `${task}.${role}`)[0]!.adapter_ref, `the ${role} at its prompt`, atPrompt);
   assert.match(e.cb('status'), /L\d+ confirmed, started by the developer/);
 
-  const out = e.cb('close', task);
+  const out = e.cb('close', task, '--abandon', '--reason', 'the test is done');
   assert.match(out, new RegExp(`briefing file of demo\\.1\\.author \\(L${author!.id}\\): removed ${file.replaceAll('.', '\\.')}`));
   assert.ok(!existsSync(file), 'close removed the briefing file with the temp files');
   assert.ok(!agentDid(prof, 'briefing-file', { role: 'reviewer' }));

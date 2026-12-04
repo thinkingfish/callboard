@@ -65,6 +65,9 @@ body {
 .probe { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
 .banner { border: 1px solid var(--bad); color: var(--bad); background: #24120f; padding: 6px 10px; overflow-wrap: anywhere; }
 .banner b { color: var(--fg); font-weight: 600; }
+.banner button { margin-left: 6px; }
+.dialog .progress { margin-top: 6px; }
+.action { margin: 4px 0; }
 .delegated-bar button { width: 100%; text-align: left; font: inherit; color: var(--dim); background: var(--pane); border: 1px solid var(--line); padding: 2px 10px; cursor: pointer; overflow-wrap: anywhere; }
 .delegated-bar button.hold { color: var(--hold); }
 .delegated-bar button:hover { border-color: var(--focus); }
@@ -324,6 +327,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>Enter on the usage pane</td><td>Zooms into the pivot: j and k move between rows, h and l between columns (the last is the total), and Enter drills into the cell, adding its row's and column's values as filters; the line above the table shows them. Esc or - backs out the last drill, and leaves the zoom when there is none. m changes the measure; r, c, and f open :usage to change the rows, the column, or the filters. A click on a cell drills into it.</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
       <tr><td>:filter [task=T] [state=S] [profile=P]</td><td>In agents, list only the sessions of a task, in a state (working, idle, background, permission, typed, exited, …), or on a profile, such as profile=~/.codex. :filter alone lists every session again.</td></tr>
+      <tr><td><span class="vk" data-view="health">:7</span> :health</td><td>The console itself: since when it runs and which Callboard, and whether this page came from it (after the console restarts with another, a banner says to reload); the actions you did here, newest first, each with when the console received it, when its command started and ended, how it ended, and what it waited on (an action sent before it on the same item, or the tick lock and who holds it); the requests it serves and the times something held it up so it answered nothing; and the watcher's last pass and the tick lock's holder. It reads again every 2 s while open.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
       <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
@@ -368,6 +372,7 @@ const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const $ = (id) => document.getElementById(id);
 
 /* @layout: the console puts layoutPanes, SESSION_COLS, VIEWS, and ATTENTION_SECTIONS here */
+/* @version: the console puts PAGE_VERSION here */
 
 let B = null;
 const S = {
@@ -375,6 +380,8 @@ const S = {
   msg: '', tone: '', out: null, cmd: null, confirm: null, conn: 'connecting', insert: false,
   /** How the console's board stands (its state event): a build running long, one that failed, a worker restarted. */
   build: null,
+  /** Which Callboard serves the event stream, since when, and its pid (its hello event). */
+  server: null,
   /** The repository search: its query, results, and marked paths; searching while its bar has focus. */
   search: null, searching: false,
   /** The first key of a two-key command (z), while the second is awaited. */
@@ -2349,8 +2356,158 @@ function agentsFilter(args) {
   return say(args.length ? `showing sessions with ${agFilterText()}` : 'showing every session', 'dim');
 }
 
+// ---------------------------------------------------------------- console health
+// :health shows the console itself, from GET /api/health: the server (since
+// when it runs, which Callboard, and whether this page came from it), the
+// actions it ran with what each waited on, the requests it serves and the
+// times it answered nothing because something held it up, and the watcher
+// and the tick lock as Callboard knows them. It reads again every 2 s while
+// the view is open. Times come on the console's clock, with the console's
+// now, so ages are told from its clock, not this browser's.
+
+/** The last read: the console's answer, when this page read it, and why the last read failed, if it did. */
+let HEALTH = null;
+let healthBusy = false;
+/** The actions this page sent that have not settled: only their events are kept. */
+const MINE = new Set();
+/** Those actions as the console last told of them (its action events), by id, with when this page heard. */
+const ACTS = {};
+
+async function loadHealth() {
+  if (healthBusy) return;
+  healthBusy = true;
+  const r = await getJson('/api/health');
+  healthBusy = false;
+  HEALTH = r && r.ok ? { data: r, read: Date.now(), error: null } : { data: HEALTH ? HEALTH.data : null, read: HEALTH ? HEALTH.read : 0, error: (r && r.error) || 'no answer' };
+  if (S.mode === 'health' && !holds($('panes'))) renderPanes();
+}
+
+/** A length of time in milliseconds as the health view says it: 850ms, 4.2s, 3m 05s, 2h 04m (src/consolelog.ts's secs). */
+function msText(ms) {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
+  const s = ms / 1000;
+  if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(Math.floor(s % 60)).padStart(2, '0')}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+/** A time on the console's clock as hh:mm:ss. */
+function clockText(ms) {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+/** Which Callboard a version names: its commit, whether it had changes not committed, and its page. */
+const versionText = (v) => (v ? `Callboard ${v.commit}${v.changed ? ' with changes not committed' : ''}, page ${v.page}` : 'unknown');
+
+/** Whether the console now runs another Callboard than the one that served this page. */
+const pageStale = () => !!(PAGE_VERSION && S.server && S.server.version && S.server.version.id !== PAGE_VERSION.id);
+
+/** What an action waited on, as a line: queued behind another, or for the tick lock and who held it. */
+function waitText(w, now) {
+  const long = msText((w.until === null ? now : w.until) - w.since);
+  const still = w.until === null;
+  if (w.kind === 'queue') return `${still ? `queued ${long} so far` : `queued ${long}`} behind ${w.detail}, sent before it on the same item`;
+  return `${still ? `waiting ${long} so far` : `waited ${long}`} for the tick lock, held by ${w.detail}`;
+}
+
+const ACTION_TONE = { queued: 'hold', running: 'hold', done: 'go', failed: 'bad', 'timed-out': 'bad', cancelled: 'dim', refused: 'bad' };
+
+/** One action in the log: when it came, its command, how it ended or where it is, and its timings and waits. */
+function actionRow(a, now) {
+  const end = a.finishedAt === null ? now : a.finishedAt;
+  const state = a.state === 'queued' ? `queued for ${msText(now - a.receivedAt)}`
+    : a.state === 'running' ? `running for ${msText(now - a.startedAt)}`
+    : a.state === 'done' ? `done in ${msText(end - a.receivedAt)}`
+    : a.state === 'refused' ? 'not run'
+    : `${a.state} after ${msText(end - a.receivedAt)}${a.exit !== null && a.exit !== 0 ? ` (exit ${a.exit})` : ''}`;
+  const timing = [`received ${clockText(a.receivedAt)}`, a.startedAt !== null ? `started +${msText(a.startedAt - a.receivedAt)}` : '', a.finishedAt !== null && a.startedAt !== null ? `finished +${msText(a.finishedAt - a.receivedAt)}` : ''].filter(Boolean).join(' · ');
+  const first = (a.output || '').split('\n')[0];
+  return h('div', { class: 'action' },
+    h('div', null, h('span', { class: 'dim' }, `${clockText(a.receivedAt)} `), h('span', null, a.command), ' ', h('span', { class: ACTION_TONE[a.state] || '' }, state)),
+    h('div', { class: 'detail' }, timing),
+    ...a.waits.map((w) => h('div', { class: w.until === null ? 'hold' : 'dim' }, waitText(w, now))),
+    first ? h('div', { class: 'dim' }, `→ ${first.length > 160 ? `${first.slice(0, 157)}…` : first}`) : '');
+}
+
+function healthPanes() {
+  if (!HEALTH || !HEALTH.data) {
+    return [{ key: 'health:none', kind: 'item', title: 'console health', tone: HEALTH ? 'bad' : '',
+      body: () => [h('div', { class: HEALTH ? 'bad' : 'dim' }, HEALTH ? `The console did not answer: ${HEALTH.error}. It may be busy or stopped; this page asks again every 2 s.` : 'reading the console\'s health…')] }];
+  }
+  const d = HEALTH.data;
+  const now = d.now;
+  const late = HEALTH.error ? h('div', { class: 'bad' }, `The console did not answer the last read (${HEALTH.error}): this is what it said ${msText(Date.now() - HEALTH.read)} ago.`) : '';
+  const sv = d.server;
+  const stale = pageStale();
+  const pages = sv.pages >= 4
+    ? h('div', { class: 'hold' }, `A browser keeps at most six connections open to one console, and each open console page holds one for its updates. With ${sv.pages} open, a request can wait in the browser before it reaches the console: close the console tabs you do not use.`)
+    : '';
+  const b = d.board;
+  const server = {
+    key: 'health:server', kind: 'item', title: 'console server', tag: `pid ${sv.pid} · up ${msText(now - sv.startedAt)}`, tone: stale ? 'hold' : '',
+    body: () => [
+      late,
+      row('started', `${clockText(sv.startedAt)}, ${msText(now - sv.startedAt)} ago`),
+      row('runs', versionText(sv.version)),
+      row('this page', PAGE_VERSION ? (stale ? h('span', { class: 'hold' }, `${versionText(PAGE_VERSION)}: older than the console. Reload this page to use the console's.`) : 'the same') : 'unknown', stale ? 'hold' : 'dim'),
+      stale ? h('div', null, h('button', { type: 'button', class: 'small', onclick: () => location.reload() }, 'Reload this page')) : '',
+      row('node', sv.node, 'dim'),
+      row('client', sv.client || 'every client', 'dim'),
+      row('pages', `${sv.pages} connected`, 'dim'),
+      pages,
+      row('board', [b.lastBuild ? `built ${clockText(b.lastBuild.at)}, in ${msText(b.lastBuild.ms)}` : 'not built yet', b.building !== null ? `; building for ${msText(now - b.building)}` : ''].join(''), b.error ? 'bad' : 'dim'),
+      b.error ? h('div', { class: 'bad' }, `The last build failed: ${b.error}`) : '',
+      b.restarted ? h('div', { class: 'hold' }, b.restarted) : '',
+    ],
+  };
+  const running = d.actions.filter((a) => a.state === 'queued' || a.state === 'running');
+  const done = d.actions.filter((a) => a.state !== 'queued' && a.state !== 'running');
+  const actions = {
+    key: 'health:actions', kind: 'item', title: 'actions', tag: `${running.length} in flight · ${done.length} ended`, tone: running.some((a) => a.waits.some((w) => w.until === null)) ? 'hold' : '',
+    body: () => [
+      h('div', { class: 'dim' }, 'What you did here, as the Callboard command the console ran for it: newest first, with what each waited on. The console keeps the last 300 until it restarts.'),
+      sep(),
+      ...(d.actions.length ? [...running, ...done].slice(0, 60).map((a) => actionRow(a, now)) : [h('div', { class: 'dim' }, 'No actions since the console started.')]),
+    ],
+  };
+  const stalls = d.stalls;
+  const requests = {
+    key: 'health:requests', kind: 'item', title: 'requests', tag: `${d.requests.inFlight.length} in flight · ${stalls.length ? `held up ${stalls.length}×` : 'never held up'}`,
+    tone: stalls.length && now - stalls[0].at < 10 * 60_000 ? 'hold' : '',
+    body: () => [
+      h('div', { class: 'dim' }, 'The console serves every page from one event loop: while something holds it up, it answers nothing, actions included.'),
+      sep(),
+      heading('held up'),
+      ...(stalls.length ? stalls.map((s) => h('div', { class: now - s.at < 10 * 60_000 ? 'hold' : 'dim' },
+        `${clockText(s.at - s.ms)} for ${msText(s.ms)}${s.during.length ? `, while serving ${s.during.join(', ')}` : ''}`))
+        : [h('div', { class: 'dim' }, 'Never since the console started.')]),
+      heading('in flight'),
+      ...(d.requests.inFlight.length ? d.requests.inFlight.map((r) => h('div', { class: now - r.since >= 10_000 ? 'hold' : 'dim' }, `${r.route} for ${msText(now - r.since)}`)) : [h('div', { class: 'dim' }, 'none but this one')]),
+      heading('slow lately'),
+      ...(d.requests.slow.length ? d.requests.slow.map((r) => h('div', { class: 'dim' }, `${clockText(r.since)} ${r.route} took ${msText(r.ms)} (${r.status})`)) : [h('div', { class: 'dim' }, 'none took a second or more')]),
+    ],
+  };
+  const w = d.watcher;
+  const lock = d.tickLock;
+  const watcher = {
+    key: 'health:watcher', kind: 'item', title: 'watcher and tick lock', tag: w.pid ? `watcher ${w.pid}` : 'no watcher', tone: w.stale || (lock && lock.stuck) ? 'bad' : '',
+    body: () => [
+      row('watcher', w.pid ? `running: callboard process ${w.pid}` : 'not running', w.pid ? '' : 'bad'),
+      row('last pass', w.lastPass ? `${clockText(Date.parse(w.lastPass))}, ${msText(now - Date.parse(w.lastPass))} ago; a pass every ${w.intervalS}s` : 'never', w.stale ? 'bad' : 'dim'),
+      w.stale ? h('div', { class: 'bad' }, `No pass for more than three of its intervals while ${plural(w.sessions, 'session')} ${w.sessions === 1 ? 'runs' : 'run'}: nothing is delivered until one runs. Start the watcher: callboard watch --interval ${w.intervalS}`) : '',
+      row('tick lock', lock ? `held by ${lock.text} for ${msText(now - lock.since)}` : 'free', lock && lock.stuck ? 'bad' : lock ? 'hold' : 'dim'),
+      lock && lock.stuck ? h('div', { class: 'bad' }, `A pass takes seconds, so it may be stuck: no pass runs and commands that change sessions wait until it lets go. If process ${lock.pid} is stuck: kill ${lock.pid}`) : '',
+      row('waiting', d.waiting ? `${plural(d.waiting, 'command')} ${d.waiting === 1 ? 'waits' : 'wait'} for the tick lock` : 'no command waits for it', d.waiting ? 'hold' : 'dim'),
+    ],
+  };
+  return [server, actions, requests, watcher];
+}
+
 function panesNow() {
   // A board that could not be built is its error, which the empty panes say (emptyText).
+  if (S.mode === 'health') return healthPanes();
   if (!B || B.error) return [];
   if (S.mode === 'agents') return agentsPanes();
   if (S.mode === 'ideas') return ideasPanes();
@@ -2658,6 +2815,10 @@ function tabLabel(mode) {
     : mode === 'delegated' && c.delegated ? ` (${c.delegated}${c.nearStale ? ' ⚠' : ''})`
     : mode === 'agents' && B.agents ? ` (${B.agents.sessions.filter((r) => !r.done).length})`
     : mode === 'ideas' && (c.proposed || c.needsYou) ? ` (${[c.proposed ? `${c.proposed} proposed` : '', c.needsYou ? `${c.needsYou} need${c.needsYou === 1 ? 's' : ''} you` : ''].filter(Boolean).join(' · ')})` : '';
+  if (mode === 'health') {
+    const warn = pageStale() || !!(B && B.health && B.health.watcher);
+    return { key: viewKey(mode), text: `${VIEWS[n].label}${warn ? ' ⚠' : ''}`, title: pageStale() ? 'This page is older than the console: reload it' : warn ? B.health.watcher : '' };
+  }
   const soon = mode === 'delegated' && c && c.nearStale ? `${plural(c.nearStale, 'delegated item')} ${c.nearStale === 1 ? 'comes' : 'come'} back to you soon, unless the delegate posts a status` : '';
   return { key: viewKey(mode), text: `${VIEWS[n].label}${count}`, title: soon };
 }
@@ -2673,7 +2834,8 @@ function renderTabs() {
   }
   const c = $('crumbs');
   c.replaceChildren();
-  const trail = S.mode === 'attention' ? ['attention: everything that needs you'] :
+  const trail = S.mode === 'health' ? ['console health: this console, its actions, the watcher, and the tick lock'] :
+    S.mode === 'attention' ? ['attention: everything that needs you'] :
     S.mode === 'delegated' ? ['delegated: what your delegates hold, by delegate'] :
     S.mode === 'ideas' ? [`ideas: proposed first, then newest first discussed${ideaFilterText() ? `, ${ideaFilterText()}` : ''}${S.ideas.all ? ', with done and dropped' : ''}`] :
     S.mode === 'agents' && S.level === 1 ? [`agents › usage: ${useChoiceText()}${Object.keys(useWhere()).length ? ` · where ${useWhereText(useWhere())}` : ''}`] :
@@ -2687,7 +2849,7 @@ function renderTabs() {
 function renderStatus() {
   const ps = panesNow();
   const mode = S.cmd !== null ? 'COMMAND' : S.searching ? 'SEARCH' : S.insert ? 'INSERT' : 'NORMAL';
-  const lvl = S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'agents' ? 'AGENTS' : S.mode === 'ideas' ? 'IDEAS'
+  const lvl = S.mode === 'health' ? 'HEALTH' : S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'agents' ? 'AGENTS' : S.mode === 'ideas' ? 'IDEAS'
     : S.mode === 'repos' ? (S.level === 0 && S.search ? `SEARCH${S.search.marked.length ? ` · ${S.search.marked.length} marked` : ''}` : ['REPOSITORIES', 'TASKS', 'SESSIONS'][S.level]) : ['WORKSTREAMS', 'TASKS', 'SESSIONS'][S.level];
   const c = B && B.counts ? B.counts : null;
   const bits = [
@@ -2758,6 +2920,7 @@ function renderCmd() {
 
 function render() {
   if (S.mode === 'ideas') loadIdea(true);
+  if (S.mode === 'health' && (!HEALTH || Date.now() - HEALTH.read >= 2000)) loadHealth();
   renderTabs();
   renderPanes();
   renderStatus();
@@ -2846,33 +3009,54 @@ function askMore(line, hint) {
   S.cmdHint = hint;
 }
 
-async function api(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Callboard-Token': TOKEN }, body: JSON.stringify(body) });
+async function api(path, body, signal) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Callboard-Token': TOKEN }, body: JSON.stringify(body), signal });
   let j;
   try {
     j = await r.json();
   } catch {
-    j = { ok: false, error: `HTTP ${r.status}` };
+    // The reply began but could not be read (the connection dropped in its body, or it was not JSON).
+    j = { ok: false, error: `HTTP ${r.status}`, unreadable: true };
   }
   return j;
 }
 
-/** Runs a Callboard command through the server; resolves to the server's reply, or null when it could not be reached. */
-async function runAction(cmd, args) {
+/** A new action's id, which the console logs it by: the dialog that sent it follows it, and can cancel it, by this. */
+function actionId() {
+  const c = globalThis.crypto;
+  if (c && c.randomUUID) return c.randomUUID();
+  return `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Runs a Callboard command through the server; resolves to the server's
+ * reply, or null when it could not be reached or its reply was lost. track,
+ * when given, is the dialog's: it gets the action's id and a way to stop
+ * waiting for the reply (track.abort), so the dialog can say what the
+ * console reports about it as it goes.
+ */
+async function runAction(cmd, args, track) {
   // An answer's body can be long: show the command, not the text.
   say(`running callboard ${cmd} ${args.map((a) => (/^--(body|brief|question)=/.test(a) ? `${a.split('=')[0]}=…` : a.length > 60 ? `${a.slice(0, 57)}…` : a)).join(' ')}…`, 'dim');
   render();
+  const id = track ? track.id : actionId();
+  const ctl = track && typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (track && ctl) track.abort = () => ctl.abort();
   let r = null;
   try {
-    r = await api('/api/action', { cmd, args });
-    if (r.error) say(`E: ${r.error}`, 'bad');
+    r = await api('/api/action', { cmd, args, id }, ctl ? ctl.signal : undefined);
+    if (track && r.unreadable) {
+      // A dialog's action whose reply could not be read is a lost reply: the console's word on it, or the board, decides.
+      say(`callboard ${cmd}: the console's reply could not be read (${r.error})`, 'bad');
+      r = null;
+    } else if (r.error) say(`E: ${r.error}`, 'bad');
     else {
       const lines = (r.output || '').split('\n');
       say(`${r.ok ? '' : 'failed: '}${r.command}${lines[0] ? ` → ${lines[0]}` : ''}`, r.ok ? 'go' : 'bad');
       S.out = lines.length > 1 ? r.output : null;
     }
   } catch (e) {
-    say(`E: ${e.message}`, 'bad');
+    say(e && e.name === 'AbortError' ? `callboard ${cmd}: cancelled before the console received it` : `E: ${e.message}`, 'bad');
   }
   render();
   return r;
@@ -3004,7 +3188,9 @@ function openDialog(item) {
   const err = h('div', { class: 'err bad', role: 'alert' });
   const approve = doc ? h('button', { type: 'button', class: 'primary', onclick: () => submitAnswer(true) }, 'Approve') : null;
   const send = h('button', { type: 'button', class: doc ? '' : 'primary', onclick: () => submitAnswer(false) }, doc ? 'Send comment' : 'Send answer');
-  const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
+  // While your answer goes, Cancel cancels it; otherwise it closes the dialog and keeps your drafts.
+  const cancel = h('button', { type: 'button', onclick: () => { if (DLG && DLG.busy && DLG.track) { cancelTracked(DLG); return; } closeDialog(); render(); } }, 'Cancel');
+  const progress = h('div', { class: 'progress hold', role: 'status' });
   // A PR body: the briefing above it, the advisor to ask beside it, and its check of a body you edit and approve.
   const check = doc ? checkSection(qn, who, () => submitAnswer(true, true)) : null;
   // Any other question: the advisor beside it only when one has taken in the task.
@@ -3046,6 +3232,7 @@ function openDialog(item) {
     doc && qn.title ? h('div', { class: 'detail' }, `PR title: ${qn.title}`) : '',
     doc ? [briefingTop, beside(main, [hold.el, noBriefing, panel.el])] : panel ? beside(main, [hold.el, panel.el]) : main,
     check ? check.el : '',
+    progress,
     err,
     h('div', { class: 'buttons' }, approve, check ? check.anyway : '', send, cancel),
     h('div', { class: 'help-line' }, doc
@@ -3053,10 +3240,10 @@ function openDialog(item) {
         `otherwise its findings show here, and you fix the body and Approve again, or Approve anyway. A comment you wrote goes with the approval as a note. ` +
         `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
       : `Send answer types your answer into ${who}'s session.${panel ? ' Beside it is the advisor that has taken in this task: ask it there before you answer, and it answers beside your answer.' : ''}`,
-    ` Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. ` +
+    ` While your answer goes, the line above the buttons says what it waits on, and Cancel cancels it. Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. ` +
       (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'In the dialog: i or c edits your answer.'),
     asker ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
-  showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, sync, keep, attach, busy: false, at: S.focus, checking: false,
+  showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
     refreshAdvice: () => { if (check) check.draw(); if (panel) panel.refresh(); if (hold) hold.draw(); if (doc) drawBriefing(); }, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
     if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
@@ -3163,6 +3350,8 @@ function openReport(rep) {
 
 function closeDialog() {
   if (!DLG) return;
+  // Dismissed: the page stops following its answer; the console's reply, if it comes, shows on the status line.
+  stopFollowing(DLG);
   // A dialog whose closing means something (the plan step's Esc is Queue) does that.
   if (DLG.close) return DLG.close();
   DLG.keep();
@@ -3172,6 +3361,16 @@ function closeDialog() {
 }
 
 // anyway: Approve anyway, past the advisor's check of your edited body (callboard answer --anyway).
+//
+// While the answer goes, the dialog says what it waits on, from the
+// console's word on the action (its action events, by the id this page gave
+// it): sending, until the console says it has it; queued behind an action
+// you sent before on the same question; waiting for the tick lock, and who
+// holds it; running. Cancel then cancels it. The attempt settles once, by
+// whichever comes first of the console's reply and its word that the
+// action ended (settleAnswer); a reply or a word on an earlier attempt
+// changes nothing. When the reply is lost, the dialog keeps listening for
+// that word, and closes once the board shows the question answered.
 async function submitAnswer(approve, anyway) {
   const d = DLG;
   if (!d || d.busy) return;
@@ -3183,34 +3382,232 @@ async function submitAnswer(approve, anyway) {
   const args = [`Q${d.qn.id}`];
   if (approve) args.push('--approve');
   if (text) args.push(`--comment=${text}`);
-  if (d.body && d.body.changed()) args.push(`--body=${d.body.value()}`);
+  const edited = !!(d.body && d.body.changed());
+  if (edited) args.push(`--body=${d.body.value()}`);
   if (anyway) args.push('--anyway');
+  // An earlier attempt whose reply was lost: its word no longer counts.
+  stopFollowing(d);
+  const tr = { id: actionId(), sent: Date.now(), cancelling: false, cancelConfirmed: false, settled: false, lost: false, abort: null };
+  MINE.add(tr.id);
+  d.track = tr;
   d.busy = true;
   d.err.textContent = '';
+  d.lost = null;
+  d.finished = false;
+  d.sent = { approve, edited, anyway, text };
   d.sync();
-  const r = await runAction('answer', args);
+  trackAction(d, null);
+  const r = await runAction('answer', args, tr);
+  if (r) return settleAnswer(d, tr, r);
+  // No reply, or one that could not be read: the console's word on the action, if it said how it ended.
+  const ended = endedAs(ACTS[tr.id]);
+  if (ended) return settleAnswer(d, tr, ended);
+  replyLost(d, tr);
+}
+
+/**
+ * The attempt's outcome, from the console's reply or its word that the
+ * action ended: once per attempt, and only for the dialog's current one.
+ */
+function settleAnswer(d, tr, r) {
+  if (tr.settled || d.track !== tr) return;
+  stopFollowing(d);
   d.busy = false;
   if (DLG !== d) return;
-  if (!r || !r.ok) {
-    d.err.textContent = r ? (r.error ? r.error : r.output || 'callboard answer failed') : 'callboard answer failed';
-    d.sync();
-    return;
-  }
+  d.progress.textContent = '';
+  d.lost = null;
+  if (r.ok) return answerDone(d, r, tr.cancelling ? 'Your cancel came too late: your answer went.' : null);
+  if (r.state === 'cancelled') d.err.textContent = `Cancelled: ${String(r.output || '').replace(/\.?$/, '.')} Your drafts are kept: ${retryText(d)}`;
+  else if (r.state === 'timed-out') d.err.textContent = `${r.output} The board shows whether your answer was recorded; if Q${d.qn.id} is still open, ${retryText(d, true)}`;
+  else d.err.textContent = r.error ? r.error : r.output || 'callboard answer failed';
+  d.sync();
+}
+
+/**
+ * No reply came for the attempt, and the console has not said it ended.
+ * After a cancel the console confirmed, nothing was sent. Otherwise the
+ * attempt stays the dialog's, so the console's word on it still settles it,
+ * and the board decides: answered closes the dialog; anything else keeps it
+ * open with your drafts, saying what this page can and cannot tell.
+ */
+function replyLost(d, tr) {
+  if (tr.settled || d.track !== tr) return;
+  if (tr.cancelConfirmed) return cancelledUnsent(d, tr);
+  d.busy = false;
+  tr.lost = true;
+  if (DLG !== d) return;
+  d.progress.textContent = '';
+  d.lost = Date.now();
+  if (answerState(d) === 'answered') return answerDone(d, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
+  d.err.textContent = lostText(d);
+  d.sync();
+}
+
+/** What the dialog says while a lost reply leaves the outcome open, by what the board shows. */
+function lostText(d) {
+  const st = answerState(d);
+  const head = 'The console\'s reply did not arrive, so this page cannot tell yet whether your answer was recorded.';
+  if (st === 'gone') return `${head} ${d.item.task} is no longer on the board (it may have closed), so the board cannot tell either: your drafts are kept. In a terminal, callboard attention shows whether Q${d.qn.id} still waits for you.`;
+  if (st !== 'open' && st !== 'unknown') return `${head} The board shows Q${d.qn.id} ${st}: your drafts are kept.`;
+  return `${head} It watches the board: once the board shows Q${d.qn.id} answered, this closes by itself. If the board still shows it open, ${retryText(d, true)}`;
+}
+
+/** An action the console said has ended, as its reply would have said it; null while it has not. */
+function endedAs(a) {
+  if (!a || a.state === 'queued' || a.state === 'running') return null;
+  return { ok: a.state === 'done', id: a.id, state: a.state, command: a.command, output: a.output };
+}
+
+/**
+ * The console confirmed it had not received the attempt, and refuses it
+ * if it still comes: nothing was sent, whether or not the request is still
+ * in the browser (it is aborted) or has already failed.
+ */
+function cancelledUnsent(d, tr) {
+  if (tr.settled || d.track !== tr) return;
+  stopFollowing(d);
+  d.busy = false;
+  if (tr.abort) tr.abort();
+  if (DLG !== d) return;
+  d.progress.textContent = '';
+  d.lost = null;
+  d.err.textContent = `Cancelled before the console received it: it refuses it if it still comes, so nothing was sent. Your drafts are kept: ${retryText(d)}`;
+  d.sync();
+}
+
+/** Lets go of an action this page sent: its events are no longer kept. */
+function forget(id) {
+  MINE.delete(id);
+  delete ACTS[id];
+}
+
+/** The dialog stops following its attempt, however it ended: settled, confirmed by the board, or dismissed. */
+function stopFollowing(d) {
+  const tr = d.track;
+  if (!tr) return;
+  tr.settled = true;
+  d.track = null;
+  forget(tr.id);
+}
+
+/** How to send it again, from the dialog or a terminal. */
+function retryText(d, lower) {
+  const s = d.sent || {};
+  const button = s.approve ? (s.anyway ? 'Approve anyway' : 'Approve') : d.doc ? 'Send comment' : 'Send answer';
+  const terminal = s.approve && !s.edited && !s.text ? ` or run in a terminal: callboard answer Q${d.qn.id} --approve${s.anyway ? ' --anyway' : ''}` : '';
+  return `${lower ? 'press' : 'Press'} ${button} to send it again,${terminal ? terminal : ' or answer it in a terminal with callboard answer'}.`;
+}
+
+/**
+ * What the board shows of the dialog's question: answered, open, another
+ * status from its row in the task's timeline; gone, when its task is not on
+ * the board (closed tasks are not); unknown, when the board says nothing of
+ * it. Only answered counts as your answer recorded.
+ */
+function answerState(d) {
+  if (!B || B.error) return 'unknown';
+  const t = task(d.item.task);
+  if (!t) return 'gone';
+  const row = (t.thread || []).find((r) => r.label === `Q${d.qn.id}`);
+  return row && row.status ? row.status : 'unknown';
+}
+
+/** The answer went: the dialog closes, its draft goes, and the asker's session shows in its place; why, when it closes without the reply. */
+function answerDone(d, r, why) {
+  if (d.finished) return;
+  d.finished = true;
+  stopFollowing(d);
+  const output = r ? r.output || '' : '';
   // Your edited body went to the advisor's check, not to the author: the dialog stays, showing it, until the approval goes.
-  if (/the advisor checks your body/.test(r.output || '')) {
+  if (r && /the advisor checks your body/.test(output)) {
+    d.busy = false;
+    d.progress.textContent = '';
     d.checking = true;
     d.sync();
     if (d.refreshAdvice) d.refreshAdvice();
     say(`Q${d.qn.id}: the advisor checks your body before the approval goes; with nothing found, it goes at once`, 'hold');
+    render();
     return;
   }
+  const s = d.sent || {};
   dropDraft(d.qn.id);
   DLG = null;
   $('dialog').hidden = true;
   $('dialog').replaceChildren();
-  startConvo(d.item, d.at, approve ? (d.body && d.body.changed() ? 'approved your edited body' : 'approved the body') : d.doc ? 'sent a comment' : 'answered');
+  startConvo(d.item, d.at, s.approve ? (s.edited ? 'approved your edited body' : 'approved the body') : d.doc ? 'sent a comment' : 'answered');
+  if (why) say(`Q${d.qn.id}: ${why}`, 'go');
   render();
   pollScreens();
+}
+
+/**
+ * The dialog's line on its action, from the console's latest word on it (a,
+ * or null before any): updated as each word comes, and every second for
+ * the time it has taken. A word that the action ended settles the attempt,
+ * whether or not the reply comes.
+ */
+function trackAction(d, a) {
+  const tr = d.track;
+  if (!tr || !d.progress) return;
+  const now = a && a.id === tr.id ? a : ACTS[tr.id] || null;
+  const ended = endedAs(now);
+  if (ended) return settleAnswer(d, tr, ended);
+  // A lost reply: the error says what is known; the console's word on it, if it comes, settles it.
+  if (tr.lost) return;
+  d.progress.textContent = trackText(tr, now, Date.now());
+}
+
+/** What the dialog says while its action goes: sending, queued, waiting for the tick lock, running; with the time since you sent it. */
+function trackText(tr, a, now) {
+  const ms = Math.max(0, now - tr.sent);
+  const took = ms < 60_000 ? `${Math.floor(ms / 1000)}s` : msText(ms);
+  if (tr.cancelling) return `Cancelling… ${took}`;
+  if (!a) {
+    if (lost()) return `Sending… ${took}. This page has lost its connection to the console, so it cannot tell whether the console has your answer; it reconnects by itself.`;
+    if (now - tr.sent < 5000) return `Sending… ${took}`;
+    return `Sending… ${took}. The console has not said it received it: it may be busy (${viewKey('health')} console health shows what it is doing), or this browser may be holding the request behind others to the console. Cancel stops it.`;
+  }
+  const w = a.waits.filter((x) => x.until === null).at(-1);
+  if (a.state === 'queued') return `Queued… ${took}: waiting for ${w ? w.detail : 'an action'}, which you sent before on this question, to finish first.`;
+  if (a.state === 'running' && w && w.kind === 'tick-lock') {
+    const held = w.holder && typeof a.now === 'number' ? ` for ${msText(a.now - w.holder.since + (now - a.heard))}` : '';
+    return `Waiting for the tick lock… ${took}. It is held by ${w.detail}${held}; your answer is recorded once it lets go. ${viewKey('health')} console health shows more.`;
+  }
+  return `The console runs ${a.command}… ${took}`;
+}
+
+/**
+ * Cancel while the answer goes. The console drops it from its queue or
+ * stops its command, and the action's reply or its word says how it ended
+ * (done, when the command ended first). One that had already ended, the
+ * console says how, and that settles it. One it has not received, it
+ * refuses if it comes: only once it says so does this page stop waiting
+ * for the request, and nothing was sent. A cancel that does not reach it
+ * changes nothing, and the dialog says your answer may still go.
+ */
+async function cancelTracked(d) {
+  const tr = d.track;
+  if (!tr || tr.cancelling || tr.settled) return;
+  tr.cancelling = true;
+  trackAction(d, null);
+  let r = null;
+  try {
+    r = await api('/api/cancel', { id: tr.id });
+  } catch {
+    r = null;
+  }
+  if (tr.settled || d.track !== tr) return;
+  if (r && r.ok && r.state === 'not-received') {
+    tr.cancelConfirmed = true;
+    return cancelledUnsent(d, tr);
+  }
+  // It had already ended: the console says how, as its reply would have.
+  const ended = r && r.ok ? endedAs(r.action) : null;
+  if (ended) return settleAnswer(d, tr, ended);
+  if (r && r.ok) return;
+  tr.cancelling = false;
+  d.err.textContent = `The cancel did not reach the console${r && r.error ? ` (${r.error})` : ''}, so your answer may still go: this waits for the console's word on it.`;
+  trackAction(d, null);
 }
 
 function dialogKey(e) {
@@ -4244,7 +4641,7 @@ function equalize() {
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'tests', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
-  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory'];
+  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -4434,6 +4831,11 @@ function runCommand(line) {
       S.mode = 'agents'; S.level = 0; S.focus = 0; S.only = false;
       const n = B && B.agents ? B.agents.sessions.filter((r) => !r.done).length : 0;
       return say(args[0] === 'all' ? (S.ag.all ? 'listing sessions that ended too' : 'leaving out sessions that ended') : `${plural(n, 'session')} running: :sort and :filter change the list`, 'dim');
+    }
+    case 'health': {
+      if (args.length) return say('E488: :health opens the console health view; it takes nothing more', 'bad');
+      S.mode = 'health'; S.level = 0; S.focus = 0; S.only = false;
+      return say('the console itself: its actions and what each waited on, its requests, the watcher, and the tick lock', 'dim');
     }
     case 'sort':
       return agentsSort(args[0] || '');
@@ -4810,6 +5212,11 @@ function pollScreens() {
     ids = t.sessions.filter((s) => s.canType && (!S.only || focusedSession() === s.id)).map((s) => s.id);
   }
   for (const id of ids) {
+    // One read per session at a time: reads sent every 1.5 s to a console slow to answer would pile up,
+    // and fill the connections this browser keeps to it, so your actions would wait behind them.
+    if (screenBusy.has(id)) continue;
+    screenBusy.add(id);
+    // Free for the next read only once this one's body is read and shown, so an older screen never overwrites a newer one.
     fetch(`/api/screen?participant=${encodeURIComponent(id)}`, { headers: { 'X-Callboard-Token': TOKEN } })
       .then((r) => r.json())
       .then((j) => {
@@ -4821,10 +5228,16 @@ function pollScreens() {
           relayout();
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => screenBusy.delete(id));
   }
 }
+/** The sessions whose screen is being read now. */
+const screenBusy = new Set();
 setInterval(pollScreens, 1500);
+setInterval(() => { if (S.mode === 'health' && document.visibilityState === 'visible') loadHealth(); }, 2000);
+// The answer dialog's line on its action counts the seconds.
+setInterval(() => { if (DLG && DLG.track) trackAction(DLG, null); }, 1000);
 document.addEventListener('visibilitychange', pollScreens);
 
 // ---------------------------------------------------------------- the connection
@@ -4853,8 +5266,17 @@ function staleText() {
 function renderBanner() {
   const el = $('banner');
   const st = lost() ? null : staleText();
-  el.hidden = !lost() && !st;
+  const old = !lost() && pageStale();
+  el.hidden = !lost() && !st && !old;
   $('app').className = lost() ? 'app lost' : 'app';
+  if (old) {
+    // The console was restarted with another Callboard: this page's code may not match what it serves.
+    el.replaceChildren(h('b', null, 'This page is older than the console. '),
+      h('span', null, `The console was restarted with ${versionText(S.server.version)}; this page came from ${versionText(PAGE_VERSION)}. Reload it to use the console's page: until then, what you do here may not work as it shows. `),
+      h('button', { type: 'button', class: 'small', onclick: () => location.reload() }, 'Reload'),
+      ...(st ? [h('br'), h('b', null, st.head), h('span', null, st.text)] : []));
+    return;
+  }
   if (!lost()) { el.replaceChildren(...(st ? [h('b', null, st.head), h('span', null, st.text)] : [])); return; }
   el.replaceChildren(
     h('b', null, 'This page lost its connection; what you see may be out of date. '),
@@ -4885,6 +5307,38 @@ function connect() {
   });
   es.addEventListener('board', (e) => applyBoard(JSON.parse(e.data)));
   es.addEventListener('state', (e) => applyState(JSON.parse(e.data)));
+  es.addEventListener('hello', (e) => applyHello(JSON.parse(e.data)));
+  es.addEventListener('action', (e) => applyAction(JSON.parse(e.data)));
+}
+
+/** Which Callboard serves the stream: a console restarted with another than the one that served this page makes the banner say to reload. */
+function applyHello(hello) {
+  const was = pageStale();
+  S.server = hello;
+  if (pageStale() !== was) {
+    const shown = !$('banner').hidden;
+    renderBanner();
+    renderTabs();
+    if (shown !== !$('banner').hidden) relayout();
+  }
+}
+
+/** The console's word on an action: kept by id, for the dialog that sent it and for the health view. */
+function applyAction(a) {
+  a.heard = Date.now();
+  if (MINE.has(a.id)) ACTS[a.id] = a;
+  if (DLG && DLG.track && DLG.track.id === a.id) trackAction(DLG, a);
+  if (S.mode === 'health' && HEALTH && HEALTH.data) {
+    const list = HEALTH.data.actions;
+    const i = list.findIndex((x) => x.id === a.id);
+    if (i >= 0) list[i] = a;
+    else {
+      list.unshift(a);
+      // As many as the console keeps; the next read replaces the list anyway.
+      if (list.length > 300) list.length = 300;
+    }
+    if (!holds($('panes'))) renderPanes();
+  }
 }
 
 /** The console's word on its board: the banner says how old the board is while a newer one is slow to come or failed. */
@@ -4932,6 +5386,8 @@ function applyBoard(board) {
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
   // The picked idea's brief, once: the board carries the rest.
   if (S.mode === 'ideas') loadIdea(true);
+  // A lost reply, and the board shows the answer recorded, though its item has not gone yet.
+  if (DLG && DLG.kind === 'answer' && DLG.lost && answerState(DLG) === 'answered') answerDone(DLG, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && DLG.kind === 'answer') {
     const now = board.attention.find((i) => i.key === DLG.item.key);
@@ -4942,6 +5398,12 @@ function applyBoard(board) {
         dropDraft(d.qn.id);
         closeIfOpen(d);
         say(`Q${d.qn.id}: you approved your edited body, which the advisor's check found nothing in; it went to ${d.item.task}'s author.`, 'go');
+      } else if (DLG.lost) {
+        // Your answer's reply was lost: closed once the board shows it answered; otherwise it says what the board shows.
+        if (answerState(DLG) === 'answered') answerDone(DLG, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
+        else DLG.err.textContent = lostText(DLG);
+      } else if (DLG.busy) {
+        // Your own answer going in, most likely: its reply, or the console's word on it, says.
       } else DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
     }
     // The asker's session as it stands now; once the question is gone, no command is offered for it.

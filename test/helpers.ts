@@ -1,6 +1,6 @@
-// Shared setup for end-to-end tests: an isolated Callboard home, a git repo
-// with the bridge, fake-harness profiles, and a CLI runner, which runs most
-// commands in the test's own process (see spawned). Everything a test
+// Shared setup for end-to-end and CLI tests: an isolated Callboard home, a
+// git repo with the bridge, fake-harness profiles, and a CLI runner, which
+// runs most commands in the test's own process (see spawned). Everything a test
 // creates lives in one temp directory, which its cleanup removes with the
 // tmux sessions the test started, whether the test passed or failed.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -8,9 +8,10 @@ import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { runInProcess } from './inprocess.ts';
-import { defaultSocket, killServer, killSessions, ownSharedSessions, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
+import { ensureExclude } from '../src/launch.ts';
+import { defaultSocket, killServer, killSessions, ownSharedSessions, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
@@ -48,8 +49,9 @@ const SPAWN_ALL = process.env['CALLBOARD_TEST_SPAWN'] === '1';
  * Where the time of each end-to-end test goes, when CALLBOARD_TEST_PROFILE
  * names a file: one JSON line per test environment at its cleanup, with the
  * milliseconds spent in setup, in Callboard commands (by command; tick on its
- * own), in tmux calls, in waitFor's predicates and sleeps, and in cleanup.
- * The journal's measurements of the suite come from it.
+ * own), in tmux calls, in waitFor's predicates and sleeps, and in cleanup,
+ * and the number of turns its sessions took (n:turns). The journal's
+ * measurements of the suite come from it.
  */
 const PROFILE = process.env['CALLBOARD_TEST_PROFILE'] || '';
 let prof: Record<string, number> = {};
@@ -210,6 +212,13 @@ export function freeHomeDir(taken = takenTags(), make = () => mkdtempSync(join(t
   throw new Error('no free Callboard home tag in 100 tries');
 }
 
+/**
+ * Whether this process runs a CLI file (test/cli-*.test.ts; node --test runs
+ * each file in a process of its own): its tests run Callboard commands with
+ * no session, so they run beside the unit files (test/run.ts).
+ */
+const CLI_FILE = basename(process.argv[1] ?? '').startsWith('cli-');
+
 export function setup(t: Cleanup): Env {
   const began = performance.now();
   prof = {};
@@ -299,9 +308,25 @@ export function setup(t: Cleanup): Env {
     if (server) killServer(server);
     else killSessions(socket, ownSharedSessions(socket, tag, dir));
   };
+  // Whether this test started a tmux server (or, on the shared server, a
+  // session), looked at before anything ends it: a CLI file's test fails if
+  // it did (see below), even when it called e.cleanup() itself.
+  let startedTmux = false;
+  const lookForTmux = () => {
+    if (CLI_FILE && !startedTmux) startedTmux = server ? serverRunning(server) || existsSync(serverSocket(server)) : sessions().length > 0;
+  };
   const first: (() => void)[] = [];
   const cleanup = track(() => {
     const c0 = performance.now();
+    lookForTmux();
+    // The sessions' turns, as their prompt hooks reached Callboard: what the fake agents' own cost scales with.
+    if (PROFILE) {
+      try {
+        prof['n:turns'] = rows<{ n: number }>(e, "SELECT COUNT(*) AS n FROM hook_events WHERE event = 'UserPromptSubmit'")[0]!.n;
+      } catch {
+        /* no database: no command ran */
+      }
+    }
     for (const f of first) {
       try {
         f();
@@ -322,6 +347,16 @@ export function setup(t: Cleanup): Env {
       prof = {};
     }
   });
+  // A CLI file's test that started a session, or only a tmux server, fails:
+  // it belongs in an end-to-end file. Hooks run in the order they were
+  // added, so this looks before the cleanup ends the server; an earlier
+  // e.cleanup() looked before it did.
+  if (CLI_FILE) {
+    t.after(() => {
+      lookForTmux();
+      if (startedTmux) throw new Error(`this test started a tmux ${server ? `server (${server})` : 'session'}; a test that does belongs in a test/e2e-*.test.ts file, not a CLI file`);
+    });
+  }
   t.after(cleanup);
   const e: Env = {
     dir, env, home, repo, tag, cb, cbRaw, cbIn, cbAt, git, sessions, cleanup, memory, clock, server, tmux,
@@ -575,6 +610,146 @@ export function basicInitiative(e: Env, opts: { id?: string; profileDir: string;
   return `${id}.1`;
 }
 
+/** A pair task brought to a converged review by seededConverged, and the author's and reviewer's next moves, made by the test. */
+export interface Seeded {
+  task: string;
+  branch: string;
+  /** The author's worktree, on the task's branch. */
+  worktree: string;
+  /** Commits a file in the author's worktree, as the author; returns the commit. */
+  commit: (file: string, text: string, message?: string) => string;
+  /** Submits the author's HEAD as the author (no tick); returns the commit. */
+  submit: (opts?: { inputs?: string[]; rebaseOf?: string }) => string;
+  /** Signs the reviewer's next round at the branch's head, after a pass takes in what came before, then runs a pass. */
+  review: (verdict: 'converged' | 'findings', body?: string) => void;
+  /** Signs the author's reply to the reviewer's last round, then runs a pass. */
+  reply: (body: string) => void;
+  /** Asks the PR-body question as the author, with the command the PR-body prompt gives, then runs a pass; returns its question. */
+  askPrBody: () => { id: number; commit_sha: string };
+  /** Starts the task's sessions, or one role's, from where the task stands. */
+  start: (role?: 'author' | 'reviewer') => void;
+  /** Takes the task from planned to converged: the steps seededConverged describes. */
+  converge: (opts?: SeedOpts) => Seeded;
+}
+
+/** What seededConverged commits, and how its review goes. */
+export interface SeedOpts {
+  /** The author's commits, one file each: by default draft.md, "draft v1". An empty list submits the branch with no commits. */
+  files?: { file: string; text: string; message?: string }[];
+  /** The inputs the author's first submission names. */
+  inputs?: string[];
+  /** Round 1 has verdict findings; the author commits a fix and replies; round 3 converges. */
+  findings?: boolean;
+  /** The author asks the PR-body question, as Callboard's prompt says. */
+  prBody?: boolean;
+}
+
+/**
+ * A pair task brought to a converged review through Callboard's own
+ * commands, with no session and no harness, so with no tmux: the task is
+ * planned with the fakepair template, its delivery on; the author's worktree
+ * is made where the plan puts it, on the task's branch, as a developer's
+ * checkout of a branch that exists; the author commits there and submits,
+ * the reviewer signs round 1 with verdict converged from the primary
+ * checkout (--branch), and a pass runs after each step, as the real exchange
+ * has one between them. Each signs with its plan's agent name (--as), as a
+ * session Callboard did not launch does. With prBody, the author then asks
+ * the PR-body question as Callboard's prompt tells it to.
+ *
+ * What this leaves differs from the exchange in tmux in that no session ever
+ * ran: the participants stay planned until start, so each handoff to them is
+ * held ("waiting: fake-author is planned"), attention shows it as
+ * [handoff-blocked], and start delivers it after the session's briefing.
+ * The author's worktree existed before any launch, so close keeps it once a
+ * session was started there.
+ *
+ * The task is opts.task, added beforehand (basicInitiative with the profile
+ * whose scripts the sessions run, if started); by default a basicInitiative
+ * with an empty profile. seededPair stops before the author's first commit,
+ * and converge takes it on from there.
+ */
+export function seededConverged(e: Env, opts: SeedOpts & { task?: string } = {}): Seeded {
+  return seededPair(e, opts.task).converge(opts);
+}
+
+/** The task of seededConverged planned, its worktree made and delivery on, with nothing submitted: for a test that takes the steps itself. */
+export function seededPair(e: Env, taskId?: string): Seeded {
+  const task = taskId ?? basicInitiative(e, { profileDir: e.profile('acme') });
+  const [t] = rows<{ initiative_id: string; branch: string; base: string }>(e, 'SELECT initiative_id, branch, base FROM tasks WHERE id = ?', task);
+  if (!t) throw new Error(`no task ${task}`);
+  const branch = t.branch;
+  const worktree = join(e.repo, '.callboard-worktrees', `${branch.replaceAll('/', '-')}-author`);
+  ensureExclude(e.repo);
+  // From the task's base, as a launch makes a new branch, whatever the primary checkout has checked out.
+  e.git('worktree', 'add', '-q', '-b', branch, worktree, t.base);
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('delivery', 'on', t.initiative_id);
+  const agent = (role: string) => rows<{ agent_name: string }>(e, 'SELECT agent_name FROM participants WHERE id = ?', `${task}.${role}`)[0]!.agent_name;
+  const author = agent('author');
+  const reviewer = agent('reviewer');
+  const wtGit = (...a: string[]) => timed('git', () => execFileSync('git', a, { cwd: worktree, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim());
+  const asAuthor = (...args: string[]) => {
+    const r = e.cbAt(worktree, ...args, '--as', author);
+    if (r.status !== 0) throw new Error(`callboard ${args.join(' ')} --as ${author} exited ${r.status}: ${r.out}`);
+    return r.out;
+  };
+  /** The round the reviewer signed last: the author's reply answers it. */
+  let lastReviewerRound = 0;
+  const s: Seeded = {
+    task, branch, worktree,
+    commit(file, text, message = `Change ${file}`) {
+      mkdirSync(join(worktree, file, '..'), { recursive: true });
+      writeFileSync(join(worktree, file), text);
+      wtGit('add', file);
+      wtGit('commit', '-qm', message);
+      return wtGit('rev-parse', 'HEAD');
+    },
+    submit(o = {}) {
+      const head = wtGit('rev-parse', 'HEAD');
+      asAuthor('submit', '--task', task, '--revision', head, ...(o.inputs ?? []).flatMap((i) => ['--input', i]), ...(o.rebaseOf ? ['--rebase-of', o.rebaseOf] : []));
+      return head;
+    },
+    review(verdict, body = verdict === 'converged' ? 'Nothing actionable.' : 'Findings\n1. draft.md:1 wrong') {
+      e.cb('tick');
+      const out = e.git('review-note', '--as', reviewer, '--role', 'reviewer', '--verdict', verdict, '--branch', branch, '-m', body);
+      lastReviewerRound = Number(/(\d{3})-[^/\s]*\.md/.exec(out)?.[1] ?? 0);
+      e.cb('tick');
+    },
+    reply(body) {
+      wtGit('review-note', '--as', author, '--role', 'author', '--branch', branch, '--replies-to', String(lastReviewerRound), '-m', body);
+      e.cb('tick');
+    },
+    askPrBody() {
+      const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE task_id = ? AND kind = 'pr-body' ORDER BY id DESC LIMIT 1", task);
+      const m = h && /callboard ask --task \S+ --kind pr-body --title "[^"]*" --file (\S+) "(.*)"/.exec(h.prompt);
+      if (!m) throw new Error(`no PR-body prompt for ${task} that gives the command to ask with`);
+      const [, file, question] = m;
+      mkdirSync(join(file!, '..'), { recursive: true });
+      writeFileSync(file!, `## Summary\n\nThe change on ${branch}.\n`);
+      asAuthor('ask', '--task', task, '--kind', 'pr-body', '--title', `Change ${branch}`, '--file', file!, question!);
+      e.cb('tick');
+      const [qn] = rows<{ id: number; commit_sha: string }>(e, "SELECT id, commit_sha FROM questions WHERE task_id = ? AND kind = 'pr-body' ORDER BY id DESC LIMIT 1", task);
+      return qn!;
+    },
+    start(role) {
+      e.cb('start', task, ...(role ? ['--role', role] : []));
+    },
+    converge(o = {}) {
+      for (const f of o.files ?? [{ file: 'draft.md', text: 'draft v1\n', message: 'Draft' }]) s.commit(f.file, f.text, f.message);
+      s.submit({ inputs: o.inputs });
+      if (o.findings) {
+        s.review('findings', 'Findings\n1. draft.md:1 wrong\n2. draft.md:1 also wrong');
+        s.commit('draft.md', 'draft v2\n', 'fix finding 1');
+        s.reply('1. fixed\n2. disputed: the spec allows it');
+      }
+      s.review('converged', o.findings ? 'Finding 1 resolved; dispute of 2 accepted. Nothing actionable.' : 'Nothing actionable.');
+      if (o.prBody) s.askPrBody();
+      return s;
+    },
+  };
+  return s;
+}
+
 /** This user's processes started with this Callboard home: its tmux server, sessions, hooks, and notify runners. */
 export function processesOf(home: string): { pid: number; cmd: string }[] {
   const want = `\0CALLBOARD_HOME=${home}\0`;
@@ -698,6 +873,10 @@ export interface FakeGh {
   /** Make gh pr create (or gh pr edit) fail with this message, or work again with null. */
   failCreate: (msg: string | null) => void;
   failEdit: (msg: string | null) => void;
+  /** Make gh api's read of a branch head fail with this message (not a 404), or work again with null. */
+  failRef: (msg: string | null) => void;
+  /** Make gh pr create succeed but print this text, with no PR URL and no PR opened; null: as GitHub's. */
+  createPrints: (text: string | null) => void;
   /** PR #n as the fake GitHub has it: what gh pr view answers, with its title and body. */
   view: (n: number) => Record<string, unknown> & { title?: string; body?: string };
   /** Someone edits PR #n's body on GitHub. */
@@ -755,6 +934,10 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
   e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
   e.env['FAKE_GH_DIR'] = dir;
   e.env['FAKE_GH_REPO'] = e.repo;
+  // Git that Callboard runs reaches only this machine: plan's ls-remote of
+  // origin, a github.com URL, would otherwise ask GitHub, about a second
+  // each time, and fail. It fails at once instead, as when offline.
+  e.env['GIT_ALLOW_PROTOCOL'] = 'file';
   e.git('remote', 'add', 'origin', origin);
   const remote = join(e.dir, 'origin.git');
   execFileSync('git', ['init', '-q', '--bare', remote], { stdio: 'ignore' });
@@ -771,6 +954,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     createNumber: (n) => writeFileSync(join(dir, 'create-number'), String(n)),
     failCreate: (msg) => toggle('fail-create', msg),
     failEdit: (msg) => toggle('fail-edit', msg),
+    failRef: (msg) => toggle('fail-ref', msg),
+    createPrints: (text) => toggle('create-prints', text),
     view: read,
     editBody(n, body) {
       writeFileSync(prFile(n), JSON.stringify({ ...read(n), body }));

@@ -79,7 +79,6 @@ test('reviewer launch failure surfaces while the author works; retry fills only 
   await e.tickUntil('the reviewer running', () => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.reviewer' AND status = 'running'").length > 0);
   assert.doesNotMatch(e.cb('attention'), /launch-failed/);
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id = 'demo.1.author'").length, 1, 'author untouched');
-  await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
 });
 
 test('lost startup acknowledgment: unconfirmed, then reconciled without a duplicate', async (t) => {

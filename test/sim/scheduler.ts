@@ -37,8 +37,14 @@ export interface RunConfig {
   concurrency: number;
   /** After convergence: PR body, approval, PR, merge, close. Without it the developer closes at convergence. */
   prFlow: boolean;
+  /**
+   * With prFlow: a name the developer marked private (privacy.names), on a
+   * public origin, which the author's first draft holds and then rewrites
+   * out when Callboard holds the push. Null: no names, a private origin.
+   */
+  privateName: string | null;
   /** How likely the developer is to type a prompt, or leave a draft, at each event. */
-  dev: { type: number; draft: number };
+  dev: { type: number; draft: number; revise?: number };
   /** Random events before the run goes on fairly. */
   maxEvents: number;
   /** Fair events after that, at most. */
@@ -68,13 +74,21 @@ export function configFor(seed: number): RunConfig {
   // Drawn apart, so the draws above stay what they were for every seed.
   const sub = new Rng(seed).fork('subagents');
   const withSubagents = (kind: HarnessKind, m: Misbehavior): Misbehavior => (kind === 'codex' ? { ...m, subagentTurnEnd: sub.pick([0, 0, 0.05, 0.2]) } : m);
+  const author = { harness: ha, mis: withSubagents(ha, mis(ha)) };
+  const reviewer = { harness: hr, mis: withSubagents(hr, mis(hr)) };
+  // In the order the draws were always made: findingsRounds, concurrency, prFlow, dev.
+  const findingsRounds = r.pick([0, 1, 1, 2]);
+  const concurrency = r.pick([0, 0.1, 0.3, 0.6]);
+  const prFlow = r.chance(0.5);
+  const privacy = new Rng(seed).fork('privacy');
   return {
     seed,
-    author: { harness: ha, mis: withSubagents(ha, mis(ha)) },
-    reviewer: { harness: hr, mis: withSubagents(hr, mis(hr)) },
-    findingsRounds: r.pick([0, 1, 1, 2]),
-    concurrency: r.pick([0, 0.1, 0.3, 0.6]),
-    prFlow: r.chance(0.5),
+    author,
+    reviewer,
+    findingsRounds,
+    concurrency,
+    prFlow,
+    privateName: prFlow && privacy.chance(0.5) ? 'Zanzibar' : null,
     dev: { type: r.pick([0, 0, 0.05, 0.15]), draft: r.pick([0, 0, 0.05]) },
     maxEvents: 300,
     fairEvents: 400,
@@ -228,6 +242,7 @@ export class World implements RuntimeHost, ActorHost {
   readonly gh: SimGh;
   readonly taskId = 'demo.1';
   readonly findingsRounds: number;
+  readonly privateName: string | null;
   private readonly root: Rng;
   private readonly sched: Rng;
   readonly actors: Actor[] = [];
@@ -271,6 +286,7 @@ export class World implements RuntimeHost, ActorHost {
     this.paths = paths;
     this.clock = clock;
     this.findingsRounds = cfg.findingsRounds;
+    this.privateName = cfg.privateName ?? null;
     this.root = new Rng(cfg.seed);
     this.sched = this.root.fork('scheduler');
     this.runtime = new SimRuntime(this);
@@ -689,6 +705,11 @@ function setUp(w: World): void {
     ['delivery', 'on', 'demo'],
     ['start', w.taskId],
   ];
+  // A public origin and a name marked private: the first draft holds it, and Callboard must keep it off origin.
+  if (w.privateName) {
+    writeFileSync(join(p.ghDir, 'visibility'), 'PUBLIC');
+    cmds.unshift(['pref', 'set', 'privacy.names', w.privateName]);
+  }
   for (const c of cmds) {
     const r = w.dev(c);
     if (r.code !== 0) throw new Error(`setup: callboard ${c.join(' ')} exited ${r.code}: ${r.out}`);

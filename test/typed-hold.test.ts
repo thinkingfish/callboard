@@ -15,14 +15,22 @@ import { promptsOf } from '../src/speakers.ts';
 import { readSpool } from '../src/spool.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
 
+/** The environment before any test here changed it: each test puts it back when it ends. */
+const ENV_BEFORE = { home: process.env['CALLBOARD_HOME'], tmp: process.env['TMPDIR'] };
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
 
-/** A delivery-on task whose Codex reviewer is confirmed, with no turn ended yet. */
-function world(tc: Cleanup): { c: Ctx; sent: string[] } {
+/** A delivery-on task whose reviewer (Codex unless named) is confirmed, with no turn ended yet. */
+function world(tc: Cleanup, harness: 'codex' | 'claude' = 'codex'): { c: Ctx; sent: string[] } {
   const home = tempDir(tc);
   process.env['CALLBOARD_HOME'] = home;
-  // The pass's sweep reads the temp directory: this test's own.
+  // The pass's sweep reads the temp directory: this test's own, until the test ends.
   process.env['TMPDIR'] = home;
+  tc.after(() => {
+    for (const [k, v] of [['CALLBOARD_HOME', ENV_BEFORE.home], ['TMPDIR', ENV_BEFORE.tmp]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
   // The hook runs as a session's would, not as the session running these tests (an author Callboard launched).
   for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete process.env[k];
   const repo = join(home, 'repo');
@@ -34,7 +42,7 @@ function world(tc: Cleanup): { c: Ctx; sent: string[] } {
   run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('demo.1', 'demo', ?, 'feat/demo', ?)", repo, t);
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES ('demo.1.author', 'demo.1', 'author', 'claude', ?, 'me-author', '/p/claude', 'external')", repo);
   run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, adapter_ref, adapter_tag, harness_session, verified)
-           VALUES ('demo.1.reviewer', 'demo.1', 'reviewer', 'codex', ?, 'codex-reviewer', '/p/codex', 'running', 'ref', 'tag', 'thread-1', 1)`, repo);
+           VALUES ('demo.1.reviewer', 'demo.1', 'reviewer', ?, ?, 'codex-reviewer', '/p/codex', 'running', 'ref', 'tag', 'thread-1', 1)`, harness, repo);
   run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at) VALUES (1, 'demo.1.reviewer', 'confirmed', 'ref', 'thread-1', ?)", t);
   run(db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('demo.1', 'abc', 'abc0000000000000000000000000000000000000', '[]', 0, ?)", t);
   const info: SessionInfo = { tag: 'tag', launchId: 1, alive: true, exitStatus: null, screen: '›', rawScreen: '› ' };
@@ -57,6 +65,14 @@ function world(tc: Cleanup): { c: Ctx; sent: string[] } {
 function notify(inputMessages: string[], thread = 'thread-1'): void {
   const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': thread, 'input-messages': inputMessages })], { env: process.env });
   assert.equal(r.status, 0);
+}
+
+/** Claude Code's hooks for a turn on one prompt, UserPromptSubmit then Stop, through the real hook command. */
+function claudeSubmits(prompt: string): void {
+  for (const ev of [{ hook_event_name: 'UserPromptSubmit', prompt }, { hook_event_name: 'Stop' }]) {
+    const r = spawnSync(BIN, ['hook', 'claude', '--launch', '1'], { env: process.env, input: JSON.stringify({ ...ev, session_id: 'thread-1' }) });
+    assert.equal(r.status, 0);
+  }
 }
 
 function handoff(c: Ctx) {
@@ -149,6 +165,32 @@ test('a harness-internal input message does not hold; typed text beside it does'
   tick(x.c);
   assert.ok(hold(x.c).typed_at, 'text after the notification in the same message holds');
   assert.equal(x.sent.length, 0);
+});
+
+// Claude Code raises UserPromptSubmit for prompts it submits by itself, such
+// as the <task-notification> fed to the model when a background command
+// finishes (shape from a Claude Code 2.1.332 transcript).
+test("Claude Code's own UserPromptSubmit, such as a task notification, does not hold; typed text after it in the prompt does", (t) => {
+  const { c, sent } = world(t, 'claude');
+  tick(c);
+  claudeSubmits(TASK_NOTE);
+  tick(c);
+  const ev = all<{ payload: string }>(c.db, "SELECT payload FROM hook_events WHERE harness = 'claude' AND event = 'UserPromptSubmit'").map((r) => JSON.parse(r.payload) as { nonces: string[]; internal: boolean; typed: boolean });
+  assert.deepEqual(ev.map(({ nonces, internal, typed }) => ({ nonces, internal, typed })), [{ nonces: [], internal: true, typed: false }]);
+  assert.equal(hold(c).typed_at, null, 'the harness submitted it, nobody typed');
+  assert.equal(sent.length, 1, 'delivery proceeds');
+  assert.equal(handoff(c).status, 'sent');
+  assert.equal(all(c.db, "SELECT 1 FROM hook_events WHERE payload LIKE '%npm test%'").length, 0, 'the prompt text is not stored');
+
+  const w = world(t, 'claude');
+  tick(w.c);
+  claudeSubmits(`${TASK_NOTE}\nAlso, what changed in draft.md?`);
+  tick(w.c);
+  assert.ok(hold(w.c).typed_at, 'the typed text holds even after a notification');
+  assert.match(handoff(w.c).hold_reason ?? '', /codex-reviewer was typed into at .* \(UserPromptSubmit\)/);
+  tick(w.c);
+  assert.equal(w.sent.length, 0, 'held, not sent');
+  assert.equal(handoff(w.c).status, 'pending');
 });
 
 test('a prompt from another Codex thread does not hold', (t) => {

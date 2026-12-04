@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MEMORY_MAKER, agentDid, basicInitiative, fakeGh, openGate, rows, setup, type Env } from './helpers.ts';
+import { MEMORY_MAKER, agentDid, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, type Env, type Seeded, type SeedOpts } from './helpers.ts';
 import { writeSpool } from '../src/spool.ts';
 
 const BRIEFING = [
@@ -39,15 +39,17 @@ const FOR_DOCS = [
   '## Readers', 'Operators who want to know why an operation gave up.',
 ].join('\n');
 
-/** A converging author and reviewer, and an advisor that briefs (asking the author first when asked to). */
+/**
+ * An author that answers the advisor, and an advisor that briefs (asking the
+ * author first when asked to). The tasks converge seeded (converged below),
+ * so the reviewer never runs.
+ */
 function profiles(e: Env, opts: { ask?: boolean; gate?: string } = {}): string {
   const prof = e.profile('acme', {
     author: [
-      { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: ['spec.md'] } }] },
       { match: "The developer's advisor", do: [{ cb: ['advisor', 'answer', '--task', '{task}', '--question', '{aq}', 'Three tries matched the old client.'] }] },
       { match: 'draft the PR body', do: [{ say: 'drafting' }] },
     ],
-    reviewer: [{ match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }],
   });
   const brief = [
     ...(opts.gate ? [{ gate: opts.gate }] : []),
@@ -66,6 +68,13 @@ function profiles(e: Env, opts: { ask?: boolean; gate?: string } = {}): string {
   return prof;
 }
 
+/** The task converged with no session (seededConverged), and its author's session started for the advisor's questions and the prompts after. */
+function converged(e: Env, task: string, files?: SeedOpts['files']): Seeded {
+  const s = seededConverged(e, { task, files, inputs: files ? [] : ['spec.md'] });
+  s.start('author');
+  return s;
+}
+
 const prBody = (e: Env, task: string) => rows<{ prompt: string; created_at: string; status: string }>(e, "SELECT prompt, created_at, status FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", task)[0];
 const briefing = (e: Env, task: string) => rows<{ status: string; reason: string | null; text: string | null; written_at: string | null; read_at: string | null; deleted_at: string | null; checkout: string | null; launch_id: number | null }>(e,
   'SELECT * FROM briefings WHERE task_id = ? ORDER BY id DESC LIMIT 1', task)[0];
@@ -76,9 +85,7 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   const prof = profiles(e, { ask: true, gate: 'brief' });
   const task = basicInitiative(e, { profileDir: prof });
   fakeAdvisor(e);
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('start', task);
+  converged(e, task);
 
   // The question goes to the author, and the answer back to the advisor, each as a handoff of the task.
   await e.tickUntil('the advisor waiting at its gate after the answer', () => agentDid(prof, 'waiting', { role: 'advisor', detail: 'brief' }) > 0);
@@ -88,8 +95,7 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.equal(qn!.answered_by, `${task}.author`);
   const hs = rows<{ kind: string; to_participant: string; status: string; prompt: string }>(e, "SELECT * FROM handoffs WHERE kind LIKE 'advisor-%' ORDER BY id");
   assert.deepEqual(hs.map((h) => `${h.kind}>${h.to_participant}:${h.status}`), [`advisor-question>${task}.author:sent`, 'advisor-answer>advisor-acme.advisor:sent']);
-  assert.match(hs[0]!.prompt, /The developer's advisor, fake-advisor, is writing the developer's briefing on task demo\.1 before you draft the PR body, and asks you \(question A1, for the briefing's section "Judgment calls"\):\nWhy three tries and not five\?/);
-  assert.match(hs[1]!.prompt, /fake-author, the author of task demo\.1, answered your question A1\.\nQuestion: Why three tries and not five\?\nAnswer: Three tries matched the old client\./);
+  // Their text is advisor.test.ts's (advisorQuestionPrompt, advisorAnswerPrompt).
   // The advisor reads the converged commit in a checkout of its own, with the case Callboard wrote.
   const b0 = briefing(e, task)!;
   assert.equal(b0.status, 'briefing');
@@ -112,7 +118,8 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   const b = briefing(e, task)!;
   assert.equal(b.status, 'written');
   assert.ok(prBody(e, task)!.created_at >= b.written_at!, 'the PR-body prompt came after the briefing');
-  assert.match(prBody(e, task)!.prompt, /The advisor briefed the developer on this change\. Its suggestion for what collaborators need to know, which you may use for the body's opening and its decisions:\n> Lead with the retry budget for demo\.1; name the three-try limit\.\n\nNext: draft the PR body/);
+  // The written briefing's suggestion reaches the prompt; how it reads is advisor.test.ts's.
+  assert.match(prBody(e, task)!.prompt, /\n> Lead with the retry budget for demo\.1; name the three-try limit\.\n/);
 
   // The briefing is the developer's: attention says it is ready, show records the first read, and no session may read it.
   assert.match(e.cb('attention'), /Briefing ready; it asked the author 1 question: callboard briefing show demo\.1\./);
@@ -146,13 +153,8 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   // Close: the briefing text goes (its record stays), the advisor's session in this task's checkout ends, and the checkout goes.
   const closed = e.cb('close', task, '--force');
   assert.match(closed, /briefing: deleted \(1 briefing\)/);
-  // Before it went, its note for the docs became the developer's idea to take or leave, labeled docs, in the task's client and initiative.
-  assert.match(closed, /for the docs: the advisor proposed I1 "Explain retry budgets to operators", labeled docs; accept, drop, or queue it \(queued, it is a docs task\): callboard idea show I1/);
-  const [idea] = rows<{ client: string; initiative: string; status: string; proposed_by: string; brief: string; source: string }>(e, 'SELECT * FROM ideas');
-  assert.deepEqual([idea!.client, idea!.initiative, idea!.status, idea!.proposed_by], ['acme', 'demo', 'proposed', 'fake-advisor']);
-  assert.equal(idea!.brief, FOR_DOCS.split('\n').slice(1).join('\n'));
-  assert.equal(idea!.source, 'proposed by fake-advisor (advisor, from its briefing on demo.1, round 1)');
-  assert.deepEqual(rows<{ label: string }>(e, 'SELECT label FROM idea_labels WHERE idea_id = 1').map((r) => r.label), ['docs']);
+  // Before it went, its note for the docs became the developer's idea; the idea itself is advisor-depth.test.ts's.
+  assert.match(closed, /for the docs: the advisor proposed I1 "Explain retry budgets to operators", labeled docs/);
   assert.match(e.cb('advisor', 'briefings', '--client', 'acme'), /demo\.1 +1 +\S+ \S+ +short +2 +0 +1 +I1/);
   assert.match(closed, /advisor-acme\.advisor: session ended; it served demo\.1\. A fresh one starts for the next briefing or question/);
   const after = briefing(e, task)!;
@@ -187,13 +189,10 @@ test('with a pool of one, one advisor serves every briefing of its client, each 
   const two = 'demo.2';
   fakeAdvisor(e);
   e.cb('pref', 'set', '--client', 'acme', 'advisor.max-sessions', '1');
-  e.cb('delivery', 'on', 'demo');
-  // The second task starts once the memory-maker has written what the first briefing taught, so its session starts with the note.
-  e.cb('plan', one, '--template', 'fakepair');
-  e.cb('start', one);
+  // The second task converges once the memory-maker has written what the first briefing taught, so its session starts with the note.
+  converged(e, one);
   await e.tickUntil("the first briefing's note in", () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
-  e.cb('plan', two, '--template', 'fakepair');
-  e.cb('start', two);
+  converged(e, two);
   await e.tickUntil('both PR-body prompts sent and both briefings\' notes in', () => prBody(e, one)?.status === 'sent' && prBody(e, two)?.status === 'sent'
     && rows(e, 'SELECT 1 FROM advisor_memory_log').length === 2);
 
@@ -227,11 +226,7 @@ test("turning the advisor off, or a client that cannot run one, skips the briefi
   e.cb('client', 'set', 'beta', '--fake', prof);
   e.cb('initiative', 'add', 'other', '--client', 'beta', '--name', 'Other', '--repo', e.repo);
   e.cb('task', 'add', 'other', '--repo', e.repo, '--branch', 'feat/other', '--title', 'Other task', '--brief', 'Write the other draft.');
-  for (const [ini, t2] of [['demo', task], ['other', 'other.1']] as const) {
-    e.cb('delivery', 'on', ini);
-    e.cb('plan', t2, '--template', 'fakepair');
-    e.cb('start', t2);
-  }
+  for (const t2 of [task, 'other.1']) converged(e, t2);
   await e.tickUntil('both PR-body prompts sent', () => prBody(e, task)?.status === 'sent' && prBody(e, 'other.1')?.status === 'sent');
   assert.match(prBody(e, task)!.prompt, /The advisor did not brief the developer on this change \(the advisor is turned off for this work\), so draft the body without its suggestions\./);
   assert.match(prBody(e, 'other.1')!.prompt, /The advisor did not brief the developer on this change \(the advisor cannot start: client beta has no codex profile binding\)/);
@@ -277,7 +272,6 @@ test('a convergence with a PR open is briefed too, without holding the push, a j
   // submits a code fix, and told again once that converges, closes the journal entry in a journal-only change.
   const entry = 'docs/journal/2026-12-01-demo.md';
   writeFileSync(join(prof, 'author.script.json'), JSON.stringify([
-    { match: 'You are the author', do: [{ commit: { file: entry, text: '---\nstatus: open\n---\n# Demo\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
     { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
     { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
     { match: 'is open: Callboard pushed', do: [{ commit: { file: 'draft.md', text: 'draft v2\n', message: 'Fix the draft' } }, { submit: { inputs: [] } }] },
@@ -288,9 +282,8 @@ test('a convergence with a PR open is briefed too, without holding the push, a j
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('config', 'set', 'pr-poll', '0');
   fakeAdvisor(e);
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('start', task);
+  // The first convergence seeded; both sessions run from there, for the changes after the PR opens.
+  converged(e, task, [{ file: entry, text: '---\nstatus: open\n---\n# Demo\n', message: 'Draft' }]).start('reviewer');
 
   const [body] = await e.tickUntil('the PR-body question', () => {
     const open = rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'");

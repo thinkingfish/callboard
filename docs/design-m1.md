@@ -958,7 +958,7 @@ checks them:
   in one of three lanes: a read, a signal, or the developer's action. A
   subcommand gets its own entry when its lane differs from the command's.
   A command without an entry never runs from a session, and
-  `test/e2e-lanes.test.ts` fails until the command has one.
+  `test/cli-lanes.test.ts` fails until the command has one.
 - **Reads** are `status`, `agents`, `attention`,
   `derive list`, `pref show`, `template list`, `resources`, `docs show`,
   and `help`.
@@ -1316,18 +1316,50 @@ not there.
 Two of the advisor's steps need the database, and in a lane Callboard
 carries what they would read instead:
 
-- **The item of a question or check.** Outside a lane, a consult or a
-  PR-body check tells the advisor to run `callboard advisor item`. For a
-  client whose lane is on, `assign` writes that command's text (the
-  item, the author's draft and the developer's edit for a check, and the
-  earlier questions) to `item-C<n>.md` or `item-K<n>.md` beside the
-  answer or findings file, in the session's case or directory, which the
-  lane binds read-write, and the prompt names that file. It is a copy as
-  of the assignment, like the case. This follows `lanes.enabled` when
-  Callboard assigns the work, so a session started before the developer
-  changed it can get the other form until it is relaunched: the file
-  where the command would have worked, or the command where only the
-  file would.
+- **The item of a question or check.** Follow the path or command in the
+  prompt. Callboard chooses between them from the client's `lanes.enabled`
+  setting at assignment. The advisor session keeps the lane it started in
+  until it is relaunched.
+
+  | Lane at launch | Lane at assignment | Prompt gives | What the advisor can read |
+  |---|---|---|---|
+  | Off | Off | Item command | Current item when the command runs |
+  | Off | On | File path | Copy from assignment |
+  | On | On | File path | Copy from assignment |
+  | On | Off | Item command | Database read blocked by the lane |
+
+  Suppose the advisor started outside the lane and is still serving
+  `demo.4` when the developer turns the lane on. Callboard assigns C4
+  about `briefing:demo.4` and writes `item-C4.md` beside `answer-C4.md`.
+  The developer asks another question about that briefing while C4 waits
+  for delivery. The advisor opens `item-C4.md` at the path in C4's prompt.
+  It contains the briefing and the questions recorded at C4's assignment,
+  before the later question.
+
+  In reverse, the advisor started in the lane and the developer turned it
+  off before C4's assignment. The prompt gives
+  `callboard advisor item briefing:demo.4`. This session cannot run the
+  database read, and C4's assignment created no item file. The advisor can
+  report the blocked read in `answer-C4.md` and send it with the prompt's
+  `callboard advisor reply C4 --file <answer-path>` command. The lane
+  allows this reply because it is a signal. To have a fresh
+  session answer, the developer can run `callboard advisor restart --client <client>`.
+  Callboard reassigns waiting questions. If C4 already has a
+  reply, the developer can ask again.
+
+  For a PR-body check, the file is `item-K<n>.md` beside the findings
+  file `check-K<n>.md`. It includes the developer's edited body, the
+  author's draft, and the questions about the item so far.
+
+  To check a delayed consult, the developer finds its `advisor-consult`
+  handoff in `callboard handoff list`. Running `callboard handoff show H<n>`
+  with that ID shows the trigger (such as `consult:C4`), the `created` and
+  `sent` times, and the exact prompt. Callboard creates the handoff when
+  it assigns the question, so `created` is the assignment time. A file
+  path points to the copy Callboard wrote then. If the prompt gives a
+  command, a successful read returns the item as it stands when the
+  advisor runs the command after delivery. Callboard records no time for
+  that read, so the developer knows only that it happened after `sent`.
 - **Which sections a briefing needs.** `briefing submit` checks the
   briefing's `##` headings before it spools, against a code change's
   sections or a docs task's, which it learns from the task in the
@@ -1457,7 +1489,9 @@ Follow the sessions in `callboard advisor status --client <client>`.
 ### Tests
 
 `test/e2e-namespace.test.ts` runs wherever bwrap works and skips, saying
-why, where it does not:
+why, where it does not; the checks below that need neither bwrap nor a
+session (5 to 8, the refusals of `lanes.scratch`, and `plan`'s harness
+flags) are in `test/cli-namespace.test.ts`:
 
 1. **Nothing leaks.** From inside a Customer lane, a scripted shell fails
    to read the database and the rest of `$CALLBOARD_HOME`, iop's
@@ -1984,6 +2018,46 @@ thread cannot be read, a pair task's question waits rather than opening.
 `callboard answer` on a waiting or withdrawn question says so, with the
 reason, and records nothing (idea I54).
 
+**Example: reviewing a returning draft.** On pair task T, with no PR open,
+the author asks Q1 with the body “The command displays the result.”
+Before the developer answers, the author submits a revision that also saves
+the result to a file. Q1 leaves attention while the revision is under review.
+
+When review converges, Q1 returns to attention. Because Q1 was waiting,
+Callboard skips step 4’s prompt to the author for a new draft. The developer
+opens Q1’s dialog with `a` and switches between the body (`p`) and the code
+change (`d`). The diff runs from the merge base to the newly converged
+commit and includes the file write. The body still reads “The command
+displays the result.” Callboard
+copied the text when the author asked. Even if the author edits their draft
+file (`pr-bodies/<branch>.md`), approving Q1 as shown would publish that
+original sentence.
+
+- To fix the wording in Q1, the developer presses `i`, edits the body to
+  read “The command displays the result and saves it to a file”, and chooses
+  **Approve**. Unless the `advisor` preference is `off`, the advisor checks
+  the edited body first. With no findings, approval goes through and the
+  edited sentence becomes the public PR body. If the dialog lists findings,
+  the developer can revise the body and choose **Approve** again, or choose
+  **Approve anyway**.
+- To ask the author for a revision, the developer writes “Please describe
+  both the displayed result and the saved file” and chooses **Send comment**.
+  The dialog shows the PR title under the question. If it also needs a
+  change, the developer includes the new title in the comment so the author
+  can supply it with `--title`. The comment answers Q1 and leaves publication
+  pending. Callboard asks the author to revise Q1’s copy and ask again.
+  The new question opens at once because review has already converged.
+  The developer reads and approves the corrected copy there.
+
+If the author spots the omission while Q1 is still unanswered, they
+correct their own draft file, run `callboard private-check --task T --file <path>`,
+and make sure nothing names a client the work is for. As in step 4, they ask with
+`callboard ask --task T --kind pr-body --title "<title>" --file <path> "<question>"`.
+This creates Q2 and withdraws Q1 whether Q1 was open or waiting. If the
+revision is still under review, Q2 waits until convergence. If review has
+already converged, Q2 opens at once. The developer reads and approves the
+corrected copy on Q2.
+
 **The answer.** A PR-body question is one asked with `--kind pr-body`
 (see the decision dialog below). The developer approves it with the
 console's Approve, `callboard answer Q<n> --approve`, or the answer `open
@@ -2473,9 +2547,9 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Six views, each tab led by the command that opens
+**Modes and levels.** Seven views, each tab led by the command that opens
 it, set as a key (`:1 workstreams`, `:2 attention`, `:3 delegated`,
-`:4 repositories`, `:5 ideas`, `:6 agents`), opened with `:1` to `:6`
+`:4 repositories`, `:5 ideas`, `:6 agents`, `:7 console health`), opened with `:1` to `:7`
 or a click on the tab, and cycled with `Tab`. Delegated sits next to attention, the
 list it is split from. The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
@@ -2521,6 +2595,21 @@ move focus between panes:
   none. The console never writes to GitHub. `Enter` zooms to the repository's tasks, then to
   sessions as in workstreams. Quiet repositories fold; `n` starts a new
   task and `/` searches ("Adding tasks" above).
+- *Console health* (`:health`): the console itself, from `GET
+  /api/health`, read every 2 s while the view is open. One pane for the
+  server: since when it runs, which Callboard (its commit, and the hash
+  of its page), whether this page came from it, the pages connected, and
+  the board's last build. One for the actions the developer did there,
+  newest first, each with when the console received it, when its command
+  started and ended, how it ended, and what it waited on. One for the
+  requests in flight and the slow ones, and the times the event loop was
+  held up a second or more, with the requests that ran then. One for the
+  watcher's last pass and the tick lock's holder. The record is in memory
+  only, the last 300 of each kind (`src/consolelog.ts`); the event stream
+  pushes each change to an action, so the view and the dialog that sent
+  it hear at once. When the event stream's `hello` names another
+  Callboard than the one that served the page (the console restarted
+  with a new one), a banner says to reload and the tab shows ⚠.
 
 The template a task shows is the one its last `plan` event names, or its
 shape (pair, solo) when no event names one.
@@ -2541,7 +2630,7 @@ dialog, then the search, the command line, or help, then a zoom level; at
 the top level it does nothing. In attention, which has one level, Esc
 leaves `o` or a conversation as `-` does, but where there is neither it
 stays quiet instead of saying so.
-Command mode (`:`): `:1` to `:6`, `:streams` (`:ws`), `:attention`
+Command mode (`:`): `:1` to `:7`, `:health`, `:streams` (`:ws`), `:attention`
 (`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:agents`
 (`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
@@ -2697,11 +2786,11 @@ empty file, and one over 64 KiB.
   text box with its text, cursor, and draft as they were. The diff is
   the task's change from the merge base of the commit with its base
   branch (the local branch or origin's, whichever the commit joined
-  last) to the commit the body is for: the task's converged commit when
-  the question was asked, which Callboard records with a PR-body
-  question (`questions.commit_sha`); for a question asked before that,
-  the task's latest converged commit, and the view says so. The console
-  reads it on first use from `GET /api/diff?question=N`, which runs
+  last) to the commit recorded on the question (`questions.commit_sha`).
+  Callboard records the converged commit when the author asks and updates
+  it when a waiting question reopens. If the question has no recorded
+  commit, the view uses the task’s latest converged commit and says so.
+  The console reads it on first use from `GET /api/diff?question=N`, which runs
   read-only `git diff` in the task's repository (its worktrees share the
   commits), never takes the tick lock, and refuses another client's
   question as one that does not exist. The view names the commit, the
@@ -2734,6 +2823,20 @@ empty file, and one over 64 KiB.
   version in the same transaction that records the answer. `answer` is in
   the developer's lane (Agent lanes, above), with all its flags, so a
   session Callboard launched cannot approve or comment.
+- *While it goes.* The page names each action, and the console logs it
+  by that id and tells the page of each change. Until it ends, the dialog
+  says what it waits on, with the seconds so far: sending, until the
+  console says it has it (after a few seconds, that it may be busy or the
+  browser may be holding the request); queued behind an action sent
+  before on the same question (the console runs one action per item at a
+  time); waiting for the tick lock, naming its holder; running. Cancel
+  then cancels it: the console drops a queued action, stops a running
+  command, and refuses an id it has not received yet if it comes later.
+  The console stops a command that has run 5 minutes. The dialog closes
+  once the console says the command succeeded, even if the reply is lost;
+  with the reply lost, it closes once the board shows the question
+  answered; a failure or a timeout says what failed and how to send it
+  again.
 - *The conversation afterwards.* Once the dialog submits, the question's
   pane becomes the asker's session pane: the screen mirror and the input
   box, as in the workstreams view, and `a` focuses the input. It keeps
@@ -3189,10 +3292,11 @@ ticket. The watcher never tries one: a try could take a new ticket's free
 lock just before its runner does, and an older runner's registration
 then fails (this runner waits up to 2 s for a lock it has just made). It
 reads `/proc/locks` instead, which lists held flocks by device
-and inode and takes no lock. It reads it three times and counts a lock
-held in any reading: the kernel writes the file a page at a time by
-position in its list of locks, so a lock taken or freed elsewhere during
-a reading can shift a lock held all along out of it. A session in a lane runs its
+and inode and takes no lock. The kernel writes the file a page at a time
+by position in its list of locks, so a lock freed elsewhere during a
+reading can shift a lock held all along out of it. So the watcher reads
+it until two readings in a row agree, or ten times, and counts a lock
+held in any reading. A session in a lane runs its
 tests in a pid namespace and a `/tmp` of its own, so the queue is read
 through that `flock` process's `/proc/<pid>/root`. A background task or
 monitor that the harness records and the process tree also shows counts
@@ -3483,8 +3587,12 @@ the tests back on the default server, to compare. Each test's Callboard gets its
 memory files inside that directory. The fake agent ends its own tmux
 session when its test directory is gone, or after ten minutes. `npm test`
 runs `test/run.ts`, which first waits until the machine has room for the
-run (see Test admission below). It runs unit files `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
-(default 8) and end-to-end files `CALLBOARD_TEST_CONCURRENCY` at once
+run (see Test admission below). A file's name gives its tier:
+`test/e2e-*.test.ts` run sessions in tmux, `test/cli-*.test.ts` run
+Callboard commands against a home of their own but start no session
+(`setup` fails a test there that starts a tmux server), and the rest are
+unit files. It runs unit and CLI files together, `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
+(default 8), then end-to-end files `CALLBOARD_TEST_CONCURRENCY` at once
 (default 4; at Node's default of 15 the load reached 50 on 16 cores and
 seven timing-dependent tests failed). It
 puts the run's files in a new `cb-run-*` directory under

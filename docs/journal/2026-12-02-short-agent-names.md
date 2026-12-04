@@ -1,8 +1,8 @@
 ---
 status: shipped
 opened: 2026-12-02
-updated: 2026-12-02
-prs: [64]
+updated: 2026-12-04
+prs: [64, 90]
 beta_skills: [pr-guide]
 ---
 
@@ -42,17 +42,24 @@ profile or binding at fault.
 
 ## Design and Implementation
 
-An agent name says the harness and role by convention (`claude-author`,
-`codex-reviewer`), so the text drops the parentheses. A custom template can
-give two sessions of one task the same name; then the text adds the role,
-`codex-author (author)`, so they stay apart.
+The task and attention views show the agent name alone when it identifies
+one session on the task. If two sessions share the name, the text adds
+the role in parentheses, as in `codex-author (author)`.
+
+Callboard names each planned session after its harness and role, even with
+a custom template. This gives the planned author and reviewer distinct
+names (`callboard@4482f98:src/launch.ts:276`). For an external participant,
+`callboard assign` records the name supplied with `--agent`. Assigning the
+external author the planned reviewer’s name creates a collision on that
+task (`callboard@4482f98:src/cli.ts:2975`).
 
 - `Assigned` (`src/core/predict.ts`) gains an optional `shared` flag, set
   by `assigned()` in `src/engine.ts` when another participant of the task
-  has the same agent name. `describePrediction` reads it; the prediction
-  key does not, so recorded predictions are unaffected.
+  has the same agent name. `describePrediction` reads it
+  (`callboard@4482f98:src/engine.ts:1232`). The prediction key omits it,
+  so recorded predictions are unaffected.
 - `sessionName()` in `src/view.ts` does the same check for attention items,
-  naming the role by the template's label.
+  naming the role by the template's label (`callboard@4482f98:src/view.ts:632`).
 - Review round 1 found sentences the first revision missed: the relay's
   paste destination and the handoff items kept the bare name when two
   sessions shared it, and `[typed]`, `[session-ended]`, and `[close-left]`
@@ -67,6 +74,110 @@ give two sessions of one task the same name; then the text adds the role,
 - Left as is: the console's attach note (`author fake-author's session`,
   `attachOf` in `src/board.ts`) and the `park` command's output, which
   name the role before the agent but no harness or profile.
+
+### Reproducing a shared name
+
+To reproduce the collision, follow
+[Demo 2’s shared-name example](../demo-m1.md#demo-2-submission-review-revision).
+On a fresh demo, plan `demo-a.1`, then use the example’s `assign` command
+to give the external author the planned reviewer’s name, `codex-reviewer`.
+Now `callboard start demo-a.1` launches only the reviewer. A reviewer’s
+checkout is detached, so this launch never creates the task branch
+(`callboard@4482f98:src/launch.ts:440`). Run the commands below from the
+Callboard repository root used in Demo 1. Its `bin/callboard` runs the
+code in that checkout (`callboard@4482f98:bin/callboard:5`). Give the
+external author a separate worktree on the task branch. Callboard accepts
+the commit from that worktree because it shares the repository’s Git
+directory (`callboard@4482f98:src/engine.ts:490`).
+
+```sh
+git worktree add -b demo/a ../demo-a-author main
+# Write ../demo-a-author/docs/demo/retry-policy.md using docs/demo/spec.md.
+(
+  cd ../demo-a-author || exit 1
+  git add docs/demo/retry-policy.md &&
+    git commit -m "Draft the retry policy note" &&
+    callboard submit --task demo-a.1 --revision HEAD --input docs/demo/spec.md
+)
+```
+
+After the watcher or `callboard tick` processes the submission,
+`callboard status` shows `codex-reviewer (reviewer)'s turn` in `Next`.
+The suffix is the underlying role.
+
+To see the template’s label, use a second task. The built-in `docs`
+template names its Claude session `claude-reviewer` after the underlying
+role, `reviewer`. Its display label for that role is `editor`
+(`callboard@4482f98:src/launch.ts:78`). A docs task needs a reader and
+their goal before it can start (`callboard@4482f98:src/docs.ts:110`).
+
+```sh
+callboard task add demo-a --repo . --branch demo/a-docs --template docs \
+  --title "Retry policy note" --brief-file docs/demo/brief-a.md \
+  --reader "A client maintainer who wants to implement the retry policy"
+```
+
+Use the task ID printed by `task add` in place of `TASK_ID` below.
+Assign the external author the planned reviewer’s name, then reuse the
+first task’s draft on the new branch.
+
+```sh
+callboard plan TASK_ID
+callboard assign TASK_ID --role author --agent claude-reviewer \
+  --harness codex --profile ~/.codex
+callboard start TASK_ID
+git worktree add -b demo/a-docs ../demo-a-docs-author main
+(
+  cd ../demo-a-docs-author || exit 1
+  git cherry-pick demo/a &&
+    callboard submit --task TASK_ID --revision HEAD --input docs/demo/spec.md
+)
+```
+
+Once the watcher or `callboard tick` processes this submission,
+`callboard status` shows `claude-reviewer (reviewer)'s turn` in `Next`.
+Run `callboard park TASK_ID`, then immediately check `callboard status`
+and `callboard attention`. While the reviewer owes a handoff note, the
+`Parked` line and the `[parked]` item show `claude-reviewer (editor)`.
+
+When you finish the demo, remove the two external author worktrees from
+the Callboard repository root.
+
+```sh
+git worktree remove ../demo-a-author
+git worktree remove ../demo-a-docs-author
+```
+
+### Test coverage
+
+Both regression tests create the collision directly in SQLite:
+
+- In `test/speakers.test.ts`, the test whose name begins “task and attention text name a session by
+  its agent name” starts with a Codex author. It checks that `Next` and
+  `[stopped]` show `codex-author` alone. Its comment describes the
+  `callboard assign` route. The test sets the external reviewer’s name to
+  `codex-author` and checks that `Next`, `[stopped]`, and `[typed]` show
+  `codex-author (author)` (`callboard@4482f98:test/speakers.test.ts:238`).
+- In `test/park-shutdown.test.ts`, the test whose name begins “two sessions of one name are told
+  apart by role in the park lines” names both participants `helper`. It
+  checks that the `Parked` line and `[parked]` item list `helper (author),
+  helper (reviewer)`. After the author’s note arrives, it checks that the
+  `Parked` line names only `helper (reviewer)` as owing a note
+  (`callboard@4482f98:test/park-shutdown.test.ts:169`).
+
+Only these two tests create a same-task name collision. Their assertions
+cover `Next` on the author’s turn, `[stopped]`, `[typed]`, the `Parked`
+line, and the `[parked]` item. Both bypass `callboard assign`. The
+external-author assignment in Demo 2 and shared names in other displays
+therefore lack regression coverage. Examples include `Next` on the
+reviewer’s turn, the docs reviewer’s `(editor)` label, the relay’s paste
+destination, and the `status` note lines.
+
+Run both files from the repository root.
+
+```sh
+npm test -- test/speakers.test.ts test/park-shutdown.test.ts
+```
 
 ## Evidence
 
@@ -92,6 +203,13 @@ harness, or tmux session, and relay and handoff text that left two
 sessions of one name indistinguishable; round 3 found the same ambiguity
 in the park text. Verified by `npm run check` at `0a8454e`: typecheck clean, 663
 tests, 0 failures.
+
+PR #90 on branch `shared-session-names` corrects the explanation of the
+collision in PR #64. The walkthrough shows how to assign an external
+author the planned reviewer’s name. The coverage section identifies
+which displays the two SQLite regression tests check. Review of the
+correction converged in round 9 at `29bb286`, where `npm run check`
+passed.
 
 ## Skill Feedback
 

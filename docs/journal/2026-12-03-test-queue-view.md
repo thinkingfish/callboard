@@ -344,6 +344,23 @@ it against known devices, 0:300 among them. That test also found the
 decoder let a major past 12 bits spill into the minor, which no Linux
 device has; its masks now match glibc's `major()` and `minor()`.
 
+### Third merge with main
+
+Main gained #85 to #93 while #84 waited, and the lead asked for a third
+merge. #89 had fixed the same missed `/proc/locks` lock its own way:
+`procLocks` reads the file until two readings in a row agree, or ten
+times, and counts a holder in any of them. That stops early on a quiet
+machine and reads more under churn, so the merge keeps it and drops
+this branch's fixed three readings (`LOCK_READS`). `lockKey`, with its
+test, stays, and `procLocks` uses it. #89 also sorted tests into unit,
+CLI, and end-to-end tiers and split `test/runner.test.ts`: this branch's
+`callboard tests` delegation and lane checks moved with their tests to
+`test/cli-delegation.test.ts` and `test/cli-lanes.test.ts`, and its
+runner tests (the queue view, a moved run, a task's request, the
+runner's brief wait for its new lock) to `test/runner-queue.test.ts`.
+#93's health command sits beside this branch's `tests` in the console's
+command list.
+
 ## Deferred or Reopen Items
 
 - Show a task's recorded check commit (`callboard.99`) once it merges.

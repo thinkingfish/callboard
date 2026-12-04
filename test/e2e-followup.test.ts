@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { basicInitiative, fakeGh, rows, setup, type Env } from './helpers.ts';
+import { basicInitiative, fakeGh, rows, seededConverged, setup, type Env } from './helpers.ts';
 
 const FOLLOW_UPS = "('journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged')";
 
@@ -118,13 +118,8 @@ test('privacy.names holds the push of a public repository until the name is gone
   const gh = fakeGh(e);
   const prof = e.profile('acme', {
     author: [
-      { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'Built for Zanzibar Corp.\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
       { match: 'Do not push it', do: [{ resetSoft: 'main' }, { commit: { file: 'draft.md', text: 'Built for a customer.\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
       { match: 'draft the PR body', do: [{ say: 'drafting' }] },
-    ],
-    reviewer: [
-      { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] },
-      { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] },
     ],
   });
   const task = basicInitiative(e, { profileDir: prof });
@@ -133,9 +128,9 @@ test('privacy.names holds the push of a public repository until the name is gone
   assert.match(e.cb('pref', 'set', 'privacy.names', 'Zanzibar, Atlantis'), /privacy\.names set on global: 2 names/);
   assert.match(e.cb('pref', 'show'), /privacy\.names\s+Zanzibar  \(global\)\n\s+Atlantis\n/);
   assert.doesNotMatch(e.cb('pref', 'show', '--client', 'acme'), /Zanzibar/);
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('start', task);
+  // Seeded: the author committed the name and submitted, and the review converged, with no session; the author's session then starts for the prompts after.
+  const s = seededConverged(e, { task, files: [{ file: 'draft.md', text: 'Built for Zanzibar Corp.\n', message: 'Draft' }] });
+  s.start('author');
 
   await e.tickUntil('the privacy prompt sent', () => sent(e, task, 'private') === 1);
   const att = e.cb('attention');
@@ -169,6 +164,8 @@ test('privacy.names holds the push of a public repository until the name is gone
   assert.doesNotMatch(check.out, /Zanzibar/);
 
   // The author removed it and resubmitted; the next convergence goes on to the PR body.
+  await e.tickUntil('the fix submitted', () => rows(e, 'SELECT 1 FROM submissions WHERE task_id = ?', task).length === 2);
+  s.review('converged');
   await e.tickUntil('the pr-body prompt sent', () => sent(e, task, 'pr-body') === 1);
   assert.doesNotMatch(e.cb('attention'), /private-name/);
   const clean = e.cbAt(wt, 'private-check', '--task', task);

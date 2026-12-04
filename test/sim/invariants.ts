@@ -16,7 +16,8 @@ import { all, one, q, type HandoffRow } from '../../src/store.ts';
 import { spoolDir } from '../../src/paths.ts';
 import { roundCapFor } from '../../src/prefs.ts';
 import { readSpool } from '../../src/spool.ts';
-import { existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Actor } from './harness.ts';
 import { unsignalledStop } from '../../src/speakers.ts';
@@ -53,7 +54,7 @@ export interface Typed {
   spooledSeq: number | null;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'publish' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
@@ -64,6 +65,7 @@ export const INVARIANTS: Record<InvariantName, string> = {
   'stopped-item': 'Stopped without a signal: attention never lists a session as [stopped] when the developer typed into it after Callboard last prompted it, once Callboard has read the hook that reports the typing (the developer is there)',
   memory: "The advisor's memory: only the client's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs",
   pool: "The advisor's pool: no more live sessions in a client's slots than advisor.max-sessions, and a session on standby holds no case",
+  publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -147,6 +149,67 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   out.push(...ownTurn(w));
   out.push(...memoryRules(w));
   out.push(...poolRules(w));
+  out.push(...publishRules(w));
+  return out;
+}
+
+/**
+ * Per run: origin's head of the task's branch when last checked, how many gh
+ * calls were read, and every commit whose convergence the history accepted
+ * (predict() over the signals as they happened, in predictionHistory): a
+ * converged round still waiting for a catch-up review is not one.
+ */
+interface PublishSeen { head: string | null; calls: number; accepted: Set<string> }
+const published = new WeakMap<World, PublishSeen>();
+function publishSeen(w: World): PublishSeen {
+  let seen = published.get(w);
+  if (!seen) published.set(w, (seen = { head: null, calls: 0, accepted: new Set() }));
+  return seen;
+}
+
+/** Publishing: after the developer's approval only, never forced, and only commits whose convergence was accepted. */
+function publishRules(w: World): Violation[] {
+  const out: Violation[] = [];
+  const seen = publishSeen(w);
+  const approved = () => one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", w.taskId) !== undefined;
+  // The scripted gh logs every call; a PR is opened or edited only once a body is approved.
+  const calls = readFileSync(join(w.paths.ghDir, 'calls.log'), 'utf8').split('\n').filter(Boolean);
+  for (const c of calls.slice(seen.calls)) {
+    if (/^pr (create|edit)\b/.test(c) && !approved()) out.push({ inv: 'publish', text: `gh ${c.split(' --body-file')[0]} ran before the developer approved a PR body` });
+  }
+  seen.calls = calls.length;
+  // A push writes a loose ref in the bare origin; nothing there packs it.
+  const origin = join(w.paths.dir, 'origin.git');
+  const ref = join(origin, 'refs', 'heads', 'feat', 'demo');
+  const head = existsSync(ref) ? readFileSync(ref, 'utf8').trim() : null;
+  if (head === seen.head) return out;
+  if (head === null) {
+    out.push({ inv: 'publish', text: `feat/demo was deleted from origin; it was at ${seen.head!.slice(0, 10)}` });
+  } else {
+    if (!approved()) out.push({ inv: 'publish', text: `${head.slice(0, 10)} reached origin's feat/demo before the developer approved a PR body` });
+    if (seen.head) {
+      try {
+        execFileSync('git', ['merge-base', '--is-ancestor', seen.head, head], { cwd: origin, stdio: 'ignore' });
+      } catch {
+        out.push({ inv: 'publish', text: `origin's feat/demo moved from ${seen.head.slice(0, 10)} to ${head.slice(0, 10)}, which does not descend from it: a forced push` });
+      }
+    }
+    // A public origin never gets a commit holding a name marked private: in any commit's diff, message, or author, not only the head's files.
+    const name = w.privateName;
+    if (name && readFileSync(join(w.paths.ghDir, 'visibility'), 'utf8').trim() === 'PUBLIC') {
+      const base = execFileSync('git', ['rev-parse', 'main'], { cwd: w.paths.repo, encoding: 'utf8' }).trim();
+      const published = execFileSync('git', ['log', '-p', '--format=%an %ae%n%B', head, `^${base}`], { cwd: origin, encoding: 'utf8' });
+      if (published.toLowerCase().includes(name.toLowerCase())) {
+        out.push({ inv: 'publish', text: `origin's feat/demo is at ${head.slice(0, 10)}, whose commits hold a name marked private, and origin is public` });
+      }
+    }
+    // A clock jump skips the prediction check: bring the accepted commits up to date before judging.
+    if (!seen.accepted.has(head)) predictionHistory(w);
+    if (!seen.accepted.has(head)) {
+      out.push({ inv: 'publish', text: `origin's feat/demo is at ${head.slice(0, 10)}, whose convergence the review history never accepted (no converged round there, or one still waiting for a catch-up review)` });
+    }
+  }
+  seen.head = head;
   return out;
 }
 
@@ -292,7 +355,7 @@ function predictionHistory(w: World): Violation[] {
   const author = snap.parts.find((p) => p.role === 'author');
   const reviewer = snap.parts.find((p) => p.role === 'reviewer');
   const as = (p: typeof author) => (p ? { participantId: p.id, agentName: p.agent_name, profile: p.profile, harness: p.harness } : null);
-  const expected = predict({
+  const input = {
     rounds: snap.rounds,
     author: as(author),
     reviewer: as(reviewer),
@@ -301,7 +364,12 @@ function predictionHistory(w: World): Violation[] {
     openQuestions: holdingQuestions(w.db, task.id),
     cap: roundCapFor(w.db, task).cap,
     started: hasStarted(w.db, snap.parts),
-  });
+  };
+  const expected = predict(input);
+  // The verdict is the round's own, or the one the developer set for it: snap.rounds carries both.
+  // An open question holds the turn, not the review's outcome: a convergence under one is accepted, as the engine publishes it.
+  const outcome = expected.next === 'waiting-on-yao' && expected.why === 'question' ? predict({ ...input, openQuestions: [] }) : expected;
+  if (outcome.next === 'converged') publishSeen(w).accepted.add(outcome.round.commit);
   const got = predictionKey(snap.prediction);
   const want = predictionKey(expected);
   if (got === want) return [];

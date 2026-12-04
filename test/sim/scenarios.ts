@@ -2,7 +2,7 @@
 // interleaving on purpose. A log is replayed as written (an event that does
 // not apply is skipped), then the run goes on fairly, as any replay does.
 import { WELL_BEHAVED } from './harness.ts';
-import type { Entry, RunConfig } from './scheduler.ts';
+import { runSim, type Entry, type RunConfig } from './scheduler.ts';
 
 export interface Scenario {
   name: string;
@@ -17,6 +17,7 @@ const quiet = (seed: number): RunConfig => ({
   findingsRounds: 1,
   concurrency: 0,
   prFlow: false,
+  privateName: null,
   dev: { type: 0, draft: 0 },
   maxEvents: 0,
   fairEvents: 300,
@@ -54,4 +55,69 @@ export const HANDOFF_RACE: Scenario = {
   ],
 };
 
-export const SCENARIOS: Scenario[] = [HANDOFF_RACE];
+/**
+ * The private-name hold: origin is public, and the author's first draft
+ * holds a name the developer marked private (privacy.names). When the
+ * review converges on it, Callboard pushes nothing and tells the author to
+ * rewrite the name out of every commit; the author does and submits again,
+ * and only the rewritten commit, once its review converges and the
+ * developer approves the PR body, reaches origin. The publish invariant
+ * checks origin after every event.
+ */
+export const PRIVATE_NAME: Scenario = {
+  name: 'private-name hold: a converged draft holding a private name stays off a public origin until rewritten',
+  cfg: { ...quiet(7), findingsRounds: 0, prFlow: true, privateName: 'Zanzibar' },
+  log: [],
+};
+
+/**
+ * A convergence waiting for a catch-up, after the PR opened: the PR is open
+ * on commit W when the developer has the author revise the draft (X). The
+ * pass that records X hands its review to the reviewer; before the reviewer
+ * signs, the developer has the author revise again (Y). The reviewer then
+ * converges on X, but Y waits for review: the history never accepted X's
+ * convergence, so Callboard must not push X. The pass that sees it hands Y's
+ * catch-up review to the reviewer; before the reviewer signs, the developer
+ * has the author ask a question. The catch-up converges while the question
+ * is open: it holds the turn, not the review's outcome, so Callboard pushes
+ * Y then. The publish invariant judges every push.
+ *
+ * The log is the quiet run's own up to the pass that opened the PR, then
+ * the interleaving above: built by running the quiet run once.
+ */
+export function catchUpAfterPr(): Scenario {
+  const cfg: RunConfig = { ...quiet(8), findingsRounds: 0, prFlow: true, dev: { type: 0, draft: 0, revise: 1 } };
+  const first = runSim({ ...cfg, dev: { type: 0, draft: 0 } });
+  const opened = [...first.notes].filter(([, ls]) => ls.some((l) => /opened PR #/.test(l))).map(([i]) => i)[0];
+  if (opened === undefined) throw new Error(`the quiet run never opened its PR (${first.outcome}: ${first.why})`);
+  const revise: Entry = { e: { k: 'dev', a: { act: 'revise' } } };
+  return {
+    name: 'catch-up after the PR opened: a convergence on a commit the author already replaced is not pushed',
+    cfg,
+    log: [
+      ...first.log.slice(0, opened + 1),
+      // The author finishes the turn the PR's opening gave it.
+      ...steps('author', 8),
+      { e: { k: 'tick' } },
+      // X: committed and submitted; the next pass records it and hands its review to the reviewer.
+      revise,
+      ...steps('author', 8),
+      { e: { k: 'tick' } },
+      // Y, before the reviewer signs X.
+      revise,
+      ...steps('author', 8),
+      // The reviewer converges on X; the next pass hands it Y's catch-up review.
+      ...steps('reviewer', 8),
+      { e: { k: 'tick' } },
+      // A question, opened before the catch-up signs.
+      { e: { k: 'dev', a: { act: 'author-asks' } } },
+      ...steps('author', 8),
+      { e: { k: 'tick' } },
+      // The catch-up converges on Y while the question is open.
+      ...steps('reviewer', 8),
+      { e: { k: 'tick' } },
+    ],
+  };
+}
+
+export const SCENARIOS: Scenario[] = [HANDOFF_RACE, PRIVATE_NAME];
