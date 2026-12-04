@@ -349,6 +349,10 @@ test('with --workspace, nothing about another workspace reaches the page', async
   assert.deepEqual(usage.usage.rows.map((r) => r.keys), [['acme'], ['acme', 'claude-opus-5-5'], ['globex'], ['globex', 'hush-model']], 'every workspace\'s usage without --workspace');
   const pv = JSON.parse((await http(all, 'GET', '/api/usage?rows=workspace&cols=model&measure=calls&where=workspace%3Dacme&since=all')).body) as { usage: { colKeys: string[]; rows: { keys: string[]; cells: { calls: number }[] }[] } };
   assert.deepEqual([pv.usage.colKeys, pv.usage.rows.map((r) => [r.keys, r.cells.map((c) => c.calls)])], [['claude-opus-5-5'], [[['acme'], [1]]]], 'a pivot, filtered');
+  // client, the name the workspace dimension had, gives the same pivots, in the rows, the columns, and a filter.
+  const same = async (now: string, old: string) => assert.deepEqual(JSON.parse((await http(all, 'GET', old)).body), JSON.parse((await http(all, 'GET', now)).body), old);
+  await same('/api/usage?rows=workspace&cols=model&measure=calls&where=workspace%3Dacme&since=all', '/api/usage?rows=client&cols=model&measure=calls&where=client%3Dacme&since=all');
+  await same('/api/usage?rows=model&cols=workspace&measure=calls&since=all', '/api/usage?rows=model&cols=client&measure=calls&since=all');
   assert.equal((await http(all, 'GET', '/api/usage?rows=task&measure=money')).status, 400);
   assert.equal((await http(all, 'GET', '/api/usage?rows=task&measure=coverage')).status, 400, 'coverage needs a skill');
   assert.equal((await http(all, 'GET', '/api/usage?rows=task&where=size%3D1')).status, 400);
@@ -647,6 +651,14 @@ test('with --workspace, the new-task form offers only that workspace\'s initiati
   // A new initiative of this workspace, in a repository no initiative used.
   const made = await action(c, 'initiative', ['add', 'tools', '--workspace=acme', '--name=Tools', `--repo=${free}`]);
   assert.equal(made.ok, true, made.output);
+  // --client=, the name --workspace= had, is the same flag: alone it is checked like it, and with --workspace= it is named twice, in either order.
+  assert.equal((await action(c, 'initiative', ['add', 'old', '--client=globex', '--name=Old'])).error, 'no workspace globex for workspace acme');
+  for (const both of [['--workspace=acme', '--client=globex'], ['--client=acme', '--workspace=globex']]) {
+    const r = await action(c, 'initiative', ['add', 'both', ...both, '--name=Both']);
+    assert.deepEqual([r.status, r.error], [400, '--workspace is given twice'], both.join(' '));
+  }
+  assert.equal((await action(c, 'initiative', ['add', 'old', '--client=acme', '--name=Old'])).ok, true);
+  assert.deepEqual(rows<{ id: string; client: string }>(e, "SELECT id, client FROM initiatives WHERE id IN ('old', 'both')").map((r) => ({ ...r })), [{ id: 'old', client: 'acme' }]);
   assert.match((await action(c, 'task', ['add', 'tools', '--branch=first', '--brief=Start.'])).output!, /task tools\.1 added in .*free/);
 });
 

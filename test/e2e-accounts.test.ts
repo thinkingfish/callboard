@@ -6,7 +6,7 @@ import { AUTHOR_STD, rows, setup } from './helpers.ts';
 
 test('contexts stay visible after a session disappears; a same-named session gets no workspace handoff', async (t) => {
   const e = setup(t);
-  const reviewerAsks = [{ match: 'Review request', do: [{ ask: 'Which retry budget does the workspace want?' }] }];
+  const reviewerAsks = [{ match: 'Review request', do: [{ ask: 'Which retry budget does the client want?' }] }];
   const own = e.profile('own', { author: AUTHOR_STD, reviewer: reviewerAsks });
   const acme = e.profile('acme', { author: AUTHOR_STD, reviewer: reviewerAsks });
   const bolt = e.profile('bolt', { author: AUTHOR_STD, reviewer: reviewerAsks });

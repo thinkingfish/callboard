@@ -2199,7 +2199,9 @@ function usageKey(k) {
 function usageChoose(args) {
   const next = args.length ? { ...S.use, steps: [...S.use.steps] } : USE_DEFAULT();
   const step = [];
-  const dims = (s) => s.split(',').filter(Boolean);
+  // client is the name the workspace dimension had; it still works.
+  const dimOf = (d) => (d === 'client' ? 'workspace' : d);
+  const dims = (s) => s.split(',').filter(Boolean).map(dimOf);
   // A word with no = continues the value before it: phase=review 1, subagent=main session.
   const words = [];
   for (const a of args) {
@@ -2210,14 +2212,15 @@ function usageChoose(args) {
     const m = /^([a-z]+)=(.*)$/.exec(a);
     if (a === 'clear') { next.steps = []; continue; }
     if (!m) return say('E475: :usage takes rows=D[,D…] cols=D measure=M D=V[,V…] clear top=N since=…; alone, it goes back to cost by task over the last 7d', 'bad');
-    const [, k, v] = m;
+    const k = dimOf(m[1]);
+    const v = m[2];
     if (k === 'rows' || k === 'by') {
       const rows = dims(v);
       if (!rows.length || rows.some((d) => !USE_DIMS.includes(d)) || new Set(rows).size !== rows.length) return say(`E475: rows is one or more of ${USE_DIMS.join(', ')}, as rows=task or rows=phase,role`, 'bad');
       next.rows = rows;
     } else if (k === 'cols') {
-      if (v !== 'none' && v !== '' && !USE_DIMS.includes(v)) return say(`E475: cols is one of ${USE_DIMS.join(', ')}, or none`, 'bad');
-      next.cols = v === 'none' || v === '' ? null : v;
+      if (v !== 'none' && v !== '' && !USE_DIMS.includes(dimOf(v))) return say(`E475: cols is one of ${USE_DIMS.join(', ')}, or none`, 'bad');
+      next.cols = v === 'none' || v === '' ? null : dimOf(v);
     } else if (k === 'measure') {
       if (!USE_MEASURES.includes(v)) return say(`E475: measure is ${USE_MEASURES.join(', ')}`, 'bad');
       next.measure = v;
@@ -3653,7 +3656,8 @@ function openNewTask(targets, from) {
   const newGoal = textInput({ 'aria-label': 'New initiative goal', placeholder: 'its goal, in one sentence (optional)', value: saved.newGoal || '' });
   const workspaceOpts = [['', 'choose the workspace: its profiles run the sessions'], ...(B.clients || []).map((c) => [c.name, `${c.name} (${profilesOf(c.name)})`])];
   const newWorkspace = selectInput({ 'aria-label': 'New initiative workspace' }, workspaceOpts);
-  newWorkspace.value = saved.newWorkspace || ((B.clients || []).length === 1 ? B.clients[0].name : '');
+  // A draft from before the rename keeps its choice under newClient.
+  newWorkspace.value = saved.newWorkspace || saved.newClient || ((B.clients || []).length === 1 ? B.clients[0].name : '');
   const newBox = h('div', null, field('id', newId), field('name', newName), field('goal', newGoal), field('workspace', newWorkspace));
 
   const tpls = B.templates || [];

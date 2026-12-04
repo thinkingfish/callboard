@@ -1769,6 +1769,21 @@ test('a repository used by two workspaces\' initiatives makes you pick, showing 
   assert.equal(p.sent[1]!.args[1], 'hub');
 });
 
+test('a new-task draft saved before workspaces were called that keeps the workspace it chose', async () => {
+  const board = {
+    ...NEW_BOARD,
+    streams: [NEW_BOARD.streams[0], { ...NEW_BOARD.streams[1], client: 'globex' }],
+    clients: [...NEW_BOARD.clients, { name: 'globex', profiles: [{ harness: 'claude', profile: '/g/claude' }] }],
+  };
+  const store = memoryStore();
+  // The earlier page kept the new initiative's workspace as newClient.
+  store.setItem('callboard.new./w/lib.form', JSON.stringify({ ini: '+new', newId: 'hub', newName: 'Hub', newGoal: '', newClient: 'globex' }));
+  const p = withRepos({ board, storage: store });
+  p.run("render(); S.focus = 1; key('n');");
+  await settle();
+  assert.deepEqual([p.run('DLG.fields.ini.value'), p.run('DLG.fields.newWorkspace.value')], ['+new', 'globex']);
+});
+
 test('the form keeps its draft across a reload, and drops it once the task is added', async () => {
   const store = memoryStore();
   const p = withRepos({ storage: store });
@@ -2113,6 +2128,13 @@ test('the agents view\'s usage pane: estimated cost and share by what :usage cho
   assert.match(String(p.run('S.msg')), /^E475: role is in the rows and the columns/);
   p.run("runCommand(':usage measure=money');");
   assert.match(String(p.run('S.msg')), /^E475: measure is cost, tokens, calls, coverage/);
+  // client, the name the workspace dimension had, chooses the same pivot.
+  p.run("runCommand(':usage'); runCommand(':usage rows=workspace,role cols=model workspace=acme');");
+  const now = p.run('JSON.stringify(S.use)');
+  p.run("runCommand(':usage'); runCommand(':usage rows=client,role cols=client workspace=acme');");
+  assert.match(String(p.run('S.msg')), /^E475: workspace is in the rows and the columns/);
+  p.run("runCommand(':usage rows=client,role cols=model client=acme');");
+  assert.equal(p.run('JSON.stringify(S.use)'), now);
   await settle();
   p.run("runCommand(':usage');");
   assert.equal(asked.at(-1), '/api/usage?rows=task&measure=cost&since=7d', ':usage alone goes back to cost by task over the last 7 days');
@@ -2967,7 +2989,7 @@ const briefed = (o: Record<string, unknown> = {}) => ({
   text: BRIEFING_MD, questions: 2, bySection: [['Judgment calls', 2]], written: '5m ago', read: false, advisor: 'fake-advisor', ...o,
 });
 const consult = (id: number, o: Record<string, unknown> = {}) => ({
-  id, question: 'Why three tries?', status: 'answered', answer: 'The **old** workspace retried three times.', reason: null, asked: '2m ago', answered: '1m ago',
+  id, question: 'Why three tries?', status: 'answered', answer: 'The **old** client retried three times.', reason: null, asked: '2m ago', answered: '1m ago',
   advisor: 'fake-advisor', askedAuthor: 1, ...o,
 });
 const NO_ADVICE = { consults: {}, checks: {} };
@@ -3118,7 +3140,7 @@ test('Ask sends your question about what you read through advisor consult; the a
   assert.match(dialog(p).text, /C1 · you asked 2m agoWhy three tries\?waiting for fake-advisor/);
   p.run(`applyBoard(${board(consult(1))});`);
   const entry = dialog(p).all().find((e) => e.dataset['consult'] === 'C1')!;
-  assert.match(entry.text, /Why three tries\?The old workspace retried three times\.fake-advisor answered 1m ago, after asking the author 1 question/);
+  assert.match(entry.text, /Why three tries\?The old client retried three times\.fake-advisor answered 1m ago, after asking the author 1 question/);
   assert.ok(entry.all().some((e) => e.tagName === 'STRONG' && e.text === 'old'), 'the answer is rendered as Markdown');
 });
 

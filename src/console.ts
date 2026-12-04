@@ -444,9 +444,10 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   initiative: (a) => {
     const [sub, id, ...rest] = a;
     if (sub !== 'add' || !id || !ID.test(id)) throw new HttpError(400, 'usage: initiative add <id> --workspace=W --name=N [--goal=G] [--repo=PATH]');
-    // --client= is the name --workspace= had; it still works.
-    const flags = namedFlags(rest, ['workspace', 'client', 'name', 'goal', 'repo'], 'initiative add takes --workspace=, --name=, --goal=, and --repo=');
-    const client = flags.find((f) => f.name === 'workspace' || f.name === 'client')?.value;
+    // --client= is the name --workspace= had; it still works, as --workspace=, so naming both is naming it twice.
+    const named = rest.map((f) => (f.startsWith('--client=') ? `--workspace=${f.slice('--client='.length)}` : f));
+    const flags = namedFlags(named, ['workspace', 'name', 'goal', 'repo'], 'initiative add takes --workspace=, --name=, --goal=, and --repo=');
+    const client = flags.find((f) => f.name === 'workspace')?.value;
     if (!client) throw new HttpError(400, 'a new initiative needs --workspace=<workspace>: it decides which profiles its sessions use');
     return {
       argv: ['initiative', 'add', id, ...flags.map((f) => `--${f.name}=${f.value}`)],
@@ -1114,7 +1115,8 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       const rows = [...list('rows'), ...list('by')];
       const bad = [...rows, ...list('cols')].find((d) => !(DIMENSIONS as readonly string[]).includes(d));
       if (bad !== undefined) throw new HttpError(400, `rows and cols: dimensions, of ${DIMENSIONS.join(', ')}; not ${bad}`);
-      const cols = u.searchParams.get('cols');
+      const colsText = u.searchParams.get('cols');
+      const cols = colsText === null ? null : dimensionName(colsText);
       const measure = u.searchParams.get('measure') ?? 'cost';
       if (!(MEASURES as readonly string[]).includes(measure)) throw new HttpError(400, `measure: ${MEASURES.join(', ')}`);
       const topText = u.searchParams.get('top');

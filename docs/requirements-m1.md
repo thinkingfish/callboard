@@ -58,8 +58,8 @@ The console opens on a summary of every active project, including projects progr
 | What is everyone doing now? | Every participating session, its assigned role, and its current activity or reason for waiting. A blocked participant and a working participant can appear side by side. |
 
 **Illustrative project entry**  
-**Goal** — Agree on a retry policy for the workspace and service before opening their PRs.  
-**Progress** — Workspace and service now agree on which errors are retryable. The retry budget is the remaining design decision.  
+**Goal** — Agree on a retry policy for the client library and service before opening their PRs.  
+**Progress** — Client library and service now agree on which errors are retryable. The retry budget is the remaining design decision.  
 **Participants** — Claude (author) is waiting for a budget decision. Codex (reviewer) raised the question. A separate test-writing session is preparing cases for the agreed error classes.  
 **Needs your attention** — Should the budget apply to each request or to the whole operation?
 
@@ -142,7 +142,7 @@ The developer observes that agents often skip a relevant skill even when it is e
 
 ## Keeping track of TODOs
 
-Maintain a durable list of outstanding work for each initiative and let the developer see their own next actions across projects. Capture explicit TODOs where the developer or an agent records them, including in a design document or review round. Also identify follow-ups implied by progress. For example, settling a retry policy may leave a previously written workspace example inconsistent with the decision.
+Maintain a durable list of outstanding work for each initiative and let the developer see their own next actions across projects. Capture explicit TODOs where the developer or an agent records them, including in a design document or review round. Also identify follow-ups implied by progress. For example, settling a retry policy may leave a previously written client library example inconsistent with the decision.
 
 Preserve the wording and source of an explicit TODO. Where known, show who owns it and what must happen before it can proceed.
 
