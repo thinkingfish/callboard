@@ -27,8 +27,9 @@ running advisor cannot use the command in the prompt.
 ## Outcome
 
 The merge branch for [PR #92](https://github.com/thinkingfish/callboard/pull/92)
-is `consult-item-access`. The guide shows advisors which input to open and
-developers how to date a saved copy from the handoff. Review converged on
+is `consult-item-access`. The “Reads without the database” section of
+`docs/design-m1.md` now shows advisors which input to open and developers
+how to date a saved copy from the handoff. Review converged on
 `122a171`. Its clean-tree check passed typechecking, 523 unit tests,
 198 end-to-end tests, and cleanup.
 
