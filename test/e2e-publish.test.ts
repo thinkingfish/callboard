@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { basicInitiative, fakeGh, rows, setup, type Env, type FakeGh } from './helpers.ts';
+import { agentDid, basicInitiative, fakeGh, rows, setup, waitFor, type Env, type FakeGh } from './helpers.ts';
 
 const converged = (body = 'Nothing actionable.') => [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body } }];
 
@@ -537,6 +537,10 @@ test('a converged branch with no commits gets one decision, close with no PR, ne
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 0, 'no PR body is asked for');
   assert.equal(rows(e, "SELECT 1 FROM questions").length, 1, 'one decision, raised once');
 
+  // The answer closes the task only once its sessions are at rest: the
+  // reviewer signs the round that converges and then ends its turn.
+  const reviewer = rows<{ profile: string }>(e, 'SELECT profile FROM participants WHERE id = ?', `${task}.reviewer`)[0]!.profile;
+  await waitFor('the reviewer to end its converging turn', () => agentDid(reviewer, 'turn-end', { role: 'reviewer', detail: 'Review request|answered in round' }) >= 1, { env: e });
   const closed = e.cb('answer', 'Q1', 'close it');
   assert.match(closed, /demo\.1 closed as converged \(round 1 acknowledged\): no PR: feat\/demo has no commits beyond main/);
   assert.match(rows<{ close_reason: string }>(e, 'SELECT close_reason FROM tasks WHERE id = ?', task)[0]!.close_reason, /^no PR: feat\/demo has no commits beyond main/);

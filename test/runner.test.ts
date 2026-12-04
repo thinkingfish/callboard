@@ -180,7 +180,10 @@ test('two runs started at once on an idle machine both run, and each admission i
   const log = logLines(dir);
   assert.equal(log.length, 2);
   for (const r of [a, b]) assert.ok(log.some((l) => l.includes(` pid=${r.child.pid} `)), `a line for runner ${r.child.pid}`);
-  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:2% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room passed=0$/);
+  // The fixture writes its counters every 50 ms, rounded, and the runner
+  // samples them over its own window: an idle disk of 2% reads within a
+  // point of it, as idle CPU reads as some 0.x cores.
+  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:[123]% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room passed=0$/);
   assert.match(log[1]!, / in-progress=1 /);
 });
 
