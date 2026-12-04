@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
+prs: [79]
+beta_skills: [pr-guide]
 ---
 
 # End-to-end tests run Callboard's commands in process
@@ -184,7 +186,7 @@ files (park, converged, exchange, advisor; 22 tests): 236.5 s summed
 against 212.7 s, with 35% more CPU. The wait is on the fake agents, not
 on the passes. It stays at 400 ms.
 
-### After, so far: a development pass
+### A development pass
 
 Every end-to-end file run directly (`node --test --test-concurrency=2`,
 outside the queue) on the working tree that became 0b6e02b, before its last race fixes
@@ -209,18 +211,82 @@ process, 87.9 s once the fake harness had its own pace. Its blocking
 calls before the pace: 44.8 s in 56 settle waits of 800 ms and 15.6 s in
 39 paste waits of 400 ms.
 
+### After: ab26122, the commit that converged
+
+`CALLBOARD_TEST_PROFILE=<file> npm run check` at ab26122, default
+concurrency (end-to-end files 4 at once, unit files 8), from a copy of the
+commit outside `/tmp`, on 2026-12-03 (measured). Typecheck passed; 526
+unit tests, 199 end-to-end tests, and the leftover check passed. The run
+waited 43 min 21 s in the test queue and was admitted with 4.9 of 16 cores
+busy. From admission it took 360 s (derived: 2,961 s from start to end,
+less the wait), of which the suite took 343 s. The end-to-end tests'
+profile:
+
+| | before | after | change |
+| --- | ---: | ---: | ---: |
+| tests' summed duration | 3,404 s (192 tests) | 979 s (193 tests) | −71% |
+| Callboard commands other than `tick` | 1,827 s (3,016 calls) | 220 s (3,046 calls) | −88% |
+| `tick` | 1,210 s (995 calls) | 311 s (1,265 calls) | −74% |
+| `waitFor` sleeps | 270 s | 369 s | +36% |
+| everything else | 97 s | 79 s | |
+
+A command other than `tick` now averages 72 ms and a tick 246 ms
+(derived), against 0.61 s and 1.22 s before. `waitFor`'s sleeps, the
+fake agents' work and the hooks they run, are now the largest share
+(37.6%). Before, the end-to-end files alone took 947 s; now the whole
+suite, unit files included, takes 343 s.
+
+The baseline ran on a busier machine than this run, so part of the
+difference is load, which these runs cannot separate. The per-call figure
+above (0.27 s spawned and 9 ms in process for the same `tick`, on one
+quiet moment) is the like-for-like evidence for where the time went.
+
 ## Outcome
 
-Open. Commands run in process, the fake harness has its own pace, and the
-races and leaks the speed exposed are fixed. The development pass more
-than halves the summed duration (3,404 s before at concurrency 4; 2,382 s
-in the lead's run at 2; 1,091 s after at 2) but is not yet the
-like-for-like measurement the criteria ask for: on the developer's
-decision of 2026-12-03, rounds before convergence no longer wait in the
-full test queue, so the after-timings (`npm run check` at default
-concurrency, with `CALLBOARD_TEST_PROFILE`) are taken on the commit that
-converges and recorded here then.
+Shipped in PR #79 from branch `e2e-in-process`, at ab26122 (reviewed by
+codex-reviewer, converged in round 5). Against the criteria:
+
+- **Summed duration at least halves: met.** 979 s against 3,404 s on main
+  at the same concurrency (−71%), and against the lead's 2,382 s at
+  concurrency 2, with the caveat on load above.
+- **`npm run check` well under ~10 minutes: met.** 360 s from admission
+  at default concurrency, not counting time waiting in the test queue.
+- **Nothing the tests prove weakened: met.** The race fixes add waits for
+  events and change no assertion; the leftover check passed; the
+  simulator's tests (`sim-seeds`, `sim-engine`) passed in the unit files.
+  `test/inprocess.test.ts` compares the runner with the binary for
+  refusals, descriptors left open, and a missing directory.
+
+Not done: no full run with `CALLBOARD_TEST_SPAWN=1` at ab26122, so that
+mode is unchecked at the final commit.
+
+## Deferred or Reopen Items
+
+- The next end-to-end cost is the fake agents' waits (369 s of 979 s).
+  Reopen when the suite's time matters again: profile with
+  `CALLBOARD_TEST_PROFILE` and start from `waitFor`'s sleeps.
+- `e2e-close`'s race: a session reads as idle between SessionStart and its
+  briefing's `UserPromptSubmit`. The test waits it out; the behavior itself
+  is proposed as an idea.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction** — it asks for commit-pinned links in the body "when
+  possible". The body was written before Callboard pushed the branch, so
+  no link to ab26122 would resolve yet. The body cites plain `path:line`
+  under "Lines are at ab26122" instead.
+- **Confirmation** — "Report validation at its actual strength" kept the
+  baseline's machine load and the unrun `CALLBOARD_TEST_SPAWN=1` mode in
+  the body, beside the headline figure, rather than in a later
+  qualification.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+The record of the effort's early part was compacted; this roster lists
+what that record and the later sessions show.
+
+- `engineering-journal` — this entry, opened and closed.
+- `review-exchange` — the author's rounds with codex-reviewer.
+- `pr-guide` (beta) — the body of PR #79.
