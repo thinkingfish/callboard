@@ -89,23 +89,36 @@ function sidecar(path: string, pid: number): string {
  */
 function instanceOf(pid: number): string | null {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const stat = readFileSync(join(procRoot, String(pid), 'stat'), 'utf8');
     // Fields after the command name, which is in parentheses and may hold spaces; the start time is field 22.
     const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-    const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    const boot = readFileSync(join(procRoot, 'sys', 'kernel', 'random', 'boot_id'), 'utf8').trim();
     return start && boot ? `${boot}:${start}` : null;
   } catch {
     return null;
   }
 }
 
+let procRoot = '/proc';
 let ownInstance: string | null | undefined;
+
+/** For tests: where process identity is read (a directory without it stands for a system that has none); null for /proc. */
+export function useProcRoot(dir: string | null): void {
+  procRoot = dir ?? '/proc';
+  ownInstance = undefined;
+}
+
 function selfInstance(): string | null {
   if (ownInstance === undefined) ownInstance = instanceOf(process.pid);
   return ownInstance;
 }
 
-/** A lock file as read: its holder, and the process instance its sidecar records (null when it records none). */
+/**
+ * A lock file as read: its holder, and the process instance its sidecar
+ * records (null when it records none, or the sidecar cannot be read). A
+ * holder with no sidecar at all (what null) is an older Callboard's; one
+ * whose sidecar is there but unreadable or says nothing has what ''.
+ */
 interface OnFile extends Holder {
   instance: string | null;
 }
@@ -116,15 +129,16 @@ function bare(r: OnFile): Holder {
 
 /**
  * Whether the live process with the pid on file is the one that wrote it. An
- * older Callboard's, its pid alone, is taken at its word. One of this
- * Callboard's must be the instance its sidecar records: a holder that died
- * left its pid behind, and the number may since have gone to an unrelated
- * process. Only where no instance can be read at all is the pid taken alone.
+ * older Callboard's, its pid alone with no sidecar, is taken at its word.
+ * One of this Callboard's must be shown to be the instance its sidecar
+ * records: a holder that died left its pid behind, and the number may since
+ * have gone to an unrelated process. Where that cannot be shown (the sidecar
+ * cannot be read or records none, or the process's identity cannot be read),
+ * it is not.
  */
 function isWriter(r: OnFile): boolean {
   if (!alive(r.pid)) return false;
   if (r.what === null) return true;
-  if (selfInstance() === null) return true;
   return r.instance !== null && instanceOf(r.pid) === r.instance;
 }
 
@@ -150,10 +164,11 @@ function readLockFile(path: string): OnFile | null {
   if (pid > 0) {
     try {
       const [w, i] = readFileSync(sidecar(path, pid), 'utf8').split('\n');
-      what = w?.trim() || null;
+      what = w?.trim() ?? '';
       instance = i?.trim() || null;
-    } catch {
-      /* an older Callboard's lock */
+    } catch (e) {
+      // None at all: an older Callboard's lock. One that is there but cannot be read is no evidence of that.
+      if (code(e) !== 'ENOENT') what = '';
     }
   }
   return { pid, since, what, instance };

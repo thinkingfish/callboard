@@ -2915,8 +2915,11 @@ is the instance the sidecar records. A busy kernel lock alone does not
 do: its holder may be the process clearing the dead holder's pid, held
 up there. A holder that cannot be named is reported as "a callboard
 process whose pid is not on file", is never called stuck, and is offered
-no `kill`. Where no instance can be read at all (not Linux), a live pid
-is taken alone. An
+no `kill`. That includes every holder whose writer cannot be shown: a
+sidecar that cannot be read, says nothing, or records no instance, and
+any holder where process identity cannot be read at all (a system
+without `/proc`, where no holder of this Callboard is named or reported
+stuck). Only a pid file with no sidecar at all is an older Callboard's. An
 older Callboard takes the pid file alone, with no sidecar, so its live pid
 is honoured whoever holds the kernel lock, and an empty file less than a
 second old is an older Callboard's between creating it and writing its

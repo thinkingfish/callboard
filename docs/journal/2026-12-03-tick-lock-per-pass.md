@@ -201,6 +201,20 @@ stuck, and no `kill` is offered. The two-look rule was dropped. A test of
 that state, with a real kernel-only holder kept alive throughout, fails
 against a6e956d and passes now.
 
+### Review round 9
+
+72b5cc3 still trusted a pid it could not verify in two fallbacks: where
+the observer could not read process identity, it took a live pid alone;
+and a sidecar that could not be read was taken for an older Callboard's
+absent one. Now only a sidecar that is not there at all marks an older
+Callboard's lock; any other holder of this Callboard must be shown to be
+the recorded instance, or its pid is not on file. On a system without
+`/proc` this names no holder of this Callboard and reports none stuck,
+which is the price of never naming the wrong process. The regression
+tests now plant each unconfirmable state (the dead holder's instance,
+none, an empty sidecar, an unreadable one, no identity to read) with the
+kernel lock held and free; each restored fallback fails them.
+
 ## Outcome
 
 Open. Verification so far:
