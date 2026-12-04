@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
 updated: 2026-12-03
+prs: [75]
+beta_skills: [pr-guide]
 ---
 
 # Unit-only test runs pass runs held by the end-to-end limit
@@ -72,16 +74,44 @@ Written at the start of the work:
 
 ## Outcome
 
-Open until review converges. Verification: unit tests in
-`test/admission.test.ts` for both criteria and the lines; the runner test
-in `test/runner.test.ts` starts a unit-only run while a third full run
-waits on the limit, and checks its line and `passed=1`.
+Shipped on branch `unit-runs-skip-queue` in PR #75, at commit `0c4f555`.
+All three criteria are met, as observed in tests rather than in a live
+queue:
+
+1. `test/admission.test.ts` ("a run of unit files only goes ahead of
+   earlier runs that wait on the end-to-end limit, and says so"): with
+   two full runs in progress and two waiting on the limit, a one-file
+   unit run starts at once.
+2. `test/admission.test.ts` ("a run of unit files only does not pass a
+   full run that waits on the machine alone"): with a full run waiting
+   on CPU alone, a unit run that fits still waits.
+3. The same tests check the waiting and starting lines. The runner test
+   in `test/runner.test.ts` runs real runners: a unit-only run starts
+   ahead of a third full run waiting on the limit, prints its line, and
+   logs `passed=1`.
+
+`npm run check` passed on `0c4f555` (measured): typecheck clean, 724
+tests, 0 failures, no retries. Review converged on round 1. Not measured:
+how much shorter unit reruns wait in a real mixed queue.
 
 ## Deferred or Reopen Items
 
 - Runners on branches without this change still write tickets without a
   kind, so a unit run cannot pass them until those branches merge main.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction**: asked to draft the PR body. The skill says "Do not impose
+  a fixed word count", but the developer asks for bodies under about 400
+  words. The first draft ran to 457 words; I cut it to 424 by merging
+  sentences, keeping every decision and number.
+- **Confirmation**: putting the fairness rule in the opening, beside the
+  promised result, kept the opening from overstating it; the decisions
+  section then gave the reason once.
+
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+- `engineering-journal`: this entry.
+- `pr-guide` (beta): the body of PR #75.
