@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-03
-updated: 2026-12-03
+updated: 2026-12-04
+prs: [83]
+beta_skills: [pr-guide]
 ---
 
 # Read each review thread once, and not again until it changes
@@ -212,7 +214,17 @@ identity and liveness (`TmuxAdapter.status`, one call instead of two;
 
 ## Outcome
 
-Open until review converges. Against the criteria, as measured so far:
+Shipped on branch `board-speed`, which merges it, in PR #83, on
+criteria 1 and 3; criterion 2 is not met (below). The review converged at
+round 11 (codex-reviewer) on `801f65d`; rounds 1, 3, 5, 7, and 9 raised
+findings, and the Design section above records what each changed. Main
+then took #77 (the tick lock, `a2f39c2`), which conflicted in
+`src/board.ts`'s imports only; the merge (`bdce659`) keeps both, and its
+catch-up converged at round 12. On the merge, `npm run check:quick` with
+`e2e-console`, `e2e-tick-lock`, `e2e-resources`, `e2e-agents`,
+`e2e-ideas`, and `e2e-submit` passed (typecheck, 51 unit files).
+
+Against the criteria:
 
 1. Met. `test/board-speed.test.ts` asserts that a build reads each round
    file once whatever the number of callers, that an unchanged build reads
@@ -264,6 +276,24 @@ Open until review converges. Against the criteria, as measured so far:
 
 Both are proposed as one idea from `callboard.88`.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "A material limitation belongs in the opening when
+  omitting it would make the promised result misleading": the body for
+  PR #83 put the missed 500 ms target in its second paragraph, beside
+  the measured times, rather than in Validation.
+- **Friction** — the developer prefers PR bodies under about 400 words;
+  the skill imposes no word count and asks to keep reasons, numbers, and
+  gaps. The body came to 480 words, with the detail left to this entry,
+  and went to the developer at that length.
+
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+The record below was kept across compacted sessions; it lists the skills
+known to have been invoked.
+
+- `engineering-journal` — this entry, opened and closed.
+- `review-exchange` — answering review rounds 1 to 9.
+- `pr-guide` (beta) — the body of PR #83.
