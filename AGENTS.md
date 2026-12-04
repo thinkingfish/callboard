@@ -47,8 +47,9 @@ text. Change it here, not in a harness-specific copy.
   calls `advance(e, ms)` from `test/helpers.ts` instead. The Callboard
   commands a test runs with `e.cb` and its kin run in the test's own
   process, against that test's environment (`test/inprocess.ts`); only
-  `watch`, `console`, `notify-run`, `lanes run`, and a simulated crash
-  (`CALLBOARD_CRASH_AT`) are spawned, and a test that checks the binary
+  `watch`, `console`, `notify-run`, `check`, `lanes run`, and a simulated
+  crash (`CALLBOARD_CRASH_AT`) are spawned (`spawned` in
+  `test/helpers.ts`), and a test that checks the binary
   itself spawns it (`cbAsync`, `spawn(BIN)`).
   `CALLBOARD_TEST_SPAWN=1` spawns every command, and
   `CALLBOARD_TEST_PROFILE=<file>` writes where each test's time went. A test that
