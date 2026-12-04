@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, setSetting, type DB } from '../src/db.ts';
 import { all, run, q } from '../src/store.ts';
@@ -376,14 +376,20 @@ test('/proc/locks shows the same held locks a try does, without taking one; a ti
   assert.equal(inProgress(dir, DEFAULT, false).length, 1);
 });
 
-test('a lock one reading of /proc/locks skips, as the kernel does when a lock before it goes between two pages, is still seen held', async (t) => {
+test('a lock one reading of /proc/locks skips, as the kernel does when a lock before it goes between two pages, is still seen held', (t) => {
+  // Readings written from the file's device and inode, as the kernel writes a FLOCK line, so no live reading is
+  // needed (one could skip the line itself). That procLocks reads the kernel's own lines is the test above.
   const file = join(tempDir(t), 'held.lock');
   writeFileSync(file, '');
-  const holder = await holdFlock(t, file);
-  const whole = readFileSync('/proc/locks', 'utf8');
-  const line = whole.split('\n').find((l) => l.split(/\s+/)[4] === String(holder));
-  assert.ok(line, 'the held lock has its line');
-  const skipped = whole.split('\n').filter((l) => l !== line).join('\n');
+  const st = statSync(file, { bigint: true });
+  const hex = (n: bigint) => n.toString(16).padStart(2, '0');
+  const dev = `${hex(((st.dev >> 8n) & 0xfffn) | ((st.dev >> 32n) & ~0xfffn))}:${hex((st.dev & 0xffn) | ((st.dev >> 12n) & ~0xffn))}`;
+  const holder = 4242;
+  const others = ['1: POSIX  ADVISORY  READ 17 fd:01:100 0 EOF', '2: FLOCK  ADVISORY  WRITE 18 fd:01:101 0 EOF'];
+  const line = `3: FLOCK  ADVISORY  WRITE ${holder} ${dev}:${st.ino} 0 EOF`;
+  const whole = [...others, line, ''].join('\n');
+  const skipped = [...others, ''].join('\n');
+  assert.deepEqual(procLocks(() => whole)!(file), [holder], 'the line names this file');
   /** A reader that gives these readings in turn, and counts them. */
   const readings = (...texts: string[]) => {
     const r = { n: 0, read: () => texts[r.n++] ?? null };
