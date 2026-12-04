@@ -1,12 +1,18 @@
 // test/run.ts's queue: the cap on runs at once and on runs with end-to-end
 // files, first come, first served, a run or a waiter killed with kill -9,
-// and an older runner's slot, on fake /proc files.
-import { test } from 'node:test';
+// and an older runner's slot, on fake /proc files; the queue as callboard
+// tests shows it, and a run moved to its head.
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { atEnd, logLines, machine, runner, testDir, until } from './runner-helpers.ts';
+import { openDb } from '../src/db.ts';
+import { moveFirst, testQueueView } from '../src/testqueue.ts';
+import { taskKey } from '../src/core/testqueue.ts';
+import { ROOT } from './helpers.ts';
+import { atEnd, logLines, machine, quick, runner, testDir, until } from './runner-helpers.ts';
 
 test('the cap holds, and a run killed with kill -9 frees its place', async (t) => {
   const dir = testDir(t);
@@ -62,6 +68,120 @@ test("a waiter killed with kill -9 loses its place, and the next waiter's ticket
   assert.ok(!existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)), "the dead waiter's ticket was removed");
 });
 
+/** The test queue as callboard tests shows it, read from the test's lock directory. */
+function queueOf(t: TestContext, dir: string) {
+  const db = openDb(join(dir, 'queue.db'));
+  atEnd(t, () => db.close());
+  return { db, runs: () => testQueueView(db, { dir }).runs };
+}
+
+test('a waiting run is listed with its place and why it waits, moves to running once admitted, and one killed disappears', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const q = queueOf(t, dir);
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', env);
+  await until('the second waits', () => /waiting for the machine/.test(b.stderr()));
+  const c = runner(t, dir, 'c', env);
+  await until('the third waits behind it', () => /1 earlier run waiting first/.test(c.stderr()));
+  await until('both say why in the queue', () => q.runs().filter((r) => r.state === 'waiting' && r.why).length === 2);
+  const runs = q.runs();
+  assert.deepEqual(runs.map((r) => [r.pid, r.state, r.position]), [[a.child.pid, 'running', null], [b.child.pid, 'waiting', 1], [c.child.pid, 'waiting', 2]]);
+  assert.match(runs[1]!.why!, /at most 1 at once \(CALLBOARD_TEST_SLOTS\)/);
+  assert.match(runs[2]!.why!, /1 earlier run waiting first/);
+  assert.equal(runs[1]!.dir, ROOT.replace(homedir(), '~'), 'the directory it tests');
+  assert.equal(runs[1]!.kind, '1 file named, no end-to-end files');
+
+  c.child.kill('SIGKILL');
+  await c.exited;
+  assert.deepEqual(q.runs().map((r) => r.pid), [a.child.pid, b.child.pid], 'a waiter killed outright is gone from the list at once');
+  a.release();
+  await until('the second runs', () => q.runs().some((r) => r.pid === b.child.pid && r.state === 'running'));
+  assert.deepEqual(q.runs().map((r) => [r.pid, r.state]), [[b.child.pid, 'running']]);
+  // Its run lock is written just before its ticket goes.
+  await until('why it waited goes with its ticket', () => !existsSync(join(dir, `callboard-test-wait-${b.child.pid}.why`)) && !existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)));
+});
+
+test('a waiting run is listed by the files it runs: each path once, a glob as the files it takes in, options as none, and with no end-to-end file as that', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const q = queueOf(t, dir);
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  // npm test's arguments on the quick fixture's project (unit, CLI, and two end-to-end files), each run waiting behind the first.
+  const asked: [string[], string][] = [
+    [['--test-name-pattern', 'unit'], 'full suite'], // options only: the whole suite
+    [['test/*.test.ts'], '4 files named'], // one glob, as a shell passes it quoted
+    [['test/cli-pass.test.ts', './test/cli-pass.test.ts', 'test/unit.test.ts'], '2 files named, no end-to-end files'], // a CLI file is not an end-to-end one
+  ];
+  const runs = [];
+  for (const [args] of asked) {
+    runs.push(quick(t, dir, args, env, 'full'));
+    await until(`the run of ${args.join(' ')} waits`, () => q.runs().filter((r) => r.state === 'waiting').length === runs.length);
+  }
+  assert.deepEqual(q.runs().filter((r) => r.state === 'waiting').map((r) => r.kind), asked.map(([, kind]) => kind));
+  a.release();
+  for (const r of runs) await r;
+});
+
+test('a run moved to the head of the queue is admitted before earlier waiters, and the rest follow in order', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const q = queueOf(t, dir);
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', env);
+  await until('the second waits', () => /waiting for the machine/.test(b.stderr()));
+  const c = runner(t, dir, 'c', env);
+  await until('the third waits behind it', () => /1 earlier run waiting first/.test(c.stderr()));
+  assert.match(moveFirst(q.db, String(c.child.pid), 'developer', { dir }), /moved to the head of the test queue/);
+  assert.deepEqual(q.runs().filter((r) => r.state === 'waiting').map((r) => r.pid), [c.child.pid, b.child.pid], 'listed first at once');
+  await until('the third says it was moved', () => /moved to the head of the queue by the developer/.test(c.stderr()));
+  await until('the second counts it ahead', () => /1 earlier run waiting first/.test(b.stderr()));
+  a.release();
+  await until('the third runs', () => c.testPid() !== null);
+  assert.equal(b.testPid(), null, 'the earlier waiter did not go first');
+  const admitted = logLines(dir).filter((l) => / admitted /.test(l));
+  assert.match(admitted.at(-1)!, new RegExp(` admitted pid=${c.child.pid} .* first=developer$`));
+  assert.ok(!readdirSync(dir).some((n) => n.startsWith('callboard-test-first-')), 'the request is spent');
+  assert.equal(q.runs().find((r) => r.pid === c.child.pid)?.first?.by, 'developer', 'the running run still says who moved it');
+  c.release();
+  await until('the second runs next: no waiter is stuck', () => b.testPid() !== null);
+});
+
+test('a task\'s request moves only the earliest of its runs waiting, started from its sessions; the run admitted spends it', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const home = 'the-home-id'; // as Callboard gives its sessions, in CALLBOARD_HOME_ID
+  const ofTask = (role: string) => ({ ...env, CALLBOARD_TASK: 'demo.1', CALLBOARD_PARTICIPANT: `demo.1.${role}`, CALLBOARD_HOME_ID: home });
+  const a = runner(t, dir, 'a', env);
+  await until('the first test runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', env); // started by hand
+  await until('the second waits', () => /waiting for the machine/.test(b.stderr()));
+  const c = runner(t, dir, 'c', ofTask('author'));
+  await until('the third waits', () => /1 earlier run waiting first/.test(c.stderr()));
+  const d = runner(t, dir, 'd', ofTask('reviewer'));
+  await until('the fourth waits', () => /2 earlier runs waiting first/.test(d.stderr()));
+  // As callboard tests first demo.1 writes it while no run of demo.1 waits.
+  const file = join(dir, `callboard-test-first-${taskKey(home, 'demo.1')}.json`);
+  writeFileSync(`${file}.tmp`, JSON.stringify({ at: Date.now(), by: 'developer', task: 'demo.1', home }));
+  renameSync(`${file}.tmp`, file);
+  await until('the author\'s run says it was moved', () => /moved to the head of the queue by the developer/.test(c.stderr()));
+  const q = queueOf(t, dir);
+  assert.deepEqual(q.runs().filter((r) => r.state === 'waiting').map((r) => [r.pid, r.ahead, r.first?.task ?? null]),
+    [[c.child.pid, 0, 'demo.1'], [b.child.pid, 1, null], [d.child.pid, 2, null]], 'the reviewer\'s run keeps its place');
+  await until('the reviewer\'s run counts two ahead', () => q.runs().find((r) => r.pid === d.child.pid)?.why?.includes('2 earlier runs waiting first') === true);
+  a.release();
+  await until('the author\'s run starts', () => c.testPid() !== null);
+  assert.match(logLines(dir).filter((l) => / admitted /.test(l)).at(-1)!, new RegExp(` admitted pid=${c.child.pid} .* first=developer$`));
+  assert.ok(!existsSync(file), 'the request is spent');
+  c.release();
+  await until('the run started by hand goes next, not the reviewer\'s', () => b.testPid() !== null);
+  assert.equal(d.testPid(), null);
+  assert.match(logLines(dir).filter((l) => / admitted /.test(l)).at(-1)!, new RegExp(` admitted pid=${b.child.pid} .* passed=0$`));
+});
+
 test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them, and ahead of the third', async (t) => {
   const dir = testDir(t);
   const m = machine(t, dir);
@@ -86,7 +206,7 @@ test('two runs with end-to-end files start side by side, and a third waits; a un
   assert.match(d.stderr(), /3 runs in progress, 2 runs are in their end-to-end tests \(at most 2 runs with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it\); next check/);
   const e = runner(t, dir, 'e', m.env); // unit files only, behind the third in line
   await until('a unit-only run goes ahead of the third', () => e.testPid() !== null);
-  assert.match(e.stderr(), /^starting ahead of 1 earlier run that waits on the end-to-end limit \(this run has unit files only\): CPU /m);
+  assert.match(e.stderr(), /^starting ahead of 1 earlier run that waits on the end-to-end limit \(this run has no end-to-end files\): CPU /m);
   assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${e.child.pid} .* e2e=no .* passed=1$`));
   e.release();
   c.release();
@@ -137,4 +257,22 @@ test('a waiting run registers its ticket under the admission lock, so no check c
   check.stdin!.end();
   await until('the run starts once the check is done', () => a.testPid() !== null);
   assert.ok(!existsSync(join(dir, `callboard-test-wait-${a.child.pid}.ticket`)), 'admitted, it leaves the line');
+});
+
+test('a reader that tries a new ticket\'s lock as its run registers does not lose the run its place: the run waits a moment for its lock', async (t) => {
+  const dir = testDir(t);
+  const m = machine(t, dir);
+  const a = runner(t, dir, 'a', m.env);
+  // callboard tests, outside the admission lock, trying the ticket's lock just as the run makes it.
+  const file = join(dir, `callboard-test-wait-${a.child.pid}.ticket`);
+  writeFileSync(file, '');
+  const reader = spawn('flock', [file, '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  atEnd(t, () => reader.kill());
+  await new Promise<void>((ok) => reader.stdout!.once('data', () => ok()));
+  await until('the run writes its ticket', () => readFileSync(file, 'utf8').includes('"arrived"'));
+  await new Promise((r) => setTimeout(r, 300));
+  reader.stdin!.end();
+  await until('the run starts', () => a.testPid() !== null);
+  assert.ok(existsSync(join(dir, `callboard-test-run-${a.child.pid}.lock`)), 'admitted from its ticket, with its own run lock');
+  assert.ok(!existsSync(join(dir, 'callboard-test-run.lock')), 'not by the fallback of a run that could not hold its ticket');
 });

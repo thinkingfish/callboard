@@ -3,12 +3,14 @@
 // releases its place; and a quick check runs what it names, says how each
 // tier ended, and never enters admission. When runs start is in
 // test/runner-admission.test.ts and test/runner-queue.test.ts.
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { alive, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
+import { gateListening } from './cpugate.ts';
+import { ROOT } from './helpers.ts';
+import { alive, inherited, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
 
 test('a runner sent SIGTERM stops its tests, then removes its directory and frees its place', async (t) => {
   const dir = testDir(t);
@@ -155,4 +157,86 @@ test('a quick check starts at once while a full run holds the only place and ano
   assert.deepEqual(readdirSync(dir).filter((n) => n.includes(String(q.pid))), [], 'no ticket or lock of its own');
   a.release();
   await until('the waiting run starts once the full run ends', () => b.testPid() !== null);
+});
+
+// The CPU gate (test/cpugate.ts), on a fake machine of 16 cores: the quick fixture's unit and CLI files run in one
+// node --test process, two at once allowed, and each waits a while for the other to run beside it.
+const busy = (t: TestContext, dir: string, cpu: number) => {
+  const m = machine(t, dir);
+  m.set({ cpu });
+  return { ...m.env, CALLBOARD_TEST_CPU_GATE: 'on', RUNNER_OVERLAP_MS: '3000' };
+};
+
+test('on a busy CPU a quick check runs its files one at a time, finishes, says it held one back, and leaves no trace in admission', async (t) => {
+  const dir = testDir(t);
+  const q = await quick(t, dir, [], { ...busy(t, dir, 15), RUNNER_OVERLAP_MS: '1500' });
+  assert.equal(q.code, 0, q.out);
+  assert.deepEqual(q.ran, ['cli', 'unit']);
+  assert.deepEqual(q.overlap, [], 'neither file ran beside the other');
+  assert.match(summary(q.out), /\n  end-to-end files: none named\n  CPU gate: held back 1 file for CPU, \d+ s in all; ran 1 file at once at the busiest\n  left behind: nothing$/);
+  assert.deepEqual(logLines(dir), [], 'no admission log line');
+  assert.deepEqual(readdirSync(dir).filter((n) => n.includes(String(q.pid))), [], 'no ticket, lock, or note of its own left');
+});
+
+test('on an idle CPU a quick check runs its files at once, and its summary says nothing of the gate', async (t) => {
+  const dir = testDir(t);
+  const q = await quick(t, dir, [], busy(t, dir, 0.5));
+  assert.equal(q.code, 0, q.out);
+  assert.deepEqual(q.overlap, ['cli', 'unit'], 'each file saw the other running');
+  assert.doesNotMatch(q.out, /CPU gate/);
+});
+
+test('CALLBOARD_TEST_CPU_GATE=off runs a quick check\'s files at once on a busy CPU, as before the gate', async (t) => {
+  const dir = testDir(t);
+  const q = await quick(t, dir, [], { ...busy(t, dir, 15), CALLBOARD_TEST_CPU_GATE: 'off' });
+  assert.equal(q.code, 0, q.out);
+  assert.deepEqual(q.overlap, ['cli', 'unit']);
+  assert.doesNotMatch(q.out, /CPU gate/);
+});
+
+test('a full run on a busy CPU holds its files back too, and says so with its tiers', async (t) => {
+  const dir = testDir(t);
+  const run = await quick(t, dir, ['test/unit.test.ts', 'test/cli-pass.test.ts'], { ...busy(t, dir, 15), RUNNER_OVERLAP_MS: '1500' }, 'full');
+  assert.equal(run.code, 0, run.out);
+  assert.deepEqual(run.overlap, []);
+  assert.match(run.out, /\n  end-to-end files, 4 at once: none\n  CPU gate: held back 1 file for CPU, \d+ s in all; ran 1 file at once at the busiest\nChecking that the run left nothing behind:\n/);
+});
+
+test('where the run\'s root is too long a path for a socket, the gate listens in the abstract namespace, and its files still reach it', async (t) => {
+  const dir = testDir(t);
+  const long = join(dir, 'a-temp-directory-whose-path-is-too-long-for-a-unix-socket-'.padEnd(90, 'x'));
+  mkdirSync(long);
+  const q = await quick(t, dir, [], { ...busy(t, dir, 15), RUNNER_OVERLAP_MS: '1500', CALLBOARD_TEST_TMP: long });
+  assert.equal(q.code, 0, q.out);
+  assert.deepEqual(q.overlap, [], 'the gate held one file while the other ran');
+  assert.match(summary(q.out), /\n  CPU gate: held back 1 file for CPU, /);
+});
+
+test('a quick check sent SIGTERM while its gate measures its first window removes its directory and its lock', async (t) => {
+  const dir = testDir(t);
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), '--quick'], {
+    env: { ...inherited(), ...busy(t, dir, 0.5), CALLBOARD_TEST_GATE_FIRST_MS: '60000', CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick') },
+    stdio: 'ignore',
+  });
+  const exited = new Promise<number | null>((ok) => child.on('exit', (code) => ok(code)));
+  t.after(() => {
+    child.kill('SIGKILL');
+    return exited;
+  });
+  const roots = () => readdirSync(dir).filter((n) => n.startsWith('cb-run-'));
+  // Its socket is a file in its root, or, where that path is too long (a long CALLBOARD_TEST_TMP), an abstract name.
+  await until('the gate listens', () => gateListening(`@callboard-test-gate-${child.pid}`) || roots().some((r) => gateListening(join(dir, r, 'gate.sock'))));
+  assert.ok(existsSync(join(dir, `callboard-test-quick-${child.pid}.lock`)), 'callboard tests lists it');
+  child.kill('SIGTERM');
+  assert.equal(await exited, 130);
+  assert.deepEqual(roots(), [], 'its directory is gone');
+  assert.deepEqual(readdirSync(dir).filter((n) => n.includes(String(child.pid))), [], 'its lock is gone');
+});
+
+test('CALLBOARD_TEST_CPU_GATE takes on or off, and stops the run at once otherwise', async (t) => {
+  const dir = testDir(t);
+  const q = await quick(t, dir, [], { CALLBOARD_TEST_CPU_GATE: 'maybe' });
+  assert.equal(q.code, 2);
+  assert.match(q.out, /CALLBOARD_TEST_CPU_GATE is on or off, not "maybe"/);
+  assert.deepEqual(q.ran, []);
 });

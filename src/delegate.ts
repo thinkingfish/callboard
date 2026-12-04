@@ -11,10 +11,11 @@ import { taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { notReadyReason, readyItem } from './queue.ts';
 import { resourceItems } from './gate.ts';
 import { isDocsTask, lastChecked, readOf } from './docs.ts';
+import { waitingRunTask } from './testqueue.ts';
 import type { AttentionItem } from './view.ts';
 
 /** What a delegation can cover. The list is fixed. */
-export const DELEGATION_KINDS = ['converged', 'ready', 'own-holds', 'cleanup', 'park'] as const;
+export const DELEGATION_KINDS = ['converged', 'ready', 'own-holds', 'cleanup', 'park', 'tests'] as const;
 export type DelegationKind = (typeof DELEGATION_KINDS)[number];
 
 export function isDelegationKind(s: string): s is DelegationKind {
@@ -28,6 +29,7 @@ export const KIND_HELP: Record<DelegationKind, string> = {
   'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's workspace (callboard cleanup temp). Covers those [cleanup] items",
   park: "parking a task while its work waits (callboard park: each session writes a handoff note, then ends), and resuming it (callboard resume, never --force), subject to the memory gate. Covers [parked]",
+  tests: "moving a task's test run, waiting or next, to the head of the test queue, and putting it back (callboard tests first <task>|<pid> [--undo]). A run that belongs to no task stays yours to move",
 };
 
 /**
@@ -486,7 +488,7 @@ export interface Acting {
 const positionals = (tokens: string[]) => tokens.filter((t) => !t.startsWith('-'));
 const hasFlag = (tokens: string[], ...names: string[]) => tokens.some((t) => names.some((n) => t === `--${n}` || t.startsWith(`--${n}=`)));
 
-const COVERED = 'the kinds are converged (ack, close), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), and cleanup (close, cleanup temp); every delegate may post status with note, and name a task it covers with task name';
+const COVERED = 'the kinds are converged (ack, close), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), cleanup (close, cleanup temp), park (park, resume), and tests (tests first); every delegate may post status with note, and name a task it covers with task name';
 
 /**
  * Whether a delegation lets agent take the action argv names (without
@@ -622,6 +624,20 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       const d = one(db, "SELECT 1 FROM delegations WHERE agent = ? AND kind = 'cleanup' AND layer = 'client' AND client = ?", agent, found.client);
       if (!d) return none(`${agent} holds no cleanup delegation for workspace ${found.client}`);
       return { agent, kind: 'cleanup', tasks: [] };
+    }
+    case 'tests': {
+      if (rest[0] !== 'first') return none('of tests, only tests first is a delegate\'s; tests alone is a read: run it without --as');
+      const ref = positionals(rest.slice(1))[0];
+      if (!ref) return { refuse: `usage: tests first <task>|<pid> --as ${agent}` };
+      let task: string | null = ref;
+      if (/^\d+$/.test(ref)) {
+        const r = waitingRunTask(db, Number(ref));
+        if (!r.found) return { refuse: `tests first: no test run with pid ${ref} is waiting; callboard tests lists those that are` };
+        if (!r.task) return none(`the run with pid ${ref} belongs to no task (no session of one started it, and it tests no task's worktree), so moving it stays the developer's`);
+        task = r.task;
+      } else if (!taskScope(db, ref)) return { refuse: `tests first: no task ${ref}` };
+      if (!mine('tests', task)) return none(`${agent} holds no tests delegation for ${task}`);
+      return { agent, kind: 'tests', tasks: [task] };
     }
     default:
       return none(`${words} is not an action a delegation covers`);

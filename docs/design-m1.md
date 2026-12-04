@@ -1495,7 +1495,7 @@ Follow the sessions in `callboard advisor status --workspace <workspace>`.
   opens no database. Ingest reads the spool and each lane's directory
   under it (`readSpool` in `src/spool.ts`), and takes the workspace from the
   directory: a signal in C's directory that names another workspace's task,
-  participant, or launch is rejected (`ownClientOnly` in
+  participant, or launch is rejected (`ownWorkspaceOnly` in
   `src/engine.ts`), whatever it says, and so is one in a directory that
   belongs to no workspace.
 - **The harnesses' own sandboxes.** Measured on 2026-11-29 on this
@@ -1622,6 +1622,7 @@ Each kind names the items it covers and the actions it allows:
 | `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
 | `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose workspace is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--workspace` delegation |
+| `tests` | no attention item | `tests first <task>\|<pid> [--undo]` for a test run of a task the delegation covers: a waiting run of the task, by pid (started from one of its sessions, or testing a worktree it owns), or the task's next run. A run of no task stays the developer's to move (see "Test queue view") |
 
 A launch the developer started, or one from before Callboard recorded
 who started it, stays the developer's to retry and to abandon: `retry:
@@ -3320,13 +3321,19 @@ ticket's JSON gives the run's arrival. The runs ahead are counted as the
 runner counts them, by the same code (src/testqueue.ts, which
 `test/admission.ts` uses): waiters are tickets whose lock is held, runs in
 progress are run files whose lock is held and held slot locks of an older
-runner that name none of those runs, and a run of unit files only passes
-earlier runs the end-to-end limit holds. The runner sees a lock is held
+runner that name none of those runs, runs moved to the head of the queue
+(`callboard tests first`, below) go first, and a run with no end-to-end files
+passes earlier runs the end-to-end limit holds. The runner sees a lock is held
 by trying it, under its admission lock, where a run also registers its
-ticket. Callboard never tries one: a try could take a new ticket's free
-lock just before its runner does, and make that runner's registration
-fail. It reads `/proc/locks` instead, which lists held flocks by device
-and inode and takes no lock. A session in a lane runs its
+ticket. The watcher never tries one: a try could take a new ticket's free
+lock just before its runner does, and an older runner's registration
+then fails (this runner waits up to 2 s for a lock it has just made). It
+reads `/proc/locks` instead, which lists held flocks by device
+and inode and takes no lock. The kernel writes the file a page at a time
+by position in its list of locks, so a lock freed elsewhere during a
+reading can shift a lock held all along out of it. So the watcher reads
+it until two readings in a row agree, or ten times, and counts a lock
+held in any reading. A session in a lane runs its
 tests in a pid namespace and a `/tmp` of its own, so the queue is read
 through that `flock` process's `/proc/<pid>/root`. A background task or
 monitor that the harness records and the process tree also shows counts
@@ -3717,7 +3724,7 @@ day). `test/admission.ts` decides:
   unit runs cannot starve them: once the limit lets a full run go, no
   new run passes it. Such a run says so, waiting or starting ("starting
   ahead of 2 earlier runs that wait on the end-to-end limit (this run
-  has unit files only): …"), and its admission logs `passed=<n>`. Asked
+  has no end-to-end files): …"), and its admission logs `passed=<n>`. Asked
   on 2026-12-03 after a one-file unit rerun waited over 40 minutes
   behind three full runs at 12 of 16 cores busy.
 
@@ -3767,6 +3774,107 @@ exchange). Callboard's prompts point at the repository's rule rather
 than name a command, since they serve every repository. Admission does
 not see quick runs, so a full run's `finished` line may count a quick
 run's use as its own.
+
+**Test queue view (callboard.102, 2026-12-03).** The developer asked
+"how do you check the state of the test queue?": the lead pieced it
+together from the log (no waiting runs in it), `pgrep` (no task), and
+`uptime`, while a waiting run said why only in its own output. Each run
+now announces itself under `$XDG_RUNTIME_DIR`. A waiting run's ticket
+also carries the directory it tests (a real path), the Callboard session
+it was started from (`CALLBOARD_TASK`, `CALLBOARD_PARTICIPANT`, and
+`CALLBOARD_HOME_ID`, which every session Callboard launches carries;
+none for a run started by hand), its commit, its cost, how many files it
+names, and `format: 2`; at every check the waiter
+writes why it waits to `callboard-test-wait-<pid>.why`, which goes with
+its ticket. A run's lock file carries the same, its arrival, and who
+moved it first. A quick check holds `callboard-test-quick-<pid>.lock`
+while it runs: it still takes no place and waits for nothing.
+
+`callboard tests [--workspace W] [--json]` (`src/testqueue.ts`) reads these
+files and changes nothing. A run is alive while its file's flock is held,
+as admission judges it, not by its pid: a session in a sandbox with a pid
+namespace of its own cannot see the runner's pid, but it can test the
+lock. It tests the locks under the admission lock, which a run holds
+while it makes and locks its ticket or run lock, so it never meets a file
+between the two. It opens every file read-only, the admission lock
+included, and makes none: a sandboxed session may see the directory
+read-only. With the admission lock busy for 2 s, or not made yet, it
+tests the locks all the same, and can miss only a run registering at
+that moment; only without flock does the pid stand in. A try of a lock
+that a run has just made never costs that run its registration: the run
+waits up to 2 s for its own ticket, run lock, or quick check's file. It
+cannot read `/proc/locks` instead, as the watcher does: in a lane's pid
+namespace, `/proc/locks` leaves out the locks of processes outside it. It lists the runs
+in progress, those waiting in queue order, and the quick checks outside
+the queue, each with its task or
+its directory, full suite or files named, its commit, how long it has
+waited or run, and why it waits. The runs in progress are the ones
+admission counts: a held slot lock that names no run of this runner is an
+older runner's run with end-to-end files. It is listed by its slot, since
+its pid and start are not recorded, and it counts toward the end-to-end
+limit. While one runs, the summary says a new run's wait is not known. A run started from a session belongs
+to the session's task when the session is of this Callboard home, and to
+none of this home's tasks otherwise: a session of another home in a
+shared worktree is never shown as, moved for, or delegated with a local
+task. A home is known by an identity made once in its database
+(`homeId` in `src/db.ts`, a random UUID in `settings`), never by a path:
+a symlink can name another home later, and a lane sees a layout of its
+own. Callboard gives it to every session it launches, in a lane or not,
+as `CALLBOARD_HOME_ID`. A session launched before homes had an identity
+names its task but not its home: its runs belong to no task and take no
+task's request until it is relaunched, since its task could be another
+home's. A run started by hand belongs to the task that owns its
+directory: of the tasks that used one worktree (reused on a later
+branch), an open one, then the latest. The waiting runs are numbered in
+queue order, and each says when it can start, as admission counts it (the same `placeOf`): next, once the
+machine has room; next, once an end-to-end place frees; or after how
+many runs; and a unit-only run that goes ahead of runs the end-to-end
+limit holds says so. A run in progress shows about how long it has left:
+the median `took=` of the last five finished runs of its cost, less the
+time it has run. The summary gives the load and about how long a new
+full run would wait, modeled on the end-to-end limit alone (the runs in
+progress free their places as they end, and each waiter with end-to-end
+files ahead takes the next place for its usual time), under the
+end-to-end limit the caller set (`CALLBOARD_TEST_E2E_RUNS`), else the one
+the latest run recorded in its ticket or run lock, else the default. From a session
+Callboard launched, and in a workspace's console, runs of other
+workspaces' tasks and runs of no task are counts only. The console shows the same
+in a test queue pane in the agents view.
+
+`callboard tests first <task>|<pid> [--undo]` moves a waiting run, or a
+task's next run, to the head of the queue ("having the ability to get to
+the head of the test queue is valuable", 2026-12-03). It writes a
+request beside the tickets, `callboard-test-first-pid-<pid>.json` or
+`callboard-test-first-task-<home tag>-<task>.json` (with the task and
+its home's identity), whole, with a rename; it never edits a ticket, whose arrival each waiter
+keeps in memory. It reads the queue and writes the request under the
+admission lock, so no run is admitted between the two, and a check never
+removes a request on an older reading. A task with a run waiting moves
+that run by pid. A task with none gets a request for its next run, which
+only a run started from one of its own sessions takes: not a run started
+by hand in its worktree, nor a run of a task that took the worktree over
+since, which a request bound to the directory would have moved. A
+request moves one run: a task's request moves the earliest of the task's
+waiting runs, so of an author's and a reviewer's run waiting together,
+the reviewer's keeps its place. Every waiter reads every request at each check, under the
+admission lock, and orders the waiters by one rule
+(`src/core/testqueue.ts`, `inOrder`): a run moved first goes before
+every run that was not, of two the one moved later goes first, and
+otherwise arrival. A ticket without `format: 2`, from a runner that has
+not merged this, is never moved, and that runner counts ahead of it
+exactly the runs that arrived before it. So no move crosses such a
+waiter: each one starts a segment of the queue, and a move reorders only
+the runs within its segment; `tests first` then says the run moved up
+to a place behind it rather than to the head. Every waiter, old or new,
+counts ahead of it the runs listed before it, so no two wait on each
+other. A run moved first still waits for room on the machine. The
+admitted run removes the requests that moved it, and no other: no run
+moves when another is admitted. A task's request that no run took within a day, or a pid's
+whose run no longer waits, is ignored and removed. `--undo` with a pid
+takes back whatever moved that run, its task's request for its next run
+included, but never another home's task's request. The admitted log line ends with `first=<who>` for a run a
+request moved. It is the developer's, or a delegate's under the `tests`
+kind for a task the delegation covers.
 
 Callboard reads the time through one clock, `src/clock.ts` (`nowMs()`,
 `nowIso()`); `test/clock.test.ts` fails if any other file in `src/` calls

@@ -17,8 +17,9 @@ import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts
 import { unsignalledStop } from '../src/speakers.ts';
 import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { processTable } from '../src/resources.ts';
-import { LOCK_READINGS, flockHeld, heldInProcLocks, parseTicket, procLocks, queue, queuePlace, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
-import { DEFAULT, inProgress, waiters } from './admission.ts';
+import { LOCK_READINGS, flockHeld, heldInProcLocks, lockKey, parseTicket, procLocks, queue, queuePlace, runsIn, testQueueView, testsText, ticketName, waitersIn } from '../src/testqueue.ts';
+import { DEFAULT, firstRequests, inProgress, waiters } from './admission.ts';
+import { ORDER_FORMAT } from '../src/core/testqueue.ts';
 import { tempDir, waitFor, type Cleanup } from './helpers.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
@@ -118,6 +119,18 @@ const listed = (w: World): { kind: string; text: string }[] => {
   return [...(stop ? [{ kind: 'stopped', text: '' }] : []), ...idleTurns(w.c, undefined, procs(w)).filter((i) => i.participant === 'demo.1.author')];
 };
 const waiting = (w: World) => quietTurns(w.c, undefined, procs(w)).waiting;
+/**
+ * Asserts that background work's text says it made no progress for `min`
+ * minutes, and the seconds this test took since `realStart` (Date.now()
+ * when its last progress was recorded): the test clock is the real clock
+ * plus the minutes added, so those seconds count too.
+ */
+function quietFor(text: string, min: number, realStart: number): void {
+  const quiet = /, no progress for (\d+)m (\d\d)s$/.exec(text);
+  assert.ok(quiet, `it says how long it made no progress: ${text}`);
+  const s = Number(quiet[1]) * 60 + Number(quiet[2]);
+  assert.ok(s >= min * 60 && s <= min * 60 + Math.ceil((Date.now() - realStart) / 1000), `no progress for ${min} minutes, and the seconds this test took: ${quiet[0]}`);
+}
 
 test('a session waiting on a command that makes progress is waiting, not an idle turn, until it has waited past waiting-after', (t) => {
   const w = world(t);
@@ -164,6 +177,8 @@ test('a session waiting on a command that makes progress is waiting, not an idle
 test('a command that makes no progress for longer than idle-after no longer holds the session back, and nor does work that ended', (t) => {
   const w = world(t);
   writeProc(w.proc, [harness, check(100)]);
+  // The test clock is the real clock plus the minutes added: the seconds this test takes count too.
+  const realStart = Date.now();
   watch(w);
   minutes(w, 20);
   watch(w);
@@ -173,7 +188,9 @@ test('a command that makes no progress for longer than idle-after no longer hold
   minutes(w, 11);
   watch(w);
   assert.deepEqual(waiting(w), []);
-  assert.match(backgroundText(idleBackground(procs(w), author(w.db))!), /^waiting on background work: npm run check, .*, no progress for 31m 00s$/);
+  const text = backgroundText(idleBackground(procs(w), author(w.db))!);
+  assert.match(text, /^waiting on background work: npm run check, /);
+  quietFor(text, 31, realStart);
   assert.equal(listed(w).length, 1, 'listed for the developer');
   // It moves again: waiting again.
   writeProc(w.proc, [harness, check(150)]);
@@ -278,13 +295,26 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
   const lock = tempDir(t);
   const proc = join(tempDir(t), 'proc');
   const arrived = nowMs();
+  const db = openDb(join(tempDir(t), 'callboard.db'));
+  t.after(() => db.close());
   /**
    * Callboard's count, and the runner's own (test/admission.ts), for the run
    * waiting with ticket 1003. Callboard's is taken with no flock command on
    * the PATH: it reads /proc/locks, and never tries a lock, which could take
-   * a new ticket's lock before its runner does.
+   * a new ticket's lock before its runner does. callboard tests and the
+   * console's pane (testQueueView) must say the same: as many runs in
+   * progress as the runner counts, and the same place.
    */
   const counts = () => {
+    const shown = testQueueView(db, { dir: lock });
+    const running = shown.runs.filter((r) => r.state === 'running').length;
+    assert.equal(running, inProgress(lock, DEFAULT, false).length, 'callboard tests counts the runs in progress the runner counts');
+    assert.match(testsText(shown), new RegExp(`^Test queue: ${running} running, 2 waiting`));
+    const [watcher, runner] = countsOf();
+    assert.equal(shown.runs.find((r) => r.pid === 1003)?.ahead, runner, 'callboard tests places the run as the runner does');
+    return [watcher, runner];
+  };
+  const countsOf = () => {
     const me = { pid: 1003, arrived, e2e: false, e2eRuns: 1 };
     const path = process.env['PATH'];
     process.env['PATH'] = noFlock;
@@ -306,6 +336,12 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
   writeFileSync(slot, '');
   await holdFlock(t, slot);
   assert.deepEqual(counts(), [0, 0]);
+  const older = testQueueView(db, { dir: lock });
+  assert.deepEqual(older.runs.filter((r) => r.state === 'running').map((r) => [r.pid, r.slot, r.kind]), [[0, 1, 'end-to-end files, by an older test runner holding slot 1']]);
+  assert.equal(older.runs.find((r) => r.pid === 5000)?.held, true, 'the end-to-end limit holds the earlier run');
+  assert.equal(older.newWaitUnknown, 'older-runner');
+  assert.match(testsText(older), /\n {2}slot 1 {2}an older runner \(directory not recorded\): end-to-end files, by an older test runner holding slot 1, running\n/);
+  assert.match(testsText(older), /a new full run's wait is not known \(an older test runner's run is in progress, and its start is not recorded\)/);
   // With a limit of two, one run is not enough to hold it.
   writeFileSync(join(lock, ticketName(5000)), JSON.stringify({ pid: 5000, arrived: arrived - 1000, e2e: true, e2eRuns: 2 }));
   assert.deepEqual(counts(), [1, 1]);
@@ -319,6 +355,40 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
   assert.deepEqual(counts(), [0, 0]);
   writeFileSync(slot, '7000');
   assert.deepEqual(counts(), [1, 1], 'both slots name the run: one run, which does not hold the earlier run at a limit of two');
+});
+
+test('a run moved to the head of the queue has the runs ahead of it counted as the runner counts them, and so do the runs it went ahead of', async (t) => {
+  const lock = tempDir(t);
+  const proc = join(tempDir(t), 'proc');
+  const arrived = nowMs();
+  const session = { task: 'demo.1', home: 'home-a', participant: 'demo.1.author' };
+  const later = { pid: 5002, arrived: arrived + 1000, e2e: true, e2eRuns: 2, format: ORDER_FORMAT };
+  // Callboard's count for the run with ticket 1003, and the runner's, for it and for the run that arrived after it.
+  const counts = () => {
+    const ws = waiters(lock, false);
+    const now = nowMs();
+    const reqs = firstRequests(lock, false, now, new Set(ws.map((x) => x.pid)));
+    const runner = (pid: number) => queue(ws.find((x) => x.pid === pid)!, ws, inProgress(lock, DEFAULT, false), reqs, now).ahead;
+    return [queuePlace(processTable(proc)!, COMMAND)?.ahead, runner(1003), runner(5002)];
+  };
+  writeProc(proc, queuedTree(lock, 100, await ticket(t, lock, 1003, { arrived, e2e: true, e2eRuns: 2, format: ORDER_FORMAT, session })));
+  for (const n of [0, 1]) await ticket(t, lock, 5000 + n, { arrived: arrived - 2000 + n, e2e: true, e2eRuns: 2, format: ORDER_FORMAT });
+  await ticket(t, lock, 5002, later);
+  assert.deepEqual(counts(), [2, 2, 3], 'by arrival');
+  // Moved by its pid: first, and the two it passed count it ahead of them.
+  writeFileSync(join(lock, 'callboard-test-first-pid-1003.json'), JSON.stringify({ at: arrived, by: 'developer' }));
+  assert.deepEqual(counts(), [0, 0, 3]);
+  // The later run moved since: it goes first, then this one.
+  writeFileSync(join(lock, 'callboard-test-first-pid-5002.json'), JSON.stringify({ at: arrived + 1, by: 'developer' }));
+  assert.deepEqual(counts(), [1, 1, 0]);
+  // Moved instead as its task's next run: its session is the task's, of the request's home.
+  rmSync(join(lock, 'callboard-test-first-pid-1003.json'));
+  rmSync(join(lock, 'callboard-test-first-pid-5002.json'));
+  writeFileSync(join(lock, 'callboard-test-first-task-0-demo.1.json'), JSON.stringify({ at: arrived, by: 'developer', task: 'demo.1', home: 'home-a' }));
+  assert.deepEqual(counts(), [0, 0, 3]);
+  // Another home's request for its own demo.1 moves no run of this one.
+  writeFileSync(join(lock, 'callboard-test-first-task-0-demo.1.json'), JSON.stringify({ at: arrived, by: 'developer', task: 'demo.1', home: 'home-b' }));
+  assert.deepEqual(counts(), [2, 2, 3]);
 });
 
 test('a lock a test holds is free once that test ends: its one holder process is gone', async (t) => {
@@ -382,11 +452,9 @@ test('a lock one reading of /proc/locks skips, as the kernel does when a lock be
   const file = join(tempDir(t), 'held.lock');
   writeFileSync(file, '');
   const st = statSync(file, { bigint: true });
-  const hex = (n: bigint) => n.toString(16).padStart(2, '0');
-  const dev = `${hex(((st.dev >> 8n) & 0xfffn) | ((st.dev >> 32n) & ~0xfffn))}:${hex((st.dev & 0xffn) | ((st.dev >> 12n) & ~0xffn))}`;
   const holder = 4242;
   const others = ['1: POSIX  ADVISORY  READ 17 fd:01:100 0 EOF', '2: FLOCK  ADVISORY  WRITE 18 fd:01:101 0 EOF'];
-  const line = `3: FLOCK  ADVISORY  WRITE ${holder} ${dev}:${st.ino} 0 EOF`;
+  const line = `3: FLOCK  ADVISORY  WRITE ${holder} ${lockKey(st.dev, st.ino)} 0 EOF`;
   const whole = [...others, line, ''].join('\n');
   const skipped = [...others, ''].join('\n');
   assert.deepEqual(procLocks(() => whole)!(file), [holder], 'the line names this file');
@@ -406,6 +474,22 @@ test('a lock one reading of /proc/locks skips, as the kernel does when a lock be
   // Two that agree and lack it: nothing went between their pages, so nothing held it.
   assert.equal(heldInProcLocks(readings(skipped, skipped, whole).read)!(file), false);
   assert.equal(procLocks(() => null), null, 'no reading at all: /proc/locks cannot be read');
+});
+
+test('a file is named in /proc/locks by its device\'s whole major and minor numbers, in hex, however the system numbers its devices', () => {
+  // st.dev as glibc's makedev encodes it, and the name the kernel prints for that device.
+  const makedev = (major: bigint, minor: bigint) =>
+    ((major & 0xfffn) << 8n) | ((major & 0xfffff000n) << 32n) | (minor & 0xffn) | ((minor & 0xffffff00n) << 12n);
+  for (const [major, minor, name] of [
+    [0n, 0x2cn, '00:2c'], // a small anonymous device
+    [0n, 300n, '00:12c'], // anonymous devices past 255, as tmpfs and overlay mounts get on a busy machine
+    [259n, 3n, '103:03'], // an NVMe partition
+    [0xabcn, 0xfffffn, 'abc:fffff'], // the largest numbers the kernel gives: a 12-bit major, a 20-bit minor
+    [0x1234n, 0x56789n, '1234:56789'], // and past them, as glibc encodes them
+  ] as const) {
+    assert.equal(lockKey(makedev(major, minor), 77n), `${name}:77`, `${major}:${minor}`);
+  }
+  assert.equal(makedev(0n, 300n), 0x10002cn, 'the encoding the reviewer\'s case used');
 });
 
 test('past waiting-after, work still making progress is listed even when idle-after is longer', (t) => {
@@ -441,6 +525,7 @@ test('a monitor whose command the tree shows counts once, with the latest progre
   record(start);
   // 31 minutes with no CPU time, but an event a minute ago: making progress.
   minutes(w, 30);
+  const realStart = Date.now();
   record(nowMs());
   minutes(w, 1);
   watch(w);
@@ -451,6 +536,6 @@ test('a monitor whose command the tree shows counts once, with the latest progre
   // No event either for longer than idle-after: stale, quiet since that event.
   minutes(w, 31);
   watch(w);
-  assert.match(backgroundText(idleBackground(procs(w), author(w.db))!), /, no progress for 32m 00s$/);
+  quietFor(backgroundText(idleBackground(procs(w), author(w.db))!), 32, realStart);
   assert.deepEqual(waiting(w), []);
 });

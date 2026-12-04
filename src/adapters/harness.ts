@@ -34,6 +34,8 @@ export interface LaunchSpec {
   briefingFile: string | null;
   callboardBin: string;
   callboardHome: string;
+  /** The home's identity (homeId in src/db.ts), which a test run the session starts records; absent where nothing reads it. */
+  homeId?: string | null;
   /** TMPDIR for the session, set explicitly so Callboard knows where its temp files go. */
   tmpDir: string;
   /**
@@ -126,6 +128,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     CALLBOARD_PARTICIPANT: spec.participantId,
     CALLBOARD_TASK: spec.taskId,
     CALLBOARD_LAUNCH: String(spec.launchId),
+    ...(spec.homeId ? { CALLBOARD_HOME_ID: spec.homeId } : {}),
     PATH: `${resolve(spec.callboardBin, '..')}:${process.env['PATH'] ?? '/usr/bin:/bin'}`,
     TMPDIR: spec.tmpDir,
   };

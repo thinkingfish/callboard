@@ -39,6 +39,12 @@
 //   journal entry 2026-11-29-resource-manager.md for the measurements
 //   behind it). A reporter of its own (test/tier-times.ts) says when each
 //   file ended, so the run can say how long each tier took.
+// - Within those limits, each file starts while the CPU has room for it
+//   (test/cpugate.ts): a run, quick or full, runs fewer files at once, down
+//   to one, while the machine is busy, and says in its summary when it held
+//   files back. The gate is the run's own, not a queue: a quick check still
+//   never waits behind another run. CALLBOARD_TEST_CPU_GATE=off leaves it
+//   out.
 //
 // While the suite runs, it writes how busy the machine is (runnable
 // processes per core) to <root>/busy every second; the tests' waits
@@ -52,10 +58,11 @@
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
-import { admit, E2E_RUNS, gone, runCost } from './admission.ts';
+import { admit, announce, E2E_RUNS, gone, quickWhy, runCost, runSession } from './admission.ts';
+import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
 import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
 
@@ -83,6 +90,11 @@ const SLOTS = count('CALLBOARD_TEST_SLOTS', null);
 const E2E_LIMIT = count('CALLBOARD_TEST_E2E_RUNS', E2E_RUNS);
 const UNIT = count('CALLBOARD_TEST_UNIT_CONCURRENCY', 8);
 const E2E = count('CALLBOARD_TEST_CONCURRENCY', QUICK ? 2 : 4);
+const gateSetting = process.env['CALLBOARD_TEST_CPU_GATE'] || 'on';
+if (gateSetting !== 'on' && gateSetting !== 'off') {
+  process.stderr.write(`CALLBOARD_TEST_CPU_GATE is on or off, not "${gateSetting}"\n`);
+  process.exit(2);
+}
 
 /** The test process running now, in a process group of its own, with what resolves when it exits. */
 let active: { child: ChildProcess; exited: Promise<number> } | null = null;
@@ -269,19 +281,38 @@ if (reportFiles.length && e2eFiles.length && unitFiles.length + cliFiles.length)
   process.stderr.write(`--test-reporter-destination=${reportFiles[0]} with end-to-end files and others: they run in two node --test processes, and the second would write over the first's report. Run the end-to-end files apart from the rest, or report to stdout.\n`);
   process.exit(2);
 }
-const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`) });
+// What callboard tests shows of this run: the directory it tests, which maps it to a task's worktree; the Callboard session it was
+// started from, which a request for a task's next run matches; its commit; and how many files it names, once each, with each glob
+// as the files it takes in (none: the whole suite).
+const shown = (() => {
+  const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: PROJECT, encoding: 'utf8' });
+  let cwd = PROJECT;
+  try {
+    cwd = realpathSync(PROJECT);
+  } catch {
+    /* as given */
+  }
+  return { cwd, session: runSession(), commit: commit.status === 0 ? commit.stdout.trim() : null, named: new Set((QUICK ? named : paths).map((f) => resolve(PROJECT, f))).size };
+})();
+const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown });
+// A quick check never waits, but says it runs, so callboard tests lists it outside the queue.
+const unannounce = QUICK ? await announce(lockDir, { ...shown, e2e: e2eFiles.length > 0 }) : () => {};
 // The roots of earlier runs that were killed: their tests' sessions and files go now.
 for (const n of readdirSync(base).filter((x) => x.startsWith('cb-run-'))) if (orphaned(join(base, n))) sweepRun(join(base, n));
 const root = mkdtempSync(join(base, 'cb-run-'));
 writeFileSync(join(root, 'runner.pid'), String(process.pid));
 const stopBusy = reportBusy(root);
+/** The run's CPU gate, once it has measured its first window; opened below, after the cleanup is in place. */
+let gate: Gate | null = null;
 let finished = false;
 const finish = () => {
   if (finished) return;
   finished = true;
   stopBusy();
+  gate?.close();
   sweepRun(root);
   admission?.release();
+  unannounce();
 };
 process.once('exit', finish);
 let stopping = false;
@@ -298,10 +329,22 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
 }
 
 const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_TEST_TMP: root };
+delete env['CALLBOARD_TEST_GATE'];
 // Set when this runner itself runs inside a node:test file; node --test would then report to that file's runner instead.
 delete env['NODE_TEST_CONTEXT'];
 /** After a signal, the handler owns the exit: the run goes no further. */
 const halt = () => new Promise<never>(() => {});
+// A quick check says how many files it runs at once while the gate holds some back, so callboard tests shows it.
+if (gateSetting === 'on') {
+  const firstMs = count('CALLBOARD_TEST_GATE_FIRST_MS', FIRST_GATE_MS);
+  const opened = await openGate(root, QUICK ? (n) => quickWhy(lockDir, gateWhy(n)) : undefined, undefined, firstMs);
+  // A signal while it measured its first window: the run is ending.
+  if (finished || stopping) {
+    opened?.close();
+    await halt();
+  }
+  gate = opened;
+}
 const started = Date.now();
 const seconds = (ms: number) => `${(ms / 1000).toFixed(0)}s`;
 /** How a group of files ended: its exit status, how long it took, and how many files it ran when the reporter says. */
@@ -325,6 +368,7 @@ if (stopping) await halt();
 // Each process's own status counts, whatever its tiers say: a failure no tier was blamed for still fails the run.
 const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code;
 const took = seconds(Date.now() - started);
+const held = gate ? gateLine(gate.stats()) : null;
 // A quick check says the same in its summary, at the end.
 process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `Suite took ${took}:\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
 const check = await node(['--test', join(ROOT, 'test', 'leftovers.check.ts')], env);
@@ -351,7 +395,7 @@ async function files(list: string[], n: number): Promise<{ code: number; tier: (
   // node --test's own reporter: spec on a terminal, tap otherwise, as when none is named.
   const reporters = own ? [] : [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
   const begin = Date.now();
-  const code = await node(['--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)], env);
+  const code = await node([...(gate?.args ?? []), '--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)], { ...env, ...gate?.env });
   const ms = Date.now() - begin;
   let times: FileTime[] | null = null;
   try {
@@ -380,6 +424,7 @@ function tierLines(): string[] {
     `    unit files: ${result(unitFiles, unit)}`,
     `    CLI files: ${result(cliFiles, cli)}`,
     `  end-to-end files, ${E2E} at once: ${result(e2eFiles, e2e)}`,
+    ...(held ? [`  CPU gate: ${held}`] : []),
   ];
 }
 
@@ -397,6 +442,7 @@ function quickSummary(): string {
     `  CLI files: ${cliFiles.length ? `${result(cli)}, ${every(cliFiles, 'cli')}` : 'none'}`,
     e2eFiles.length ? `  end-to-end files: ${result(e2e)}, ${e2eFiles.length} (${E2E} at once):` : '  end-to-end files: none named',
     ...e2eFiles.map((f) => `    ${f}`),
+    ...(held ? [`  CPU gate: ${held}`] : []),
     `  left behind: ${check ? 'see the failure above' : 'nothing'}`,
   ].join('\n');
 }

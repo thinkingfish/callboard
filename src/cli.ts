@@ -48,6 +48,7 @@ import { keepBody, privateInBody, prRemote, prTitle, restoreBody, retryPublish }
 import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
+import { moveFirst, testQueueView, testsText, waitingRunTask } from './testqueue.ts';
 import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes } from './speakers.ts';
 import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, setReaders } from './docs.ts';
 import { parseTrack, skillOfTool } from './core/docs.ts';
@@ -504,6 +505,15 @@ Resources
                                         resources.cleanup-size (default 500MiB); set with callboard pref set
                                         From a session Callboard launched, resources shows only its own workspace
 
+Test queue
+  tests [--workspace W] [--json]        the npm test runs: running, then waiting in queue order, with
+                                        each one's task (or directory), when it can start, full or named
+                                        files, how long it has waited or run, why it waits, and the time a
+                                        run has left; quick checks, which run outside the queue; the
+                                        load, and how long a new full run waits
+  tests first <task>|<pid> [--undo]     move a waiting run, or a task's next run, to the head of the queue;
+                                        it still waits for room on the machine. --undo puts it back
+
 Loop
   tick                                  one reconciliation pass
   watch [--interval S] [--console [--port N] [--workspace W] [--new-token]]
@@ -947,6 +957,8 @@ export const LANES: Record<string, LaneEntry> = {
   start: DEV,
   retry: DEV,
   resources: { lane: 'read', scope: ownViewScope },
+  // The test queue is every workspace's runs: a session sees its own workspace's, and the rest as counts. Moving a run first is the developer's, or a tests delegate's.
+  tests: { subs: { first: DEV }, other: READ },
   cleanup: DEV,
   launch: DEV,
   assign: DEV,
@@ -3037,6 +3049,34 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'cleanup': {
       cleanupCommand(c, rest, say);
+      return;
+    }
+    case 'tests': {
+      if (rest[0] === 'first') {
+        const a = args(rest.slice(1), { undo: { type: 'boolean' } });
+        const ref = a.positionals[0];
+        if (!ref || a.positionals.length !== 1) die('usage: tests first <task>|<pid> [--undo]');
+        let done = '';
+        // A delegate's, once the gate allowed it (the narrowing in main does not see the gate set it).
+        const by = acting as Acting | null;
+        try {
+          done = moveFirst(db, ref, by?.agent ?? 'developer', { undo: a.values.undo });
+        } catch (e) {
+          die((e as Error).message);
+        }
+        const task = /^\d+$/.test(ref) ? waitingRunTask(db, Number(ref)).task : ref;
+        logEvent(db, 'tests-first', `${a.values.undo ? 'undo: ' : ''}${done} ${byWhom(by)}`, { task });
+        if (by) logDelegated(db, by, `tests first ${a.values.undo ? '--undo ' : ''}${ref}`, task);
+        say(done);
+        return;
+      }
+      if (rest[0] !== undefined && !rest[0].startsWith('-')) die('usage: tests [--workspace W] [--json] | tests first <task>|<pid> [--undo]');
+      const a = args(rest, { workspace: { type: 'string' }, json: { type: 'boolean' } });
+      const own = agentWorkspace(db);
+      if (own !== undefined && a.values.workspace !== undefined && a.values.workspace !== own) die("a session Callboard launched sees only its own workspace's test runs; run callboard tests without --workspace");
+      if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+      const view = testQueueView(db, { client: a.values.workspace ?? null });
+      say(a.values.json ? JSON.stringify(view, null, 2) : testsText(view));
       return;
     }
     case 'launch': {

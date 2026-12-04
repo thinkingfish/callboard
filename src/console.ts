@@ -53,6 +53,7 @@ import { parseIdeaId } from './core/ideas.ts';
 import { bridgeVersion } from './core/thread.ts';
 import { attention } from './view.ts';
 import { cleanupFinding } from './delegate.ts';
+import { waitingRunTask } from './testqueue.ts';
 import { type ParticipantRow, type QuestionRow, all, one, q } from './store.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { latestConverged } from './core/codediff.ts';
@@ -212,7 +213,7 @@ const REPORT_FLAG = /^--report=R\d+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --workspace.
  */
-type Target = { kind: 'question' | 'idea' | 'report'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'workspace'; id: string };
+type Target = { kind: 'question' | 'idea' | 'report'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'workspace' | 'test run'; id: string };
 /** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --workspace scope too. */
 type Planned = {
   argv: string[]; target: Target; input?: string; repos?: string[];
@@ -483,6 +484,12 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     const [task] = a;
     if (!task || !ID.test(task) || a.length !== 1) throw new HttpError(400, 'usage: :resume <task>');
     return { argv: ['resume', task], target: { kind: 'task', id: task } };
+  },
+  // Moving a waiting test run, by pid, or a task's next run, to the head of the test queue; --undo puts it back.
+  tests: (a) => {
+    const [sub, ref, undo] = a;
+    if (sub !== 'first' || !ref || !(ID.test(ref)) || (undo !== undefined && undo !== '--undo') || a.length > 3) throw new HttpError(400, 'usage: :tests first <task>|<pid> [--undo]');
+    return { argv: ['tests', 'first', ref, ...(undo ? [undo] : [])], target: /^\d+$/.test(ref) ? { kind: 'test run', id: ref } : { kind: 'task', id: ref } };
   },
   close: (a) => {
     const [task, ...flags] = a;
@@ -966,6 +973,12 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   // ---------------------------------------------------------- scope
   const workspaceOf = (t: Target): string | null => {
     // An attention item: its task's workspace, or for an item of no task (a Callboard session's temp files), the finding's.
+    // A waiting test run: its task's workspace; one of no task is in no workspace's scope, so only an all-workspaces console moves it.
+    if (t.kind === 'test run') {
+      const r = waitingRunTask(db, Number(t.id));
+      if (!r.found) return null;
+      return r.task ? workspaceOf({ kind: 'task', id: r.task }) : o.client ? null : '';
+    }
     if (t.kind === 'item') {
       const i = attention(c).find((x) => x.key === t.id);
       if (!i) return null;

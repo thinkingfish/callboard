@@ -96,7 +96,8 @@ export function machine(t: TestContext, dir: string) {
  */
 export function inherited(): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO']) delete env[k];
+  // A session's own task (CALLBOARD_TASK and the rest) is not the runners': a test names theirs.
+  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_TEST_CPU_GATE', 'CALLBOARD_TEST_GATE', 'CALLBOARD_TEST_GATE_FIRST_MS', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO', 'CALLBOARD_TASK', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID']) delete env[k];
   return env;
 }
 
@@ -153,13 +154,15 @@ export const logLines = (dir: string) => {
 /**
  * Runs npm run check:quick's runner on the fixture project
  * (test/fixtures/quick), naming the files given, and resolves with its exit
- * code and output once it ends.
+ * code and output once it ends. Its CPU gate is off unless the test turns it
+ * on (CALLBOARD_TEST_CPU_GATE: 'on', with a machine): on this machine's real
+ * CPU, it would hold files back as the load comes and goes.
  */
 export async function quick(t: TestContext, dir: string, files: string[], env: NodeJS.ProcessEnv = {}, mode: '--quick' | 'full' = '--quick') {
   const probe = join(dir, `probe-quick-${readdirSync(dir).length}`);
   mkdirSync(probe);
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), ...(mode === 'full' ? [] : [mode]), ...files], {
-    env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick'), RUNNER_PROBE: probe, ...env },
+    env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick'), RUNNER_PROBE: probe, CALLBOARD_TEST_CPU_GATE: 'off', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
@@ -174,8 +177,9 @@ export async function quick(t: TestContext, dir: string, files: string[], env: N
   const code = await Promise.race([exited, new Promise<'late'>((r) => (timer = setTimeout(() => r('late'), 60_000)))]);
   clearTimeout(timer);
   assert.notEqual(code, 'late', `the quick check ended within a minute:\n${out}`);
-  const ran = readdirSync(probe).filter((n) => n.startsWith('ran-')).map((n) => n.slice(4)).sort();
-  return { code, out, ran, pid: child.pid! };
+  const marked = (prefix: string) => readdirSync(probe).filter((n) => n.startsWith(prefix)).map((n) => n.slice(prefix.length)).sort();
+  // With RUNNER_OVERLAP_MS, the files that saw another of the run's files running (test/fixtures/quick/test/ran.ts).
+  return { code, out, ran: marked('ran-'), overlap: marked('overlap-'), pid: child.pid! };
 }
 
 /** The summary a quick check ends with, from its first line to the end. */

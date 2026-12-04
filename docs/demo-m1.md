@@ -635,6 +635,193 @@ git worktree list                  # remove .callboard-worktrees/* entries when 
 Stop the demo watcher. Once you have finished with the demo's notes and
 briefings, you can remove the dedicated demo home.
 
+## Follow a docs request
+
+For this independent walkthrough, choose an existing workspace that has an
+active initiative and repository. Replace
+`W` with your workspace and the example IDs with the ones you receive. The
+writer uses Codex by default. To use Claude, run
+`callboard pref set --workspace W writer.harness claude`. If the workspace has
+no profile for the selected harness, `callboard writer status
+--workspace W` says `cannot start` and why, whether the writer is on or off.
+For a missing Codex profile, run `callboard workspace set W --codex DIR`
+with the account's `CODEX_HOME` directory (default `~/.codex`).
+For Claude's default profile, run `callboard workspace set W --claude ~/.claude`.
+Callboard leaves `CLAUDE_CONFIG_DIR` unset for that profile. For a custom
+Claude profile, pass its `CLAUDE_CONFIG_DIR` directory to `--claude`.
+See [Profiles](design-m1.md#profiles). Keep `callboard watch` running.
+For the console, open the URL printed by `callboard console --workspace W`.
+
+**File the request.** In this fictional example, a service changed its
+default port in `src/defaults.ts` from 8080 to 3000. The *Local setup*
+guide gives the port but mentions neither the path nor the name
+`defaults.ts`. The writer's citation-based drift check can therefore miss
+the guide when that file changes. You can ask directly without tracking
+the repository for drift. The writer locates the guide in the workspace's
+repositories and selects its repository for the edit.
+
+```sh
+callboard pref set --workspace W writer on
+callboard writer ask --workspace W "Local setup says 8080. New installers need the default port, 3000."
+```
+
+Save the returned request number, say `W7`. In **Ideas**, find **writer · W**
+below the ideas. Match `W7 your request` and the request text. While queued,
+it says `waiting`. When the writer takes it, it says `the writer is on it`. This pane
+and `callboard writer status --workspace W` show the queue and recent decisions
+even after the writer session ends. Longer request text is shortened to
+70 characters, including the ellipsis.
+
+*Diagram of the possible paths for request W7.*
+
+```text
+W7 your request (callboard writer ask)
+ ├─ If the writer asks → Q12 on writer-W → answer before it decides
+ ├─ Guide already current → W7 closed with reason
+ └─ Guide needs an edit → I9 docs idea → setup.4 docs task
+                                         └─ Q13 on setup.4 → PR
+```
+
+The writer can ask for clarification before
+closing W7 or filing I9. On the edit path, the docs task carries the change
+through editorial review and asks for approval to open the PR.
+
+**Answer if asked.** In **Attention** (or `callboard attention`), look for a
+question on `writer-W`, listed as a decision. Suppose `Q12` asks whether
+the guide serves local installers or container users. Select it, press
+`a`, type your reply and choose **Send answer**, or use the terminal:
+
+```sh
+callboard answer Q12 "Local installers connecting to the service for the first time."
+```
+
+**If the guide is current**, look under `decided` in writer status for
+`W7` and the writer's reason, for example, `closed: Local setup already
+tells local installers to connect on port 3000.` The request ends there.
+
+**If the guide needs an edit**, the writer files an open idea labeled
+`docs` and creates its docs task in the same transaction. Under `queue`,
+the `W7` line names the task after `started`, say `setup.4`. It stays
+there until the task closes or its PR merges. Then it moves to `decided`,
+which shows the last ten finished inputs. In **Ideas**, match the source
+`filed by codex-writer (writer, from W7: your request)` to the idea, here
+`I9` (your writer's name can differ).
+
+**Follow the task to its PR.** The stage in parentheses after
+`started setup.4` tells you whether work has begun. For example,
+`waiting to start` can mean available memory is below the launch
+threshold. The watcher starts waiting launches oldest first once the
+limits allow it. Memory pressure or the workspace's session limit can also
+delay launch. If the task is held or queued, its stage gives the unhold
+or plan command. If it waits on another task, the stage names that task.
+If a missing profile prevents the author or editor from launching, open
+the `[profile]` item in **Attention**. It shows how to bind the workspace's
+profile with `callboard workspace set`, then plan and start the task.
+Look for `running` while the author and editor work.
+
+When the author or editor asks for your judgment, **Attention** lists the
+question on `setup.4`. Answer by its Q number.
+Read each docs check in **Attention** to see what needs a decision or a fix.
+The editor can sign a converged round while a check is open. If a
+`[behavior-change]` or `[skills]` item is still open when the editor signs,
+Callboard holds that round. The `[converged]` item and the PR-body question
+wait until you settle the check.
+
+- **[behavior-change]** The item names the commit and the changes flagged as
+  code or configuration. Run `git show <commit>` in the local checkout Callboard
+  uses for the repository named beside `setup.4` in `callboard status`.
+  To keep the changes, you can immediately run `callboard verdict setup.4 behavior-change accept`.
+  Once the editor converges, `callboard verdict setup.4 behavior-change reject`
+  asks the author to revert them.
+- **[skills]** The item names the session and the required skill missing
+  from its submission or round. Run `callboard verdict setup.4 skills accept`
+  to allow the omission. Only after the editor converges can you run
+  `callboard verdict setup.4 skills return` to have the session use the
+  skill and answer again.
+- **[docs-scope]** The editor can converge and you can approve the PR body
+  while this item is open.
+  It names the role and path of a changed worktree that the task only reads.
+  In **Workstreams**, press Enter on the workstream, then Enter on `setup.4`.
+  If the item names `reviewer`, use the `editor` session pane. For `author`,
+  use the `author` pane. Move to that pane with `h` or `l` and press `i`
+  to type to the running session. Tell it to move
+  the docs change to the task branch and restore the tracked worktree.
+  The next submission clears the item if all tracked worktrees are clean
+  and at their pinned revisions.
+
+The `[converged]` item names the readers. Find the repository and branch
+beside `setup.4` in `callboard status`. Review the edit on that branch
+or in the PR-body dialog below. Could a first-time local installer
+use the revised guide to connect on port 3000? Record your assessment
+with `callboard docs helped setup.4 yes` (or `partly` or `no`).
+Run `callboard ack setup.4` to clear the item. You can review the PR
+body independently of both steps.
+
+Open the docs author's PR-body question on `setup.4`, say `Q13`, in
+**Attention** with `a`. If the advisor briefs you, its briefing appears
+above the proposed body. Press `d` to inspect the change. To request a
+revision, type what to change and choose **Send comment**. The author
+revises the body and asks again. Choose
+**Approve** to authorize Callboard to push the reviewed commit and open the PR
+with that body. The
+terminal equivalents are `callboard answer Q13 --comment "Describe the local install"`
+and `callboard answer Q13 --approve`.
+
+Once Callboard records the PR, the `W7` line shows its number.
+Open the PR URL under `setup.4` in `callboard status` to review and
+merge on GitHub.
+
+[The writer](design-m1.md#the-writer-callboard66) explains what the writer
+tracks for drift, how it decides, and when to use its retry and restart
+commands.
+
+### For the docs task's author or editor
+
+If your launch prompt includes **Your lane**, use the readers and goals in
+that prompt. The views below are unavailable inside the lane. As the author,
+first read the brief under `Task:` in your launch prompt. For a writer-started
+task, it gives the writer's account of the need. The editor's launch prompt
+omits the `Task:` section. Either role can ask the developer for the original
+request with
+`callboard ask --task setup.4 "What request led to this edit?"`.
+Callboard types the developer's answer into your session.
+
+Outside a lane, start with your task ID. Callboard scopes these reads to
+your task's workspace automatically:
+
+```sh
+callboard docs show setup.4             # task title, Readers and their goals
+callboard writer status                 # look for "started setup.4"
+callboard idea list --label docs --all  # each idea's source follows "from"
+```
+
+The line with `started setup.4` identifies the input. For this example,
+`W7 your request` shows the developer's words, up to 70 characters.
+Find the idea whose source names `W7`, then run `callboard idea show I9`
+with its ID. Confirm that `tasks` includes `setup.4` and read the brief for
+the writer's account of the need. If the request ends in `…` and the brief
+leaves the need unclear, ask the developer for the rest.
+An `idea I<n>` input gives you the idea
+ID directly. For `drift in <repo>`, match the W number to the filed idea's
+source as you would for a request.
+
+While a writer-started task is open and its PR has yet to merge, its input
+stays under `queue`. If your task is at that stage and no line names it,
+it started independently of the writer. Look among the docs ideas marked
+`in progress` for an open idea linked to your task. Use
+`callboard idea show I9` with each candidate's ID and check for `setup.4`
+under `tasks`. If you find no linked idea, the author can read the
+brief under `Task:` in the launch prompt. As the editor, ask the developer
+for the originating request with the `callboard ask` command above.
+
+Check the edit against each goal under `Readers`. Here the reader needs to
+connect on port 3000 on a first local install. If the writer asked a
+question like `Q12`, the brief is where it passes on what it learned.
+Your docs task cannot read that answer. If the brief leaves the audience
+unclear, use `callboard ask --task setup.4 "Should the guide cover container installs too?"`.
+The developer handles the `answer`, `verdict`, `docs helped`, and `ack`
+commands described above.
+
 ## Automated coverage
 
 Numbers in Demo refer to the demos above. Numbers in Walkthrough refer to steps in the [acceptance walkthrough](requirements-m1.md#acceptance-walkthrough). A dash means the test has no corresponding step in that column.
