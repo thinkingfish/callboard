@@ -241,10 +241,12 @@ export function trackBackground(c: { db: DB; adapter: { sessions: () => Map<stri
   const kept = new Set<string>();
   const unseen = new Set<string>();
   const panes = parts.length ? c.adapter.sessions() : new Map<string, { pid: number | null }>();
-  const table = parts.length ? processTable(procDir) : null;
+  const pidOf = (part: ParticipantRow) => panes.get(part.adapter_ref!)?.pid ?? null;
+  // One snapshot of /proc, and only when there is a pane process to look under.
+  const table = parts.some(pidOf) ? processTable(procDir) : null;
   const at = nowIso();
   for (const part of parts) {
-    const pid = panes.get(part.adapter_ref!)?.pid ?? null;
+    const pid = pidOf(part);
     if (!table || !pid) {
       unseen.add(part.id);
       continue;
