@@ -170,17 +170,29 @@ test('a runner sent SIGTERM stops its tests, then removes its directory and free
   assert.doesNotMatch(logLines(dir).join('\n'), / finished /, 'a run that was stopped teaches nothing');
 });
 
+/** A wait whose only reason is an earlier run's ticket, or the admission that ends it, on the idle 16-core fixture. */
+const FIFO_ONLY = /^(waiting for the machine: CPU \d+\.\d of 16 cores busy(, plus [\d.]+ for a run started in the last \d+ s)?, (0 runs|1 run) in progress, 1 earlier run waiting first; next check in [\d.]+ s|admitted after waiting [\d.]+ s: CPU \d+\.\d of 16 cores busy(, plus [\d.]+ for a run started in the last \d+ s)?, (0 runs|1 run) in progress)$/;
+
 test('two runs started at once on an idle machine both run, and each admission is logged', async (t) => {
   const dir = testDir(t);
   const m = machine(t, dir);
   const a = runner(t, dir, 'a', m.env);
   const b = runner(t, dir, 'b', m.env);
   await until('both tests run', () => a.testPid() !== null && b.testPid() !== null);
-  assert.doesNotMatch(a.stderr() + b.stderr(), /waiting/);
+  // Nothing on the machine holds either run. One may still wait its turn
+  // behind the other's ticket, first come, first served, until that run is
+  // admitted: then that is the only reason it gives.
+  for (const line of (a.stderr() + b.stderr()).split('\n').filter((l) => /waiting/.test(l))) {
+    assert.match(line, FIFO_ONLY, 'a run waits on no reason but an earlier run');
+  }
+  assert.ok(!(/waiting/.test(a.stderr()) && /waiting/.test(b.stderr())), 'at most one of the two waits');
   const log = logLines(dir);
   assert.equal(log.length, 2);
   for (const r of [a, b]) assert.ok(log.some((l) => l.includes(` pid=${r.child.pid} `)), `a line for runner ${r.child.pid}`);
-  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:2% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room$/);
+  // The fixture writes its counters every 50 ms, rounded, and the runner
+  // samples them over its own window: an idle disk of 2% reads within a
+  // point of it, as idle CPU reads as some 0.x cores.
+  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:[123]% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room passed=0$/);
   assert.match(log[1]!, / in-progress=1 /);
 });
 
@@ -198,7 +210,7 @@ test('a run waits while the CPU is busy, says why, and starts when it eases', as
   await until('the second runs', () => b.testPid() !== null);
   // The window it was admitted on may straddle the drop.
   assert.match(b.stderr(), /^admitted after waiting [\d.]+ s: CPU \d+\.\d of 16 cores busy.*, 1 run in progress$/m);
-  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${b.child.pid} cpu=\\d+\\.\\d/16 .* in-progress=1 .* by=room$`));
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${b.child.pid} cpu=\\d+\\.\\d/16 .* in-progress=1 .* by=room passed=0$`));
 });
 
 test('a run waits while the disk is busy, and starts when it eases', async (t) => {
@@ -233,7 +245,7 @@ test('a run starts when no other is in progress, however busy the machine', asyn
   m.set({ cpu: 16, disk: 100, pressure: 80, available: 1 });
   const a = runner(t, dir, 'a', m.env);
   await until('the test runs', () => a.testPid() !== null);
-  assert.match(logLines(dir)[0]!, / cpu=1[56]\.\d\/16 .* in-progress=0 .* by=alone$/);
+  assert.match(logLines(dir)[0]!, / cpu=1[56]\.\d\/16 .* in-progress=0 .* by=alone passed=0$/);
 });
 
 test('the cap holds, and a run killed with kill -9 frees its place', async (t) => {
@@ -334,7 +346,7 @@ test("a waiter killed with kill -9 loses its place, and the next waiter's ticket
   assert.ok(!existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)), "the dead waiter's ticket was removed");
 });
 
-test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them', async (t) => {
+test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them, and ahead of the third', async (t) => {
   const dir = testDir(t);
   const m = machine(t, dir);
   const slot = join(dir, 'callboard-test-slot-1.lock');
@@ -356,6 +368,11 @@ test('two runs with end-to-end files start side by side, and a third waits; a un
   const d = runner(t, dir, 'd', m.env, 'e2e-still-running.ts');
   await until('the third says why it waits', () => /waiting for the machine/.test(d.stderr()));
   assert.match(d.stderr(), /3 runs in progress, 2 runs are in their end-to-end tests \(at most 2 runs with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it\); next check/);
+  const e = runner(t, dir, 'e', m.env); // unit files only, behind the third in line
+  await until('a unit-only run goes ahead of the third', () => e.testPid() !== null);
+  assert.match(e.stderr(), /^starting ahead of 1 earlier run that waits on the end-to-end limit \(this run has unit files only\): CPU /m);
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${e.child.pid} .* e2e=no .* passed=1$`));
+  e.release();
   c.release();
   a.release();
   assert.equal(await a.exited, 0);
@@ -404,4 +421,99 @@ test('a waiting run registers its ticket under the admission lock, so no check c
   check.stdin!.end();
   await until('the run starts once the check is done', () => a.testPid() !== null);
   assert.ok(!existsSync(join(dir, `callboard-test-wait-${a.child.pid}.ticket`)), 'admitted, it leaves the line');
+});
+
+/**
+ * Runs npm run check:quick's runner on the fixture project
+ * (test/fixtures/quick), naming the files given, and resolves with its exit
+ * code and output once it ends.
+ */
+async function quick(t: TestContext, dir: string, files: string[], env: NodeJS.ProcessEnv = {}, mode: '--quick' | 'full' = '--quick') {
+  const probe = join(dir, `probe-quick-${readdirSync(dir).length}`);
+  mkdirSync(probe);
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), ...(mode === 'full' ? [] : [mode]), ...files], {
+    env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick'), RUNNER_PROBE: probe, ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout!.on('data', (d: Buffer) => (out += d.toString()));
+  child.stderr!.on('data', (d: Buffer) => (out += d.toString()));
+  const exited = new Promise<number | null>((ok) => child.on('exit', (code) => ok(code)));
+  atEnd(t, () => {
+    child.kill('SIGTERM');
+    return exited;
+  });
+  let timer: NodeJS.Timeout | undefined;
+  const code = await Promise.race([exited, new Promise<'late'>((r) => (timer = setTimeout(() => r('late'), 60_000)))]);
+  clearTimeout(timer);
+  assert.notEqual(code, 'late', `the quick check ended within a minute:\n${out}`);
+  const ran = readdirSync(probe).filter((n) => n.startsWith('ran-')).map((n) => n.slice(4)).sort();
+  return { code, out, ran, pid: child.pid! };
+}
+
+/** The summary a quick check ends with, from its first line to the end. */
+const summary = (out: string) => out.slice(out.lastIndexOf('\nQuick check ') + 1).trimEnd();
+
+test('a quick check with no files named runs the typecheck and every unit file, and no end-to-end file', async (t) => {
+  const dir = testDir(t);
+  const q = await quick(t, dir, []);
+  assert.equal(q.code, 0, q.out);
+  assert.deepEqual(q.ran, ['unit']);
+  assert.match(summary(q.out), /^Quick check passed \(npm run check:quick, outside the test queue, \d+s\):\n  typecheck \(tsc --noEmit\): passed\n  unit files: passed, every one in test\/ \(1\)\n  end-to-end files: none named\n  left behind: nothing$/);
+});
+
+test('a quick check runs the end-to-end files named, two at once, and says which', async (t) => {
+  const dir = testDir(t);
+  const q = await quick(t, dir, ['./test/e2e-pass.test.ts']);
+  assert.equal(q.code, 0, q.out);
+  assert.deepEqual(q.ran, ['e2e-pass', 'unit']);
+  assert.match(summary(q.out), /\n  end-to-end files: passed, 1 \(2 at once\):\n    test\/e2e-pass\.test\.ts\n  left behind: nothing$/);
+});
+
+test('a quick check fails when a file it names fails, and still runs the rest', async (t) => {
+  const dir = testDir(t);
+  const q = await quick(t, dir, ['test/e2e-fail.test.ts', 'test/e2e-pass.test.ts']);
+  assert.equal(q.code, 1, q.out);
+  assert.deepEqual(q.ran, ['e2e-fail', 'e2e-pass', 'unit']);
+  assert.match(summary(q.out), /^Quick check failed .*\n  typecheck \(tsc --noEmit\): passed\n  unit files: passed, every one in test\/ \(1\)\n  end-to-end files: failed, 2 \(2 at once\):\n    test\/e2e-fail\.test\.ts\n    test\/e2e-pass\.test\.ts\n/);
+});
+
+test('a quick check that names a file that does not exist fails at once, naming it, and runs nothing', async (t) => {
+  const dir = testDir(t);
+  const q = await quick(t, dir, ['test/e2e-pass.test.ts', 'test/e2e-missing.test.ts']);
+  assert.equal(q.code, 2, q.out);
+  assert.match(q.out, /^no such test file: test\/e2e-missing\.test\.ts \(npm run check:quick takes the paths of test files\)$/m);
+  assert.deepEqual(q.ran, []);
+  assert.doesNotMatch(q.out, /Quick check passed/);
+});
+
+test('npm test still passes its arguments to node --test as they are: a glob, and a test name filter', async (t) => {
+  const dir = testDir(t);
+  const env = machine(t, dir).env;
+  const glob = await quick(t, dir, ['test/e2e-pas*.test.ts'], env, 'full');
+  assert.equal(glob.code, 0, glob.out);
+  assert.deepEqual(glob.ran, ['e2e-pass']);
+  const filter = await quick(t, dir, ['--test-name-pattern=a unit file', 'test/unit.test.ts'], env, 'full');
+  assert.equal(filter.code, 0, filter.out);
+  assert.deepEqual(filter.ran, ['unit']);
+});
+
+test('a quick check starts at once while a full run holds the only place and another waits, and leaves no trace in admission', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
+  const a = runner(t, dir, 'a', env, 'e2e-still-running.ts');
+  await until('the full run runs', () => a.testPid() !== null);
+  const b = runner(t, dir, 'b', env);
+  await until('the next full run waits', () => /waiting for the machine/.test(b.stderr()));
+  const before = logLines(dir);
+
+  const q = await quick(t, dir, ['test/e2e-pass.test.ts'], env);
+  assert.equal(q.code, 0, q.out);
+  assert.deepEqual(q.ran, ['e2e-pass', 'unit']);
+  assert.doesNotMatch(q.out, /waiting|admitted|starting ahead/);
+  assert.equal(b.testPid(), null, 'the waiting run still waits');
+  assert.deepEqual(logLines(dir), before, 'no admission log line');
+  assert.deepEqual(readdirSync(dir).filter((n) => n.includes(String(q.pid))), [], 'no ticket or lock of its own');
+  a.release();
+  await until('the waiting run starts once the full run ends', () => b.testPid() !== null);
 });

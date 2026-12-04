@@ -1381,18 +1381,18 @@ const QUESTION_STATE = `SELECT a.*, b.status AS bstatus, x.status AS cstatus, k.
  * them (the briefing, the developer's question, or the check is over), those
  * still pending are cancelled.
  */
-export function ensureAdvisorHandoffs(c: Ctx, task: TaskRow, rounds: number): void {
+export function ensureAdvisorHandoffs(c: Ctx, task: TaskRow, lastRound: number): void {
   const db = c.db;
   const author = authorOf(db, task.id);
   for (const x of all<QuestionState>(db, `${QUESTION_STATE} WHERE a.task_id = ? ORDER BY a.id`, task.id)) {
     if (!stillWanted(x)) continue;
     const advisor = q.participant(db, x.asked_by);
     if (author && !x.answered_at) {
-      createHandoff(db, task, `advisor-question:A${x.id}`, 'advisor-question', author, rounds,
+      createHandoff(db, task, `advisor-question:A${x.id}`, 'advisor-question', author, lastRound,
         (id) => advisorQuestionPrompt({ id, qid: x.id, taskId: task.id, advisor: advisor?.agent_name ?? 'the advisor', for: askedFor(x), question: x.text }));
     }
     if (advisor && x.answered_at && x.answer !== null) {
-      createHandoff(db, task, `advisor-answer:A${x.id}`, 'advisor-answer', advisor, rounds,
+      createHandoff(db, task, `advisor-answer:A${x.id}`, 'advisor-answer', advisor, lastRound,
         (id) => advisorAnswerPrompt({
           id, qid: x.id, taskId: task.id, author: x.answered_by === 'developer' ? 'The developer' : author?.agent_name ?? 'the author', question: x.text, answer: x.answer!, for: askedFor(x),
         }));
@@ -1415,12 +1415,12 @@ export function awaitedQuestions(db: DB, taskId: string): number[] {
   return all<QuestionState>(db, `${QUESTION_STATE} WHERE a.task_id = ? AND a.answered_at IS NULL ORDER BY a.id`, taskId).filter(stillWanted).map((x) => x.id);
 }
 
-function createHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, rounds: number, compose: (id: number) => string): void {
+function createHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, lastRound: number, compose: (id: number) => string): void {
   if (one(db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) return;
   tx(db, () => {
     const r = run(db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, rounds, now());
+       VALUES (?, ?, ?, ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, lastRound, now());
     run(db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(r.lastId), r.lastId);
     logEvent(db, 'handoff-created', `H${r.lastId} ${kind} to ${to.agent_name} (${key})`, { task: task.id, participant: to.id });
   });
@@ -2058,9 +2058,53 @@ export function advisorLabel(db: DB, p: ParticipantRow): string {
   if (isMemoryMaker(db, p)) return 'memory-maker';
   const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
   const latest = q.latestLaunch(db, p.id);
-  const live = !!latest && LIVE.includes(latest.status) && (s?.launch_id === null || s?.launch_id === latest.id);
+  const live = !!latest && LIVE.includes(latest.status) && (s?.launch_id === null || s?.launch_id === latest.id) && !sessionGone(p);
   if (!live || !s) return 'advisor';
   return s.item === 'standby' ? 'advisor · standby' : `advisor · ${s.task_id ?? s.item}`;
+}
+
+/**
+ * Whether a session exited although its launch keeps its last status until
+ * the next one replaces it: its participant is offline, ended, or failed, or
+ * its pane exited. Such a slot serves nothing, as advisor status reads it.
+ */
+const sessionGone = (p: ParticipantRow) => ['offline', 'ended', 'failed'].includes(p.status) || p.state === 'exited';
+
+/** What the agents view opens for an advisor session, as advisor status and advisor memory --log tell it. */
+export type AdvisorStanding =
+  | { kind: 'advisor'; client: string; task: string | null; item: string; doing: string; since: string; sinceAgo: string }
+  | { kind: 'standby'; client: string; since: string; sinceAgo: string; held: string | null }
+  | { kind: 'memory-maker'; client: string; waiting: string[]; changes: string[]; notes: number; changeCount: number };
+
+/**
+ * An advisor session for the agents view's pane: the memory-maker, with
+ * the proposals waiting for it and its last changes; a slot on standby, and
+ * since when; or a slot serving a task or item, with what it does there and
+ * since when. Null for a slot with no live session, as advisorLabel tells it.
+ */
+export function advisorStanding(c: Ctx, p: ParticipantRow): AdvisorStanding | null {
+  const db = c.db;
+  const client = advisorClient(db, p);
+  if (!client) return null;
+  if (isMemoryMaker(db, p)) {
+    const log = all<LogRow>(db, 'SELECT * FROM advisor_memory_log WHERE client = ? ORDER BY id DESC LIMIT 5', client);
+    return {
+      kind: 'memory-maker', client,
+      waiting: proposalsOf(db, client, 'waiting').map((x) => proposalLine(proposalView(db, x))),
+      changes: log.map((r) => `${ago(r.at)}: N${r.note_id} ${r.action === 'add' ? 'added' : r.action === 'change' ? 'changed' : 'removed'}: ${(r.action === 'remove' ? r.before : r.after) ?? ''} Because: ${r.prompted_by}`),
+      notes: notesOf(db, client).length,
+      changeCount: one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM advisor_memory_log WHERE client = ?', client)!.n,
+    };
+  }
+  const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
+  const latest = q.latestLaunch(db, p.id);
+  if (!s || !latest || !LIVE.includes(latest.status) || (s.launch_id !== null && s.launch_id !== latest.id) || sessionGone(p)) return null;
+  if (s.item === 'standby') {
+    const held = typedHold(db, p);
+    return { kind: 'standby', client, since: s.assigned_at, sinceAgo: ago(s.assigned_at), held: held ? `you typed into it at ${held.at}; release it to put it back on standby: callboard release ${p.id}` : null };
+  }
+  const work = sessionWork({ s, launch: latest, ours: true, live: true });
+  return { kind: 'advisor', client, task: s.task_id, item: s.item, doing: busyReason(c, p) ?? `idle, ${work}: it keeps the case for your questions about it`, since: s.assigned_at, sinceAgo: ago(s.assigned_at) };
 }
 
 export function statusLines(c: Ctx, client: string): string[] {

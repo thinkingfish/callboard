@@ -273,31 +273,48 @@ test('a convergence with a PR open is briefed too, without holding the push, a j
   const e = setup(t);
   const gh = fakeGh(e);
   const prof = profiles(e);
-  // After the first briefing the author opens the PR and submits a code fix; after that converges, a journal-only change.
+  // The developer approves the first body and Callboard opens PR #7. Told the PR is open, the author first
+  // submits a code fix, and told again once that converges, closes the journal entry in a journal-only change.
+  const entry = 'docs/journal/2026-12-01-demo.md';
   writeFileSync(join(prof, 'author.script.json'), JSON.stringify([
-    { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
-    { match: 'draft the PR body', do: [{ push: true }, { pr: 'https://github.com/acme/demo/pull/7' }, { commit: { file: 'draft.md', text: 'draft v2\n', message: 'Fix the draft' } }, { submit: { inputs: [] } }] },
-    { match: 'the reviewed commits now go to it', do: [{ push: true }, { commit: { file: 'docs/journal/2026-12-01-demo.md', text: '---\nstatus: shipped\nprs: [7]\n---\n# Demo\n', message: 'Name PR #7 in the journal entry' } }, { submit: { inputs: [] } }] },
-    { match: 'the reviewed commits now go to it', do: [{ push: true }] },
+    { match: 'You are the author', do: [{ commit: { file: entry, text: '---\nstatus: open\n---\n# Demo\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
+    { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
+    { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
+    { match: 'is open: Callboard pushed', do: [{ commit: { file: 'draft.md', text: 'draft v2\n', message: 'Fix the draft' } }, { submit: { inputs: [] } }] },
+    { match: 'is open: Callboard pushed', do: [{ commit: { file: entry, text: '---\nstatus: shipped\nprs: [7]\n---\n# Demo\n', message: 'Close the journal entry: PR #7' } }, { submit: { inputs: [] } }] },
   ]));
-  writeFileSync(join(prof, 'reviewer.script.json'), JSON.stringify([1, 2, 3, 4, 5, 6].map(() => ({ match: 'Review request|answered in round|review', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }))));
+  // Review prompts only: the launch's own text ("Do not start reviewing yet") must not set off a convergence.
+  writeFileSync(join(prof, 'reviewer.script.json'), JSON.stringify([1, 2, 3, 4, 5, 6].map(() => ({ match: 'Review request|answered in round|has verdict converged for commit', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }))));
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('config', 'set', 'pr-poll', '0');
-  gh.pr(7, { head: '@refs/remotes/origin/feat/demo', checks: 'pending' });
   fakeAdvisor(e);
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', 'demo');
   e.cb('start', task);
 
+  const [body] = await e.tickUntil('the PR-body question', () => {
+    const open = rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'");
+    return open.length === 1 ? open : null;
+  });
+  // The first convergence is the review of the author's submission, not a round signed before it.
+  const firstSubmitted = rows<{ commit_sha: string; rounds_before: number }>(e, 'SELECT commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id LIMIT 1', task)[0]!;
+  assert.equal(firstSubmitted.rounds_before, 0, 'no round was signed before the first submission');
+  assert.equal(rows<{ commit_sha: string }>(e, "SELECT commit_sha FROM rounds WHERE task_id = ? AND verdict = 'converged' ORDER BY n LIMIT 1", task)[0]!.commit_sha, firstSubmitted.commit_sha);
+  e.cb('answer', `Q${body!.id}`, 'open it');
   const all = () => rows<{ round: number; status: string; commit_sha: string }>(e, 'SELECT round, status, commit_sha FROM briefings ORDER BY round');
-  const pushes = () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'push' AND status = 'sent'").length;
+  const pushed = () => rows<{ commit_sha: string }>(e, "SELECT commit_sha FROM publishes WHERE step = 'push' AND status = 'done' ORDER BY id").map((r) => r.commit_sha);
   const head = () => e.git('rev-parse', 'feat/demo');
-  await e.tickUntil('two pushes sent and the last convergence briefed', () => pushes() === 2 && all().at(-1)?.commit_sha === head() && all().at(-1)?.status === 'written');
+  const journalOnly = (c: string) => e.git('diff-tree', '--no-commit-id', '--name-only', '-r', c) === entry;
+  await e.tickUntil('the fix and the journal close made, the head pushed, and its convergence briefed', () => e.git('rev-list', '--count', 'main..feat/demo') === '3'
+    && pushed().at(-1) === head() && all().at(-1)?.commit_sha === head() && all().at(-1)?.status === 'written');
+  assert.ok(gh.calls().some((c) => c.startsWith('pr create')), 'Callboard opened the PR');
   const bs = all();
-  // Every convergence is briefed: the code fix made after the PR opened, and the journal change after it,
-  // which can correct what an earlier briefing relied on.
+  // Every convergence is briefed: the change made after the PR opened, and the one after it,
+  // which can correct what an earlier briefing relied on; none of them held a push.
   assert.deepEqual(bs.map((b) => b.status), bs.map(() => 'written'));
-  assert.ok(bs.some((b) => b.commit_sha === e.git('rev-parse', 'feat/demo~1')), 'the fix after the PR opened is briefed');
+  for (const c of pushed()) assert.ok(bs.some((b) => b.commit_sha === c), `pushed ${c.slice(0, 10)} is briefed`);
+  assert.ok(bs.some((b) => journalOnly(b.commit_sha)), 'the journal-only change is briefed');
+  assert.ok(bs.some((b) => b.commit_sha === e.git('rev-parse', 'feat/demo~1')), 'the change before it, made after the PR opened, is briefed');
   assert.equal(advisorLaunches(e).length, bs.length, 'a fresh session for each briefing');
   assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 Task of demo, round ${bs.at(-1)!.round} `));
 });

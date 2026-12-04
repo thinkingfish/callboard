@@ -13,6 +13,7 @@ import type { LaunchCommand } from './adapters/types.ts';
 import { TMUX_SERVER_ENV } from './adapters/tmux.ts';
 import { all, q } from './store.ts';
 import { prefsFor } from './prefs.ts';
+import { CHECKS_DIR } from './check.ts';
 import { valueOf } from './core/prefs.ts';
 import { callboardBin, callboardHome, expandHome } from './paths.ts';
 import { testClock } from './clock.ts';
@@ -404,14 +405,17 @@ const GIT_WRITES = ['objects', 'refs', 'logs', 'reftable', 'rr-cache', 'lfs', 'r
  * can write a hook, its config (core.fsmonitor, a filter, an alias), or a
  * commondir file that points git elsewhere, all of which git would run
  * outside the lane, for Callboard or in the developer's shell. The
- * directories git writes are read-write; the review bridge's script stays
- * read-only, since the developer's git review-note runs it.
+ * directories git writes are read-write, and so is callboard check's; the
+ * review bridge's script stays read-only, since the developer's git
+ * review-note runs it.
  */
 function gitCommonBinds(common: string): Bind[] {
   return [
     { path: common, mode: 'ro', source: 'git', optional: true },
     ...GIT_WRITES.map((d): Bind => ({ path: join(common, d), mode: 'rw', source: 'git', optional: true })),
     { path: join(common, 'review-feedback', 'bin'), mode: 'ro', source: 'git', optional: true },
+    // callboard check's records and logs (src/check.ts): data that nothing runs, made if missing so the first check can write it.
+    { path: join(common, CHECKS_DIR), mode: 'rw', source: 'git', make: 'dir' },
   ];
 }
 
@@ -630,7 +634,7 @@ export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaneComma
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
   const argsFile = join(lane.scratch, LANE_ARGS_FILE);
   const argsText = laneArgsText(bwrapOptions(lane.binds, lane.home, lane.scratch, env, cmd.cwd));
-  return { argv: laneArgv(bwrap, argsFile, cmd.argv), env: {}, unset: [], cwd: cmd.cwd, argsFile, argsText };
+  return { argv: laneArgv(bwrap, argsFile, cmd.argv), env: {}, unset: [], cwd: cmd.cwd, ...(cmd.pace ? { pace: cmd.pace } : {}), argsFile, argsText };
 }
 
 /**

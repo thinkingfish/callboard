@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { MEMORY_MAKER, advance, agentDid, basicInitiative, fakeGh, openGate, rows, setup, typeInto, type Env } from './helpers.ts';
+import { MEMORY_MAKER, advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, setup, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
 import { DEFERRED } from '../src/park.ts';
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
@@ -388,7 +388,10 @@ test('a shutdown a stopped watcher left partway goes on at the next pass, and le
   await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
   e.cb('park', task);
   await e.tickUntil('both note requests sent', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'park-note' AND status = 'sent'").length === 2);
-  // The developer takes the author over.
+  // The developer takes the author over, once it is done with the note
+  // request and at its prompt: typed while it works, the words are lost.
+  await waitFor('the author to end its turn on the note request', () => agentDid(prof, 'turn-end', { role: 'author' }) >= 2, { env: e });
+  await waitForScreen(e, part(e, `${task}.author`).adapter_ref!, 'the author at its prompt', atPrompt);
   typeInto(e, part(e, `${task}.author`).adapter_ref!, 'are you there?');
   await e.tickUntil('the typed hold', () => rows(e, 'SELECT 1 FROM participants WHERE id = ? AND typed_at IS NOT NULL', `${task}.author`).length);
   // A watcher that recorded the park, then stopped before ending any session.
@@ -488,9 +491,9 @@ for (const sentFirst of [false, true]) {
       await e.tickUntil('the question held for the resume', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'advisor-question' AND status = 'pending' AND hold_reason = ?", DEFERRED).length);
     }
     assert.equal(part(e, 'advisor-acme.advisor').status, 'running');
-    // Beside the [parked] line, the [converged] one says how the briefing goes; the question is on the parked line, with the answer.
+    // Beside the [parked] line (housekeeping, after finished work), the [converged] one says how the briefing goes; the question is on the parked line, with the answer.
     const att = e.cb('attention');
-    assert.deepEqual(kindsFor(att, task), ['parked', 'converged']);
+    assert.deepEqual(kindsFor(att, task), ['converged', 'parked']);
     assert.match(att, /The advisor asks the author A1 and waits for the answer; to answer yourself: callboard advisor answer --task demo\.1 --question A1 "<answer>"\./);
 
     // The developer answers for the author: the answer goes to the advisor at once, though its handoff is the parked task's.

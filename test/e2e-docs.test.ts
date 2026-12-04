@@ -3,13 +3,14 @@
 // observed and declared; a code change fails the behavior-change check until the
 // developer accepts it; a missing always skill holds the editor's
 // convergence until the developer decides; and a change to a tracked
-// worktree is flagged.
+// worktree is flagged; and a docs task is published as any pair task is:
+// Callboard pushes it and opens its PR on the developer's approval.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { rows, setup, type Env } from './helpers.ts';
+import { agentDid, fakeGh, rows, setup, waitFor, type Env } from './helpers.ts';
 
 const READER = 'a new user who wants to run a first review exchange';
 
@@ -116,12 +117,45 @@ test('a docs task tracking another repository converges on a comment-only change
   assert.equal(old.status, 2);
   assert.match(old.out, /^text-only is now behavior-change; next time run: callboard verdict demo\.1 behavior-change reject\ncallboard: demo\.1 has no behavior changes listed in attention; nothing to send back\n$/);
 
-  // Close removes the tracked worktrees Callboard created, since they are unchanged.
+  // Close removes the tracked worktrees Callboard created, since they are
+  // unchanged, once the author has ended its turn on the pr-body prompt:
+  // close types /exit only into a session at rest.
+  const authorProfile = rows<{ profile: string }>(e, 'SELECT profile FROM participants WHERE id = ?', `${task}.author`)[0]!.profile;
+  await waitFor('the author to end its turn on the pr-body prompt', () => agentDid(authorProfile, 'turn-end', { role: 'author' }) >= 2, { env: e });
   const closed = e.cb('close', task);
   for (const w of wts) {
     assert.match(closed, new RegExp(`tracked worktree ${w.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: removed \\(clean, at the pinned`));
     assert.ok(!existsSync(w.path));
   }
+});
+
+test("a docs task is published as any pair task: on the developer's approval Callboard pushes its branch and opens the PR; neither its writer nor its editor pushes", async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const { task } = docsWorld(e, {
+    author: [
+      { match: 'You are the author', do: [
+        { skill: 'technical-prose' },
+        { commit: { file: 'GUIDE.md', text: '# Guide\n\nThe answer is 42.\n', message: 'Add the guide' } },
+        { submit: { inputs: [], note: 'first draft' } },
+      ] },
+      { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
+      { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
+    ],
+    reviewer: [{ match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Read cold as a new user.\nSkills invoked: technical-prose' } }] }],
+  }, [READER]);
+  e.cb('config', 'set', 'pr-poll', '0');
+  assert.match(e.cb('start', task), /started/);
+  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'open'", task).length > 0);
+  const commit = e.git('rev-parse', 'docs/guide');
+  assert.equal(execFileSync('git', ['for-each-ref', 'refs/heads'], { cwd: gh.remote, encoding: 'utf8' }), '', 'nothing pushed before the approval');
+  const qid = rows<{ id: number }>(e, "SELECT id FROM questions WHERE task_id = ? AND kind = 'pr-body'", task)[0]!.id;
+  e.cb('answer', `Q${qid}`, 'open it');
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', task).length === 1);
+  assert.equal(execFileSync('git', ['rev-parse', 'refs/heads/docs/guide'], { cwd: gh.remote, encoding: 'utf8' }).trim(), commit, 'Callboard pushed the converged commit');
+  const approved = rows<{ text: string }>(e, 'SELECT text FROM documents WHERE question_id = ?', qid)[0]!.text;
+  assert.equal(gh.view(7).body, approved, 'the PR carries the approved body');
+  assert.ok(gh.calls().some((c) => c.startsWith('pr create --repo acme/demo --base main --head docs/guide')), gh.calls().join('\n'));
 });
 
 test('a code change, a missing skill, and a changed tracked worktree are flagged, and hold the editor until the developer decides', async (t) => {

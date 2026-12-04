@@ -1,12 +1,15 @@
 // Shared setup for end-to-end tests: an isolated Callboard home, a git repo
-// with the bridge, fake-harness profiles, and a CLI runner. Everything a test
+// with the bridge, fake-harness profiles, and a CLI runner, which runs most
+// commands in the test's own process (see spawned). Everything a test
 // creates lives in one temp directory, which its cleanup removes with the
 // tmux sessions the test started, whether the test passed or failed.
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { runInProcess } from './inprocess.ts';
 import { defaultSocket, killServer, killSessions, ownSharedSessions, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
@@ -23,6 +26,47 @@ export const IDENTITY = ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_L
 for (const k of IDENTITY) delete process.env[k];
 const BIN = join(ROOT, 'bin', 'callboard');
 
+/**
+ * Whether e.cb and its kin run a command as bin/callboard in a process of its
+ * own, because what it does outlives the call or is the process's own:
+ * watch and console serve and loop on the event loop; notify-run and check
+ * supervise a child on it; lanes run hands the terminal to the command it runs; and a
+ * simulated crash (CALLBOARD_CRASH_AT) ends the process where it stands, with
+ * no cleanup run. Every other command runs in the test's process
+ * (test/inprocess.ts), which spares each call Node's start-up and the
+ * loading of every module. A test that checks the binary itself (its exit on
+ * a signal, a command that waits while the test acts) spawns it: cbAsync, or
+ * spawn(BIN) in the test. CALLBOARD_TEST_SPAWN=1 spawns every command, to
+ * compare.
+ */
+export function spawned(args: string[], env: NodeJS.ProcessEnv): boolean {
+  return SPAWN_ALL || Boolean(env['CALLBOARD_CRASH_AT']) || ['watch', 'console', 'notify-run', 'check'].includes(args[0] ?? '') || (args[0] === 'lanes' && args[1] === 'run');
+}
+const SPAWN_ALL = process.env['CALLBOARD_TEST_SPAWN'] === '1';
+
+/**
+ * Where the time of each end-to-end test goes, when CALLBOARD_TEST_PROFILE
+ * names a file: one JSON line per test environment at its cleanup, with the
+ * milliseconds spent in setup, in Callboard commands (by command; tick on its
+ * own), in tmux calls, in waitFor's predicates and sleeps, and in cleanup.
+ * The journal's measurements of the suite come from it.
+ */
+const PROFILE = process.env['CALLBOARD_TEST_PROFILE'] || '';
+let prof: Record<string, number> = {};
+function timed<T>(key: string, fn: () => T): T {
+  if (!PROFILE) return fn();
+  const t0 = performance.now();
+  try {
+    return fn();
+  } finally {
+    prof[key] = (prof[key] ?? 0) + performance.now() - t0;
+    prof[`n:${key}`] = (prof[`n:${key}`] ?? 0) + 1;
+  }
+}
+function addTime(key: string, ms: number): void {
+  if (PROFILE) prof[key] = (prof[key] ?? 0) + ms;
+}
+
 export interface Env {
   dir: string;
   /** The environment Callboard runs with in this test. */
@@ -30,7 +74,13 @@ export interface Env {
   home: string;
   repo: string;
   tag: string;
+  /**
+   * Runs a Callboard command against this test's home, from its repository,
+   * and returns its output (standard output, then standard error); throws
+   * when it exits non-zero. It runs in this process unless spawned(args).
+   */
   cb: (...args: string[]) => string;
+  /** The same with more environment, its exit status returned; cbIn with standard input, cbAt from another directory. */
   cbRaw: (env: Record<string, string>, ...args: string[]) => { status: number | null; out: string };
   cbIn: (input: string | undefined, env: Record<string, string>, ...args: string[]) => { status: number | null; out: string };
   cbAt: (cwd: string, ...args: string[]) => { status: number | null; out: string };
@@ -161,13 +211,15 @@ export function freeHomeDir(taken = takenTags(), make = () => mkdtempSync(join(t
 }
 
 export function setup(t: Cleanup): Env {
+  const began = performance.now();
+  prof = {};
   const { dir, tag } = freeHomeDir();
   const home = join(dir, 'home');
   const repo = join(dir, 'repo');
   mkdirSync(repo);
   // Sessions and Callboard keep their temp files here too, so the cleanup takes them.
   mkdirSync(join(dir, 'tmp'));
-  const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const git = (...a: string[]) => timed('git', () => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim());
   git('init', '-q', '-b', 'main');
   git('config', 'user.email', 't@example.invalid');
   git('config', 'user.name', 'T');
@@ -211,17 +263,22 @@ export function setup(t: Cleanup): Env {
   if (server) env['CALLBOARD_TMUX_SERVER'] = server;
   else delete env['CALLBOARD_TMUX_SERVER'];
   const onServer = (args: string[]) => [...(server ? ['-L', server] : []), ...args];
-  const tmux = (...args: string[]) => execFileSync('tmux', onServer(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const tmux = (...args: string[]) => timed('tmux', () => execFileSync('tmux', onServer(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
   // A session Callboard launched (an author running these tests) exports its
   // own identity; the sessions under test must not inherit it.
   for (const k of ['CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', ...IDENTITY]) delete env[k];
   const cbRaw = (extra: Record<string, string>, ...args: string[]) => cbIn(undefined, extra, ...args);
   // Run from the primary checkout, as the developer would, unless told
   // otherwise; a signal resolves its revision in the directory it is run from.
-  const run = (cwd: string, input: string | undefined, extra: Record<string, string>, args: string[]) => {
-    const r = spawnSync(BIN, args, { cwd, env: { ...env, ...extra }, encoding: 'utf8', input: input ?? '' });
-    return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
-  };
+  // The output is standard output, then standard error, as from a spawn.
+  const run = (cwd: string, input: string | undefined, extra: Record<string, string>, args: string[]) => timed(args[0] === 'tick' ? 'tick' : `cb:${args[0] ?? ''}`, () => {
+    if (spawned(args, { ...env, ...extra })) {
+      const r = spawnSync(BIN, args, { cwd, env: { ...env, ...extra }, encoding: 'utf8', input: input ?? '' });
+      return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
+    }
+    const r = runInProcess(args, { cwd, env: { ...env, ...extra }, stdin: input ?? '' });
+    return { status: r.status, out: r.stdout + r.stderr };
+  });
   const cbIn = (input: string | undefined, extra: Record<string, string>, ...args: string[]) => run(repo, input, extra, args);
   const cbAt = (cwd: string, ...args: string[]) => run(cwd, undefined, {}, args);
   const cb = (...args: string[]) => {
@@ -230,7 +287,7 @@ export function setup(t: Cleanup): Env {
     return r.out;
   };
   const sessions = () => {
-    const r = spawnSync('tmux', onServer(['list-sessions', '-F', '#{session_name}']), { encoding: 'utf8' });
+    const r = timed('tmux', () => spawnSync('tmux', onServer(['list-sessions', '-F', '#{session_name}']), { encoding: 'utf8' }));
     return (r.stdout ?? '').split('\n').filter((s) => s.startsWith(tag));
   };
   // Only this test's own server; on the default server, only the sessions
@@ -241,6 +298,7 @@ export function setup(t: Cleanup): Env {
   };
   const first: (() => void)[] = [];
   const cleanup = track(() => {
+    const c0 = performance.now();
     for (const f of first) {
       try {
         f();
@@ -253,6 +311,13 @@ export function setup(t: Cleanup): Env {
     rmSync(dir, { recursive: true, force: true });
     // A session started while the directory was going: end it too.
     killOwn();
+    if (PROFILE) {
+      addTime('cleanup', performance.now() - c0);
+      const name = (t as { fullName?: string; name?: string }).fullName ?? (t as { name?: string }).name ?? '';
+      const line = { file: process.argv[1] ? process.argv[1].slice(ROOT.length + 1) : '', test: name, total: performance.now() - began, ...prof };
+      appendFileSync(PROFILE, `${JSON.stringify(line)}\n`);
+      prof = {};
+    }
   });
   t.after(cleanup);
   const e: Env = {
@@ -268,6 +333,7 @@ export function setup(t: Cleanup): Env {
     },
     tickUntil: (what, pred, opts = {}) => waitFor(what, pred, { ...opts, env: e, tick: true }),
   };
+  addTime('setup', performance.now() - began);
   return e;
 }
 
@@ -298,8 +364,9 @@ export function clockNow(e: Env): number {
   return Date.now() + (e.clock ? offsetOf(e) : 0);
 }
 
-/** Runs the CLI without blocking, so the test can act while the command waits. */
+/** Runs the CLI without blocking, so the test can act while the command waits: always spawned, as a process the test can watch and signal. */
 export function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | null; out: string }> {
+  addTime(`n:async:${args[0] ?? ''}`, 1);
   const child = spawn(BIN, args, { cwd: e.repo, env: e.env });
   let out = '';
   child.stdout.on('data', (d) => (out += d));
@@ -440,7 +507,7 @@ export async function waitFor<T>(
       opts.env.cb('tick');
       lastTick = Date.now();
     }
-    const v = pred();
+    const v = timed('pred', pred);
     if (v) return v as Exclude<T, Falsy>;
     const now = Date.now();
     const busy = busyFactor();
@@ -451,7 +518,9 @@ export async function waitFor<T>(
       const head = `timed out waiting for ${what}: ${((now - start) / 1000).toFixed(1)}s, budget ${budget / 1000}s (machine busy up to ${maxBusy.toFixed(1)}× during the wait)`;
       throw new Error(opts.env ? `${head}\n${lastSeen(opts.env)}` : head);
     }
+    const s0 = performance.now();
     await new Promise((r) => setTimeout(r, POLL_MS));
+    addTime('sleep', performance.now() - s0);
   }
 }
 
@@ -488,11 +557,16 @@ export const REVIEWER_STD = [
   { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Finding 1 resolved; dispute of 2 accepted. Nothing actionable.' } }] },
 ];
 
-export function basicInitiative(e: Env, opts: { id?: string; profileDir: string; client?: string; brief?: string }): string {
+/**
+ * A client, an initiative, and one queued task. The initiative starts with
+ * delivery off unless opts.delivery says on: the tests turn delivery on at
+ * the step they mean to, as they did when every initiative started in shadow.
+ */
+export function basicInitiative(e: Env, opts: { id?: string; profileDir: string; client?: string; brief?: string; delivery?: 'on' | 'off' }): string {
   const id = opts.id ?? 'demo';
   const client = opts.client ?? 'acme';
   e.cb('client', 'set', client, '--fake', opts.profileDir);
-  e.cb('initiative', 'add', id, '--client', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo);
+  e.cb('initiative', 'add', id, '--client', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo, '--delivery', opts.delivery ?? 'off');
   e.cb('task', 'add', id, '--repo', e.repo, '--branch', `feat/${id}`, '--title', `Task of ${id}`, '--brief', opts.brief ?? 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   return `${id}.1`;
@@ -539,6 +613,20 @@ function endProcessesOf(home: string): void {
   while (processesOf(home).length > 0 && Date.now() < after) sleep(50);
 }
 
+/**
+ * A process that holds the tick lock for what, as a command of this
+ * Callboard does (the kernel lock, its pid, and a sidecar), as if it took
+ * it at since; killed at cleanup if it still runs. Killing it lets go.
+ */
+export async function tickLockHolder(e: Env, what: string, since: number): Promise<ChildProcess> {
+  const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'lock-holder.ts'), 'hold', 'tick.lock', what], { env: e.env, stdio: ['ignore', 'pipe', 'inherit'] });
+  e.stopFirst(() => p.kill('SIGKILL'));
+  const [ready] = await once(p.stdout!, 'data');
+  if (String(ready) !== 'ready\n') throw new Error(`the tick lock holder did not take the lock: ${ready}`);
+  utimesSync(join(e.home, 'tick.lock'), new Date(since), new Date(since));
+  return p;
+}
+
 export function rows<T>(e: Env, sql: string, ...params: (string | number)[]): T[] {
   // Callboard may be writing (a background notify runner, the watcher): wait for its lock as Callboard's own connections do.
   const db = new DatabaseSync(join(e.home, 'callboard.db'), { readOnly: true, timeout: 5000 });
@@ -557,7 +645,7 @@ export const atPrompt = (s: string): boolean => s.trimEnd().endsWith('\n❯') &&
 
 /** The visible text of a tmux session of this test, without colours. */
 export function screen(e: Env, ref: string): string {
-  return spawnSync('tmux', [...(e.server ? ['-L', e.server] : []), 'capture-pane', '-p', '-t', `=${ref}:`], { encoding: 'utf8' }).stdout ?? '';
+  return timed('tmux', () => spawnSync('tmux', [...(e.server ? ['-L', e.server] : []), 'capture-pane', '-p', '-t', `=${ref}:`], { encoding: 'utf8' }).stdout ?? '');
 }
 
 /** Waits until a session's screen matches, and returns that screen; a wait that runs out shows the last one. */
@@ -586,7 +674,7 @@ export function attachPattern(e: Env, refPattern: string): string {
 /** The developer typing a prompt into a session: keystrokes, not a paste. */
 export function typeInto(e: Env, ref: string, text: string): void {
   e.tmux('send-keys', '-t', `=${ref}:`, '-l', text);
-  sleep(200);
+  timed('typeInto-sleep', () => sleep(200));
   e.tmux('send-keys', '-t', `=${ref}:`, 'Enter');
 }
 
@@ -599,8 +687,22 @@ export interface FakeGh {
   list: (prs: ListedPr[]) => void;
   /** Make the gh pr list calls whose arguments contain match fail with message, or work again with null. */
   failList: (match: string | null, message?: string) => void;
-  visibility: (v: 'PUBLIC' | 'PRIVATE' | 'INTERNAL') => void;
+  /** What gh repo view answers for visibility: for every repository, or for one (owner/name). */
+  visibility: (v: 'PUBLIC' | 'PRIVATE' | 'INTERNAL', slug?: string) => void;
   calls: () => string[];
+  /** The number gh pr create gives the next PR it opens. */
+  createNumber: (n: number) => void;
+  /** Make gh pr create (or gh pr edit) fail with this message, or work again with null. */
+  failCreate: (msg: string | null) => void;
+  failEdit: (msg: string | null) => void;
+  /** PR #n as the fake GitHub has it: what gh pr view answers, with its title and body. */
+  view: (n: number) => Record<string, unknown> & { title?: string; body?: string };
+  /** Someone edits PR #n's body on GitHub. */
+  editBody: (n: number, body: string) => void;
+  /** The bare repository pushes to origin go to: git -C <it> rev-parse refs/heads/<branch> is what was pushed. */
+  remote: string;
+  /** Make the repository at this path stand in for GitHub's branch heads, whatever origin's push URL is; null: where origin pushes. */
+  githubAt: (path: string | null) => void;
 }
 
 /** An open pull request as gh pr list finds it; the developer is dev. */
@@ -619,17 +721,26 @@ export interface PrState {
   state?: 'OPEN' | 'MERGED' | 'CLOSED';
   /** A commit, or @<ref> resolved in the test's repository when gh is called. */
   head: string;
+  /** The base branch's commit (baseRefOid): a commit, or @<ref> resolved like head. Left out, gh reports none. */
+  base?: string;
   checks?: 'passing' | 'failing' | 'pending';
+  /** The PR's body; kept from before when left out. */
+  body?: string;
   /** With checks failing: they fail on this head only, as when a fix pushed after it passes. */
   failingOn?: string;
   mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
   review?: 'CHANGES_REQUESTED' | 'APPROVED';
   mergeCommit?: string;
+  /** The PR's head branch, and the repository (owner/name) it is in: by default the URL's repository, and the branch head names. */
+  headRef?: string;
+  headRepo?: string;
 }
 
 /**
  * A fake gh first on Callboard's PATH, and an origin on github.com for the
- * test's repository, so Callboard treats it as a GitHub repository.
+ * test's repository, so Callboard treats it as a GitHub repository. A push
+ * to origin goes to a bare repository in the test's directory
+ * (pushInsteadOf), so the origin's URL still reads as GitHub's.
  */
 export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): FakeGh {
   const dir = join(e.dir, 'gh');
@@ -642,14 +753,36 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
   e.env['FAKE_GH_DIR'] = dir;
   e.env['FAKE_GH_REPO'] = e.repo;
   e.git('remote', 'add', 'origin', origin);
+  const remote = join(e.dir, 'origin.git');
+  execFileSync('git', ['init', '-q', '--bare', remote], { stdio: 'ignore' });
+  e.git('config', `url.${remote}.pushInsteadOf`, origin);
+  const prFile = (n: number) => join(dir, `pr-${n}.json`);
+  const read = (n: number) => (existsSync(prFile(n)) ? JSON.parse(readFileSync(prFile(n), 'utf8')) : {}) as Record<string, unknown> & { title?: string; body?: string };
+  const toggle = (name: string, msg: string | null) => {
+    if (msg === null) rmSync(join(dir, name), { force: true });
+    else writeFileSync(join(dir, name), `${msg}\n`);
+  };
   return {
+    remote,
+    githubAt: (path) => toggle('github', path),
+    createNumber: (n) => writeFileSync(join(dir, 'create-number'), String(n)),
+    failCreate: (msg) => toggle('fail-create', msg),
+    failEdit: (msg) => toggle('fail-edit', msg),
+    view: read,
+    editBody(n, body) {
+      writeFileSync(prFile(n), JSON.stringify({ ...read(n), body }));
+    },
     pr(n, s) {
       const failing = s.checks === 'failing';
+      const had = read(n);
       writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
+        ...(s.body !== undefined ? { body: s.body } : had.body !== undefined ? { body: had.body } : {}),
+        ...(had.title !== undefined ? { title: had.title } : {}),
         state: s.state ?? 'OPEN',
         mergedAt: s.state === 'MERGED' ? '2026-11-29T12:00:00Z' : null,
         mergeCommit: s.mergeCommit ? { oid: s.mergeCommit } : null,
         headRefOid: s.head,
+        ...(s.base !== undefined ? { baseRefOid: s.base } : {}),
         mergeable: s.mergeable ?? 'MERGEABLE',
         reviewDecision: s.review ?? '',
         statusCheckRollup: [
@@ -660,6 +793,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
         ],
         latestReviews: s.review ? [{ author: { login: 'maintainer' }, state: s.review, submittedAt: '2026-11-29T11:00:00Z' }] : [],
         ...(s.failingOn ? { _failingOn: s.failingOn } : {}),
+        ...(s.headRef ? { headRefName: s.headRef } : {}),
+        ...(s.headRepo ? { headRepositoryOwner: { login: s.headRepo.split('/')[0] }, headRepository: { name: s.headRepo.split('/')[1] } } : {}),
         comments: [{ author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' }],
       }));
     },
@@ -678,8 +813,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
       if (match === null) rmSync(join(dir, 'fail-list'), { force: true });
       else writeFileSync(join(dir, 'fail-list'), `${match}\n${message}\n`);
     },
-    visibility(v) {
-      writeFileSync(join(dir, 'visibility'), v);
+    visibility(v, slug) {
+      writeFileSync(join(dir, slug ? `visibility-${slug.replace('/', '-')}` : 'visibility'), v);
     },
     calls: () => readFileSync(join(dir, 'calls.log'), 'utf8').split('\n').filter(Boolean),
   };

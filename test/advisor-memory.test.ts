@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import {
-  advisorDirs, advisorOf, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, statusLines,
+  advisorDirs, advisorLabel, advisorOf, advisorStanding, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, statusLines,
 } from '../src/advisor.ts';
 import { setPref } from '../src/prefs.ts';
 import { q, run } from '../src/store.ts';
@@ -211,7 +211,7 @@ test("a seat whose ID is another client's is never this client's: client gamma's
   assert.equal(advisorOf(db, 'beta-memory'), undefined);
   // A proposal waits for gamma: its memory-maker cannot be set up, and gamma-memory's session is left alone, given nothing.
   run(db, "INSERT INTO advisor_proposals (client, action, kind, topic, text, because, source, proposed_by, proposed_at, status) VALUES ('gamma', 'add', 'asks', 'x', 'y', 'z', 'advisor', 'advisor-gamma.advisor', ?, 'waiting')", T0);
-  const quiet: Ctx = { db, adapter: { inspect: () => { throw new Error('touched a session'); }, kill: () => { throw new Error('killed a session'); } } as unknown as Ctx['adapter'], out: () => {} };
+  const quiet: Ctx = { db, adapter: { inspect: () => { throw new Error('touched a session'); }, status: () => { throw new Error('touched a session'); }, kill: () => { throw new Error('killed a session'); } } as unknown as Ctx['adapter'], out: () => {} };
   driveAdvisor(quiet, 'gamma');
   assert.equal(q.latestLaunch(db, 'advisor-gamma-memory.advisor')!.status, 'confirmed');
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM handoffs WHERE task_id = 'advisor-gamma-memory'").get()!['n'], 0);
@@ -233,7 +233,7 @@ test('a case written where cases were kept before they moved under the advisor h
   assert.deepEqual(advisorDirs(db, q.participant(db, A2)!), [home]);
   // Closing demo.1 removes the case wherever it was written.
   mkdirSync(caseDirOf('acme', 'demo.1'), { recursive: true });
-  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {} } as unknown as Ctx['adapter'], out: () => {} };
+  const c: Ctx = { db, adapter: { inspect: () => null, status: () => null, kill: () => {} } as unknown as Ctx['adapter'], out: () => {} };
   briefingsOnClose(c, q.task(db, 'demo.1')!);
   assert.equal(existsSync(old), false);
   assert.equal(existsSync(caseDirOf('acme', 'demo.1')), false);
@@ -246,7 +246,7 @@ test('lowering advisor.max-sessions below a mixed pool ends the standby session 
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme-3.advisor', 'advisor-acme-3', 'advisor', 'fake', '/h', 'fake-advisor-acme-3', 'running')");
   run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (6, 'advisor-acme-3.advisor', 'confirmed', 'r6', ?, ?)", T0, T0);
   run(db, "INSERT INTO advisor_sessions (participant, client, task_id, item, assigned_at, launch_id) VALUES ('advisor-acme-3.advisor', 'acme', NULL, 'standby', ?, 6)", T0);
-  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
+  const c: Ctx = { db, adapter: { inspect: () => null, status: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
   assert.match(statusLines(c, 'acme').join('\n'), /pool: 2 serving, 1 on standby, of 3\n/);
   setPref(db, { layer: 'client', scope: 'acme' }, 'advisor.max-sessions', '2');
   // A question arrives in the same pass: it waits for a free session, not the standby one.
@@ -266,7 +266,7 @@ test('lowered below its pool, with the work in a later slot, a client starts no 
   run(db, "DELETE FROM briefings WHERE advisor = 'advisor-acme.advisor'");
   run(db, "UPDATE advisor_sessions SET task_id = NULL, item = 'standby' WHERE participant = 'advisor-acme.advisor'");
   run(db, "INSERT INTO advisor_consults (client, task_id, item, question, asked_at, status, advisor, launch_id) VALUES ('acme', NULL, 'idea:I2', 'Why?', ?, 'waiting', 'advisor-acme-2.advisor', 2)", T0);
-  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
+  const c: Ctx = { db, adapter: { inspect: () => null, status: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
   assert.match(statusLines(c, 'acme').join('\n'), /pool: 1 serving, 1 on standby, of 3[;\n]/);
   setPref(db, { layer: 'client', scope: 'acme' }, 'advisor.max-sessions', '1');
   // A question on another item arrives in the same pass: the one session the pool allows is busy, so it waits.
@@ -287,7 +287,7 @@ test("a client in its lane keeps no standby: a standby session's lane is fixed a
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme-3.advisor', 'advisor-acme-3', 'advisor', 'fake', '/h', 'fake-advisor-acme-3', 'running')");
   run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (6, 'advisor-acme-3.advisor', 'confirmed', 'r6', ?, ?)", T0, T0);
   run(db, "INSERT INTO advisor_sessions (participant, client, task_id, item, assigned_at, launch_id) VALUES ('advisor-acme-3.advisor', 'acme', NULL, 'standby', ?, 6)", T0);
-  const c: Ctx = { db, adapter: { inspect: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
+  const c: Ctx = { db, adapter: { inspect: () => null, status: () => null, kill: () => {}, attachCommand: () => 'attach' } as unknown as Ctx['adapter'], out: () => {} };
   setPref(db, { layer: 'client', scope: 'acme' }, 'advisor.standby', '2');
   setPref(db, { layer: 'client', scope: 'acme' }, 'lanes.enabled', 'on');
   driveAdvisor(c, 'acme');
@@ -298,4 +298,41 @@ test("a client in its lane keeps no standby: a standby session's lane is fixed a
   assert.match(statusLines(c, 'acme').join('\n'), /none kept on standby in its lane, so each briefing or question starts a session/);
   // beta, with no lane, keeps its standby.
   assert.doesNotMatch(statusLines(c, 'beta').join('\n'), /in its lane/);
+});
+
+test("the agents view's pane for each advisor session: one serving a task or item, one on standby, and the memory-maker", (t) => {
+  const { db, c } = pool(t);
+  const p = (id: string) => q.participant(db, id)!;
+  // Serving demo.1, writing its briefing; serving idea I2, with nothing more to do there.
+  assert.deepEqual({ ...advisorStanding(c, p(A1)), sinceAgo: '' },
+    { kind: 'advisor', client: 'acme', task: 'demo.1', item: 'briefing:demo.1', doing: 'it is writing the briefing on demo.1', since: '2026-12-01T10:00:00.000Z', sinceAgo: '' });
+  assert.match((advisorStanding(c, p(A1)) as { sinceAgo: string }).sinceAgo, / ago$/);
+  assert.deepEqual({ ...advisorStanding(c, p(A2)), sinceAgo: '' },
+    { kind: 'advisor', client: 'acme', task: null, item: 'idea:I2', doing: 'idle, serving idea:I2: it keeps the case for your questions about it', since: '2026-12-01T10:05:00.000Z', sinceAgo: '' });
+  // On standby, since it was put there.
+  run(db, "UPDATE advisor_sessions SET task_id = NULL, item = 'standby', assigned_at = '2026-12-01T10:30:00.000Z' WHERE participant = ?", A2);
+  assert.deepEqual({ ...advisorStanding(c, p(A2)), sinceAgo: '' }, { kind: 'standby', client: 'acme', since: '2026-12-01T10:30:00.000Z', sinceAgo: '', held: null });
+  // A slot whose session ended has no pane: the agents view says how to see the pool.
+  run(db, "UPDATE launches SET status = 'ended' WHERE id = 2");
+  assert.equal(advisorStanding(c, p(A2)), null);
+  // The memory-maker: the proposals waiting for it, and its last changes, newest first.
+  propose(c, A1, { text: 'Asks about limits.', task: 'demo.1' });
+  give(db);
+  remember(c, 'P1', { text: 'Asks about limits.' });
+  propose(c, A1, { text: 'Asks about retries.' });
+  const mm = advisorStanding(c, p(MM));
+  assert.equal(mm?.kind, 'memory-maker');
+  if (mm?.kind !== 'memory-maker') return;
+  assert.equal(mm.client, 'acme');
+  assert.deepEqual([mm.notes, mm.changeCount, mm.waiting.length, mm.changes.length], [1, 1, 1, 1]);
+  assert.match(mm.waiting[0]!, /^P2, from fake-advisor-acme's own inference, writing briefing B1: add asks \[retries\] Asks about retries\. Because: advisor-acme\.advisor learned it$/);
+  assert.match(mm.changes[0]!, /^.* ago: N1 added: asks \[retries\] Asks about limits\. Because: /);
+  // Another client's memory-maker shows its own.
+  const beta = advisorStanding(c, p('advisor-beta-memory.advisor'));
+  assert.deepEqual(beta?.kind === 'memory-maker' ? [beta.client, beta.waiting.length, beta.changeCount] : null, ['beta', 0, 0]);
+  // A session that exited while its launch keeps its last status serves nothing: no pane, and no label that says it serves.
+  assert.equal(advisorLabel(db, p(A1)), 'advisor · demo.1');
+  run(db, "UPDATE participants SET status = 'offline', state = 'exited' WHERE id = ?", A1);
+  assert.equal(advisorStanding(c, p(A1)), null);
+  assert.equal(advisorLabel(db, p(A1)), 'advisor');
 });

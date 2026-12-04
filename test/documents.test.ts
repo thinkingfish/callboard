@@ -6,8 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { statSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { basicInitiative, rows, setup, type Env } from './helpers.ts';
-import { diffSummary, docAnswer, lineDiff } from '../src/core/document.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { basicInitiative, fakeGh, rows, setup, type Env } from './helpers.ts';
+import { approvedBefore, approves, closesWithNoPr, diffSummary, docAnswer, lineDiff } from '../src/core/document.ts';
 import { answerPrompt, briefing } from '../src/core/prompts.ts';
 
 const BODY = '## Summary\n\nAdds the answer dialog.\n\n## Testing\n\nnpm run check\n';
@@ -19,7 +20,7 @@ const answer = (e: Env, qid: number) => rows<{ status: string; answer: string }>
 /** An initiative with one task, and a PR-body question on it from a session Callboard does not know; returns the question's number. */
 function asked(e: Env, file: string, body = BODY): number {
   writeFileSync(file, body);
-  const out = e.cb('ask', '--task', 'demo.1', '--kind', 'pr-body', '--file', file, 'PR body ready for feat/demo: the answer dialog');
+  const out = e.cb('ask', '--task', 'demo.1', '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', file, 'PR body ready for feat/demo: the answer dialog');
   assert.match(out, /keeps a copy of .* as it is now/);
   e.cb('tick');
   return rows<{ id: number }>(e, 'SELECT id FROM questions ORDER BY id DESC LIMIT 1')[0]!.id;
@@ -37,7 +38,7 @@ test('ask --kind pr-body --file keeps a copy that later edits to the file do not
   const e = init(t);
   const file = join(e.dir, 'pr.md');
   writeFileSync(file, BODY);
-  e.cb('ask', '--task', 'demo.1', '--kind', 'pr-body', '--file', file, 'PR body ready');
+  e.cb('ask', '--task', 'demo.1', '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', file, 'PR body ready');
   // Edited after asking, before Callboard's pass, and again after it.
   writeFileSync(file, 'changed before the tick\n');
   e.cb('tick');
@@ -51,7 +52,7 @@ test('ask --kind pr-body --file keeps a copy that later edits to the file do not
   assert.equal(v1!.path, join(e.home, 'documents', 'Q1', 'v1-agent.md'));
   assert.equal(readFileSync(v1!.path, 'utf8'), BODY);
   assert.equal(statSync(v1!.path).mode & 0o222, 0, "Callboard's copy is read-only");
-  assert.match(e.cb('attention'), new RegExp(`PR body ready \\(the body to approve: ${v1!.path.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}\\)`));
+  assert.match(e.cb('attention'), new RegExp(`PR body ready \\(the body to approve: ${v1!.path.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}; the PR's title: "Add the answer dialog"\\)`));
   assert.match(e.cb('attention'), /callboard answer Q1 --approve/);
 
   // A plain ask works as before.
@@ -61,7 +62,7 @@ test('ask --kind pr-body --file keeps a copy that later edits to the file do not
   assert.equal(docs(e, 2).length, 0);
 });
 
-test('ask refuses a bad kind, a kind without a file, a file without a kind, and an empty file', (t) => {
+test('ask refuses a bad kind, a kind without a file or a title, a file or a title without a kind, and an empty file', (t) => {
   const e = init(t);
   const file = join(e.dir, 'pr.md');
   writeFileSync(file, BODY);
@@ -69,10 +70,14 @@ test('ask refuses a bad kind, a kind without a file, a file without a kind, and 
   assert.match(ask('--kind', 'essay', '--file', file).out, /--kind is pr-body, not "essay"/);
   assert.match(ask('--kind', 'pr-body').out, /--kind pr-body needs --file <path>/);
   assert.match(ask('--file', file).out, /--file goes with --kind pr-body/);
+  assert.match(ask('--kind', 'pr-body', '--file', file).out, /--kind pr-body needs --title "<the PR title>"/);
+  assert.match(ask('--title', 'A title').out, /--title goes with --kind pr-body/);
+  assert.match(ask('--kind', 'pr-body', '--title', 'x'.repeat(257), '--file', file).out, /the title is 257 characters; GitHub takes at most 256/);
+  const pr = (...a: string[]) => ask('--kind', 'pr-body', '--title', 'A title', ...a);
   writeFileSync(file, '  \n');
-  assert.match(ask('--kind', 'pr-body', '--file', file).out, /is empty/);
-  assert.match(ask('--kind', 'pr-body', '--file', join(e.dir, 'missing.md')).out, /cannot read/);
-  assert.notEqual(ask('--kind', 'pr-body', '--file', join(e.dir, 'missing.md')).status, 0);
+  assert.match(pr('--file', file).out, /is empty/);
+  assert.match(pr('--file', join(e.dir, 'missing.md')).out, /cannot read/);
+  assert.notEqual(pr('--file', join(e.dir, 'missing.md')).status, 0);
 });
 
 test('Approve without edits answers "open it" and saves no version', (t) => {
@@ -158,26 +163,31 @@ test('a plain question takes a comment but not an approval; an agent session can
 });
 
 test("the author's briefing points to the prompts after convergence; the answer prompt says to use the developer's version exactly", () => {
-  const t = { taskId: 'demo.1', title: 'T', initiative: 'I', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: [], journal: true };
+  const t = { taskId: 'demo.1', title: 'T', initiative: 'I', goal: '', branch: 'feat/x', base: 'main', brief: '', prefs: [], journal: true, pair: true };
   const b = briefing(t, { role: 'author', agentName: 'claude-author', worktree: '/w', context: [] });
   // The steps themselves arrive when they are due (convergedPrompt, then this answer), so the briefing does not repeat them.
   assert.match(b, /When the review converges, Callboard tells you each next step through to an open PR/);
-  assert.match(b, /do not open a PR before the developer approves its body/);
-  assert.doesNotMatch(briefing(t, { role: 'reviewer', agentName: 'r', worktree: '/w', context: [] }), /PR body/);
-  const a = answerPrompt(t, { id: 9, qid: 3, question: 'PR body ready', answer: 'open it. Use the body at /h/v2-developer.md exactly', kind: 'pr-body', body: '/h/v2-developer.md' });
+  assert.match(b, /Callboard itself pushes feat\/x and opens the PR once the developer approves the body[^\n]*never push this branch or open its PR yourself/);
+  assert.match(b, /- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself\. Before any other push, ask the developer/);
+  assert.doesNotMatch(b, /before every push/);
+  assert.doesNotMatch(briefing(t, { role: 'reviewer', agentName: 'r', worktree: '/w', context: [] }), /draft|--kind pr-body/);
+  const a = answerPrompt(t, { id: 9, qid: 3, question: 'PR body ready', answer: 'open it. Use the body at /h/v2-developer.md exactly', kind: 'pr-body', body: '/h/v2-developer.md', approved: true });
   assert.match(a, /^\[callboard handoff H9\]\n/);
-  assert.match(a, /open the PR with the text of \/h\/v2-developer\.md exactly, without changes/);
-  assert.match(a, /--body-file \/h\/v2-developer\.md/);
-  assert.match(a, /name no client the work is for that you saw in your brief, your task, or the review thread/);
+  assert.match(a, /opens the PR with the approved title and body exactly \(\/h\/v2-developer\.md\); you do nothing for it\. Do not push/);
+  assert.doesNotMatch(a, /--body-file|gh pr/);
+  // A comment: the author revises from the copy the developer answered about.
+  const c = answerPrompt(t, { id: 9, qid: 3, question: 'PR body ready', answer: 'shorter', kind: 'pr-body', body: '/h/v1-agent.md' });
+  assert.match(c, /The body the developer answered about is Callboard's copy at \/h\/v1-agent\.md; your own file may differ from it\./);
+  assert.match(c, /Revise the body as it says, starting from \/h\/v1-agent\.md/);
   assert.match(answerPrompt(t, { id: 9, qid: 3, question: 'q', answer: 'a' }), /Continue the work that was waiting on this answer\.$/);
 });
 
-test("approving the copy unchanged tells the author to use Callboard's copy, not its file, which changed since", (t) => {
+test("approving the copy unchanged approves Callboard's copy, not the author's file, which changed since", (t) => {
   const e = init(t);
   e.cb('assign', 'demo.1', '--role', 'author', '--agent', 'fake-author', '--harness', 'fake', '--profile', e.profile('acme'));
   const file = join(e.dir, 'pr.md');
   writeFileSync(file, BODY);
-  e.cb('ask', '--task', 'demo.1', '--as', 'fake-author', '--kind', 'pr-body', '--file', file, 'PR body ready');
+  e.cb('ask', '--task', 'demo.1', '--as', 'fake-author', '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', file, 'PR body ready');
   e.cb('tick');
   writeFileSync(file, 'the author kept editing\n');
   const [v1] = docs(e, 1);
@@ -189,8 +199,69 @@ test("approving the copy unchanged tells the author to use Callboard's copy, not
   const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer'");
   assert.ok(h, 'the answer handoff');
   assert.match(h!.prompt, /Answer: open it\n/);
-  assert.ok(h!.prompt.includes(`The body the developer answered about is Callboard's copy at ${v1!.path}; your own file may differ from it.`), h!.prompt);
-  assert.ok(h!.prompt.includes(`open the PR with the text of ${v1!.path} exactly, without changes`));
+  assert.equal(rows<{ approved_doc: number }>(e, 'SELECT approved_doc FROM questions WHERE id = 1')[0]!.approved_doc, 1, "Callboard's copy, v1, is the approved body");
+  assert.ok(h!.prompt.includes(`opens the PR with the approved title and body exactly (${v1!.path}); you do nothing for it.`), h!.prompt);
+});
+
+test('only an unconditional answer approves: "open it" alone or the dialog\'s approval; "close it" alone closes', (t) => {
+  for (const a of ['open it', 'Open it.', ' open it! ']) assert.ok(approves(a), a);
+  // Typed text that only looks like the dialog's approval is not one: the dialog approves by its flag.
+  for (const a of ['open it only after I confirm the release date', 'open it once CI is green', 'opening it later', 'do not open it', 'open it?',
+    'open it. Use the body at draft.md exactly, without changes: only after I approve the release.', docAnswer({ approve: true, comment: 'thanks', edited: null })]) assert.ok(!approves(a), a);
+  // Answers recorded before approvals were stored: the dialog's exact text names a saved version, a path with spaces too.
+  const mine = [{ id: 12, path: '/home/a b/documents/Q3/v2-developer.md' }];
+  const edited = docAnswer({ approve: true, comment: '', edited: { path: mine[0]!.path, base: 'v1', summary: '1 line changed' } });
+  assert.equal(approvedBefore(edited, mine, 11), 12);
+  assert.equal(approvedBefore('open it', mine, 11), 11);
+  assert.equal(approvedBefore(docAnswer({ approve: true, comment: 'thanks', edited: null }), mine, 11), 11);
+  assert.equal(approvedBefore('open it. Use the body at draft.md exactly, without changes: only after I approve the release.', mine, 11), undefined);
+  assert.equal(approvedBefore('open it once CI is green', mine, 11), undefined);
+  assert.ok(closesWithNoPr('close it') && closesWithNoPr('Close it.'));
+  for (const a of ['close it after the artifacts are delivered', 'close it?', 'do not close it']) assert.ok(!closesWithNoPr(a), a);
+
+  // Typed, a conditional answer is a comment: the body is not approved, so nothing is published.
+  const e = init(t);
+  const qid = asked(e, join(e.dir, 'pr.md'));
+  e.cb('answer', `Q${qid}`, 'open it only after I confirm the release date');
+  assert.deepEqual({ ...rows<{ answer: string; approved_doc: number | null }>(e, 'SELECT answer, approved_doc FROM questions WHERE id = ?', qid)[0]! },
+    { answer: 'open it only after I confirm the release date', approved_doc: null });
+});
+
+test('an approval whose title or body holds a private name is refused before it is recorded; the places are shown, never the name', (t) => {
+  const e = init(t);
+  fakeGh(e);
+  e.cb('pref', 'set', 'privacy.names', 'Globex');
+  const file = join(e.dir, 'pr.md');
+  const qid = asked(e, file);
+  const mine = join(e.dir, 'mine.md');
+  writeFileSync(mine, `${BODY}\nBuilt for Globex.\n`);
+  const r = e.cbRaw({}, 'answer', `Q${qid}`, '--approve', '--body', mine);
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, new RegExp(`Q${qid} not approved: a name marked private \\(not shown here\\) is in your version of the body:9\\. Callboard would publish it as approved`));
+  assert.doesNotMatch(r.out, /Globex/);
+  assert.deepEqual({ ...answer(e, qid) }, { status: 'open', answer: null as unknown as string }, 'nothing recorded');
+  assert.equal(docs(e, qid).length, 1, 'no version saved');
+  // The copy it asked about is clean: approving it goes.
+  e.cb('answer', `Q${qid}`, '--approve');
+  assert.equal(answer(e, qid).status, 'answered');
+});
+
+test("a pair task's PR-body question waits when its review thread cannot be read, until a pass can read it", (t) => {
+  const e = init(t);
+  e.cb('assign', 'demo.1', '--role', 'reviewer', '--agent', 'rev', '--harness', 'codex', '--profile', e.dir);
+  e.cb('assign', 'demo.1', '--role', 'author', '--agent', 'fake-author', '--harness', 'fake', '--profile', e.dir);
+  // The task's repository is gone for now: its thread cannot be read.
+  const repo = rows<{ repo: string }>(e, "SELECT repo FROM tasks WHERE id = 'demo.1'")[0]!.repo;
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.prepare("UPDATE tasks SET repo = ? WHERE id = 'demo.1'").run(join(e.dir, 'gone'));
+  const file = join(e.dir, 'pr.md');
+  writeFileSync(file, BODY);
+  e.cb('ask', '--task', 'demo.1', '--as', 'fake-author', '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', file, 'PR body ready');
+  e.cbRaw({}, 'tick');
+  assert.deepEqual(rows<{ status: string }>(e, 'SELECT status FROM questions').map((r) => r.status), ['waiting']);
+  db.prepare("UPDATE tasks SET repo = ? WHERE id = 'demo.1'").run(repo);
+  db.close();
+  assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 waits/);
 });
 
 test('the line diff and the answer text', () => {

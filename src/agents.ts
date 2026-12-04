@@ -45,7 +45,8 @@ import { type WorkState, claudeWorkLine, codexWorkLine, newWorkState, refreshWor
 import { treeRss } from './resources.ts';
 import { ago } from './view.ts';
 import { labelOf, recordObservedSkill } from './docs.ts';
-import { advisorLabel } from './advisor.ts';
+import { type AdvisorStanding, advisorLabel, advisorStanding } from './advisor.ts';
+import { writerClient } from './writer.ts';
 import { codexSkillCall } from './core/docs.ts';
 import { laneDirName } from './core/lanes.ts';
 import { fmt, viewOf } from './gate.ts';
@@ -690,6 +691,12 @@ export interface AgentRow {
   /** Ended, exited, or failed: listed only on request. */
   done: boolean;
   attach: string | null;
+  /**
+   * A session that serves no ordinary task, for the pane a click on its row
+   * opens: an advisor (serving or on standby) or the memory-maker, as
+   * advisor status tells it, or the client's writer. Null for any other.
+   */
+  standing: AdvisorStanding | { kind: 'writer'; client: string } | null;
 }
 
 export type AgentSort = 'task' | 'state' | 'profile' | 'context' | 'age';
@@ -766,8 +773,16 @@ export function agentRows(c: Ctx, client?: string | null, procs: () => Procs = l
       lastAt, lastAgo: lastAt ? ago(lastAt) : '',
       rss, done,
       attach: !done && p.adapter_ref ? c.adapter.attachCommand(p.adapter_ref) : null,
+      standing: standingOf(c, p),
     };
   });
+}
+
+/** What a click on a standing session's row opens: its advisor pane, or its client's writer pane. */
+function standingOf(c: Ctx, p: ParticipantRow): AgentRow['standing'] {
+  if (p.role === 'advisor') return advisorStanding(c, p);
+  const writer = writerClient(c.db, p);
+  return writer ? { kind: 'writer', client: writer } : null;
 }
 
 const STATE_ORDER: Record<AgentState, number> = { permission: 0, dialog: 1, typed: 2, working: 3, background: 4, idle: 5, starting: 6, unknown: 7, failed: 8, exited: 9 };

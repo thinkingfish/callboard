@@ -65,8 +65,8 @@ function twoClients(t: Cleanup): { e: Env; custRepo: string; custProfile: string
   const custProfile = e.profile('customer');
   e.cb('client', 'set', 'iop', '--fake', iopProfile);
   e.cb('client', 'set', 'customer', '--fake', custProfile);
-  e.cb('initiative', 'add', 'iopwork', '--client', 'iop', '--name', 'Iop Work', '--goal', 'iop goal', '--repo', e.repo);
-  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Initiative', '--goal', 'CUST-GOAL', '--repo', custRepo);
+  e.cb('initiative', 'add', 'iopwork', '--client', 'iop', '--name', 'Iop Work', '--goal', 'iop goal', '--repo', e.repo, '--delivery', 'off');
+  e.cb('initiative', 'add', 'custwork', '--client', 'customer', '--name', 'Customer Initiative', '--goal', 'CUST-GOAL', '--repo', custRepo, '--delivery', 'off');
   e.cb('task', 'add', 'iopwork', '--repo', e.repo, '--branch', 'feat/iop', '--title', 'Iop task', '--brief', 'Write the draft.');
   e.cb('task', 'add', 'custwork', '--repo', custRepo, '--branch', 'feat/cust-secret', '--title', 'CUST-TITLE', '--brief', 'CUST-BRIEF');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
@@ -284,7 +284,7 @@ const DEVELOPER: string[][] = [
   ['shadow', 'prompt', 'iopwork.1'], ['shadow', 'relayed', 'iopwork.1', 'x'], ['tick'], ['watch', '--port', '1'],
   ['derive', 'accept', 'D999'], ['derive', 'reject', 'D999'], ['cleanup', 'session', 'not-a-session'],
   ['start', 'nosuch', '--force'], ['retry', 'nosuch', '--force'], ['docs', 'helped', 'iopwork.1', 'yes'], ['docs', 'readers', 'iopwork.1'],
-  ['pr', 'seen', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
+  ['pr', 'seen', 'iopwork.1'], ['pr', 'retry', 'iopwork.1'], ['pr', 'restore', 'iopwork.1'], ['pr', 'keep', 'iopwork.1'], ['private-name', 'dismiss', 'iopwork.1'],
   ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['delegated', 'take', 'iopwork.1'], ['note', 'iopwork.1', 'x'], ['say', 'nosuch', 'x'], ['typing', 'nosuch'],
   ['idea', 'done', 'I999'], ['park', 'nosuch'], ['resume', 'nosuch'], ['lanes', 'show', 'iop'],
   ['advisor', 'restart', '--client', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],

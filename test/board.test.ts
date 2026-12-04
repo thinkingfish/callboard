@@ -11,11 +11,13 @@ import { run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { PR_LIMIT, attachOf, buildBoard, itemParticipant, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
-import { attention, staleReport, statusText, type AttentionItem } from '../src/view.ts';
+import { attention, attentionText, staleReport, statusText, type AttentionItem } from '../src/view.ts';
 import { ROOT, testRoot } from './helpers.ts';
 
 const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
+// This home's own, so the tick lock that attention and status read is never the developer's.
+process.env['CALLBOARD_HOME'] = dir;
 const repo = join(dir, 'repo');
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 mkdirSync(repo);
@@ -29,7 +31,8 @@ const wt = (name: string) => join(repo, '.callboard-worktrees', name);
 
 // Sessions are not real here: no tmux session exists for a ref unless a test puts it in `live`.
 const live = new Map<string, { launchId: number | null; alive: boolean }>();
-const adapter = { name: 'tmux', inspect: (ref: string) => (live.has(ref) ? { tag: '', screen: '', rawScreen: '', exitStatus: live.get(ref)!.alive ? null : 1, ...live.get(ref)! } : null), attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
+const inspect = (ref: string) => (live.has(ref) ? { tag: '', screen: '', rawScreen: '', exitStatus: live.get(ref)!.alive ? null : 1, ...live.get(ref)! } : null);
+const adapter = { name: 'tmux', inspect, status: inspect, attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
 const db = openDb(join(dir, 'callboard.db'));
 const c: Ctx = { db, adapter, out: () => {} };
 
@@ -353,4 +356,29 @@ test("the board names every task in view, and an attention dialog's attach line 
     run(db, "UPDATE participants SET status = 'planned' WHERE id = 'two.1.worker'");
   }
   assert.equal(attachOf(c, null, 'the asker').command, null);
+});
+
+test('attention groups its items by what they ask of you, the same in the console and the CLI: a heading with its count, numbered across', () => {
+  // A PR body to approve, asked after one.1's plain question; a signal refused; a submission off its branch.
+  const pr = run(db, "INSERT INTO questions (task_id, raised_by, text, status, kind, created_at) VALUES ('one.1', 'one.1.author', 'PR body ready', 'open', 'pr-body', ?)", now()).lastId;
+  const sub = run(db, `INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at, warning)
+                       VALUES ('one.1', 'def5678', 'def5678def5678def5678def5678def5678def5', '[]', 0, ?, 'def5678 is not on feat/one')`, now()).lastId;
+  try {
+    const b = buildBoard(c);
+    const sections = Object.fromEntries(b.attention.map((i) => [i.key, i.section]));
+    assert.equal(sections[`decision:Q${pr}`], 'pr-body');
+    assert.equal(sections['decision:Q1'], 'question');
+    assert.equal(sections[`submission-warning:S${sub}`], 'wrong');
+    const text = attentionText(c, 'acme');
+    // Headings in the sections' order, only those with items; items numbered across them.
+    // (two.1's no-go report, from the test above, is finished work to read.)
+    assert.deepEqual(text.split('\n').filter((l) => /^[A-Z][^[]* \(\d+\)$/.test(l)), ['PR bodies to approve (1)', 'Questions for you (1)', 'Finished work to read (1)', 'Something looks wrong (1)']);
+    assert.match(text, new RegExp(`^PR bodies to approve \\(1\\)\\n1\\. \\[decision\\] Initiative one · one\\.1[^\\n]*\\n {3}Q${pr} from [^\\n]*PR body ready`));
+    assert.match(text, /\n\nQuestions for you \(1\)\n2\. \[decision\] Initiative one · one\.1[^\n]*\n {3}Q1 from [^\n]*Per request or per operation\?/);
+    assert.match(text, /\n\nFinished work to read \(1\)\n3\. \[no-go\] Initiative two · two\.1/);
+    assert.match(text, /\n\nSomething looks wrong \(1\)\n4\. \[submission-warning\] Initiative one · one\.1/);
+  } finally {
+    run(db, 'DELETE FROM questions WHERE id = ?', pr);
+    run(db, 'DELETE FROM submissions WHERE id = ?', sub);
+  }
 });

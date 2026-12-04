@@ -15,7 +15,7 @@ import { all, q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import {
   checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, clientRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
-  inputOf, inputsOf, requestDocs, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, type TaskAsk,
+  inputOf, inputsOf, requestDocs, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, writerView, type TaskAsk,
 } from '../src/writer.ts';
 import { citeNeedles, isDocPath } from '../src/core/writer.ts';
 import { branchFor } from '../src/tasks.ts';
@@ -75,7 +75,7 @@ function world(t: { after: (fn: () => void) => void }): World {
   run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.1', 'demo', ?, 'feat/x', 'main', 'First', ?)", app, AT);
   const said: string[] = [];
   // No tmux here: a launch the writer's start asks for stops at the adapter's first check, refused.
-  const adapter = { commandProblem: () => 'no tmux in this test', inspect: () => null, kill: () => {}, attachCommand: (r: string) => `attach ${r}` } as unknown as Ctx['adapter'];
+  const adapter = { commandProblem: () => 'no tmux in this test', inspect: () => null, status: () => null, kill: () => {}, attachCommand: (r: string) => `attach ${r}` } as unknown as Ctx['adapter'];
   return { db, c: { db, adapter, out: (s: string) => void said.push(s) }, dir, app, said };
 }
 
@@ -121,6 +121,17 @@ test('the queue takes docs ideas oldest first and the developer\'s requests afte
   assert.match(status, /^Writer for client acme: codex-writer on codex, one session at most; off \(to turn it on: callboard pref set --client acme writer on\)/);
   assert.match(status, /queue \(2 inputs waiting, oldest first;/);
   assert.match(status, /decided \(the last 1 of 1\):\n {4}W1 /);
+});
+
+test("the writer's pane lists every docs task it started, however many inputs it decided since", (t) => {
+  const { db, c } = world(t);
+  run(db, "UPDATE tasks SET closed_at = ? WHERE id = 'demo.1'", AT);
+  run(db, "INSERT INTO writer_inputs (client, kind, text, status, task_id, created_at) VALUES ('acme', 'request', 'the setup guide', 'tasked', 'demo.1', ?)", AT);
+  for (let n = 0; n < 10; n++) run(db, "INSERT INTO writer_inputs (client, kind, text, status, reason, created_at) VALUES ('acme', 'request', ?, 'closed', 'nothing to change', ?)", `request ${n}`, AT);
+  const w = writerView(c, 'acme')!;
+  assert.equal(w.decided.length, 10);
+  assert.ok(!w.decided.some((i) => i.task), 'the ten decided since leave it out of the decided list');
+  assert.deepEqual(w.started.map((i) => [i.id, i.task]), [['W1', 'demo.1']]);
 });
 
 test('what counts as a doc, and the names a doc cites a file by', () => {
