@@ -5,9 +5,6 @@ import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LaunchCommand, Pace } from './types.ts';
-
-/** The fake harness's pace (see Pace): short, as its screen and input need no time to settle. */
-export const FAKE_PACE: Pace = { settleMs: 100, pasteMs: 50 };
 import { TEST_CLOCK, testClock } from '../clock.ts';
 import { briefingFilePrompt } from '../core/prompts.ts';
 import { inside } from '../paths.ts';
@@ -74,6 +71,9 @@ const SCRUB = [
   'CODEX_SANDBOX_NETWORK_DISABLED',
   'FAKE_PROFILE',
 ];
+
+/** The fake harness's pace (see Pace): short, as its screen and input need no time to settle. */
+export const FAKE_PACE: Pace = { settleMs: 100, pasteMs: 50 };
 
 /** Claude Code's default profile, for the home directory in effect now. */
 const defaultClaude = () => join(homedir(), '.claude');
