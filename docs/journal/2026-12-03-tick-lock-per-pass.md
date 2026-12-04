@@ -224,10 +224,14 @@ holds the tick lock only while a pass runs, so `say`, `park`, `tick`, and
 the refresh before `close` take it between passes; a separate watcher
 lock keeps one watcher at a time; ownership is decided by SQLite's
 exclusive lock, which the kernel releases when its holder exits; and a
-holder is named, or offered to `kill`, only when it is shown to be the
-process instance that wrote its pid. The review converged in round 11 at
-`5fd270f`, after findings in rounds 1 (six), 3 (three), 5 (four), 7 (one),
-and 9 (one), each fixed in the round that followed.
+holder of this Callboard is named, or offered to `kill`, only when it is
+shown to be the process instance that wrote its pid. An older
+Callboard's lock, its pid alone with no sidecar, has no instance to
+check: its pid is named while it is alive, and the refusal to start
+beside an older watcher offers to stop that pid. The review converged in
+round 11 at `5fd270f`, after findings in rounds 1 (six), 3 (three), 5
+(four), 7 (one), and 9 (one), all verified resolved by round 11; the
+recycled-pid finding of round 5 took rounds 7 and 9 to close.
 
 Decision criteria: 1 to 4 are met by the tests below. Criterion 5 is met
 in part: zero runtime dependencies holds; `npm run check` passed at
