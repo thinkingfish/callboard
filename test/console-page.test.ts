@@ -1903,7 +1903,7 @@ const AGENTS = {
 };
 
 const testRun = (o: Record<string, unknown>) => ({
-  pid: 100, state: 'waiting', client: 'acme', position: null, ahead: null, passing: 0, held: false, movable: false, place: '', task: null, taskName: null, role: null, dir: null, commit: null, kind: 'full suite',
+  pid: 100, state: 'waiting', workspace: 'acme', position: null, ahead: null, passing: 0, held: false, movable: false, place: '', task: null, taskName: null, role: null, dir: null, commit: null, kind: 'full suite',
   forMs: 120_000, waitedMs: null, why: null, leftMs: null, usualMs: null, first: null, ...o,
 });
 const TESTS = {

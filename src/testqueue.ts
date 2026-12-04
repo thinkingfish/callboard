@@ -664,8 +664,8 @@ export interface TestRunView {
   /** The slot an older runner's run holds; null for the rest. */
   slot: number | null;
   state: QueueRun['state'];
-  /** The workspace of the task it maps to. */
-  client: string | null;
+  /** The workspace of the task it maps to (the client column of its initiative). */
+  workspace: string | null;
   /** Its place among the waiting runs, from 1; null for the others. */
   position: number | null;
   /** A waiting run: how many runs go before it, and how many earlier runs it goes ahead of (a unit-only run passing runs the end-to-end limit holds), as admission counts them. */
@@ -775,7 +775,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
     const since = r.state === 'waiting' ? r.arrived : r.started;
     const moved = r.state === 'waiting' ? moves.get(r.pid)?.[0] ?? null : null;
     return {
-      pid: r.pid, slot: r.slot, state: r.state, client: t?.client ?? null, position: place?.position ?? null, ahead: place?.ahead ?? null, passing: place?.passing ?? 0,
+      pid: r.pid, slot: r.slot, state: r.state, workspace: t?.client ?? null, position: place?.position ?? null, ahead: place?.ahead ?? null, passing: place?.passing ?? 0,
       held: !!place && r.e2e !== false && inE2e >= (r.e2eRuns ?? limit),
       movable: !!place && place.ahead > 0 && !older(placed(r)), place: '',
       task: t?.task ?? null, taskName: t?.name ?? null, role: t?.role ?? null, dir: r.cwd ? tilde(r.cwd) : null, commit: r.commit,
@@ -800,7 +800,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
   const newWaitMs = waitForNew(left, ahead, limit);
   const newWaitUnknown = newWaitMs !== null ? null : running.some((r) => r.slot !== null) ? 'older-runner' : 'history';
 
-  const inView = (v: TestRunView) => !o.client || v.client === o.client;
+  const inView = (v: TestRunView) => !o.client || v.workspace === o.client;
   const shown = every.filter(inView);
   const hidden = every.filter((v) => !inView(v));
   const taskRow = (id: string) => all<{ name: string | null; title: string; branch: string; client: string }>(db,

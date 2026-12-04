@@ -115,8 +115,11 @@ merged, and main was merged into the branch (`5678c27`). The merge
 carried the rename into what they added: `callboard tests --client`
 became `--workspace`, and the queue's text in the CLI, the console, the
 tests, and the design note, and the walkthrough's commands in
-`docs/demo-m1.md`, say workspace. `npm run check:quick` passed on the
-merge with `test/e2e-console.test.ts`, `test/e2e-lanes.test.ts`,
+`docs/demo-m1.md`, say workspace. Review round 9 found that each run in
+`callboard tests --json` still named its workspace `client`; it is now
+`workspace`, as in the usage export (`test/cli-workspace.test.ts`).
+`npm run check:quick` passed on the merge with
+`test/e2e-console.test.ts`, `test/e2e-lanes.test.ts`,
 `test/e2e-delegation.test.ts`, `test/e2e-agents.test.ts`, and
 `test/e2e-writer.test.ts`.
 
@@ -134,8 +137,8 @@ Against the criteria:
    change did not rename. The one value saved outside it, the workspace a
    new-task draft chose for a new initiative, is kept in the browser's
    `localStorage` under `newClient`; the console page still reads that
-   field when no `newWorkspace` is saved (`src/console.html:3662`,
-   `test/console-page.test.ts`).
+   field when no `newWorkspace` is saved (`openNewTask` in
+   `src/console.html`, `test/console-page.test.ts`).
 4. Met: the change touches no session tag, adapter ref, or stored
    workspace name.
 

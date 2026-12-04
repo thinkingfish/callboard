@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { renamedArgs } from '../src/cli.ts';
-import { setup } from './helpers.ts';
+import { homeId } from '../src/db.ts';
+import { announce } from './admission.ts';
+import { basicInitiative, setup } from './helpers.ts';
 
 const NOTE = /The old form still works for now; use the new one\./g;
 
@@ -57,4 +59,20 @@ test('preferences and delegations saved under the old client scope apply to the 
   assert.match(e.cb('pref', 'show', '--workspace', 'acme'), /^ {2}advisor\s+on\s+\(workspace acme\)$/m);
   assert.match(e.cb('pref', 'unset', '--workspace', 'acme', 'advisor'), /advisor unset on workspace acme/);
   assert.match(e.cb('pref', 'show', '--workspace', 'acme'), /^ {2}advisor\s+on\s+\(default\)$/m);
+});
+
+test('callboard tests --json names each run\'s workspace as workspace', async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  // A quick check started from a session of demo.1 maps to that task, and so to its workspace.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  const home = homeId(db);
+  db.close();
+  const session = { task: 'demo.1', home, participant: 'demo.1.author' };
+  const release = await announce(e.env['CALLBOARD_TEST_QUEUE']!, { cwd: e.repo, commit: null, named: 0, e2e: false, session });
+  t.after(release);
+  const run = (JSON.parse(e.cb('tests', '--json')) as { runs: Record<string, unknown>[] }).runs.find((r) => r['task'] === 'demo.1');
+  assert.ok(run, 'the quick check is listed under demo.1');
+  assert.equal(run['workspace'], 'acme');
+  assert.ok(!('client' in run), 'no field keeps the old name');
 });

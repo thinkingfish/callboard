@@ -393,7 +393,7 @@ test('a run of another Callboard home\'s session is no task of this home: not sh
   const req = taskReq('demo.1', Date.now(), elsewhere);
   writeFileSync(join(q, `callboard-test-first-${req.key}.json`), JSON.stringify({ at: req.at, by: 'developer', task: 'demo.1', home: elsewhere }));
   const v = view();
-  assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.client, r.first?.task ?? null]), [[foreign, null, null, 'demo.1']], 'moved by its own home\'s request, but none of this home\'s tasks');
+  assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.workspace, r.first?.task ?? null]), [[foreign, null, null, 'demo.1']], 'moved by its own home\'s request, but none of this home\'s tasks');
   assert.deepEqual(v.pending, [], 'another home\'s request is not this home\'s to list');
   const acme = view({ client: 'acme' });
   assert.deepEqual([acme.runs, acme.others], [[], { running: 0, waiting: 1, quick: 0 }], 'demo.1\'s workspace counts it as another\'s');
@@ -416,7 +416,7 @@ test('a session launched before homes had an identity is no task\'s: not shown a
   await ticket(foreign, 200_000, { cwd: author, session: { task: 'side.1', home: null, participant: 'side.1.author' } });
   await ticket(own, 100_000, { cwd: author, session: { task: 'demo.1', home: null, participant: 'demo.1.author' } });
   const v = view();
-  assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.client, r.first]), [[foreign, null, null, null], [own, null, null, null]], 'neither is the worktree owner\'s, nor its session\'s: its home is not known');
+  assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.workspace, r.first]), [[foreign, null, null, null], [own, null, null, null]], 'neither is the worktree owner\'s, nor its session\'s: its home is not known');
   assert.deepEqual(v.pending.map((p) => p.task), ['demo.1'], 'and neither takes demo.1\'s request');
   const acme = view({ client: 'acme' });
   assert.deepEqual([acme.runs, acme.others], [[], { running: 0, waiting: 2, quick: 0 }], 'demo.1\'s workspace counts them as others\'');
