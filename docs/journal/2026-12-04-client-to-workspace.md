@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
 updated: 2026-12-04
+prs: [96]
+beta_skills: [pr-guide]
 ---
 
 # Call a client a workspace
@@ -85,11 +87,44 @@ Written when the work started, from the brief:
   `renamedArgs` leaves arguments after `--` alone, and that a preference
   and a delegation saved under the `client` layer apply to the workspace
   and read as its own. `test/cli-console.test.ts` checks `client=` on the
-  memory API.
+  memory API, `--client=` and `--workspace=` given together to the
+  console's `initiative add` (refused as given twice), and `client` as a
+  usage dimension; `test/console-page.test.ts` checks `client` in
+  `:usage`, filter values kept as typed, and a new-task draft saved
+  before the rename.
+- **Review.** Round 1 found four problems, fixed in `605414b`: the
+  console's `initiative add` took both spellings at once; `client` did
+  not work as a usage dimension in the console's API columns or in
+  `:usage`; a new-task draft saved before the rename lost its workspace;
+  and the rename had turned the requirements' client-library retry
+  example into a workspace. Round 3 found that `:usage` aliased filter
+  values as well as dimension names, so a workspace named `client` could
+  not be filtered; `d93bee1` aliases names only.
 
 ## Outcome
 
-Open: under review.
+Shipped on branch `client-to-workspace`, which merges it, in PR #96, at
+commit `d93bee1` (review converged at round 5). The full `npm run check`
+passed on a clean tree of that commit, run by the reviewer and recorded
+through `callboard check`: 65 unit, 16 CLI, and 36 end-to-end files, and
+the leftovers check. Against the criteria:
+
+1. Met, by reading: every changed line was read, and the surfaces in
+   Scope say workspace. No automated check proves that nothing still
+   says client; the remaining uses are the database's names, the code's
+   bare `client`, and the other meanings of client restored above.
+2. Met: `test/cli-workspace.test.ts` checks both aliases and that the
+   note prints once.
+3. Met: a preference and a delegation saved under the `client` layer
+   apply and read as the workspace's (`test/cli-workspace.test.ts`), and
+   every other saved value is in a table and column the change did not
+   rename.
+4. Met: the change touches no session tag, adapter ref, or stored
+   workspace name.
+
+Not tested: a watcher or console from before the upgrade running
+against this version's database. That it keeps working rests on the
+unchanged schema.
 
 ## Deferred or Reopen Items
 
@@ -97,6 +132,21 @@ Open: under review.
 - Remove the `--client`, `client`, `client=`, and usage-dimension aliases
   once nothing calls them.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction**: asked to draft the PR body. The skill sets no word count,
+  but the developer asks for bodies under about 400 words. The body ran to
+  441 words, with the advisor's suggested opening (an old and a new
+  command) and a section for the export column scripts read; the
+  developer approved it unchanged.
+
 ## Appendix: Skills Invoked
 
+The session's context was compacted once; this roster lists the skills
+its record shows.
+
 - `engineering-journal` — this entry.
+- `review-exchange` — the author's rounds on the review thread.
+- `pr-guide` (beta) — the body of PR #96.
