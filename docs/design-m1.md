@@ -133,7 +133,10 @@ and records it, so the reviewer of that commit does not run it again.
   in its place after it was opened leads nowhere: reads, a run's writes,
   and pruning's removals all go through the opened directory. Pruning
   removes only run files, then a commit directory with `rmdir`, only
-  while it is empty. A run creates its files exclusively.
+  while it is empty. A run opens the records directory the same way,
+  makes and opens the commit's directory through it, and creates its files
+  exclusively, so a link in place of either refuses the run before it
+  starts.
 - **The command is read at the commit.** A review request and `submit`
   read the check command at the commit they are about, which may not be
   the branch tip. A makefile is the first of `GNUmakefile`, `makefile`,

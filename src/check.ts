@@ -312,20 +312,36 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
     : `the command came from ${entry.file} in the checkout, ${declared ? `but commit ${commit.slice(0, 12)} declares \`${declared.command}\` in ${declared.file}` : `which commit ${commit.slice(0, 12)} does not declare`} (a file git ignores or does not track decides it)`;
   const root = join(common, CHECKS_DIR);
   const dir = commitDir(common, commit);
-  // Each level is made here and must be a real directory: a link in its place would put the files elsewhere.
-  for (const d of [root, dir]) {
-    try {
-      mkdirSync(d);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(`cannot make ${d}: ${(e as Error).message}`);
-    }
+  const notDir = (d: string) => new Error(`${d} is not a directory (a link or a file is in its place); remove it and run callboard check again`);
+  const openDir = (d: string) => openSync(d, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  // The root is made, then opened without following a link; the commit's directory is made and opened through it, as readChecks reads them.
+  try {
+    mkdirSync(root);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(`cannot make ${root}: ${(e as Error).message}`);
+  }
+  let rootFd: number;
+  try {
+    rootFd = openDir(root);
+  } catch {
+    throw notDir(root);
   }
   // The run's directory, held open for the run: its files are written through it (see inDir), never through a path that could have changed.
   let dirFd: number;
   try {
-    dirFd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  } catch {
-    throw new Error(`${dir} is not a directory (a link or a file is in its place); remove it and run callboard check again`);
+    const under = join(`/proc/self/fd/${rootFd}`, commit);
+    try {
+      mkdirSync(under);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(`cannot make ${dir}: ${(e as Error).message}`);
+    }
+    try {
+      dirFd = openDir(under);
+    } catch {
+      throw notDir(dir);
+    }
+  } finally {
+    closeSync(rootFd);
   }
   const at = `/proc/self/fd/${dirFd}`;
   const startMs = nowMs();

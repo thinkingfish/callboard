@@ -132,6 +132,11 @@ rewriting a handoff whose check finishes after the handoff was composed.
   opened (`O_NOFOLLOW`, then `/proc/self/fd/<fd>`) rather than resolving
   its path again. `submit` no longer tells the author when to run the
   check.
+- **Round 5.** A run checked only the commit's directory for a link, so a
+  link in place of the records directory let it write records that readers,
+  which open that directory with `O_NOFOLLOW`, never see. A run now opens
+  the records directory first and makes and opens the commit's directory
+  through it.
 - **Trust.** A record is what a session wrote, like a submission. The
   request shows what ran and where the log is, and tells the reviewer to
   rerun the full suite when it doubts the result and to say why.

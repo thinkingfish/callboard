@@ -257,3 +257,16 @@ test('a run whose command comes from a file the commit does not declare is not c
   assert.equal(records(e, head)[0]!.clean, false);
   assert.match(e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author'), /no counted check of/);
 });
+
+test('a link in place of the records directory itself: the check refuses before it runs, and writes nothing through it', (t) => {
+  const { e, task, tip } = checkedRepo(t);
+  const outside = join(e.dir, 'outside');
+  mkdirSync(outside);
+  symlinkSync(outside, join(commonGitDir(e.repo)!, 'callboard-checks'));
+  const r = check(e, task);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /callboard-checks is not a directory \(a link or a file is in its place\); remove it and run callboard check again/);
+  assert.doesNotMatch(r.out, /suite ran/, 'the suite never started');
+  assert.deepEqual(readdirSync(outside), [], 'nothing was written through the link');
+  assert.deepEqual(records(e, tip), []);
+});
