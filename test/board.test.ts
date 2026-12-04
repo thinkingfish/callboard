@@ -16,6 +16,8 @@ import { ROOT, testRoot } from './helpers.ts';
 
 const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
+// This home's own, so the tick lock that attention and status read is never the developer's.
+process.env['CALLBOARD_HOME'] = dir;
 const repo = join(dir, 'repo');
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 mkdirSync(repo);

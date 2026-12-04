@@ -20,6 +20,13 @@ const iso = (ms: number) => new Date(ms).toISOString();
 /** A task whose author session (launch 1) was typed into `heldAgo` ms ago, with an own-holds delegation for claude-lead. */
 function world(tc: Cleanup, heldAgo = 1 * MIN): { c: Ctx; db: DB; since: number; home: string } {
   const home = tempDir(tc);
+  // This home's own, so the tick lock that attention and status read is never the developer's.
+  const before = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = home;
+  tc.after(() => {
+    if (before === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = before;
+  });
   const db = openDb(join(home, 'callboard.db'));
   const t = '2026-01-01T00:00:00.000Z';
   const since = Date.now() - heldAgo;
