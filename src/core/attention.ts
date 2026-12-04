@@ -1,0 +1,47 @@
+// Attention's sections: what each item asks of the developer. The console's
+// attention view and `callboard attention` both list items under these
+// headings, in this order, each keeping attention's own order within it.
+// The page gets ATTENTION_SECTIONS put in by the server.
+
+export const ATTENTION_SECTIONS = [
+  { key: 'pr-body', heading: 'PR bodies to approve' },
+  { key: 'question', heading: 'Questions for you' },
+  { key: 'finished', heading: 'Finished work to read' },
+  { key: 'wrong', heading: 'Something looks wrong' },
+  { key: 'housekeeping', heading: 'Housekeeping' },
+] as const;
+
+export type AttentionSection = (typeof ATTENTION_SECTIONS)[number]['key'];
+
+/** Work that ended and waits for you to read it, then acknowledge it or close the task. */
+const FINISHED = new Set(['converged', 'finished', 'no-go', 'merged']);
+
+/** Something that did not go as it should: a session, a launch, a prompt, a signal, the watcher. */
+const WRONG = new Set([
+  'watcher', 'stopped', 'idle', 'signal-rejected', 'profile', 'session-ended', 'submission-warning', 'round-changed',
+  'close-left', 'memory', 'advisor-waiting', 'advisor-full', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish',
+]);
+
+/** Routine steps that keep work moving: a prompt to relay, a session to hand back, a task to start or resume, space to free. */
+const HOUSEKEEPING = new Set(['cleanup', 'typed', 'relay', 'ready', 'parked']);
+
+/**
+ * The section an item of this kind goes under. prBody: the item is a
+ * question that asks you to approve a PR body; a body edited on GitHub
+ * asks you which one stands, so it goes there too. Anything not named here,
+ * such as a held verdict or a derived task to accept, is a question for you.
+ */
+export function attentionSection(kind: string, prBody = false): AttentionSection {
+  if (kind === 'decision') return prBody ? 'pr-body' : 'question';
+  if (kind === 'pr-body-edited') return 'pr-body';
+  if (FINISHED.has(kind)) return 'finished';
+  if (WRONG.has(kind) || kind.startsWith('launch-') || kind.startsWith('handoff-') || kind.startsWith('waiting')) return 'wrong';
+  if (HOUSEKEEPING.has(kind)) return 'housekeeping';
+  return 'question';
+}
+
+/** Items in section order, attention's own order kept within each section. */
+export function bySection<T extends { section: AttentionSection }>(items: T[]): T[] {
+  const at = (s: AttentionSection) => ATTENTION_SECTIONS.findIndex((x) => x.key === s);
+  return items.map((i, n) => ({ i, n })).sort((a, b) => at(a.i.section) - at(b.i.section) || a.n - b.n).map((x) => x.i);
+}

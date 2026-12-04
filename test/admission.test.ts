@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
-import { added, before, capFor, DEFAULT, e2eLimit, gone, high, judge, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage } from './admission.ts';
+import { added, admittedLine, before, capFor, DEFAULT, e2eLimit, gone, high, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
 
 const GiB = 1024 ** 3;
 const NOW = 1_000_000_000;
@@ -196,6 +196,56 @@ test('the machine still holds a second run with end-to-end files', () => {
   assert.equal(judge(idle, [{ ...running(5_000), e2e: true }, { ...running(5_000), e2e: false }], suite, roomy, NOW, 0, true).ok, false, '0.5 + 6 + 6 + 6 passes 12.8');
 });
 
+test('a run of unit files only goes ahead of earlier runs that wait on the end-to-end limit, and says so', () => {
+  const full = { ...running(5 * 60_000), e2e: true };
+  const twoFull = [full, full];
+  const roomy = { ...rules, cap: 8 };
+  const oneFile: Footprint = { cpu: 0.4, memory: 0.1 * GiB, disk: 1 };
+  const waiting = (pid: number, e2e?: boolean, e2eRuns = 2): Waiter => ({ pid, arrived: pid, ...(e2e === undefined ? {} : { e2e, e2eRuns }) });
+  const two = [waiting(21, true), waiting(22, true)];
+  const me = { pid: 30, arrived: 30, e2e: false };
+
+  // Two full runs in progress and two more waiting on the limit: a one-file unit run starts at once.
+  assert.deepEqual(queue(me, [...two, me], twoFull), { ahead: 0, passing: 2 });
+  const v = judge({ ...idle, cpu: 12 }, twoFull, oneFile, roomy, NOW, 0, false, 2);
+  assert.equal(v.ok, true, '12 + 0.4 is within 12.8');
+  assert.equal(admittedLine(v, 0, false),
+    'starting ahead of 2 earlier runs that wait on the end-to-end limit (this run has unit files only): CPU 12.0 of 16 cores busy, 2 runs in progress');
+  assert.equal(admittedLine(v, 30_000, true),
+    'admitted after waiting 30 s, ahead of 2 earlier runs that wait on the end-to-end limit (this run has unit files only): CPU 12.0 of 16 cores busy, 2 runs in progress');
+  assert.equal(admittedLine({ ...v, passing: 0 }, 0, false), null, 'a run that passed nobody and never waited says nothing');
+
+  // Passing frees it from the line, not from the machine: one that would push the CPU over waits, and says whom it will pass.
+  const hot = judge({ ...idle, cpu: 12.6 }, twoFull, oneFile, roomy, NOW, 0, false, 2);
+  assert.equal(hot.ok, false);
+  assert.equal(waitingLine(hot, 10_000),
+    'waiting for the machine: CPU 12.6 of 16 cores busy (this run adds about 0.4, and starts while the total stays within 12.8), 2 runs in progress; ahead of 2 earlier runs that wait on the end-to-end limit (this run has unit files only); next check in 10 s');
+
+  // Only unit runs pass, and only full runs the limit holds now.
+  assert.deepEqual(queue({ ...me, e2e: true }, two, twoFull), { ahead: 2, passing: 0 }, 'a full run keeps its place in line');
+  assert.deepEqual(queue(me, [waiting(20, false), ...two], twoFull), { ahead: 1, passing: 2 }, 'an earlier unit run goes first');
+  assert.deepEqual(queue(me, [waiting(20), ...two], twoFull), { ahead: 1, passing: 2 }, "an older runner's ticket, of unknown kind, goes first");
+  assert.deepEqual(queue(me, [waiting(21, true, 3)], twoFull), { ahead: 1, passing: 0 }, 'one whose limit of three is not reached goes first');
+  assert.deepEqual(queue(me, [...two, waiting(40, true)], twoFull), { ahead: 0, passing: 2 }, 'a later waiter is neither');
+  assert.deepEqual(queue(me, two, [full, { ...full, e2e: false }]), { ahead: 2, passing: 0 }, 'a unit run in progress does not fill the limit');
+});
+
+test('a run of unit files only does not pass a full run that waits on the machine alone', () => {
+  const roomy = { ...rules, cap: 8 };
+  const oneFile: Footprint = { cpu: 0.4, memory: 0.1 * GiB, disk: 1 };
+  const one = [{ ...running(5 * 60_000), e2e: true }];
+  const w: Waiter = { pid: 21, arrived: 21, e2e: true, e2eRuns: 2 };
+  const me = { pid: 30, arrived: 30, e2e: false };
+  // One full run in progress, so the limit of two lets the waiter go; the CPU holds it.
+  assert.equal(judge({ ...idle, cpu: 7 }, one, suite, roomy, NOW, 0, true).cpuHolds, true, 'the full run waits on the CPU: 7 + 6 passes 12.8');
+  assert.deepEqual(queue(me, [w], one), { ahead: 1, passing: 0 });
+  const v = judge({ ...idle, cpu: 7 }, one, oneFile, roomy, NOW, 1, false, 0);
+  assert.equal(v.ok, false, 'the unit run would take CPU the full run waits for, though 7 + 0.4 fits');
+  assert.equal(waitingLine(v, 10_000), 'waiting for the machine: CPU 7.0 of 16 cores busy, 1 run in progress, 1 earlier run waiting first; next check in 10 s');
+  // The same goes for disk, memory, or pressure: none of them is the end-to-end limit.
+  assert.deepEqual(queue(me, [w], []), { ahead: 1, passing: 0 }, 'nor onto an empty machine');
+});
+
 test('a locked ticket without a pid holds nobody; an unlocked one is a dead waiter, swept', async (t) => {
   const dir = tempDir(t);
   const lock = async (name: string, text: string) => {
@@ -204,10 +254,11 @@ test('a locked ticket without a pid holds nobody; an unlocked one is a dead wait
     t.after(() => h.kill());
     await new Promise<void>((ok) => h.stdout!.once('data', () => ok()));
   };
-  await lock('callboard-test-wait-11.ticket', JSON.stringify({ pid: 11, arrived: 5 }));
+  await lock('callboard-test-wait-11.ticket', JSON.stringify({ pid: 11, arrived: 5 })); // an older runner's: no kind
   await lock('callboard-test-wait-12.ticket', ''); // recreated empty by flock after a sweep
+  await lock('callboard-test-wait-14.ticket', JSON.stringify({ pid: 14, arrived: 6, e2e: true, e2eRuns: 2 }));
   writeFileSync(join(dir, 'callboard-test-wait-13.ticket'), JSON.stringify({ pid: 13, arrived: 1 })); // its waiter died
-  assert.deepEqual(waiters(dir, true), [{ pid: 11, arrived: 5 }]);
+  assert.deepEqual(waiters(dir, true).sort((a, b) => a.pid - b.pid), [{ pid: 11, arrived: 5 }, { pid: 14, arrived: 6, e2e: true, e2eRuns: 2 }]);
   assert.ok(!existsSync(join(dir, 'callboard-test-wait-13.ticket')), 'the dead waiter\'s ticket was swept');
   assert.ok(existsSync(join(dir, 'callboard-test-wait-12.ticket')), 'a locked ticket is never swept');
 });

@@ -491,9 +491,9 @@ for (const sentFirst of [false, true]) {
       await e.tickUntil('the question held for the resume', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'advisor-question' AND status = 'pending' AND hold_reason = ?", DEFERRED).length);
     }
     assert.equal(part(e, 'advisor-acme.advisor').status, 'running');
-    // Beside the [parked] line, the [converged] one says how the briefing goes; the question is on the parked line, with the answer.
+    // Beside the [parked] line (housekeeping, after finished work), the [converged] one says how the briefing goes; the question is on the parked line, with the answer.
     const att = e.cb('attention');
-    assert.deepEqual(kindsFor(att, task), ['parked', 'converged']);
+    assert.deepEqual(kindsFor(att, task), ['converged', 'parked']);
     assert.match(att, /The advisor asks the author A1 and waits for the answer; to answer yourself: callboard advisor answer --task demo\.1 --question A1 "<answer>"\./);
 
     // The developer answers for the author: the answer goes to the advisor at once, though its handoff is the parked task's.
