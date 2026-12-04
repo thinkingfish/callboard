@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUTHOR_STD, REVIEWER_STD, advance, basicInitiative, rows, setup, sleep, waitFor, type Env } from './helpers.ts';
+import { advance, basicInitiative, rows, seededPair, setup, sleep, waitFor, type Env } from './helpers.ts';
 
 
 /** A notify command that appends kind, last argument, and CALLBOARD_NOTIFY_TEXT to a log. */
@@ -117,19 +117,18 @@ test('a [ready] that waits for nothing is not pushed while a delegate holds it, 
 
 test('a converged task shows [converged] until acked, and again after it reopens and converges', async (t) => {
   const e = setup(t);
-  const prof = e.profile('acme', {
-    author: AUTHOR_STD,
-    reviewer: [...REVIEWER_STD, { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Resubmission reviewed; nothing actionable.' } }] }],
-  });
-  const task = basicInitiative(e, { profileDir: prof });
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
   const n = notifier(e);
   e.cb('config', 'set', 'notify-command', n.cmd);
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('delivery', 'on', 'demo');
+  // Seeded, with no session: planned, then findings, a fix, and convergence at round 3.
+  const s = seededPair(e, task);
   const early = e.cbRaw({}, 'ack', task);
   assert.equal(early.status, 2);
   assert.match(early.out, /has not converged/);
-  e.cb('start', task);
+  s.converge({ findings: true });
+  // The author's session takes the prompts that follow, so none is held for want of one.
+  s.start('author');
+  const delivered = () => e.tickUntil('every prompt delivered', () => rows(e, "SELECT 1 FROM handoffs WHERE status = 'pending'").length === 0);
 
   await e.tickUntil('convergence', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged'").length > 0);
   const att = e.cb('attention');
@@ -145,10 +144,12 @@ test('a converged task shows [converged] until acked, and again after it reopens
 
   assert.match(e.cb('ack', task), /convergence at round 3 acknowledged/);
   assert.match(e.cb('ack', task), /already acknowledged/);
+  await delivered();
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 
   // A new submission reopens the task; its next convergence is news again.
   e.cb('submit', '--task', task, '--revision', 'feat/demo', '--as', 'fake-author');
+  s.review('converged', 'Resubmission reviewed; nothing actionable.');
   await e.tickUntil('convergence at round 4', () => rows(e, "SELECT 1 FROM predictions WHERE next = 'converged' AND rounds = 4").length > 0);
   assert.match(e.cb('attention'), /fake-reviewer converged at round 4 \(commit [0-9a-f]{10}\) after 1 reviewer round; no input from you\./);
   for (let i = 0; i < 3; i++) e.cb('tick');
@@ -156,6 +157,7 @@ test('a converged task shows [converged] until acked, and again after it reopens
   sleep(1500);
   assert.equal(n.lines().filter((l) => l.kind === 'converged').length, 2, 'one push per convergence');
   e.cb('ack', task);
+  await delivered();
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 });
 

@@ -6,7 +6,7 @@
 // opened each PR when the developer approved its body.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { advance, basicInitiative, fakeGh, rows, setup, type Env } from './helpers.ts';
+import { advance, basicInitiative, fakeGh, rows, seededConverged, setup, type Env, type Seeded } from './helpers.ts';
 
 const FOLLOW_UPS = "('journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged')";
 
@@ -16,32 +16,32 @@ function followUps(e: Env, task: string): { kind: string; trigger_key: string; s
 
 const sent = (e: Env, task: string, kind: string) => followUps(e, task).filter((h) => h.kind === kind && h.status === 'sent');
 
-/** Two tasks in one repository, each converged with a PR body approved and its PR opened and pushed by Callboard. */
-async function twoOpenPrs(e: Env): Promise<{ gh: ReturnType<typeof fakeGh>; one: string; two: string }> {
+/**
+ * Two tasks in one repository, each converged with a PR body approved and its
+ * PR opened and pushed by Callboard. Seeded (seededConverged): each author's
+ * session runs, started from the converged task, for the prompts that come
+ * after; no reviewer's session does, and the test signs the reviewer's
+ * rounds (s.review).
+ */
+async function twoOpenPrs(e: Env): Promise<{ gh: ReturnType<typeof fakeGh>; one: string; two: string; s1: Seeded; s2: Seeded }> {
   const gh = fakeGh(e);
   const prof = e.profile('acme', {
     author: [
-      { match: 'You are the author', do: [{ commit: { file: 'draft-{taskn}.md', text: 'draft {taskn}\n', message: 'Draft {taskn}' } }, { submit: { inputs: [] } }] },
-      { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
       { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
       { match: 'Checks failed on PR', do: [{ commit: { file: 'draft-{taskn}.md', text: 'draft {taskn}, fixed\n', message: 'Fix the test' } }, { submit: { inputs: [] } }] },
       { match: 'now conflicts with main', do: [{ rebaseOnto: 'main' }, { submit: { inputs: [], rebaseOf: '{rebase-of}' } }] },
       { match: 'merged as', do: [{ say: 'stopping' }] },
-    ],
-    reviewer: [
-      { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] },
-      ...[1, 2, 3].map(() => ({ match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Reviewed; nothing actionable.' } }] })),
     ],
   });
   const one = basicInitiative(e, { profileDir: prof });
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Second task');
   const two = 'demo.2';
   e.cb('config', 'set', 'pr-poll', '0');
-  e.cb('delivery', 'on', 'demo');
-  for (const t of [one, two]) {
-    e.cb('plan', t, '--template', 'fakepair');
-    e.cb('start', t);
-  }
+  const [s1, s2] = [one, two].map((t, i) => {
+    const s = seededConverged(e, { task: t, files: [{ file: `draft-${i + 1}.md`, text: `draft ${i + 1}\n`, message: `Draft ${i + 1}` }], prBody: true });
+    s.start('author');
+    return s;
+  }) as [Seeded, Seeded];
   await e.tickUntil('both PR-body questions', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length === 2);
   // Approved one at a time, so that demo.1's PR is #1 and demo.2's is #2.
   for (const t of [one, two]) {
@@ -52,12 +52,18 @@ async function twoOpenPrs(e: Env): Promise<{ gh: ReturnType<typeof fakeGh>; one:
   }
   await e.tickUntil('both PRs polled', () => rows(e, 'SELECT 1 FROM prs WHERE head_oid IS NOT NULL').length === 2);
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'push'").length, 0, 'no author is asked to push');
-  return { gh, one, two };
+  return { gh, one, two, s1, s2 };
+}
+
+/** Waits for the author's submission number n to be taken in, then signs the reviewer's converging round on it. */
+async function reviewSubmission(e: Env, s: Seeded, n: number, what: string): Promise<void> {
+  await e.tickUntil(what, () => rows(e, 'SELECT 1 FROM submissions WHERE task_id = ?', s.task).length >= n);
+  s.review('converged', 'Reviewed; nothing actionable.');
 }
 
 test('failing checks prompt once per head; review activity goes to the developer of that client only', async (t) => {
   const e = setup(t);
-  const { gh, one } = await twoOpenPrs(e);
+  const { gh, one, s1 } = await twoOpenPrs(e);
   const head = e.git('rev-parse', 'refs/remotes/origin/feat/demo');
   gh.pr(1, { head: '@refs/remotes/origin/feat/demo', checks: 'failing', failingOn: head });
   await e.tickUntil('the checks prompt sent', () => sent(e, one, 'checks').length === 1);
@@ -70,6 +76,7 @@ test('failing checks prompt once per head; review activity goes to the developer
   assert.match(checks, /gh run view 4242 --repo acme\/demo --log-failed/);
   assert.match(checks, /callboard submit --task demo\.1 --revision HEAD/);
   // The fix is reviewed, and Callboard pushes it: the push is noticed at once, and the new head passes.
+  await reviewSubmission(e, s1, 2, 'the fix submitted');
   await e.tickUntil('the fix pushed and seen', () => e.git('rev-parse', 'refs/remotes/origin/feat/demo') !== head
     && rows(e, 'SELECT 1 FROM prs WHERE task_id = ? AND head_oid != ?', one, head).length === 1);
   assert.match(e.cb('status'), /PR\s+PR #1 open · checks passing/);
@@ -91,7 +98,7 @@ test('failing checks prompt once per head; review activity goes to the developer
 
 test('a merge tells its author to stop and asks the developer to close; the other PR that now conflicts is rebased and compared', async (t) => {
   const e = setup(t);
-  const { gh, one, two } = await twoOpenPrs(e);
+  const { gh, one, two, s2 } = await twoOpenPrs(e);
   const old = e.git('rev-parse', 'refs/remotes/origin/feat/two');
   e.git('merge', '-q', '--no-ff', '-m', 'Merge feat/demo', 'feat/demo');
   gh.pr(1, { state: 'MERGED', head: '@refs/remotes/origin/feat/demo', mergeCommit: e.git('rev-parse', 'main') });
@@ -111,6 +118,7 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   assert.match(rebase, new RegExp(`callboard submit --task demo\\.2 --revision HEAD --rebase-of ${old}`));
 
   // The rebased branch is reviewed as a rebase; it would need a force push, so Callboard gives the developer the command.
+  await reviewSubmission(e, s2, 2, 'the rebase submitted');
   await e.tickUntil('the [publish] item for demo.2', () => /\[publish\][^\n]*demo\.2/.test(e.cb('attention')));
   const review = rows<{ prompt: string }>(e, "SELECT h.prompt FROM handoffs h JOIN submissions s ON h.trigger_key = 'submission:' || s.id WHERE s.rebase_of = ?", old)[0]!.prompt;
   assert.match(review, new RegExp(`This revision is a rebase: the author rebased the branch, which was at ${old}, onto main`));

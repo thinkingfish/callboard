@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, setup, typeInto, type Env } from './helpers.ts';
+import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, seededConverged, seededPair, setup, typeInto, type Env, type Seeded } from './helpers.ts';
 
 const BRIEFING = [
   '## Why it exists', 'The developer asked for {task}. [author]',
@@ -30,17 +30,14 @@ const brief = (gate?: string) => [
   { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
 ];
 
+/** The author's script once its task converged: the tasks here converge seeded (seededConverged), so no reviewer runs unless a test starts one. */
 const author = (extra: unknown[] = []) => [
-  { match: 'You are the author', do: [{ commit: { file: 'draft.md', text: 'draft v1\n', message: 'Draft' } }, { submit: { inputs: [] } }] },
   { match: "The developer's advisor", do: [{ cb: ['advisor', 'answer', '--task', '{task}', '--question', '{aq}', 'Three tries matched the old client.'] }] },
   ...extra,
 ];
 
 function profile(e: Env, advisor: unknown[], authorRules: unknown[] = author()): string {
-  const prof = e.profile('acme', {
-    author: authorRules as never,
-    reviewer: [{ match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }],
-  });
+  const prof = e.profile('acme', { author: authorRules as never });
   writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify(advisor));
   writeFileSync(join(prof, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
   return prof;
@@ -51,8 +48,14 @@ function twoTasks(e: Env, prof: string): [string, string] {
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Second task', '--brief', 'Write the second draft.');
   e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
   e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('delivery', 'on', 'demo');
   return [one, 'demo.2'];
+}
+
+/** The task converged with no session (seededConverged), and its author's session started for the advisor's questions and the prompts after. */
+function converged(e: Env, task: string): Seeded {
+  const s = seededConverged(e, { task });
+  s.start('author');
+  return s;
 }
 
 const briefing = (e: Env, task: string) => rows<{ id: number; status: string; advisor: string | null }>(e, 'SELECT id, status, advisor FROM briefings WHERE task_id = ? ORDER BY id DESC LIMIT 1', task)[0];
@@ -68,14 +71,14 @@ test('two briefings run in two advisor sessions at once; one waiting on a held a
     { match: 'You are briefing the developer on Callboard task demo\\.2 ', do: brief() },
   ]);
   const [one, two] = twoTasks(e, prof);
-  e.cb('plan', one, '--template', 'fakepair');
-  e.cb('start', one);
-  // The developer types into demo.1's author once it has submitted: Callboard then holds what it would type there, the advisor's question too.
-  await e.tickUntil("demo.1's author submitted", () => agentDid(prof, 'submitted', { role: 'author' }) > 0);
+  // The developer types into demo.1's author before its review converges: Callboard then holds what it would type there, the advisor's question too.
+  const s1 = seededPair(e, one);
+  s1.start('author');
+  await e.tickUntil("demo.1's author through its first turn", () => agentDid(prof, 'turn-end', { role: 'author' }) > 0);
   typeInto(e, refOf(e, `${one}.author`), 'looking at something');
   await e.tickUntil('the typed hold on the author', () => rows(e, 'SELECT 1 FROM participants WHERE id = ? AND typed_at IS NOT NULL', `${one}.author`).length > 0);
-  e.cb('plan', two, '--template', 'fakepair');
-  e.cb('start', two);
+  s1.converge();
+  converged(e, two);
 
   await e.tickUntil("demo.2's PR-body prompt sent while demo.1's briefing waits", () => prBody(e, two)?.status === 'sent');
   assert.equal(briefing(e, one)!.status, 'briefing');
@@ -117,9 +120,7 @@ test('your question about a briefing goes to the session that wrote it, which as
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
   e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('start', task);
+  converged(e, task);
   await e.tickUntil('the briefing written and its turn over', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written' AND done_at IS NOT NULL").length > 0);
 
   assert.match(e.cb('advisor', 'consult', `briefing:${task}`, 'Why three tries and not five?'), /^C1 asked about briefing:demo\.1\. Callboard gives it to the advisor session for it, or starts one/);
@@ -174,9 +175,7 @@ test('an edited PR body is checked before the approval goes: findings hold it, a
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
   e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('start', task);
+  converged(e, task);
   await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body'").length > 0);
 
   const mine = join(e.home, '..', 'mine.md');
@@ -218,9 +217,7 @@ test('with nothing found, the approval of an edited body goes to the author at o
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
   e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('start', task);
+  converged(e, task);
   await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body'").length > 0);
   const mine = join(e.home, '..', 'mine.md');
   writeFileSync(mine, `${BODY}\nOne test covers it.\n`);
@@ -249,9 +246,11 @@ test('with every advisor session busy, waiting work is flagged at once; freeing 
   e.cb('pref', 'set', '--client', 'acme', 'advisor.max-sessions', '1');
   // Advisor sessions are not counted toward resources.max-sessions: the author and reviewer fill it, and the advisor still starts.
   e.cb('pref', 'set', '--client', 'acme', 'resources.max-sessions', '2');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('start', task);
+  const s = seededPair(e, task);
+  s.start();
+  await e.tickUntil('the author and reviewer running', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length === 2);
+  s.converge();
+  assert.equal(rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length, 2, 'both slots taken when the briefing comes due');
   await e.tickUntil('the briefing in progress', () => briefing(e, task)?.status === 'briefing' && rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor' AND status = 'confirmed'").length > 0);
 
   e.cb('idea', 'add', 'Keep ideas in a table', '--client', 'acme');
@@ -340,9 +339,8 @@ test('an advisor session that exits by itself is free: the briefing it was writi
   e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
   // Standby off, as in the rest of this file: a session on standby would take the slot that exited.
   e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('start', task);
+  // Nothing here goes to the author or the reviewer: neither session starts.
+  seededConverged(e, { task });
   await e.tickUntil('the advisor busy on the briefing', () => agentDid(prof, 'waiting', { role: 'advisor' }) > 0
     && rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor' AND status = 'confirmed'").length > 0);
   const first = refOf(e, 'advisor-acme.advisor');

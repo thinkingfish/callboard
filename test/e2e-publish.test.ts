@@ -7,18 +7,38 @@
 // later push does not hide; a private name in an approved body held back; a
 // PR-body question that waits for its review to converge, so it never holds
 // a newer one; and a branch with no commits, whose decision fits only the
-// round it was asked for. Fake harness, fake gh, and a bare origin.
+// round it was asked for. Fake gh and a bare origin. Every task but the
+// parked one converges seeded (seededConverged), with no session, and the
+// test makes the author's and reviewer's later moves; the parked one runs
+// the exchange in tmux end to end, with the fake harness.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { agentDid, basicInitiative, fakeGh, rows, setup, waitFor, type Env, type FakeGh } from './helpers.ts';
+import { basicInitiative, fakeGh, rows, seededConverged, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 const converged = (body = 'Nothing actionable.') => [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body } }];
 
-/** A pair task whose author drafts and asks for its PR body at convergence, and does nothing more. */
-function pairTask(e: Env, extra: { author?: unknown[]; reviewer?: unknown[] } = {}): { task: string; gh: FakeGh; prof: string } {
+/**
+ * A pair task converged with its PR-body question open, seeded with no
+ * session (seededConverged): the author committed draft.md (or files) and
+ * submitted, the reviewer converged, and the author asked for the PR body as
+ * prompted. before runs once fakeGh is set up and before the task converges;
+ * author gives the author's session its script, for a test that starts it.
+ */
+function pairTask(e: Env, opts: { author?: unknown[]; files?: { file: string; text: string; message?: string }[]; before?: (gh: FakeGh) => void } = {}): { task: string; gh: FakeGh; s: Seeded } {
+  const gh = fakeGh(e);
+  const prof = e.profile('acme', { author: [...(opts.author ?? []), ...[1, 2, 3].map(() => ({ match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] }))] });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('config', 'set', 'pr-poll', '0');
+  opts.before?.(gh);
+  const s = seededConverged(e, { task, files: opts.files, prBody: true });
+  return { task, gh, s };
+}
+
+/** The same task brought there by a fake author and reviewer in tmux: the exchange end to end. */
+function exchangeTask(e: Env, extra: { author?: unknown[]; reviewer?: unknown[] } = {}): { task: string; gh: FakeGh; prof: string } {
   const gh = fakeGh(e);
   const prof = e.profile('acme', {
     author: [
@@ -50,17 +70,11 @@ const openQuestion = (e: Env) => rows<{ id: number; status: string; commit_sha: 
 const authorWorktree = (e: Env, task: string) => rows<{ worktree: string }>(e, "SELECT worktree FROM participants WHERE id = ?", `${task}.author`)[0]!.worktree;
 const asAuthor = (task: string) => ({ CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task, CALLBOARD_LAUNCH: '1' });
 
-/** Commits in the author's worktree and submits it, as the author would. */
-function submitAsAuthor(e: Env, task: string, file: string, text: string, opts: { resetTo?: string } = {}): string {
-  const wt = authorWorktree(e, task);
-  const git = (...a: string[]) => execFileSync('git', a, { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  if (opts.resetTo) git('reset', '-q', '--soft', opts.resetTo);
-  writeFileSync(join(wt, file), text);
-  git('add', file);
-  git('-c', 'user.email=a@example.invalid', '-c', 'user.name=A', 'commit', '-qm', `Change ${file}`);
-  const r = e.cbRaw(asAuthor(task), 'submit', '--task', task, '--revision', git('rev-parse', 'HEAD'));
-  assert.equal(r.status, 0, r.out);
-  return git('rev-parse', 'HEAD');
+/** Commits in the author's worktree and submits it, as the author would; the reviewer's round is the test's to sign (s.review). */
+function submitAsAuthor(s: Seeded, file: string, text: string, opts: { resetTo?: string } = {}): string {
+  if (opts.resetTo) execFileSync('git', ['reset', '-q', '--soft', opts.resetTo], { cwd: s.worktree, stdio: 'ignore' });
+  s.commit(file, text);
+  return s.submit();
 }
 
 test('a failed push and a failed gh pr create go to the developer with the command to run by hand; Callboard tries again only when asked, and never forces', async (t) => {
@@ -102,14 +116,15 @@ test('a failed push and a failed gh pr create go to the developer with the comma
 
 test('a rebased branch is never force-pushed: the developer gets the command, and once it is pushed by hand the item goes', async (t) => {
   const e = setup(t);
-  const { task, gh } = pairTask(e);
+  const { task, gh, s } = pairTask(e);
   await e.tickUntil('the PR-body question', () => openQuestion(e));
   e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
   await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
   const old = onOrigin(gh, 'feat/demo')!;
 
   // The author rewrites the branch (as a rebase does) and its review converges.
-  const rebased = submitAsAuthor(e, task, 'draft.md', 'draft v1, rebased\n', { resetTo: 'main' });
+  const rebased = submitAsAuthor(s, 'draft.md', 'draft v1, rebased\n', { resetTo: 'main' });
+  s.review('converged');
   await e.tickUntil('the push refused', () => /\[publish\]/.test(e.cb('attention')));
   const att = e.cb('attention');
   assert.match(att, new RegExp(`does not descend from ${old.slice(0, 10)}, the head of feat/demo on origin \\(the branch was rebased, or someone else pushed to it\\); Callboard never force-pushes`));
@@ -132,15 +147,12 @@ test('a body edited on GitHub is shown against the approved one, then restored o
   e.git('add', '.');
   e.git('commit', '-qm', 'journal');
   const entry = 'docs/journal/2026-12-02-demo.md';
-  const { task, gh } = pairTask(e, {
-    author: [
-      { match: 'close the engineering journal entry', do: [{ say: 'later' }] },
-      { match: 'You are the author', do: [
-        { commit: { file: entry, text: '---\nstatus: open\nopened: 2026-12-02\n---\n# Demo entry\n', message: 'Open the entry' } },
-        { submit: { inputs: [] } },
-      ] },
-    ],
+  const { task, gh, s } = pairTask(e, {
+    author: [{ match: 'close the engineering journal entry', do: [{ say: 'later' }] }],
+    files: [{ file: entry, text: '---\nstatus: open\nopened: 2026-12-02\n---\n# Demo entry\n', message: 'Open the entry' }],
   });
+  // The answer to the author's next question is delivered to its session.
+  s.start('author');
   await e.tickUntil('the PR-body question', () => openQuestion(e));
   e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
   await e.tickUntil('the PR opened and polled', () => rows(e, 'SELECT 1 FROM prs WHERE body IS NOT NULL').length === 1);
@@ -197,7 +209,7 @@ test('a parked task gets its PR opened on approval with no session started; the 
     match: 'The developer is parking task[\\s\\S]*callboard handoff-note --task \\S+ --file - <<',
     do: [{ cb: ['handoff-note', '--task', '{task}', '--file', '-'], input: `NOTE-${who}: waiting on the PR body\n` }],
   });
-  const { task, gh } = pairTask(e, { author: [note('author')], reviewer: [note('reviewer')] });
+  const { task, gh } = exchangeTask(e, { author: [note('author')], reviewer: [note('reviewer')] });
   await e.tickUntil('the PR-body question', () => openQuestion(e));
   await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
   e.cb('park', task, '--reason', 'waiting on the body');
@@ -217,22 +229,27 @@ test('a parked task gets its PR opened on approval with no session started; the 
 
 test('a PR-body question waits while a newer revision is under review, never holds that review, and is raised again for the commit that converged', async (t) => {
   const e = setup(t);
-  const { task } = pairTask(e);
+  const { task, s } = pairTask(e);
   const first = await e.tickUntil('the PR-body question', () => openQuestion(e));
   assert.equal(first.commit_sha, e.git('rev-parse', 'feat/demo'));
   assert.match(e.cb('attention'), /\[decision\]/);
 
   // The author submits again before the developer answers: the review goes ahead, and the question waits.
-  const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
+  const next = submitAsAuthor(s, 'draft.md', 'draft v2\n');
   await e.tickUntil('the question waiting', () => rows(e, "SELECT 1 FROM questions WHERE id = ? AND status = 'waiting'", first.id).length);
   assert.doesNotMatch(e.cb('attention'), /\[decision\]/);
   assert.match(e.cbRaw({}, 'answer', `Q${first.id}`, 'open it').out, /Q1 waits: the review of demo\.1's latest revision has not converged, so its PR body is not before you yet/);
+  // The review of the new revision goes to the reviewer, held only because no reviewer session runs here (seeded), not for the question.
+  const sub = rows<{ id: number }>(e, 'SELECT id FROM submissions WHERE task_id = ? AND commit_sha = ?', task, next)[0]!.id;
+  assert.deepEqual(rows<{ to_participant: string; status: string; hold_reason: string }>(e, 'SELECT to_participant, status, hold_reason FROM handoffs WHERE trigger_key = ?', `submission:${sub}`).map((h) => ({ ...h })),
+    [{ to_participant: `${task}.reviewer`, status: 'pending', hold_reason: 'waiting: fake-reviewer is planned' }], 'the review of the new revision is not held for the question');
+  s.review('converged');
   await e.tickUntil('the new review converged and the question raised again', () => openQuestion(e)?.commit_sha === next);
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind IN ('re-review', 'first-review') AND hold_reason LIKE 'paused%'").length, 0, 'no review was paused on it');
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 1, 'the author is not asked for a body again');
 
   // A body asked for while a review is under way waits for it; a newer one replaces it.
-  submitAsAuthor(e, task, 'draft.md', 'draft v3\n');
+  submitAsAuthor(s, 'draft.md', 'draft v3\n');
   const file = join(e.dir, 'body.md');
   writeFileSync(file, '## Summary\n\nv3\n');
   for (const title of ['One', 'Two']) assert.equal(e.cbRaw(asAuthor(task), 'ask', '--task', task, '--kind', 'pr-body', '--title', title, '--file', file, 'Again?').status, 0);
@@ -244,14 +261,15 @@ test('a PR-body question waits while a newer revision is under review, never hol
 
 test('a failed gh pr create stays before the developer after a later push; on retry the PR opens only if origin still has the converged commit', async (t) => {
   const e = setup(t);
-  const { task, gh } = pairTask(e);
+  const { task, gh, s } = pairTask(e);
   await e.tickUntil('the PR-body question', () => openQuestion(e));
   gh.failCreate('HTTP 502: Bad Gateway');
   e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
   await e.tickUntil('the PR refused', () => /could not open the PR/.test(e.cb('attention')));
 
   // A later revision converges and is pushed: the failure to open the PR is still the developer's to see.
-  const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
+  const next = submitAsAuthor(s, 'draft.md', 'draft v2\n');
+  s.review('converged');
   await e.tickUntil('the new commit pushed', () => onOrigin(gh, 'feat/demo') === next);
   assert.match(e.cb('attention'), /\[publish\][^\n]*\n {3}Callboard could not open the PR for feat\/demo with the body you approved in Q1: HTTP 502: Bad Gateway\./);
 
@@ -316,7 +334,7 @@ test('origin pushing to another repository than the one Callboard checks is refu
 
 test('every push goes only where Callboard checks: the push before opening the PR too, and every push URL of origin; a credential in a URL is never shown or kept', async (t) => {
   const e = setup(t);
-  const { task, gh } = pairTask(e);
+  const { task, gh, s } = pairTask(e);
   await e.tickUntil('the PR-body question', () => openQuestion(e));
   const commit = e.git('rev-parse', 'feat/demo');
   gh.failCreate('HTTP 502: Bad Gateway');
@@ -336,7 +354,8 @@ test('every push goes only where Callboard checks: the push before opening the P
   assert.equal(gh.calls().filter((c) => c.startsWith('pr create')).length, creates, 'gh pr create was not run');
 
   // A later revision converges: its push is refused too, so it reaches neither the mirror nor origin.
-  const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
+  const next = submitAsAuthor(s, 'draft.md', 'draft v2\n');
+  s.review('converged');
   await e.tickUntil('the push refused', () => e.cb('attention').includes(`could not push ${next.slice(0, 10)}`));
   assert.equal(onOrigin(gh, 'feat/demo'), commit, 'nothing pushed');
   for (const [what, text] of [['attention', e.cb('attention')], ['publishes', JSON.stringify(rows(e, 'SELECT * FROM publishes'))], ['events', JSON.stringify(rows(e, 'SELECT * FROM events'))]]) {
@@ -346,9 +365,13 @@ test('every push goes only where Callboard checks: the push before opening the P
 
 test('a commit cleared for a private origin is checked again once origin is a public repository, and its push is held', async (t) => {
   const e = setup(t);
-  const { gh } = pairTask(e, { author: [{ match: 'You are the author', do: [{ commit: { file: 'notes.md', text: 'Zanzibar\n', message: 'Notes' } }, { submit: { inputs: [] } }] }] });
-  gh.visibility('PRIVATE', 'acme/demo');
-  e.cb('pref', 'set', 'privacy.names', 'Zanzibar');
+  const { gh } = pairTask(e, {
+    files: [{ file: 'notes.md', text: 'Zanzibar\n', message: 'Notes' }],
+    before: (g) => {
+      g.visibility('PRIVATE', 'acme/demo');
+      e.cb('pref', 'set', 'privacy.names', 'Zanzibar');
+    },
+  });
   await e.tickUntil('the PR-body question', () => openQuestion(e));
   const commit = e.git('rev-parse', 'feat/demo');
   assert.deepEqual(rows<{ hits_json: string; visibility: string }>(e, 'SELECT hits_json, visibility FROM private_checks WHERE commit_sha = ?', commit).map((r) => ({ ...r })), [{ hits_json: '[]', visibility: 'private' }]);
@@ -363,7 +386,7 @@ test('a commit cleared for a private origin is checked again once origin is a pu
 
 test("a newly approved body is checked for private names against the PR's repository, wherever origin points now", async (t) => {
   const e = setup(t);
-  const { task, gh } = pairTask(e);
+  const { task, gh, s } = pairTask(e);
   await e.tickUntil('the PR-body question', () => openQuestion(e));
   e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
   await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
@@ -398,7 +421,8 @@ test("a newly approved body is checked for private names against the PR's reposi
   execFileSync('git', ['init', '-q', '--bare', secret], { stdio: 'ignore' });
   e.git('config', `url.${secret}.pushInsteadOf`, 'https://github.com/acme/secret.git');
   const pushedBefore = onOrigin(gh, 'feat/demo');
-  const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
+  const next = submitAsAuthor(s, 'draft.md', 'draft v2\n');
+  s.review('converged');
   await e.tickUntil('the push refused', () => e.cb('attention').includes(`could not push ${next.slice(0, 10)}`));
   assert.match(e.cb('attention'), /origin is acme\/secret now, but PR #7 is on acme\/demo, so pushing there would not update the PR\. To publish from Callboard, point origin back at the PR's repository \(git remote set-url origin https:\/\/github\.com\/acme\/demo\.git\), or push by hand/);
   assert.equal(onOrigin(gh, 'feat/demo'), pushedBefore, "the PR's repository is unchanged");
@@ -436,7 +460,7 @@ test("a push to a path on this machine counts only when GitHub has the commit; u
 
 test('with the PR open, a commit pushed by hand to a path on this machine counts only once the PR has it, even after origin pushes to GitHub again', async (t) => {
   const e = setup(t);
-  const { task, gh } = pairTask(e);
+  const { task, gh, s } = pairTask(e);
   await e.tickUntil('the PR-body question', () => openQuestion(e));
   e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
   await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
@@ -446,9 +470,10 @@ test('with the PR open, a commit pushed by hand to a path on this machine counts
   execFileSync('git', ['init', '-q', '--bare', mirror], { stdio: 'ignore' });
   e.git('config', 'remote.origin.pushurl', mirror);
   gh.githubAt(gh.remote);
-  const next = submitAsAuthor(e, task, 'draft.md', 'draft v2\n');
+  const next = submitAsAuthor(s, 'draft.md', 'draft v2\n');
   execFileSync('git', ['push', '-q', 'origin', `${next}:refs/heads/feat/demo`], { cwd: e.repo, stdio: 'ignore' });
   assert.equal(e.git('rev-parse', 'refs/remotes/origin/feat/demo'), next);
+  s.review('converged');
   await e.tickUntil('the push reported', () => e.cb('attention').includes(`could not push ${next.slice(0, 10)}`));
   assert.match(e.cb('attention'), new RegExp(`but feat/demo on acme/demo is at ${first!.slice(0, 10)}, so GitHub does not have the converged commit`));
   assert.equal(onOrigin(gh, 'feat/demo'), first, "GitHub's branch, and so PR #7, is unchanged");
@@ -502,28 +527,24 @@ test('an approved body that holds a name marked private since is not published; 
   assert.deepEqual(gh.calls().filter((c) => /^pr (create|edit)/.test(c)), []);
 });
 
-/** A pair task whose author submits its branch as it was created, with no commits beyond main. */
-function emptyTask(e: Env, author: unknown[] = []): { task: string; gh: FakeGh } {
+/** A pair task whose author submits its branch as it was created, with no commits beyond main: seeded, with nothing submitted yet (seededPair). */
+function emptyTask(e: Env): { task: string; gh: FakeGh; s: Seeded } {
   const gh = fakeGh(e);
-  const prof = e.profile('acme', {
-    author: [
-      ...author,
-      { match: 'You are the author', do: [{ submit: { inputs: [] } }] },
-      { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
-    ],
-    reviewer: [1, 2, 3].map(() => ({ match: 'Review request|answered in round', do: converged('The artifact is done; nothing to review in the branch.') })),
-  });
-  const task = basicInitiative(e, { profileDir: prof });
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
-  e.cb('plan', task, '--template', 'fakepair');
-  e.cb('delivery', 'on', 'demo');
-  e.cb('start', task);
-  return { task, gh };
+  return { task, gh, s: seededPair(e, task) };
+}
+
+/** The author submits the branch as it is, and the reviewer converges on it. */
+function submitEmpty(s: Seeded): void {
+  s.submit();
+  s.review('converged', 'The artifact is done; nothing to review in the branch.');
 }
 
 test('a converged branch with no commits gets one decision, close with no PR, never a PR-body question; closing it touches no GitHub', async (t) => {
   const e = setup(t);
-  const { task, gh } = emptyTask(e);
+  const { task, gh, s } = emptyTask(e);
+  submitEmpty(s);
   const [qn] = await e.tickUntil('the no-PR decision', () => {
     const r = rows<{ id: number; kind: string; text: string; raised_by: string }>(e, "SELECT id, kind, text, raised_by FROM questions WHERE status = 'open'");
     return r.length ? r : null;
@@ -537,10 +558,7 @@ test('a converged branch with no commits gets one decision, close with no PR, ne
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 0, 'no PR body is asked for');
   assert.equal(rows(e, "SELECT 1 FROM questions").length, 1, 'one decision, raised once');
 
-  // The answer closes the task only once its sessions are at rest: the
-  // reviewer signs the round that converges and then ends its turn.
-  const reviewer = rows<{ profile: string }>(e, 'SELECT profile FROM participants WHERE id = ?', `${task}.reviewer`)[0]!.profile;
-  await waitFor('the reviewer to end its converging turn', () => agentDid(reviewer, 'turn-end', { role: 'reviewer', detail: 'Review request|answered in round' }) >= 1, { env: e });
+  // No session ran (seeded), so the answer closes the task at once.
   const closed = e.cb('answer', 'Q1', 'close it');
   assert.match(closed, /demo\.1 closed as converged \(round 1 acknowledged\): no PR: feat\/demo has no commits beyond main/);
   assert.match(rows<{ close_reason: string }>(e, 'SELECT close_reason FROM tasks WHERE id = ?', task)[0]!.close_reason, /^no PR: feat\/demo has no commits beyond main/);
@@ -553,9 +571,14 @@ test('a converged branch with no commits gets one decision, close with no PR, ne
 test('a PR body asked before the review converged waits, and a convergence with no commits withdraws it; nothing is pushed', async (t) => {
   const e = setup(t);
   const body = join(e.dir, 'early.md');
-  const { task, gh } = emptyTask(e, [{ match: 'You are the author', do: [{ askDoc: { file: body, text: '## Summary\n\nEarly.\n', question: 'PR body ready early' } }, { submit: { inputs: [] } }] }]);
+  const { task, gh, s } = emptyTask(e);
+  // The author asks for its PR body first, then submits.
+  writeFileSync(body, '## Summary\n\nEarly.\n');
+  assert.equal(e.cbAt(s.worktree, 'ask', '--task', task, '--kind', 'pr-body', '--title', 'Change feat/demo', '--file', body, 'PR body ready early', '--as', 'fake-author').status, 0);
+  s.submit();
   await e.tickUntil('the early question waiting', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'waiting'").length);
   assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 waits/);
+  s.review('converged', 'The artifact is done; nothing to review in the branch.');
   await e.tickUntil('the no-PR decision', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr' AND status = 'open'").length);
   assert.deepEqual(rows<{ status: string }>(e, "SELECT status FROM questions WHERE kind = 'pr-body'").map((r) => r.status), ['withdrawn']);
   assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 withdrawn: feat\/demo has no commits beyond main, so there is no PR to open; you decide its close instead/);
@@ -567,17 +590,20 @@ test('a PR body asked before the review converged waits, and a convergence with 
 
 test('a no-PR decision fits only its round: a newer submission withdraws it, and its answer then closes nothing; a review again at the same commit asks again', async (t) => {
   const e = setup(t);
-  const { task } = emptyTask(e, [{ match: 'sent task demo\\.1 back', do: [{ submit: { inputs: [] } }] }]);
+  const { task, s } = emptyTask(e);
+  submitEmpty(s);
   await e.tickUntil('the no-PR decision', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr' AND status = 'open'").length);
   assert.deepEqual(rows<{ round: number }>(e, "SELECT round FROM questions WHERE id = 1").map((r) => r.round), [1]);
 
   // Sent back with nothing to change, the author submits the same commit; its review converges again: a fresh decision.
   e.cb('answer', 'Q1', 'Check the artifact once more');
+  e.cb('tick');
+  submitEmpty(s);
   await e.tickUntil('a second decision, for round 2', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr' AND status = 'open' AND round = 2").length);
   const second = rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'no-pr' AND status = 'open'")[0]!.id;
 
   // Before the developer answers, the author commits and submits: the decision no longer fits, and goes.
-  submitAsAuthor(e, task, 'draft.md', 'draft\n');
+  submitAsAuthor(s, 'draft.md', 'draft\n');
   await e.tickUntil('the decision withdrawn', () => rows(e, "SELECT 1 FROM questions WHERE id = ? AND status = 'withdrawn'", second).length);
   const r = e.cbRaw({}, 'answer', `Q${second}`, 'close it');
   assert.equal(r.status, 2);
@@ -587,9 +613,16 @@ test('a no-PR decision fits only its round: a newer submission withdraws it, and
 
 test('a branch with no commits sent back returns to the normal path once it has commits', async (t) => {
   const e = setup(t);
-  const { task } = emptyTask(e, [{ match: 'sent task demo\\.1 back', do: [{ commit: { file: 'draft.md', text: 'draft\n', message: 'Draft' } }, { submit: { inputs: [] } }] }]);
+  const { task, s } = emptyTask(e);
+  submitEmpty(s);
   await e.tickUntil('the no-PR decision', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr' AND status = 'open'").length);
   e.cb('answer', 'Q1', 'I expected the draft in the repository');
+  // The author commits the draft and submits; its review converges, and the author asks for the PR body as prompted.
+  e.cb('tick');
+  s.commit('draft.md', 'draft\n', 'Draft');
+  s.submit();
+  s.review('converged');
+  s.askPrBody();
   await e.tickUntil('the PR-body question after the commits converged', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length);
   const back = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer'")[0]!.prompt;
   assert.match(back, /The developer sent task demo\.1 back: feat\/demo has no commits beyond main, and they expected some\.\nTheir words: I expected the draft in the repository\n/);
