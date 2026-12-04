@@ -562,22 +562,23 @@ export interface Waiter {
 /**
  * The Callboard session this run was started from: a session Callboard
  * launched carries its task, its home's identity (CALLBOARD_HOME_ID, never a
- * path), and its participant in the environment. Null for a run started by
- * hand, or from a session launched before homes had an identity. A request
- * for a task's next run moves only a run whose session is the task's.
+ * path), and its participant in the environment. A session launched
+ * before homes had an identity carries its task but no CALLBOARD_HOME_ID:
+ * its home is then null, unknown, which is not a run started by hand. Null
+ * only for a run started by hand. A request for a task's next run moves
+ * only a run whose session is the task's, of the request's home.
  */
 export function runSession(env: NodeJS.ProcessEnv = process.env): RunSession | null {
   const task = env['CALLBOARD_TASK'];
-  const home = env['CALLBOARD_HOME_ID'];
-  return task && home ? { task, home, participant: env['CALLBOARD_PARTICIPANT'] || null } : null;
+  return task ? { task, home: env['CALLBOARD_HOME_ID'] || null, participant: env['CALLBOARD_PARTICIPANT'] || null } : null;
 }
 
 /** A ticket's session, when it names a task and a home. */
 function sessionOf(v: unknown): RunSession | null {
   if (!v || typeof v !== 'object') return null;
   const x = v as Record<string, unknown>;
-  if (typeof x['task'] !== 'string' || !x['task'] || typeof x['home'] !== 'string' || !x['home']) return null;
-  return { task: x['task'], home: x['home'], participant: typeof x['participant'] === 'string' ? x['participant'] : null };
+  if (typeof x['task'] !== 'string' || !x['task']) return null;
+  return { task: x['task'], home: typeof x['home'] === 'string' && x['home'] ? x['home'] : null, participant: typeof x['participant'] === 'string' ? x['participant'] : null };
 }
 
 /**

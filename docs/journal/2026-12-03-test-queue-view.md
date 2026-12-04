@@ -229,9 +229,20 @@ identity of its own: a random UUID that `openDb` makes once in the
 launches as `CALLBOARD_HOME_ID`, in a lane or not, and the runner records
 it. Requests and sessions match on it alone, and paths play no part. The
 same database reached through a symlink has the same identity, and a
-symlink moved to another home reaches another identity. A session
-launched before this change has no `CALLBOARD_HOME_ID`, so its runs count
-as started by hand until it is relaunched.
+symlink moved to another home reaches another identity.
+
+### Review round 9
+
+The reviewer (round 9, at `7052920`) found that a session launched before
+the home identity existed, which carries `CALLBOARD_TASK` but no
+`CALLBOARD_HOME_ID`, was recorded as started by hand. Its run then went
+to the owner of the worktree it tested, so another client's session in a
+shared worktree could be shown as a local task's run and moved by that
+task's delegate. Such a session's runs now record the task with an
+unknown home. They belong to no task, are counted in a client's view as
+others', are the developer's alone to move, and take no task's request.
+Each session sheds this when it is relaunched. Only a run with no
+Callboard session at all is attributed by its worktree.
 
 ## Deferred or Reopen Items
 

@@ -3379,7 +3379,10 @@ task. A home is known by an identity made once in its database
 (`homeId` in `src/db.ts`, a random UUID in `settings`), never by a path:
 a symlink can name another home later, and a lane sees a layout of its
 own. Callboard gives it to every session it launches, in a lane or not,
-as `CALLBOARD_HOME_ID`. A run started by hand belongs to the task that owns its
+as `CALLBOARD_HOME_ID`. A session launched before homes had an identity
+names its task but not its home: its runs belong to no task and take no
+task's request until it is relaunched, since its task could be another
+home's. A run started by hand belongs to the task that owns its
 directory: of the tasks that used one worktree (reused on a later
 branch), an open one, then the latest. The waiting runs are numbered in
 queue order, and each says when it can start, as admission counts it (the same `placeOf`): next, once the

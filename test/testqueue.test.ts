@@ -12,7 +12,7 @@ import { homeId, openDb, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
 import { FIRST_TTL_MS, ORDER_FORMAT, arrivedBefore, firstFor, inOrder, parseRequest, placeOf, requestsFor, taskKey, usualTook, waitForNew, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
 import { moveFirst, readQueueFiles, testQueueView, testsText, waitingRunTask } from '../src/testqueue.ts';
-import { announce, queue, type Waiter } from './admission.ts';
+import { announce, queue, runSession, type Waiter } from './admission.ts';
 import { tempDir } from './helpers.ts';
 
 const T0 = 1_000_000_000;
@@ -393,6 +393,26 @@ test('a run of another Callboard home\'s session is no task of this home: not sh
   assert.match(move('demo.1', 'developer'), /demo\.1's next test run goes to the head of the queue when it starts waiting/, 'demo.1 has no run waiting: the foreign one is not taken for it');
   assert.match(move(String(foreign), 'developer', { undo: true }), /was not moved first; nothing to undo/);
   assert.ok(existsSync(join(q, `callboard-test-first-${req.key}.json`)), 'its own home\'s request is not this home\'s to take back');
+});
+
+test('a session launched before homes had an identity is no task\'s: not shown as one, not a delegate\'s, and it takes no task\'s request', async (t) => {
+  // The runner's reading of its environment.
+  assert.equal(runSession({}), null, 'started by hand');
+  assert.deepEqual(runSession({ CALLBOARD_TASK: 'side.1', CALLBOARD_PARTICIPANT: 'side.1.author' }), { task: 'side.1', home: null, participant: 'side.1.author' }, 'a session, its home unknown');
+  assert.deepEqual(runSession({ CALLBOARD_TASK: 'side.1', CALLBOARD_PARTICIPANT: 'side.1.author', CALLBOARD_HOME_ID: 'h' }), { task: 'side.1', home: 'h', participant: 'side.1.author' });
+
+  const { q, db, author, ticket, view, move } = world(t);
+  assert.match(move('demo.1', 'developer'), /demo\.1's next test run goes to the head/);
+  const [foreign, own] = [pidOf(), pidOf()];
+  // In demo.1's author worktree: a session of another client's task, and one of demo.1's own, both launched before the upgrade.
+  await ticket(foreign, 200_000, { cwd: author, session: { task: 'side.1', home: null, participant: 'side.1.author' } });
+  await ticket(own, 100_000, { cwd: author, session: { task: 'demo.1', home: null, participant: 'demo.1.author' } });
+  const v = view();
+  assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.client, r.first]), [[foreign, null, null, null], [own, null, null, null]], 'neither is the worktree owner\'s, nor its session\'s: its home is not known');
+  assert.deepEqual(v.pending.map((p) => p.task), ['demo.1'], 'and neither takes demo.1\'s request');
+  const acme = view({ client: 'acme' });
+  assert.deepEqual([acme.runs, acme.others], [[], { running: 0, waiting: 2, quick: 0 }], 'demo.1\'s client counts them as others\'');
+  assert.deepEqual(waitingRunTask(db, foreign, q), { found: true, task: null }, 'so moving it is the developer\'s, never a delegate\'s');
 });
 
 test('a home is its database\'s identity, not a path: reached through a symlink it is the same home, and a symlink moved to another home takes nothing of the first', async (t) => {

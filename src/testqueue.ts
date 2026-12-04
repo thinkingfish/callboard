@@ -160,8 +160,7 @@ const sessionOf = (v: unknown): RunSession | null => {
   if (!v || typeof v !== 'object') return null;
   const x = v as Record<string, unknown>;
   const task = strOr(x['task']);
-  const home = strOr(x['home']);
-  return task && home ? { task, home, participant: strOr(x['participant']) } : null;
+  return task ? { task, home: strOr(x['home']), participant: strOr(x['participant']) } : null;
 };
 const movedOf = (v: unknown): Moved | null => {
   if (!v || typeof v !== 'object') return null;
@@ -291,7 +290,8 @@ export function worktreeTasks(db: DB): Map<string, RunTask> {
  * The task a run belongs to. A run started from a Callboard session
  * belongs to that session's task when the session is of this home (`home`,
  * homeId in src/db.ts) and the task is known here, and to no task of this
- * home otherwise: a session of another home sharing a worktree with
+ * home otherwise, nor when its session's home is unknown (one launched
+ * before homes had an identity, until it is relaunched): a session of another home sharing a worktree with
  * one of this home's tasks is not that task's, to show or to move. A run
  * started by hand belongs to the task that owns the worktree it tests
  * (`owners`, from worktreeTasks). So a worktree another task took over
@@ -301,7 +301,7 @@ export function worktreeTasks(db: DB): Map<string, RunTask> {
 export function runTask(db: DB, r: Pick<QueueRun, 'cwd' | 'session'>, owners: ReadonlyMap<string, RunTask>, home: string | null): RunTask | null {
   const s = r.session;
   if (s) {
-    if (s.home !== home) return null;
+    if (!s.home || s.home !== home) return null;
     const t = all<{ id: string; name: string | null; title: string; branch: string; client: string; closed_at: string | null }>(db,
       'SELECT t.id, t.name, t.title, t.branch, i.client, t.closed_at FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', s.task)[0];
     if (t) {

@@ -51,8 +51,13 @@ export interface FirstRequest {
 /** The Callboard session a run was started from, as its runner read it from CALLBOARD_TASK, CALLBOARD_HOME, and CALLBOARD_PARTICIPANT. */
 export interface RunSession {
   task: string;
-  /** Its Callboard home's identity (CALLBOARD_HOME_ID: homeId in src/db.ts), never a path, which can name another home later. */
-  home: string;
+  /**
+   * Its Callboard home's identity (CALLBOARD_HOME_ID: homeId in src/db.ts),
+   * never a path, which can name another home later. Null for a session
+   * launched before homes had one: its home is unknown, so its run is no
+   * home's task's, and takes no task's request.
+   */
+  home: string | null;
   participant: string | null;
 }
 
@@ -91,7 +96,7 @@ export function taskKey(home: string, task: string): string {
 }
 
 /** Whether a run was started from a session of this request's task. */
-const ofTask = (r: FirstRequest, w: Placed) => !!w.session && w.session.task === r.task && w.session.home === r.home;
+const ofTask = (r: FirstRequest, w: Placed) => !!w.session && w.session.task === r.task && !!r.home && w.session.home === r.home;
 
 /**
  * The requests in force that move each waiter first, the latest first. A
