@@ -3308,8 +3308,12 @@ the tests back on the default server, to compare. Each test's Callboard gets its
 memory files inside that directory. The fake agent ends its own tmux
 session when its test directory is gone, or after ten minutes. `npm test`
 runs `test/run.ts`, which first waits until the machine has room for the
-run (see Test admission below). It runs unit files `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
-(default 8) and end-to-end files `CALLBOARD_TEST_CONCURRENCY` at once
+run (see Test admission below). A file's name gives its tier:
+`test/e2e-*.test.ts` run sessions in tmux, `test/cli-*.test.ts` run
+Callboard commands against a home of their own but start no session
+(`setup` fails a test there that starts a tmux server), and the rest are
+unit files. It runs unit and CLI files together, `CALLBOARD_TEST_UNIT_CONCURRENCY` at once
+(default 8), then end-to-end files `CALLBOARD_TEST_CONCURRENCY` at once
 (default 4; at Node's default of 15 the load reached 50 on 16 cores and
 seven timing-dependent tests failed). It
 puts the run's files in a new `cb-run-*` directory under

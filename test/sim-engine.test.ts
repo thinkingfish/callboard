@@ -1,9 +1,9 @@
 // The deterministic simulator in npm test: the real engine and CLI against a
 // simulated runtime, harnesses, developer, clock, and gh (test/sim/). A run
-// is the same run every time. Seed 30 stays: of the 50 seeds from 0 to 54
-// run on 2026-12-04, none had every kind of event its run has (typed
+// is the same run every time. Seed 30 stays: of 50 seeds from 0 to 54 run
+// on 2026-12-04, no other had every kind of event its run has (typed
 // prompts, the PR flow, the advisor's standby, a session that left), and
-// none of those near it ran fewer events. This test has a file of its own,
+// the nearest ran more events. This test has a file of its own,
 // so its three runs go beside the rest. test/sim-scenarios.test.ts holds
 // the named scenarios and the regressions; test/sim-seeds-*.test.ts run a
 // fixed set of seeds; npm run sim -- --seeds N explores more.
