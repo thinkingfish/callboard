@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
 updated: 2026-12-04
+prs: [89]
+beta_skills: [pr-guide]
 ---
 
 # Tests in tiers by what they need
@@ -213,20 +215,55 @@ sim-engine at 64 s, sim-seeds at 62 s, and runner.test at 58 s
 
 ## Outcome
 
-Open until review. Criteria 1 and 2 hold: the guard checks the first on
-every run, and a script compared every moved test with main's. Criterion 3
-holds: the quick check took 8 to 17% less time with 66 more tests.
-Criterion 4 is not decided: the full runs' spread under the machine's load
-is larger than the change's estimated saving.
+Shipped on branch `test-tiers`, which merges it, in PR #89, at commit
+`2f03269` (review converged at round 15). The full `npm run check` passed
+on that commit, recorded through `callboard check`: 60 unit, 11 CLI, and 37
+end-to-end files, and the leftovers check. Against the criteria:
+
+1. Met: 66 tests run in the CLI tier, 64 of the 89 candidates and two that
+   main's console worker (#82) added, and the guard fails any CLI test that
+   starts a tmux server.
+2. Met: no existing test's assertions changed, as a script comparing every
+   moved test body with main's showed. The new tests are the runner's, the
+   guard's, and the one for `procLocks`.
+3. Met: the quick check took 8 to 17% less time with 66 more tests
+   (measured at `fea7f20`, before the review's changes).
+4. Not decided: the full runs' spread under the machine's load is larger
+   than the change's estimated saving.
+
+The PR also carries a fix to main's queue view, `procLocks` in
+`src/testqueue.ts` (review round 11, above), as a commit of its own
+(`3348d9e`).
 
 ## Deferred or Reopen Items
 
-- The files that §4.3 lists in the seeded-convergence task's files
-  (converged's notify tests, prwatch:125, followup:185) can move once that
-  task lands.
+- The tests that §4.3 lists in the seeded-convergence task's files
+  (converged's notify tests, prwatch:125, followup:185) can move to CLI
+  files now that it has landed (#85); proposed to the developer as an idea.
+- Ideas proposed to the developer from this task, both bugs seen in the
+  review's checks and not caused by this change: `callboard close` sometimes
+  reports a dead pane without its exit status (`e2e-close.test.ts:68`, once
+  in 16 recorded runs); and `test/waiting.test.ts`'s monitor and idle-after
+  tests fail under load, on main too (5 of 8 copies at once at worst).
 - Starting the longest files first needs a driver around `node:test`'s
   `run()` that keeps `npm test`'s pass-through of options and globs.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction**: asked to draft the PR body. The skill sets no word count,
+  but the developer asks for bodies under about 400 words. The first draft
+  ran to 489 words; I cut it to 440 by shortening the contributor notes, the
+  `/proc/locks` explanation, and the list of other changes, keeping the
+  decision, the numbers, and the cited lines.
+- **Confirmation**: checking the validation section against the review
+  record changed "the reviewer's full check passed at 3348d9e" to the
+  commit the reviewer actually recorded it on, `2f03269`; checking the
+  cited lines moved the `procLocks` citation from its constant to the
+  function.
 
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the body of PR #89.
