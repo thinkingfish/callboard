@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { basicInitiative, rows, setup, type Env } from './helpers.ts';
 
@@ -144,6 +144,31 @@ test('a submission counts the rounds signed when the author sent it, not when Ca
   e.cb('tick');
   assert.deepEqual(before(), [0, 2]);
   assert.match(e.cb('log', task), /S2: HEAD \([0-9a-f]{10}\) with 0 input\(s\); submitted before round 3, signed before this pass read it/);
+});
+
+test('a round abandoned under its claim counts at neither submit nor ingest, so a round signed between them stays after the submission', (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+  e.git('checkout', '-qb', 'feat/demo');
+  e.git('commit', '-q', '--allow-empty', '-m', 'work');
+  const note = (...a: string[]) => e.git('review-note', '--branch', 'feat/demo', ...a);
+  const before = () => rows<{ rounds_before: number }>(e, 'SELECT rounds_before FROM submissions ORDER BY id').map((r) => r.rounds_before);
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n\n1. fix it');
+
+  // Round 2's writer died after the header's first line, holding its claim.
+  const dir = join(e.repo, '.git', 'review-feedback', 'threads', 'feat-demo');
+  const short = String(e.git('rev-parse', '--short', 'HEAD')).trim();
+  writeFileSync(join(dir, '.claim-002'), '');
+  writeFileSync(join(dir, `002-claude-author-${short}.md`), '---\nround:       2\n');
+
+  // The author submits after round 1; the reviewer's round 3 lands before the pass reads the submission.
+  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '-m', 'Looks good');
+  e.cb('tick');
+  assert.deepEqual(before(), [1], 'one published round before the submission, at submit and at ingest');
+  assert.match(e.cb('log', task), /S1: HEAD \([0-9a-f]{10}\) with 0 input\(s\); submitted before round 3, signed before this pass read it/);
 });
 
 test('a branch named like an Object.prototype member gets its own round count', (t) => {

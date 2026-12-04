@@ -420,7 +420,8 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
     }
   }
   if (missing.length) throw new Error(`submit inputs not found: ${missing.join(', ')}`);
-  const atIngest = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch).length : 0;
+  const thread = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch) : [];
+  const atIngest = thread.length;
   const rounds = roundsAtSubmit(task, d, atIngest);
   const rebaseOf = d['rebase_of'] == null ? null : String(d['rebase_of']);
   if (rebaseOf !== null && (!/^[0-9a-f]{40,64}$/.test(rebaseOf) || gitOut(task.repo, ['cat-file', '-e', `${rebaseOf}^{commit}`]) === null)) {
@@ -432,7 +433,9 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
     // When the author sent it, not when this pass read it: a receipt compares it with a handoff's send.
     task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, String(d['at'] ?? now()), warning, rebaseOf,
   );
-  const later = atIngest > rounds ? `; submitted before round${atIngest > rounds + 1 ? `s ${rounds + 1}-${atIngest}` : ` ${atIngest}`}, signed before this pass read it` : '';
+  // The rounds signed after it, by number: a round abandoned under its claim leaves a gap in the numbers, not in the count.
+  const signed = thread.slice(rounds).map((r) => r.n);
+  const later = signed.length ? `; submitted before round${signed.length > 1 ? `s ${signed.join(', ')}` : ` ${signed[0]}`}, signed before this pass read it` : '';
   logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   // A private name in what this revision would publish is raised now; the push it would lead to is held at convergence.
   try {

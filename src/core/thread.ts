@@ -351,32 +351,38 @@ const copyRounds = (rounds: Round[]): Round[] => rounds.map((r) => ({ ...r }));
 export function readThread(repo: string, branch: string): Round[] {
   const store = directStore(repo);
   if (store === null) return copyRounds(readThroughCommand(repo, branch));
-  const dir = join(store, 'threads', threadSlug(branch));
-  const listing = listThread(dir);
-  const key = keepKey(listing);
-  const kept = key === null ? undefined : threads.get(dir);
-  if (kept && kept.key === key) return copyRounds(kept.rounds);
-  const { rounds, whole } = readRounds(listing);
-  if (whole && key !== null) threads.set(dir, { key, rounds });
-  else threads.delete(dir);
-  return copyRounds(rounds);
+  return copyRounds(publishedRounds(join(store, 'threads', threadSlug(branch))));
 }
 
 /**
- * The complete rounds among a thread's files. A round a writer still holds
- * a claim on, or whose header is not complete and does not match its file
- * name, is not a round yet: it is left out, and the thread is not whole, so
- * it is not kept. A file that cannot be read for any reason but being gone
- * is thrown, as the bridge's command fails on it.
+ * The published rounds in a thread's directory, kept by directory until its
+ * listing changes (keepKey). Callers copy them before handing them out.
+ */
+function publishedRounds(dir: string): Round[] {
+  const listing = listThread(dir);
+  const key = keepKey(listing);
+  const kept = key === null ? undefined : threads.get(dir);
+  if (kept && kept.key === key) return kept.rounds;
+  const { rounds, whole } = readRounds(listing);
+  if (whole && key !== null) threads.set(dir, { key, rounds });
+  else threads.delete(dir);
+  return rounds;
+}
+
+/**
+ * The published rounds among a thread's files. A round a writer holds a
+ * claim on, or whose header is not complete and does not match its file
+ * name, is not published: it is left out. Both are decided by the listing
+ * (the claim and the file's stamp are in its signature), so what was read
+ * can be kept. A file gone between the listing and the read leaves the
+ * read not whole, so it is not kept. A file that cannot be read for any
+ * other reason is thrown, as the bridge's command fails on it.
  */
 function readRounds(l: Listing): { rounds: Round[]; whole: boolean } {
   const rounds: Round[] = [];
   let whole = true;
   for (const f of l.files) {
-    if (l.writing.has(Number(f.name.slice(0, 3)))) {
-      whole = false;
-      continue;
-    }
+    if (l.writing.has(Number(f.name.slice(0, 3)))) continue;
     let text: string;
     try {
       text = readFileSync(f.path, 'utf8');
@@ -388,7 +394,6 @@ function readRounds(l: Listing): { rounds: Round[]; whole: boolean } {
     // The bridge prints each file, then a blank line; parseFeedback drops the trailing blank lines and ends the file with one newline.
     const round = completeRound(f.name, text.replace(/\n+$/, '') + '\n');
     if (round) rounds.push(round);
-    else whole = false;
   }
   return { rounds, whole };
 }
@@ -458,7 +463,9 @@ export function parseThreadList(text: string): Record<string, number> {
 /**
  * How many rounds each thread in the repository holds now, by slug, read
  * under the observer name so no read position moves; null when the bridge
- * is not installed or cannot list.
+ * is not installed or cannot list. For a format read directly these are
+ * the published rounds readThread returns, so a count taken at submit and
+ * one taken at ingest agree.
  */
 export function readThreadCounts(repo: string): Record<string, number> | null {
   if (bridgeVersion(repo) === 0) return null;
@@ -474,7 +481,8 @@ export function readThreadCounts(repo: string): Record<string, number> | null {
     }
     try {
       for (const slug of slugs) {
-        const n = listThread(join(store, 'threads', slug)).files.length;
+        // Published rounds, as readThread counts them: a submission's place in the thread is the same count at submit and at ingest.
+        const n = publishedRounds(join(store, 'threads', slug)).length;
         if (n > 0) counts[slug] = n;
       }
     } catch {

@@ -114,6 +114,19 @@ be read; only a missing one means no bridge. An agent's read position is
 the highest round given at or below its cursor, so a round left out does
 not shift it.
 
+What is left out is decided by the listing (each claim is in the
+signature, and so is each file's stamp), so a thread with an abandoned
+round is kept like any other, and dropping the claim reads it again.
+`readThreadCounts`, which `callboard submit` uses to record how many
+rounds came before a submission, counts the same published rounds as
+`readThread` does at ingest. Counting the files instead would put a
+submission after a round signed between submit and ingest whenever an
+abandoned round sat in the thread. The log names the rounds signed in
+between by number, since an abandoned round leaves a gap in the numbers
+but not in the count. For the same reason `mergedInto` places the latest
+round by how many rounds were recorded, not by its number, when it
+decides whether a submission came after it.
+
 **The common dir once per repository.** `commonDir(repo)` asks git once
 for the repository at a path and keeps the answer while the path's
 identity holds: its physical location, and the device and inode of the
@@ -198,11 +211,13 @@ Open until review converges. Against the criteria, as measured so far:
    them thread reads, and it grows with tasks and sessions, not rounds.
 3. Tested in `test/board-speed.test.ts` (a new round, a new submission,
    a verdict and a question committed by another connection, a task row
-   passed with another cap, a moved branch head) and `test/thread.test.ts`
-   (a same-size rewrite with its mtime put back, a format read through the
-   command, a round still being written or abandoned under its claim, a
-   read position with the next round claimed, an unreadable round file or
-   `VERSION`, a path whose repository changes, and a bare repository).
+   passed with another cap, a moved branch head), `test/e2e-submit.test.ts`
+   (a round signed between submit and ingest past an abandoned one), and
+   `test/thread.test.ts` (a same-size rewrite with its mtime put back, a
+   format read through the command, a round still being written, a round
+   abandoned under its claim and the thread kept with it, a read position
+   with the next round claimed, an unreadable round file or `VERSION`, a
+   path whose repository changes, and a bare repository).
    Simulator: `npm run sim -- --seeds 200` closed 194 seeds and left one
    converged and four stalled. It failed seed 148 on the `memory`
    invariant (the memory-maker changed a note in the developer's own

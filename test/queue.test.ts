@@ -175,6 +175,15 @@ test('with the branch gone, the newest recorded revision decides whether the tas
   round1('cb.21', b);
   submit('cb.21', c);
   assert.equal(mergedInto(db, q.task(db, 'cb.21')!), null, 'the newer submission is not in main');
+
+  // Rounds 1 and 3 recorded (round 2 abandoned under its claim), then a submission after both: two rounds before it, and it is the newest.
+  task('cb.22', 'after-gap');
+  const d = commitOn('main', 'reviewed, not merged');
+  const e = commitOn('main', 'submitted after round 3');
+  for (const n of [1, 3]) run(db, "INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, seen_at) VALUES ('cb.22', ?, 'fake-author', 'author', NULL, ?, ?, ?)", n, d, `h${n}`, now());
+  run(db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('cb.22', 'HEAD', ?, '[]', 2, ?)", e, now());
+  git('merge', '-q', '--ff-only', e);
+  assert.equal(mergedInto(db, q.task(db, 'cb.22')!), 'merged into main', 'the submission after round 3, not round 3');
 });
 
 test('a launch the memory gate holds has started the task: the console shows the wait, not planned, and no [ready]', () => {

@@ -357,3 +357,44 @@ test('the common git dir is asked again when the repository at a path changes', 
   execFileSync('git', ['init', '-q'], { cwd: a });
   assert.equal(commonDir(a), common(a));
 });
+
+test('a thread with a round abandoned under its claim is kept, read once, and read again when the round is published', (t) => {
+  const repo = makeRepo(t);
+  const note = (...a: string[]) => execFileSync('git', ['review-note', ...a], { cwd: repo, stdio: 'pipe' });
+  note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'one');
+  const dir = join(repo, '.git', 'review-feedback', 'threads', 'feat-x');
+  const one = readdirSync(dir).find((f) => f.startsWith('001-'))!;
+  const two = join(dir, one.replace(/^001-codex-reviewer/, '002-claude-author'));
+  const whole = readFileSync(join(dir, one), 'utf8').replace(/^round: +1$/m, 'round:       2').replace('agent:       codex-reviewer', 'agent:       claude-author')
+    .replace('role:        reviewer', 'role:        author').replace(/^verdict:.*\n/m, '').replace(/\none\n$/, '\ntwo\n');
+  writeFileSync(join(dir, '.claim-002'), '');
+  writeFileSync(two, whole.slice(0, whole.indexOf('two')));
+  settle(repo);
+  const reads = countReads(t);
+  const ns = () => readThread(repo, 'feat/x').map((r) => r.n);
+
+  threadPass(() => {
+    assert.deepEqual(ns(), [1]);
+    assert.deepEqual(ns(), [1]);
+  });
+  assert.deepEqual(reads.roundFileReads().map((p) => p.slice(dir.length + 1)), [one], 'the published round is read once; the claimed one not at all');
+  threadPass(() => ns());
+  assert.deepEqual(ns(), [1]);
+  assert.equal(reads.roundFiles(), 1, 'the next pass, and a read outside one, read nothing');
+  assert.deepEqual({ ...readThreadCounts(repo) }, { 'feat-x': 1 }, 'the count is of published rounds, as readThread gives them');
+
+  // Published: the file written whole, the claim dropped. Both files are read, once.
+  writeFileSync(two, whole);
+  unlinkSync(join(dir, '.claim-002'));
+  settle(repo);
+  reads.reset();
+  threadPass(() => {
+    assert.deepEqual(ns(), [1, 2]);
+    assert.deepEqual(ns(), [1, 2]);
+  });
+  assert.equal(reads.roundFiles(), 2);
+  reads.reset();
+  threadPass(() => ns());
+  assert.equal(reads.roundFiles(), 0);
+  assert.deepEqual({ ...readThreadCounts(repo) }, { 'feat-x': 2 });
+});
