@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2026-12-04
-updated: 2026-12-04
+updated: 2026-12-05
 ---
 
 # Keep test homes and runs from breaking each other
@@ -184,6 +184,22 @@ kill, was discarded because the copy passed. Not reproduced afterwards:
 4 more rounds of 8 copies at loads 19–35, and 2 rounds of 16 at loads
 26–51, all passed and left nothing (64 copies). See Deferred.
 
+After review round 1 put releases and the sweep under the claims lock,
+which every `setup` cleanup now takes, the same rounds ran again on an
+export of `a9e6669`, keeping every copy's log, early on 2026-12-05 PST:
+
+| File | Round 1 | Round 2 | Round 3 | Load (start → peak) |
+| --- | --- | --- | --- | --- |
+| e2e-tags | 0/8 | 0/8 | 0/8 | 12 → 15, 14 → 17, 16 → 20 |
+| tag-claims | 0/8 | 0/8 | 0/8 | 20 → 24, 24 → 24, 26 → 26 |
+| e2e-receipt | 0/8 | 0/8 | 0/8 | 26 → 31, 30 → 34, 30 → 33 |
+| e2e-publish | 0/8 | 0/8 | 0/8 | 34 → 34, 26 → 31, 27 → 29 |
+
+Every copy passed and left nothing. No cleanup had to kill a process.
+Afterwards the claims directory held only `claims.lock`, which stays,
+like a run root's `runner.lock`. The machine was far less loaded than in
+the first rounds.
+
 ## Design and Implementation
 
 - **Tag claims** (`test/tmux-server.ts`). `claimTag(tag, dir)` creates
@@ -261,8 +277,10 @@ Open until the PR merges. Against the decision criteria so far:
    #99 already fixed; nothing new was needed. I14: the two ways a test
    still left a directory are reproduced and fixed. The one empty
    directory is not attributed.
-3. Met: 96 of 96 copies passed, at loads up to 135. One copy left a tmux
-   server, not reproduced in 64 more copies (Deferred).
+3. Met: 96 of 96 copies passed on `4d1ea06`, at loads up to 135, and 96
+   of 96 on `a9e6669` after review round 1, at loads up to 34. One copy
+   on `4d1ea06` left a tmux server, not reproduced in 160 more copies
+   (Deferred).
 4. The full check on the final commit is recorded with the review
    request.
 
