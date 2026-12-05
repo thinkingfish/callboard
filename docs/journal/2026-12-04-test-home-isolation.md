@@ -287,7 +287,9 @@ the first rounds.
 
 Shipped on branch `test-home-isolation`, PR #104. The review converged
 at round 7 on `e3f9379`. Rounds 1, 3, and 5 brought findings, each fixed
-with a regression test that fails on the revision before it:
+and verified as Design and Implementation describes. Some have a test
+that fails without the fix; others were checked by forcing the failure
+in review:
 
 - The sweep and leftovers check acted on a tag after checking its claim,
   not while holding it.
@@ -296,7 +298,8 @@ with a regression test that fails on the revision before it:
 - A failure before a gate opened left a releaser process waiting.
 - A failed claim left the directory `freeHomeDir` had just made.
 - A short write left a claim naming part of a path.
-- The failed-claim test relied on permissions root does not have.
+- The failed-claim test expected a mode-0500 directory to refuse writes,
+  which root, overriding permissions, can still write.
 
 Against the decision criteria:
 
