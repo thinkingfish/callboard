@@ -4325,11 +4325,15 @@ callboard schedule list|show|pause|resume|rm
   with `--start`, Callboard starts it as a delegate with `ready` would:
   only when it is `[ready]`, and a launch waits for memory as any does.
   Due times are in the schedule's zone (any IANA name; UTC by default), on
-  its wall clock across a change of offset, and read `nowMs()`.
+  its wall clock across a change of offset, and read `nowMs()`. A time a
+  change back repeats is due at its first instant; a time a change
+  forward skips is read with the offset before the change (02:30 on the
+  day clocks go from 02:00 to 03:00 is due at 03:30).
 - **No pile-ups.** While the last run's task is open, a due time queues
   nothing: it is recorded as skipped, the open task's `Schedule` line in
   status says so, and two or more in a row are a `[schedule-skipped]`
-  item until that task closes. A run's task that reported done still
+  item until that task closes. Due times that all came between two passes
+  are one skip record that counts them, and count as that many skips. A run's task that reported done still
   holds the next run until it closes: the developer closes it under
   review, and Callboard closes it after an auto-merge.
 - **Missed due times.** Due times that passed while nothing ran (the
@@ -4347,7 +4351,7 @@ callboard schedule list|show|pause|resume|rm
   leaves its window to the next run, so windows never skip or overlap.
   Keeping findings from repeating is the routine's job. Any other
   `{{...}}` in the brief is refused when the schedule is added.
-- **The briefing.** A run's sessions get a `Scheduled run` section: the
+- **The briefing.** A run's sessions (worker, author, and reviewer) get a `Scheduled run` section: the
   schedule, the due date, the window, the last successful run, how its PR
   is handled, and that a decision only a human can make goes through
   `callboard ask`, never only in a PR description. A solo run reports with
@@ -4358,22 +4362,34 @@ callboard schedule list|show|pause|resume|rm
   solo run's routine opens its own PR (a routine's runner may own
   publishing): the scheduled worker may push its own branch, never forced,
   open a PR from it, and record it with `callboard pr`, which a solo task
-  takes only from a scheduled run's worker. The schedule's PR policy:
+  takes only from a scheduled run's worker. Its guardrails and its
+  developer preferences say so alike; any other push follows the push
+  policy, and the private-name check still comes before every push. The schedule's PR policy:
   - `review` (the default): the PR waits for the developer.
   - `auto-merge`: Callboard merges once the run reported done (solo) or
-    its review converged on the PR's head (pair), no question is open,
-    and the PR is mergeable with passing (or no) checks and no requested
-    changes: `gh pr merge <url> --squash --match-head-commit <head>`,
-    the head as last polled, as the lead merges. It then closes the task
+    its review converged on the PR's head with the journal entry closed in
+    it (pair: the PR opens, the author closes the entry with its number,
+    and the reviewer converges again), no question is open, and the PR is
+    the run's own: its head is the task's branch in the PR's repository
+    (not a fork's) and its base the task's base, as last polled, since a
+    solo run's worker names the PR it records. Every check on the head
+    must have succeeded (a skipped or neutral check counts); a cancelled
+    one, one that needs action, or a result Callboard does not know holds
+    the merge. A head no check reported on waits 10 minutes, so a CI that
+    registers its checks late is not read as having none. The PR must be
+    mergeable with no requested changes: `gh pr merge <url> --squash
+    --match-head-commit <head>`, the head as last polled, as the lead
+    merges. It then closes the task
     (`finished` or `converged`); a run that reported done with no PR is
     closed at once. A merge that fails is not tried again on the same
     head.
   - `auto-merge-unless-asked`: the same, unless the run asked the
     developer anything; then its PR waits for the developer.
   Anything that keeps an auto-merge PR from merging and needs the
-  developer (failing checks, a conflict, requested changes, a closed PR, a
-  failed merge or close, a run that asked) is a `[schedule-merge]` item
-  with the command to merge by hand.
+  developer (a PR that is not the run's, checks that failed or did not
+  all succeed, a conflict, requested changes, a closed PR, a failed merge
+  or close, a run that asked) is a `[schedule-merge]` item with the
+  command to merge by hand, also once the schedule is removed.
 - **Errors.** A run that cannot be queued (its repository gone, its
   template removed) is recorded, with why, as a `[schedule-error]` item;
   the next due time tries again.

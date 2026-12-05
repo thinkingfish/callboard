@@ -10,6 +10,7 @@ import {
 } from '../src/core/schedule.ts';
 import { briefing, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
+import { readPoll } from '../src/prwatch.ts';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const at = (s: string) => Date.parse(s);
@@ -53,11 +54,19 @@ test('a zone\'s due times follow its wall clock across a change of offset', () =
   // CET is UTC+1 in winter, CEST UTC+2 from the last Sunday of March (2027-03-28).
   assert.equal(iso(dueAfter(berlin, at('2027-03-27T00:00:00Z'))), '2027-03-27T08:00:00.000Z');
   assert.equal(iso(dueAfter(berlin, at('2027-03-27T09:00:00Z'))), '2027-03-28T07:00:00.000Z');
-  // A time the change skips (02:30 on the day clocks go forward) still has one due time that day.
+  // A time the change skips (02:30 on the day clocks go forward) is read with the offset before the change: 03:30 that day, east or west of UTC.
   const skipped = parseCadence({ every: 'day', after: '02:30', tz: 'Europe/Berlin' });
   const due = dueAfter(skipped, at('2027-03-27T12:00:00Z'));
-  assert.equal(dueDate(due, 'Europe/Berlin'), '2027-03-28');
-  assert.equal(dueAfter(skipped, due) - due > 20 * 3600_000, true);
+  assert.equal(iso(due), '2027-03-28T01:30:00.000Z', '03:30 CEST');
+  assert.equal(iso(dueAfter(skipped, due)), '2027-03-29T00:30:00.000Z', 'and 02:30 CEST the day after');
+  const laSkipped = parseCadence({ every: 'day', after: '02:30', tz: 'America/Los_Angeles' });
+  assert.equal(iso(dueAfter(laSkipped, at('2027-03-13T12:00:00Z'))), '2027-03-14T10:30:00.000Z', '03:30 PDT, not 01:30 PST before the change');
+  // A time the change back repeats (01:30 on the day clocks go from 02:00 back to 01:00) is due at its first instant, once.
+  const laRepeated = parseCadence({ every: 'day', after: '01:30', tz: 'America/Los_Angeles' });
+  const rep = dueAfter(laRepeated, at('2027-11-06T12:00:00Z'));
+  assert.equal(iso(rep), '2027-11-07T08:30:00.000Z', '01:30 PDT');
+  assert.equal(iso(dueAfter(laRepeated, rep)), '2027-11-08T09:30:00.000Z', 'not again at 01:30 PST');
+  assert.equal(iso(dueAfter(parseCadence({ every: 'day', after: '02:30', tz: 'Europe/Berlin' }), at('2027-10-30T12:00:00Z'))), '2027-10-31T00:30:00.000Z', '02:30 CEST');
   // A weekly due time in a zone west of UTC: Sunday evening in Los Angeles is Monday in UTC.
   const la = parseCadence({ every: 'week', on: 'sun', after: '20:00', tz: 'America/Los_Angeles' });
   const d = dueAfter(la, at('2026-12-02T00:00:00Z'));
@@ -112,7 +121,41 @@ test('a scheduled worker\'s briefing carries the section, and its guardrails let
   assert.match(b, /Task:\nWrite the digest\.\n\nScheduled run: this task is a run of the schedule digest/);
   assert.match(b, /- Push only digest-2026-12-06, never with force, and open a pull request only from it, as the routine does; never push to a branch someone else is using\./);
   assert.doesNotMatch(b, /Never open a pull request/);
+  // One push rule throughout: the preferences say the same as the guardrails, and still ask before any other push.
+  assert.match(b, /- The developer's schedule lets this run push digest-2026-12-06, never with force, and open its pull request from it, without asking\. Before any other push, ask the developer with callboard ask, and wait for the answer\./);
+  assert.doesNotMatch(b, /before every push|Anything that leaves this machine \(a push/i);
+  const allowed = briefing({ ...t, prefs: resolvePrefs([{ layer: 'global', scope: '', key: 'push.policy', value: 'allowed' }]) }, p);
+  assert.match(allowed, /without asking\. Any other push you may make without asking\./);
+  const named = briefing({ ...t, prefs: resolvePrefs([{ layer: 'global', scope: '', key: 'privacy.names', value: 'Zanzibar' }]) }, p);
+  assert.match(named, /Before every push, run callboard private-check --task <this task>/, 'the private-name check still comes before the run\'s push');
   const plain = briefing({ ...t, scheduled: null }, p);
   assert.match(plain, /- Never open a pull request, and never push to a branch someone else is using\./);
+  assert.match(plain, /- Ask the developer with callboard ask before every push, and wait for the answer\./);
   assert.doesNotMatch(plain, /Scheduled run/);
+});
+
+test('a scheduled pair run\'s author and reviewer both get the section; the reviewer is told the window and the PR policy it reviews against', () => {
+  const t: TaskCtx = {
+    taskId: 'ops.6', title: 'Digest (due 2026-12-06)', initiative: 'Maintenance', goal: '', branch: 'digest-2026-12-06', base: 'main',
+    brief: 'Write the digest.', prefs: resolvePrefs([]), journal: false, pair: true, scheduled: sched({ solo: false, policy: 'auto-merge' }),
+  };
+  for (const role of ['author', 'reviewer'] as const) {
+    const b = briefing(t, { role, agentName: `claude-${role}`, worktree: '/w', context: [] });
+    assert.match(b, /Scheduled run: this task is a run of the schedule digest \(every Sunday after 12:00 UTC\), due 2026-12-06\./, role);
+    assert.match(b, /It covers 2026-11-29T12:00:00\.000Z to 2026-12-06T12:00:00\.000Z/, role);
+    assert.match(b, /Its pull request: Callboard merges the PR once the review converges/, role);
+    assert.doesNotMatch(b, /The developer's schedule lets this run push/, `${role}: Callboard pushes a pair run's branch`);
+  }
+});
+
+test('a check that was cancelled, needs action, or ended with a result Callboard does not know is neither failing nor passed: it is unsettled', () => {
+  const run = (name: string, conclusion: string) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion });
+  const p = readPoll(JSON.stringify({
+    state: 'OPEN', headRefOid: 'abc', baseRefName: 'main',
+    statusCheckRollup: [run('lint', 'SUCCESS'), run('docs', 'SKIPPED'), run('style', 'NEUTRAL'), run('test', 'CANCELLED'), run('deploy', 'ACTION_REQUIRED'), run('old', 'STALE'), run('odd', 'SOMETHING_NEW'),
+      { __typename: 'StatusContext', context: 'ci/legacy', state: 'SUCCESS' }],
+  }), null);
+  assert.equal(p.checks, 'passing', 'nothing failed and nothing runs: what the PR line shows is unchanged');
+  assert.deepEqual(p.unsettled, [{ name: 'test', result: 'CANCELLED' }, { name: 'deploy', result: 'ACTION_REQUIRED' }, { name: 'old', result: 'STALE' }, { name: 'odd', result: 'SOMETHING_NEW' }]);
+  assert.equal(p.baseRef, 'main');
 });

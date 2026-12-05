@@ -44,9 +44,10 @@ test('a schedule with --start starts its run; the worker records its PR and repo
   writeFileSync(brief, 'Run the nightly routine for {{since}} to {{until}}.\n');
   e.cb('schedule', 'add', 'nightly', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--start', '--pr', 'auto-merge');
   const head = e.git('rev-parse', 'main');
-  gh.pr(21, { head, checks: 'passing' });
 
   const due = toNextDue(e);
+  // The routine opens its PR from the run's branch.
+  gh.pr(21, { head, checks: 'passing', headRef: `nightly-${dueDate(due, 'UTC')}` });
   e.cb('tick');
   const task = taskOf(e, 'nightly')!;
   assert.ok(task, 'the due time queued a run');

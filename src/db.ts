@@ -998,13 +998,15 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
   due_at      TEXT NOT NULL,
   since       TEXT NOT NULL,         -- the window it covers, or would have
   until       TEXT NOT NULL,
-  missed      INTEGER NOT NULL DEFAULT 0, -- earlier due times it covers too, missed while nothing ran
+  missed      INTEGER NOT NULL DEFAULT 0, -- earlier due times it covers too, missed while nothing ran (a skip: skipped with it)
   status      TEXT NOT NULL,         -- queued | skipped | error | succeeded | failed
   task_id     TEXT REFERENCES tasks(id),
   reason      TEXT,                  -- skipped: the open task; error: why; succeeded or failed: how its task ended
   merge_head  TEXT,                  -- the PR head Callboard last tried to merge
   merge_error TEXT,                  -- why that merge failed, until one succeeds
   merged_at   TEXT,                  -- when Callboard merged the run's PR
+  bare_head   TEXT,                  -- a PR head no check had reported on, and since when: Callboard waits before it merges one
+  bare_since  TEXT,
   at          TEXT NOT NULL,
   settled_at  TEXT,
   UNIQUE (schedule_id, due_at)
@@ -1170,6 +1172,9 @@ function setUp(db: DB): void {
   // The PR's head as gh last reported it: Callboard pushes later commits only when that is the task's branch in origin's repository.
   addColumn(db, 'prs', 'head_repo', 'TEXT');
   addColumn(db, 'prs', 'head_ref', 'TEXT');
+  // The branch the PR merges into, and the checks on its head that ended neither failing nor succeeding: a merge Callboard makes itself checks both.
+  addColumn(db, 'prs', 'base_ref', 'TEXT');
+  addColumn(db, 'prs', 'unsettled_json', 'TEXT');
   // A pr-body question's PR title, and the document version the developer approved (NULL until approved).
   addColumn(db, 'questions', 'title', 'TEXT');
   // The converged review round a no-pr decision was asked for: a later round (even at the same commit) gets a decision of its own.

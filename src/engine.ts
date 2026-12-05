@@ -1124,7 +1124,9 @@ export function prefsReceived(db: DB, p: ParticipantRow): string | null {
 
 /** The Developer preferences section a task's sessions get, in their briefing or appended to a handoff. */
 export function prefsSection(db: DB, task: TaskRow): string {
-  return renderPrefs(prefsForTask(db, task), { journal: keepsJournal(task.repo, task.base, task.branch), pair: hasAuthor(db, task.id) });
+  return renderPrefs(prefsForTask(db, task), {
+    journal: keepsJournal(task.repo, task.base, task.branch), pair: hasAuthor(db, task.id), branch: task.branch, scheduled: !!runOfTask(db, task.id),
+  });
 }
 
 /** The section to append to a prompt for this session now, or null when it already has the current one. */

@@ -36,9 +36,11 @@ Written after the work started, from the brief:
    successful run's ended, so windows never skip or overlap, and a failed
    run leaves its window to the next.
 5. Under `auto-merge`, Callboard merges a run's PR only after the run
-   reported done and the PR's checks pass, bound to the head it read, and
-   never forces anything; `auto-merge-unless-asked` leaves a run that asked
-   the developer anything to the developer.
+   reported done (or its review converged, with the journal entry closed),
+   only when the PR is the run's own branch into its base, and only when
+   every check succeeded, bound to the head it read, and never forces
+   anything; `auto-merge-unless-asked` leaves a run that asked the
+   developer anything to the developer.
 6. Every due time reads `nowMs()`, so tests and the simulator advance it.
 
 ## Scope
@@ -91,15 +93,37 @@ Written after the work started, from the brief:
   allows pushing its own branch, never forced, and opening a PR from it.
   The developer's schedule is the permission on record. This departs from
   the solo briefing's "never open a pull request" for scheduled runs only.
+  The developer-preferences section says the same, so the push policy's
+  "ask before every push" never contradicts it; it covers any other push.
+- **Merging only the run's work.** A solo run's worker names the PR it
+  records, so a wrong number in the right repository would name someone
+  else's work. Before merging, Callboard checks the polled head (the
+  task's branch, in the PR's repository, not a fork) and base (the task's
+  base), and holds on anything else (review round 2). The watcher now
+  reads `baseRefName` too. The poll's `passing` lets through a cancelled
+  check, which the PR line may show as passing, but a merge Callboard makes
+  itself may not: checks that ended neither failing nor succeeding are
+  kept as unsettled and hold the merge. A head with no checks waits 10
+  minutes first, since CI registers its checks shortly after a push. A
+  pair run waits for its journal close: the first convergence's head
+  matches the PR before the author has closed the entry, so the merge
+  waits until the entry is closed in the converged head.
+- **Due times on a skipped or repeated wall time.** A time a change of
+  offset skips is read with the offset before the change (03:30 for
+  02:30), on either side of UTC; a repeated time is due at its first
+  instant. The first version read the skipped time an hour early west of
+  UTC.
 - **Questions.** The briefing tells a run to raise a human decision with
   `callboard ask`, never only in the PR description. An open question
   holds any merge; under `auto-merge-unless-asked`, any question the run
   asked leaves its PR to the developer, as `[schedule-merge]`.
 - **Attention.** `[schedule-error]` (no task queued), `[schedule-skipped]`
-  (two or more in a row while the open task stays open), and
-  `[schedule-merge]` (an auto-merge PR that needs the developer: failing
-  checks, a conflict, requested changes, a closed PR, a failed merge, or a
-  run that asked). A failed run is its task's own `[no-go]` item.
+  (two or more due times in a row, counting those one pass recorded
+  together, while the open task stays open), and `[schedule-merge]` (an
+  auto-merge PR that needs the developer: not the run's, checks that
+  failed or did not all succeed, a conflict, requested changes, a closed
+  PR, a failed merge, or a run that asked), kept for a removed schedule's
+  last run too. A failed run is its task's own `[no-go]` item.
 - **Simulator.** `RunConfig.schedule` (never drawn from a seed) adds a
   daily schedule beside the pair task, half-day clock jumps, and the
   developer closing runs and pausing the schedule. The `schedule`
@@ -112,7 +136,10 @@ Open: the implementation is under review. Tests, run by the author:
 `test/schedule.test.ts` (core), `test/cli-schedule.test.ts` (due,
 skipped-while-open, missed-then-once, catch-up all, paused, removed,
 discarded, a run that fails, two schedules in one workspace, a run that
-cannot queue, auto-merge and unless-asked), `test/cli-lanes.test.ts`
+cannot queue, auto-merge and unless-asked, skips one pass recorded
+together, a PR that is not the run's, a cancelled check, a head with no
+checks, a removed schedule's held merge, and a pair run through both
+convergences), `test/cli-lanes.test.ts`
 (schedule reads scoped to a session's workspace),
 `test/e2e-schedule.test.ts` (a started run that auto-merges; a run in a
 bubblewrap lane), and `test/sim-scenarios.test.ts` (the schedule in the

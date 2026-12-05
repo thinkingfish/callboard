@@ -80,12 +80,23 @@ function offsetAt(ms: number, tz: string): number {
   return Date.UTC(w.y, w.m - 1, w.d, w.hh, w.mm, w.ss) - Math.floor(ms / 1000) * 1000;
 }
 
-/** The instant a wall-clock time on a date has in the zone. A time a change of offset skips is read with the offset before it. */
+const DAY_MS = 24 * 3600_000;
+
+/**
+ * The instant a wall-clock time on a date has in the zone. Of the zone's
+ * offsets that day (one, or the two around a change of offset), the time is
+ * read with the one before the change when that gives the time: so a time a
+ * change back repeats is its first instant. A time a change forward skips
+ * has neither, and is read with the offset before the change too, which
+ * puts it as far past the change as it was meant to be: 02:30 on a day
+ * clocks go from 02:00 to 03:00 is 03:30.
+ */
 function instant(y: number, m: number, d: number, minutes: number, tz: string): number {
-  const guess = Date.UTC(y, m - 1, d, 0, minutes);
-  const first = guess - offsetAt(guess, tz);
-  const second = guess - offsetAt(first, tz);
-  return second;
+  const wall = Date.UTC(y, m - 1, d, 0, minutes);
+  const before = wall - offsetAt(wall - DAY_MS, tz);
+  const after = wall - offsetAt(wall + DAY_MS, tz);
+  const reads = (t: number) => t + offsetAt(t, tz) === wall;
+  return !reads(before) && reads(after) ? after : before;
 }
 
 /** The instant a date (YYYY-MM-DD) begins in the zone, or NaN for text that is not a date. */
@@ -245,7 +256,7 @@ export function scheduledSection(s: ScheduledCtx, taskId: string): string {
   ];
   if (s.solo) {
     lines.push(
-      `- If the routine opens a pull request, it opens it from this task's branch only, and you record it at once: callboard pr --task ${taskId} --url <url>. ` +
+      `- If the routine opens a pull request, it opens it from this task's branch only, into the task's base, and you record it at once: callboard pr --task ${taskId} --url <url>. ` +
         'This task\'s branch is the only one you push, and you never force a push.',
       `- When the run succeeded, report with callboard done. When it failed, report what failed with callboard done --outcome no-go: the task stays open for the developer, and the next run covers this one's window.`,
     );

@@ -25,7 +25,9 @@ import { closeTask } from './close.ts';
 import { setReaders } from './docs.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { getTemplate, planTask, repoRoot, shapeOf, startTask, type TemplateRole } from './launch.ts';
+import { journalState } from './followup.ts';
 import { gh } from './privacy.ts';
+import { unsettledChecks } from './prwatch.ts';
 import { SCHEDULE_ORIGIN, notReadyReason } from './queue.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
 import { defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
@@ -74,6 +76,8 @@ export interface RunRow {
   merge_head: string | null;
   merge_error: string | null;
   merged_at: string | null;
+  bare_head: string | null;
+  bare_since: string | null;
   at: string;
   settled_at: string | null;
 }
@@ -319,7 +323,16 @@ function askedDuringRun(db: DB, taskId: string): boolean {
   return one(db, "SELECT 1 FROM questions WHERE task_id = ? AND kind IS NULL AND status != 'withdrawn'", taskId) !== undefined;
 }
 
-/** What Callboard does with an auto-merge run's PR now. Reads the database and the task's thread, never GitHub. */
+/** How long a PR head with no check reported on it waits before Callboard merges it: a CI that registers its checks late is not read as having none. */
+export const BARE_HEAD_WAIT_MS = 10 * 60_000;
+
+/**
+ * What Callboard does with an auto-merge run's PR now. Reads the database,
+ * the task's thread, and its git history, never GitHub. The PR must be the
+ * run's own (its head the task's branch in the PR's repository, its base the
+ * task's base), its checks must all have succeeded, or none reported for a
+ * while, and a pair run's journal entry must be closed in the head to merge.
+ */
 export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): MergeStand {
   const db = c.db;
   const asked = q.openQuestions(db, t.id).filter((x) => x.kind === null);
@@ -342,10 +355,26 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   if (pr.state === 'MERGED') return { act: 'close', why: `PR #${pr.number} merged` };
   if (pr.state === 'CLOSED') return { act: 'hold', why: `PR #${pr.number} was closed without merging`, pr };
   if (!pr.state || !pr.head_oid) return { act: 'wait', why: `PR #${pr.number} has not been read from GitHub yet` };
-  if (converged && !pr.head_oid.startsWith(converged) && !converged.startsWith(pr.head_oid)) return { act: 'wait', why: `PR #${pr.number}'s head is not the converged commit yet` };
+  // The worker names the PR it records: only the run's own branch, into the task's base, is the run's work.
+  if (!pr.head_repo || !pr.head_ref || !pr.base_ref) return { act: 'hold', why: `GitHub did not say which branch PR #${pr.number} is from and into, so Callboard cannot tell it is this run's`, pr };
+  if (pr.head_repo.toLowerCase() !== pr.repo.toLowerCase() || pr.head_ref !== t.branch) {
+    return { act: 'hold', why: `PR #${pr.number} is from ${pr.head_ref} on ${pr.head_repo}, not the run's branch ${t.branch} on ${pr.repo}`, pr };
+  }
+  if (pr.base_ref !== t.base) return { act: 'hold', why: `PR #${pr.number} merges into ${pr.base_ref}, not the run's base ${t.base}`, pr };
+  if (converged) {
+    if (!pr.head_oid.startsWith(converged) && !converged.startsWith(pr.head_oid)) return { act: 'wait', why: `PR #${pr.number}'s head is not the converged commit yet` };
+    // Once the PR is open, the author closes the journal entry and the reviewer converges on it: the PR merges with the close.
+    if (journalState(t.repo, t.base, converged, pr.number).kind === 'open') return { act: 'wait', why: `its journal entry is not closed in PR #${pr.number}'s head yet` };
+  }
   if (pr.review_decision === 'CHANGES_REQUESTED') return { act: 'hold', why: `a reviewer requested changes on PR #${pr.number}`, pr };
   if (pr.checks === 'failing') return { act: 'hold', why: `PR #${pr.number}'s checks fail`, pr };
   if (pr.checks === 'pending') return { act: 'wait', why: `PR #${pr.number}'s checks are running` };
+  const unsettled = unsettledChecks(pr);
+  if (unsettled.length) return { act: 'hold', why: `PR #${pr.number}'s checks did not all succeed: ${unsettled.map((u) => `${u.name} ${u.result.toLowerCase().replaceAll('_', ' ')}`).join(', ')}`, pr };
+  if (pr.checks !== 'passing') {
+    if (r.bare_head !== pr.head_oid || !r.bare_since) return { act: 'wait', why: `no check has reported on PR #${pr.number}'s head yet` };
+    if (nowMs() - Date.parse(r.bare_since) < BARE_HEAD_WAIT_MS) return { act: 'wait', why: `no check has reported on PR #${pr.number}'s head yet; with none by ${new Date(Date.parse(r.bare_since) + BARE_HEAD_WAIT_MS).toISOString()}, Callboard merges it` };
+  }
   if (pr.mergeable === 'CONFLICTING') return { act: 'hold', why: `PR #${pr.number} conflicts with its base`, pr };
   if (pr.mergeable !== 'MERGEABLE') return { act: 'wait', why: `GitHub has not said whether PR #${pr.number} can merge` };
   if (r.merge_error && r.merge_head === pr.head_oid) return { act: 'hold', why: `merging PR #${pr.number} failed: ${r.merge_error}`, pr };
@@ -363,6 +392,12 @@ const CLOSE_PATIENCE_MS = 10 * 60_000;
 function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
   if (s.pr_policy === 'review') return;
   const t = q.task(c.db, r.task_id!)!;
+  // A head with no check reported on it starts the wait before Callboard merges it.
+  const pr = q.pr(c.db, t.id);
+  if (pr?.state === 'OPEN' && pr.head_oid && pr.checks === 'none' && r.bare_head !== pr.head_oid) {
+    run(c.db, 'UPDATE schedule_runs SET bare_head = ?, bare_since = ? WHERE id = ?', pr.head_oid, now(), r.id);
+    r = { ...r, bare_head: pr.head_oid, bare_since: now() };
+  }
   const st = mergeStand(c, s, r, t);
   if (st.act === 'merge') {
     try {
@@ -413,6 +448,10 @@ function trailingSkips(runs: RunRow[]): RunRow[] {
   return out;
 }
 
+/** The due times those skips stand for: one row records the latest of the due times that came between two passes, and counts the rest. */
+const skippedTimes = (skips: RunRow[]) => skips.reduce((n, r) => n + 1 + r.missed, 0);
+const dueTimesText = (n: number) => `${n} due time${n === 1 ? '' : 's'}`;
+
 export const stateWord = (s: ScheduleRow) => (s.removed_at ? 'removed' : s.paused_at ? 'paused' : 'active');
 
 const RUN_WORDS: Record<RunState, string> = { skipped: 'skipped', error: 'not queued', running: 'running', succeeded: 'succeeded', failed: 'failed' };
@@ -421,8 +460,8 @@ const RUN_WORDS: Record<RunState, string> = { skipped: 'skipped', error: 'not qu
 export function runLine(db: DB, s: ScheduleRow, r: RunRow): string {
   const st = runState(db, r);
   const date = dueDate(Date.parse(r.due_at), s.tz);
-  const missed = r.missed ? `, covering ${r.missed} missed due time${r.missed === 1 ? '' : 's'} too` : '';
-  if (st === 'skipped') return `due ${date}: skipped, since ${r.reason} was still open${missed}`;
+  const missed = r.missed ? `, covering ${dueTimesText(r.missed).replace('due time', 'missed due time')} too` : '';
+  if (st === 'skipped') return `due ${date}: skipped${r.missed ? `, with the ${dueTimesText(r.missed)} before it` : ''}, since ${r.reason} was still open`;
   if (st === 'error') return `due ${date}: no task queued: ${r.reason}`;
   if (!r.task_id) return `due ${date}: ${RUN_WORDS[st]}: ${r.reason}`;
   const merged = r.merged_at ? '; Callboard merged its PR' : r.merge_error ? `; ${r.merge_error}` : '';
@@ -465,7 +504,7 @@ export function scheduleView(db: DB, s: ScheduleRow, max = 10): ScheduleView {
     id: scheduleId(s.id), name: s.name, workspace: workspaceOf(db, s), initiative: s.initiative_id, title: s.title,
     cadence: cadenceText(cadenceOf(s)), template: s.template, policy: s.pr_policy, start: !!s.start, catchUp: s.catch_up, model: s.model, repo: s.repo,
     state: stateWord(s), next: next === null ? null : { at: localTime(next, s.tz), due: next <= nowMs() }, last: shown[0] ?? null, runs: shown,
-    skippedInARow: trailingSkips(runs).length,
+    skippedInARow: skippedTimes(trailingSkips(runs)),
   };
 }
 
@@ -495,7 +534,7 @@ export function scheduleShowText(db: DB, s: ScheduleRow): string {
     `  Window     the next run covers from ${windowFor(db, s, new Date(nowMs()).toISOString()).since}`,
   ];
   const skips = trailingSkips(runsOf(db, s.id));
-  if (skips.length >= 2) out.push(`  Skipped    ${skips.length} due times in a row, while ${skips[0]!.reason} stayed open`);
+  if (skippedTimes(skips) >= 2) out.push(`  Skipped    ${dueTimesText(skippedTimes(skips))} in a row, while ${skips[0]!.reason} stayed open`);
   out.push(`  History    ${v.runs.length ? '' : 'none yet'}`);
   for (const r of v.runs) out.push(`    ${r.line}`);
   out.push('', 'The brief, as saved ({{since}}, {{until}}, and {{previous}} are filled for each run):', s.brief);
@@ -511,7 +550,10 @@ export function taskScheduleLines(db: DB, taskId: string): string[] {
   if (!x) return [];
   const out = [`Run of schedule ${x.s.name}, due ${dueDate(Date.parse(x.r.due_at), x.s.tz)}, covering ${x.r.since} to ${x.r.until}; PR ${x.s.pr_policy}`];
   const skipped = all<RunRow>(db, "SELECT * FROM schedule_runs WHERE schedule_id = ? AND status = 'skipped' AND reason = ? ORDER BY due_at", x.s.id, taskId);
-  if (skipped.length) out.push(`Skipped ${skipped.map((r) => `the run due ${dueDate(Date.parse(r.due_at), x.s.tz)}`).join(', ')}, since this task was still open; close it to let the next run queue`);
+  if (skipped.length) {
+    const n = skippedTimes(skipped);
+    out.push(`Skipped ${dueTimesText(n)}, the last due ${dueDate(Date.parse(skipped.at(-1)!.due_at), x.s.tz)}, since this task was still open; close it to let the next run queue`);
+  }
   return out;
 }
 
@@ -523,12 +565,13 @@ export function taskScheduleLines(db: DB, taskId: string): string[] {
 export function scheduleItems(c: Ctx, client?: string): AttentionItem[] {
   const db = c.db;
   const items: AttentionItem[] = [];
-  for (const s of schedulesOf(db, client)) {
+  // A removed schedule queues nothing more, but Callboard still merges its last run: what holds that merge is still the developer's.
+  for (const s of schedulesOf(db, client, { removed: true })) {
     const ini = q.initiative(db, s.initiative_id);
     const initiative = ini?.name ?? s.initiative_id;
     const runs = runsOf(db, s.id);
     const last = runs.at(-1);
-    if (last?.status === 'error' && !s.paused_at) {
+    if (last?.status === 'error' && !s.paused_at && !s.removed_at) {
       items.push({
         key: `schedule-error:R${last.id}`, kind: 'schedule-error', initiative, task: '-', at: last.at, participant: null,
         text: `Schedule ${s.name} could not queue its run due ${dueDate(Date.parse(last.due_at), s.tz)}: ${last.reason}. It tries again at its next due time.`,
@@ -538,10 +581,10 @@ export function scheduleItems(c: Ctx, client?: string): AttentionItem[] {
     const skips = trailingSkips(runs);
     const open = skips[0]?.reason ?? '';
     // Once the open run's task closes, the next due time queues: nothing is left for the developer to do.
-    if (skips.length >= 2 && !s.paused_at && q.task(db, open) && !q.task(db, open)!.closed_at) {
+    if (skippedTimes(skips) >= 2 && !s.paused_at && !s.removed_at && q.task(db, open) && !q.task(db, open)!.closed_at) {
       items.push({
         key: `schedule-skipped:${s.id}:R${skips[0]!.id}`, kind: 'schedule-skipped', initiative, task: open, at: skips[0]!.at,
-        text: `Schedule ${s.name} skipped ${skips.length} due times in a row, the last due ${dueDate(Date.parse(skips[0]!.due_at), s.tz)}: its last run, ${open}, is still open, and no run queues while it is.`,
+        text: `Schedule ${s.name} skipped ${dueTimesText(skippedTimes(skips))} in a row, the last due ${dueDate(Date.parse(skips[0]!.due_at), s.tz)}: its last run, ${open}, is still open, and no run queues while it is.`,
         action: `finish or close ${open} (callboard status shows where it stands), or pause the schedule: callboard schedule pause ${s.name}`,
       });
     }

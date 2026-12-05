@@ -297,6 +297,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
   return (
     head +
     ctx +
+    scheduledPart(t) +
     docsPart(t, p) +
     `\n${renderPrefs(t.prefs, t)}\n\n` +
     `Your worktree has a detached HEAD, so pass --branch ${t.branch} to every bridge command.\n` +

@@ -84,6 +84,7 @@ if (a === 'repo' && b === 'view') {
   const [, owner, name] = /github\.com\/([^/]+)\/([^/]+)\/pull\//.exec(target ?? '') ?? [];
   pr['headRepositoryOwner'] ??= { login: owner };
   pr['headRepository'] ??= { name };
+  pr['baseRefName'] ??= 'main';
   pr['headRefName'] ??= typeof head === 'string' && /^@(github:|refs\/remotes\/origin\/)/.test(head) ? head.replace(/^@(github:|refs\/remotes\/origin\/)/, '') : 'feat/demo';
   if (typeof head === 'string' && head.startsWith('@github:')) {
     pr['headRefOid'] = onGithub(head.slice('@github:'.length));

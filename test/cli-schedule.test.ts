@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { advance, clockNow, fakeGh, rows, setup, type Env } from './helpers.ts';
+import { advance, basicInitiative, clockNow, fakeGh, rows, seededPair, setup, type Env } from './helpers.ts';
 import { dueAfter, dueDate, parseCadence } from '../src/core/schedule.ts';
 
 const DAY = 24 * 3600_000;
@@ -74,7 +74,7 @@ test('a due time queues a planned, [ready] task named for its date; the next one
   runs = runsOf(e, 'daily-notes');
   assert.deepEqual(runs.map((r) => r.status), ['queued', 'skipped']);
   assert.equal(runs[1]!.reason, first);
-  assert.match(e.cb('status'), new RegExp(`Schedule Skipped the run due ${dueDate(due2, 'UTC')}, since this task was still open; close it to let the next run queue`));
+  assert.match(e.cb('status'), new RegExp(`Schedule Skipped 1 due time, the last due ${dueDate(due2, 'UTC')}, since this task was still open; close it to let the next run queue`));
   assert.doesNotMatch(e.cb('attention'), /schedule-skipped/, 'one skip needs nothing from you');
   toNextDue(e);
   e.cb('tick');
@@ -95,6 +95,27 @@ test('a due time queues a planned, [ready] task named for its date; the next one
   assert.equal(next.since, since, 'the window starts where the last successful run stopped: no run has succeeded');
   assert.equal(next.until, new Date(due4).toISOString());
   assert.match(e.cb('status'), new RegExp(`Schedule Run of schedule daily-notes, due ${dueDate(due4, 'UTC')}, covering ${since.replace(/\./g, '\\.')} to `));
+});
+
+test('due times that all came while the watcher was away, with the last run open, count as that many skips: three in one pass reach attention', (t) => {
+  const e = setup(t);
+  const brief = workspace(e);
+  e.cb('schedule', 'add', 'notes', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo');
+  toNextDue(e);
+  e.cb('tick');
+  const first = runsOf(e, 'notes')[0]!.task_id!;
+  // The watcher stops for three due times while the run is open; one pass records them as one row.
+  advance(e, 2 * DAY);
+  const last = toNextDue(e);
+  e.cb('tick');
+  const runs = runsOf(e, 'notes');
+  assert.deepEqual(runs.map((r) => [r.status, r.missed]), [['queued', 0], ['skipped', 2]]);
+  const date = dueDate(last, 'UTC');
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-skipped\\][^\\n]*\\n {3}Schedule notes skipped 3 due times in a row, the last due ${date}: its last run, ${first.replace('.', '\\.')}, is still open`));
+  const show = e.cb('schedule', 'show', 'notes');
+  assert.match(show, /Skipped {4}3 due times in a row, while ops\.1 stayed open/);
+  assert.match(show, new RegExp(`due ${date}: skipped, with the 2 due times before it, since ops\\.1 was still open`));
+  assert.match(e.cb('status'), new RegExp(`Schedule Skipped 3 due times, the last due ${date}, since this task was still open`));
 });
 
 test('a run that succeeds advances the window and fills {{previous}}; a due time missed while nothing ran runs once, covering the others', (t) => {
@@ -236,7 +257,7 @@ test('auto-merge: Callboard merges a run\'s PR once the run reports done and its
   const head = e.git('rev-parse', 'main');
   // Each run's routine opened a PR and the worker recorded it.
   for (const [id, n] of [[auto, 11], [careful, 12]] as const) {
-    gh.pr(n, { head, checks: 'pending' });
+    gh.pr(n, { head, checks: 'pending', headRef: task(e, id).branch });
     e.cb('pr', '--task', id, '--url', `https://github.com/acme/demo/pull/${n}`, '--as', 'fake-worker');
   }
   const report = join(e.dir, 'report.md');
@@ -247,8 +268,8 @@ test('auto-merge: Callboard merges a run\'s PR once the run reports done and its
   for (const id of [auto, careful]) e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
   e.cb('tick');
   assert.equal(gh.calls().filter((c) => c.startsWith('pr merge')).length, 0, 'not while the checks run');
-  gh.pr(11, { head, checks: 'passing' });
-  gh.pr(12, { head, checks: 'passing' });
+  gh.pr(11, { head, checks: 'passing', headRef: task(e, auto).branch });
+  gh.pr(12, { head, checks: 'passing', headRef: task(e, careful).branch });
   e.cb('tick');
   const merges = gh.calls().filter((c) => c.startsWith('pr merge'));
   assert.deepEqual(merges, [`pr merge https://github.com/acme/demo/pull/11 --squash --match-head-commit ${head}`], 'only the run that asked nothing');
@@ -259,4 +280,118 @@ test('auto-merge: Callboard merges a run\'s PR once the run reports done and its
   const att = e.cb('attention');
   assert.match(att, new RegExp(`\\[schedule-merge\\][^\\n]*${careful.replace('.', '\\.')}[^\\n]*\\n {3}Callboard does not merge ${careful.replace('.', '\\.')}'s work by itself \\(schedule careful, auto-merge-unless-asked\\): the run asked you a question, so PR #12 waits for you, as under review\\.`));
   assert.ok(!task(e, careful).closed_at);
+});
+
+test('auto-merge merges only the run\'s own PR, with every check succeeded: another branch, another base, or a cancelled check holds it; a head with no checks waits first; a removed schedule\'s held merge stays in attention', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const brief = workspace(e);
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('schedule', 'add', 'auto', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'auto')[0]!.task_id!;
+  const branch = task(e, id).branch;
+  const head = e.git('rev-parse', 'main');
+  const report = join(e.dir, 'report.md');
+  writeFileSync(report, 'Ran the routine; PR open.\n');
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
+  const item = () => new RegExp(`\\[schedule-merge\\][^\\n]*${id.replace('.', '\\.')}[^\\n]*\\n {3}([^\\n]*)`).exec(e.cb('attention'))?.[1] ?? '';
+
+  // The worker records a PR in the right repository, but from someone else's branch.
+  gh.pr(31, { head, checks: 'passing', headRef: 'feat/someone-else' });
+  e.cb('pr', '--task', id, '--url', 'https://github.com/acme/demo/pull/31', '--as', 'fake-worker');
+  e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
+  e.cb('tick');
+  e.cb('tick');
+  assert.deepEqual(merges(), [], 'not a PR the run did not open');
+  assert.match(item(), new RegExp(`: PR #31 is from feat/someone-else on acme/demo, not the run's branch ${branch} on acme/demo\\.`));
+  // A fork's branch of the same name is not the run's either.
+  gh.pr(31, { head, checks: 'passing', headRef: branch, headRepo: 'stranger/demo' });
+  e.cb('tick');
+  assert.match(item(), new RegExp(`: PR #31 is from ${branch} on stranger/demo, not the run's branch`));
+  // The run's branch, into another base.
+  gh.pr(31, { head, checks: 'passing', headRef: branch, baseRef: 'release' });
+  e.cb('tick');
+  assert.match(item(), /: PR #31 merges into release, not the run's base main\./);
+  // The run's PR, with its test run cancelled.
+  gh.pr(31, { head, checks: 'cancelled', headRef: branch });
+  e.cb('tick');
+  e.cb('tick');
+  assert.deepEqual(merges(), []);
+  assert.match(item(), /: PR #31's checks did not all succeed: test cancelled\./);
+
+  // No check reports on the head: Callboard waits, in case the repository's CI registers its checks late, then merges.
+  const file = join(e.dir, 'gh', 'pr-31.json');
+  const bare = { state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: head, headRefName: branch, mergeable: 'MERGEABLE', reviewDecision: '', statusCheckRollup: [], latestReviews: [], comments: [] };
+  writeFileSync(file, JSON.stringify(bare));
+  e.cb('tick');
+  e.cb('tick');
+  assert.deepEqual(merges(), [], 'not at once');
+  assert.equal(item(), '', 'a wait is nothing for you to do');
+  advance(e, 5 * 60_000);
+  e.cb('tick');
+  assert.deepEqual(merges(), [], 'not before the wait is over');
+  advance(e, 6 * 60_000);
+  e.cb('tick');
+  assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/31 --squash --match-head-commit ${head}`]);
+
+  // A removed schedule's last run still merges, and what holds it still reaches you.
+  e.cb('tick');
+  e.cb('tick');
+  assert.ok(task(e, id).closed_at);
+  toNextDue(e);
+  e.cb('tick');
+  const id2 = runsOf(e, 'auto').at(-1)!.task_id!;
+  gh.pr(32, { head, checks: 'passing', headRef: task(e, id2).branch, mergeable: 'CONFLICTING' });
+  e.cb('pr', '--task', id2, '--url', 'https://github.com/acme/demo/pull/32', '--as', 'fake-worker');
+  e.cb('done', '--task', id2, '--as', 'fake-worker', '--note-file', report);
+  e.cb('schedule', 'rm', 'auto');
+  e.cb('tick');
+  e.cb('tick');
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][^\\n]*${id2.replace('.', '\\.')}[^\\n]*\\n {3}Callboard does not merge ${id2.replace('.', '\\.')}'s work by itself \\(schedule auto, auto-merge\\): PR #32 conflicts with its base\\.`));
+});
+
+test('a pair run under auto-merge waits for its journal entry to close in the PR: Callboard merges the head the second convergence pushed, not the first', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });
+  writeFileSync(join(e.repo, 'docs', 'journal', 'README.md'), '# Journal\n');
+  e.git('add', 'docs');
+  e.git('commit', '-qm', 'Keep a journal');
+  basicInitiative(e, { profileDir: e.profile('acme'), delivery: 'on' });
+  e.cb('config', 'set', 'pr-poll', '0');
+  const brief = join(e.dir, 'brief.md');
+  writeFileSync(brief, 'Update the dependencies changed from {{since}} to {{until}}.\n');
+  e.cb('schedule', 'add', 'deps', '--initiative', 'demo', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakepair', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'deps')[0]!.task_id!;
+  const s = seededPair(e, id);
+  const entry = 'docs/journal/2026-12-06-deps.md';
+  const first = s.commit(entry, '---\nstatus: open\nprs: []\n---\n# Deps\n', 'Update the dependencies');
+  s.submit();
+  s.review('converged');
+  e.cb('answer', `Q${s.askPrBody().id}`, 'open it');
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', id).length === 1);
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
+
+  // The PR is the converged commit, its checks pass, and it can merge; but its journal entry is still open.
+  gh.pr(7, { head: first, checks: 'passing', headRef: s.branch });
+  e.cb('tick');
+  e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'journal'", id).length, 1, 'Callboard asked the author to close the entry');
+  assert.deepEqual(merges(), [], 'not before the entry closes');
+  assert.doesNotMatch(e.cb('attention'), /schedule-merge/, 'a wait is nothing for you to do');
+
+  // The author closes the entry with the PR's number, the reviewer converges on it, and Callboard pushes it.
+  const second = s.commit(entry, '---\nstatus: shipped\nprs: [7]\n---\n# Deps\n', 'Close the journal entry');
+  s.submit();
+  s.review('converged');
+  await e.tickUntil('the close pushed', () => rows(e, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' AND commit_sha = ?", id, second).length === 1);
+  e.cb('tick');
+  assert.deepEqual(merges(), [], 'not while the PR still shows the first head');
+  gh.pr(7, { head: second, checks: 'passing', headRef: s.branch });
+  await e.tickUntil('the merge', () => merges().length > 0);
+  assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/7 --squash --match-head-commit ${second}`]);
 });
