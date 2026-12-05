@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
 updated: 2026-12-04
+prs: [100]
+beta_skills: [pr-guide]
 ---
 
 # Recurring tasks: a workspace's schedules
@@ -144,7 +146,17 @@ Written after the work started, from the brief:
 
 ## Outcome
 
-Open: the implementation is under review. Tests, run by the author:
+Shipped: the branch `recurring-tasks` merges it, as PR #100. Each
+criterion above is met. The reviewer (codex-reviewer) converged in round 8
+on commit 9f968ac, after four rounds of findings. Those rounds are where
+the PR identity check, the checks that hold a merge, the journal-close
+wait, the clock-change rule, the skip count, and the one push rule come
+from. `callboard check` recorded `npm run check` passing on a clean tree
+of 9f968ac (5m 52s). One full check of the earlier commit d6dde10 failed
+in `test/runner-admission.test.ts`, which this branch does not touch. It
+expected `projected-disk=0%` and got 1%. It passed when rerun alone, and
+it is proposed as an idea for later. Every merge path ran against the
+fake `gh`; none has run against a real GitHub PR. Tests, run by the author:
 `test/schedule.test.ts` (core), `test/cli-schedule.test.ts` (due,
 skipped-while-open, missed-then-once, catch-up all, paused, removed,
 discarded, a run that fails, two schedules in one workspace, a run that
@@ -167,6 +179,26 @@ simulator).
 - Cadences beyond daily and weekly (every N days, monthly) wait for a
   routine that needs one.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction** — The PR body was asked for with a repository preference of
+  about 400 words (decisions first). The skill says "Do not impose a fixed
+  word count." I kept the four merge decisions whole and let the body run
+  to about 500 words, and I said so to the developer when asking for
+  approval. The skill gives no rule for when a stated length target
+  should win.
+- **Confirmation** — "Separate these claims" held. The validation section
+  says the full check passed at 9f968ac, that a second agent converged,
+  and that no merge has run against a real GitHub PR, without folding them
+  into one "all verified".
+
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+The context of this effort was compacted once; skills invoked before the
+compaction are known only from its summary.
+
+- `engineering-journal` — this entry, opened and closed.
+- `review-exchange` — answering review rounds 2, 4, and 6.
+- `pr-guide` (beta) — the PR body for #100.
