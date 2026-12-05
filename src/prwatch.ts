@@ -12,7 +12,7 @@ import { nowMs } from './clock.ts';
 import { gh } from './privacy.ts';
 import { all, run, type PrRow } from './store.ts';
 
-const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefOid,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body';
+const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body';
 /** Polls while mergeable is UNKNOWN: GitHub computes it shortly after the base moves. */
 const UNKNOWN_RETRY_S = 15;
 /** A closed PR may be reopened, but rarely is. */
@@ -45,9 +45,13 @@ export interface Polled {
   /** The repository (owner/name) and branch the PR's head is in: a fork's for a PR from one. */
   headRepo: string | null;
   headRef: string | null;
+  /** The branch the PR merges into (baseRefName). */
+  baseRef: string | null;
   mergeable: string | null;
   checks: 'passing' | 'failing' | 'pending' | 'none';
   failing: FailingCheck[];
+  /** Checks that finished neither failing nor succeeding (cancelled, action required, stale, or a result Callboard does not know): never a pass for a merge Callboard makes itself. */
+  unsettled: UnsettledCheck[];
   reviewDecision: string | null;
   /** The latest review or comment by a human other than the developer's own gh account. */
   humanAt: string | null;
@@ -56,6 +60,14 @@ export interface Polled {
 }
 
 const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE'];
+/** The results that let a check count as passed: a success, or a check that had nothing to do. */
+const SUCCEEDED = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
+
+export interface UnsettledCheck {
+  name: string;
+  /** The result as GitHub reported it, such as CANCELLED, or 'no result'. */
+  result: string;
+}
 
 function isBot(login: string): boolean {
   return /\[bot\]$/i.test(login) || login === 'github-actions' || login === 'dependabot';
@@ -66,6 +78,7 @@ export function readPoll(json: string, viewer: string | null): Polled {
   const r = JSON.parse(json) as Record<string, unknown>;
   const rollup = Array.isArray(r['statusCheckRollup']) ? (r['statusCheckRollup'] as Record<string, unknown>[]) : [];
   const failing: FailingCheck[] = [];
+  const unsettled: UnsettledCheck[] = [];
   let pending = false;
   for (const x of rollup) {
     const conclusion = String(x['conclusion'] ?? '').toUpperCase();
@@ -76,6 +89,8 @@ export function readPoll(json: string, viewer: string | null): Polled {
       failing.push({ name: String(x['name'] ?? x['context'] ?? 'a check'), run: /\/actions\/runs\/(\d+)/.exec(link)?.[1] ?? null });
     } else if ((status && status !== 'COMPLETED') || state === 'PENDING' || state === 'EXPECTED') {
       pending = true;
+    } else if (!SUCCEEDED.includes(conclusion || state)) {
+      unsettled.push({ name: String(x['name'] ?? x['context'] ?? 'a check'), result: conclusion || state || 'no result' });
     }
   }
   const people = [...(Array.isArray(r['latestReviews']) ? r['latestReviews'] : []), ...(Array.isArray(r['comments']) ? r['comments'] : [])] as Record<string, unknown>[];
@@ -97,9 +112,11 @@ export function readPoll(json: string, viewer: string | null): Polled {
     base: (r['baseRefOid'] as string | null) ?? null,
     headRepo: owner && name ? `${owner}/${name}` : null,
     headRef: (r['headRefName'] as string | null) || null,
+    baseRef: (r['baseRefName'] as string | null) || null,
     mergeable: (r['mergeable'] as string | null) ?? null,
     checks: failing.length ? 'failing' : pending ? 'pending' : rollup.length ? 'passing' : 'none',
     failing,
+    unsettled,
     reviewDecision: (r['reviewDecision'] as string | null) || null,
     humanAt,
     body: typeof r['body'] === 'string' ? r['body'] : null,
@@ -180,10 +197,10 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
   const requestedAt = polled.reviewDecision === 'CHANGES_REQUESTED' && row.review_decision !== 'CHANGES_REQUESTED' ? at : null;
   const reviewAt = [row.review_at, polled.humanAt, requestedAt].filter((x): x is string => !!x).sort().pop() ?? null;
   run(c.db,
-    `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, base_oid = ?, head_repo = ?, head_ref = ?, mergeable = ?, checks = ?, failing_json = ?,
+    `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, base_oid = ?, head_repo = ?, head_ref = ?, base_ref = ?, mergeable = ?, checks = ?, failing_json = ?, unsettled_json = ?,
        review_decision = ?, review_at = ?, fingerprint = ?, pushed_oid = ?, polled_at = ?, due_at = ?, failures = 0, error = NULL, error_at = NULL, body = ?
      WHERE task_id = ?`,
-    polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.base, polled.headRepo, polled.headRef, polled.mergeable, polled.checks, JSON.stringify(polled.failing),
+    polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.base, polled.headRepo, polled.headRef, polled.baseRef, polled.mergeable, polled.checks, JSON.stringify(polled.failing), JSON.stringify(polled.unsettled),
     polled.reviewDecision, reviewAt, fingerprint, pushed, at, due, polled.body, row.task_id);
   if (polled.state !== row.state) {
     const what = polled.state === 'MERGED' ? `merged as ${polled.mergeCommit?.slice(0, 10) ?? 'an unknown commit'}` : polled.state === 'CLOSED' ? 'closed without merging' : polled.state.toLowerCase();
@@ -219,4 +236,8 @@ export function prSummary(p: PrRow | undefined): string | null {
 
 export function failingChecks(p: PrRow): FailingCheck[] {
   return p.failing_json ? (JSON.parse(p.failing_json) as FailingCheck[]) : [];
+}
+
+export function unsettledChecks(p: PrRow): UnsettledCheck[] {
+  return p.unsettled_json ? (JSON.parse(p.unsettled_json) as UnsettledCheck[]) : [];
 }

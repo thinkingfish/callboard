@@ -49,7 +49,18 @@ export interface RunConfig {
   maxEvents: number;
   /** Fair events after that, at most. */
   fairEvents: number;
+  /**
+   * A daily schedule beside the pair task, never drawn from a seed: its runs
+   * queue at each due time and wait for the developer, who closes them
+   * sooner or later, and pauses and resumes it; the clock also jumps half a
+   * day at a time, so due times come and go while runs are open.
+   */
+  schedule?: boolean;
 }
+
+/** The sim's schedule: daily, ten minutes after the run starts (17:00 UTC). */
+export const SIM_SCHEDULE = 'nightly';
+const HALF_DAY = 12 * 3600_000;
 
 /** A run's configuration, drawn from its seed: harnesses, misbehavior, and how the developer behaves. */
 export function configFor(seed: number): RunConfig {
@@ -501,6 +512,7 @@ export class World implements RuntimeHost, ActorHost {
   choices(): { w: number; x: Ev }[] {
     const out: { w: number; x: Ev }[] = [{ w: this.quietTick ? 0 : 3, x: { k: 'tick' } }];
     out.push({ w: 0.4, x: { k: 'jump', ms: this.sched.pick([1000, 5000, 30_000, 61_000, 300_000]) } });
+    if (this.cfg.schedule) out.push({ w: 1, x: { k: 'jump', ms: HALF_DAY } });
     out.push(...this.concurrentChoices());
     for (const c of devChoices(this, false)) out.push({ w: c.w, x: { k: 'dev', a: c.x } });
     return out;
@@ -709,6 +721,12 @@ function setUp(w: World): void {
   if (w.privateName) {
     writeFileSync(join(p.ghDir, 'visibility'), 'PUBLIC');
     cmds.unshift(['pref', 'set', 'privacy.names', w.privateName]);
+  }
+  if (w.cfg.schedule) {
+    const brief = join(p.dir, 'nightly.md');
+    writeFileSync(brief, 'Tidy the notes changed from {{since}} to {{until}}.\n');
+    cmds.push(['template', 'set', 'simsolo', '--worker', 'claude'],
+      ['schedule', 'add', SIM_SCHEDULE, '--initiative', 'demo', '--every', 'day', '--after', '17:10', '--tz', 'UTC', '--brief-file', brief, '--template', 'simsolo']);
   }
   for (const c of cmds) {
     const r = w.dev(c);

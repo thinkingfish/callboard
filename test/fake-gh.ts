@@ -27,6 +27,9 @@
 //                    It writes pr-<n>.json: open, its head <--head> where GitHub
 //                    stands in (@github:<branch>, below), and its title and body from the call
 // gh pr edit <url> --title T --body-file F sets the title and body in pr-<n>.json.
+// gh pr merge <url> --squash --match-head-commit <sha> merges it in pr-<n>.json
+// (its merge commit is its head), unless the file fail-merge is present (its
+// text to stderr), or <sha> is not the PR's head, as GitHub refuses it.
 // gh api repos/<o>/<r>/git/ref/heads/<branch> answers the branch's head in the
 // repository standing in for GitHub: the path in the file github, when present,
 // else where FAKE_GH_REPO's origin pushes (its first push URL).
@@ -81,6 +84,7 @@ if (a === 'repo' && b === 'view') {
   const [, owner, name] = /github\.com\/([^/]+)\/([^/]+)\/pull\//.exec(target ?? '') ?? [];
   pr['headRepositoryOwner'] ??= { login: owner };
   pr['headRepository'] ??= { name };
+  pr['baseRefName'] ??= 'main';
   pr['headRefName'] ??= typeof head === 'string' && /^@(github:|refs\/remotes\/origin\/)/.test(head) ? head.replace(/^@(github:|refs\/remotes\/origin\/)/, '') : 'feat/demo';
   if (typeof head === 'string' && head.startsWith('@github:')) {
     pr['headRefOid'] = onGithub(head.slice('@github:'.length));
@@ -124,6 +128,23 @@ if (a === 'repo' && b === 'view') {
   if (opt('--body-file') !== undefined) pr['body'] = readFileSync(opt('--body-file')!, 'utf8');
   writeFileSync(file, JSON.stringify(pr));
   process.stdout.write(`${target}\n`);
+} else if (a === 'pr' && b === 'merge') {
+  failIf('fail-merge');
+  const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);
+  if (!existsSync(file)) {
+    process.stderr.write(`no pull requests found for ${target}\n`);
+    process.exit(1);
+  }
+  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  const raw = String(pr['headRefOid'] ?? '');
+  const head = raw.startsWith('@github:') ? onGithub(raw.slice('@github:'.length))
+    : raw.startsWith('@') ? execFileSync('git', ['rev-parse', raw.slice(1)], { cwd: process.env['FAKE_GH_REPO'], encoding: 'utf8' }).trim() : raw;
+  if (opt('--match-head-commit') !== head) {
+    process.stderr.write('GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n');
+    process.exit(1);
+  }
+  writeFileSync(file, JSON.stringify({ ...pr, state: 'MERGED', mergedAt: '2026-11-29T12:00:00Z', mergeCommit: { oid: head } }));
+  process.stdout.write(`✓ Squashed and merged pull request ${target}\n`);
 } else {
   process.stderr.write(`fake gh: unsupported: ${args.join(' ')}\n`);
   process.exit(1);

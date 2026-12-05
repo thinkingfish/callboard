@@ -257,9 +257,13 @@ export interface PrRow {
   /** owner/name of the repository the PR's head branch is in, and that branch, as gh last reported them; null until then. */
   head_repo: string | null;
   head_ref: string | null;
+  /** The branch the PR merges into, as gh last reported it (baseRefName); null until then. */
+  base_ref: string | null;
   mergeable: string | null;
   checks: string | null;
   failing_json: string | null;
+  /** [{name, result}] of the checks on head_oid that were cancelled, need action, or ended otherwise without a success. */
+  unsettled_json: string | null;
   review_decision: string | null;
   review_at: string | null;
   seen_at: string | null;

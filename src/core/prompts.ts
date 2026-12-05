@@ -4,6 +4,7 @@ import { pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx } from './docs.ts';
 import { briefingLines, type BriefingNote } from './advisor.ts';
 import { describeRun, type CheckStanding } from './check.ts';
+import { scheduledSection, type ScheduledCtx } from './schedule.ts';
 
 export interface TaskCtx {
   taskId: string;
@@ -25,7 +26,12 @@ export interface TaskCtx {
   pair?: boolean;
   /** The check command the task's repository declares (`npm run check`), which callboard check runs and records; null or absent when it declares none. */
   check?: string | null;
+  /** Set when a schedule queued the task: the schedule, the window the run covers, and its PR policy. */
+  scheduled?: ScheduledCtx | null;
 }
+
+/** The scheduled run's section, with the blank line before it, or ''. */
+const scheduledPart = (t: TaskCtx) => (t.scheduled ? `\n${scheduledSection(t.scheduled, t.taskId)}\n` : '');
 
 /** The docs section of a briefing, with the blank line before it, or ''. */
 const docsPart = (t: TaskCtx, p: PartCtx) => (t.docs ? `\n${docsSection(t.docs, p.role)}\n` : '');
@@ -183,6 +189,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     (p.context.length ? `Context supplied for you:\n${p.context.map((c) => `- ${c}`).join('\n')}\n` : '') +
     `\nThis is a solo task: you do the chore by yourself, and nobody reviews it. The developer reads your report instead.\n` +
     (t.brief ? `\nTask:\n${t.brief}\n` : '') +
+    scheduledPart(t) +
     docsPart(t, p) +
     `\n${renderPrefs(t.prefs, t)}\n` +
     `\nWhen you are done, write a report to a file and run:\n` +
@@ -208,10 +215,14 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     IDEA_LINE(t, 'worker') +
     `\n${speakersSection(t, p)}` +
     `\nGuardrails:\n` +
-    `- Never open a pull request, and never push to a branch someone else is using.\n` +
+    (t.scheduled
+      // The developer's schedule is the permission on record: the routine may push this task's branch and open its PR.
+      ? `- Push only ${t.branch}, never with force, and open a pull request only from it, as the routine does; never push to a branch someone else is using.\n` +
+        `- Anything else that leaves this machine (a publish other than the routine's own PR, a message) needs callboard ask and the developer's answer first.\n`
+      : `- Never open a pull request, and never push to a branch someone else is using.\n` +
     (pushPolicy(t.prefs) === 'allowed'
       ? `- Anything else that leaves this machine (a publish, a message) needs callboard ask and the developer's answer first. Pushes follow the developer preferences above.\n`
-      : `- Anything that leaves this machine (a push, a publish, a message) needs callboard ask and the developer's answer first.\n`) +
+      : `- Anything that leaves this machine (a push, a publish, a message) needs callboard ask and the developer's answer first.\n`)) +
     `- Work in your own worktree, ${p.worktree}. The developer's other checkouts are theirs: do not edit them, and leave their uncommitted changes alone.\n` +
     `- Do not stop or kill processes this task did not start. Processes already running, such as servers other sessions use, belong to those sessions: ` +
     `install what the chore asks for, and say in the report when they pick it up (for example, when those sessions restart).\n` +
@@ -264,6 +275,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
       head +
       ctx +
       (t.brief ? `\nTask:\n${t.brief}\n` : '') +
+      scheduledPart(t) +
       docsPart(t, p) +
       `\n${renderPrefs(t.prefs, t)}\n` +
       `\nWhen a revision is ready for review, commit it and run:\n` +
@@ -285,6 +297,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
   return (
     head +
     ctx +
+    scheduledPart(t) +
     docsPart(t, p) +
     `\n${renderPrefs(t.prefs, t)}\n\n` +
     `Your worktree has a detached HEAD, so pass --branch ${t.branch} to every bridge command.\n` +

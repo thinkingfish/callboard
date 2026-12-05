@@ -1364,7 +1364,34 @@ function ideasPanes() {
   const x = pickedIdea();
   // The writer's queue comes after the ideas: the docs ideas it took in, and what it decided on each.
   const writers = (B.writers || []).map((w) => writerPane(w, 'ideas'));
-  return [...(x ? [ideasTablePane(), ideaDetailPane(x)] : (B.ideas.length || ideaFilterText() ? [ideasTablePane()] : [])), ...writers];
+  // Each workspace's recurring tasks come last: the work queued by itself.
+  const schedules = schedulePanes(B.schedules || []);
+  return [...(x ? [ideasTablePane(), ideaDetailPane(x)] : (B.ideas.length || ideaFilterText() ? [ideasTablePane()] : [])), ...writers, ...schedules];
+}
+
+// ---------------------------------------------------------------- schedules
+
+/** A run's tone: a failure or a skip stands out, a run in progress is plain, the rest is history. */
+const runTone = (state) => (state === 'failed' || state === 'error' ? 'bad' : state === 'skipped' ? 'hold' : state === 'running' ? '' : 'dim');
+
+/** One pane per workspace with schedules: each schedule's cadence, last and next run, and state, then its latest runs. */
+function schedulePanes(list) {
+  const byWorkspace = new Map();
+  for (const s of list) byWorkspace.set(s.workspace, [...(byWorkspace.get(s.workspace) || []), s]);
+  return [...byWorkspace].map(([ws, items]) => ({
+    key: `ideas:schedules:${ws}`, kind: 'item', title: `schedules · ${ws}`,
+    tag: `${plural(items.length, 'schedule')}${items.some((s) => s.state === 'paused') ? ` · ${items.filter((s) => s.state === 'paused').length} paused` : ''}`,
+    tone: items.some((s) => s.skippedInARow >= 2 || (s.last && (s.last.state === 'error' || s.last.state === 'failed'))) ? 'bad' : '',
+    body: () => items.map((s) => [
+      heading(`${s.id} ${s.name} · ${s.state}`),
+      row('runs', `${s.cadence} · ${s.template}${s.model ? ` (${s.model})` : ''} · ${s.start ? 'starts itself' : 'waits for you to start it'} · PR ${s.policy}`, s.state === 'active' ? '' : 'dim'),
+      row('last', s.last ? s.last.line : 'none yet', s.last ? runTone(s.last.state) || '' : 'dim'),
+      row('next', s.next ? `${s.next.at}${s.next.due ? ' (due now: the watcher queues it on its next pass)' : ''}` : `none while ${s.state}: callboard schedule resume ${s.name}`, s.next ? '' : 'hold'),
+      s.skippedInARow >= 2 ? row('skipped', `${s.skippedInARow} due times in a row: its last run is still open`, 'bad') : '',
+      s.runs.length > 1 ? s.runs.slice(1).map((r) => h('div', { class: runTone(r.state) }, r.line)) : '',
+    ]),
+    act: () => say(`callboard schedule show <name> --workspace ${ws} shows a schedule's runs and brief; pause, resume, and rm change it`, 'fx'),
+  }));
 }
 
 // ---------------------------------------------------------------- the writer

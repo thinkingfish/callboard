@@ -25,6 +25,8 @@ import { memoryMakerIds } from '../../src/advisor.ts';
 import { prefsFor } from '../../src/prefs.ts';
 import { valueOf } from '../../src/core/prefs.ts';
 import type { World } from './scheduler.ts';
+import { cadenceOf, runState, runsOf, type ScheduleRow } from '../../src/schedule.ts';
+import { dueAtOrBefore } from '../../src/core/schedule.ts';
 
 /** One time Callboard typed into a session. */
 export interface Delivery {
@@ -54,7 +56,7 @@ export interface Typed {
   spooledSeq: number | null;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'publish' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'publish' | 'schedule' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
@@ -66,6 +68,7 @@ export const INVARIANTS: Record<InvariantName, string> = {
   memory: "The advisor's memory: only the workspace's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs",
   pool: "The advisor's pool: no more live sessions in a workspace's slots than advisor.max-sessions, and a session on standby holds no case",
   publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
+  schedule: "A schedule's runs: at most one run of a schedule has an open task (no pile-ups); a run is queued or skipped only at one of the schedule's due times, after it counts from, each once, in order; and each run's window starts where the last run that succeeded before it ended, or at the schedule's start, and ends at its due time, so windows never skip or overlap",
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -150,6 +153,34 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   out.push(...memoryRules(w));
   out.push(...poolRules(w));
   out.push(...publishRules(w));
+  out.push(...scheduleRules(w));
+  return out;
+}
+
+/** The schedules' runs, over the database as it stands: no pile-ups, due times only, and windows that never skip or overlap. */
+function scheduleRules(w: World): Violation[] {
+  const out: Violation[] = [];
+  for (const s of all<ScheduleRow>(w.db, 'SELECT * FROM schedules ORDER BY id')) {
+    const runs = runsOf(w.db, s.id);
+    const open = runs.filter((r) => r.task_id && !q.task(w.db, r.task_id)?.closed_at);
+    if (open.length > 1) out.push({ inv: 'schedule', text: `${s.name} has ${open.length} runs with open tasks at once: ${open.map((r) => r.task_id).join(', ')}` });
+    let prev = -Infinity;
+    for (const r of runs) {
+      const due = Date.parse(r.due_at);
+      if (dueAtOrBefore(cadenceOf(s), due) !== due) out.push({ inv: 'schedule', text: `${s.name}'s run R${r.id} is due ${r.due_at}, which is not one of its due times` });
+      if (due <= prev) out.push({ inv: 'schedule', text: `${s.name}'s run R${r.id} is due ${r.due_at}, not after the run before it` });
+      if (r.until !== r.due_at) out.push({ inv: 'schedule', text: `${s.name}'s run R${r.id} covers up to ${r.until}, not its due time ${r.due_at}` });
+      // A skip's window is moot (no task ran it), and the run it waited on may still have succeeded since.
+      if (!r.task_id) {
+        prev = due;
+        continue;
+      }
+      const before = runs.filter((x) => Date.parse(x.due_at) < due && x.task_id && runState(w.db, x) === 'succeeded').at(-1);
+      const since = before ? before.until : s.since;
+      if (r.since !== since) out.push({ inv: 'schedule', text: `${s.name}'s run R${r.id} covers from ${r.since}, but the window should start at ${since} (${before ? `where R${before.id} ended` : 'the schedule\'s start'})` });
+      prev = due;
+    }
+  }
   return out;
 }
 

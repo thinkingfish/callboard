@@ -890,6 +890,8 @@ export interface FakeGh {
   /** Make gh pr create (or gh pr edit) fail with this message, or work again with null. */
   failCreate: (msg: string | null) => void;
   failEdit: (msg: string | null) => void;
+  /** Make gh pr merge fail with this message, or work again with null. */
+  failMerge: (msg: string | null) => void;
   /** Make gh api's read of a branch head fail with this message (not a 404), or work again with null. */
   failRef: (msg: string | null) => void;
   /** Make gh pr create succeed but print this text, with no PR URL and no PR opened; null: as GitHub's. */
@@ -922,7 +924,8 @@ export interface PrState {
   head: string;
   /** The base branch's commit (baseRefOid): a commit, or @<ref> resolved like head. Left out, gh reports none. */
   base?: string;
-  checks?: 'passing' | 'failing' | 'pending';
+  /** cancelled: the test check ended CANCELLED, neither failing nor passing. */
+  checks?: 'passing' | 'failing' | 'pending' | 'cancelled';
   /** The PR's body; kept from before when left out. */
   body?: string;
   /** With checks failing: they fail on this head only, as when a fix pushed after it passes. */
@@ -933,6 +936,8 @@ export interface PrState {
   /** The PR's head branch, and the repository (owner/name) it is in: by default the URL's repository, and the branch head names. */
   headRef?: string;
   headRepo?: string;
+  /** The branch it merges into (baseRefName); main when left out. */
+  baseRef?: string;
 }
 
 /**
@@ -970,6 +975,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     githubAt: (path) => toggle('github', path),
     createNumber: (n) => writeFileSync(join(dir, 'create-number'), String(n)),
     failCreate: (msg) => toggle('fail-create', msg),
+    failMerge: (msg) => toggle('fail-merge', msg),
     failEdit: (msg) => toggle('fail-edit', msg),
     failRef: (msg) => toggle('fail-ref', msg),
     createPrints: (text) => toggle('create-prints', text),
@@ -994,11 +1000,12 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
           { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/4241/job/1' },
           s.checks === 'pending'
             ? { __typename: 'CheckRun', name: 'test', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://github.com/acme/demo/actions/runs/4242/job/2' }
-            : { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: failing ? 'FAILURE' : 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/4242/job/2' },
+            : { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: failing ? 'FAILURE' : s.checks === 'cancelled' ? 'CANCELLED' : 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/4242/job/2' },
         ],
         latestReviews: s.review ? [{ author: { login: 'maintainer' }, state: s.review, submittedAt: '2026-11-29T11:00:00Z' }] : [],
         ...(s.failingOn ? { _failingOn: s.failingOn } : {}),
         ...(s.headRef ? { headRefName: s.headRef } : {}),
+        ...(s.baseRef ? { baseRefName: s.baseRef } : {}),
         ...(s.headRepo ? { headRepositoryOwner: { login: s.headRepo.split('/')[0] }, headRepository: { name: s.headRepo.split('/')[1] } } : {}),
         comments: [{ author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' }],
       }));

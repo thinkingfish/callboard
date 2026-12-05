@@ -448,7 +448,7 @@ const indent = (text: string, by: string) => text.split('\n').map((l) => `${by}$
  * policy is always in effect. A repository that keeps no engineering
  * journal gets no skills.journal line, so its sessions never read about one.
  */
-export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean; pair?: boolean }): string {
+export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean; pair?: boolean; branch?: string; scheduled?: unknown }): string {
   const lines: string[] = [];
   for (const work of Object.keys(SKILL_WORK) as SkillWork[]) {
     if (work === 'journal' && !repo.journal) continue;
@@ -464,6 +464,10 @@ export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean;
     lines.push(pushPolicy(eff) === 'allowed'
       ? "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Any other push you may make without asking."
       : "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Before any other push, ask the developer with callboard ask, and wait for the answer.");
+  } else if (repo.scheduled && repo.branch) {
+    // A scheduled solo run: the developer's schedule is the permission on record for the routine's own branch and PR.
+    // Whatever the push policy, a run pushes only its own branch, as its guardrails and its Scheduled run section say.
+    lines.push(`- The developer's schedule lets this run push ${repo.branch}, never with force, and open its pull request from it, without asking. Push no other branch.`);
   } else {
     lines.push(pushPolicy(eff) === 'allowed'
       ? '- You may push without asking the developer first.'
