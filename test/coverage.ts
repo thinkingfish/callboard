@@ -14,8 +14,9 @@
 // such a process did write still counts. A process a signal ended while
 // idle, with no marker, wrote all it ran: its test file is listed as cut,
 // for the summary, and counts as complete. So does one whose marker says its
-// unwritten work began after its test's teardown had (markTeardown): work
-// done once a test's body has ended cannot change whether it passed.
+// unwritten work began after its test's teardown had (markTeardown, which
+// also waits for work begun before it to be written): work done once a
+// test's body has ended cannot change whether it passed.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,18 +40,56 @@ export function teardownName(home: string): string {
 
 /**
  * Says, where coverage is recorded, that the test of this home has ended its
- * body: test/helpers.ts calls it from the test's after hook, before the
- * cleanup ends its sessions, and never from a cleanup the test body calls
- * itself (a test of cleanup asserts what follows it). A process of the home
- * that starts unwritten work once this exists marks its marker so.
+ * body, and waits, at most budgetMs, until no process of the home still has
+ * work it began before (a hook the fake agent started in the body's last
+ * moments, and the fake agent blocked on it), so the cleanup that follows
+ * ends only processes that are idle or began their work after this.
+ * test/helpers.ts calls it from the test's after hook, before the cleanup,
+ * and never from a cleanup the test body calls itself (a test of cleanup
+ * asserts what follows it). A process of the home that begins unwritten
+ * work once the mark exists says so in its marker. Waiting after the body
+ * changes no test's result.
  */
-export function markTeardown(home: string): void {
+export function markTeardown(home: string, budgetMs = 10_000): void {
   const dir = process.env['CALLBOARD_TEST_COVERAGE'];
   if (!dir) return;
   try {
     writeFileSync(join(dir, teardownName(home)), '');
   } catch {
-    /* the run's directory is gone */
+    return; /* the run's directory is gone */
+  }
+  const before = `body\n${home}\n`;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const end = Date.now() + budgetMs;
+  while (Date.now() < end) {
+    let busy = false;
+    try {
+      for (const n of readdirSync(dir)) {
+        if (!n.endsWith('.dirty') || !alive(Number(n.split('-')[0]))) continue;
+        try {
+          if (readFileSync(join(dir, n), 'utf8') === before) {
+            busy = true;
+            break;
+          }
+        } catch {
+          /* written: gone */
+        }
+      }
+    } catch {
+      return;
+    }
+    if (!busy) return;
+    Atomics.wait(pause, 0, 0, 25);
+  }
+}
+
+/** Whether a process is still running: a marker of one that died stays, and is no work to wait for. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 

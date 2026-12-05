@@ -31,12 +31,12 @@
 // dumps root, so test/coverage.ts can tell a test file whose own process
 // wrote nothing.
 import { createHook } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { threadId } from 'node:worker_threads';
-import { teardownName } from './coverage.ts';
 
 const DIR = process.env['CALLBOARD_TEST_COVERAGE'];
 const ROOT = resolve(import.meta.dirname, '..');
@@ -54,9 +54,11 @@ if (DIR && file) {
   const marker = join(DIR, `${process.pid}-${threadId}.dirty`);
   const argv = process.argv.slice(1, 3);
   // A process of a Callboard home: once its test is tearing down (markTeardown), unwritten work it starts is marked so.
+  // The name is teardownName's in test/coverage.ts, which a lane does not bind, so it is spelled here too.
   const home = process.env['CALLBOARD_HOME'];
-  const teardown = home ? join(DIR, teardownName(home)) : null;
-  const mark = () => writeFileSync(marker, teardown && existsSync(teardown) ? 'teardown\n' : '');
+  const teardown = home ? join(DIR, `teardown-${createHash('sha256').update(home).digest('hex').slice(0, 24)}`) : null;
+  // Whether the work began after the teardown mark, and the home, which markTeardown waits on.
+  const mark = () => writeFileSync(marker, `${teardown && existsSync(teardown) ? 'teardown' : 'body'}\n${home ?? ''}\n`);
   // Through a temp file, so a process killed as it writes leaves its last whole dump.
   const write = (done: boolean, scripts?: Record<string, [number, number, number][]>) => {
     writeFileSync(`${out}.tmp`, JSON.stringify({ file, argv, root, done, ...(scripts ? { scripts } : {}) }));

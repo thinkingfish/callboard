@@ -7,13 +7,13 @@
 // Real processes, no session.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, tempDir, waitFor } from './helpers.ts';
-import { mergeCoverage } from './coverage.ts';
+import { markTeardown, mergeCoverage } from './coverage.ts';
 
 const WORK = 'test/fixtures/coverage/work.ts';
 const PRELOAD = pathToFileURL(join(ROOT, 'test', 'coverage-preload.ts')).href;
@@ -87,4 +87,48 @@ test('a test file is incomplete when a process of it wrote nothing but its start
   assert.deepEqual(mergeCoverage(join(dir, 'none'), tests.slice(0, 2)).incomplete, tests.slice(0, 2), 'no dumps at all: nothing is known');
   writeFileSync(join(dir, '3-0.json'), '{"file": "test/e2e-a');
   assert.deepEqual(mergeCoverage(dir, tests).incomplete, tests);
+});
+
+/** Starts the fixture in a mode under the preload, for a test file and a Callboard home, once it says it is ready. */
+async function started(dir: string, file: string, home: string, args: string[]): Promise<ChildProcess> {
+  const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}`, CALLBOARD_TEST_COVERAGE_FILE: file, CALLBOARD_HOME: home };
+  delete env['NODE_TEST_CONTEXT'];
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, WORK), ...args], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  await once(child.stdout!, 'data');
+  return child;
+}
+
+test('the teardown mark waits for work its home began in the body; work begun after it does not count against the file', async (t) => {
+  const dir = tempDir(t);
+  const tests = ['test/e2e-a.test.ts', 'test/e2e-b.test.ts'];
+  tests.forEach((f, i) => root(dir, f, 900 + i));
+  const saved = process.env['CALLBOARD_TEST_COVERAGE'];
+  process.env['CALLBOARD_TEST_COVERAGE'] = dir;
+  t.after(() => {
+    if (saved === undefined) delete process.env['CALLBOARD_TEST_COVERAGE'];
+    else process.env['CALLBOARD_TEST_COVERAGE'] = saved;
+  });
+  // A process working since the body: the mark waits for it, up to its budget, and not for one that died.
+  const busy = await started(dir, tests[0]!, '/h/one', ['busy']);
+  let began = Date.now();
+  markTeardown('/h/one', 400);
+  assert.ok(Date.now() - began >= 350, 'it waited out its budget for the working process');
+  busy.kill('SIGTERM');
+  await once(busy, 'exit');
+  began = Date.now();
+  markTeardown('/h/one', 5000);
+  assert.ok(Date.now() - began < 2000, 'a dead process is no work to wait for');
+
+  // A process idle at the mark that begins work after it, and dies in it.
+  const gate = join(dir, 'go');
+  const late = await started(dir, tests[1]!, '/h/two', ['late', gate]);
+  markTeardown('/h/two', 5000);
+  writeFileSync(gate, '');
+  await once(late.stdout!, 'data');
+  late.kill('SIGTERM');
+  await once(late, 'exit');
+  assert.match(readFileSync(join(dir, `${late.pid}-0.dirty`), 'utf8'), /^teardown\n\/h\/two\n$/);
+
+  const map = mergeCoverage(dir, tests);
+  assert.deepEqual({ incomplete: map.incomplete, cut: map.cut }, { incomplete: [tests[0]], cut: [tests[1]] });
 });
