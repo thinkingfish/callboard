@@ -58,10 +58,14 @@
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { needWords, reasonLines } from '../src/core/scope.ts';
+import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
 import { admit, announce, E2E_RUNS, holdRoot, quickWhy, sweepOrphans, runCost, runSession } from './admission.ts';
+import { writeCoverageMap } from './coverage.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
 import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
@@ -194,8 +198,14 @@ if (unmatched.length) {
   process.stderr.write(`no test file matches: ${unmatched.join(', ')} (npm test takes paths and globs of test files, and node --test options; an option not known to read the next argument takes its value with =)\n`);
   process.exit(2);
 }
-// A quick check runs every unit and CLI file, and the files named besides.
-const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...named])] : paths.length ? paths : suite;
+// A quick check with a declared scope runs the end-to-end files the change's scope gives: the working tree's changes
+// against its merge base with the base branch (src/scope.ts). Naming files adds to them. Whether a scope is declared is
+// read at that merge base, as the rule reads it, so a change that removes or renames check-scope.json is told it needs
+// the full check; only a project at the top of its repository has one.
+const scoped: ScopeResult | null = QUICK && repoTop(PROJECT) ? scopeFor(PROJECT, null, defaultBase(PROJECT)) : null;
+const ruled = scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? scoped.scope.need.e2e.filter((f) => existsSync(resolve(PROJECT, f))) : [];
+// A quick check runs every unit and CLI file, and the files the scope gives and those named besides.
+const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...ruled, ...named])] : paths.length ? paths : suite;
 const unitFiles = all.filter((f) => tierOf(f) === 'unit');
 const cliFiles = all.filter((f) => tierOf(f) === 'cli');
 const e2eFiles = all.filter(isE2e);
@@ -317,6 +327,17 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
 
 const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_TEST_TMP: root };
 delete env['CALLBOARD_TEST_GATE'];
+// The base a session's change is measured against was read above (scoped); a test reads its own repositories' bases.
+delete env['CALLBOARD_CHECK_BASE'];
+// A full run of the whole suite that callboard check asks for a coverage map records one of its end-to-end tier
+// (test/coverage-preload.ts in each process, merged by test/coverage.ts). No test sees the request.
+const mapOut = !QUICK && !paths.length && process.env['CALLBOARD_COVERAGE_MAP'] ? resolve(process.env['CALLBOARD_COVERAGE_MAP']) : null;
+delete env['CALLBOARD_COVERAGE_MAP'];
+const coverageDir = mapOut ? join(root, 'coverage') : null;
+const coverageEnv: NodeJS.ProcessEnv = coverageDir
+  ? { CALLBOARD_TEST_COVERAGE: coverageDir, NODE_OPTIONS: `${env['NODE_OPTIONS'] ? `${env['NODE_OPTIONS']} ` : ''}--import=${pathToFileURL(join(ROOT, 'test', 'coverage-preload.ts')).href}` }
+  : {};
+if (coverageDir) mkdirSync(coverageDir);
 // Set when this runner itself runs inside a node:test file; node --test would then report to that file's runner instead.
 delete env['NODE_TEST_CONTEXT'];
 /** After a signal, the handler owns the exit: the run goes no further. */
@@ -349,8 +370,18 @@ const first = await files([...unitFiles, ...cliFiles], UNIT);
 const unit = first.tier('unit', unitFiles);
 const cli = first.tier('cli', cliFiles);
 if (stopping) await halt();
-const last = await files(e2eFiles, E2E);
+const last = await files(e2eFiles, E2E, coverageEnv);
 const e2e = last.tier('e2e', e2eFiles);
+/** The coverage map written for callboard check: how many files it maps, and which test files' coverage is incomplete. */
+let mapped: { files: number; incomplete: string[]; cut: string[] } | { error: string } | null = null;
+if (mapOut && coverageDir) {
+  try {
+    const m = writeCoverageMap(coverageDir, e2eFiles, mapOut);
+    mapped = { files: Object.keys(m.files).length, incomplete: m.incomplete, cut: m.cut ?? [] };
+  } catch (e) {
+    mapped = { error: (e as Error).message };
+  }
+}
 if (stopping) await halt();
 // Each process's own status counts, whatever its tiers say: a failure no tier was blamed for still fails the run.
 const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code;
@@ -375,14 +406,14 @@ process.exit(failed || check);
  * each tier gets the process's status and time. node --test starts files in
  * the order of their paths, whatever order they are given in.
  */
-async function files(list: string[], n: number): Promise<{ code: number; tier: (t: Tier, given: string[]) => Part }> {
+async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}): Promise<{ code: number; tier: (t: Tier, given: string[]) => Part }> {
   if (!list.length) return { code: 0, tier: () => ({ code: 0, ms: 0 }) };
   const out = join(root, `tier-times-${list.length}.json`);
   const own = given.some((a) => !a.files && a.text.startsWith('--test-reporter'));
   // node --test's own reporter: spec on a terminal, tap otherwise, as when none is named.
   const reporters = own ? [] : [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
   const begin = Date.now();
-  const code = await node([...(gate?.args ?? []), '--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)], { ...env, ...gate?.env });
+  const code = await node([...(gate?.args ?? []), '--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)], { ...env, ...gate?.env, ...extra });
   const ms = Date.now() - begin;
   let times: FileTime[] | null = null;
   try {
@@ -412,7 +443,21 @@ function tierLines(): string[] {
     `    CLI files: ${result(cliFiles, cli)}`,
     `  end-to-end files, ${E2E} at once: ${result(e2eFiles, e2e)}`,
     ...(held ? [`  CPU gate: ${held}`] : []),
+    ...(mapped ? [`  coverage map: ${'error' in mapped ? `not written: ${mapped.error}` : `${mapped.files} files${mapped.incomplete.length ? `; incomplete for ${mapped.incomplete.join(', ')}, which run for every mapped change` : ''}${mapped.cut.length ? `; a signal ended a process of ${mapped.cut.length} more file${mapped.cut.length === 1 ? '' : 's'} once all it ran was written` : ''}`}`] : []),
   ];
+}
+
+/** What the change's scope says, for a quick check's summary: none without a declaration. */
+function scopeLines(): string[] {
+  if (!scoped || scoped.kind === 'undeclared') return [];
+  if (scoped.kind === 'unknown') return [`  scope: unknown (${scoped.why}), so this change needs the full check, which a quick check does not cover: run callboard check --task ${process.env['CALLBOARD_TASK'] ?? '<task>'}`];
+  // callboard check --quick passes the commit a PR's need was measured from, which needs no repeating.
+  const at = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(scoped.baseRef) ? `against ${scoped.baseRef.slice(0, 12)}` : `against ${scoped.baseRef} at ${scoped.base.slice(0, 12)}`;
+  const need = scoped.scope.need;
+  const head = need.kind === 'full'
+    ? `  scope: this change needs the full check (${at}), which a quick check does not cover: run callboard check --task ${process.env['CALLBOARD_TASK'] ?? '<task>'}. Why:`
+    : `  scope: this change needs ${needWords(need)} (${at}). Why:`;
+  return [head, ...(scoped.scope.reasons.length ? reasonLines(scoped.scope.reasons) : ['no change']).map((l) => `    ${l}`)];
 }
 
 /** What a quick check ran and how each part ended, for a review round to quote. */
@@ -427,8 +472,9 @@ function quickSummary(): string {
     `  typecheck (tsc --noEmit): ${result(types)}`,
     `  unit files: ${unitFiles.length ? `${result(unit)}, ${every(unitFiles, 'unit')}` : 'none'}`,
     `  CLI files: ${cliFiles.length ? `${result(cli)}, ${every(cliFiles, 'cli')}` : 'none'}`,
-    e2eFiles.length ? `  end-to-end files: ${result(e2e)}, ${e2eFiles.length} (${E2E} at once):` : '  end-to-end files: none named',
-    ...e2eFiles.map((f) => `    ${f}`),
+    e2eFiles.length ? `  end-to-end files: ${result(e2e)}, ${e2eFiles.length} (${E2E} at once):` : scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? '  end-to-end files: none: the change needs none, and none were named' : '  end-to-end files: none named',
+    ...e2eFiles.map((f) => `    ${f}${ruled.includes(f) ? (named.includes(f) ? ' (the scope gives it, and named)' : ' (the scope gives it)') : ''}`),
+    ...scopeLines(),
     ...(held ? [`  CPU gate: ${held}`] : []),
     `  left behind: ${check ? 'see the failure above' : 'nothing'}`,
   ].join('\n');

@@ -1,0 +1,221 @@
+// The blast-radius rule (src/core/scope.ts): which check a change needs,
+// from the paths it touches, this repository's check-scope.json, and the
+// coverage map; and how a recorded run covers a need. Real diffs of recent
+// PRs are the cases; the git side is in test/cli-check-scope.test.ts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ROOT } from './helpers.ts';
+import {
+  type Change, changedFunctions, classOf, covers, type CoverageMap, globRe, hunkSpans, type MapState, needWords, parseHunks, parseScopeDecl,
+  reasonLines, type ScopeDecl, scopeOf,
+} from '../src/core/scope.ts';
+import { type CheckRecord, mergeCheckLine, needCommand, type NeedView, scopeRan, standingFor, submitCheckLine } from '../src/core/check.ts';
+import { reviewCheckLine, type TaskCtx } from '../src/core/prompts.ts';
+
+const decl = parseScopeDecl(readFileSync(join(ROOT, 'check-scope.json'), 'utf8')) as ScopeDecl;
+const noMap: MapState = { kind: 'none', why: 'no coverage map is recorded for the code at the merge base' };
+
+/** A PR's paths as `git diff --name-status` gave them, `M path|A path|...`; a modified file changes as a whole. */
+const pr = (list: string): Change[] => list.split('|').filter(Boolean).map((e) => {
+  const [s, path] = e.split(' ');
+  return { path: path!, status: s === 'A' ? 'A' : s === 'D' ? 'D' : 'M', spans: null };
+});
+
+const PR92 = 'M docs/design-m1.md|A docs/journal/2026-12-03-consult-item-access.md';
+const PR94 = 'M README.md|M docs/demo-m1.md|A docs/journal/2026-12-03-follow-docs-request.md';
+const PR95 = 'M AGENTS.md|M docs/design-m1.md|M src/board.ts|M src/console.html|M test/check-rules.test.ts|M test/cli-ideas.test.ts|M test/console-page.test.ts';
+const PR84 = 'M AGENTS.md|M docs/design-m1.md|A docs/journal/2026-12-03-test-queue-view.md|M src/adapters/harness.ts|M src/board.ts|M src/cli.ts|M src/console.html|M src/console.ts|A src/core/testqueue.ts|M src/db.ts|M src/delegate.ts|M src/lanes.ts|M src/launch.ts|M src/testqueue.ts|M test/admission.test.ts|M test/admission.ts|M test/cli-delegation.test.ts|M test/cli-lanes.test.ts|M test/console-page.test.ts|M test/harness.test.ts|M test/helpers.ts|M test/run.ts|M test/runner-helpers.ts|M test/runner-queue.test.ts|A test/testqueue.test.ts|M test/waiting.test.ts';
+const PR97 = 'M AGENTS.md|A docs/journal/2026-12-04-quick-check-cpu-gate.md|M src/console.html|M src/testqueue.ts|M test/admission.ts|A test/cpugate-preload.ts|A test/cpugate.test.ts|A test/cpugate.ts|M test/fixtures/quick/test/e2e-fail.test.ts|M test/fixtures/quick/test/ran.ts|M test/run.ts|M test/runner-helpers.ts|M test/runner.test.ts|M test/testqueue.test.ts';
+const PR93 = 'M AGENTS.md|M docs/design-m1.md|A docs/journal/2026-12-04-console-health.md|M src/adapters/tmux.ts|M src/board.ts|M src/console.html|M src/console.ts|A src/consolelog.ts|M src/core/views.ts|M src/ticklock.ts|A test/cli-console-health.test.ts|M test/console-page.test.ts|A test/consolelog.test.ts';
+
+test('globs: * stays in a directory, ** crosses them, and ! leaves paths out of a class', () => {
+  assert.ok(globRe('docs/**').test('docs/journal/x.md'));
+  assert.ok(globRe('**/*.md').test('README.md') && globRe('**/*.md').test('bridge/a/b.md'));
+  assert.ok(!globRe('test/*.test.ts').test('test/fixtures/quick/test/e2e-fail.test.ts'));
+  assert.ok(globRe('src/**/*.ts').test('src/cli.ts') && globRe('src/**/*.ts').test('src/core/scope.ts'));
+  assert.ok(!globRe('src/?.ts').test('src/ab.ts'));
+  assert.equal(classOf('README.md', decl)?.name, 'docs');
+  assert.equal(classOf('src/notes.md', decl)?.name, undefined, 'a .md under src/ is not docs, and is not code the map can see');
+  assert.equal(classOf('test/e2e-say.test.ts', decl)?.check, 'self');
+  assert.equal(classOf('test/cli-ideas.test.ts', decl)?.check, 'quick');
+  assert.equal(classOf('test/run.ts', decl)?.check, 'full', 'the runner comes before the code class');
+  assert.equal(classOf('package.json', decl), null);
+});
+
+test('docs-only PRs (#92, #94) need the quick check with no end-to-end file, and say why for each path', () => {
+  for (const list of [PR92, PR94]) {
+    const s = scopeOf(pr(list), decl, noMap);
+    assert.deepEqual(s.need, { kind: 'quick', e2e: [] });
+    assert.ok(s.reasons.every((r) => r.class === 'docs' && r.needs === 'none'), JSON.stringify(s.reasons));
+  }
+  assert.deepEqual(reasonLines(scopeOf(pr(PR94), decl, noMap).reasons), ['docs (no end-to-end file): README.md, docs/demo-m1.md, docs/journal/2026-12-03-follow-docs-request.md']);
+});
+
+test('the console page and a board field (#95) need the quick check with no end-to-end file: the developer\'s console-page rule as a case of the rule', () => {
+  const s = scopeOf(pr(PR95), decl, noMap);
+  assert.deepEqual(s.need, { kind: 'quick', e2e: [] });
+  assert.deepEqual(reasonLines(s.reasons), [
+    'docs (no end-to-end file): AGENTS.md, docs/design-m1.md',
+    'console page (no end-to-end file): src/board.ts, src/console.html',
+    'unit or CLI test (no end-to-end file): test/check-rules.test.ts, test/cli-ideas.test.ts, test/console-page.test.ts',
+  ]);
+});
+
+test('the test runner (#84, #97) and the tmux adapter (#93) need the full check, map or no map', () => {
+  for (const [list, why] of [[PR84, 'test/run.ts'], [PR97, 'test/run.ts'], [PR93, 'src/adapters/tmux.ts']] as const) {
+    for (const m of [noMap, { kind: 'ok' as const, map: mapOf({}) }]) {
+      const s = scopeOf(pr(list), decl, m);
+      assert.equal(s.need.kind, 'full', list);
+      assert.ok(s.reasons.some((r) => r.path === why && r.needs === 'full' && r.detail === 'always the full check'));
+    }
+  }
+  // Without the runner, #84's code still needs the full check while no map speaks for it, and says so.
+  const code = scopeOf(pr('M src/cli.ts'), decl, noMap);
+  assert.equal(code.need.kind, 'full');
+  assert.deepEqual(reasonLines(code.reasons), ['code (no coverage map is recorded for the code at the merge base): src/cli.ts']);
+  assert.match(reasonLines(scopeOf(pr('M package.json'), decl, noMap).reasons)[0]!, /^no class \(not in any class of check-scope\.json\): package\.json$/);
+});
+
+/** A map of src/a.ts: its top level [0, 100], f [10, 40] with a nested g [20, 30], and h [50, 90]; tests 0..3. */
+function mapOf(o: Partial<CoverageMap>): CoverageMap {
+  return {
+    version: 2, tests: ['test/e2e-a.test.ts', 'test/e2e-b.test.ts', 'test/e2e-c.test.ts', 'test/e2e-d.test.ts'], incomplete: [],
+    files: { 'src/a.ts': [[0, 100, [0, 1, 2]], [10, 40, [0, 1]], [20, 30, [1]], [50, 90, [2]]] }, ...o,
+  };
+}
+const edit = (spans: { start: number; end: number }[]): Change[] => [{ path: 'src/a.ts', status: 'M', spans }];
+
+test('with a map, a change runs the end-to-end files that ran the function it changes, not those that only loaded the file', () => {
+  const m: MapState = { kind: 'ok', map: mapOf({}) };
+  assert.deepEqual(scopeOf(edit([{ start: 22, end: 25 }]), decl, m).need, { kind: 'quick', e2e: ['test/e2e-b.test.ts'] }, 'inside g: what ran g');
+  assert.deepEqual(scopeOf(edit([{ start: 12, end: 15 }]), decl, m).need, { kind: 'quick', e2e: ['test/e2e-a.test.ts', 'test/e2e-b.test.ts'] }, 'f\'s own code');
+  assert.deepEqual(scopeOf(edit([{ start: 15, end: 25 }]), decl, m).need, { kind: 'quick', e2e: ['test/e2e-a.test.ts', 'test/e2e-b.test.ts'] }, 'across f and g');
+  assert.deepEqual(scopeOf(edit([{ start: 60, end: 60 }]), decl, m).need, { kind: 'quick', e2e: ['test/e2e-c.test.ts'] }, 'an insertion inside h');
+  assert.deepEqual(scopeOf(edit([{ start: 45, end: 45 }]), decl, m).need, { kind: 'quick', e2e: ['test/e2e-a.test.ts', 'test/e2e-b.test.ts', 'test/e2e-c.test.ts'] }, 'top-level code: every file that loaded it');
+  assert.deepEqual(scopeOf(edit([]), decl, m).need, { kind: 'quick', e2e: [] }, 'a mode change runs nothing');
+  const s = scopeOf(edit([{ start: 22, end: 25 }]), decl, m);
+  assert.deepEqual(reasonLines(s.reasons), ['code (changed code run by 1 end-to-end file): src/a.ts']);
+  assert.equal(needWords(s.need), 'the quick check with 1 end-to-end file');
+});
+
+test('a mapped path the map cannot speak for needs the full check; a file no end-to-end file loads needs none', () => {
+  const m: MapState = { kind: 'ok', map: mapOf({}) };
+  const one = (c: Change) => scopeOf([c], decl, m);
+  assert.equal(one({ path: 'src/new.ts', status: 'A', spans: null }).need.kind, 'full');
+  assert.match(one({ path: 'src/new.ts', status: 'A', spans: null }).reasons[0]!.detail, /^new since the coverage map was recorded$/);
+  assert.deepEqual(one({ path: 'src/unloaded.ts', status: 'M', spans: null }).need, { kind: 'quick', e2e: [] });
+  assert.deepEqual(one({ path: 'src/a.ts', status: 'D', spans: null }).need, { kind: 'quick', e2e: ['test/e2e-a.test.ts', 'test/e2e-b.test.ts', 'test/e2e-c.test.ts'] }, 'deleted: every file that loaded it');
+  assert.deepEqual(one({ path: 'src/a.ts', status: 'M', spans: null }).need.kind, 'quick', 'a binary or unreadable diff is the whole file');
+  // A test file whose coverage is incomplete runs for every mapped change, even one to a file nothing loaded.
+  const inc: MapState = { kind: 'ok', map: mapOf({ incomplete: ['test/e2e-d.test.ts'] }) };
+  assert.deepEqual(scopeOf(edit([{ start: 22, end: 25 }]), decl, inc).need, { kind: 'quick', e2e: ['test/e2e-b.test.ts', 'test/e2e-d.test.ts'] });
+  assert.deepEqual(scopeOf([{ path: 'src/unloaded.ts', status: 'M', spans: null }], decl, inc).need, { kind: 'quick', e2e: ['test/e2e-d.test.ts'] });
+  // Files that together run every end-to-end file are the full check.
+  const all = scopeOf([...edit([{ start: 45, end: 45 }]), { path: 'test/e2e-d.test.ts', status: 'M', spans: null }], decl, m);
+  assert.equal(all.need.kind, 'full');
+  assert.match(reasonLines(all.reasons).join('\n'), /together the paths run every end-to-end file, which is the full check/);
+});
+
+test('an end-to-end file runs itself; a deleted one runs nothing', () => {
+  assert.deepEqual(scopeOf(pr('M test/e2e-say.test.ts|D test/e2e-gone.test.ts|M docs/x.md'), decl, noMap).need, { kind: 'quick', e2e: ['test/e2e-say.test.ts'] });
+});
+
+test('a test the change deletes is not run, even where the map says it ran the changed code; a renamed one runs by its new name', () => {
+  const m: MapState = { kind: 'ok', map: mapOf({}) };
+  const gone = scopeOf([...edit([{ start: 22, end: 25 }]), { path: 'test/e2e-b.test.ts', status: 'D', spans: null }], decl, m);
+  assert.deepEqual(gone.need, { kind: 'quick', e2e: [] }, 'its sole covering test is gone');
+  assert.ok(gone.reasons.every((r) => !r.e2e.includes('test/e2e-b.test.ts')), 'nor does a reason name it');
+  const renamed = scopeOf([...edit([{ start: 22, end: 25 }]), { path: 'test/e2e-b.test.ts', status: 'D', spans: null }, { path: 'test/e2e-b2.test.ts', status: 'A', spans: null }], decl, m);
+  assert.deepEqual(renamed.need, { kind: 'quick', e2e: ['test/e2e-b2.test.ts'] });
+  // Every test still there, with the deleted one gone: the full check.
+  const rest = scopeOf([...edit([{ start: 45, end: 45 }]), { path: 'test/e2e-d.test.ts', status: 'D', spans: null }], decl, m);
+  assert.equal(rest.need.kind, 'full');
+});
+
+test('a function a span changes is the innermost holding it; a span outside every function changes the top level', () => {
+  const fns: [number, number, number[]][] = [[0, 100, [0]], [10, 40, [1]], [20, 30, [2]]];
+  const at = (start: number, end: number) => changedFunctions(fns, { start, end }).map((f) => `${f[0]}-${f[1]}`);
+  assert.deepEqual(at(21, 22), ['20-30']);
+  assert.deepEqual(at(11, 12), ['10-40']);
+  assert.deepEqual(at(5, 15), ['0-100', '10-40']);
+  assert.deepEqual(at(0, 0), ['0-100'], 'an insertion before the first line');
+  assert.deepEqual(at(30, 30), ['10-40'], 'a point at a nested function\'s end is its parent\'s');
+});
+
+test('hunks from git diff -U0 become spans of whole lines in the base text', () => {
+  const diff = [
+    'diff --git a/src/a.ts b/src/a.ts', 'index 1..2 100644', '--- a/src/a.ts', '+++ b/src/a.ts',
+    '@@ -2 +2 @@', '-b', '+B', '@@ -3,0 +4,2 @@', '+x', '+y', '@@ -5,2 +6 @@', '-e', '-f', '+ef',
+    'diff --git a/img.png b/img.png', 'Binary files a/img.png and b/img.png differ',
+  ].join('\n');
+  const h = parseHunks(diff);
+  assert.deepEqual(h.get('src/a.ts'), { hunks: [{ start: 2, count: 1 }, { start: 3, count: 0 }, { start: 5, count: 2 }], binary: false });
+  assert.equal(h.get('img.png')?.binary, true);
+  const text = 'a\nb\nc\nd\ne\nf\n';
+  assert.deepEqual(hunkSpans(text, h.get('src/a.ts')!.hunks), [{ start: 2, end: 4 }, { start: 6, end: 6 }, { start: 8, end: 12 }]);
+});
+
+test('the declaration says what is wrong with it', () => {
+  assert.match((parseScopeDecl('{') as { error: string }).error, /is not JSON/);
+  assert.match((parseScopeDecl('{"classes": []}') as { error: string }).error, /names no quick command/);
+  assert.match((parseScopeDecl('{"quick": "x", "classes": [{"name": "a", "check": "some", "paths": []}]}') as { error: string }).error, /"check" \(full, quick, self, map\)/);
+});
+
+const C = 'a'.repeat(40);
+const run = (o: Partial<CheckRecord>): CheckRecord => ({
+  commit: C, clean: true, unclean: null, result: 'pass', exit: 0, signal: null, command: 'npm run check', started_at: '2026-12-04T10:00:00.000Z',
+  finished_at: '2026-12-04T10:09:12.000Z', duration_ms: 552_000, log: '/r/1.log', task: 'demo.1', by: 'demo.1.reviewer', ...o,
+});
+const quickRun = (e2e: string[], o: Partial<CheckRecord> = {}) => run({ scope: { kind: 'quick', e2e }, command: `npm run check:quick -- ${e2e.join(' ')}`.trim(), duration_ms: 61_000, ...o });
+
+test('a full run covers any need; a quick run covers a quick need whose files it ran; a record from before scopes was full', () => {
+  const need = { kind: 'quick' as const, e2e: ['test/e2e-a.test.ts'] };
+  assert.ok(covers({ kind: 'full' }, { kind: 'full' }) && covers({ kind: 'full' }, need));
+  assert.ok(covers({ kind: 'quick', e2e: ['test/e2e-a.test.ts', 'test/e2e-b.test.ts'] }, need));
+  assert.ok(!covers({ kind: 'quick', e2e: [] }, need) && !covers({ kind: 'quick', e2e: ['test/e2e-a.test.ts'] }, { kind: 'full' }));
+  assert.deepEqual(scopeRan(run({})), { kind: 'full' });
+  // The latest clean run that covers the need counts, whatever ran after it with a smaller scope.
+  const later = quickRun([], { started_at: '2026-12-04T11:00:00.000Z', result: 'fail', exit: 1 });
+  assert.equal(standingFor([run({}), later], need).kind, 'passed');
+  assert.equal(standingFor([run({}), later], { kind: 'quick', e2e: [] }).kind, 'failed');
+  assert.equal(standingFor([quickRun([])], need).kind, 'none');
+});
+
+const nvQuick: NeedView = { need: { kind: 'quick', e2e: ['test/e2e-say.test.ts'] }, baseRef: 'main', base: 'b'.repeat(40), why: ['code (changed code run by 1 end-to-end file): src/say.ts'] };
+const nvFull: NeedView = { need: { kind: 'full' }, baseRef: 'main', base: 'b'.repeat(40), why: ['test runner and its helpers (always the full check): test/run.ts'] };
+
+test('submit says what the commit\'s change needs and whether a recorded run covers it', () => {
+  assert.equal(needCommand('demo.1', nvQuick), 'callboard check --task demo.1 --quick --base main', 'a quick need names the base it was measured against');
+  assert.equal(needCommand('demo.1', { ...nvQuick, baseRef: 'release-2' }), 'callboard check --task demo.1 --quick --base release-2');
+  assert.equal(needCommand('demo.1', { ...nvQuick, at: 'd'.repeat(40) }), `callboard check --task demo.1 --quick --base ${'d'.repeat(40)}`, 'measured from a PR\'s polled base: that commit');
+  assert.equal(needCommand('demo.1', nvFull), 'callboard check --task demo.1');
+  const covered = submitCheckLine(C, standingFor([quickRun(['test/e2e-say.test.ts'])], nvQuick.need), 'npm run check', nvQuick, 'demo.1');
+  assert.match(covered, /^a{12}: its change against main needs the quick check with 1 end-to-end file \(code \(changed code run by 1 end-to-end file\): src\/say\.ts\)\. A recorded check covers it: `npm run check:quick -- test\/e2e-say\.test\.ts` passed on a clean tree \(exit 0, 1m 01s, finished .*, quick check with 1 end-to-end file, run by demo\.1\.reviewer\).*The reviewer is told not to run it again\.$/);
+  const short = submitCheckLine(C, standingFor([quickRun([])], nvFull.need), 'npm run check', nvFull, 'demo.1');
+  assert.match(short, /needs the full check \(test runner .*\)\. No recorded check covers it; the reviewer runs callboard check --task demo\.1 before it converges\.$/);
+});
+
+const t: TaskCtx = { taskId: 'demo.1', title: 'Demo', initiative: 'Demo', goal: 'g', branch: 'feat/demo', base: 'main', brief: 'b', prefs: [], journal: false, check: 'npm run check' };
+
+test('the review request asks for what the change needs before converging, and spares a covered commit', () => {
+  const covered = reviewCheckLine({ ...t, need: nvQuick }, C, standingFor([quickRun(['test/e2e-say.test.ts'])], nvQuick.need));
+  assert.match(covered, /^a{12}: its change against main needs the quick check with 1 end-to-end file .*A recorded check covers it: .*Do not run it again: run the specific tests that bear on a finding\./);
+  const open = reviewCheckLine({ ...t, need: nvFull }, C, standingFor([quickRun([])], nvFull.need));
+  assert.match(open, /No recorded check covers it\. Run the specific tests that bear on a finding\. Before you sign --verdict converged, run callboard check --task demo\.1 on this commit, .*converge only if it passes; a failure is a finding\. If you think the change needs more tests than that, say so as a finding\.\n$/);
+  assert.doesNotMatch(open, /If the repository's agent instructions keep a full check/, 'the need replaces the deferral to the instructions');
+});
+
+test('status\'s Check line says what the PR\'s change needs, and reuses only a run that covers it', () => {
+  const pr = { kind: 'pr' as const, number: 4, head: C, base: 'd'.repeat(40), baseRef: 'main', polledAt: '2026-12-04T12:00:00Z', contained: true };
+  const reused = mergeCheckLine(pr, standingFor([quickRun(['test/e2e-say.test.ts'])], nvQuick.need), nvQuick);
+  assert.match(reused, /^a{12} \(PR #4's head as polled at 2026-12-04T12:00:00Z\): its change against main needs the quick check with 1 end-to-end file .*\. `npm run check:quick -- test\/e2e-say\.test\.ts` passed on a clean tree .*so the check before merging may reuse this run if both still hold when you merge/);
+  const notCovered = mergeCheckLine(pr, standingFor([quickRun([])], nvFull.need), nvFull);
+  assert.match(notCovered, /needs the full check .*no recorded check covers it\. The check before merging runs the full check \(callboard check --task <task>\)\.$/);
+  assert.match(mergeCheckLine({ ...pr, contained: false }, standingFor([run({})], nvQuick.need), nvQuick), /so the check before merging runs the quick check with 1 end-to-end file on the merged tree\.$/);
+  // A quick scope was measured from the polled base, so reusing the run needs that same base; a full run covers any base that the head contains.
+  assert.match(reused, /must show headRefOid a{40} and baseRefOid d{40}\. If the base moved, wait for the next poll, which measures what the change needs from the new base\.$/);
+  assert.match(mergeCheckLine(pr, standingFor([run({})], nvFull.need), nvFull), /must show headRefOid a{40}, and git merge-base --is-ancestor <its baseRefOid> a{12} must succeed\.$/);
+  assert.match(mergeCheckLine(pr, standingFor([run({})], nvQuick.need), { ...nvQuick, at: 'd'.repeat(40) }), /its change against main at d{12} needs/);
+});

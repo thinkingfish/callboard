@@ -14,7 +14,7 @@ export type BindMode = 'ro' | 'rw';
 /** Why a path is in the lane, as callboard lanes show names it. */
 export type BindSource =
   | 'system' | 'tool' | 'callboard' | 'repository' | 'worktree' | 'tracked' | 'profile'
-  | 'shared' | 'client' | 'spool' | 'status' | 'cache' | 'briefing' | 'clock' | 'git';
+  | 'shared' | 'client' | 'spool' | 'status' | 'cache' | 'briefing' | 'clock' | 'coverage' | 'git';
 
 export interface Bind {
   /** The path outside. */

@@ -16,7 +16,7 @@ import { prefsFor } from './prefs.ts';
 import { CHECKS_DIR } from './check.ts';
 import { valueOf } from './core/prefs.ts';
 import { callboardBin, callboardHome, expandHome } from './paths.ts';
-import { testClock } from './clock.ts';
+import { insideTestRoot, testClock } from './clock.ts';
 import {
   type Bind, type BindMode, type BindSource, bwrapArgs, bwrapOptions, credentialsNote, LANE_ARGS_FILE, LANE_ENV, laneArgsText, laneArgv, laneDirName, laneRefusal,
   normalizeBinds, parseLaneEnv, parseLanePaths, SCRATCH_DIRS, within,
@@ -360,6 +360,25 @@ export function isWorkspaceRepo(db: DB, client: string, repo: string): boolean {
   return workspacePaths(db, client).repos.some((r) => r === repo || realPath(r) === real);
 }
 
+/**
+ * A test run's coverage recording (test/coverage-preload.ts, which test/run.ts
+ * loads into every process of an end-to-end tier whose coverage it maps),
+ * passed into a lane's launch: its directory bound read-write, the preload
+ * read-only, and the variables that load it. lanes show and status leave it
+ * out, as a run without coverage has none. Only for a home and
+ * a directory inside a test run's temp directory, so no NODE_OPTIONS of a
+ * developer's ever reaches a lane. Without it, the processes in a lane would
+ * be missing from the map src/scope.ts reads.
+ */
+function testCoverage(cbHome: string): { dir: string; preload: string; env: Record<string, string> } | null {
+  const dir = process.env['CALLBOARD_TEST_COVERAGE'];
+  const file = process.env['CALLBOARD_TEST_COVERAGE_FILE'];
+  if (!dir || !file || !insideTestRoot(cbHome) || !insideTestRoot(dir)) return null;
+  const preload = join(resolve(callboardBin(), '..', '..'), 'test', 'coverage-preload.ts');
+  if (!existsSync(preload)) return null;
+  return { dir: resolve(dir), preload, env: { NODE_OPTIONS: `--import=${preload}`, CALLBOARD_TEST_COVERAGE: resolve(dir), CALLBOARD_TEST_COVERAGE_FILE: file } };
+}
+
 /** The Callboard checkout's files a lane needs to run callboard: never the whole checkout, whose .callboard-worktrees hold other tasks. */
 function callboardBinds(fake: boolean): Bind[] {
   const root = resolve(callboardBin(), '..', '..');
@@ -632,8 +651,11 @@ export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaneComma
   prepareLane(lane);
   const env: Record<string, string> = { ...lane.env };
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
+  const coverage = testCoverage(env['CALLBOARD_HOME'] ?? '');
+  const binds = coverage ? [...lane.binds, { path: coverage.dir, mode: 'rw' as BindMode, source: 'coverage' as BindSource }, { path: coverage.preload, mode: 'ro' as BindMode, source: 'coverage' as BindSource }] : lane.binds;
+  if (coverage) Object.assign(env, coverage.env);
   const argsFile = join(lane.scratch, LANE_ARGS_FILE);
-  const argsText = laneArgsText(bwrapOptions(lane.binds, lane.home, lane.scratch, env, cmd.cwd));
+  const argsText = laneArgsText(bwrapOptions(binds, lane.home, lane.scratch, env, cmd.cwd));
   return { argv: laneArgv(bwrap, argsFile, cmd.argv), env: {}, unset: [], cwd: cmd.cwd, ...(cmd.pace ? { pace: cmd.pace } : {}), argsFile, argsText };
 }
 
@@ -659,7 +681,7 @@ function shq(s: string): string {
 const SOURCE_WORDS: Record<BindSource, string> = {
   system: 'system', tool: 'tool', callboard: 'Callboard', repository: 'repository', worktree: 'worktree', tracked: 'tracked repository',
   profile: 'profile', shared: 'shared', client: 'workspace path', spool: 'spool', status: 'status line', cache: 'toolchain cache',
-  briefing: 'briefing', clock: 'test clock', git: 'git metadata',
+  briefing: 'briefing', clock: 'test clock', coverage: 'test coverage', git: 'git metadata',
 };
 
 /** The paths a lane binds that are its workspace's own or shared, as counted in status. */
@@ -706,7 +728,7 @@ export function lanesShowText(db: DB, client?: string): string {
     out.push(`  Scratch: each session's /tmp and home are a directory of its own on disk, mode 0700, under ${dirname(dirname(lane.scratch))}; no other lane sees it, and Callboard removes it when the session ends. To put it elsewhere: callboard pref set lanes.scratch <dir>`);
     out.push('  Read-only: each repository outside the workspace\'s worktrees, and git\'s hooks, config, and the pointers it follows, so nothing a session writes runs outside the lane.');
     out.push('  Absent: Callboard\'s database and the rest of its home, the rest of your home directory, other workspaces\' repositories, worktrees, and profiles, and the tmux socket.');
-    out.push(`  Environment: ${[...Object.keys(lane.env).filter((k) => !lane.workspaceEnv.includes(k)), 'TERM', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID', 'the profile variable'].join(', ')}`
+    out.push(`  Environment: ${[...Object.keys(lane.env).filter((k) => !lane.workspaceEnv.includes(k)), 'TERM', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID', 'CALLBOARD_CHECK_BASE', 'the profile variable'].join(', ')}`
       + `${lane.workspaceEnv.length ? `; from lanes.env: ${lane.workspaceEnv.join(', ')}` : ''}. Nothing else from your shell.`);
     if (!lane.binds.some((b) => b.source === 'client')) out.push(`  Cannot: ${credentialsNote(c)}.`);
     else out.push('  Credentials: only those in its lanes.paths, above. Without ~/.ssh, ~/.config/gh, or a credential helper among them, its sessions cannot push or open PRs.');

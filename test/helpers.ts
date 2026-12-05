@@ -14,6 +14,7 @@ import { ensureExclude } from '../src/launch.ts';
 import { TEST_CLOCK, advanceClock, clockText, parseClock } from '../src/clock.ts';
 import { defaultSocket, killServer, killSessions, ownSharedSessions, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 
+import { markTeardown } from './coverage.ts';
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
 export const ROOT = resolve(import.meta.dirname, '..');
@@ -358,7 +359,11 @@ export function setup(t: Cleanup): Env {
       if (startedTmux) throw new Error(`this test started a tmux ${server ? `server (${server})` : 'session'}; a test that does belongs in a test/e2e-*.test.ts file, not a CLI file`);
     });
   }
-  t.after(cleanup);
+  // Where coverage is recorded, what the test's processes start once its body has ended does not count against the map (test/coverage.ts).
+  t.after(() => {
+    markTeardown(home);
+    cleanup();
+  });
   const e: Env = {
     dir, env, home, repo, tag, cb, cbRaw, cbIn, cbAt, git, sessions, cleanup, memory, clock, server, tmux,
     stopFirst: (fn) => void first.push(fn),

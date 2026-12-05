@@ -1,0 +1,234 @@
+// A change's blast radius, read from git: the paths a commit (or a working
+// tree) changes against its merge base with the base branch, the
+// repository's declaration at that merge base, and the coverage map recorded
+// for code like the merge base's. The rule itself is src/core/scope.ts.
+//
+// The declaration is read at the merge base, never at the change: a change
+// to check-scope.json is in no class, so it needs the full check, and no
+// change can declare itself a smaller scope.
+//
+// A map is recorded by a full `callboard check` (src/check.ts) and kept
+// under the common git directory by fingerprint: a hash of every file at the
+// commit that the declaration does not class as quick (docs, the console
+// page, unit tests: files no end-to-end file can notice). A map is used only
+// for a merge base with the same fingerprint, so the code it saw run is the
+// code the change starts from, byte for byte; any other merge base has no
+// map, and its mapped paths need the full check.
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { checkCommandAt, commonGitDir, readChecks, readCoverageMap, standingOf } from './check.ts';
+import { type CheckStanding, mergeCheckLine, type NeedView, standingFor } from './core/check.ts';
+import {
+  type Change, classOf, hunkSpans, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, type ScopeDecl,
+} from './core/scope.ts';
+
+function git(cwd: string, args: string[]): string | null {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 });
+  } catch {
+    return null;
+  }
+}
+
+/** The declaration a repository has at a revision: null when it has none, or why it cannot be read. */
+export function scopeDeclAt(repo: string, rev: string): ScopeDecl | { error: string } | null {
+  const text = git(repo, ['show', `${rev}:${SCOPE_FILE}`]);
+  return text === null ? null : parseScopeDecl(text);
+}
+
+/** Whether dir is the top of a git repository's checkout: where a scope can be declared for it. */
+export function repoTop(dir: string): boolean {
+  const top = git(dir, ['rev-parse', '--show-toplevel'])?.trim();
+  try {
+    return !!top && realpathSync(top) === realpathSync(dir);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The branch a change in this checkout is measured against, when the caller
+ * does not know its task's: CALLBOARD_CHECK_BASE (a session's task's base,
+ * set at launch), else the branch origin's HEAD names (as a local branch
+ * when there is one), else main, else master.
+ */
+export function defaultBase(repo: string): string {
+  const given = process.env['CALLBOARD_CHECK_BASE'];
+  if (given) return given;
+  const has = (ref: string) => git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) !== null;
+  const origin = git(repo, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])?.trim();
+  if (origin) {
+    const local = origin.replace(/^origin\//, '');
+    return has(`refs/heads/${local}`) ? local : origin;
+  }
+  return has('refs/heads/main') ? 'main' : has('refs/heads/master') ? 'master' : 'main';
+}
+
+/**
+ * The fingerprint of the code at a revision that end-to-end files can
+ * notice: every file the declaration does not class as quick, by path and
+ * blob. Null when the revision cannot be listed.
+ */
+export function fingerprint(repo: string, rev: string, decl: ScopeDecl): string | null {
+  const out = git(repo, ['ls-tree', '-r', '-z', '--full-tree', rev]);
+  if (out === null) return null;
+  const h = createHash('sha256');
+  for (const entry of out.split('\0').filter(Boolean)) {
+    const path = entry.slice(entry.indexOf('\t') + 1);
+    if (classOf(path, decl)?.check === 'quick') continue;
+    h.update(entry).update('\0');
+  }
+  return h.digest('hex');
+}
+
+/** The coverage map for a merge base, or why there is none. */
+export function mapStateFor(repo: string, base: string, decl: ScopeDecl): MapState {
+  if (!decl.classes.some((c) => c.check === 'map')) return { kind: 'none', why: 'the repository maps no coverage' };
+  const common = commonGitDir(repo);
+  const fp = fingerprint(repo, base, decl);
+  if (!common || !fp) return { kind: 'none', why: 'cannot read the merge base' };
+  const map = readCoverageMap(common, fp);
+  if (!map) return { kind: 'none', why: `no coverage map is recorded for the code at the merge base (${base.slice(0, 12)}); a passing full callboard check of a commit with that code records one` };
+  const e2e = endToEndFilesAt(repo, base, decl);
+  const missing = e2e.filter((f) => !map.tests.includes(f));
+  if (missing.length) return { kind: 'none', why: `the coverage map did not run ${missing[0]}${missing.length > 1 ? ` and ${missing.length - 1} more` : ''}` };
+  return { kind: 'ok', map };
+}
+
+/** The end-to-end files at a revision: the paths in a class whose check is self. */
+function endToEndFilesAt(repo: string, rev: string, decl: ScopeDecl): string[] {
+  const out = git(repo, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', rev]) ?? '';
+  return out.split('\0').filter((p) => p && classOf(p, decl)?.check === 'self');
+}
+
+/**
+ * The paths a change touches against base: a commit's (head), or the
+ * working tree's, untracked files included, when head is null. A mapped
+ * path that is modified carries the spans of its base text that change.
+ */
+export function changesOf(repo: string, base: string, head: string | null, decl: ScopeDecl): Change[] | null {
+  const range = head ? [base, head] : [base];
+  const names = git(repo, ['diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', ...range]);
+  if (names === null) return null;
+  const parts = names.split('\0');
+  const out: Change[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const s = parts[i]!.charAt(0);
+    out.push({ path: parts[i + 1]!, status: s === 'A' ? 'A' : s === 'D' ? 'D' : 'M', spans: null });
+  }
+  if (!head) {
+    const untracked = git(repo, ['ls-files', '--others', '--exclude-standard', '-z']) ?? '';
+    for (const p of untracked.split('\0').filter(Boolean)) if (!out.some((c) => c.path === p)) out.push({ path: p, status: 'A', spans: null });
+  }
+  const mapped = out.filter((c) => c.status === 'M' && classOf(c.path, decl)?.check === 'map');
+  if (mapped.length) {
+    const diff = git(repo, ['diff', '-U0', '--no-renames', '--no-ext-diff', '--no-color', ...range, '--', ...mapped.map((c) => c.path)]);
+    const hunks = diff === null ? new Map() : parseHunks(diff);
+    for (const c of mapped) {
+      const h = hunks.get(c.path);
+      const text = git(repo, ['show', `${base}:${c.path}`]);
+      c.spans = !h || h.binary || text === null ? null : hunkSpans(text, h.hunks);
+    }
+  }
+  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** A change's scope, or why it has none: the repository declares no scope, or the change cannot be read. */
+export type ScopeResult =
+  | { kind: 'scoped'; base: string; baseRef: string; decl: ScopeDecl; scope: Scope }
+  | { kind: 'undeclared' }
+  | { kind: 'unknown'; why: string };
+
+/**
+ * The scope of a commit (or the working tree, for head null) in repo,
+ * against its merge base with baseRef.
+ */
+export function scopeFor(repo: string, head: string | null, baseRef: string): ScopeResult {
+  const tip = head ?? 'HEAD';
+  const base = git(repo, ['merge-base', tip, baseRef])?.trim();
+  if (!base) {
+    // Without a merge base there is no declaration to read either: one at the tip says the repository has one.
+    const decl = scopeDeclAt(repo, tip);
+    return decl === null ? { kind: 'undeclared' } : { kind: 'unknown', why: `no merge base of ${tip === 'HEAD' ? 'HEAD' : tip.slice(0, 12)} with ${baseRef}` };
+  }
+  const decl = scopeDeclAt(repo, base);
+  if (decl === null) return { kind: 'undeclared' };
+  if ('error' in decl) return { kind: 'unknown', why: decl.error };
+  const changes = changesOf(repo, base, head, decl);
+  if (!changes) return { kind: 'unknown', why: `cannot diff against ${baseRef}` };
+  return { kind: 'scoped', base, baseRef, decl, scope: scopeOf(changes, decl, mapStateFor(repo, base, decl)) };
+}
+
+/**
+ * What a commit's change needs, for the lines about its check, measured
+ * against its merge base with against (the base branch, or a commit of it,
+ * named branch): null where the repository declares no scope; the full check
+ * when it cannot be told.
+ */
+export function needView(repo: string, head: string, against: string, branch = against): NeedView | null {
+  const r = scopeFor(repo, head, against);
+  const baseRef = branch;
+  if (r.kind === 'undeclared') return null;
+  if (r.kind === 'unknown') return { need: { kind: 'full' }, baseRef, base: null, why: [`cannot tell what it needs: ${r.why}`] };
+  return { need: r.scope.need, baseRef, base: r.base, why: reasonLines(r.scope.reasons) };
+}
+
+/** A commit's standing for its need: only runs whose scope covers it count. Without a need (no scope is declared), only full runs. */
+export function standingWith(repo: string, commit: string, nv: NeedView | null): CheckStanding {
+  if (!nv) return standingOf(repo, commit);
+  const common = commonGitDir(repo);
+  return common ? standingFor(readChecks(common, commit), nv.need) : { kind: 'none' };
+}
+
+/** The PR status reads for its Check line: its number, and its head and base's commit as last polled. */
+export interface PolledPr {
+  number: number;
+  head: string | null;
+  base: string | null;
+  polledAt: string | null;
+}
+
+const COMMIT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * status's Check line for a pair task: what the change of the head a merge
+ * would take needs, and the recorded check that covers it, judged against
+ * the open PR's head and base as last polled (mergeCheckLine), or the branch
+ * tip before there is a PR. Null when there is no head, or it declares no
+ * check command and has no record.
+ */
+export function mergeCheck(repo: string, branch: string, base: string, pr: PolledPr | null): string | null {
+  const ok = (args: string[]) => git(repo, args) !== null;
+  if (pr) {
+    const head = pr.head && COMMIT_NAME.test(pr.head) ? pr.head : null;
+    const at = pr.base && COMMIT_NAME.test(pr.base) ? pr.base : null;
+    const known = at !== null && ok(['cat-file', '-e', `${at}^{commit}`]);
+    // What the change needs is measured from the base as polled, the commit the PR's change is shown against, not from the
+    // local branch, which may be ahead of it or behind; without that commit here, it cannot be told, so it is the full check.
+    const nv = !head ? null : known ? polledNeed(needView(repo, head, at!, base), at!) : unknownNeed(repo, head, base, at);
+    const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
+    if (head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
+    const contained = head && at && known ? ok(['merge-base', '--is-ancestor', at, head]) : null;
+    return mergeCheckLine({ kind: 'pr', number: pr.number, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
+  }
+  const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();
+  if (!tip) return null;
+  const nv = needView(repo, tip, base);
+  const standing = standingWith(repo, tip, nv);
+  if (standing.kind === 'none' && !nv && !checkCommandAt(repo, tip)) return null;
+  return mergeCheckLine({ kind: 'no-pr', tip }, standing, nv);
+}
+
+/** A need measured from a PR's polled base, which it names as its branch at that commit. */
+function polledNeed(nv: NeedView | null, at: string): NeedView | null {
+  return nv && { ...nv, at };
+}
+
+/** The need of a PR head whose polled base is not in this repository: the full check, where the head declares a scope. */
+function unknownNeed(repo: string, head: string, branch: string, at: string | null): NeedView | null {
+  if (scopeDeclAt(repo, head) === null) return null;
+  const why = at ? `${branch} at ${at.slice(0, 12)}, the PR's base as polled, is not in this repository (git fetch)` : 'the PR\'s base is not polled yet';
+  return { need: { kind: 'full' }, baseRef: branch, base: null, why: [`cannot tell what it needs: ${why}`] };
+}

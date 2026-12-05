@@ -80,17 +80,26 @@ text. Change it here, not in a harness-specific copy.
   a fake agent that must stay busy waits at a gate the test opens
   (`openGate`), never a scripted sleep.
 - `npm run check`: runs both, the full check. The reviewer runs it before
-  converging, and the lead before merging (see Review exchange).
+  converging, and the lead before merging, when the change's scope needs
+  it (see Review exchange).
 - `npm run check:quick -- [test/e2e-<name>.test.ts ...]`: runs
-  `tsc --noEmit`, every unit and CLI file, and only the end-to-end files named
-  (none by default), two at once (`CALLBOARD_TEST_CONCURRENCY`). It never
+  `tsc --noEmit`, every unit and CLI file, and the end-to-end files the
+  change's scope gives (see Which check a round needs), with any named
+  besides, two at once (`CALLBOARD_TEST_CONCURRENCY`). It never
   enters the test queue: it starts at once, takes no place, and writes no
   admission log line, whatever else runs (`callboard tests` lists it,
   outside the queue). Everything else is as in
   `npm test`: its own temp root, a tmux server per test home, the CPU gate
   (while it holds files back, `callboard tests` says how many the check
   runs at once), and the leftovers check. It ends with a summary of what it ran, and how each
-  part ended and how long it took; quote it in your round.
+  part ended and how long it took, and the change's scope and why; quote it
+  in your round.
+- `check-scope.json` declares the scope rule's path classes and the quick
+  command (`src/core/scope.ts` reads it). A full `npm test` that
+  `callboard check` runs also records the coverage map of the end-to-end
+  files (`test/coverage-preload.ts` in each process, merged by
+  `test/coverage.ts`), which `callboard check` keeps under the common git
+  directory.
 
 ## Layout
 
@@ -154,9 +163,14 @@ text. Change it here, not in a harness-specific copy.
   one. `test/fake-gh.ts` stands in for `gh` in tests.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
 - `src/check.ts` is `callboard check`: it runs the repository's check
-  command and records each run by commit under the common git directory,
-  for `submit` and the review request; `src/core/check.ts` holds which
-  command a repository declares, which run counts, and how a run reads.
+  command, or its quick command with `--quick`, and records each run by
+  commit, with the scope it ran, under the common git directory, for
+  `submit` and the review request, beside the coverage maps full runs
+  keep; `src/core/check.ts` holds which command a repository declares,
+  which run counts for a need, and how a run reads. `src/scope.ts` reads
+  a change's scope from git (its paths against its merge base, the
+  declaration there, and the map recorded for that code), and
+  `src/core/scope.ts` holds the rule.
 - `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it;
   `src/core/lanes.ts` builds the bwrap command and checks the `lanes.*`
@@ -252,32 +266,44 @@ agent that authors a change does not review it.
 - Read threads with `--peek` whenever you are not the participant whose
   position should move.
 
-Which check a round needs:
+Which check a round needs: what the change's scope gives. The scope is a
+rule over the paths the change touches against its merge base with the
+task's base branch, main unless the task names another (sessions get it
+as `CALLBOARD_CHECK_BASE`; `check-scope.json`, `src/core/scope.ts`): docs (`docs/`, and `*.md`
+outside `src/` and `test/`), the console page (`src/console.html` and
+`src/board.ts`, the board only it reads), and unit and CLI tests need the
+quick check with no end-to-end file; an end-to-end file runs itself; other
+code runs the end-to-end files that ran the changed functions in the
+coverage map recorded for the merge base's code; the test runner and its
+helpers, the engine, the tmux adapter, the database schema, anything new
+to the map, and anything no class names need the full check. A change
+with no map for its merge base needs the full check wherever it touches
+code. `submit`, the review request, and `callboard status`'s `Check` line
+say what the scope is, why, and whether a recorded run covers it.
 
-- An author round needs `npm run check:quick` to pass, naming the
-  end-to-end files that cover the change: the ones it touches, and the
-  ones that exercise the code it changed. The round quotes the summary,
-  which says which files ran.
-- The reviewer reviews with the quick check, and may ask for more
-  end-to-end files as a finding. Before signing `--verdict converged`, it
-  runs the full `npm run check` on that exact commit. A failure there is a
-  finding, not a convergence. It runs it as `callboard check --task
-  <task>`, which records the result for the commit, and skips it when the
-  review request shows a passing recorded check on a clean tree of that
-  commit.
-- A docs-only commit (only `docs/`, or a journal entry, like the close
-  Callboard asks for once the PR is open) needs only `npm run check:quick`,
-  from either side.
-- A change to the console page only (`src/console.html`, the board fields
-  only it reads, and their unit tests) needs only `npm run check:quick`,
-  from either side, with no end-to-end files named. The reviewer converges
-  on it without the full check, and the lead merges it on a quick check
-  of the PR merged with current main, not the full check below.
-- Before merging, the lead runs the full check of the PR merged with
-  current main, unless `callboard status`'s `Check` line says the PR's
-  head, as last polled, has a passing recorded check on a clean tree and
-  contains the PR's base, as last polled. Then the lead confirms both
-  still hold with the two commands the line gives, and reuses that run.
+- An author round needs `npm run check:quick` to pass; with no files named
+  it runs the files the scope gives. The round quotes the summary, which
+  says which files ran and why. When the scope needs the full check, the
+  summary says so, and the author runs `callboard check --task <task>`
+  before submitting a revision it considers ready to converge.
+- The reviewer reviews with the quick check, and may ask for more tests as
+  a finding; nobody runs less than the scope gives. Before signing
+  `--verdict converged`, it runs what the review request names on that
+  exact commit: `callboard check --task <task> --quick` for a quick scope,
+  `callboard check --task <task>` for the full check, either of which
+  records the result for the commit. A failure there is a finding, not a
+  convergence. It skips the run when the request shows a passing recorded
+  run on a clean tree of that commit that covers the scope (a full run
+  covers any).
+- Before merging, the lead runs what the `Check` line says the PR's change
+  needs, measured from the PR's base as last polled, on the PR merged
+  with current main, unless the line says the PR's head, as last polled,
+  has a passing recorded run on a clean tree that covers it and contains
+  the PR's base, as last polled. Then the lead confirms both still hold
+  with the commands the line gives (for a quick scope, that the base has
+  not moved), and reuses that run.
+- Anyone may run the full check (`callboard check --task <task>`) at any
+  time.
 
 ## Engineering journal
 

@@ -39,6 +39,12 @@ export interface LaunchSpec {
   /** TMPDIR for the session, set explicitly so Callboard knows where its temp files go. */
   tmpDir: string;
   /**
+   * The branch the task's change is measured against (its base), which the
+   * session's callboard check, submit, and npm run check:quick read from
+   * CALLBOARD_CHECK_BASE to size the check as the engine does.
+   */
+  checkBase?: string;
+  /**
    * The session runs in its workspace's bubblewrap lane (src/lanes.ts). The
    * harnesses' own sandboxes are bubblewrap too, and a bwrap inside a lane
    * cannot make a namespace (measured on 2026-11-29: "No permissions to
@@ -72,6 +78,7 @@ const SCRUB = [
   'CODEX_SANDBOX',
   'CODEX_SANDBOX_NETWORK_DISABLED',
   'FAKE_PROFILE',
+  'CALLBOARD_CHECK_BASE',
 ];
 
 /** The fake harness's pace (see Pace): short, as its screen and input need no time to settle. */
@@ -129,6 +136,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     CALLBOARD_TASK: spec.taskId,
     CALLBOARD_LAUNCH: String(spec.launchId),
     ...(spec.homeId ? { CALLBOARD_HOME_ID: spec.homeId } : {}),
+    ...(spec.checkBase ? { CALLBOARD_CHECK_BASE: spec.checkBase } : {}),
     PATH: `${resolve(spec.callboardBin, '..')}:${process.env['PATH'] ?? '/usr/bin:/bin'}`,
     TMPDIR: spec.tmpDir,
   };

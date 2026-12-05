@@ -1,0 +1,281 @@
+// A change's blast radius: which check it needs, from the paths it touches
+// against its merge base. The pure rules: the repository's declaration
+// (check-scope.json), the class each path falls in, the coverage map and
+// what it says a change runs, and how a need reads. Git and the files are
+// read in src/scope.ts.
+//
+// A path falls in the first class of the declaration whose patterns take it
+// in. A class's check is one of:
+//
+// - full: the path always needs the full check (the test runner, the engine);
+// - quick: no end-to-end file can notice it (docs, the console page, a unit
+//   or CLI test, which the quick check always runs);
+// - self: the path is an end-to-end file, which the quick check runs itself;
+// - map: the coverage map says which end-to-end files ran the changed code.
+//
+// A path no class takes in needs the full check, and so does a mapped path
+// the map cannot speak for: no map, a map recorded for other code, a file
+// new since. The need is the quick check with the end-to-end files the
+// paths give, or the full check when any path needs it or the files are
+// every end-to-end file there is.
+
+/** The declaration's file, at the repository's top. */
+export const SCOPE_FILE = 'check-scope.json';
+
+export type ClassCheck = 'full' | 'quick' | 'self' | 'map';
+
+export interface PathClass {
+  name: string;
+  check: ClassCheck;
+  /** Globs (`*` within a directory, `**` across them, `?`), each prefixed with `!` to leave paths out. */
+  paths: string[];
+}
+
+/** What a repository declares about its quick check: the command, which takes end-to-end files as arguments, and its path classes. */
+export interface ScopeDecl {
+  quick: string;
+  classes: PathClass[];
+}
+
+const CHECKS: ClassCheck[] = ['full', 'quick', 'self', 'map'];
+
+/** The declaration in a check-scope.json's text, or why it is not one. */
+export function parseScopeDecl(text: string): ScopeDecl | { error: string } {
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch (e) {
+    return { error: `${SCOPE_FILE} is not JSON: ${(e as Error).message}` };
+  }
+  const o = j as { quick?: unknown; classes?: unknown };
+  if (!o || typeof o !== 'object' || typeof o.quick !== 'string' || !o.quick.trim()) return { error: `${SCOPE_FILE} names no quick command ("quick")` };
+  if (!Array.isArray(o.classes)) return { error: `${SCOPE_FILE} has no "classes" list` };
+  const classes: PathClass[] = [];
+  for (const c of o.classes as unknown[]) {
+    const k = c as Partial<PathClass>;
+    if (!k || typeof k.name !== 'string' || !CHECKS.includes(k.check as ClassCheck) || !Array.isArray(k.paths) || !k.paths.every((p) => typeof p === 'string')) {
+      return { error: `${SCOPE_FILE}: each class has a "name", a "check" (${CHECKS.join(', ')}), and a "paths" list of globs` };
+    }
+    classes.push({ name: k.name, check: k.check as ClassCheck, paths: k.paths });
+  }
+  return { quick: o.quick.trim(), classes };
+}
+
+/** A glob as a regular expression over a repository-relative path. */
+export function globRe(glob: string): RegExp {
+  let re = '';
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i]!;
+    if (ch === '*' && glob[i + 1] === '*') {
+      // `**/` takes in no directory or any; a trailing `**` anything below.
+      if (glob[i + 2] === '/') {
+        re += '(?:.*/)?';
+        i += 2;
+      } else {
+        re += '.*';
+        i += 1;
+      }
+    } else if (ch === '*') re += '[^/]*';
+    else if (ch === '?') re += '[^/]';
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`);
+}
+
+/** True when the class's patterns take the path in: one pattern does and no `!` pattern leaves it out. */
+export function inClass(path: string, c: PathClass): boolean {
+  const pos = c.paths.filter((p) => !p.startsWith('!'));
+  const neg = c.paths.filter((p) => p.startsWith('!')).map((p) => p.slice(1));
+  return pos.some((p) => globRe(p).test(path)) && !neg.some((p) => globRe(p).test(path));
+}
+
+/** The first class that takes the path in, or null. */
+export function classOf(path: string, decl: ScopeDecl): PathClass | null {
+  return decl.classes.find((c) => inClass(path, c)) ?? null;
+}
+
+/** A span of a file's text at the merge base, in UTF-16 offsets as V8 counts them; start === end is a point (an insertion). */
+export interface Span {
+  start: number;
+  end: number;
+}
+
+/** One path a change touches: added, modified, or deleted (a rename is a deletion and an addition). */
+export interface Change {
+  path: string;
+  status: 'A' | 'M' | 'D';
+  /** For a modified file, the spans of its base text the change replaces; null for the whole file. */
+  spans: Span[] | null;
+}
+
+/** A hunk of `git diff -U0`, in the base's lines: count lines from start (1-based), or an insertion after line start when count is 0. */
+export interface Hunk {
+  start: number;
+  count: number;
+}
+
+/** Each file's hunks in `git diff -U0` output, by its path in the base. A binary file has none, and is marked. */
+export function parseHunks(diff: string): Map<string, { hunks: Hunk[]; binary: boolean }> {
+  const out = new Map<string, { hunks: Hunk[]; binary: boolean }>();
+  let cur: { hunks: Hunk[]; binary: boolean } | null = null;
+  for (const line of diff.split('\n')) {
+    const head = /^diff --git a\/(.*) b\/.*$/.exec(line);
+    if (head) {
+      cur = { hunks: [], binary: false };
+      out.set(head[1]!, cur);
+      continue;
+    }
+    if (!cur) continue;
+    if (line.startsWith('Binary files ')) cur.binary = true;
+    const h = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/.exec(line);
+    if (h) cur.hunks.push({ start: Number(h[1]), count: h[2] === undefined ? 1 : Number(h[2]) });
+  }
+  return out;
+}
+
+/** The spans of text the hunks replace: whole lines, from the start of the first to the start of the line after the last; an insertion is the point where its line would go. */
+export function hunkSpans(text: string, hunks: Hunk[]): Span[] {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text[i] === '\n') starts.push(i + 1);
+  const at = (line: number) => (line - 1 < starts.length ? starts[line - 1]! : text.length);
+  return hunks.map((h) => (h.count === 0 ? { start: at(h.start + 1), end: at(h.start + 1) } : { start: at(h.start), end: at(h.start + h.count) }));
+}
+
+/**
+ * The coverage map a full run records (test/coverage.ts): for each file the
+ * end-to-end tier loaded, each function V8 knew of, as [start, end, the
+ * indices in tests of the files that ran it]. The first function of a file
+ * is its top level, which every file that loaded it ran. incomplete names
+ * the test files whose coverage the map cannot vouch for: a process of the
+ * file ended while code it ran was not yet written, or the file's own
+ * process wrote nothing. A change to mapped code runs them all.
+ *
+ * Version 2: version 1 maps (never on main) counted a process a signal ended
+ * as complete, and are not read.
+ */
+export interface CoverageMap {
+  version: 2;
+  /** The commit the map was recorded on, and its fingerprint (see src/scope.ts). */
+  commit?: string;
+  fingerprint?: string;
+  tests: string[];
+  incomplete: string[];
+  /** The test files a process of which a signal ended while all it had run was written (informational: the map counts them complete). */
+  cut?: string[];
+  files: Record<string, [number, number, number[]][]>;
+}
+
+/** The map as read for a change's base: usable, or why not. */
+export type MapState = { kind: 'ok'; map: CoverageMap } | { kind: 'none'; why: string };
+
+/** The structure of a map read from JSON, or null when it is not one. */
+export function asCoverageMap(j: unknown): CoverageMap | null {
+  const m = j as Partial<CoverageMap>;
+  if (!m || m.version !== 2 || !Array.isArray(m.tests) || !Array.isArray(m.incomplete) || !m.files || typeof m.files !== 'object') return null;
+  for (const fns of Object.values(m.files)) {
+    if (!Array.isArray(fns) || !fns.every((f) => Array.isArray(f) && typeof f[0] === 'number' && typeof f[1] === 'number' && Array.isArray(f[2]))) return null;
+  }
+  return m as CoverageMap;
+}
+
+/**
+ * The functions a span changes: each function the span reaches into, unless
+ * the span lies wholly inside one function nested in it (the change is that
+ * function's, not its parent's). A point outside every function but the top
+ * level changes the top level.
+ */
+export function changedFunctions(fns: [number, number, number[]][], s: Span): [number, number, number[]][] {
+  const point = s.start === s.end;
+  const reaches = (f: [number, number, number[]]) => (point ? f[0] < s.start && s.start < f[1] : f[0] < s.end && s.start < f[1]);
+  const holds = (f: [number, number, number[]]) => (point ? f[0] < s.start && s.start < f[1] : f[0] <= s.start && s.end <= f[1]);
+  const within = (g: [number, number, number[]], f: [number, number, number[]]) => g !== f && f[0] <= g[0] && g[1] <= f[1] && (g[0] !== f[0] || g[1] !== f[1]);
+  const hit = fns.filter(reaches);
+  const out = hit.filter((f) => !hit.some((g) => within(g, f) && holds(g)));
+  return out.length || !fns.length ? out : [fns[0]!];
+}
+
+/** The check a change needs. */
+export type Need = { kind: 'quick'; e2e: string[] } | { kind: 'full' };
+
+/** Why: one path, the class it fell in, and what that asks for. */
+export interface Reason {
+  path: string;
+  /** The class's name, or null when no class takes the path in. */
+  class: string | null;
+  needs: 'none' | 'files' | 'full';
+  /** The end-to-end files the path runs, for needs 'files'. */
+  e2e: string[];
+  detail: string;
+}
+
+export interface Scope {
+  need: Need;
+  reasons: Reason[];
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** The scope of a change: each path's reason, and the need they add up to. */
+export function scopeOf(changes: Change[], decl: ScopeDecl, map: MapState): Scope {
+  // The map names the end-to-end files at the merge base; one the change deletes is not there to run (a renamed one runs by its new path, as a file the change adds).
+  const gone = new Set(changes.filter((c) => c.status === 'D').map((c) => c.path));
+  const reasons = changes.map((c) => reasonFor(c, decl, map)).map((r) => (r.e2e.some((f) => gone.has(f)) ? { ...r, e2e: r.e2e.filter((f) => !gone.has(f)) } : r));
+  const full = reasons.some((r) => r.needs === 'full');
+  const e2e = [...new Set(reasons.flatMap((r) => r.e2e))].sort();
+  if (full) return { need: { kind: 'full' }, reasons };
+  const every = map.kind === 'ok' ? map.map.tests.filter((t) => !gone.has(t)) : [];
+  if (e2e.length && every.length && every.every((t) => e2e.includes(t))) {
+    return { need: { kind: 'full' }, reasons: [...reasons, { path: '(all)', class: null, needs: 'full', e2e: [], detail: 'together the paths run every end-to-end file, which is the full check' }] };
+  }
+  return { need: { kind: 'quick', e2e }, reasons };
+}
+
+function reasonFor(c: Change, decl: ScopeDecl, map: MapState): Reason {
+  const k = classOf(c.path, decl);
+  const r = (needs: Reason['needs'], detail: string, e2e: string[] = []): Reason => ({ path: c.path, class: k?.name ?? null, needs, e2e, detail });
+  if (!k) return r('full', `not in any class of ${SCOPE_FILE}`);
+  if (k.check === 'full') return r('full', 'always the full check');
+  if (k.check === 'quick') return r('none', 'no end-to-end file');
+  if (k.check === 'self') return c.status === 'D' ? r('none', 'deleted') : r('files', 'runs itself', [c.path]);
+  if (map.kind === 'none') return r('full', map.why);
+  if (c.status === 'A') return r('full', 'new since the coverage map was recorded');
+  const m = map.map;
+  const fns = m.files[c.path];
+  const always = m.incomplete;
+  const extra = always.length ? `, and ${plural(always.length, 'file')} whose coverage is incomplete` : '';
+  if (!fns) {
+    if (!/\.[cm]?[jt]s$/.test(c.path)) return r('full', 'not code the coverage map can see');
+    return always.length ? r('files', `no end-to-end file loads it${extra}`, always) : r('none', 'no end-to-end file loads it');
+  }
+  const spans = c.status === 'D' || c.spans === null ? [{ start: 0, end: Number.MAX_SAFE_INTEGER }] : c.spans;
+  const ran = new Set<number>();
+  for (const s of spans) for (const f of changedFunctions(fns, s)) for (const i of f[2]) ran.add(i);
+  const e2e = [...new Set([...[...ran].map((i) => m.tests[i]!).filter(Boolean), ...always])].sort();
+  const what = c.status === 'D' ? 'deleted; loaded by' : 'changed code run by';
+  if (!e2e.length) return r('none', 'no end-to-end file runs the changed code');
+  return r('files', `${what} ${plural(ran.size, 'end-to-end file')}${extra}`, e2e);
+}
+
+/** A need in words: "the full check", "the quick check, with no end-to-end file", "the quick check with 2 end-to-end files". */
+export function needWords(n: Need): string {
+  if (n.kind === 'full') return 'the full check';
+  return n.e2e.length ? `the quick check with ${plural(n.e2e.length, 'end-to-end file')}` : 'the quick check, with no end-to-end file';
+}
+
+/** The reasons, grouped by what each path needs and its class, a line each: "docs (no end-to-end file): docs/a.md, README.md". */
+export function reasonLines(reasons: Reason[], max = 4): string[] {
+  const groups = new Map<string, string[]>();
+  for (const r of [...reasons].sort((a, b) => order(a) - order(b))) {
+    const key = `${r.class ?? 'no class'} (${r.detail})`;
+    groups.set(key, [...(groups.get(key) ?? []), r.path]);
+  }
+  return [...groups].map(([k, paths]) => `${k}: ${paths.slice(0, max).join(', ')}${paths.length > max ? `, and ${paths.length - max} more` : ''}`);
+}
+
+const order = (r: Reason) => (r.needs === 'full' ? 0 : r.needs === 'files' ? 1 : 2);
+
+/** Whether a run of this scope covers a need: a full run covers any; a quick run, a quick need whose files it ran. */
+export function covers(ran: Need, need: Need): boolean {
+  if (ran.kind === 'full') return true;
+  return need.kind === 'quick' && need.e2e.every((f) => ran.e2e.includes(f));
+}
