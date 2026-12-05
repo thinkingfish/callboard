@@ -24,7 +24,7 @@
 // once.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join, resolve, sep } from 'node:path';
 import { defaultHome } from '../src/paths.ts';
@@ -153,7 +153,8 @@ export function claimTag(tag: string, dir: string): boolean {
     throw e;
   }
   try {
-    writeSync(fd, `${resolve(dir)}\n`);
+    // All of it, or a failure: writeSync alone may write part, and a claim naming part of a path would be no one's.
+    writeFileSync(fd, `${resolve(dir)}\n`);
   } catch (e) {
     // A claim that names no directory would be no one's to let go of: it goes, and the failure with it.
     rmSync(claimFile(tag), { force: true });

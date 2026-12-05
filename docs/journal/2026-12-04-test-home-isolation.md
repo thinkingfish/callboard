@@ -215,7 +215,10 @@ the first rounds.
   it removes the directory it just made and rethrows. Review round 3
   found that it left the directory, empty, because `setup` had no cleanup
   registered yet. `claimTag` likewise removes a claim file it created but
-  could not write. It still refuses a tag whose server socket exists, which
+  could not write whole. Review round 5 found that `writeSync` could write
+  part of the record and report success, leaving a claim naming part of a
+  path, which nothing would ever let go of. It now uses `writeFileSync` on
+  the open descriptor, which writes the whole record or throws. It still refuses a tag whose server socket exists, which
   covers homes made by a runner from before this change, and a server
   that outlived its home's cleanup.
 - `releaseTag(tag, within)` removes a claim only if the directory it names
@@ -272,7 +275,11 @@ the first rounds.
   processes when it ends, and each releaser gives up after 120 s on its
   own. Review round 3 found that a failure before a gate opened left a
   releaser waiting forever, so the run never exited. With a failure forced
-  there, the run now reports it and exits in 3 s.
+  there, the run now reports it and exits in 3 s. A failed claim is
+  tested with a regular file where the claims directory belongs, which no
+  user can write into (round 5: root writes a read-only directory). A
+  short write is tested under `prlimit --fsize=8`; it fails with
+  `writeSync` and passes now.
 
 ## Outcome
 

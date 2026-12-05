@@ -4,8 +4,8 @@
 // directory of their own (TMUX_TMPDIR), never the machine's.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, freeHomeDir, tempDir } from './helpers.ts';
 import { claimFile, claimHolder, claimTag, holdingTag, releaseTag, sweepRun, tagOf } from './tmux-server.ts';
@@ -161,15 +161,33 @@ test('two sweeps of one orphaned run never remove the claim a new home made once
 test('a home whose tag cannot be claimed leaves no directory, and the failure is the claim\'s', (t) => {
   const tmux = ownClaims(t);
   const base = tempDir(t);
-  // A claims directory this process may not write.
-  const claims = join(tmux, `callboard-test-tags-${process.getuid?.() ?? 0}`);
-  mkdirSync(claims, { mode: 0o500 });
-  // Writable again, should the directory outlive the test's own cleanup, which runs first and removes it, empty.
-  t.after(() => existsSync(claims) && chmodSync(claims, 0o700));
+  // A file where the claims directory belongs: no claim can be made there, whoever runs this (root writes a read-only directory).
+  writeFileSync(join(tmux, `callboard-test-tags-${process.getuid?.() ?? 0}`), '');
   let made = '';
-  assert.throws(() => freeHomeDir(new Set(), () => (made = mkdtempSync(join(base, 'cb-e2e-')))), { code: 'EACCES' });
+  assert.throws(() => freeHomeDir(new Set(), () => (made = mkdtempSync(join(base, 'cb-e2e-')))), { code: 'EEXIST' });
   assert.ok(made, 'a directory was made');
   assert.ok(!existsSync(made), 'and is gone');
+});
+
+test('a claim whose record cannot be written whole is not made: none is left naming part of a path', { skip: !existsSync('/usr/bin/prlimit') && 'needs prlimit (util-linux)' }, (t) => {
+  const tmux = ownClaims(t);
+  const tag = 'cb0f13-';
+  const dir = join(tempDir(t), 'cb-run-1', 'cb-e2e-a');
+  // Files this process writes may hold 8 bytes: the first write of the record stops there, and the next fails.
+  const script = `
+    const { claimTag } = await import(${JSON.stringify(join(ROOT, 'test', 'tmux-server.ts'))});
+    try {
+      process.stdout.write(String(claimTag(${JSON.stringify(tag)}, ${JSON.stringify(dir)})));
+    } catch (e) {
+      process.stdout.write(e.code);
+    }
+  `;
+  const r = spawnSync('/usr/bin/prlimit', ['--fsize=8:8', process.execPath, '--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script], { env: { ...process.env, TMUX_TMPDIR: tmux }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'EFBIG', 'the claim failed');
+  assert.equal(claimHolder(tag), null, 'and left no claim');
+  assert.ok(claimTag(tag, dir), 'so the tag is free to claim');
+  releaseTag(tag, dir);
 });
 
 test('of eight processes that make homes hashing to one tag at once, exactly one takes the tag, and each other a tag of its own', async (t) => {
