@@ -24,7 +24,7 @@
 // once.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join, resolve, sep } from 'node:path';
 import { defaultHome } from '../src/paths.ts';
@@ -145,13 +145,23 @@ export function claimHolder(tag: string): string | null {
  */
 export function claimTag(tag: string, dir: string): boolean {
   mkdirSync(claimsDir(), { recursive: true, mode: 0o700 });
+  let fd: number;
   try {
-    writeFileSync(claimFile(tag), `${resolve(dir)}\n`, { flag: 'wx' });
-    return true;
+    fd = openSync(claimFile(tag), 'wx');
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw e;
   }
+  try {
+    writeSync(fd, `${resolve(dir)}\n`);
+  } catch (e) {
+    // A claim that names no directory would be no one's to let go of: it goes, and the failure with it.
+    rmSync(claimFile(tag), { force: true });
+    throw e;
+  } finally {
+    closeSync(fd);
+  }
+  return true;
 }
 
 /** How long a process waits for the claims lock: each holder keeps it for one tag's kill or probe. */

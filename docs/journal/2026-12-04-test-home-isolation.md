@@ -211,7 +211,11 @@ the first rounds.
   share claims. `e2e-cleanup.test.ts`, which runs with a scratch tmux
   directory, claims inside its scratch.
 - `freeHomeDir` takes a tag only if it is no real home's and the claim
-  succeeds. It still refuses a tag whose server socket exists, which
+  succeeds. If claiming throws (a claims directory it may not write, say),
+  it removes the directory it just made and rethrows. Review round 3
+  found that it left the directory, empty, because `setup` had no cleanup
+  registered yet. `claimTag` likewise removes a claim file it created but
+  could not write. It still refuses a tag whose server socket exists, which
   covers homes made by a runner from before this change, and a server
   that outlived its home's cleanup.
 - `releaseTag(tag, within)` removes a claim only if the directory it names
@@ -264,7 +268,11 @@ the first rounds.
   `test/e2e-cleanup.test.ts` (the sweep spares a server whose tag another
   run claimed since, and lets go of its own homes' claims). The two
   ordering tests fail without the claims lock and without the sweep's own
-  claim, respectively.
+  claim, respectively. The two-sweeps test kills and reaps its releaser
+  processes when it ends, and each releaser gives up after 120 s on its
+  own. Review round 3 found that a failure before a gate opened left a
+  releaser waiting forever, so the run never exited. With a failure forced
+  there, the run now reports it and exits in 3 s.
 
 ## Outcome
 

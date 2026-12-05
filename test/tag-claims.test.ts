@@ -5,9 +5,9 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, tempDir } from './helpers.ts';
+import { ROOT, freeHomeDir, tempDir } from './helpers.ts';
 import { claimFile, claimHolder, claimTag, holdingTag, releaseTag, sweepRun, tagOf } from './tmux-server.ts';
 
 /** Claims made in this test go to a tmux directory of its own. */
@@ -88,20 +88,38 @@ test('a home cannot claim a tag while a run\'s sweep kills the server named for 
   releaseTag(free, other);
 });
 
-/** Runs a release of a tag in a process of its own: it writes `<marks>/<name>-start`, and once it has read the claim, `<marks>/<name>-read`, then waits for `<marks>/<name>-go` before acting on it. */
-function releaser(env: NodeJS.ProcessEnv, marks: string, name: string, tag: string, within: string): Promise<number | null> {
+/** How long a releaser waits for its go file before it gives up and exits 3, should the test never open it. */
+const RELEASER_WAIT_MS = 120_000;
+
+/**
+ * Runs a release of a tag in a process of its own: it writes
+ * `<marks>/<name>-start`, and once it has read the claim,
+ * `<marks>/<name>-read`, then waits for `<marks>/<name>-go` before acting
+ * on it. Resolves with its exit status. A test that ends before opening the
+ * gate, a failure say, kills the process and waits for it to go.
+ */
+function releaser(t: TestContext, env: NodeJS.ProcessEnv, marks: string, name: string, tag: string, within: string): Promise<number | null> {
   const script = `
     import { existsSync, writeFileSync } from 'node:fs';
     const { releaseTag } = await import(${JSON.stringify(join(ROOT, 'test', 'tmux-server.ts'))});
     const mark = (m) => writeFileSync(${JSON.stringify(marks)} + '/' + ${JSON.stringify(name)} + '-' + m, '');
     mark('start');
+    const end = Date.now() + ${RELEASER_WAIT_MS};
     releaseTag(${JSON.stringify(tag)}, ${JSON.stringify(within)}, { afterRead: () => {
       mark('read');
-      while (!existsSync(${JSON.stringify(join(marks, `${name}-go`))})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      while (!existsSync(${JSON.stringify(join(marks, `${name}-go`))})) {
+        if (Date.now() > end) process.exit(3);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
     } });
   `;
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script], { env, stdio: 'ignore' });
-  return new Promise((ok) => child.on('exit', (code) => ok(code)));
+  const exited = new Promise<number | null>((ok) => child.on('exit', (code) => ok(code)));
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+  });
+  return exited;
 }
 
 async function until(what: string, pred: () => boolean, ms = 60_000): Promise<void> {
@@ -123,10 +141,10 @@ test('two sweeps of one orphaned run never remove the claim a new home made once
   const env = { ...process.env, TMUX_TMPDIR: tmux };
   const at = (m: string) => existsSync(join(marks, m));
   // The first sweep reads the orphan's claim and pauses before removing it ...
-  const first = releaser(env, marks, 'first', tag, orphan);
+  const first = releaser(t, env, marks, 'first', tag, orphan);
   await until('the first sweep to read the claim', () => at('first-read'));
   // ... while the second starts, and would read the same claim.
-  const second = releaser(env, marks, 'second', tag, orphan);
+  const second = releaser(t, env, marks, 'second', tag, orphan);
   await until('the second sweep to start', () => at('second-start'));
   await until('the second sweep to read the claim, or a second for it to try', () => at('second-read'), 1_000).catch(() => {});
   writeFileSync(join(marks, 'first-go'), '');
@@ -138,6 +156,20 @@ test('two sweeps of one orphaned run never remove the claim a new home made once
   assert.equal(await second, 0);
   assert.equal(claimHolder(tag), live, 'the new home still holds its claim');
   releaseTag(tag, live);
+});
+
+test('a home whose tag cannot be claimed leaves no directory, and the failure is the claim\'s', (t) => {
+  const tmux = ownClaims(t);
+  const base = tempDir(t);
+  // A claims directory this process may not write.
+  const claims = join(tmux, `callboard-test-tags-${process.getuid?.() ?? 0}`);
+  mkdirSync(claims, { mode: 0o500 });
+  // Writable again, should the directory outlive the test's own cleanup, which runs first and removes it, empty.
+  t.after(() => existsSync(claims) && chmodSync(claims, 0o700));
+  let made = '';
+  assert.throws(() => freeHomeDir(new Set(), () => (made = mkdtempSync(join(base, 'cb-e2e-')))), { code: 'EACCES' });
+  assert.ok(made, 'a directory was made');
+  assert.ok(!existsSync(made), 'and is gone');
 });
 
 test('of eight processes that make homes hashing to one tag at once, exactly one takes the tag, and each other a tag of its own', async (t) => {

@@ -230,11 +230,17 @@ function record(file: 'tags.txt' | 'shared.txt', line: string): void {
 export function freeHomeDir(taken = takenTags(), make = () => mkdtempSync(join(testRoot(), 'cb-e2e-'))): { dir: string; tag: string } {
   for (let i = 0; i < 100; i++) {
     const dir = make();
-    const tag = tagOf(join(dir, 'home'));
-    if (!taken.has(tag) && claimTag(tag, dir)) {
-      // A server already named for it is a home's from a runner that makes no claims, or one that outlived its home's cleanup.
-      if (tagFree(tag, taken)) return { dir, tag };
-      releaseTag(tag, dir);
+    try {
+      const tag = tagOf(join(dir, 'home'));
+      if (!taken.has(tag) && claimTag(tag, dir)) {
+        // A server already named for it is a home's from a runner that makes no claims, or one that outlived its home's cleanup.
+        if (tagFree(tag, taken)) return { dir, tag };
+        releaseTag(tag, dir);
+      }
+    } catch (e) {
+      // A claim that cannot be made (a claims directory this process may not write, say): no cleanup takes the directory yet.
+      rmSync(dir, { recursive: true, force: true });
+      throw e;
     }
     rmSync(dir, { recursive: true, force: true });
   }
