@@ -2,10 +2,10 @@
 // console's task states, a started task missing its reviewer still holding,
 // [ready] at once for a task that waits for nothing and once the task waited
 // for has merged into its base, and a task the developer holds back.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, now } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
@@ -15,10 +15,9 @@ import { buildBoard } from '../src/board.ts';
 import { attention, statusText } from '../src/view.ts';
 import { addAfter, mergedInto } from '../src/queue.ts';
 import { setHeld } from '../src/tasks.ts';
-import { ROOT, testRoot } from './helpers.ts';
+import { ROOT, fileTempDir } from './helpers.ts';
 
-const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
-after(() => rmSync(dir, { recursive: true, force: true }));
+const dir = fileTempDir();
 // This home's own, so the tick lock that attention and status read is never the developer's.
 process.env['CALLBOARD_HOME'] = dir;
 const repo = join(dir, 'repo');

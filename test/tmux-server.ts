@@ -12,9 +12,16 @@
 // takenTags), cleanup touches the default server only for a home that ran
 // its sessions there (CALLBOARD_TEST_SHARED_TMUX=1), and there it kills only
 // the test's own sessions (ownSharedSessions), by id.
+//
+// Two test homes can draw the same tag too, in one run or in two at once.
+// They would then share one server and the same session names: the later
+// home's launches fail with `duplicate session`, and either one's cleanup
+// ends the other's sessions. So a home claims its tag when it is made, by
+// creating a file no other home can create while it exists (claimTag), and
+// lets go of it only after its server is gone (releaseTag).
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { defaultHome } from '../src/paths.ts';
 
@@ -100,6 +107,71 @@ export function tagFree(tag: string, taken: Set<string>): boolean {
   return !taken.has(tag) && !existsSync(serverSocket(testServer(tag)));
 }
 
+/**
+ * Where test homes claim their tags: beside tmux's directory of sockets, so
+ * the homes that would share a server (they use the same TMUX_TMPDIR) share
+ * one directory of claims, whichever run made them.
+ */
+export function claimsDir(): string {
+  return join(process.env['TMUX_TMPDIR'] || '/tmp', `callboard-test-tags-${process.getuid?.() ?? 0}`);
+}
+
+/** The file that claims a tag (cb1a2b-) for one test home. */
+export function claimFile(tag: string): string {
+  return join(claimsDir(), testServer(tag));
+}
+
+/**
+ * The test directory that holds a tag's claim: null when none does, '' when
+ * a claim is being made and does not name its directory yet.
+ */
+export function claimHolder(tag: string): string | null {
+  try {
+    return readFileSync(claimFile(tag), 'utf8').trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Claims a tag for a test directory: true when it now holds it, false when
+ * another directory does. The claim is a file created only if it does not
+ * exist yet, so of any number of homes, in any processes, that try the same
+ * tag at once, exactly one holds it.
+ */
+export function claimTag(tag: string, dir: string): boolean {
+  mkdirSync(claimsDir(), { recursive: true, mode: 0o700 });
+  try {
+    writeFileSync(claimFile(tag), `${resolve(dir)}\n`, { flag: 'wx' });
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw e;
+  }
+}
+
+/**
+ * Lets go of a tag's claim, when the directory holding it is `within` or
+ * inside it (a test's directory, or its run's root): never another home's.
+ * Only a home's cleanup and its run's sweep remove its claim, and the sweep
+ * runs once the run's tests have ended, so the holder read here is the
+ * holder removed.
+ */
+export function releaseTag(tag: string, within: string): void {
+  const holder = claimHolder(tag);
+  if (holder && inside(holder, within)) rmSync(claimFile(tag), { force: true });
+}
+
+/**
+ * Whether a tag a run's tests used is still the run's: no home claims it,
+ * or one of the run's own does. Once a test lets go of its tag, another
+ * run's home may claim it, and that home's server is not this run's to end.
+ */
+export function runHolds(tag: string, root: string): boolean {
+  const holder = claimHolder(tag);
+  return holder === null || (holder !== '' && inside(holder, root));
+}
+
 function inside(path: string, dir: string): boolean {
   const p = resolve(path);
   const d = resolve(dir);
@@ -146,17 +218,20 @@ function lines(path: string): string[] {
 
 /**
  * Kills the tmux servers of the Callboard homes a run's tests made (its
- * tags.txt), and, for the homes that ran on a default server (its
+ * tags.txt), but not one whose tag a home outside the run has claimed
+ * since (runHolds), and, for the homes that ran on a default server (its
  * shared.txt: the tag and that server's socket), their sessions there that
- * work inside the run's root; then removes the root. A run that shared no
- * home never touches a default server.
+ * work inside the run's root; then lets go of the claims its homes still
+ * hold and removes the root. A run that shared no home never touches a
+ * default server.
  */
 export function sweepRun(root: string): void {
   const tags = new Set(lines(join(root, 'tags.txt')));
-  for (const t of tags) killServer(testServer(t));
+  for (const t of tags) if (runHolds(t, root)) killServer(testServer(t));
   for (const l of lines(join(root, 'shared.txt'))) {
     const [tag = '', socket = ''] = l.split('\t');
     if (tags.has(tag) && socket) killSessions(socket, ownSharedSessions(socket, tag, root));
   }
+  for (const t of tags) releaseTag(t, root);
   rmSync(root, { recursive: true, force: true });
 }

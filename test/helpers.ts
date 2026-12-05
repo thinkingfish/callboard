@@ -5,6 +5,7 @@
 // tmux sessions the test started, whether the test passed or failed.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { after, beforeEach } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ import { basename, join, resolve } from 'node:path';
 import { runInProcess } from './inprocess.ts';
 import { ensureExclude } from '../src/launch.ts';
 import { TEST_CLOCK, advanceClock, clockText, parseClock } from '../src/clock.ts';
-import { defaultSocket, killServer, killSessions, ownSharedSessions, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
+import { claimTag, defaultSocket, killServer, killSessions, ownSharedSessions, releaseTag, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
@@ -181,6 +182,27 @@ export function tempDir(t: Cleanup, prefix = 'cb-test-'): string {
 }
 
 /**
+ * A temp directory a test file makes as it loads, for all its tests:
+ * removed after them, or when the process exits, as tempDir's are, and also
+ * when loading the file fails after it was made. node:test then ends the
+ * process (exit code 7) without an exit event or a single hook, and only an
+ * uncaught-exception monitor sees it; one seen once the tests have begun is
+ * a test's, which node:test reports and outlives, so the directory stays.
+ */
+export function fileTempDir(prefix = 'cb-test-'): string {
+  const dir = tempDir({ after }, prefix);
+  // Not before(): at the top level, node:test runs it at once, as the file loads.
+  let loading = true;
+  beforeEach(() => {
+    loading = false;
+  });
+  process.once('uncaughtExceptionMonitor', () => {
+    if (loading) rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+/**
  * Records a line in a run file: a Callboard home's tag (tags.txt), for the
  * run's sweep and leftover check, and a home that runs its sessions on the
  * default server (shared.txt: its tag and the server's socket), whose own
@@ -198,16 +220,22 @@ function record(file: 'tags.txt' | 'shared.txt', line: string): void {
 
 /**
  * A new test directory for setup, whose home (<dir>/home) takes a tag no
- * real Callboard home and no other test has (tagFree). A home's tag is 4 hex
- * digits of a hash of its path, so a run's hundred homes would sometimes
- * take a real home's, and the test's sessions would be named like the real
- * ones. A directory whose home would is removed, and another made.
+ * real Callboard home and no other test has (tagFree), and claims it
+ * (claimTag), so no other test home, in this run or another, can take it
+ * until setup's cleanup lets go of it. A home's tag is 4 hex digits of a
+ * hash of its path, so a run's hundred homes would sometimes take a real
+ * home's, or another test's, and the test's sessions would be named like
+ * theirs. A directory whose home would is removed, and another made.
  */
 export function freeHomeDir(taken = takenTags(), make = () => mkdtempSync(join(testRoot(), 'cb-e2e-'))): { dir: string; tag: string } {
   for (let i = 0; i < 100; i++) {
     const dir = make();
     const tag = tagOf(join(dir, 'home'));
-    if (tagFree(tag, taken)) return { dir, tag };
+    if (!taken.has(tag) && claimTag(tag, dir)) {
+      // A server already named for it is a home's from a runner that makes no claims.
+      if (tagFree(tag, taken)) return { dir, tag };
+      releaseTag(tag, dir);
+    }
     rmSync(dir, { recursive: true, force: true });
   }
   throw new Error('no free Callboard home tag in 100 tries');
@@ -220,10 +248,28 @@ export function freeHomeDir(taken = takenTags(), make = () => mkdtempSync(join(t
  */
 const CLI_FILE = basename(process.argv[1] ?? '').startsWith('cli-');
 
-export function setup(t: Cleanup): Env {
+/**
+ * A test environment: a Callboard home of its own, a repository, and a
+ * tmux server (see Env). `tries` are directories setup takes its home in
+ * first, in order, as freeHomeDir would make them: for a test that forces
+ * two homes onto one tag.
+ */
+export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
   const began = performance.now();
   prof = {};
-  const { dir, tag } = freeHomeDir();
+  const tries = [...(opts.tries ?? [])];
+  const { dir, tag } = freeHomeDir(takenTags(), () => tries.shift() ?? mkdtempSync(join(testRoot(), 'cb-e2e-')));
+  record('tags.txt', tag);
+  // Until the cleanup below is in place, a step that fails (in a sandbox
+  // that refuses a spawn, say) or a signal still takes the directory and
+  // lets go of the tag.
+  let made = false;
+  const unmade = track(() => {
+    if (made) return;
+    rmSync(dir, { recursive: true, force: true });
+    releaseTag(tag, dir);
+  });
+  t.after(unmade);
   const home = join(dir, 'home');
   const repo = join(dir, 'repo');
   mkdirSync(repo);
@@ -236,7 +282,8 @@ export function setup(t: Cleanup): Env {
   writeFileSync(join(repo, 'spec.md'), 'milestone spec\n');
   git('add', '.');
   git('commit', '-qm', 'init');
-  execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: 'pipe' });
+  // No standard input: Codex's sandbox fails a synchronous spawn that pipes one (spawnSync EPERM), though the child ran.
+  execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
   // Memory as Callboard sees it comes from files the test controls, so no
   // test depends on, or waits for, the machine's real memory.
   const proc = { meminfo: join(dir, 'proc-meminfo'), pressure: join(dir, 'proc-pressure'), mounts: join(dir, 'proc-mounts') };
@@ -265,7 +312,6 @@ export function setup(t: Cleanup): Env {
   // callboard tests, and the console's test queue, read the test's own queue, never the developer's.
   mkdirSync(join(dir, 'test-queue'), { recursive: true });
   env['CALLBOARD_TEST_QUEUE'] = join(dir, 'test-queue');
-  record('tags.txt', tag);
   // A tmux server of the test's own: tmux runs one command at a time per
   // server, so tests on a shared server queue behind each other and behind
   // the developer's sessions, and their cleanup would run there too.
@@ -340,6 +386,8 @@ export function setup(t: Cleanup): Env {
     rmSync(dir, { recursive: true, force: true });
     // A session started while the directory was going: end it too.
     killOwn();
+    // Only now, with its server gone, may another home take the tag.
+    releaseTag(tag, dir);
     if (PROFILE) {
       addTime('cleanup', performance.now() - c0);
       const name = (t as { fullName?: string; name?: string }).fullName ?? (t as { name?: string }).name ?? '';
@@ -348,6 +396,7 @@ export function setup(t: Cleanup): Env {
       prof = {};
     }
   });
+  made = true;
   // A CLI file's test that started a session, or only a tmux server, fails:
   // it belongs in an end-to-end file. Hooks run in the order they were
   // added, so this looks before the cleanup ends the server; an earlier

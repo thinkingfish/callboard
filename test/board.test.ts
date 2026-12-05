@@ -1,10 +1,10 @@
 // The console's view model (src/board.ts): the repository view across
 // initiatives, worktree verdicts, the --workspace filter, and agreement with
 // status and attention, whose code it reuses.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, logEvent, now } from '../src/db.ts';
 import { run } from '../src/store.ts';
@@ -12,10 +12,9 @@ import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { PR_LIMIT, attachOf, buildBoard, itemParticipant, ciState, consoleAct, githubRepo, mergePrSearches, parsePrs, prSearchUrl, type RepoPrs } from '../src/board.ts';
 import { attention, attentionText, staleReport, statusText, type AttentionItem } from '../src/view.ts';
-import { ROOT, testRoot } from './helpers.ts';
+import { ROOT, fileTempDir } from './helpers.ts';
 
-const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
-after(() => rmSync(dir, { recursive: true, force: true }));
+const dir = fileTempDir();
 // This home's own, so the tick lock that attention and status read is never the developer's.
 process.env['CALLBOARD_HOME'] = dir;
 const repo = join(dir, 'repo');
