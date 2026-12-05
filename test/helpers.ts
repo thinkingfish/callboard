@@ -232,7 +232,7 @@ export function freeHomeDir(taken = takenTags(), make = () => mkdtempSync(join(t
     const dir = make();
     const tag = tagOf(join(dir, 'home'));
     if (!taken.has(tag) && claimTag(tag, dir)) {
-      // A server already named for it is a home's from a runner that makes no claims.
+      // A server already named for it is a home's from a runner that makes no claims, or one that outlived its home's cleanup.
       if (tagFree(tag, taken)) return { dir, tag };
       releaseTag(tag, dir);
     }
