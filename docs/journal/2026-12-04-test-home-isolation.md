@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
 updated: 2026-12-05
+prs: [104]
+beta_skills: [pr-guide]
 ---
 
 # Keep test homes and runs from breaking each other
@@ -283,21 +285,35 @@ the first rounds.
 
 ## Outcome
 
-Open until the PR merges. Against the decision criteria so far:
+Shipped on branch `test-home-isolation`, PR #104. The review converged
+at round 7 on `e3f9379`. Rounds 1, 3, and 5 brought findings, each fixed
+with a regression test that fails on the revision before it:
+
+- The sweep and leftovers check acted on a tag after checking its claim,
+  not while holding it.
+- Two sweeps of one orphaned root could both release its home's claim.
+- The collision test expected distinct servers in shared tmux mode.
+- A failure before a gate opened left a releaser process waiting.
+- A failed claim left the directory `freeHomeDir` had just made.
+- A short write left a claim naming part of a path.
+- The failed-claim test relied on permissions root does not have.
+
+Against the decision criteria:
 
 1. Met. Each home claims its tag before taking it. `e2e-tags.test.ts`
    and `tag-claims.test.ts` fail on the rule before this change and pass
    on it.
-2. Met. I178 is fixed. I122 and I142 are explained by #99's sweep, which
-   #99 already fixed; nothing new was needed. I14: the two ways a test
-   still left a directory are reproduced and fixed. The one empty
+2. Met. I178 is fixed. I122 and I142 are consistent with #99's sweep,
+   which #99 already fixed; nothing new was needed. I14: the two ways a
+   test still left a directory are reproduced and fixed. The one empty
    directory is not attributed.
 3. Met: 96 of 96 copies passed on `4d1ea06`, at loads up to 135, and 96
-   of 96 on `a9e6669` after review round 1, at loads up to 34. One copy
+   of 96 on `a9e6669` after review round 1, at loads up to 34. The
+   claim-write fixes of rounds 3 and 5 were not stress-tested. One copy
    on `4d1ea06` left a tmux server, not reproduced in 160 more copies
    (Deferred).
-4. The full check on the final commit is recorded with the review
-   request.
+4. Met. The reviewer's `callboard check` passed on `e3f9379` on a clean
+   tree: exit 0 in 4m 43s, with the leftovers check.
 
 Ideas this resolves, for the lead to mark done when the PR merges: I178,
 I122, I142, and I14.
@@ -308,7 +324,8 @@ I122, I142, and I14.
   Codex's sandbox refuses. `board.test.ts` and `queue.test.ts` fail there
   while loading; they now leave nothing behind, but they still fail. Not
   changed here: whether Codex sessions should run tests inside that
-  sandbox at all is a separate decision.
+  sandbox at all is a separate decision, proposed as an idea from
+  callboard.112.
 - Strays from before this change remain in `/tmp` (38 `cb-e2e-*`, the
   `cb-test-*` ones, and a `cb-run-review104-*`). `callboard cleanup tests`
   removes them; this effort did not.
@@ -321,6 +338,21 @@ I122, I142, and I14.
   shows the cleanup's `killed processes still running` line, or with the
   leftover's tag found in a kept log.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Include the revision or environment when it limits
+  which changes the result supports" kept the stress counts tied to
+  `4d1ea06` and `a9e6669`, and made the body say that the later
+  claim-write fixes were not stress-tested, instead of letting 96/96
+  stand for the final commit.
+- **Confirmation** — "A material limitation belongs in the opening" put
+  the mixed-version limit (runners without this change make no claims)
+  right after the mechanism, ahead of the validation, in a body cut from
+  475 to about 424 words for the repository's length preference.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the body of PR #104.
