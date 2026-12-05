@@ -148,7 +148,7 @@ Written after the work started, from the brief:
 
 Shipped: the branch `recurring-tasks` merges it, as PR #100. Each
 criterion above is met. The reviewer (codex-reviewer) converged in round 8
-on commit 9f968ac, after four rounds of findings. Those rounds are where
+on commit 9f968ac, after three rounds of findings (2, 4, and 6). Those rounds are where
 the PR identity check, the checks that hold a merge, the journal-close
 wait, the clock-change rule, the skip count, and the one push rule come
 from. `callboard check` recorded `npm run check` passing on a clean tree
