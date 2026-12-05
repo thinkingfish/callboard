@@ -318,8 +318,10 @@ export interface CheckRun {
    * Run the repository's quick command with these end-to-end files, which
    * the scope of the commit's change gives (src/scope.ts), instead of the
    * full check: the command check-scope.json declares at the merge base.
+   * base is that merge base; baseRef what it was planned against, which
+   * the runner gets as CALLBOARD_CHECK_BASE so it measures the same scope.
    */
-  quick?: { command: string; e2e: string[]; base: string };
+  quick?: { command: string; e2e: string[]; base: string; baseRef: string };
   /** For a full run: the fingerprint of the commit's code, under which a coverage map the run writes is kept. */
   map?: { fingerprint: string };
 }
@@ -426,7 +428,8 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
       if (r) done(r);
       else fail(e);
     };
-    const env = mapOut ? { ...process.env, CALLBOARD_COVERAGE_MAP: mapOut } : process.env;
+    // A quick run's runner measures the scope again, for its summary and its files: against the base this run was planned from.
+    const env = mapOut ? { ...process.env, CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { ...process.env, CALLBOARD_CHECK_BASE: o.quick.baseRef } : process.env;
     const child = spawn('sh', ['-c', entry.command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'], env });
     const take = (chunk: Buffer) => {
       out.write(chunk);

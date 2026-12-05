@@ -220,13 +220,19 @@ the records are.
   (`callboard check --task T --quick --base B`), so a task based on a
   release branch is not measured against main.
 - `npm run check:quick` with no files reads the working tree's changes,
-  untracked files included, against the merge base with the base branch, runs the
+  untracked files included, against the merge base with the base branch,
+  in a project at the top of its repository whose merge base declares a
+  scope (so a change that removes or renames `check-scope.json` is told it
+  needs the full check), runs the
   scope's end-to-end files, and adds a `scope:` part to its summary with
   the need and why. When the change needs the full check, the summary
   says so and names `callboard check --task <task>`. A repository with no
   declaration at the merge base gets the summary it had.
-- `callboard check --quick` runs the quick command with the scope's files
-  and records `scope: {kind: 'quick', e2e}` and the merge base; it refuses
+- `callboard check --quick` runs the quick command with the scope's files,
+  and passes the base it planned against to the command as
+  `CALLBOARD_CHECK_BASE`, so the runner measures the same scope whatever the
+  session's variable says; it records `scope: {kind: 'quick', e2e}` and the
+  merge base; it refuses
   when the change needs the full check. `callboard check` alone is the
   full check, recorded with `scope: {kind: 'full'}`; records from before
   scopes read as full.
@@ -240,6 +246,9 @@ the records are.
   an engine change on local main). Without that commit locally it is the
   full check. A quick need may reuse a run only while `baseRefOid` is the
   polled one; a full run, while the head contains the base, as before.
+  The command it gives for a quick need names the polled commit
+  (`--base <oid>`), not the branch: a branch that moved since the poll
+  could measure fewer files than the line asks for (review round 3).
 - A test the change deletes is dropped from the selection, though the map
   names it; a renamed one runs by its new path, as an added end-to-end
   file.

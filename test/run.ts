@@ -63,7 +63,7 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { needWords, reasonLines } from '../src/core/scope.ts';
-import { defaultBase, scopeDeclIn, scopeFor, type ScopeResult } from '../src/scope.ts';
+import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
 import { admit, announce, E2E_RUNS, gone, quickWhy, runCost, runSession } from './admission.ts';
 import { writeCoverageMap } from './coverage.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
@@ -198,9 +198,11 @@ if (unmatched.length) {
   process.stderr.write(`no test file matches: ${unmatched.join(', ')} (npm test takes paths and globs of test files, and node --test options; an option not known to read the next argument takes its value with =)\n`);
   process.exit(2);
 }
-// A quick check with a declared scope (check-scope.json) runs the end-to-end files the change's scope gives: the
-// working tree's changes against its merge base with the base branch (src/scope.ts). Naming files adds to them.
-const scoped: ScopeResult | null = QUICK && scopeDeclIn(PROJECT) !== null ? scopeFor(PROJECT, null, defaultBase(PROJECT)) : null;
+// A quick check with a declared scope runs the end-to-end files the change's scope gives: the working tree's changes
+// against its merge base with the base branch (src/scope.ts). Naming files adds to them. Whether a scope is declared is
+// read at that merge base, as the rule reads it, so a change that removes or renames check-scope.json is told it needs
+// the full check; only a project at the top of its repository has one.
+const scoped: ScopeResult | null = QUICK && repoTop(PROJECT) ? scopeFor(PROJECT, null, defaultBase(PROJECT)) : null;
 const ruled = scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? scoped.scope.need.e2e.filter((f) => existsSync(resolve(PROJECT, f))) : [];
 // A quick check runs every unit and CLI file, and the files the scope gives and those named besides.
 const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...ruled, ...named])] : paths.length ? paths : suite;
@@ -462,7 +464,8 @@ function tierLines(): string[] {
 function scopeLines(): string[] {
   if (!scoped || scoped.kind === 'undeclared') return [];
   if (scoped.kind === 'unknown') return [`  scope: unknown (${scoped.why}), so this change needs the full check, which a quick check does not cover: run callboard check --task ${process.env['CALLBOARD_TASK'] ?? '<task>'}`];
-  const at = `against ${scoped.baseRef} at ${scoped.base.slice(0, 12)}`;
+  // callboard check --quick passes the commit a PR's need was measured from, which needs no repeating.
+  const at = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(scoped.baseRef) ? `against ${scoped.baseRef.slice(0, 12)}` : `against ${scoped.baseRef} at ${scoped.base.slice(0, 12)}`;
   const need = scoped.scope.need;
   const head = need.kind === 'full'
     ? `  scope: this change needs the full check (${at}), which a quick check does not cover: run callboard check --task ${process.env['CALLBOARD_TASK'] ?? '<task>'}. Why:`

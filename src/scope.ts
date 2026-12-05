@@ -16,7 +16,7 @@
 // map, and its mapped paths need the full check.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkCommandAt, commonGitDir, readChecks, readCoverageMap, standingOf } from './check.ts';
 import { type CheckStanding, mergeCheckLine, type NeedView, standingFor } from './core/check.ts';
@@ -38,15 +38,14 @@ export function scopeDeclAt(repo: string, rev: string): ScopeDecl | { error: str
   return text === null ? null : parseScopeDecl(text);
 }
 
-/** The declaration in a checkout's working tree, or null. */
-export function scopeDeclIn(top: string): ScopeDecl | { error: string } | null {
-  let text: string;
+/** Whether dir is the top of a git repository's checkout: where a scope can be declared for it. */
+export function repoTop(dir: string): boolean {
+  const top = git(dir, ['rev-parse', '--show-toplevel'])?.trim();
   try {
-    text = readFileSync(join(top, SCOPE_FILE), 'utf8');
+    return !!top && realpathSync(top) === realpathSync(dir);
   } catch {
-    return null;
+    return false;
   }
-  return parseScopeDecl(text);
 }
 
 /**

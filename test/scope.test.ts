@@ -189,6 +189,7 @@ const nvFull: NeedView = { need: { kind: 'full' }, baseRef: 'main', base: 'b'.re
 test('submit says what the commit\'s change needs and whether a recorded run covers it', () => {
   assert.equal(needCommand('demo.1', nvQuick), 'callboard check --task demo.1 --quick --base main', 'a quick need names the base it was measured against');
   assert.equal(needCommand('demo.1', { ...nvQuick, baseRef: 'release-2' }), 'callboard check --task demo.1 --quick --base release-2');
+  assert.equal(needCommand('demo.1', { ...nvQuick, at: 'd'.repeat(40) }), `callboard check --task demo.1 --quick --base ${'d'.repeat(40)}`, 'measured from a PR\'s polled base: that commit');
   assert.equal(needCommand('demo.1', nvFull), 'callboard check --task demo.1');
   const covered = submitCheckLine(C, standingFor([quickRun(['test/e2e-say.test.ts'])], nvQuick.need), 'npm run check', nvQuick, 'demo.1');
   assert.match(covered, /^a{12}: its change against main needs the quick check with 1 end-to-end file \(code \(changed code run by 1 end-to-end file\): src\/say\.ts\)\. A recorded check covers it: `npm run check:quick -- test\/e2e-say\.test\.ts` passed on a clean tree \(exit 0, 1m 01s, finished .*, quick check with 1 end-to-end file, run by demo\.1\.reviewer\).*The reviewer is told not to run it again\.$/);

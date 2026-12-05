@@ -8,12 +8,12 @@
 // test/scope.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { basicInitiative, ROOT, setup, tempDir } from './helpers.ts';
-import { quick, summary, testDir } from './runner-helpers.ts';
+import { inherited, quick, summary, testDir } from './runner-helpers.ts';
 import { commonGitDir, readChecks, readCoverageMap } from '../src/check.ts';
 import { needCommand } from '../src/core/check.ts';
 import { mergeCheck, needView, standingWith } from '../src/scope.ts';
@@ -41,7 +41,7 @@ function commit(cwd: string, files: Record<string, string>, msg: string): void {
 }
 
 /** The quick-check fixture project as a repository of its own, with the declaration on main and a branch to change. */
-function project(t: Parameters<typeof tempDir>[0]): string {
+function project(t: Parameters<typeof tempDir>[0], decl: typeof DECL = DECL): string {
   const dir = tempDir(t);
   cpSync(join(ROOT, 'test', 'fixtures', 'quick'), dir, { recursive: true });
   // tsc finds @types/node here; git ignores it, so the working tree's scope does not see it.
@@ -49,7 +49,7 @@ function project(t: Parameters<typeof tempDir>[0]): string {
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@example.invalid');
   git(dir, 'config', 'user.name', 'T');
-  commit(dir, { '.gitignore': 'node_modules\n', 'package.json': '{"type": "module", "private": true}\n', 'check-scope.json': JSON.stringify(DECL) }, 'init');
+  commit(dir, { '.gitignore': 'node_modules\n', 'package.json': '{"type": "module", "private": true}\n', 'check-scope.json': JSON.stringify(decl) }, 'init');
   git(dir, 'checkout', '-qb', 'feat');
   return dir;
 }
@@ -71,6 +71,13 @@ test('check:quick with no files runs no end-to-end file for a docs-only change a
   assert.deepEqual(self.ran, ['cli', 'e2e-pass', 'unit']);
   assert.match(summary(self.out), /\n    test\/e2e-pass\.test\.ts \(the scope gives it\)\n  scope: this change needs the quick check with 1 end-to-end file .*\n    end-to-end test \(runs itself\): test\/e2e-pass\.test\.ts\n    docs/);
   git(proj, 'checkout', '-q', '--', 'test/e2e-pass.test.ts');
+
+  // Removing the declaration is a change the merge base's declaration has no class for: the full check, said as such.
+  git(proj, 'rm', '-q', 'check-scope.json');
+  const removed = await quick(t, dir, [], { CALLBOARD_TEST_PROJECT: proj, CALLBOARD_TASK: 'demo.1' });
+  assert.match(summary(removed.out), /\n  scope: this change needs the full check \(against main at [0-9a-f]{12}\), which a quick check does not cover: run callboard check --task demo\.1\. Why:\n    no class \(not in any class of check-scope\.json\): check-scope\.json\n/);
+  git(proj, 'reset', '-q', '--', 'check-scope.json');
+  git(proj, 'checkout', '-q', '--', 'check-scope.json');
 
   commit(proj, { 'src/engine.ts': 'export const x = 1;\n' }, 'engine');
   const engine = await quick(t, dir, ['test/e2e-pass.test.ts'], { CALLBOARD_TEST_PROJECT: proj, CALLBOARD_TASK: 'demo.1' });
@@ -173,4 +180,52 @@ test('the scope is measured against the task\'s base, and a PR\'s against its ba
   assert.equal(needView(e.repo, tip, 'main')!.need.kind, 'quick');
   const gone = mergeCheck(e.repo, 'feat/docs', 'main', { number: 7, head: tip, base: 'f'.repeat(40), polledAt: null })!;
   assert.match(gone, /needs the full check \(cannot tell what it needs: main at f{12}, the PR's base as polled, is not in this repository \(git fetch\)\)/);
+});
+
+test('callboard check --quick --base runs the real runner against that base, whatever the session\'s', (t) => {
+  const dir = testDir(t);
+  const runner = `node --disable-warning=ExperimentalWarning ${join(ROOT, 'test', 'run.ts')} --quick`;
+  const proj = project(t, { ...DECL, quick: runner });
+  // A release branch that changes an end-to-end file, and a docs-only change on it.
+  git(proj, 'checkout', '-qb', 'release', 'main');
+  commit(proj, { 'test/e2e-pass.test.ts': `${readFileSync(join(proj, 'test', 'e2e-pass.test.ts'), 'utf8')}// release\n` }, 'release');
+  git(proj, 'checkout', '-qb', 'docs-on-release');
+  commit(proj, { 'docs/notes.md': 'notes\n' }, 'docs');
+  const probe = join(dir, 'probe');
+  mkdirSync(probe);
+  const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'src', 'cli.ts'), 'check', '--task', 'demo.1', '--quick', '--base', 'release', '--as', 'claude-author'], {
+    cwd: proj, encoding: 'utf8',
+    env: { ...inherited(), CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_TEST_PROJECT: proj, RUNNER_PROBE: probe, CALLBOARD_TEST_CPU_GATE: 'off', CALLBOARD_TASK: 'demo.1', CALLBOARD_CHECK_BASE: 'main' },
+  });
+  const out = r.stdout + r.stderr;
+  assert.equal(r.status, 0, out);
+  assert.match(summary(out), /\n  end-to-end files: none: the change needs none, and none were named\n  scope: this change needs the quick check, with no end-to-end file \(against release at [0-9a-f]{12}\)\. Why:\n    docs \(no end-to-end file\): docs\/notes\.md\n/);
+  assert.ok(!readdirSync(probe).some((n) => n.includes('e2e')), `against main it would have run test/e2e-pass.test.ts: ${readdirSync(probe).join(', ')}`);
+  const [rec] = readChecks(commonGitDir(proj)!, git(proj, 'rev-parse', 'HEAD'));
+  assert.deepEqual({ scope: rec!.scope, result: rec!.result }, { scope: { kind: 'quick', e2e: [] }, result: 'pass' });
+});
+
+test('the Check line\'s command for a PR measures what the line does: from the base as polled, not the branch, which moved', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme', {}) });
+  commit(e.repo, {
+    'package.json': JSON.stringify({ name: 'demo', private: true, scripts: { check: 'node check.js' } }),
+    'check.js': "console.log('suite ran');\n", 'quick.js': "console.log('quick ran: ' + process.argv.slice(2).join(' '));\n",
+    'check-scope.json': JSON.stringify(DECL), 'src/a.ts': A, 'test/e2e-one.test.ts': '',
+  }, 'scope');
+  const polled = git(e.repo, 'rev-parse', 'HEAD');
+  // Local main gains an end-to-end file after the poll; the PR branches from it and changes docs.
+  commit(e.repo, { 'test/e2e-two.test.ts': '' }, 'e2e');
+  git(e.repo, 'checkout', '-qb', 'feat/docs');
+  commit(e.repo, { 'docs/notes.md': 'notes\n' }, 'docs');
+  const tip = git(e.repo, 'rev-parse', 'HEAD');
+  const line = mergeCheck(e.repo, 'feat/docs', 'main', { number: 8, head: tip, base: polled, polledAt: null })!;
+  assert.match(line, new RegExp(`its change against main at ${polled.slice(0, 12)} needs the quick check with 1 end-to-end file`));
+  const command = /\(callboard check --task <task> (--quick --base \S+)\)/.exec(line)?.[1];
+  assert.equal(command, `--quick --base ${polled}`, line);
+  assert.deepEqual(needView(e.repo, tip, 'main')!.need, { kind: 'quick', e2e: [] }, 'the branch name would have measured nothing');
+  // The command as the line gives it runs what the line says the change needs.
+  const ran = e.cbRaw({}, 'check', '--task', task, ...command!.split(' '), '--as', 'lead');
+  assert.equal(ran.status, 0, ran.out);
+  assert.match(ran.out, /quick ran: test\/e2e-two\.test\.ts\n/);
 });

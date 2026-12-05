@@ -4030,7 +4030,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
  * check, which also records a coverage map when the commit's code maps
  * coverage and has none recorded yet.
  */
-function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string): { quick?: { command: string; e2e: string[]; base: string }; map?: { fingerprint: string } } {
+function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string): { quick?: { command: string; e2e: string[]; base: string; baseRef: string }; map?: { fingerprint: string } } {
   if (quick) {
     const sc = scopeFor(cwd, 'HEAD', baseRef);
     if (sc.kind === 'undeclared') die(`this repository declares no quick check (check-scope.json at its merge base); run callboard check --task ${task}, the full check`);
@@ -4038,7 +4038,7 @@ function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string): 
     if (sc.scope.need.kind === 'full') {
       die(`this commit's change against ${sc.baseRef} needs the full check, which --quick does not cover: run callboard check --task ${task}. Why:\n${reasonLines(sc.scope.reasons).map((l) => `  ${l}`).join('\n')}`);
     }
-    return { quick: { command: sc.decl.quick, e2e: sc.scope.need.e2e, base: sc.base } };
+    return { quick: { command: sc.decl.quick, e2e: sc.scope.need.e2e, base: sc.base, baseRef } };
   }
   const decl = scopeDeclAt(cwd, 'HEAD');
   if (!decl || 'error' in decl || !decl.classes.some((c) => c.check === 'map')) return {};

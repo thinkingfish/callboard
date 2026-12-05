@@ -20,9 +20,13 @@ export interface NeedView {
   why: string[];
 }
 
-/** The command that runs a need: callboard check, with --quick and the base branch it was measured against for a quick need. */
+/**
+ * The command that runs a need: callboard check, with --quick and what the
+ * need was measured against for a quick need: the commit, where it was a
+ * PR's polled base (the branch may have moved since), else the base branch.
+ */
 export function needCommand(task: string, nv: NeedView): string {
-  return `callboard check --task ${task}${nv.need.kind === 'quick' ? ` --quick --base ${nv.baseRef}` : ''}`;
+  return `callboard check --task ${task}${nv.need.kind === 'quick' ? ` --quick --base ${nv.at ?? nv.baseRef}` : ''}`;
 }
 
 /** "the change against main needs the quick check, with no end-to-end file (docs (no end-to-end file): docs/a.md)". */
