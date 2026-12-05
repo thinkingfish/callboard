@@ -26,7 +26,7 @@ test('a launch waits below the memory threshold, starts by itself once memory is
   const att = e.cb('attention');
   assert.match(att, /\[waiting: memory\] Initiative demo · demo\.1 [^·\n]+ · \d+s ago\n {3}author fake-author of demo\.1 waits to start \(start\): 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Largest consumers: no Callboard sessions are running\. everything else on this machine: [\d.]+ GiB\. Callboard starts it by itself once memory is available, oldest first\./);
   assert.match(att, /→ raise the threshold: callboard pref set resources\.min-available <smaller size>; or start it now: callboard start demo\.1 --role author --force/);
-  assert.match(e.cb('status'), /author {3}fake-author .* · waiting to start since \d\d:\d\d: 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\); starts by itself once memory is available, or now with: callboard start demo\.1 --role author --force/);
+  assert.match(e.cb('status'), /author {3}fake-author .* · waiting to start since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d: 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\); starts by itself once memory is available, or now with: callboard start demo\.1 --role author --force/);
 
   // A pass while memory is still short starts nothing.
   e.cb('tick');

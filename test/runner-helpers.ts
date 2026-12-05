@@ -53,10 +53,22 @@ export async function until(what: string, ok: () => boolean, ms = 30_000): Promi
  * A fake machine of 16 cores and one disk: /proc/stat and /proc/diskstats
  * counters that advance with the CPU and disk use the test sets, as the
  * kernel's would, and pressure and available memory files.
+ *
+ * The counters are written every 50 ms, and on a busy machine a write can
+ * come late. CPU use reads the same whenever the file was written, as a
+ * share of the CPU time that passed between two writes. Disk use does not:
+ * it is the I/O time over the time the reader saw pass, so a late write
+ * moves any figure but 0, by a few points at 2% and by tens at 95%
+ * (I181). The disk is idle unless a test sets it, and a test that sets it
+ * asserts what holds a run, not the figure, which
+ * test/admission.test.ts checks on exact samples. A disk may be set past
+ * 100: no kernel reports that, but the share is capped at 100%, so a disk
+ * set to 400 reads fully busy unless a write comes three quarters of a
+ * window late.
  */
 export function machine(t: TestContext, dir: string) {
   const f = { stat: join(dir, 'stat'), diskstats: join(dir, 'diskstats'), pressure: join(dir, 'pressure'), meminfo: join(dir, 'meminfo') };
-  const use = { cpu: 0.5, disk: 2 };
+  const use = { cpu: 0.5, disk: 0 };
   let busy = 0;
   let total = 0;
   let io = 0;

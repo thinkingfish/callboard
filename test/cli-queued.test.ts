@@ -105,7 +105,7 @@ test('a queued task whose launch waits for memory has started: [waiting: memory]
     e.cb('tick');
     const st = block(e.cb('status'), 'demo.2');
     assert.doesNotMatch(st, /planned, not started|Stage {3}planned|Start {3}|nobody yet/, `${when}: the task has started:\n${st}`);
-    assert.match(st, /author {3}fake-author .* · waiting to start since \d\d:\d\d: 1\.5 GiB/, when);
+    assert.match(st, /author {3}fake-author .* · waiting to start since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d: 1\.5 GiB/, when);
     assert.match(st, /\n {13}waiting to start: 1\.5 GiB of memory is available/, `${when}: what the author waits for`);
     const att = e.cb('attention');
     assert.match(att, /\[waiting: memory\] Initiative demo · demo\.2/, when);

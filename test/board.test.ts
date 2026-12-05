@@ -266,7 +266,7 @@ test('a no-go solo report shows as no-go, not finished: the task state, who move
   assert.equal(staleReport(db, 'two.1', 9), 'two.1 has no report R9');
   assert.equal(staleReport(db, 'one.1', 2), 'one.1 has no report R2', "another task's report");
   run(db, "UPDATE reports SET superseded_at = ? WHERE id = 2", now());
-  assert.match(staleReport(db, 'two.1', 2)!, /^report R2 was superseded when two\.1 reopened at \d\d:\d\d; its worker is working again$/);
+  assert.match(staleReport(db, 'two.1', 2)!, /^report R2 was superseded when two\.1 reopened at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; its worker is working again$/);
   run(db, 'UPDATE reports SET superseded_at = NULL WHERE id = 2');
   assert.match(item.action, /^read it in the console, where a on this \[no-go\] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show two\.1/);
 });
