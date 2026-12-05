@@ -7,11 +7,12 @@
 // close's waits take no time.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
-import { EXIT_STATUS_WAIT_MS, endLaunchedSession } from '../src/close.ts';
+import { EXIT_STATUS_WAIT_MS, closeTask, endLaunchedSession } from '../src/close.ts';
 import { frozenClock, tempDir } from './helpers.ts';
 
 const AT = '2026-12-01T10:00:00.000Z';
@@ -19,7 +20,7 @@ const AT = '2026-12-01T10:00:00.000Z';
 /** What tmux says of the session at one look: live, a dead pane (with its status, or none yet), no session, or another launch. */
 type Look = 'live' | { dead: number | null } | 'gone' | 'other';
 
-interface Fake { ctx: Ctx; db: DB; killed: string[]; looks: number }
+interface Fake { ctx: Ctx; db: DB; killed: string[]; looks: number; worktree: string }
 
 /**
  * A task whose author (L1, ref r1) is running, verified, and idle by its
@@ -40,10 +41,12 @@ function author(t: { after: (fn: () => void) => void }, looks: Look[]): Fake {
   run(db, "INSERT INTO clients (name) VALUES ('acme')");
   run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('demo', 'Demo', 'acme', ?)", AT);
   run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.1', 'demo', '/r', 'feat/x', 'main', '', ?)", AT);
-  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref, verified, harness_session, adapter_tag) VALUES ('demo.1.author', 'demo.1', 'author', 'claude', '/w', 'claude-author', 'running', 'r1', 1, 's1', 't')");
+  const worktree = join(dir, 'worktree');
+  mkdirSync(worktree);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref, verified, harness_session, adapter_tag, worktree_created) VALUES ('demo.1.author', 'demo.1', 'author', 'claude', ?, 'claude-author', 'running', 'r1', 1, 's1', 't', 1)", worktree);
   run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (1, 'demo.1.author', 'confirmed', 'r1', ?, ?)", AT, AT);
   run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h1', ?, 1, 'demo.1.author', 'claude', 'Stop', 's1', '{}')", AT);
-  const f: Fake = { ctx: undefined as never, db, killed: [], looks: 0 };
+  const f: Fake = { ctx: undefined as never, db, killed: [], looks: 0, worktree };
   let exited = false;
   const look = (): object | null => {
     const l: Look = exited ? looks[Math.min(f.looks++, looks.length - 1)]! : 'live';
@@ -95,8 +98,37 @@ test('no session left after /exit reads as gone, not as a dead pane, and nothing
   assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'ended');
 });
 
-test('another launch under the session name after /exit is left alone', (t) => {
+const left = (f: Fake) => (f.db.prepare("SELECT detail FROM events WHERE kind = 'session-left'").all() as { detail: string }[]).map((r) => r.detail);
+
+test('another launch under the session name after /exit is left alone, and the participant is not ended', (t) => {
   const f = author(t, ['other']);
   assert.match(close(f), /\/exit typed; after [\d.]+s the session named r1 carries another launch; left alone$/);
+  assert.deepEqual(f.killed, []);
+  assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
+  assert.notEqual(q.latestLaunch(f.db, 'demo.1.author')!.status, 'ended');
+  assert.match(left(f).join('\n'), /L1 author: \/exit typed; after [\d.]+s the session named r1 carries another launch; left alone/);
+});
+
+test('a dead pane that another launch replaces while close waits for its status is left alone, and the participant is not ended', (t) => {
+  const f = author(t, [{ dead: null }, { dead: null }, 'other']);
+  assert.match(close(f), /\/exit typed; after [\d.]+s the session named r1 carries another launch; left alone$/);
+  assert.deepEqual(f.killed, []);
+  assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
+});
+
+test('a dead pane whose session goes while close waits for its status reads as gone, and nothing is killed', (t) => {
+  const f = author(t, [{ dead: null }, 'gone']);
+  assert.match(close(f), /\/exit typed; session gone after [\d.]+s$/);
+  assert.deepEqual(f.killed, []);
+  assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'ended');
+});
+
+test('a close that finds another launch under the session name after /exit keeps the worktree that launch may use', (t) => {
+  const f = author(t, ['other']);
+  const r = closeTask(f.ctx, q.task(f.db, 'demo.1')!, { abandon: true, reason: 'spec changed' });
+  const out = r.lines.join('\n');
+  assert.match(out, /demo\.1\.author \([^)]*\): \/exit typed; after [\d.]+s the session named r1 carries another launch; left alone/);
+  assert.match(out, new RegExp(`worktree ${f.worktree}: kept; demo\\.1\\.author's session was not ended`));
+  assert.ok(existsSync(f.worktree));
   assert.deepEqual(f.killed, []);
 });

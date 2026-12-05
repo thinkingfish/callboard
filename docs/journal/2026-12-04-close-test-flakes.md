@@ -140,11 +140,16 @@ for that one log, and close now reports it differently (below).
   none comes (a harness killed by a signal), the line says so:
   `pane dead after 0.5s (tmux recorded no exit status within 2.0s)`.
 - **Close says how the session ended.** The first look that shows no live
-  pane now tells three cases apart: no session left (`session gone after
-  Xs`, nothing killed), another launch under the session's name (left
-  alone, as close leaves a foreign session everywhere else), and a dead
-  pane (killed, as before). Before, all three read `pane dead`, and the
-  second was killed.
+  pane, and each look while close waits for the status, tells three cases
+  apart: no session left (`session gone after Xs`, nothing killed),
+  another launch under the session's name, and a dead pane (killed, as
+  before). Another launch is handled as close handles one it finds before
+  `/exit`: the session is left alone, and the participant is not ended,
+  so close neither removes its temp files nor its worktree, which that
+  launch may use. Before, all three read `pane dead`, and the second was
+  killed and its participant ended. Review round 1 found that the first
+  version of this change still killed a session replaced during the
+  status wait, and still ended the participant.
 - **`closePastGrace` fails on a command that ends first**, with its status
   and output, instead of timing out two minutes later.
 - **Test 2 waits for both briefings**: the reviewer's first turn to end,
@@ -153,8 +158,11 @@ for that one log, and close now reports it differently (below).
   status and its comment are gone.
 - `test/close-status.test.ts` (unit tier): a stub adapter on a frozen
   clock gives close a dead pane with no status, then the status; a status
-  that never comes; no session; and another launch. With the status wait
-  turned off, the first two fail.
+  that never comes; no session; another launch; each of the last two
+  arriving during the status wait; and a whole close that keeps the
+  replaced session's worktree. With the status wait turned off, the
+  first two fail; on round 1's revision, the four for review round 1's
+  findings fail.
 
 ## Outcome
 
