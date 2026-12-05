@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
 updated: 2026-12-04
+prs: [99]
+beta_skills: [pr-guide]
 ---
 
 # Tests that fail under load only on regressions
@@ -229,12 +231,32 @@ files failed at once, and is filed as an idea (see Deferred).
 
 ## Outcome
 
-Open. All three unit files pass 24 of 24 copies at loads peaking at 58,
-and the ticklock race and I146 are fixed against deterministic
-reproductions. `npm run check:quick` on `bf0c12c`, with the 13 end-to-end
-files that use `advance` or `clockNow`, passed on its second run (434 s).
-The first lost two files to a sandboxed runner, as described above. The
-full check on the final commit is recorded with the review.
+Shipped on branch `load-proof-tests`, PR #99. The review converged at
+round 7 on `2670fe6`. Rounds 1, 3, and 5 brought findings, each fixed
+with a regression test that failed on the revision before it:
+
+- Older runners still swept new roots by `runner.pid`.
+- The probe threw when a root went mid-check.
+- Concurrent clock moves were lost.
+- A catch-all hid sweep failures.
+- A path was matched as a pattern.
+
+Against the decision criteria:
+
+1. A cause was found for each cluster except the `waiting.test.ts`
+   failures that read `/proc/locks`, which did not recur (see Deferred).
+   No fix lengthens a budget.
+2. `speakers.test.ts`, `waiting.test.ts`, and `ticklock.test.ts` each
+   passed 24 of 24 copies, 8 at once, three rounds, at loads peaking at
+   58. The ticklock race and I146 also pass their deterministic
+   reproductions.
+3. A full `callboard check` passed on `2670fe6` on a clean tree: exit 0
+   in 6m 57s, run by the reviewer.
+
+The author-round quick check on `bf0c12c` failed once: a Codex reviewer's
+sandboxed runner, with main's code, removed two running end-to-end homes,
+as described under Evidence. It passed on rerun. That will recur for any
+run until the branches that run tests in a sandbox pick this change up.
 
 ## Deferred or Reopen Items
 
@@ -244,7 +266,18 @@ full check on the final commit is recorded with the review.
 - Two test homes can draw the same tag and share a tmux server: proposed
   as an idea from callboard.110.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — The repository asks for bodies under about 400
+  words. "Open with the concrete change" and "a material limitation
+  belongs in the opening" kept the I146 mechanism and the older-runner
+  limit in the body when it was cut from 510 words to 404. The ticklock
+  and clock detail moved to this entry.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` — root cause before each fix.
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the body of PR #99.
