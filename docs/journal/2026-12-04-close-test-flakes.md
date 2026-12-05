@@ -77,7 +77,8 @@ neighbor file (I20's console tests) widen that window. #79 (`705c567`,
 merged 2026-12-04 02:45) found the same race and made these tests wait
 for the first `turn-end` (`idleAfterBriefing`). All four logs predate it.
 
-Load alone does not reproduce it on main now:
+Load alone no longer reproduces it on main. No copy of main, in any run
+below, timed out waiting for `/exit`:
 
 | Files | Tree | Round 1 | Round 2 | Round 3 | Load (start → peak) |
 | --- | --- | --- | --- | --- | --- |
@@ -112,7 +113,19 @@ later reads `pane_dead=1`, `pane_dead_status` empty for that second, then
 `pane_dead_signal=1` with no status at all.
 
 Close's wait after `/exit` (`src/close.ts`) took the status from the
-first look that did not show a live pane. The I153 line
+first look that did not show a live pane. Load reproduces it on main. In
+16 copies at once, 8 of main and 8 of this branch, main failed twice, on
+the author's line in test 1 (`SessionEnd hook after 0.9s; pane dead after
+0.9s; tmux session killed`) and in test 3 (`... pane dead after 1.5s;
+tmux session killed`). The reviewer's line in the same close had its
+status both times:
+
+| File | Tree | Round 1 | Round 2 | Round 3 | Load (start → peak) |
+| --- | --- | --- | --- | --- | --- |
+| close | main, side by side | 0/8 | 1/8 | 1/8 | 21 → 56, 53 → 62, 60 → 67 |
+| close | this branch, side by side | 0/8 | 0/8 | 0/8 | the same |
+
+The I153 line
 (`SessionEnd hook after 0.5s; pane dead after 0.5s`) is that first look
 landing in the gap. The other way the idea names, an inspection that
 returned null, would have been reported the same way; it is not ruled out
@@ -145,12 +158,50 @@ for that one log, and close now reports it differently (below).
 
 ## Outcome
 
-Open. After-counts and the full check are below once measured.
+Open until the full check and the review.
+
+### After
+
+The close file, main and this branch side by side (16 copies at once):
+
+| File | Tree | Round 1 | Round 2 | Round 3 | Load (start → peak) |
+| --- | --- | --- | --- | --- | --- |
+| close | main | 0/8 | 1/8 | 1/8 | 21 → 56, 53 → 62, 60 → 67 |
+| close | this branch | 0/8 | 0/8 | 0/8 | the same |
+
+Main's two failures are I153's (see Evidence).
+
+The I20 pairing, main and this branch side by side (16 copies of two
+files at once, two test files at a time in each). The load ran far above
+what sessions alone make, 120 to 135 at its peaks:
+
+| Files | Tree | Round 1 | Round 2 | Round 3 | Load (start → peak) |
+| --- | --- | --- | --- | --- | --- |
+| close + console | main | 0/8 | 0/8 | 2/8 | 16 → 125, 84 → 135, 78 → 122 |
+| close + console | this branch | 1/8 | 0/8 | 0/8 | the same |
+
+- Main, round 3: one is I153 (test 3, `pane dead after 2.9s` with no
+  status). The other timed out waiting for convergence in test 1, at
+  busy 6×: the author's launch failed at once (`session is gone`), and
+  the reviewer's session ended a minute later. Something removed the
+  sessions; the cause was not found. Two homes drawing the same tag (I178)
+  would do it, but no log shows another copy with that tag.
+- This branch, round 1: the console file's
+  "live: a question arrives after a tick, ..." failed with
+  `socket hang up` (ECONNRESET) from the console. This branch does not
+  change the console. Proposed as an idea (see Deferred).
+
+No `/exit` timeout (I81, I20) and no missing status (I153) on this branch
+in 48 copies of the close file.
 
 ## Deferred or Reopen Items
 
 - The behavior #79 proposed as an idea stays out of scope: a session reads
   as idle between SessionStart and its briefing's `UserPromptSubmit`.
+- The console test's `socket hang up` at load 125: proposed as an idea
+  from callboard.111.
+- The test 1 convergence timeout on main at load 122, with sessions gone:
+  reopen with a log that shows which process removed them.
 
 ## Appendix: Skills Invoked
 
