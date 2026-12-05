@@ -196,19 +196,18 @@ a directory. The scope's rule is unchanged.
 
 ## Outcome
 
-Open: the full check on the final commit is still to run.
+Open until the PR merges. A full `callboard check` passed on a clean tree
+at 564c209 (5m 25s); the revision under review records its own.
 
 ### The sandbox runs
 
-All with the tree as of this entry, inside
-`codex sandbox -c sandbox_mode=workspace-write`, with nothing set by hand
-(the runner adds `src/stdio.ts` itself):
+Inside `codex sandbox -c sandbox_mode=workspace-write`, with nothing set
+by hand (the runner adds the preload itself):
 
-- `npm run check:quick`: type check passed. Of the 847 unit and CLI tests,
-  820 passed and 25 failed. One of the 25 was a file renamed while the run
-  read it (`test/sync-spawn.test.ts`, now `test/sandbox-io.test.ts`,
-  which passes in the sandbox). The 24 others all need a socket, which
-  the sandbox forbids:
+- `npm run check:quick` at 01eb89c (round 1's fixes): type check passed.
+  Of the 854 unit and CLI tests, 828 passed, 2 skipped themselves (one
+  needs bubblewrap, one a pid namespace of its own), and 24 failed. All
+  24 need a socket, which the sandbox forbids:
 
   | Tests | File | Needs |
   | --- | --- | --- |
@@ -219,11 +218,17 @@ All with the tree as of this entry, inside
   | 4 | `test/runner.test.ts` | the CPU gate's abstract Unix socket, which cannot listen there |
   | 1 | `test/cpugate.test.ts` | the same |
 
-  Every other unit and CLI file passes whole. The runner's own CPU gate
+  Every other unit and CLI file passes whole, `test/sandbox-io.test.ts`
+  among them. The run at 564c209 (the first revision) had the same 24 and
+  one more: `test/sync-spawn.test.ts`, renamed while the run read it.
+  This entry then said the renamed file, `test/sandbox-io.test.ts`, passed
+  in the sandbox. That was refuted in review: its test that a pipe stays
+  a `Socket` failed there, where the preload rightly replaces the stream.
+  The test now expects each environment's stream. The runner's own CPU gate
   cannot listen in the sandbox either; it runs with no gate there, as it
   already did when the gate failed to open.
 
-- `npm run check:quick -- test/e2e-*.test.ts` (38 files): 154 tests, 38
+- `npm run check:quick -- test/e2e-*.test.ts` at 564c209 (38 files): 154 tests, 38
   passed and 105 failed. `test/e2e-check.test.ts` passes whole (13 of
   13). The 37 other files each fail where they start a session:
   `tmux new-session: error connecting to /tmp/tmux-1000/cb-test-<tag>
