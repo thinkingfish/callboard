@@ -4362,21 +4362,27 @@ callboard schedule list|show|pause|resume|rm
   solo run's routine opens its own PR (a routine's runner may own
   publishing): the scheduled worker may push its own branch, never forced,
   open a PR from it, and record it with `callboard pr`, which a solo task
-  takes only from a scheduled run's worker. Its guardrails and its
-  developer preferences say so alike; any other push follows the push
-  policy, and the private-name check still comes before every push. The schedule's PR policy:
+  takes only from a scheduled run's worker. Its guardrails, its section,
+  and its developer preferences say so alike: it pushes that branch
+  only, whatever the push policy, and the private-name check still comes
+  before every push. The schedule's PR policy:
   - `review` (the default): the PR waits for the developer.
   - `auto-merge`: Callboard merges once the run reported done (solo) or
     its review converged on the PR's head with the journal entry closed in
     it (pair: the PR opens, the author closes the entry with its number,
     and the reviewer converges again), no question is open, and the PR is
-    the run's own: its head is the task's branch in the PR's repository
-    (not a fork's) and its base the task's base, as last polled, since a
-    solo run's worker names the PR it records. Every check on the head
+    the run's own: in the GitHub repository the task's checkout fetches
+    from (a checkout Callboard cannot name on GitHub matches none), its
+    head the task's branch there (not a fork's) and its base the task's
+    base, as last polled, since a solo run's worker names the PR it
+    records. A merged PR that is not the run's does not close its task.
+    Nothing merges on a read that failed. Every check on the head
     must have succeeded (a skipped or neutral check counts); a cancelled
     one, one that needs action, or a result Callboard does not know holds
     the merge. A head no check reported on waits 10 minutes, so a CI that
-    registers its checks late is not read as having none. The PR must be
+    registers its checks late is not read as having none, and then merges
+    only on a read from after the wait, which Callboard makes on its next
+    pass, whatever the poll interval. The PR must be
     mergeable with no requested changes: `gh pr merge <url> --squash
     --match-head-commit <head>`, the head as last polled, as the lead
     merges. It then closes the task
@@ -4389,7 +4395,9 @@ callboard schedule list|show|pause|resume|rm
   developer (a PR that is not the run's, checks that failed or did not
   all succeed, a conflict, requested changes, a closed PR, a failed merge
   or close, a run that asked) is a `[schedule-merge]` item with the
-  command to merge by hand, also once the schedule is removed.
+  command to merge by hand, also once the schedule is removed; for a PR
+  that is not the run's, the item says to record the run's PR or fix the
+  PR's branch or base instead, and never offers to merge it.
 - **Errors.** A run that cannot be queued (its repository gone, its
   template removed) is recorded, with why, as a `[schedule-error]` item;
   the next due time tries again.

@@ -26,7 +26,8 @@ import { setReaders } from './docs.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { getTemplate, planTask, repoRoot, shapeOf, startTask, type TemplateRole } from './launch.ts';
 import { journalState } from './followup.ts';
-import { gh } from './privacy.ts';
+import { remoteOf } from './derive.ts';
+import { gh, githubSlug } from './privacy.ts';
 import { unsettledChecks } from './prwatch.ts';
 import { SCHEDULE_ORIGIN, notReadyReason } from './queue.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
@@ -314,7 +315,7 @@ function startRun(c: Ctx, s: ScheduleRow, taskId: string): string {
 /** Where a run's PR stands under an auto-merge policy: what Callboard does next, and why. */
 export type MergeStand =
   | { act: 'wait'; why: string }
-  | { act: 'hold'; why: string; pr: PrRow | null }
+  | { act: 'hold'; why: string; pr: PrRow | null; foreign?: boolean }
   | { act: 'merge'; pr: PrRow }
   | { act: 'close'; why: string };
 
@@ -352,15 +353,14 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
     converged = snap.prediction.round.commit;
   }
   if (!pr) return snap.solo ? { act: 'close', why: 'the run reported done and opened no pull request: nothing to merge' } : { act: 'wait', why: 'its PR is not open yet' };
+  if (!pr.state || !pr.head_oid) return { act: 'wait', why: `PR #${pr.number} has not been read from GitHub yet` };
+  // The worker names the PR it records: only the run's own branch, into the task's base, is the run's work, merged or not.
+  const foreign = notTheRuns(t, pr);
+  if (foreign) return { act: 'hold', why: foreign, pr, foreign: true };
   if (pr.state === 'MERGED') return { act: 'close', why: `PR #${pr.number} merged` };
   if (pr.state === 'CLOSED') return { act: 'hold', why: `PR #${pr.number} was closed without merging`, pr };
-  if (!pr.state || !pr.head_oid) return { act: 'wait', why: `PR #${pr.number} has not been read from GitHub yet` };
-  // The worker names the PR it records: only the run's own branch, into the task's base, is the run's work.
-  if (!pr.head_repo || !pr.head_ref || !pr.base_ref) return { act: 'hold', why: `GitHub did not say which branch PR #${pr.number} is from and into, so Callboard cannot tell it is this run's`, pr };
-  if (pr.head_repo.toLowerCase() !== pr.repo.toLowerCase() || pr.head_ref !== t.branch) {
-    return { act: 'hold', why: `PR #${pr.number} is from ${pr.head_ref} on ${pr.head_repo}, not the run's branch ${t.branch} on ${pr.repo}`, pr };
-  }
-  if (pr.base_ref !== t.base) return { act: 'hold', why: `PR #${pr.number} merges into ${pr.base_ref}, not the run's base ${t.base}`, pr };
+  // What a failed read left is stale: nothing merges on it.
+  if (pr.error) return { act: 'wait', why: `gh could not read PR #${pr.number} on the last try: ${pr.error}` };
   if (converged) {
     if (!pr.head_oid.startsWith(converged) && !converged.startsWith(pr.head_oid)) return { act: 'wait', why: `PR #${pr.number}'s head is not the converged commit yet` };
     // Once the PR is open, the author closes the journal entry and the reviewer converges on it: the PR merges with the close.
@@ -373,12 +373,34 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   if (unsettled.length) return { act: 'hold', why: `PR #${pr.number}'s checks did not all succeed: ${unsettled.map((u) => `${u.name} ${u.result.toLowerCase().replaceAll('_', ' ')}`).join(', ')}`, pr };
   if (pr.checks !== 'passing') {
     if (r.bare_head !== pr.head_oid || !r.bare_since) return { act: 'wait', why: `no check has reported on PR #${pr.number}'s head yet` };
-    if (nowMs() - Date.parse(r.bare_since) < BARE_HEAD_WAIT_MS) return { act: 'wait', why: `no check has reported on PR #${pr.number}'s head yet; with none by ${new Date(Date.parse(r.bare_since) + BARE_HEAD_WAIT_MS).toISOString()}, Callboard merges it` };
+    const by = bareDeadline(r);
+    if (nowMs() < by) return { act: 'wait', why: `no check has reported on PR #${pr.number}'s head yet; with none by ${new Date(by).toISOString()}, Callboard merges it` };
+    // Only a read from after the wait shows no check came: an older one may predate a check that did.
+    if (!pr.polled_at || Date.parse(pr.polled_at) < by) return { act: 'wait', why: `no check had reported on PR #${pr.number}'s head by ${new Date(by).toISOString()}; Callboard reads it again before it merges` };
   }
   if (pr.mergeable === 'CONFLICTING') return { act: 'hold', why: `PR #${pr.number} conflicts with its base`, pr };
   if (pr.mergeable !== 'MERGEABLE') return { act: 'wait', why: `GitHub has not said whether PR #${pr.number} can merge` };
   if (r.merge_error && r.merge_head === pr.head_oid) return { act: 'hold', why: `merging PR #${pr.number} failed: ${r.merge_error}`, pr };
   return { act: 'merge', pr };
+}
+
+/** When the wait for a check on a head no check reported on ends. */
+const bareDeadline = (r: RunRow) => Date.parse(r.bare_since ?? '') + BARE_HEAD_WAIT_MS;
+
+/**
+ * Why the PR is not the run's, or null when it is: its head is the task's
+ * branch in the GitHub repository the task's checkout fetches from, and its
+ * base the task's base, as last polled. A repository Callboard cannot name
+ * on GitHub is not a match: the worker names the PR it records.
+ */
+function notTheRuns(t: TaskRow, pr: PrRow): string | null {
+  const slug = githubSlug(remoteOf(t.repo));
+  if (!slug) return `${t.repo}'s origin is not a GitHub repository Callboard can name, so it cannot tell PR #${pr.number} (${pr.repo}) is this run's`;
+  if (pr.repo.toLowerCase() !== slug.toLowerCase()) return `PR #${pr.number} is in ${pr.repo}, not the run's repository ${slug}`;
+  if (!pr.head_repo || !pr.head_ref || !pr.base_ref) return `GitHub did not say which branch PR #${pr.number} is from and into, so Callboard cannot tell it is this run's`;
+  if (pr.head_repo.toLowerCase() !== slug.toLowerCase() || pr.head_ref !== t.branch) return `PR #${pr.number} is from ${pr.head_ref} on ${pr.head_repo}, not the run's branch ${t.branch} on ${slug}`;
+  if (pr.base_ref !== t.base) return `PR #${pr.number} merges into ${pr.base_ref}, not the run's base ${t.base}`;
+  return null;
 }
 
 /** The command that merges a run's PR, bound to the head Callboard checked: the one Callboard runs, and the one to run by hand. */
@@ -397,6 +419,10 @@ function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
   if (pr?.state === 'OPEN' && pr.head_oid && pr.checks === 'none' && r.bare_head !== pr.head_oid) {
     run(c.db, 'UPDATE schedule_runs SET bare_head = ?, bare_since = ? WHERE id = ?', pr.head_oid, now(), r.id);
     r = { ...r, bare_head: pr.head_oid, bare_since: now() };
+  }
+  // Its wait over, a head no check reported on is read again on the next pass, whatever the poll interval, and merges only on that read.
+  if (pr?.state === 'OPEN' && pr.checks === 'none' && r.bare_head === pr.head_oid && nowMs() >= bareDeadline(r) && (!pr.polled_at || Date.parse(pr.polled_at) < bareDeadline(r))) {
+    run(c.db, 'UPDATE prs SET due_at = NULL WHERE task_id = ?', t.id);
   }
   const st = mergeStand(c, s, r, t);
   if (st.act === 'merge') {
@@ -604,7 +630,10 @@ export function scheduleItems(c: Ctx, client?: string): AttentionItem[] {
       items.push({
         key: `schedule-merge:${t.id}:${createKey(why)}`, kind: 'schedule-merge', initiative, task: t.id, at: pr?.polled_at ?? r.at,
         text: `Callboard does not merge ${t.id}'s work by itself (schedule ${s.name}, ${s.pr_policy}): ${why}.`,
-        action: pr && pr.state === 'OPEN'
+        // A PR that is not the run's is never offered to merge: the record, or the PR, is what needs fixing.
+        action: st.act === 'hold' && st.foreign
+          ? `if the run opened another PR, record it (callboard pr --task ${t.id} --url <its URL>); if this is the run's PR, point it at ${t.branch} into ${t.base}; then Callboard checks it on its next pass. Or look at the run and callboard close ${t.id}`
+          : pr && pr.state === 'OPEN'
           ? `review it and merge it yourself (gh ${mergeArgs(pr).join(' ')}), then callboard close ${t.id}; or fix what holds it and Callboard merges on its next pass`
           : `look at it, then callboard close ${t.id}`,
       });

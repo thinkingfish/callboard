@@ -93,18 +93,26 @@ Written after the work started, from the brief:
   allows pushing its own branch, never forced, and opening a PR from it.
   The developer's schedule is the permission on record. This departs from
   the solo briefing's "never open a pull request" for scheduled runs only.
-  The developer-preferences section says the same, so the push policy's
-  "ask before every push" never contradicts it; it covers any other push.
+  The developer-preferences section says the same, whatever the push
+  policy: the run's own branch only, with the private-name check before
+  every push.
 - **Merging only the run's work.** A solo run's worker names the PR it
-  records, so a wrong number in the right repository would name someone
-  else's work. Before merging, Callboard checks the polled head (the
-  task's branch, in the PR's repository, not a fork) and base (the task's
-  base), and holds on anything else (review round 2). The watcher now
+  records, so a wrong number would name someone else's work. Before
+  merging, or closing the task on a merge, Callboard checks the PR's
+  repository against the one the task's checkout fetches from (a checkout
+  it cannot name on GitHub matches nothing, since recording a PR checks
+  the URL only against a GitHub origin), the polled head (the task's
+  branch there, not a fork) and base (the task's base), and holds on
+  anything else, with an item that says to fix the record or the PR and
+  never offers to merge it (review rounds 2 and 4). The watcher now
   reads `baseRefName` too. The poll's `passing` lets through a cancelled
   check, which the PR line may show as passing, but a merge Callboard makes
   itself may not: checks that ended neither failing nor succeeding are
   kept as unsettled and hold the merge. A head with no checks waits 10
-  minutes first, since CI registers its checks shortly after a push. A
+  minutes first, since CI registers its checks shortly after a push, and
+  then merges only on a successful read from after the wait, which
+  Callboard asks for on its next pass: the read from before may predate
+  a check (review round 4). Nothing merges on a read that failed. A
   pair run waits for its journal close: the first convergence's head
   matches the PR before the author has closed the entry, so the merge
   waits until the entry is closed in the converged head.
@@ -138,8 +146,9 @@ skipped-while-open, missed-then-once, catch-up all, paused, removed,
 discarded, a run that fails, two schedules in one workspace, a run that
 cannot queue, auto-merge and unless-asked, skips one pass recorded
 together, a PR that is not the run's, a cancelled check, a head with no
-checks, a removed schedule's held merge, and a pair run through both
-convergences), `test/cli-lanes.test.ts`
+checks, a read from before the wait or a failed one, a checkout whose
+origin is not on GitHub, a merged PR from another branch, a removed
+schedule's held merge, and a pair run through both convergences), `test/cli-lanes.test.ts`
 (schedule reads scoped to a session's workspace),
 `test/e2e-schedule.test.ts` (a started run that auto-merges; a run in a
 bubblewrap lane), and `test/sim-scenarios.test.ts` (the schedule in the

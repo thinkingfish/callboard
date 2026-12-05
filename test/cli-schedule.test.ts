@@ -306,6 +306,15 @@ test('auto-merge merges only the run\'s own PR, with every check succeeded: anot
   e.cb('tick');
   assert.deepEqual(merges(), [], 'not a PR the run did not open');
   assert.match(item(), new RegExp(`: PR #31 is from feat/someone-else on acme/demo, not the run's branch ${branch} on acme/demo\\.`));
+  // Not the run's PR: never offered to merge by hand.
+  const action = () => new RegExp(`\\[schedule-merge\\][^\\n]*${id.replace('.', '\\.')}[^\\n]*\\n[^\\n]*\\n[^→]*→ ([^\\n]*)`).exec(e.cb('attention'))?.[1] ?? '';
+  assert.match(action(), new RegExp(`^if the run opened another PR, record it \\(callboard pr --task ${id.replace('.', '\\.')} --url <its URL>\\); if this is the run's PR, point it at ${branch} into main`));
+  assert.doesNotMatch(action(), /gh pr merge/);
+  // A checkout whose origin Callboard cannot name on GitHub matches no PR: the URL is the worker's word only.
+  e.git('remote', 'set-url', 'origin', join(e.dir, 'elsewhere.git'));
+  e.cb('tick');
+  assert.match(item(), /'s origin is not a GitHub repository Callboard can name, so it cannot tell PR #31 \(acme\/demo\) is this run's\./);
+  e.git('remote', 'set-url', 'origin', 'https://github.com/acme/demo.git');
   // A fork's branch of the same name is not the run's either.
   gh.pr(31, { head, checks: 'passing', headRef: branch, headRepo: 'stranger/demo' });
   e.cb('tick');
@@ -394,4 +403,65 @@ test('a pair run under auto-merge waits for its journal entry to close in the PR
   gh.pr(7, { head: second, checks: 'passing', headRef: s.branch });
   await e.tickUntil('the merge', () => merges().length > 0);
   assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/7 --squash --match-head-commit ${second}`]);
+});
+
+test('a head with no checks merges only on a read from after the wait: a check reported since, a failed read, or a PR merged from another branch holds it', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const brief = workspace(e);
+  e.cb('config', 'set', 'pr-poll', '3600');
+  e.cb('schedule', 'add', 'auto', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'auto')[0]!.task_id!;
+  const branch = task(e, id).branch;
+  const head = e.git('rev-parse', 'main');
+  const report = join(e.dir, 'report.md');
+  writeFileSync(report, 'Ran the routine; PR open.\n');
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
+  const item = () => new RegExp(`\\[schedule-merge\\][^\\n]*${id.replace('.', '\\.')}[^\\n]*\\n {3}([^\\n]*)`).exec(e.cb('attention'))?.[1] ?? '';
+  const bare = (n: number, o: Record<string, unknown> = {}) => writeFileSync(join(e.dir, 'gh', `pr-${n}.json`), JSON.stringify({
+    state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: head, headRefName: branch, mergeable: 'MERGEABLE', reviewDecision: '', statusCheckRollup: [], latestReviews: [], comments: [], ...o,
+  }));
+  bare(41);
+  e.cb('pr', '--task', id, '--url', 'https://github.com/acme/demo/pull/41', '--as', 'fake-worker');
+  e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
+  e.cb('tick');
+  assert.equal(rows<{ checks: string }>(e, 'SELECT checks FROM prs WHERE task_id = ?', id)[0]!.checks, 'none', 'read once, with no checks');
+
+  // The wait ends, but the only read is from before it, and the read again fails: nothing merges on either.
+  advance(e, 11 * 60_000);
+  gh.fail('HTTP 502: Bad Gateway');
+  e.cb('tick');
+  e.cb('tick');
+  e.cb('tick');
+  assert.deepEqual(merges(), [], 'not on a read from before the wait, nor on a failed one');
+  assert.ok(gh.calls().some((c) => c.startsWith('pr view')), 'it tried to read the PR again, whatever the poll interval');
+  // Meanwhile CI reported a check on the head, and it was cancelled: the read from after the wait shows it.
+  gh.fail(null);
+  gh.pr(41, { head, checks: 'cancelled', headRef: branch });
+  e.cb('tick');
+  e.cb('tick');
+  assert.deepEqual(merges(), []);
+  assert.match(item(), /: PR #41's checks did not all succeed: test cancelled\./);
+  // A later read shows no checks after the wait: it merges on that read.
+  bare(41);
+  advance(e, 3601_000);
+  e.cb('tick');
+  assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/41 --squash --match-head-commit ${head}`]);
+  e.cb('tick');
+  e.cb('tick');
+  assert.ok(task(e, id).closed_at);
+
+  // A PR merged from another branch is not the run's: the run's task stays open, and you are told.
+  toNextDue(e);
+  e.cb('tick');
+  const id2 = runsOf(e, 'auto').at(-1)!.task_id!;
+  bare(42, { state: 'MERGED', mergedAt: '2026-12-01T00:00:00Z', mergeCommit: { oid: head }, headRefName: 'feat/someone-else' });
+  e.cb('pr', '--task', id2, '--url', 'https://github.com/acme/demo/pull/42', '--as', 'fake-worker');
+  e.cb('done', '--task', id2, '--as', 'fake-worker', '--note-file', report);
+  e.cb('tick');
+  e.cb('tick');
+  assert.ok(!task(e, id2).closed_at, 'not closed on a merge of someone else\'s branch');
+  assert.match(e.cb('attention'), new RegExp(`Callboard does not merge ${id2.replace('.', '\\.')}'s work by itself \\(schedule auto, auto-merge\\): PR #42 is from feat/someone-else on acme/demo, not the run's branch`));
 });

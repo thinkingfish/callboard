@@ -122,10 +122,15 @@ test('a scheduled worker\'s briefing carries the section, and its guardrails let
   assert.match(b, /- Push only digest-2026-12-06, never with force, and open a pull request only from it, as the routine does; never push to a branch someone else is using\./);
   assert.doesNotMatch(b, /Never open a pull request/);
   // One push rule throughout: the preferences say the same as the guardrails, and still ask before any other push.
-  assert.match(b, /- The developer's schedule lets this run push digest-2026-12-06, never with force, and open its pull request from it, without asking\. Before any other push, ask the developer with callboard ask, and wait for the answer\./);
-  assert.doesNotMatch(b, /before every push|Anything that leaves this machine \(a push/i);
+  const rule = /- The developer's schedule lets this run push digest-2026-12-06, never with force, and open its pull request from it, without asking\. Push no other branch\./;
+  assert.match(b, rule);
+  assert.doesNotMatch(b, /before every push|Anything that leaves this machine \(a push|any other push/i);
+  // The push policy allowed changes nothing for a run: its own branch only, as the guardrails and the section say.
   const allowed = briefing({ ...t, prefs: resolvePrefs([{ layer: 'global', scope: '', key: 'push.policy', value: 'allowed' }]) }, p);
-  assert.match(allowed, /without asking\. Any other push you may make without asking\./);
+  assert.match(allowed, rule);
+  assert.match(allowed, /- Push only digest-2026-12-06, never with force/);
+  assert.match(allowed, /This task's branch is the only one you push/);
+  assert.doesNotMatch(allowed, /You may push without asking|any other push you may make/i);
   const named = briefing({ ...t, prefs: resolvePrefs([{ layer: 'global', scope: '', key: 'privacy.names', value: 'Zanzibar' }]) }, p);
   assert.match(named, /Before every push, run callboard private-check --task <this task>/, 'the private-name check still comes before the run\'s push');
   const plain = briefing({ ...t, scheduled: null }, p);

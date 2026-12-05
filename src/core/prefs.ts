@@ -466,9 +466,8 @@ export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean;
       : "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Before any other push, ask the developer with callboard ask, and wait for the answer.");
   } else if (repo.scheduled && repo.branch) {
     // A scheduled solo run: the developer's schedule is the permission on record for the routine's own branch and PR.
-    lines.push(pushPolicy(eff) === 'allowed'
-      ? `- The developer's schedule lets this run push ${repo.branch}, never with force, and open its pull request from it, without asking. Any other push you may make without asking.`
-      : `- The developer's schedule lets this run push ${repo.branch}, never with force, and open its pull request from it, without asking. Before any other push, ask the developer with callboard ask, and wait for the answer.`);
+    // Whatever the push policy, a run pushes only its own branch, as its guardrails and its Scheduled run section say.
+    lines.push(`- The developer's schedule lets this run push ${repo.branch}, never with force, and open its pull request from it, without asking. Push no other branch.`);
   } else {
     lines.push(pushPolicy(eff) === 'allowed'
       ? '- You may push without asking the developer first.'
