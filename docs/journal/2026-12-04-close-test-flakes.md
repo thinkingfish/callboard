@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
-updated: 2026-12-04
+updated: 2026-12-05
+prs: [103]
+beta_skills: [pr-guide]
 ---
 
 # Close tests that pass under load and beside other files
@@ -166,7 +168,25 @@ for that one log, and close now reports it differently (below).
 
 ## Outcome
 
-Open until the full check and the review.
+Shipped on branch `close-test-flakes`, PR #103. The review converged at
+round 3 on `c25a142`. Round 1 brought two findings, both in the handling
+of another launch under the session's name, and both fixed with tests
+that fail on the revision before (see Design and Implementation).
+
+Against the decision criteria:
+
+1. A cause was found for each failure. I81 and I20: a close that refused
+   while the author was taking in its briefing, which #79 had already
+   fixed for those tests; the refusal is now reported, and test 2's same
+   race is fixed. I153: tmux's dead pane before its status, which close
+   now waits out. No budget was lengthened.
+2. On this branch, the close file passed 24 of 24 copies at loads peaking
+   at 56 to 67, while main failed 2 (I153). In the close and console
+   pairing, at peaks of 122 to 135, the close file passed in all 24 copies
+   of this branch. One copy failed in the console file, which this branch
+   does not change (see below).
+3. A full `callboard check` passed on `c25a142` on a clean tree: exit 0
+   in 5m 43s, run by the author. The reviewer reused it.
 
 ### After
 
@@ -211,7 +231,20 @@ in 48 copies of the close file.
 - The test 1 convergence timeout on main at load 122, with sessions gone:
   reopen with a log that shows which process removed them.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — The repository asks for bodies under about 400
+  words, and the first draft ran to about 500. "Omit the reading list
+  when it adds nothing to the diff" let the separate "Where to look"
+  section fold into the decision it pointed at (the replaced-session
+  lines), and "state which commit the locations refer to" became one
+  line above the decisions. The body came to about 445 words with its
+  load table, nothing material cut.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` — cause before each fix.
-- `engineering-journal` — this entry.
+- `engineering-journal` — this entry, opened and closed.
+- `pr-guide` (beta) — the body of PR #103.
