@@ -165,7 +165,18 @@ The stand-in runs in the CLI tier, since it needs no session. It costs
 
 ## Outcome
 
-Open: the validation rounds and the full check are pending.
+Open until the PR merges. Against the criteria:
+
+1. Met: the cause is the test client, a pooled keep-alive connection
+   reused after the console closed it, and the fix is in the tests. The
+   console needs no change.
+2. Met: the stand-in in `test/cli-console.test.ts` failed before the fix
+   with `socket hang up` and passes after it; so does the I192 test with
+   the same hold inserted.
+3. Met: 24 of 24 copies passed, 8 at once, three rounds, at loads 11 to
+   32.
+4. The full check is run with `callboard check --task callboard.115` on
+   the commit submitted for review, which records it for that commit.
 
 ## Derived Documents
 
