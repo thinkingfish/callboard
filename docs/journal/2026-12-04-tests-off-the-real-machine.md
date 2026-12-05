@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
-updated: 2026-12-04
+updated: 2026-12-05
+prs: [102]
+beta_skills: [pr-guide]
 ---
 
 # Keep unit tests off the real machine's disk and calendar
@@ -196,7 +198,21 @@ These read real `/proc` but are not machine counters, and stay as they are:
 
 ## Outcome
 
-Open until review converges and the full check passes.
+Shipped on branch `tests-off-the-real`, PR #102, which merges it.
+Resolves I36, I67, I131 (already fixed in #91, nothing changed), and
+I181. Review converged in round 3 at 906bafe, and `callboard check`
+passed on a clean tree at that commit (5m 21s). All four decision
+criteria were met:
+
+1. Admission tests: 24 of 24 copies passed on the final design (below),
+   and 2 of 24 failed before the change.
+2. Park tests with Callboard's clock started at 23:59: the old file
+   failed as I67 describes, and the new one passed 12 of 12.
+3. All 19 `clock()` times accept the dated form, including the solo
+   header that a terminal wraps.
+4. The full check passed on the final commit, as above.
+
+The results, by revision:
 
 - Admission, first revision (idle disk, then 400%): 8 copies at once, 3 rounds, at load
   13–18: 24 of 24 passed. Again at load 53–75: 23 of 24 passed. The
@@ -231,6 +247,19 @@ Open until review converges and the full check passes.
 
 None.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: keeping the author's report, the observed checks,
+  and the independent review apart held for PR #102. The body names
+  the check that passed at 906bafe and the converged review as separate
+  facts, and it says which reproductions were temporary copies.
+- **Confirmation**: "read every cited line before publishing" caught
+  nothing wrong, but it made sure the three `path:line` citations were
+  read at 906bafe, the commit the body names.
+
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — this entry.
+- `engineering-journal`: this entry, opened and closed.
+- `pr-guide` (beta): the body of PR #102.
