@@ -1,20 +1,57 @@
 // What lets Callboard's processes and the suite run in an agent's sandbox
 // (I191): src/spawn.ts's synchronous spawns, and the check that every one goes
-// through them; and src/stdio.ts, which gives a Node process the output Node
+// through them; and src/stdio.cjs, which gives a Node process the output Node
 // cannot give it there.
 import { spawn, type SpawnSyncOptions } from 'node:child_process';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from '../src/spawn.ts';
-import { withStdio } from '../src/stdio.ts';
-import { ROOT } from './helpers.ts';
+import { pipesDropOutput, STDIO_PRELOAD, withStdio } from '../src/stdio.ts';
+import { ROOT, tempDir } from './helpers.ts';
 
 /** The files that may take execFileSync, spawnSync, or execSync from node:child_process: the helper, the test helper that counts its calls, and this file, whose patterns name them. */
 const ALLOWED = new Set(['src/spawn.ts', 'test/thread-reads.ts', 'test/sandbox-io.test.ts']);
+const MODULE = String.raw`['"](?:node:)?child_process['"]`;
+
+/**
+ * The ways a source text reaches node:child_process's synchronous spawns: a
+ * named import of one, the module whole (a default or namespace import, a
+ * require, or a dynamic import), in either quote style.
+ */
+function directSpawns(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(new RegExp(String.raw`import\s+([^;]*?)\s+from\s+${MODULE}`, 'g'))) {
+    const clause = m[1]!.trim();
+    if (clause.startsWith('type ')) continue; // types only: nothing to call
+    // A default or namespace import reaches every function; named imports must leave the synchronous ones out.
+    if (!clause.startsWith('{') || /\b(execFileSync|spawnSync|execSync)\b/.test(clause)) out.push(`import ${clause.replace(/\s+/g, ' ')}`);
+  }
+  if (new RegExp(String.raw`require\(\s*${MODULE}\s*\)`).test(text)) out.push('require');
+  if (new RegExp(String.raw`import\(\s*${MODULE}\s*\)`).test(text)) out.push('import()');
+  return out;
+}
+
+test('the check of direct spawns finds each way a file can reach them, in either quote style, and passes what cannot', () => {
+  const found = (text: string) => directSpawns(text);
+  assert.deepEqual(found(`import { spawnSync } from 'node:child_process';`), ['import { spawnSync }']);
+  assert.deepEqual(found(`import { spawnSync } from "node:child_process";`), ['import { spawnSync }']);
+  assert.deepEqual(found(`import { execSync } from "child_process";`), ['import { execSync }']);
+  assert.deepEqual(found(`import {\n  spawn,\n  execFileSync,\n} from 'node:child_process';`), ['import { spawn, execFileSync, }']);
+  assert.deepEqual(found(`import cp from "node:child_process";`), ['import cp']);
+  assert.deepEqual(found(`import * as cp from 'node:child_process';`), ['import * as cp']);
+  assert.deepEqual(found(`import cp, { spawn } from 'node:child_process';`), ['import cp, { spawn }']);
+  assert.deepEqual(found(`const cp = require("node:child_process");`), ['require']);
+  assert.deepEqual(found(`const cp = await import("child_process");`), ['import()']);
+  // What cannot start a synchronous spawn.
+  assert.deepEqual(found(`import { spawn, type ChildProcess } from "node:child_process";`), []);
+  assert.deepEqual(found(`import type { SpawnSyncOptions } from 'node:child_process';`), []);
+  assert.deepEqual(found(`import { spawnSync } from './spawn.ts';`), []);
+});
 
 test('every synchronous spawn in src/ and test/ goes through src/spawn.ts, so none pipes standard input', () => {
   const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'src', 'test', 'bin'], { cwd: ROOT, encoding: 'utf8' })
@@ -28,13 +65,7 @@ test('every synchronous spawn in src/ and test/ goes through src/spawn.ts, so no
     } catch {
       continue; // listed but deleted in the working tree
     }
-    for (const m of text.matchAll(/import\s+([^;]*?)\s+from\s+'(?:node:)?child_process'/g)) {
-      const clause = m[1]!.trim();
-      if (clause.startsWith('type ')) continue; // types only: nothing to call
-      // A default or namespace import reaches every function; named imports must leave the synchronous ones out.
-      if (!clause.startsWith('{') || /\b(execFileSync|spawnSync|execSync)\b/.test(clause)) offenders.push(`${f}: import ${clause}`);
-    }
-    if (/require\(\s*['"](?:node:)?child_process['"]\s*\)/.test(text)) offenders.push(`${f}: require('child_process')`);
+    for (const d of directSpawns(text)) offenders.push(`${f}: ${d}`);
   }
   assert.deepEqual(offenders, [], 'import execFileSync and spawnSync from src/spawn.ts instead: Codex\'s sandbox fails a synchronous spawn whose standard input is a pipe');
 });
@@ -69,15 +100,27 @@ test('a caller that chooses its standard input keeps it', () => {
   assert.equal(stdinOf({ stdio: ['inherit', 'pipe', 'pipe'] }), readlinkSync('/proc/self/fd/0'));
 });
 
-const STDIO = pathToFileURL(`${ROOT}/src/stdio.ts`).href;
+const STDIO = pathToFileURL(STDIO_PRELOAD).href;
+
+/** Runs a Node child with nothing loaded first (no NODE_OPTIONS), as given, and resolves with what it wrote to its pipes. */
+async function child(args: string[], stdio: ('ignore' | 'pipe' | 'inherit' | number)[], env: NodeJS.ProcessEnv = {}): Promise<{ out: string; err: string; code: number | null }> {
+  const base = { ...process.env };
+  delete base['NODE_OPTIONS'];
+  const c = spawn(process.execPath, args, { env: { ...base, ...env }, stdio: stdio as never });
+  let out = '';
+  let err = '';
+  c.stdout?.on('data', (d) => (out += d));
+  c.stderr?.on('data', (d) => (err += d));
+  const [code] = (await once(c, 'close')) as [number | null];
+  return { out, err, code };
+}
 
 /**
  * Runs a Node child whose standard output and error are pipes, as a sandboxed
  * one is: with Node's stream that drops every write in place of each, before
- * src/stdio.ts loads (stdio true) or with nothing to replace it. Resolves with
- * what the parent read.
+ * src/stdio.cjs loads (stdio true) or with nothing to replace it.
  */
-async function blackHoled(stdio: boolean): Promise<{ out: string; err: string; code: number | null }> {
+function blackHoled(stdio: boolean): ReturnType<typeof child> {
   const script = `
     const { Writable } = await import('node:stream');
     for (const name of ['stdout', 'stderr']) {
@@ -89,33 +132,38 @@ async function blackHoled(stdio: boolean): Promise<{ out: string; err: string; c
     console.log('to stdout');
     process.stdout.write('written\\n');
     console.error('to stderr');`;
-  // Without the run's NODE_OPTIONS, which would load src/stdio.ts before the script puts Node's stream back.
-  const env = { ...process.env };
-  delete env['NODE_OPTIONS'];
-  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let out = '';
-  let err = '';
-  child.stdout.on('data', (d) => (out += d));
-  child.stderr.on('data', (d) => (err += d));
-  const [code] = (await once(child, 'close')) as [number | null];
-  return { out, err, code };
+  return child(['--input-type=module', '-e', script], ['ignore', 'pipe', 'pipe']);
 }
 
-test('a Node process whose output Node would drop, as it does for a pipe in Codex\'s sandbox, writes it once src/stdio.ts loads', async () => {
+test('a Node process whose output Node would drop, as it does for a pipe in Codex\'s sandbox, writes it once src/stdio.cjs loads', async () => {
   // The condition itself: Node's stream for an fd of unknown type drops what is written to it.
   assert.deepEqual(await blackHoled(false), { out: '', err: '', code: 0 });
   assert.deepEqual(await blackHoled(true), { out: 'to stdout\nwritten\n', err: 'to stderr\n', code: 0 });
 });
 
-test('outside a sandbox src/stdio.ts changes nothing, and withStdio adds it to NODE_OPTIONS once, after what is there', async () => {
-  const env = withStdio({ PATH: process.env['PATH'] });
-  assert.equal(env['NODE_OPTIONS'], `--import=${STDIO}`);
-  assert.equal(withStdio(env), env);
-  assert.equal(withStdio({ NODE_OPTIONS: '--import=a.ts' })['NODE_OPTIONS'], `--import=a.ts --import=${STDIO}`);
-  // A pipe outside the sandbox keeps Node's own stream for it.
-  const child = spawn(process.execPath, ['-e', 'console.log(process.stdout.constructor.name)'], { env: withStdio(process.env), stdio: ['ignore', 'pipe', 'inherit'] });
-  let out = '';
-  child.stdout.on('data', (d) => (out += d));
-  await once(child, 'close');
-  assert.equal(out, 'Socket\n');
+test('src/stdio.cjs leaves a stream Node knows as it is: a file, and a pipe wherever Node can tell it is one', async (t) => {
+  const file = join(tempDir(t), 'out');
+  const fd = openSync(file, 'w');
+  const names = `const before = process.stdout.constructor.name; require(${JSON.stringify(STDIO_PRELOAD)}); process.stdout.write(before + ' ' + process.stdout.constructor.name + ' ' + Boolean(process.stdout.callboardStdio));`;
+  try {
+    assert.equal((await child(['-e', names], ['ignore', fd, 'inherit'])).code, 0);
+  } finally {
+    closeSync(fd);
+  }
+  assert.equal(readFileSync(file, 'utf8'), 'SyncWriteStream SyncWriteStream false');
+  // A pipe: Node's own stream outside the sandbox, src/stdio.cjs's inside it, where Node cannot tell it is a pipe.
+  const piped = await child(['-e', names], ['ignore', 'pipe', 'inherit']);
+  assert.equal(piped.out, pipesDropOutput() ? 'Writable Writable true' : 'Socket Socket false');
+});
+
+test('withStdio adds src/stdio.cjs to NODE_OPTIONS once, after what is there, only where it is needed; a project that strips no types runs with it', async () => {
+  const own = `--require=${JSON.stringify(STDIO_PRELOAD)}`;
+  const env = withStdio({ PATH: process.env['PATH'] }, true);
+  assert.equal(env['NODE_OPTIONS'], own);
+  assert.equal(withStdio(env, true), env);
+  assert.equal(withStdio({ NODE_OPTIONS: '--import=a.ts' }, true)['NODE_OPTIONS'], `--import=a.ts ${own}`);
+  const plain = { PATH: process.env['PATH'] };
+  assert.equal(withStdio(plain, false), plain);
+  // A check command that runs Node with type stripping off still runs: the preload is plain JavaScript.
+  assert.deepEqual(await child(['--no-experimental-strip-types', '-e', 'console.log(1)'], ['ignore', 'pipe', 'pipe'], { NODE_OPTIONS: own }), { out: '1\n', err: '', code: 0 });
 });

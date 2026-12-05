@@ -142,10 +142,11 @@ text. Change it here, not in a harness-specific copy.
 - `src/spawn.ts` holds the synchronous spawns (`execFileSync`,
   `spawnSync`) every other file imports instead of `node:child_process`'s,
   so no child's standard input is a pipe, which Codex's sandbox cannot
-  close (`test/sandbox-io.test.ts` checks the imports). `src/stdio.ts`,
-  loaded first by the CLI and, through `NODE_OPTIONS`, by every process of
-  a test run and of `callboard check`, gives a Node process inside that
-  sandbox the standard output and error Node cannot give it on a pipe.
+  close (`test/sandbox-io.test.ts` checks the imports). `src/stdio.cjs`
+  gives a Node process inside that sandbox the standard output and error
+  Node cannot give it on a pipe; the CLI loads it first (`src/stdio.ts`),
+  and where a Node child would drop its output, a test run and
+  `callboard check` add it to `NODE_OPTIONS` for every process they start.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it, or freeze it (`CALLBOARD_TEST_CLOCK`).

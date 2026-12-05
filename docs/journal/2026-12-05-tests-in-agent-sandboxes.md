@@ -127,9 +127,13 @@ behind). A caller that names its own standard input (`'inherit'`, an fd)
 keeps it. Every other file imports the two from there: 87 files changed
 only their import line. `test/sandbox-io.test.ts` fails when a file in
 `src/`, `test/`, or `bin/` imports `execFileSync`, `spawnSync`, or
-`execSync` from `node:child_process`, takes the module whole, or
-`require`s it. Only `src/spawn.ts` and `test/thread-reads.ts` (which
-counts git calls by replacing the module's functions) may.
+`execSync` from `node:child_process`, or takes the module whole (a
+default or namespace import, `require`, or `import()`), with the module
+named in either quote style. Only `src/spawn.ts` and
+`test/thread-reads.ts` (which counts git calls by replacing the module's
+functions) may. The first revision read only single-quoted imports; the
+review (round 1) showed a double-quoted one passing, and the check now has
+a test of its own inputs.
 
 The helper calls `node:child_process`'s functions as they are at each
 call, so `test/thread-reads.ts` still counts every git process.
@@ -147,28 +151,43 @@ The brief offered two other ways:
   Callboard's own commands, which a sandboxed session runs inside the
   sandbox whatever the tests do.
 
-### Output: src/stdio.ts first
+### Output: src/stdio.cjs, where it is needed
 
-`src/stdio.ts` checks, for fd 1 and 2, whether Node gave the process its
+`src/stdio.cjs` checks, for fd 1 and 2, whether Node gave the process its
 dropping stream (a plain `Writable`) for an fd that `fstat` says is a
 socket. Only then does it replace `process.stdout` or `process.stderr`
 with a stream that writes each chunk to the fd at once (`writeSync`, as
 Node's stream for a file does). Anywhere Node knows the fd, it changes
 nothing. It loads first:
 
-- in the CLI, as `src/cli.ts`'s first import;
+- in the CLI: `src/cli.ts`'s first import is `src/stdio.ts`, which loads
+  it;
 - in every Node process of a test run: `test/run.ts` adds
-  `--import=<src/stdio.ts>` to `NODE_OPTIONS` (`withStdio`), so the test
-  files, their children, and the type check inherit it;
+  `--require=<src/stdio.cjs>` to `NODE_OPTIONS` (`withStdio`), so the
+  test files, their children, and the type check inherit it;
 - in the check command `callboard check` runs, through the same
   `NODE_OPTIONS` (`src/check.ts`);
 - in `test/coverage.test.ts`'s children, which replaced `NODE_OPTIONS`
   with the coverage preload alone and now add to it.
 
-A full run that records the coverage map puts its preload after
-`src/stdio.ts`, so `src/stdio.ts` may appear in the map as run by every
-end-to-end file. A change to it would then run them all, which is right
-for a module every process loads.
+`withStdio` adds it only where a Node child would drop its output: once
+per process, `pipesDropOutput` starts a Node child with its output a pipe
+and nothing preloaded, which reports whether Node gave it the dropping
+stream. Outside the sandbox the answer is no, and the environment of a
+test run or a check command is what it was before this change.
+
+The first revision preloaded `src/stdio.ts` with `--import`, in every
+run and every check. The review (round 1) found that this breaks a
+project's check command that runs Node with type stripping off:
+`node --no-experimental-strip-types -e 'console.log(1)'` exits 1 with
+`ERR_UNKNOWN_FILE_EXTENSION` for `src/stdio.ts` before it runs. The
+preload is now plain CommonJS, loaded with `--require`, which any Node
+version and any flags accept, and it reaches no process outside the
+sandbox. `test/sandbox-io.test.ts` runs that command with the preload.
+
+Where the preload is added, a full run that records the coverage map
+puts its own preload after it. That happens only inside the sandbox,
+where no full run records a map: the end-to-end files cannot run there.
 
 ### I198
 
