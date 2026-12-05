@@ -80,9 +80,10 @@
 //   callboard tests lists it, outside the queue, with how many files it
 //   runs at once while its CPU gate (test/cpugate.ts) holds files back.
 //
-// Tests point the figures at fake files (CALLBOARD_STAT,
-// CALLBOARD_DISKSTATS, CALLBOARD_MEMINFO, CALLBOARD_PRESSURE), and shorten
-// the windows with CALLBOARD_TEST_CHECK_MS.
+// Tests replace the machine: its CPU and disk counters with
+// CALLBOARD_TEST_MACHINE (readCounters), memory with fake files
+// (CALLBOARD_MEMINFO, CALLBOARD_PRESSURE), and shorten the windows with
+// CALLBOARD_TEST_CHECK_MS.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
@@ -174,10 +175,53 @@ export interface Verdict {
   summary: string;
 }
 
+/**
+ * A fake machine's CPU and disk counters, for tests (test/runner-helpers.ts's
+ * machine): each counter's value at `at`, in ms since the epoch, and how much
+ * it grows in a second. CPU counters are in clock ticks, as /proc/stat's;
+ * a disk's in ms of I/O, as /proc/diskstats'.
+ */
+export interface FakeMachine {
+  at: number;
+  cpus: number;
+  busy: number;
+  total: number;
+  busyPerS: number;
+  totalPerS: number;
+  disks: Record<string, { io: number; perS: number }>;
+}
+
+/**
+ * The CPU and disk counters at `at`: the machine's, from /proc, or with
+ * CALLBOARD_TEST_MACHINE a fake machine's (FakeMachine), worked out for the
+ * moment of the sample. A fixture that rewrote fake /proc files on a timer
+ * would make every figure depend on whether its last write came on time,
+ * which a busy machine does not promise (I181); this file changes only
+ * when the test changes the machine. Null when unknown.
+ */
+export function readCounters(at: number, env: NodeJS.ProcessEnv = process.env): { cpu: CpuTimes | null; disks: Map<string, number> | null } {
+  const file = env['CALLBOARD_TEST_MACHINE'];
+  if (!file) {
+    const p = procPaths(env);
+    return { cpu: readCpu(p), disks: readDisks(p) };
+  }
+  let m: FakeMachine;
+  try {
+    m = JSON.parse(readFileSync(file, 'utf8')) as FakeMachine;
+  } catch {
+    return { cpu: null, disks: null };
+  }
+  const s = (at - m.at) / 1000;
+  return {
+    cpu: { busy: m.busy + m.busyPerS * s, total: m.total + m.totalPerS * s, cpus: m.cpus },
+    disks: new Map(Object.entries(m.disks).map(([name, d]) => [name, d.io + d.perS * s])),
+  };
+}
+
 export function takeSample(): Sample {
-  const p = procPaths();
-  const mem = readMemory(p);
-  return { at: Date.now(), cpu: readCpu(p), disks: readDisks(p), available: mem.available, pressure: mem.pressure };
+  const mem = readMemory(procPaths());
+  const at = Date.now();
+  return { at, ...readCounters(at), available: mem.available, pressure: mem.pressure };
 }
 
 export function usage(a: Sample, b: Sample): Usage {

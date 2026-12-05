@@ -85,11 +85,11 @@ test('park asks each session for a handoff note, ends the sessions, and keeps th
   assert.deepEqual(kindsFor(att, task), ['parked']);
   // The header names the task; the line keeps its tagline, as every item's text does.
   assert.match(att, /\[parked\] Initiative demo · demo\.1 drafting · /);
-  assert.match(att, /demo\.1 "Task of demo" is parked \(PR #54 awaits review\), with handoff notes from fake-author, fake-reviewer\. Parked since \d\d:\d\d; it waits on [^\n]+\n {3}→ callboard resume demo\.1 when it can go on: fresh sessions start from the notes/);
+  assert.match(att, /demo\.1 "Task of demo" is parked \(PR #54 awaits review\), with handoff notes from fake-author, fake-reviewer\. Parked since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; it waits on [^\n]+\n {3}→ callboard resume demo\.1 when it can go on: fresh sessions start from the notes/);
   assert.doesNotMatch(att, /\[(idle|stopped|typed|handoff-[a-z]+|cleanup)\]/);
   const status = e.cb('status');
-  assert.match(status, /Parked {2}parked since \d\d:\d\d, by you: PR #54 awaits review; waits on [^\n]+\. Resume: callboard resume demo\.1/);
-  assert.match(status, /note from fake-author, \d\d:\d\d: NOTE-author: the draft is half done; check draft\.md first/);
+  assert.match(status, /Parked {2}parked since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d, by you: PR #54 awaits review; waits on [^\n]+\. Resume: callboard resume demo\.1/);
+  assert.match(status, /note from fake-author, (?:\d{4}-\d\d-\d\d )?\d\d:\d\d: NOTE-author: the draft is half done; check draft\.md first/);
   assert.match(status, /session ended \(parked\)/);
   const show = e.cb('park', 'show', task);
   assert.match(show, /NOTE-author: the draft is half done/);
@@ -156,7 +156,7 @@ test('sessions that end without park: one [session-ended] line while another run
   await e.tickUntil('the reviewer offline', () => part(e, `${task}.reviewer`).status === 'offline');
   let att = e.cb('attention');
   assert.deepEqual(kindsFor(att, task).sort(), ['decision', 'session-ended']);
-  assert.match(att, /demo\.1 "Task of demo": fake-reviewer's session ended unexpectedly \(fake-reviewer at \d\d:\d\d\)\.\n {3}→ callboard resume demo\.1: a fresh session starts with what Callboard knows/);
+  assert.match(att, /demo\.1 "Task of demo": fake-reviewer's session ended unexpectedly \(fake-reviewer at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d\)\.\n {3}→ callboard resume demo\.1: a fresh session starts with what Callboard knows/);
 
   // Then the author's: within the grace, nothing about the sessions; after it, the task is parked as lost.
   exitHarness(e, part(e, `${task}.author`).adapter_ref!);
@@ -170,8 +170,8 @@ test('sessions that end without park: one [session-ended] line while another run
   att = e.cb('attention');
   // The question is the developer's to answer whatever the sessions do: still shown beside the parked line.
   assert.deepEqual(kindsFor(att, task).sort(), ['decision', 'parked']);
-  assert.match(att, /demo\.1 "Task of demo": its sessions ended unexpectedly \(fake-author at \d\d:\d\d, fake-reviewer at \d\d:\d\d\), without handoff notes\. Nothing reaches them until you resume it\. Parked since \d\d:\d\d; it waits on your answer to Q\d+\./);
-  assert.match(e.cb('status'), /Parked {2}parked since \d\d:\d\d, its sessions ended unexpectedly; waits on your answer to Q\d+/);
+  assert.match(att, /demo\.1 "Task of demo": its sessions ended unexpectedly \(fake-author at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d, fake-reviewer at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d\), without handoff notes\. Nothing reaches them until you resume it\. Parked since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; it waits on your answer to Q\d+\./);
+  assert.match(e.cb('status'), /Parked {2}parked since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d, its sessions ended unexpectedly; waits on your answer to Q\d+/);
 
   // The answer waits for the resume, unshown.
   const q = rows<{ id: number }>(e, "SELECT id FROM questions WHERE status = 'open'")[0]!.id;
@@ -207,13 +207,13 @@ test('a session that writes no note is ended at park-timeout; a delegate parks a
   await e.tickUntil("the reviewer's note", () => rows(e, 'SELECT 1 FROM handoff_notes').length === 1);
   e.cb('tick');
   assert.equal(taskRow(e, task).parked_at, null, 'the author has until park-timeout');
-  assert.match(e.cb('status'), /Parked {2}being parked since \d\d:\d\d; waiting for handoff notes from fake-author until \d\d:\d\d/);
+  assert.match(e.cb('status'), /Parked {2}being parked since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; waiting for handoff notes from fake-author until (?:\d{4}-\d\d-\d\d )?\d\d:\d\d/);
 
   advance(e, 601_000);
   await e.tickUntil('the task parked without the author\'s note', () => taskRow(e, task).parked_at);
   assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'parked'")[0]!.detail, /^parked: no handoff note from fake-author within 600s; handoff notes from fake-reviewer\./);
   assert.equal(e.sessions().length, 0);
-  assert.match(e.cb('status'), /parked since \d\d:\d\d, by claude-lead;/);
+  assert.match(e.cb('status'), /parked since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d, by claude-lead;/);
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'delegated' AND detail LIKE 'park of demo.1 by claude-lead under delegation (park)%'").length, 1);
 
   assert.match(e.cbRaw({}, 'resume', task, '--force', '--as', 'claude-lead').out, /resume --force: starting past the memory gate stays the developer's/);
@@ -314,7 +314,7 @@ test('park --now ends a park in progress; a role waiting to start waits for the 
   e.cb('tick');
   assert.equal(rows(e, 'SELECT 1 FROM launches WHERE participant_id = ?', `${task}.reviewer`).length, 0);
   assert.equal(rows(e, 'SELECT 1 FROM launch_waits WHERE participant_id = ?', `${task}.reviewer`).length, 1);
-  assert.match(e.cb('status'), /waiting to start since \d\d:\d\d; the task is parked, so it starts once it is resumed \(callboard resume demo\.1\) and memory is available/);
+  assert.match(e.cb('status'), /waiting to start since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; the task is parked, so it starts once it is resumed \(callboard resume demo\.1\) and memory is available/);
   assert.doesNotMatch(e.cb('attention'), /\[waiting: memory\]/);
 
   // A PR closed without merging has its own item; once the developer has seen it, the parked line is back.

@@ -1,5 +1,5 @@
 // test/run.ts's admission: a run starts when the machine has room for it,
-// judged from fake /proc files, not the machine this suite runs on, and
+// judged from a fake machine, not the one this suite runs on, and
 // learns what a run adds from the runs before it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,10 +24,12 @@ test('two runs started at once on an idle machine both run, and each admission i
   const log = logLines(dir);
   assert.equal(log.length, 2);
   for (const r of [a, b]) assert.ok(log.some((l) => l.includes(` pid=${r.child.pid} `)), `a line for runner ${r.child.pid}`);
-  // The fixture writes its counters every 50 ms, rounded, and the runner
-  // samples them over its own window: an idle disk of 2% reads within a
-  // point of it, as idle CPU reads as some 0.x cores.
-  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.\d\/16 disk=nvme0n1:[123]% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=0s by=room passed=0$/);
+  // The runner works out the fake machine's counters for the moment it
+  // samples them (machine, in runner-helpers.ts), so its figures are the
+  // ones set: 0.5 cores and 2% of the disk. How long the first run took to
+  // be admitted is the real machine's: its first check comes 0.2 s after
+  // it asks, later on a busy machine, so the rounded figure may read 1s.
+  assert.match(log[0]!, /^\S+ admitted pid=\d+ cpu=0\.5\/16 disk=nvme0n1:2% available=24\.00GiB pressure=0\.00 in-progress=0 cost=0\.5 e2e=no projected-cpu=0\.5 projected-memory=0\.09GiB projected-disk=1% projected-from=default waited=\d+s by=room passed=0$/);
   assert.match(log[1]!, / in-progress=1 /);
 });
 
@@ -56,7 +58,7 @@ test('a run waits while the disk is busy, and starts when it eases', async (t) =
   m.set({ disk: 95 });
   const b = runner(t, dir, 'b', m.env);
   await until('the second says why it waits', () => /waiting for the machine/.test(b.stderr()));
-  assert.match(b.stderr(), /, 1 run in progress, disk nvme0n1 busy (8\d|9\d|100)% of the time.* \(this run adds about 1%, and starts while the total stays within 80%\); next check/);
+  assert.match(b.stderr(), /, 1 run in progress, disk nvme0n1 busy 95% of the time.* \(this run adds about 1%, and starts while the total stays within 80%\); next check/);
   m.set({ disk: 5 });
   await until('the second runs', () => b.testPid() !== null);
 });
@@ -94,7 +96,7 @@ test('a run that ends logs what it added, and the next run projects from it', as
   assert.equal(await a.exited, 0);
   m.set({ cpu: 0.5, available: 24 });
   const done = logLines(dir).find((l) => / finished /.test(l))!;
-  assert.match(done, new RegExp(`^\\S+ finished pid=${a.child.pid} took=\\d+s cost=0\\.5 baseline=alone alone-windows=\\d+ shared-windows=0 added-cpu=(3\\.[5-9]|4\\.[0-4])\\d added-memory=1\\.00GiB added-disk=0\\.\\d%$`));
+  assert.match(done, new RegExp(`^\\S+ finished pid=${a.child.pid} took=\\d+s cost=0\\.5 baseline=alone alone-windows=\\d+ shared-windows=0 added-cpu=(3\\.[5-9]|4\\.[0-4])\\d added-memory=1\\.00GiB added-disk=0\\.0%$`));
 
   const b = runner(t, dir, 'b', m.env);
   await until('the next test runs', () => b.testPid() !== null);

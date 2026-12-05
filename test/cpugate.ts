@@ -9,7 +9,8 @@
 // files it granted in the last window that still run (whose use the
 // measurement does not show yet) and this one added at FILE_CPU cores each,
 // busy CPU stays within CPU_SHARE of the cores, admission's ceiling
-// (test/admission.ts), measured from /proc/stat over the last GATE_MS. The
+// (test/admission.ts), measured from /proc/stat over the last GATE_MS
+// (readCounters, which tests point at a fake machine). The
 // run waits for a first window of FIRST_GATE_MS before it starts files
 // (CALLBOARD_TEST_GATE_FIRST_MS in tests). A file the gate holds asks again at
 // each window. It always grants a file when none of the run's is running, so
@@ -30,8 +31,8 @@ import { readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { procPaths, readCpu, type CpuTimes } from '../src/resources.ts';
-import { CPU_SHARE } from './admission.ts';
+import { type CpuTimes } from '../src/resources.ts';
+import { CPU_SHARE, readCounters } from './admission.ts';
 
 /** About what one test file adds, in busy cores: a node process, mostly on one thread. */
 export const FILE_CPU = 1;
@@ -189,7 +190,7 @@ export interface Gate {
  * null when it cannot listen: the run's files then start as node --test
  * starts them.
  */
-export async function openGate(root: string, changed?: (n: GateNow) => void, read: () => CpuTimes | null = () => readCpu(procPaths()), firstMs = FIRST_GATE_MS): Promise<Gate | null> {
+export async function openGate(root: string, changed?: (n: GateNow) => void, read: () => CpuTimes | null = () => readCounters(Date.now()).cpu, firstMs = FIRST_GATE_MS): Promise<Gate | null> {
   const c = controller({ read, changed });
   const file = join(root, 'gate.sock');
   // sun_path holds 107 bytes and a terminating zero.

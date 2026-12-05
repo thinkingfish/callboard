@@ -64,8 +64,10 @@ async function renderedInATerminal(e: Env, task: string): Promise<void> {
   e.tmux('kill-session', '-t', `=${tall.screen}`);
   assert.ok(!existsSync(tall.paged), 'it fits: no pager');
   const lines = screen.split('\n');
-  assert.match(lines[0]!, /^Report R1 on ops\.1 Refresh skills from fake-worker, \d\d:\d\d;/);
-  assert.ok(lines.includes('─'.repeat(60)), 'a rule across the terminal under the header');
+  const rule = lines.indexOf('─'.repeat(60));
+  assert.ok(rule > 0, 'a rule across the terminal under the header');
+  // The header wraps at 60 columns: another day's time, with its date, starts its second line.
+  assert.match(lines.slice(0, rule).join(' '), /^Report R1 on ops\.1 Refresh skills from fake-worker, (?:\d{4}-\d\d-\d\d )?\d\d:\d\d;/);
   assert.doesNotMatch(screen, /^-----$/m);
   // Wrapped to 60 columns at spaces; each line of the report's paragraph starts a line.
   assert.ok(lines.includes('Verified: the installed binary prints the new version.'));
@@ -137,7 +139,7 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   assert.match(readFileSync(log, 'utf8'), /^finished\t\[finished\] ops\.1 [^:\n]+: Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt/m);
 
   const shown = e.cb('report', 'show', task);
-  assert.match(shown, /^Report R1 on ops\.1 Refresh skills from fake-worker, \d\d:\d\d; outcome done; not acknowledged yet\n-----\n/);
+  assert.match(shown, /^Report R1 on ops\.1 Refresh skills from fake-worker, (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; outcome done; not acknowledged yet\n-----\n/);
   assert.ok(shown.includes(REPORT.trimEnd()), 'the full report');
   // Piped, as here, or with --raw: the Markdown as written, so scripts and agents keep the source.
   assert.equal(e.cb('report', 'show', task, '--raw'), shown);
@@ -159,7 +161,7 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   assert.match(out, new RegExp(`worktree ${worktree}: removed \\(clean; [0-9a-f]{10} is merged into main\\)`));
   assert.equal(e.sessions().length, 0);
   assert.equal(rows<{ outcome: string }>(e, 'SELECT outcome FROM tasks WHERE id = ?', task)[0]!.outcome, 'finished');
-  assert.match(e.cb('report', 'show', task), /acknowledged at \d\d:\d\d by callboard close/);
+  assert.match(e.cb('report', 'show', task), /acknowledged at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d by callboard close/);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
 });
 
@@ -188,7 +190,7 @@ test('a solo worker asks, gets the answer, then finishes; ack clears the item', 
   assert.deepEqual(rows<{ kind: string; status: string }>(e, 'SELECT kind, status FROM handoffs').map((h) => `${h.kind} ${h.status}`), ['answer sent']);
   assert.match(e.cb('attention'), /\[finished\] Ops · ops\.1[^\n]*\n {3}Task ops\.1 "Refresh skills" finished: fake-worker signalled done after 1 question to you\. Report R1: Installed into ~\/\.local\/bin as you said\./);
   assert.match(e.cb('ack', task, '--report', 'R1'), /ops\.1: report R1 acknowledged; the task stays open until: callboard close ops\.1/);
-  assert.match(e.cb('ack', task), /report R1 was already acknowledged at \d\d:\d\d by callboard ack/);
+  assert.match(e.cb('ack', task), /report R1 was already acknowledged at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d by callboard ack/);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
   // close types /exit only into a session at rest: the worker's turn that signalled done has ended.
   await waitFor('the worker to end its turn on the answer', () => agentDid(prof, 'turn-end', { role: 'worker', detail: 'answered your question' }) === 1, { env: e });
