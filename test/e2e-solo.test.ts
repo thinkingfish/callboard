@@ -3,7 +3,7 @@
 // A worker that could not do the chore reports a no-go.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, agentDid, atPrompt, basicInitiative, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';

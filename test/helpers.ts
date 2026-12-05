@@ -3,7 +3,8 @@
 // runs most commands in the test's own process (see spawned). Everything a test
 // creates lives in one temp directory, which its cleanup removes with the
 // tmux sessions the test started, whether the test passed or failed.
-import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { once } from 'node:events';
 import { after, beforeEach } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';

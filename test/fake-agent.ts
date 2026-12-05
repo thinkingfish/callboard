@@ -55,7 +55,8 @@
 // a prompt of the harness's own mid-turn, as Claude Code does with a
 // <task-notification> when a background command finishes: it emits
 // UserPromptSubmit with that text and matches no rule.
-import { type ChildProcess, spawn, spawnSync, execFileSync } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { spawnSync, execFileSync } from '../src/spawn.ts';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';

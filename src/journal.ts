@@ -1,7 +1,7 @@
 // callboard journal: the engineering journal's index, generated from each
 // entry's frontmatter and printed, never written to a file. The journal keeps
 // no index table, so two branches that each add an entry do not conflict.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 

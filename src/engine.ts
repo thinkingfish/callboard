@@ -1,7 +1,7 @@
 // One reconciliation pass: ingest signals and hook events, reconcile launches
 // and interrupted deliveries, read every task's thread, predict whose turn it
 // is, and (only for initiatives with delivery on) deliver handoffs.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { inside } from './paths.ts';

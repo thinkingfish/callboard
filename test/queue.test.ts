@@ -4,7 +4,7 @@
 // for has merged into its base, and a task the developer holds back.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, now } from '../src/db.ts';

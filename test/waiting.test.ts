@@ -4,7 +4,8 @@
 // or stops making progress, or once it has waited longer than waiting-after.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, setSetting, type DB } from '../src/db.ts';

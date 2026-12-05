@@ -3,7 +3,8 @@
 // (test/helpers.ts), never from consuming real memory.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, advance, basicInitiative, clockNow, rows, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';

@@ -27,7 +27,8 @@
 // to localhost; the token and the Origin check are what stop it.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { type ChildProcess, execFile, execFileSync } from 'node:child_process';
+import { type ChildProcess, execFile } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';

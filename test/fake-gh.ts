@@ -34,7 +34,7 @@
 // repository standing in for GitHub: the path in the file github, when present,
 // else where FAKE_GH_REPO's origin pushes (its first push URL).
 // Every call is appended to calls.log.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 

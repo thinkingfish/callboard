@@ -2,7 +2,8 @@
 // branch of `task add`, a queued task's brief and title, holding a task back,
 // and discarding a task no session has worked on. The CLI runs these; the console's new-task form
 // runs the CLI, so both follow one rule.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { all, one, q, run } from './store.ts';
 import { isTaskHeld, names, waited } from './queue.ts';

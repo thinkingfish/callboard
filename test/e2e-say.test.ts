@@ -4,7 +4,7 @@
 // delivery as the lead's own hold, and is not taken for the developer's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, agentDid, rows, setup, type Env } from './helpers.ts';

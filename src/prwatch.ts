@@ -5,7 +5,7 @@
 // show the developer. A poll runs at most once per interval per PR, plus
 // once right after the task's own push; a failing gh is reported once and
 // backs off.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';

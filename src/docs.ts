@@ -4,7 +4,7 @@
 // code changes only in comments, so nothing the software does changes
 // ([behavior-change]), and each round used the
 // skills its role always uses ([skills]). Results are cached in docs_checks.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from './spawn.ts';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type DB, logEvent, now } from './db.ts';

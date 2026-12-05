@@ -3,7 +3,7 @@
 // action that throws inside a run fails that run (test/sim/).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { join } from 'node:path';
 import { ROOT, tempDir } from './helpers.ts';
 import { configFor, runSim, World } from './sim/scheduler.ts';

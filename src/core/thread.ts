@@ -4,7 +4,7 @@
 // round file changes; for any other format it runs the bridge's own
 // commands. Either way it never writes, so no participant's read position
 // moves: the commands run with --peek under an observer name.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../spawn.ts';
 import { createHash } from 'node:crypto';
 import { type BigIntStats, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';

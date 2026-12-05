@@ -1,5 +1,7 @@
 // callboard — command-line interface.
-import { execFileSync, spawnSync } from 'node:child_process';
+// First, so what Callboard prints reaches a pipe inside an agent's sandbox (src/stdio.ts).
+import './stdio.ts';
+import { execFileSync, spawnSync } from './spawn.ts';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { readdirSync, readFileSync, realpathSync, rmSync, statSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';

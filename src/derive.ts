@@ -9,7 +9,7 @@
 // developer, who can approve it and widen the scope in one step.
 import { nextTaskId } from './tasks.ts';
 import { isWorkspaceRepo, otherWorkspacesRepo } from './lanes.ts';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { type DerivationRow, type ParticipantRow, type Requester, type TaskRow, all, one, q, run } from './store.ts';
 import { planTask, repoRoot, startTask } from './launch.ts';

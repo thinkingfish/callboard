@@ -1,0 +1,227 @@
+---
+status: open
+opened: 2026-12-05
+updated: 2026-12-05
+---
+
+# Let the suite run in agents' sandboxes and worktrees
+
+## Goal
+
+Agents run the checks in places a developer's checkout is not: inside
+Codex's sandbox, and in worktrees that link another checkout's
+`node_modules`. Two reports describe how that breaks the checks:
+
+- **I191**: inside `codex sandbox -c sandbox_mode=workspace-write`, a
+  synchronous spawn whose standard input is a pipe throws
+  `spawnSync <cmd> EPERM`, although the child ran and exited 0.
+- **I198**: in a worktree whose `node_modules` is a symlink, the check's
+  scope counts the symlink as a changed file in no class, so every quick
+  check there asks for the full check.
+
+This entry resolves both. The lead marks I191 and I198 done once the PR
+merges.
+
+## Decision Criteria
+
+Written after the work started, from the task's brief (callboard.114):
+
+1. Every synchronous spawn in `src/` and `test/` gets a standard input the
+   sandbox can close, and a check fails when a new one could pipe it.
+2. The unit and CLI files, and the end-to-end files, are run inside
+   `codex sandbox -c sandbox_mode=workspace-write`. Each file that still
+   fails there is listed, with the sandbox rule it needs broken.
+3. A worktree with a `node_modules` symlink and a docs-only change gets
+   the quick check, shown by a test that fails before the fix.
+4. A full `callboard check` passes on the final commit.
+
+## Scope
+
+In: how Callboard's processes and the suite's start children and write
+output, `.gitignore`, and the scope test. Out: Codex's sandbox settings,
+the lanes feature, and other flaky tests (the console's has a task of its
+own in this wave).
+
+## Evidence
+
+All measured on this machine: Codex 0.173.0, Node v22.23.2, Linux 7.0.
+
+### I191: the sandbox forbids shutdown(2)
+
+`strace -f` around the reproduction shows the call the sandbox refuses:
+
+```
+$ strace -f -e trace=shutdown codex sandbox -c sandbox_mode=workspace-write -- \
+    node -e "require('child_process').spawnSync('true', [], { stdio: 'pipe' })"
+1020028 shutdown(22, SHUT_WR)           = -1 EPERM (Operation not permitted)
+```
+
+Node's pipes to a child are socket pairs. After a synchronous child
+starts, libuv shuts down the write end of its standard input, and Codex's
+seccomp filter refuses `shutdown` with EPERM. So every synchronous spawn
+with a piped standard input fails in three ways:
+
+| Call | In the sandbox |
+| --- | --- |
+| `spawnSync('true', [])` (stdin a pipe, no input) | `error: EPERM`, status 0: the child ran |
+| `execFileSync('true', [])` | throws `spawnSync true EPERM` |
+| `execFileSync('cat', [], { input: 'hi' })` | hangs until its timeout: `cat` never reads the end of its input |
+| any of these with stdin `'ignore'`, `'inherit'`, or a file's fd | works |
+| `spawn(...)` (asynchronous), stdin a pipe, `stdin.end()` | works |
+
+On main (ed11388), `test/board.test.ts` and `test/queue.test.ts` fail in
+the sandbox with `spawnSync bash EPERM`, as I191 says.
+
+### A second rule: getsockname(2), and output Node drops
+
+The first sandbox run of the quick check, with I191 fixed, failed in
+files that had nothing to do with standard input, and hung. A Node child
+whose standard output is a pipe printed nothing:
+
+```
+$ codex sandbox ... -- node -e "<spawn node -e \"process.stdout.write('go')\" with stdout a pipe>"
+close 0 ""                       # outside the sandbox: close 0 "go\n"
+```
+
+`strace` shows why: Node asks what fd 1 is, and the sandbox refuses.
+
+```
+1023202 getsockname(1, 0x7fff3ac30000, [128]) = -1 EPERM (Operation not permitted)
+```
+
+With `getsockname` refused, libuv cannot tell a socket pair from any
+other socket, so Node's handle type for fd 1 is `UNKNOWN` (measured with
+`--expose-internals` and `guessHandleType(1)`: `UNKNOWN` inside, `PIPE`
+outside). For an fd of unknown type Node gives `process.stdout` a plain
+`Writable` that drops every write. `fs.writeSync(1, ...)` still works;
+only Node's stream is lost. Inside the sandbox this hides:
+
+- the output of every Node child a test reads (the CLI by `cbRaw`, and
+  the `node -e` children in `test/clock.test.ts` and
+  `test/coverage.test.ts`, which then wait forever for their first line);
+- each test file's report to `node --test`, so the runner saw only each
+  file's exit status, and none of its tests;
+- in a Codex session, the output of `npm run check` that
+  `callboard check` reads into its log.
+
+### I198: `node_modules/` matches only directories
+
+A `.gitignore` pattern ending in `/` matches only directories, and
+`git ls-files --others --exclude-standard` lists a symlink as a file.
+`changesOf` (`src/scope.ts`) adds untracked files to a working tree's
+change, so the symlink lands in no class of `check-scope.json`. The new
+test in `test/cli-check-scope.test.ts` fails on `node_modules/` with
+`node_modules` beside `docs/notes.md` in the scope's reasons, and passes
+on `node_modules`.
+
+## Design and Implementation
+
+### Standard input: one helper, and a check of the imports
+
+`src/spawn.ts` exports `execFileSync` and `spawnSync` with
+`node:child_process`'s signatures and results. A child's standard input
+is never a pipe: `'ignore'` (/dev/null) where the caller passes no input,
+and, where it passes `input`, a temporary file holding it (written,
+opened for reading, and unlinked before the spawn, so nothing is left
+behind). A caller that names its own standard input (`'inherit'`, an fd)
+keeps it. Every other file imports the two from there: 87 files changed
+only their import line. `test/sandbox-io.test.ts` fails when a file in
+`src/`, `test/`, or `bin/` imports `execFileSync`, `spawnSync`, or
+`execSync` from `node:child_process`, takes the module whole, or
+`require`s it. Only `src/spawn.ts` and `test/thread-reads.ts` (which
+counts git calls by replacing the module's functions) may.
+
+The helper calls `node:child_process`'s functions as they are at each
+call, so `test/thread-reads.ts` still counts every git process.
+
+The brief offered two other ways:
+
+- **`'ignore'` at each call, with a check that finds a call without it.**
+  Most calls in `src/` already passed `stdio: ['ignore', ...]`, but a
+  check would have to read each call's options from source text, across
+  lines and through variables, and a call that passes `input` would still
+  hang: it needs a file, not a flag. An import is one line a regular
+  expression reads exactly.
+- **Codex sessions running the tests outside the sandbox.** That is a
+  sandbox setting, out of this task's scope, and it would not cover
+  Callboard's own commands, which a sandboxed session runs inside the
+  sandbox whatever the tests do.
+
+### Output: src/stdio.ts first
+
+`src/stdio.ts` checks, for fd 1 and 2, whether Node gave the process its
+dropping stream (a plain `Writable`) for an fd that `fstat` says is a
+socket. Only then does it replace `process.stdout` or `process.stderr`
+with a stream that writes each chunk to the fd at once (`writeSync`, as
+Node's stream for a file does). Anywhere Node knows the fd, it changes
+nothing. It loads first:
+
+- in the CLI, as `src/cli.ts`'s first import;
+- in every Node process of a test run: `test/run.ts` adds
+  `--import=<src/stdio.ts>` to `NODE_OPTIONS` (`withStdio`), so the test
+  files, their children, and the type check inherit it;
+- in the check command `callboard check` runs, through the same
+  `NODE_OPTIONS` (`src/check.ts`);
+- in `test/coverage.test.ts`'s children, which replaced `NODE_OPTIONS`
+  with the coverage preload alone and now add to it.
+
+A full run that records the coverage map puts its preload after
+`src/stdio.ts`, so `src/stdio.ts` may appear in the map as run by every
+end-to-end file. A change to it would then run them all, which is right
+for a module every process loads.
+
+### I198
+
+`.gitignore` now has `node_modules`, which matches the symlink as well as
+a directory. The scope's rule is unchanged.
+
+## Outcome
+
+Open: the full check on the final commit is still to run.
+
+### The sandbox runs
+
+All with the tree as of this entry, inside
+`codex sandbox -c sandbox_mode=workspace-write`, with nothing set by hand
+(the runner adds `src/stdio.ts` itself):
+
+- `npm run check:quick`: type check passed. Of the 847 unit and CLI tests,
+  820 passed and 25 failed. One of the 25 was a file renamed while the run
+  read it (`test/sync-spawn.test.ts`, now `test/sandbox-io.test.ts`,
+  which passes in the sandbox). The 24 others all need a socket, which
+  the sandbox forbids:
+
+  | Tests | File | Needs |
+  | --- | --- | --- |
+  | 12 | `test/cli-console.test.ts` | the console's TCP listener: `listen EPERM: operation not permitted 127.0.0.1` |
+  | 4 | `test/cli-console-health.test.ts` | the same |
+  | 1 | `test/cli-ideas.test.ts` | the same (waits for the console's URL) |
+  | 2 | `test/tmux-server.test.ts` | a tmux server: `error connecting to /tmp/tmux-1000/... (Operation not permitted)` |
+  | 4 | `test/runner.test.ts` | the CPU gate's abstract Unix socket, which cannot listen there |
+  | 1 | `test/cpugate.test.ts` | the same |
+
+  Every other unit and CLI file passes whole. The runner's own CPU gate
+  cannot listen in the sandbox either; it runs with no gate there, as it
+  already did when the gate failed to open.
+
+- `npm run check:quick -- test/e2e-*.test.ts` (38 files): 154 tests, 38
+  passed and 105 failed. `test/e2e-check.test.ts` passes whole (13 of
+  13). The 37 other files each fail where they start a session:
+  `tmux new-session: error connecting to /tmp/tmux-1000/cb-test-<tag>
+  (Operation not permitted)`, and the waits for those sessions then time
+  out. `test/e2e-console.test.ts` also needs the console's listener. No
+  end-to-end file that starts a session can run in this sandbox: tmux
+  needs `connect` and `bind` on a Unix socket.
+
+The fake agent itself needs nothing the sandbox forbids; it never starts,
+because the tmux session it would run in cannot.
+
+## Deferred or Reopen Items
+
+- Files that need a socket fail in the sandbox rather than saying so.
+  Proposed as an idea: the runner could tell it cannot listen, run those
+  tests only outside the sandbox, and say which it left.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal`: this entry.
