@@ -1,0 +1,158 @@
+---
+status: open
+opened: 2026-12-04
+updated: 2026-12-04
+---
+
+# Close tests that pass under load and beside other files
+
+## Goal
+
+Make `test/e2e-close.test.ts` fail only on real regressions. Reviewers and
+the lead were rerunning it alone and passing it by hand. Three ideas
+describe its failures:
+
+- **I81**: "a close leaves alone the tick lock a watcher took while it
+  waited" times out waiting for `/exit` to reach the author, under load,
+  on main too (2026-12-02 and 2026-12-03).
+- **I20**: "close confirms Claude Code's prompt to stop background work,
+  and leaves any other prompt alone" times out waiting for `/exit` to reach
+  the reviewer whenever `test/e2e-console.test.ts` runs beside it
+  (2026-11-30).
+- **I153**: close reports `pane dead after 0.5s` without `(exit status 0)`,
+  and "closing a converged task ends both sessions with /exit ..." fails on
+  the author's line (one full check of test-tiers at `ba953a9`).
+
+## Decision Criteria
+
+Written after the work started, from the task's brief:
+
+1. Each failure has a cause found, not a longer budget.
+2. `e2e-close.test.ts` passes 8 copies at once, three rounds, at the load
+   the machine has while sessions run. So does the close and console
+   pairing.
+3. A full `callboard check` passes on the final commit.
+
+## Scope
+
+In: the close tests, `closePastGrace` in `test/helpers.ts`, and close's
+wait after `/exit` (`src/close.ts`). Out: other files' flakes, and the
+behavior #79's journal left as an idea (a session reads as idle between
+SessionStart and its briefing's `UserPromptSubmit`).
+
+## Evidence
+
+### Method
+
+As `2026-12-04-load-proof-tests.md` did: an export of a tree
+(`git archive`), and N copies of the file started at once with
+`node --test`, each with its own `CALLBOARD_TEST_TMP`. The root is named
+`cb-run-*`, since the test clock is honored only under such a root. Loads
+are the one-minute load average on 16 cores, at the start of each round
+and at its peak. Measured on 2026-12-04, on main at `618336d`.
+
+### I81 and I20: a close refused, reported as a timeout
+
+`closePastGrace` (`test/helpers.ts`) starts the close, then waits up to
+120 s (stretched on a busy machine) for the fake agent's `exit-ignored` or
+`exit-prompt` marker. It did not watch the close itself. A close that
+refused, and exited with status 2 at once, therefore read as
+`timed out waiting for /exit to reach the author` two minutes later, with
+the refusal lost.
+
+Every recorded failure fits a refusal. Three logs were found, with four
+such failures, from sessions of 2026-12-01 and 2026-12-03 (scratch logs of
+the inharness-background and e2e-in-process authors): the I20 test twice,
+the I81 test, and the archive test after it. The I81 sightings on
+callboard.81 left no log. In each failure, the
+fake agents' markers end at `turn-end` with no `exit-ignored`, and
+`callboard status` two minutes on shows the author `running/working`.
+That is the state close refuses ("fake-author is working").
+
+The race behind it: a session just started reads as idle from its
+SessionStart until its briefing's `UserPromptSubmit`. The tests waited
+for "the author idle", which passed before the briefing arrived; by the
+time the spawned close ran, the author was working on it. Load and a
+neighbor file (I20's console tests) widen that window. #79 (`705c567`,
+merged 2026-12-04 02:45) found the same race and made these tests wait
+for the first `turn-end` (`idleAfterBriefing`). All four logs predate it.
+
+Load alone does not reproduce it on main now:
+
+| Files | Tree | Round 1 | Round 2 | Round 3 | Load (start → peak) |
+| --- | --- | --- | --- | --- | --- |
+| close | main | 0/8 | 0/8 | 0/8 | 18 → 28, 28 → 36, 34 → 42 |
+| close + console | main | 0/8 | 0/8 | 0/8 | 28 → 76, 53 → 82, 62 → 89 |
+
+A deterministic stand-in does. The fake agent takes in its briefing
+1.5 s late (`setTimeout` around its first `onPrompt`, in the exported
+trees only), and `closePastGrace` reports a close that ends first:
+
+| Tree | Result |
+| --- | --- |
+| `705c567^` (before #79) | tests 3 and 5 fail: `close ... ended (status 2) before /exit reached the reviewer: refused: demo.1.author ... is not ready to exit: fake-author is working`, and for test 5 `fake-author: screen still changing` |
+| main | test 2 fails: its refusal reads `fake-author: harness shows it is working`, not `fake-author is working` |
+| this branch | 7/7 pass |
+
+Test 2 still had the race: it waited for "the author running and the
+reviewer idle", which the reviewer meets before its briefing. Which
+wording the busy author's refusal takes then depends on whether a pass
+had taken in the author's `UserPromptSubmit` hook (the database says
+working) or only its screen showed busy.
+
+### I153: tmux marks a pane dead before it has the exit status
+
+tmux 3.6 marks a pane dead when it reads the end of the pane's terminal,
+and records `pane_dead_status` only when it reaps the process. A process
+exiting closes its terminal before its parent is told, so the two arrive
+in that order, and a busy tmux can answer a look in between. A probe with
+a shell that closes its terminal, ignores SIGHUP, and exits 3 a second
+later reads `pane_dead=1`, `pane_dead_status` empty for that second, then
+`1|3`. Without ignoring SIGHUP, the shell dies of the hangup and reads
+`pane_dead_signal=1` with no status at all.
+
+Close's wait after `/exit` (`src/close.ts`) took the status from the
+first look that did not show a live pane. The I153 line
+(`SessionEnd hook after 0.5s; pane dead after 0.5s`) is that first look
+landing in the gap. The other way the idea names, an inspection that
+returned null, would have been reported the same way; it is not ruled out
+for that one log, and close now reports it differently (below).
+
+## Design and Implementation
+
+- **Close waits for the status** (`awaitExitStatus`, `src/close.ts`). A
+  pane that reads dead with no status is read again every 50 ms, for up
+  to 2 s (`EXIT_STATUS_WAIT_MS`), until tmux has the status. So
+  `(exit status N)` is what close reports for a harness that exited. When
+  none comes (a harness killed by a signal), the line says so:
+  `pane dead after 0.5s (tmux recorded no exit status within 2.0s)`.
+- **Close says how the session ended.** The first look that shows no live
+  pane now tells three cases apart: no session left (`session gone after
+  Xs`, nothing killed), another launch under the session's name (left
+  alone, as close leaves a foreign session everywhere else), and a dead
+  pane (killed, as before). Before, all three read `pane dead`, and the
+  second was killed.
+- **`closePastGrace` fails on a command that ends first**, with its status
+  and output, instead of timing out two minutes later.
+- **Test 2 waits for both briefings**: the reviewer's first turn to end,
+  and the author's prompt taken in (state working, held at its gate).
+- The close tests assert `(exit status 0)` everywhere; test 2's optional
+  status and its comment are gone.
+- `test/close-status.test.ts` (unit tier): a stub adapter on a frozen
+  clock gives close a dead pane with no status, then the status; a status
+  that never comes; no session; and another launch. With the status wait
+  turned off, the first two fail.
+
+## Outcome
+
+Open. After-counts and the full check are below once measured.
+
+## Deferred or Reopen Items
+
+- The behavior #79 proposed as an idea stays out of scope: a session reads
+  as idle between SessionStart and its briefing's `UserPromptSubmit`.
+
+## Appendix: Skills Invoked
+
+- `superpowers:systematic-debugging` — cause before each fix.
+- `engineering-journal` — this entry.
