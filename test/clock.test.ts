@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { nowIso, nowMs, sleep, sleepSync, testClock } from '../src/clock.ts';
+import { advanceClock, clockText, nowIso, nowMs, parseClock, sleep, sleepSync, testClock } from '../src/clock.ts';
 import { clock } from '../src/view.ts';
 import { ROOT, tempDir } from './helpers.ts';
 
@@ -149,4 +149,43 @@ test("a recorded time is shown with its date once Callboard's clock has crossed 
   assert.equal(clock(recorded.toISOString()), '23:45', 'the same day: the time alone');
   writeFileSync(file, String(recorded.getTime() + 31 * 60_000 - Date.now()));
   assert.equal(clock(recorded.toISOString()), '2026-11-29 23:45', 'the next day on the test clock: with its date');
+});
+
+test('a frozen test clock reads the same time however much real time passes, moves only by its offset and by waits, and survives an advance', async (t) => {
+  const { root, home, clock } = testHome(t);
+  withEnv(t, { CALLBOARD_TEST_TMP: root, CALLBOARD_HOME: home, CALLBOARD_TEST_CLOCK: clock });
+  const at = Date.parse('2026-12-04T10:00:00Z');
+  writeFileSync(clock, clockText({ offset: 0, frozenAt: at }));
+  assert.equal(nowMs(), at);
+  // Real time passes: the frozen clock does not.
+  const t0 = Date.now();
+  while (Date.now() - t0 < 30) { /* spin */ }
+  assert.equal(nowMs(), at);
+  // A wait moves it by its own length and returns at once, sync or async.
+  sleepSync(60_000);
+  assert.equal(nowMs(), at + 60_000);
+  await sleep(1000);
+  assert.equal(nowMs(), at + 61_000);
+  assert.deepEqual(parseClock(readFileSync(clock, 'utf8')), { offset: 61_000, frozenAt: at }, 'still frozen');
+  // The text of a running clock is the offset alone; anything unreadable is no offset.
+  assert.deepEqual(parseClock('5000'), { offset: 5000, frozenAt: null });
+  assert.equal(clockText({ offset: 5000, frozenAt: null }), '5000');
+  assert.deepEqual(parseClock('garbage'), { offset: 0, frozenAt: null });
+});
+
+test('moves of a frozen clock made at once by several processes all count: a wait in one, the test\'s advances in another', async (t) => {
+  const { root, home, clock } = testHome(t);
+  withEnv(t, { CALLBOARD_TEST_TMP: root, CALLBOARD_HOME: home, CALLBOARD_TEST_CLOCK: clock });
+  const at = Date.parse('2026-12-04T10:00:00Z');
+  writeFileSync(clock, clockText({ offset: 0, frozenAt: at }));
+  const n = 2000;
+  // Another process waits a millisecond at a time, as Callboard's waits do, while this one advances the clock a second at a time.
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e',
+    `const c = await import(${JSON.stringify(join(ROOT, 'src', 'clock.ts'))}); process.stdout.write('go\\n'); for (let i = 0; i < ${n}; i++) c.sleepSync(1);`],
+  { env: process.env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const exited = new Promise<number | null>((r) => child.once('exit', r));
+  await new Promise((r) => child.stdout.once('data', r));
+  for (let i = 0; i < n; i++) advanceClock(clock, 1000);
+  assert.equal(await exited, 0);
+  assert.equal(nowMs(), at + n * 1000 + n * 1, 'no move undone by another');
 });

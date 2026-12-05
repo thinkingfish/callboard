@@ -60,7 +60,12 @@ text. Change it here, not in a harness-specific copy.
   names it exactly (`kill-session -t =<name>`); a test of cleanup runs
   against a scratch default server (`test/e2e-cleanup.test.ts`). A test that
   would wait for a Callboard timer (close-grace, idle-after, a timeout)
-  calls `advance(e, ms)` from `test/helpers.ts` instead. The Callboard
+  calls `advance(e, ms)` from `test/helpers.ts` instead. The test clock
+  is the real clock plus what the test advanced, so real time still
+  passes between two readings; a test that pins a duration ("31m 00s")
+  freezes it instead (`frozenClock(t, dir)`): time then moves only by the
+  test's advances and by Callboard's own waits, each of which moves it by
+  its length, and no second of a busy machine reaches the assertion. The Callboard
   commands a test runs with `e.cb` and its kin run in the test's own
   process, against that test's environment (`test/inprocess.ts`); only
   `watch`, `console`, `notify-run`, `check`, `lanes run`, and a simulated
@@ -127,7 +132,7 @@ text. Change it here, not in a harness-specific copy.
   `test/sim-publish.test.ts` run it in `npm test`. `npm run sim:core` checks the pure core exhaustively.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
-  can advance it (`CALLBOARD_TEST_CLOCK`).
+  can advance it, or freeze it (`CALLBOARD_TEST_CLOCK`).
 - `src/testqueue.ts` is `callboard tests`: the test runs as they announce
   themselves, and moving one to the head of the queue. It also reads the
   runner's files for the runner (tickets, run locks, requests) and finds

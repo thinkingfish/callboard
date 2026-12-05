@@ -6,11 +6,12 @@
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { runInProcess } from './inprocess.ts';
 import { ensureExclude } from '../src/launch.ts';
+import { TEST_CLOCK, advanceClock, clockText, parseClock } from '../src/clock.ts';
 import { defaultSocket, killServer, killSessions, ownSharedSessions, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
@@ -381,25 +382,41 @@ function clockFile(e: Env): string {
   return e.clock;
 }
 
-function offsetOf(e: Env): number {
-  return Number(readFileSync(clockFile(e), 'utf8').trim()) || 0;
-}
-
 /**
  * Moves Callboard's clock forward by ms for every process of this test: the
  * CLI, the watcher, the console, and the hooks of the sessions it launched.
  * A wait on that clock (close-grace, the lock wait) ends at once.
  */
 export function advance(e: Env, ms: number): void {
-  const path = clockFile(e);
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, String(offsetOf(e) + ms));
-  renameSync(tmp, path);
+  advanceClock(clockFile(e), ms);
 }
 
 /** The time now on Callboard's clock in this test, in milliseconds. */
 export function clockNow(e: Env): number {
-  return Date.now() + (e.clock ? offsetOf(e) : 0);
+  if (!e.clock) return Date.now();
+  const c = parseClock(readFileSync(e.clock, 'utf8'));
+  return (c.frozenAt ?? Date.now()) + c.offset;
+}
+
+/**
+ * A frozen Callboard clock for a test that runs Callboard in its own process
+ * (and the commands it spawns), with CALLBOARD_HOME inside the test's temp
+ * root (tempDir): CALLBOARD_TEST_CLOCK names a file in dir, frozen at the
+ * real time now, until the test ends. Time moves only by advance, and by
+ * Callboard's own waits, each of which moves it by its length and returns
+ * at once (src/clock.ts): a duration the test pins never takes in a real
+ * second of a busy machine.
+ */
+export function frozenClock(t: Cleanup, dir: string): { advance: (ms: number) => void } {
+  const file = join(dir, 'clock');
+  writeFileSync(file, clockText({ offset: 0, frozenAt: Date.now() }));
+  const before = process.env[TEST_CLOCK];
+  process.env[TEST_CLOCK] = file;
+  t.after(() => {
+    if (before === undefined) delete process.env[TEST_CLOCK];
+    else process.env[TEST_CLOCK] = before;
+  });
+  return { advance: (ms) => advanceClock(file, ms) };
 }
 
 /** Runs the CLI without blocking, so the test can act while the command waits: always spawned, as a process the test can watch and signal. */
