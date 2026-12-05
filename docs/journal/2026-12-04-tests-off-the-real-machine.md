@@ -77,6 +77,13 @@ isolation belong to other tasks in this batch.
   admitted, correctly for what it read, and the test timed out waiting
   for it to wait. That takes a lag difference of at least 37 ms in a 200 ms
   window (derived).
+- Review round 1 showed that no rate fixes this. The first revision set
+  the busy disk to 400%, which `usage()` caps at 100%. The reviewer froze
+  the fixture's process for 1.8 s just after runner B started. B read
+  `disk=nvme0n1:0%` and was admitted, because a window with no write
+  shows no growth, however fast the counter is meant to grow. CPU has the
+  same gap: with no write, the total does not grow, the CPU figure is
+  unknown, and an unknown figure never holds a run.
 - I36 named `test/runner.test.ts`. The admission tests moved from there
   to `test/runner-admission.test.ts` in #89 (984f033), so I36 is the
   same test as I181, seen before the move.
@@ -101,6 +108,13 @@ isolation belong to other tasks in this batch.
   expects a date. `test/clock.test.ts` sets its own times. The two
   rollout scans in `test/speakers.test.ts` build today's directory, but
   they assert that nothing is found, so a crossing cannot fail them.
+- The first revision only changed the solo report header's pattern, and
+  that was not enough (review round 1). The terminal render
+  (`renderedInATerminal`) draws the header in a 60-column pane.
+  `Report R1 on ops.1 Refresh skills from fake-worker, ` takes 52
+  columns, so a dated time wraps to the second line, and the test read
+  only `lines[0]`. The 23:59 run below did not catch this: the report and
+  the render fell on the same day there, so the header stayed `HH:MM`.
 
 ### I131: the advisor-pool comment
 
@@ -124,8 +138,8 @@ without injecting it:
   for every Callboard home, and the simulator does the same
   (`test/sim/world.ts`). Those cover the launch gate, standby shedding,
   and the watcher's health.
-- The runner tests inject stat, diskstats, pressure, and meminfo through
-  `machine()`. `test/cpugate.test.ts` passes its own reader, and
+- The runner tests inject the CPU and disk counters, pressure, and
+  meminfo through `machine()`. `test/cpugate.test.ts` passes its own reader, and
   `test/resources.test.ts` reads fixture files.
 - `test/agents.test.ts` and `test/waiting.test.ts` use fake process
   tables (`fakeProc`, `CALLBOARD_PROC`).
@@ -144,19 +158,29 @@ These read real `/proc` but are not machine counters, and stay as they are:
 
 ## Design and Implementation
 
-- `machine()`'s disk now starts idle (0%) rather than at 2%. An idle
-  disk's counter never advances, so it reads 0 whatever the timing. Its
-  comment explains why. The first admission test now expects
-  `disk=nvme0n1:0%`, and the projection test expects `added-disk=0.0%`,
-  with `projected-disk=0%` as before.
-- The disk-busy test now asserts that the disk holds the run and why
-  (`disk nvme0n1 busy \d+% of the time … this run adds about 1%, and
-  starts while the total stays within 80%`), not the figure it read.
-  `test/admission.test.ts` checks the figure itself, from exact samples
-  (`usage`, `added`).
-- The disk-busy test sets its disk to 400%. No kernel reports a share
-  past 100, but `usage()` caps the share at 100, so the disk reads fully
-  busy unless a write comes three quarters of a window late.
+- The fake machine no longer rewrites fake `/proc` files on a timer.
+  `machine()` (`test/runner-helpers.ts`) writes a JSON file
+  (`CALLBOARD_TEST_MACHINE`, shaped as `FakeMachine` in
+  `test/admission.ts`): where each CPU and disk counter stood when the
+  test last changed the machine, and how much it grows in a second. It
+  writes the file only in `set`, carrying the counters to that moment at
+  the old rates first, so they stay continuous.
+- `readCounters` (`test/admission.ts`) works out the counters for the
+  moment of the sample. With the variable unset, it reads `/proc` as
+  before. Admission's `takeSample` and the CPU gate's default reader
+  (`test/cpugate.ts`) both use it. `usage()`, `judge()`, and the gate's
+  rule are unchanged, and they still compute every figure from two
+  counter samples. Only where the counters come from changed.
+- No timer is left that can be late, so the figures are the ones the
+  test set. The disk starts at 2% again, as on main. The admission tests
+  now assert exact figures: `cpu=0.5/16 disk=nvme0n1:2%` on the first
+  admission, `busy 95% of the time` while the disk holds the run, and
+  `added-disk=0.0%` with `projected-disk=0%` in the projection test.
+  These are tighter than main's patterns (`[123]%`, `(8\d|9\d|100)%`,
+  `0\.\d%`). The first revision's idle disk and 400% busy disk are
+  gone.
+- `/proc/stat` and `/proc/diskstats` parsing is still covered by
+  `test/resources.test.ts`. The runner tests no longer read it.
 - The first admission test accepts any `waited=\d+s`. That a run waits
   for no reason but an earlier run is still checked, through its stderr
   (`FIFO_ONLY`) and `by=room`.
@@ -166,17 +190,31 @@ These read real `/proc` but are not machine counters, and stay as they are:
   timing, since a frozen clock moves only when the test advances it, and
   the clock would still have to stay away from midnight after the
   advances.
+- The solo test's terminal render joins the header's lines up to the
+  rule before it matches them, so a dated time on the second line still
+  matches. Its checks of the 60-column wrap in the body are unchanged.
 
 ## Outcome
 
 Open until review converges and the full check passes.
 
-- Admission, after the disk change: 8 copies at once, 3 rounds, at load
+- Admission, first revision (idle disk, then 400%): 8 copies at once, 3 rounds, at load
   13–18: 24 of 24 passed. Again at load 53–75: 23 of 24 passed. The
   failure was `waited=1s` (see Evidence), fixed after that run. A third
   run, at load 48–78 beside a quick check: 23 of 24 passed. The failure
   was the disk-busy test let in on a low reading (see Evidence), fixed
   after that run. A fourth run, with both fixes, at load 55–62: 24 of 24
+  passed, and a fifth, beside the full check, at load 24–52: 24 of 24.
+  The reviewer's frozen fixture still let runner B in (see Evidence).
+- Admission, with counters read at the moment of the sample: 8 copies
+  at once, 3 rounds, beside a quick check, at load 20–27: 24 of 24
+  passed. In a temporary copy of the disk-busy test, the test process
+  (the fixture's) was frozen for 1.8 s just after runner B started, as
+  in the review. B said `disk nvme0n1 busy 95% of the time` and waited.
+- Solo header: in a temporary copy of `test/e2e-solo.test.ts` that
+  advances the clock a day before the terminal render, the header
+  wrapped as `Report R1 on ops.1 Refresh skills from fake-worker,` /
+  `2026-12-04 23:43; outcome done; not acknowledged yet`, and all 6 tests
   passed.
 - I67 at 23:59: Callboard's clock was started at 23:59:00 local time by
   a temporary, uncommitted change to `setup()` (the clock file's first

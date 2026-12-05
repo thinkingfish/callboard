@@ -64,8 +64,10 @@ async function renderedInATerminal(e: Env, task: string): Promise<void> {
   e.tmux('kill-session', '-t', `=${tall.screen}`);
   assert.ok(!existsSync(tall.paged), 'it fits: no pager');
   const lines = screen.split('\n');
-  assert.match(lines[0]!, /^Report R1 on ops\.1 Refresh skills from fake-worker, (?:\d{4}-\d\d-\d\d )?\d\d:\d\d;/);
-  assert.ok(lines.includes('─'.repeat(60)), 'a rule across the terminal under the header');
+  const rule = lines.indexOf('─'.repeat(60));
+  assert.ok(rule > 0, 'a rule across the terminal under the header');
+  // The header wraps at 60 columns: another day's time, with its date, starts its second line.
+  assert.match(lines.slice(0, rule).join(' '), /^Report R1 on ops\.1 Refresh skills from fake-worker, (?:\d{4}-\d\d-\d\d )?\d\d:\d\d;/);
   assert.doesNotMatch(screen, /^-----$/m);
   // Wrapped to 60 columns at spaces; each line of the report's paragraph starts a line.
   assert.ok(lines.includes('Verified: the installed binary prints the new version.'));

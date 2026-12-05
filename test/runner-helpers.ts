@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { FakeMachine } from './admission.ts';
 import { meminfo, pressureFile, ROOT, tempDir } from './helpers.ts';
 
 export const alive = (pid: number) => {
@@ -50,55 +51,48 @@ export async function until(what: string, ok: () => boolean, ms = 30_000): Promi
 }
 
 /**
- * A fake machine of 16 cores and one disk: /proc/stat and /proc/diskstats
- * counters that advance with the CPU and disk use the test sets, as the
- * kernel's would, and pressure and available memory files.
+ * A fake machine of 16 cores and one disk, busy as the test sets it, with
+ * pressure and available memory files.
  *
- * The counters are written every 50 ms, and on a busy machine a write can
- * come late. CPU use reads the same whenever the file was written, as a
- * share of the CPU time that passed between two writes. Disk use does not:
- * it is the I/O time over the time the reader saw pass, so a late write
- * moves any figure but 0, by a few points at 2% and by tens at 95%
- * (I181). The disk is idle unless a test sets it, and a test that sets it
- * asserts what holds a run, not the figure, which
- * test/admission.test.ts checks on exact samples. A disk may be set past
- * 100: no kernel reports that, but the share is capped at 100%, so a disk
- * set to 400 reads fully busy unless a write comes three quarters of a
- * window late.
+ * Its CPU and disk counters are a file of where each stood when the test
+ * last changed the machine and how fast it grows (FakeMachine, in
+ * test/admission.ts), which the runner works out for the moment it samples
+ * (readCounters). The file changes only in set, so no reading depends on
+ * when this process runs: fake /proc files rewritten on a timer were read
+ * late or not at all on a busy machine, and moved the figures (I181).
  */
 export function machine(t: TestContext, dir: string) {
-  const f = { stat: join(dir, 'stat'), diskstats: join(dir, 'diskstats'), pressure: join(dir, 'pressure'), meminfo: join(dir, 'meminfo') };
-  const use = { cpu: 0.5, disk: 0 };
+  const f = { counters: join(dir, 'machine.json'), pressure: join(dir, 'pressure'), meminfo: join(dir, 'meminfo') };
+  const use = { cpu: 0.5, disk: 2 };
+  // Where the counters stood at `at`; they grow at the use set since.
+  let at = Date.now();
   let busy = 0;
   let total = 0;
   let io = 0;
-  let last = Date.now();
   const put = (path: string, text: string) => {
     writeFileSync(`${path}.new`, text);
     renameSync(`${path}.new`, path);
   };
-  const tick = () => {
-    const now = Date.now();
-    const s = (now - last) / 1000;
-    last = now;
-    total += 16 * 100 * s;
-    busy += use.cpu * 100 * s;
-    io += (use.disk / 100) * s * 1000;
-    const idle = Math.round(total) - Math.round(busy);
-    put(f.stat, [`cpu  ${Math.round(busy)} 0 0 ${idle} 0 0 0 0 0 0`, ...Array.from({ length: 16 }, (_, i) => `cpu${i} 0 0 0 0 0 0 0 0 0 0`), ''].join('\n'));
-    put(f.diskstats, ` 259       0 nvme0n1 1 0 0 0 0 0 0 0 0 ${Math.round(io)} 0\n`);
+  const counters = () => {
+    const m: FakeMachine = { at, cpus: 16, busy, total, busyPerS: use.cpu * 100, totalPerS: 16 * 100, disks: { nvme0n1: { io, perS: use.disk * 10 } } };
+    put(f.counters, JSON.stringify(m));
   };
-  tick();
-  const timer = setInterval(tick, 50);
-  atEnd(t, () => clearInterval(timer));
+  counters();
   const set = (m: { cpu?: number; disk?: number; pressure?: number; available?: number }) => {
-    if (m.cpu !== undefined) use.cpu = m.cpu;
-    if (m.disk !== undefined) use.disk = m.disk;
+    if (m.cpu !== undefined || m.disk !== undefined) {
+      // Carry the counters to now at the old use, then grow them at the new.
+      const now = Date.now();
+      const s = (now - at) / 1000;
+      [at, busy, total, io] = [now, busy + use.cpu * 100 * s, total + 16 * 100 * s, io + use.disk * 10 * s];
+      if (m.cpu !== undefined) use.cpu = m.cpu;
+      if (m.disk !== undefined) use.disk = m.disk;
+      counters();
+    }
     if (m.pressure !== undefined) put(f.pressure, pressureFile(m.pressure));
     if (m.available !== undefined) put(f.meminfo, meminfo({ available: m.available }));
   };
   set({ pressure: 0, available: 24 });
-  return { set, env: { CALLBOARD_STAT: f.stat, CALLBOARD_DISKSTATS: f.diskstats, CALLBOARD_PRESSURE: f.pressure, CALLBOARD_MEMINFO: f.meminfo } };
+  return { set, env: { CALLBOARD_TEST_MACHINE: f.counters, CALLBOARD_PRESSURE: f.pressure, CALLBOARD_MEMINFO: f.meminfo } };
 }
 
 /**
@@ -109,7 +103,7 @@ export function machine(t: TestContext, dir: string) {
 export function inherited(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   // A session's own task (CALLBOARD_TASK and the rest) is not the runners': a test names theirs.
-  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_TEST_CPU_GATE', 'CALLBOARD_TEST_GATE', 'CALLBOARD_TEST_GATE_FIRST_MS', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO', 'CALLBOARD_TASK', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID']) delete env[k];
+  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_TEST_CPU_GATE', 'CALLBOARD_TEST_GATE', 'CALLBOARD_TEST_GATE_FIRST_MS', 'CALLBOARD_TEST_MACHINE', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO', 'CALLBOARD_TASK', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID']) delete env[k];
   return env;
 }
 
