@@ -12,9 +12,20 @@
 // takenTags), cleanup touches the default server only for a home that ran
 // its sessions there (CALLBOARD_TEST_SHARED_TMUX=1), and there it kills only
 // the test's own sessions (ownSharedSessions), by id.
+//
+// Two test homes can draw the same tag too, in one run or in two at once.
+// They would then share one server and the same session names: the later
+// home's launches fail with `duplicate session`, and either one's cleanup
+// ends the other's sessions. So a home claims its tag when it is made, by
+// creating a file no other home can create while it exists (claimTag), and
+// lets go of it only after its server is gone (releaseTag). Whatever lets go
+// of a claim, or acts on a server by its tag's name, does so under one lock
+// (holdingTag), so no two of them, in any processes, act on one claim at
+// once.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { join, resolve, sep } from 'node:path';
 import { defaultHome } from '../src/paths.ts';
 
@@ -100,6 +111,129 @@ export function tagFree(tag: string, taken: Set<string>): boolean {
   return !taken.has(tag) && !existsSync(serverSocket(testServer(tag)));
 }
 
+/**
+ * Where test homes claim their tags: beside tmux's directory of sockets, so
+ * the homes that would share a server (they use the same TMUX_TMPDIR) share
+ * one directory of claims, whichever run made them.
+ */
+export function claimsDir(): string {
+  return join(process.env['TMUX_TMPDIR'] || '/tmp', `callboard-test-tags-${process.getuid?.() ?? 0}`);
+}
+
+/** The file that claims a tag (cb1a2b-) for one test home. */
+export function claimFile(tag: string): string {
+  return join(claimsDir(), testServer(tag));
+}
+
+/**
+ * The test directory that holds a tag's claim: null when none does, '' when
+ * a claim is being made and does not name its directory yet.
+ */
+export function claimHolder(tag: string): string | null {
+  try {
+    return readFileSync(claimFile(tag), 'utf8').trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Claims a tag for a test directory: true when it now holds it, false when
+ * another directory does. The claim is a file created only if it does not
+ * exist yet, so of any number of homes, in any processes, that try the same
+ * tag at once, exactly one holds it.
+ */
+export function claimTag(tag: string, dir: string): boolean {
+  mkdirSync(claimsDir(), { recursive: true, mode: 0o700 });
+  let fd: number;
+  try {
+    fd = openSync(claimFile(tag), 'wx');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw e;
+  }
+  try {
+    // All of it, or a failure: writeSync alone may write part, and a claim naming part of a path would be no one's.
+    writeFileSync(fd, `${resolve(dir)}\n`);
+  } catch (e) {
+    // A claim that names no directory would be no one's to let go of: it goes, and the failure with it.
+    rmSync(claimFile(tag), { force: true });
+    throw e;
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+
+/** How long a process waits for the claims lock: each holder keeps it for one tag's kill or probe. */
+const CLAIMS_LOCK_WAIT_MS = 120_000;
+
+/**
+ * Runs fn under the lock of the claims directory: SQLite's exclusive lock
+ * on a file there, a kernel lock every process sees, whatever pid namespace
+ * it runs in, and the kernel lets go of when the holder exits. Making a
+ * claim needs no lock (only one process can create the file); reading one
+ * and then acting on what it says does, or another process could remove it,
+ * and a new home claim the tag, in between.
+ */
+function underClaimsLock<T>(fn: () => T): T {
+  mkdirSync(claimsDir(), { recursive: true, mode: 0o700 });
+  const file = join(claimsDir(), 'claims.lock');
+  closeSync(openSync(file, 'a'));
+  const db = new DatabaseSync(file, { timeout: CLAIMS_LOCK_WAIT_MS });
+  try {
+    // Nothing is ever written to it: the journal stays in memory, not beside the file.
+    db.exec('PRAGMA journal_mode = MEMORY');
+    db.exec('BEGIN EXCLUSIVE');
+    return fn();
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Lets go of a tag's claim, when the directory holding it is `within` or
+ * inside it (a test's directory, or its run's root): never another home's.
+ * Under the claims lock, so two sweeps of one run's root cannot both read
+ * its home's claim, and the second remove one a new home made after the
+ * first let go. afterRead is for a test that forces that order.
+ */
+export function releaseTag(tag: string, within: string, o: { afterRead?: () => void } = {}): void {
+  underClaimsLock(() => {
+    const holder = claimHolder(tag);
+    o.afterRead?.();
+    if (holder && inside(holder, within)) rmSync(claimFile(tag), { force: true });
+  });
+}
+
+/**
+ * Runs fn while the run whose root this is owns a tag it used: a claim one
+ * of its homes still holds, or, when no home claims the tag, a claim made
+ * for the run now and let go of after fn. fn gets the directory of the
+ * home's claim, or null. Returns false without running fn when a home
+ * outside the run holds the tag (it may have claimed it once the run's home
+ * let go), or a claim is being made. Under the claims lock, and holding
+ * the claim, so neither another sweep nor a new home can take the tag
+ * while fn kills or looks for its server.
+ */
+export function holdingTag(tag: string, root: string, fn: (home: string | null) => void): boolean {
+  return underClaimsLock(() => {
+    const holder = claimHolder(tag);
+    if (holder === null) {
+      if (!claimTag(tag, root)) return false;
+      try {
+        fn(null);
+      } finally {
+        rmSync(claimFile(tag), { force: true });
+      }
+      return true;
+    }
+    if (holder === '' || !inside(holder, root)) return false;
+    fn(holder);
+    return true;
+  });
+}
+
 function inside(path: string, dir: string): boolean {
   const p = resolve(path);
   const d = resolve(dir);
@@ -146,17 +280,26 @@ function lines(path: string): string[] {
 
 /**
  * Kills the tmux servers of the Callboard homes a run's tests made (its
- * tags.txt), and, for the homes that ran on a default server (its
- * shared.txt: the tag and that server's socket), their sessions there that
- * work inside the run's root; then removes the root. A run that shared no
- * home never touches a default server.
+ * tags.txt), each while the run holds its tag (holdingTag), so never one
+ * whose tag a home outside the run claims; and, for the homes that ran on
+ * a default server (its shared.txt: the tag and that server's socket),
+ * their sessions there that work inside the run's root; then lets go of
+ * the claims its homes still hold and removes the root. A run that shared
+ * no home never touches a default server. beforeKill is for a test that
+ * makes a claim arrive mid-sweep.
  */
-export function sweepRun(root: string): void {
+export function sweepRun(root: string, o: { beforeKill?: (tag: string) => void } = {}): void {
   const tags = new Set(lines(join(root, 'tags.txt')));
-  for (const t of tags) killServer(testServer(t));
+  for (const t of tags) {
+    holdingTag(t, root, () => {
+      o.beforeKill?.(t);
+      killServer(testServer(t));
+    });
+  }
   for (const l of lines(join(root, 'shared.txt'))) {
     const [tag = '', socket = ''] = l.split('\t');
     if (tags.has(tag) && socket) killSessions(socket, ownSharedSessions(socket, tag, root));
   }
+  for (const t of tags) releaseTag(t, root);
   rmSync(root, { recursive: true, force: true });
 }

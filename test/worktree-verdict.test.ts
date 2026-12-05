@@ -1,16 +1,15 @@
 // Which worktrees callboard close may remove: only ones Callboard created
 // under <repo>/.callboard-worktrees/, clean, whose commit is pushed or merged.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { worktreeVerdict } from '../src/close.ts';
 import type { ParticipantRow, TaskRow } from '../src/store.ts';
-import { testRoot } from './helpers.ts';
+import { fileTempDir } from './helpers.ts';
 
-const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
-after(() => rmSync(dir, { recursive: true, force: true }));
+const dir = fileTempDir();
 const repo = join(dir, 'repo');
 const remote = join(dir, 'remote.git');
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();

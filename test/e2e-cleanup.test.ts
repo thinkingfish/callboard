@@ -5,7 +5,7 @@
 // default server, reaches the scratch server and never the developer's. It
 // also keeps a run registry of its own (CALLBOARD_TEST_TMP), so the homes it
 // makes are never recorded in, or swept by, the run that runs it.
-import { after, before, test } from 'node:test';
+import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,6 +14,24 @@ import { DatabaseSync } from 'node:sqlite';
 
 const outer = process.env['CALLBOARD_TEST_TMP'];
 const scratch = mkdtempSync(join(outer || '/tmp', 'cb-test-tmux-'));
+/**
+ * Ends the scratch server and removes the scratch directory: after the
+ * file's tests, when its process exits, or when loading the file fails,
+ * which ends the process with no exit event or hook (see fileTempDir in
+ * test/helpers.ts).
+ */
+const dropScratch = () => {
+  spawnSync('tmux', ['-S', join(scratch, `tmux-${process.getuid?.() ?? 0}`, 'default'), 'kill-server'], { stdio: 'ignore' });
+  rmSync(scratch, { recursive: true, force: true });
+};
+process.once('exit', dropScratch);
+let loading = true;
+process.once('uncaughtExceptionMonitor', () => {
+  if (loading) dropScratch();
+});
+beforeEach(() => {
+  loading = false;
+});
 delete process.env['TMUX'];
 process.env['TMUX_TMPDIR'] = scratch;
 process.env['CALLBOARD_TEST_TMP'] = scratch;
@@ -25,7 +43,7 @@ const socket = join(socketDir, 'default');
 const realHome = join(scratch, 'real-home');
 process.env['CALLBOARD_HOME'] = realHome;
 
-const { defaultSessions, defaultSocket, killSessions, ownSharedSessions, realHomeTags, serverRunning, sessionsOn, sweepRun, tagOf, takenTags, testServer } = await import('./tmux-server.ts');
+const { claimHolder, claimTag, defaultSessions, defaultSocket, killSessions, ownSharedSessions, realHomeTags, releaseTag, serverRunning, sessionsOn, sweepRun, tagOf, takenTags, testServer } = await import('./tmux-server.ts');
 const { freeHomeDir, setup, tempDir } = await import('./helpers.ts');
 const { homeTagOf } = await import('../src/gate.ts');
 const { defaultHome } = await import('../src/paths.ts');
@@ -50,13 +68,20 @@ function mode(t: { after: (fn: () => void) => void }, shared: boolean): void {
   });
 }
 
+/** Tags for made-up homes, which no real home has. */
+function madeUpTags(count: number): string[] {
+  const real = realHomeTags();
+  const tags: string[] = [];
+  for (let n = 0x0f0f; tags.length < count; n++) {
+    const tag = `cb${n.toString(16).padStart(4, '0')}-`;
+    if (!real.has(tag)) tags.push(tag);
+  }
+  return tags;
+}
+
 /** A tag for a made-up home, which no real home has. */
 function madeUpTag(): string {
-  const real = realHomeTags();
-  for (let n = 0x0f0f; ; n++) {
-    const tag = `cb${n.toString(16).padStart(4, '0')}-`;
-    if (!real.has(tag)) return tag;
-  }
+  return madeUpTags(1)[0]!;
 }
 
 before(() => {
@@ -65,10 +90,7 @@ before(() => {
   assert.deepEqual(defaultSessions(), [], 'the scratch default server starts empty');
 });
 
-after(() => {
-  spawnSync('tmux', ['-S', socket, 'kill-server'], { stdio: 'ignore' });
-  rmSync(scratch, { recursive: true, force: true });
-});
+after(dropScratch);
 
 test('the tests name a home\'s sessions with the tag Callboard gives it', () => {
   for (const h of [realHome, '/tmp/cb-e2e-x/home', defaultHome()]) assert.equal(tagOf(h), homeTagOf(h));
@@ -85,7 +107,9 @@ test('a new test home takes no tag of a real home or of a session on the default
   while (tagOf(join(second, 'home')) === tagOf(join(first, 'home'))) second = tempDir(t);
   const made = [first, second];
   const got = freeHomeDir(new Set([tagOf(join(first, 'home'))]), () => made.shift()!);
+  t.after(() => releaseTag(got.tag, got.dir));
   assert.equal(got.dir, second);
+  assert.equal(claimHolder(got.tag), second, 'the tag is claimed for the directory');
   assert.equal(got.tag, tagOf(join(second, 'home')));
   assert.ok(!existsSync(first), 'the colliding directory is gone');
 });
@@ -116,6 +140,27 @@ test('a run\'s sweep ends its homes\' servers and never touches the default serv
   assert.ok(!serverRunning(testServer(tag)), 'the home\'s server is gone');
   assert.deepEqual(onDefault(), [name], 'the default server\'s session survives');
   assert.ok(!existsSync(root), 'the root is gone');
+});
+
+test('a run\'s sweep leaves a server whose tag another run\'s home has claimed since, and lets go of its own homes\' claims', (t) => {
+  const root = join(tempDir(t), 'cb-run-x');
+  const other = tempDir(t);
+  mkdirSync(join(root, 'cb-e2e-a'), { recursive: true });
+  const [reused = '', kept = ''] = madeUpTags(2);
+  writeFileSync(join(root, 'tags.txt'), `${reused}\n${kept}\n`);
+  // One tag a home of the run let go of, which a home of another run has claimed since and runs its server for ...
+  assert.ok(claimTag(reused, other));
+  t.after(() => releaseTag(reused, other));
+  execFileSync('tmux', ['-L', testServer(reused), 'new-session', '-d', '-s', `${reused}demo-1-author-L1`, '-c', other, 'sleep', '300']);
+  t.after(() => spawnSync('tmux', ['-L', testServer(reused), 'kill-server'], { stdio: 'ignore' }));
+  // ... and one a home of the run still claims, whose server outlived it (a run killed outright).
+  assert.ok(claimTag(kept, join(root, 'cb-e2e-a')));
+  execFileSync('tmux', ['-L', testServer(kept), 'new-session', '-d', '-s', `${kept}demo-1-author-L1`, '-c', root, 'sleep', '300']);
+  sweepRun(root);
+  assert.ok(serverRunning(testServer(reused)), 'the other run\'s server runs on');
+  assert.equal(claimHolder(reused), other, 'and its claim stands');
+  assert.ok(!serverRunning(testServer(kept)), 'the run\'s own server is gone');
+  assert.equal(claimHolder(kept), null, 'and its claim with it');
 });
 
 test('on a shared default server, a test\'s cleanup ends its sessions in its directory and not a real one that took a launch\'s name', (t) => {
