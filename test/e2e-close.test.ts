@@ -111,7 +111,10 @@ test('close refuses a busy, typed-into, or unconverged task; times out on a harn
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair');
   e.cb('start', task);
-  await e.tickUntil('the author running and the reviewer idle', () => part(e, `${task}.author`).status === 'running' && part(e, `${task}.reviewer`).state === 'idle');
+  // Each has taken in its briefing: the reviewer's turn on it has ended, and the author's prompt is in (it stays at the gate).
+  // A session just started reads as idle until then, and a close would find it working.
+  await idleAfterBriefing(e, `${task}.reviewer`, 'reviewer');
+  await e.tickUntil('the author working on its briefing', () => part(e, `${task}.author`).status === 'running' && part(e, `${task}.author`).state === 'working');
 
   const notConverged = e.cbRaw({}, 'close', task);
   assert.equal(notConverged.status, 2);
@@ -145,8 +148,7 @@ test('close refuses a busy, typed-into, or unconverged task; times out on a harn
   assert.equal(closed.status, 0, closed.out);
   const out = closed.out;
   assert.match(out, /demo\.1 closed as abandoned: spec changed/);
-  // Under load tmux can report the pane dead before it has the exit status; close then leaves the status out.
-  assert.match(out, /demo\.1\.author \([^)]*\): \/exit typed; pane dead after [\d.]+s( \(exit status 0\))?; tmux session killed/);
+  assert.match(out, /demo\.1\.author \([^)]*\): \/exit typed; pane dead after [\d.]+s \(exit status 0\); tmux session killed/);
   assert.match(out, /demo\.1\.reviewer \([^)]*\): \/exit typed; no exit within 300s; left running; its screen ends with: "[^"]*\(\/exit ignored\) \/ ❯"\. Close it in tmux (?:-L \S+ )?attach .*callboard close demo\.1 --force/);
   assert.match(out, /worktree .*feat-demo-reviewer: kept; demo\.1\.reviewer's session was not ended/);
   // The author committed nothing, so its branch tip is main's: nothing to lose.

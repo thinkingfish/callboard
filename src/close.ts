@@ -123,6 +123,38 @@ export interface SessionOutcome {
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
 /**
+ * How long close keeps reading a dead pane for its exit status. tmux marks a
+ * pane dead as soon as it reads the end of the pane's terminal, which the
+ * harness closes as it exits, and records the status only once it reaps the
+ * process. A busy machine can put close's first look between the two.
+ */
+export const EXIT_STATUS_WAIT_MS = 2000;
+
+/** How a session ended, once tmux no longer shows it live: no session left, another launch under its name, or a dead pane. */
+type SessionEnd = 'gone' | 'replaced' | 'dead';
+
+function endOf(info: { launchId: number | null } | null, launchId: number): SessionEnd {
+  return !info ? 'gone' : info.launchId !== launchId ? 'replaced' : 'dead';
+}
+
+/**
+ * Reads a dead pane that has no exit status yet until tmux records one, for
+ * at most EXIT_STATUS_WAIT_MS: its status then, or null. A look that finds
+ * no session, or another launch under the name, ends the wait with that.
+ */
+function awaitExitStatus(c: Ctx, ref: string, launchId: number): { end: SessionEnd; status: number | null } {
+  const until = nowMs() + EXIT_STATUS_WAIT_MS;
+  while (nowMs() < until) {
+    sleepSync(50);
+    const s = c.adapter.status(ref);
+    const end = endOf(s, launchId);
+    if (end !== 'dead') return { end, status: null };
+    if (s!.exitStatus !== null) return { end, status: s!.exitStatus };
+  }
+  return { end: 'dead', status: null };
+}
+
+/**
  * The last lines of a screen with text, quoted on one line: rules and
  * blank lines dropped, runs of spaces collapsed, lines joined with " / ".
  */
@@ -191,6 +223,7 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   let hookAt: number | null = null;
   let deadAt: number | null = null;
   let exitStatus: number | null = null;
+  let end: SessionEnd | null = null;
   // What answering Claude Code's exit confirmation did, once it was answered.
   let confirmed: string | null = null;
   const deadline = t0 + grace * 1000;
@@ -198,7 +231,9 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
     const info = c.adapter.inspect(ref);
     if (!info || info.launchId !== launch.id || !info.alive) {
       deadAt = nowMs();
+      end = endOf(info, launch.id);
       exitStatus = info?.exitStatus ?? null;
+      if (end === 'dead' && exitStatus === null) ({ end, status: exitStatus } = awaitExitStatus(c, ref, launch.id));
       break;
     }
     // Answered once, and only when the screen is exactly that dialog.
@@ -235,10 +270,20 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   }
   const parts = [typed];
   if (hookAt !== null) parts.push(`SessionEnd hook after ${secs(hookAt - t0)}`);
-  if (deadAt !== null) parts.push(`pane dead after ${secs(deadAt - t0)}${exitStatus !== null ? ` (exit status ${exitStatus})` : ''}`);
+  if (end === 'replaced') {
+    // As when the session carried another launch before /exit: never touch it, and do not end this participant, whose worktree that launch may use.
+    parts.push(`after ${secs(deadAt! - t0)} the session named ${ref} carries another launch; left alone`);
+    const how = parts.join('; ');
+    logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, ended: false, line: `${who}: ${how}` };
+  }
+  if (end === 'gone') parts.push(`session gone after ${secs(deadAt! - t0)}`);
+  else if (deadAt !== null) parts.push(`pane dead after ${secs(deadAt - t0)} (${exitStatus !== null ? `exit status ${exitStatus}` : `tmux recorded no exit status within ${secs(EXIT_STATUS_WAIT_MS)}`})`);
   else parts.push('pane still alive 2s after SessionEnd');
-  c.adapter.kill(ref);
-  parts.push('tmux session killed');
+  if (end !== 'gone') {
+    c.adapter.kill(ref);
+    parts.push('tmux session killed');
+  }
   return ended(parts.join('; '));
 }
 

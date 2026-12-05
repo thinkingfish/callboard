@@ -601,7 +601,14 @@ export async function closePastGrace(
 ): Promise<{ status: number | null; out: string }> {
   const before = exitsIgnored(ignoring.profile, ignoring.role);
   const running = cbAsync(e, ...args);
-  await waitFor(`/exit to reach the ${ignoring.role}`, () => exitsIgnored(ignoring.profile, ignoring.role) > before, { env: e });
+  // A command that ends first never types that /exit: say what it said, not that the wait timed out.
+  let ended: { status: number | null; out: string } | null = null;
+  void running.then((r) => (ended = r));
+  await waitFor(`/exit to reach the ${ignoring.role}`, () => {
+    if (exitsIgnored(ignoring.profile, ignoring.role) > before) return true;
+    if (ended) throw new Error(`callboard ${args.join(' ')} ended (status ${ended.status}) before /exit reached the ${ignoring.role}:\n${ended.out}`);
+    return false;
+  }, { env: e });
   await meanwhile?.();
   advance(e, (ignoring.graceS + 1) * 1000);
   return running;
