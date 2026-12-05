@@ -9,9 +9,8 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { request } from 'node:http';
 import { join } from 'node:path';
-import { ROOT, advance, basicInitiative, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';
+import { ROOT, advance, basicInitiative, consoleRequest, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -42,7 +41,7 @@ function http(c: Console, method: string, path: string, body?: unknown): Promise
   const headers: Record<string, string> = { Host: `127.0.0.1:${c.port}`, 'X-Callboard-Token': c.token };
   if (body !== undefined) Object.assign(headers, { 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${c.port}` });
   return new Promise((ok, fail) => {
-    const req = request({ host: '127.0.0.1', port: c.port, method, path, headers }, (res) => {
+    const req = consoleRequest(c.port, { method, path, headers }, (res) => {
       let text = '';
       res.on('data', (d) => (text += d));
       res.on('end', () => ok({ status: res.statusCode!, body: text }));
@@ -106,7 +105,7 @@ async function healthUntil<T>(c: Console, what: string, pred: (h: Health) => T):
 function subscribe(c: Console): { events: { name: string; data: unknown }[]; close: () => void } {
   const events: { name: string; data: unknown }[] = [];
   let buf = '';
-  const req = request({ host: '127.0.0.1', port: c.port, path: `/events?token=${c.token}` }, (res) => {
+  const req = consoleRequest(c.port, { path: `/events?token=${c.token}` }, (res) => {
     res.setEncoding('utf8');
     res.on('data', (d: string) => {
       buf += d;
