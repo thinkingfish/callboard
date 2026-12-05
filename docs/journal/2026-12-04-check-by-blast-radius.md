@@ -392,9 +392,16 @@ preload that wrote every 250 ms and waited for nothing.
   session end that let in-flight hooks finish, would make most of them
   complete. Both change the tests, which was out of scope (proposed as an
   idea).
-- A map exists only for code a full check has passed on. Until the first
-  full check of main after this merges records one, every code change
-  needs the full check, as before.
+- A map exists only for code a full check has passed on, and only in the
+  checkout whose common git directory keeps it. This checkout already has
+  one: the full check of a3fc22d recorded it. If main's code after the
+  merge has a3fc22d's fingerprint (no change to a file outside the `quick`
+  class lands on main first), a change based on main uses that map; review
+  round 7 measured a change in `checksDirFor`, based on this branch's head,
+  at the quick check with 35 end-to-end files. A checkout without the map,
+  or a merge base with another fingerprint and no map of its own, needs the
+  full check wherever the change touches mapped code, until a full
+  `callboard check` of that code records one.
 
 ## Appendix: Skills Invoked
 
