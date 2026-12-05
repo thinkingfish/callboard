@@ -150,9 +150,13 @@ At 15:12:33 a Codex reviewer's sandboxed `check:quick`
 (console-tab-order-reviewer, `NSpid: … 14`, running main's runner) started
 while the quick check had `e2e-namespace` and `e2e-park` running. Those
 two failed, one with `unable to open database file` and one with
-`callboard tick exited null`. The fix protects a root only from runners
-that have it. Until every branch that runs tests in a sandbox has it,
-older runners will keep sweeping live roots.
+`callboard tick exited null`. At `bf0c12c` that was still possible: the
+runner held the lock but also wrote `runner.pid`, which main's sweeper
+reads. Review round 1 found it, and `e916333` stopped writing
+`runner.pid`. Since then, a root this runner makes survives main's
+sweeper (the table above, and the mixed-version test). What older
+runners still sweep is roots that older runners made, which have
+`runner.pid`, until their branches pick this change up.
 
 A second, rarer way for two tests to break each other turned up along the
 way and was reproduced: two homes that draw the same tag share one tmux
@@ -255,8 +259,10 @@ Against the decision criteria:
 
 The author-round quick check on `bf0c12c` failed once: a Codex reviewer's
 sandboxed runner, with main's code, removed two running end-to-end homes,
-as described under Evidence. It passed on rerun. That will recur for any
-run until the branches that run tests in a sandbox pick this change up.
+as described under Evidence. It passed on rerun. That revision still
+wrote `runner.pid`. The shipped runner does not, so its roots survive an
+older sweeper. Older sweepers can still remove the live roots of runs on
+branches without this change, until those branches pick it up.
 
 ## Deferred or Reopen Items
 
