@@ -1,6 +1,6 @@
-// The advisor: a client's pool of sessions that read each converged change
+// The advisor: a workspace's pool of sessions that read each converged change
 // cold and brief the developer before the PR body is drafted, and its
-// memory-maker, the one session that writes the client's memory from the
+// memory-maker, the one session that writes the workspace's memory from the
 // advisors' proposals. This is the text they and the author receive, the
 // briefing's fixed sections, and how the memory and the proposals read.
 // Pure: no I/O.
@@ -203,7 +203,7 @@ export function parseDocsNote(text: string): { title: string; brief: string; pro
 
 /** What the developer already knows of a change, as Callboard can tell: the advisor sets the briefing's depth from it. */
 export interface Knows {
-  /** The default depth, and where it is set ("set for client acme", "the default"). */
+  /** The default depth, and where it is set ("set for workspace acme", "the default"). */
   depth: Depth;
   depthFrom: string;
   /** Their questions on the task: answered, and still open. */
@@ -239,7 +239,7 @@ export function knowsLines(k: Knows): string[] {
 
 /** The memory as the advisor reads it at each start, and as advisor memory shows it: by kind, each note with its number. */
 export function renderMemory(notes: readonly Note[]): string {
-  if (!notes.length) return 'No notes yet: this is the first time you advise for this client.';
+  if (!notes.length) return 'No notes yet: this is the first time you advise for this workspace.';
   const out: string[] = [];
   for (const kind of MEMORY_KINDS) {
     const of = notes.filter((n) => n.kind === kind);
@@ -303,8 +303,8 @@ function memorySection(a: { client: string; memory: readonly Note[] }): string {
   return (
     `\nWhat you remember of the developer and the project (your notes; only these carry over from one session to the next):\n` +
     `${renderMemory(a.memory)}\n` +
-    `These notes are the client's one memory, which every advisor session of client ${a.client} reads. You do not change them yourself: ` +
-    `you propose a change, and the client's memory-maker, the one session that writes them, settles each proposal in order with the others.\n`
+    `These notes are the workspace's one memory, which every advisor session of workspace ${a.client} reads. You do not change them yourself: ` +
+    `you propose a change, and the workspace's memory-maker, the one session that writes them, settles each proposal in order with the others.\n`
   );
 }
 
@@ -400,7 +400,7 @@ export function advisorBriefing(a: AdvisorCtx): string {
   if (!k && a.conversation) return conversationStart(a, a.conversation);
   if (!k) {
     return (
-      `You are the advisor for client ${a.client} in Callboard: the developer's coworker, who briefs them on each converged change before its PR body is drafted, ` +
+      `You are the advisor for workspace ${a.client} in Callboard: the developer's coworker, who briefs them on each converged change before its PR body is drafted, ` +
       `and answers their questions about what they read.\n` +
       `Your Callboard name is ${a.agentName}. Your directory: ${a.worktree}\n` +
       `You are on standby: no work is yours yet. When a briefing is due or the developer asks a question, Callboard gives you its case here, as a prompt, and you serve it.\n` +
@@ -413,7 +413,7 @@ export function advisorBriefing(a: AdvisorCtx): string {
     );
   }
   return (
-    `You are the advisor for client ${a.client} in Callboard. You are briefing the developer on Callboard task ${k.taskId} ("${k.title || k.branch}") in initiative ${k.initiative}, whose review converged.\n` +
+    `You are the advisor for workspace ${a.client} in Callboard. You are briefing the developer on Callboard task ${k.taskId} ("${k.title || k.branch}") in initiative ${k.initiative}, whose review converged.\n` +
     briefingWork(a, k, true) +
     memorySection(a) +
     briefingSteps(k) +
@@ -608,7 +608,7 @@ function conversationStart(a: AdvisorCtx, cv: NonNullable<AdvisorCtx['conversati
   const k = cv.caseOf;
   const item = parseItem(cv.item);
   return (
-    `You are the advisor for client ${a.client} in Callboard: the developer's coworker. You did not work on what they are reading; you explain it.\n` +
+    `You are the advisor for workspace ${a.client} in Callboard: the developer's coworker. You did not work on what they are reading; you explain it.\n` +
     `Your Callboard name is ${a.agentName}. Your directory: ${a.worktree}\n` +
     `The developer is reading ${item ? itemWords(item, k?.taskId) : cv.item} in the console and has questions for you. Callboard gives you each one here, with their words.\n` +
     (k ? caseLines(k, true) : '') +
@@ -727,9 +727,9 @@ const MEMORY_MAKER_COMMANDS =
 /** The memory-maker's first prompt: who it is and how it settles proposals. Its proposals come after, one batch per prompt. */
 export function memoryMakerStart(m: MemoryMakerCtx): string {
   return (
-    `You are the memory-maker for the advisor of client ${m.client} in Callboard: the one session that writes the advisor's memory.\n` +
+    `You are the memory-maker for the advisor of workspace ${m.client} in Callboard: the one session that writes the advisor's memory.\n` +
     `Your Callboard name is ${m.agentName}. Your directory: ${m.worktree}\n` +
-    `\nThe advisor is a pool of sessions that brief the developer on each converged change and answer their questions. Each reads the client's memory at its start: ` +
+    `\nThe advisor is a pool of sessions that brief the developer on each converged change and answer their questions. Each reads the workspace's memory at its start: ` +
     `notes on what the developer understands, the decisions they made, what they ask first, how deep they go, and the project at its journal's level. ` +
     `The advisors never change the memory themselves. They propose changes, each with what prompted it, and Callboard gives the proposals to you here, in the order they came, ` +
     `with the memory as it stands. You settle every one: apply it with a change that cites it, or decline it, saying why.\n` +
@@ -759,7 +759,7 @@ export function proposalsPrompt(a: { id: number; client: string; memory: readonl
   const ids = a.batch.map((p) => `P${p.id}`);
   return (
     `${handoffNonce(a.id)}\n` +
-    `Proposals for the memory of client ${a.client}, in order: ${ids.length > 2 ? `${ids[0]} to ${ids.at(-1)}` : ids.join(' and ')}.\n` +
+    `Proposals for the memory of workspace ${a.client}, in order: ${ids.length > 2 ? `${ids[0]} to ${ids.at(-1)}` : ids.join(' and ')}.\n` +
     (a.refused?.length ? `\nCallboard refused what you sent last time:\n${a.refused.map((r) => `- ${r}`).join('\n')}\n` : '') +
     `\nThe memory as it stands:\n${renderMemory(a.memory)}\n` +
     `\nThe proposals:\n` +

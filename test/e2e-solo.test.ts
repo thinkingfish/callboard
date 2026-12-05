@@ -33,8 +33,8 @@ function plainRepo(e: Env): string {
 /** An initiative with a solo task in a repo without the bridge. */
 function soloTask(e: Env, prof: string, notify?: string): { task: string; repo: string } {
   const repo = plainRepo(e);
-  e.cb('client', 'set', 'acme', '--fake', prof);
-  e.cb('initiative', 'add', 'ops', '--client', 'acme', '--name', 'Ops', '--repo', repo);
+  e.cb('workspace', 'set', 'acme', '--fake', prof);
+  e.cb('initiative', 'add', 'ops', '--workspace', 'acme', '--name', 'Ops', '--repo', repo);
   if (notify) e.cb('config', 'set', 'notify-command', notify);
   const added = e.cb('task', 'add', 'ops', '--repo', repo, '--branch', 'chore/refresh', '--title', 'Refresh skills', '--brief', 'Build from main and install.');
   assert.match(added, /review bridge not installed, so plan it with a solo template, or install the bridge for a template with a reviewer/);

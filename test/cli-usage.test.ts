@@ -14,12 +14,12 @@ test('usage refuses an export with no format, an unknown dimension, a coverage w
   };
   assert.match(refused('usage', 'export'), /usage: usage export --csv\|--json/);
   assert.match(refused('usage', '--cols', 'size'), /--cols takes task, initiative/);
-  assert.match(refused('usage', '--by', 'size'), /--by takes task, initiative, client, role, agent, profile, harness, model, template, phase, subagent/);
+  assert.match(refused('usage', '--by', 'size'), /--by takes task, initiative, workspace, role, agent, profile, harness, model, template, phase, subagent/);
   assert.match(refused('usage', '--where', 'size=3'), /"size" is not a dimension/);
   assert.match(refused('usage', '--measure', 'coverage'), /coverage needs a skill: put skill in the rows or columns/);
   assert.match(refused('usage', '--measure', 'coverage', '--rows', 'model', '--where', 'skill=x'), /coverage counts turns, which have no model/);
   assert.match(refused('usage', '--since', 'last week'), /"last week" is not a time/);
   assert.match(refused('config', 'set', 'price', 'fake-opus', 'inputs=4'), /config set price: "inputs=4": a price is one of input, cache-read/);
   // With a format, the export runs: a header and no rows.
-  assert.equal(e.cb('usage', 'export', '--csv').split('\n')[0], 'at,call,task,initiative,client,role,agent,profile,harness,model,template,phase,subagent,turn,prompt,round,skills,day,week,class,tokens,est_cost_usd');
+  assert.equal(e.cb('usage', 'export', '--csv').split('\n')[0], 'at,call,task,initiative,workspace,role,agent,profile,harness,model,template,phase,subagent,turn,prompt,round,skills,day,week,class,tokens,est_cost_usd');
 });

@@ -88,6 +88,7 @@ import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileS
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { sweepRun } from './tmux-server.ts';
 import { formatBytes, parseBytes, resolvePrefs, valueOf, type PrefRow } from '../src/core/prefs.ts';
 import { DEFAULT_E2E_RUNS, ORDER_FORMAT, requestsFor, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
 import { dbPath } from '../src/paths.ts';
@@ -588,10 +589,152 @@ function put(file: string, text: string): void {
   }
 }
 
+// ---------------------------------------------------------------- run roots
+
+/**
+ * The file whose kernel lock a runner holds for as long as it runs, in the
+ * root it made for its tests' files (<root>/runner.lock).
+ */
+export const ROOT_LOCK = 'runner.lock';
+/**
+ * The file a runner writes, its pid in it, once it holds its root's lock.
+ * Not runner.pid: a runner from before the lock reads that file alone and
+ * sweeps the root once the pid reads as gone, which from a pid namespace
+ * of its own every live pid does. Such a runner finds no runner.pid here,
+ * takes the root for one still being made, and leaves it.
+ */
+export const ROOT_OWNER = 'runner.owner';
+/** The pid file of a root a runner from before the lock made: the only liveness it records. */
+export const LEGACY_PID = 'runner.pid';
+/** How long a root an older runner made, which has no lock, must lie untouched before its pid alone may call it orphaned. */
+export const OLD_ROOT_IDLE_MS = 30 * 60_000;
+
+const SQLITE_BUSY = 5;
+
+/**
+ * Takes the kernel lock behind a file: SQLite's exclusive lock on it, a
+ * POSIX record lock that the kernel lets go of when the holder exits,
+ * however it exits. Every process that opens the file sees it, whatever pid
+ * namespace it runs in.
+ */
+function kernelLock(file: string): DatabaseSync {
+  closeSync(openSync(file, 'a'));
+  const db = new DatabaseSync(file, { timeout: 0 });
+  try {
+    // Nothing is ever written to it: the journal stays in memory, not beside the file.
+    db.exec('PRAGMA journal_mode = MEMORY');
+    db.exec('BEGIN EXCLUSIVE');
+    return db;
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+}
+
+/**
+ * Whether a process holds the kernel lock behind a file that exists: true
+ * when one does, false when none does, null when the file cannot be opened
+ * (removed, as a root being swept is). Never creates the file. A reader's
+ * shared lock is refused while a holder has the exclusive one.
+ */
+export function lockHeld(file: string): boolean | null {
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(file, { readOnly: true, timeout: 0 });
+  } catch {
+    return null;
+  }
+  try {
+    db.prepare('SELECT COUNT(*) FROM sqlite_master').get();
+    return false;
+  } catch (e) {
+    if ((e as { errcode?: number }).errcode === SQLITE_BUSY) return true;
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Holds a root's lock until this process exits (keep the returned handle
+ * referenced, as a collected one would let go), then writes its owner
+ * marker: a root with a marker has its lock held while its runner lives.
+ */
+export function holdRoot(root: string): DatabaseSync {
+  const db = kernelLock(join(root, ROOT_LOCK));
+  writeFileSync(join(root, ROOT_OWNER), String(process.pid));
+  return db;
+}
+
+/**
+ * Whether the run that made a root is gone: killed (kill -9 runs no
+ * cleanup), or finished without removing it. Runs overlap, so this must
+ * never take a live run for a dead one, and a runner may run in a pid
+ * namespace of its own (a sandboxed agent's shell has one) while it shares
+ * the temp directory: there a live runner's pid reads as no process, so a
+ * pid is no proof. A root with an owner marker is orphaned once nothing
+ * holds its lock; one that is going meanwhile is not (another runner is
+ * sweeping it). A root an older runner made has only runner.pid; its pid
+ * counts once the root has lain untouched for OLD_ROOT_IDLE_MS (a runner
+ * writes its busy file every second). Anything else is not a runner's root,
+ * or one still being made. beforeProbe is for tests: it runs between
+ * finding the marker and opening the lock.
+ */
+export function orphaned(root: string, o: { now?: number; beforeProbe?: () => void } = {}): boolean {
+  if (existsSync(join(root, ROOT_OWNER))) {
+    o.beforeProbe?.();
+    return lockHeld(join(root, ROOT_LOCK)) === false;
+  }
+  let pid = 0;
+  try {
+    pid = Number(readFileSync(join(root, LEGACY_PID), 'utf8')) || 0;
+  } catch {
+    return false;
+  }
+  const touched = Math.max(...[root, join(root, 'busy')].map((p) => {
+    try {
+      return statSync(p).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }));
+  return gone(pid) && (o.now ?? Date.now()) - touched >= OLD_ROOT_IDLE_MS;
+}
+
+/**
+ * Removes the roots under base whose runs are gone (orphaned), with their
+ * tests' tmux servers and sessions (sweepRun), and says what could not be
+ * removed, with its path. A root another runner removes meanwhile is gone
+ * either way: only its disappearance (ENOENT) goes unsaid. beforeSweep is
+ * for tests: it runs between judging a root orphaned and removing it.
+ */
+export function sweepOrphans(base: string, say: (line: string) => void, o: { beforeSweep?: (root: string) => void } = {}): void {
+  let names: string[];
+  try {
+    names = readdirSync(base).filter((n) => n.startsWith('cb-run-'));
+  } catch (e) {
+    say(`could not look for orphaned test roots in ${base}: ${(e as Error).message}`);
+    return;
+  }
+  for (const n of names) {
+    const root = join(base, n);
+    try {
+      if (!orphaned(root)) continue;
+      o.beforeSweep?.(root);
+      sweepRun(root);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      say(`could not remove the orphaned test root ${root}: ${(e as Error).message}`);
+    }
+  }
+}
+
 /**
  * Whether no process has this pid. Only ESRCH says so: a sandboxed runner
  * may get EPERM for a live process outside its sandbox, and taking that for
- * a dead run would remove a running suite's directory under it.
+ * a dead run would remove a running suite's directory under it. In a pid
+ * namespace of its own, it gets ESRCH for every process outside it: a run
+ * root's liveness is its lock (orphaned), never this.
  */
 export function gone(pid: number): boolean {
   if (!(pid > 0)) return true;

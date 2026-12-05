@@ -32,6 +32,7 @@ import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
 import { writerItems } from './writer.ts';
+import { scheduleItems, taskScheduleLines } from './schedule.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
 import { DEFERRED, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { taskName, titleBeyond } from './core/names.ts';
@@ -170,9 +171,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
   if (inis.length === 0) out.push('No initiatives tracked.');
   const laned = new Set<string>();
   for (const ini of inis) {
-    out.push(`■ ${ini.name} [${ini.id}]  client ${ini.client} · ${ini.delivery ? 'delivery ON' : 'shadow (predict only)'}${ini.lifecycle !== 'active' ? ` · ${ini.lifecycle}` : ''}`);
+    out.push(`■ ${ini.name} [${ini.id}]  workspace ${ini.client} · ${ini.delivery ? 'delivery ON' : 'shadow (predict only)'}${ini.lifecycle !== 'active' ? ` · ${ini.lifecycle}` : ''}`);
     out.push(`  Goal      ${ini.goal || '(not set)'}`);
-    // One line per client, under its first initiative: whether its sessions run in a namespaced lane.
+    // One line per workspace, under its first initiative: whether its sessions run in a namespaced lane.
     if (!laned.has(ini.client)) {
       laned.add(ini.client);
       out.push(`  Lane      ${laneStatusLine(c.db, ini.client)}`);
@@ -243,6 +244,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       for (const w of waiting.filter((x) => x.task === t.id)) {
         out.push(`    Waiting ${w.who}, idle on its turn since ${clock(w.since)}, is ${w.text}. Not an idle turn while that work makes progress, for up to ${waitingAfterMinutes(c.db)} min (waiting-after).`);
       }
+      for (const l of taskScheduleLines(c.db, t.id)) out.push(`    Schedule ${l}`);
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
       for (const l of delegateLines(c.db, t.id)) out.push(`    ${l}`);
     }
@@ -726,7 +728,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       if (['planned', 'failed'].includes(part.status)) {
         const chk = checkProfile(c.db, part);
         if (!chk.ok) {
-          items.push({ key: `profile:${part.id}:${chk.problem}`, kind: 'profile', initiative: t.ini_name, task: t.id, at: null, participant: part.id, text: `${who} cannot launch: ${chk.problem}. No other profile will be used.`, action: `fix the client binding: callboard client set <client> --${part.harness} <dir>, then callboard plan ${t.id} and callboard start ${t.id}` });
+          items.push({ key: `profile:${part.id}:${chk.problem}`, kind: 'profile', initiative: t.ini_name, task: t.id, at: null, participant: part.id, text: `${who} cannot launch: ${chk.problem}. No other profile will be used.`, action: `fix the workspace binding: callboard workspace set <workspace> --${part.harness} <dir>, then callboard plan ${t.id} and callboard start ${t.id}` });
         }
       }
       if (!l) continue;
@@ -837,12 +839,14 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     const ini = w.task ? one<{ name: string }>(c.db, 'SELECT i.name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', w.task)?.name : undefined;
     items.push({
       key: `advisor-waiting:${w.key}`, kind: 'advisor-waiting', initiative: ini ?? `Advisor for ${w.client}`, task: w.task ?? '-', at: w.at, participant: w.participant,
-      text: `${w.text[0]!.toUpperCase()}${w.text.slice(1)}.`, action: `see what each advisor session is doing: callboard advisor status --client ${w.client}`,
+      text: `${w.text[0]!.toUpperCase()}${w.text.slice(1)}.`, action: `see what each advisor session is doing: callboard advisor status --workspace ${w.client}`,
     });
   }
   // The writer's questions to you, inputs it could not decide, and one it has worked on too long.
   items.push(...writerItems(c, client));
-  // Every advisor session of a client is busy and work waits for one: said at once, so you can free one or allow more.
+  // Schedules: a run that could not be queued, due times skipped in a row, an auto-merge run's PR that needs you.
+  items.push(...scheduleItems(c, client));
+  // Every advisor session of a workspace is busy and work waits for one: said at once, so you can free one or allow more.
   for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
     const f = advisorsFull(c.db, cl.name);
     if (!f) continue;
@@ -851,10 +855,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       key: `advisor-full:${cl.name}`, kind: 'advisor-full', initiative: `Advisor for ${cl.name}`, task: '-', at: f.since,
       text: `Every advisor session of ${cl.name} is busy, so ${f.waiting.join(', ')} ${f.waiting.length === 1 ? 'waits' : 'wait'}: ${f.why}. ` +
         `Free one for it, and what it is doing waits for the next free session${f.max < MAX_ADVISOR_SESSIONS ? `; or allow more sessions (now ${f.max})` : ''}.`,
-      action: f.max < MAX_ADVISOR_SESSIONS ? `${free}; or: callboard pref set --client ${cl.name} advisor.max-sessions ${f.max + 1}` : free,
+      action: f.max < MAX_ADVISOR_SESSIONS ? `${free}; or: callboard pref set --workspace ${cl.name} advisor.max-sessions ${f.max + 1}` : free,
     });
   }
-  // A session refused repeatedly (keyed lane:<participant>) belongs to its client; other rejected signals only to the full view.
+  // A session refused repeatedly (keyed lane:<participant>) belongs to its workspace; other rejected signals only to the full view.
   const rejected = all<{ id: number; at: string; reason: string; ini_name: string | null; task_id: string | null; client: string | null }>(c.db,
     `SELECT r.id, r.at, r.reason, i.name AS ini_name, t.id AS task_id, i.client FROM rejected_signals r
      LEFT JOIN participants p ON r.spool_name = 'lane:' || p.id LEFT JOIN tasks t ON t.id = p.task_id LEFT JOIN initiatives i ON i.id = t.initiative_id
@@ -873,7 +877,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));
   if (ended.length >= 2) {
-    const ackAll = `callboard ack --all${client ? ` --client ${client}` : ''}`;
+    const ackAll = `callboard ack --all${client ? ` --workspace ${client}` : ''}`;
     for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
   }
   for (const i of items) i.section = attentionSection(i.kind, i.kind === 'decision' && prBodyQuestion(c.db, i.key));

@@ -19,36 +19,46 @@ export type SkillWork = keyof typeof SKILL_WORK;
 export const PUSH_POLICIES = ['ask', 'allowed'] as const;
 export type PushPolicy = (typeof PUSH_POLICIES)[number];
 
-/** Least specific first: a value set on a later layer wins. */
+/**
+ * Least specific first: a value set on a later layer wins. 'client' is a
+ * workspace's layer: the prefs and delegations tables store it under the
+ * name it had before workspaces were called that, so values saved then keep
+ * applying. Text shows it as layerName gives it.
+ */
 export const LAYERS = ['global', 'client', 'initiative', 'repo'] as const;
 export type Layer = (typeof LAYERS)[number];
 
+/** A layer as the developer reads it: a workspace's layer, stored as 'client', says workspace. */
+export function layerName(layer: Layer): string {
+  return layer === 'client' ? 'workspace' : layer;
+}
+
 /** Keys that belong to some layers only, with the reason. */
 export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
-  'resources.reserve': { layers: ['client'], why: 'it keeps memory free for one client: callboard pref set --client <client> resources.reserve <size>' },
-  'repos.roots': { layers: ['global', 'client'], why: 'the directories the console searches for repositories are yours or one client\'s: callboard pref set [--client <client>] repos.roots ~/workspace' },
-  'privacy.names': { layers: ['global', 'client'], why: 'names are private to a client or to everyone: callboard pref set [--client <client>] privacy.names <name>,<name>' },
-  advisor: { layers: ['global', 'client', 'initiative'], why: 'the advisor briefs on every convergence of a client or an initiative: callboard pref set [--client <client> | --initiative <id>] advisor off' },
-  'advisor.harness': { layers: ['global', 'client'], why: "a client's advisors run under that client's profile: callboard pref set [--client <client>] advisor.harness codex" },
-  'advisor.model': { layers: ['global', 'client'], why: "a client's advisors all use one model: callboard pref set [--client <client>] advisor.model <model>" },
-  'advisor.max-sessions': { layers: ['global', 'client'], why: "a client's advisors share one memory: callboard pref set [--client <client>] advisor.max-sessions 3" },
-  'advisor.standby': { layers: ['global', 'client'], why: "standby sessions are a client's, ready for its next briefing or question: callboard pref set [--client <client>] advisor.standby 2" },
-  writer: { layers: ['global', 'client'], why: "a client has one writer, for all its docs: callboard pref set [--client <client>] writer on" },
-  'writer.harness': { layers: ['global', 'client'], why: "a client's writer runs under that client's profile: callboard pref set [--client <client>] writer.harness codex" },
-  'writer.model': { layers: ['global', 'client'], why: "a client's writer uses one model: callboard pref set [--client <client>] writer.model <model>" },
-  'lanes.enabled': { layers: ['client'], why: 'each client has its own lane: callboard pref set --client <client> lanes.enabled on' },
-  'lanes.shared': { layers: ['global'], why: 'every lane sees the shared paths; a path for one client goes in its lanes.paths: callboard pref set --client <client> lanes.paths <path>' },
-  'lanes.paths': { layers: ['client'], why: 'the paths only one client\'s lane sees: callboard pref set --client <client> lanes.paths <path>; for every lane, use lanes.shared' },
-  'lanes.env': { layers: ['client'], why: 'the variables only one client\'s lane gets: callboard pref set --client <client> lanes.env NAME=value' },
+  'resources.reserve': { layers: ['client'], why: 'it keeps memory free for one workspace: callboard pref set --workspace <workspace> resources.reserve <size>' },
+  'repos.roots': { layers: ['global', 'client'], why: 'the directories the console searches for repositories are yours or one workspace\'s: callboard pref set [--workspace <workspace>] repos.roots ~/src' },
+  'privacy.names': { layers: ['global', 'client'], why: 'names are private to a workspace or to everyone: callboard pref set [--workspace <workspace>] privacy.names <name>,<name>' },
+  advisor: { layers: ['global', 'client', 'initiative'], why: 'the advisor briefs on every convergence of a workspace or an initiative: callboard pref set [--workspace <workspace> | --initiative <id>] advisor off' },
+  'advisor.harness': { layers: ['global', 'client'], why: "a workspace's advisors run under that workspace's profile: callboard pref set [--workspace <workspace>] advisor.harness codex" },
+  'advisor.model': { layers: ['global', 'client'], why: "a workspace's advisors all use one model: callboard pref set [--workspace <workspace>] advisor.model <model>" },
+  'advisor.max-sessions': { layers: ['global', 'client'], why: "a workspace's advisors share one memory: callboard pref set [--workspace <workspace>] advisor.max-sessions 3" },
+  'advisor.standby': { layers: ['global', 'client'], why: "standby sessions are a workspace's, ready for its next briefing or question: callboard pref set [--workspace <workspace>] advisor.standby 2" },
+  writer: { layers: ['global', 'client'], why: "a workspace has one writer, for all its docs: callboard pref set [--workspace <workspace>] writer on" },
+  'writer.harness': { layers: ['global', 'client'], why: "a workspace's writer runs under that workspace's profile: callboard pref set [--workspace <workspace>] writer.harness codex" },
+  'writer.model': { layers: ['global', 'client'], why: "a workspace's writer uses one model: callboard pref set [--workspace <workspace>] writer.model <model>" },
+  'lanes.enabled': { layers: ['client'], why: 'each workspace has its own lane: callboard pref set --workspace <workspace> lanes.enabled on' },
+  'lanes.shared': { layers: ['global'], why: 'every lane sees the shared paths; a path for one workspace goes in its lanes.paths: callboard pref set --workspace <workspace> lanes.paths <path>' },
+  'lanes.paths': { layers: ['client'], why: 'the paths only one workspace\'s lane sees: callboard pref set --workspace <workspace> lanes.paths <path>; for every lane, use lanes.shared' },
+  'lanes.env': { layers: ['client'], why: 'the variables only one workspace\'s lane gets: callboard pref set --workspace <workspace> lanes.env NAME=value' },
   'lanes.scratch': { layers: ['global'], why: 'every lane\'s scratch lies under one directory: callboard pref set lanes.scratch <dir>' },
-  'delivery.default': { layers: ['global', 'client'], why: "it is read once, when an initiative is added, so it belongs to you or a client: callboard pref set [--client <client>] delivery.default shadow; an initiative's own delivery changes with callboard delivery on|off <initiative>" },
-  'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a client, or an initiative: callboard pref set [--client <client> | --initiative <id>] briefing.depth short' },
+  'delivery.default': { layers: ['global', 'client'], why: "it is read once, when an initiative is added, so it belongs to you or a workspace: callboard pref set [--workspace <workspace>] delivery.default shadow; an initiative's own delivery changes with callboard delivery on|off <initiative>" },
+  'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a workspace, or an initiative: callboard pref set [--workspace <workspace> | --initiative <id>] briefing.depth short' },
 };
 
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
 /** delivery.default's values: an initiative added without --delivery starts delivered, or in shadow (Callboard predicts, you relay). */
 export const DELIVERY_DEFAULTS = ['on', 'shadow'] as const;
-/** The harnesses an advisor may run on; the client's binding for it gives the profile. */
+/** The harnesses an advisor may run on; the workspace's binding for it gives the profile. */
 export const ADVISOR_HARNESSES = ['codex', 'claude', 'fake'] as const;
 
 /** briefing.depth's values; the advisor's core says what each means. */
@@ -162,7 +172,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'resources.max-sessions',
-    help: "a launch waits while its client runs this many Callboard sessions (set globally, it applies to each client); none for no limit",
+    help: "a launch waits while its workspace runs this many Callboard sessions (set globally, it applies to each workspace); none for no limit",
     default: null,
     check: (v) => {
       const s = v.trim();
@@ -183,7 +193,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'resources.reserve',
-    help: "memory kept free for one client: other clients' launches wait rather than use it. Set only with --client",
+    help: "memory kept free for one workspace: other workspaces' launches wait rather than use it. Set only with --workspace",
     default: null,
     check: (v) => formatBytes(parseBytes('resources.reserve', v)).replace(' ', ''),
   },
@@ -195,7 +205,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'advisor',
-    help: "on: the client's advisor briefs you on each converged pair task before its PR body is drafted; off: the PR body is drafted without a briefing",
+    help: "on: the workspace's advisor briefs you on each converged pair task before its PR body is drafted; off: the PR body is drafted without a briefing",
     default: 'on',
     check: (v) => {
       const s = v.trim();
@@ -205,7 +215,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'advisor.harness',
-    help: "the harness the client's advisor runs on, under the client's profile for it",
+    help: "the harness the workspace's advisor runs on, under the workspace's profile for it",
     default: 'codex',
     check: (v) => {
       const s = v.trim();
@@ -215,13 +225,13 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'advisor.model',
-    help: "the model the client's advisor uses; unset, its profile's default",
+    help: "the model the workspace's advisor uses; unset, its profile's default",
     default: null,
     check: (v) => plainText('advisor.model', v, { multiline: false, limit: 100 }),
   },
   {
     key: 'advisor.max-sessions',
-    help: "how many advisor sessions a client runs at once, one per briefing or per item you ask about; they share the client's one memory",
+    help: "how many advisor sessions a workspace runs at once, one per briefing or per item you ask about; they share the workspace's one memory",
     default: String(DEFAULT_ADVISOR_SESSIONS),
     check: (v) => {
       const s = v.trim();
@@ -231,7 +241,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'advisor.standby',
-    help: "how many of a client's advisor sessions to keep started and idle, with its memory loaded, so a briefing or your question starts at once; within advisor.max-sessions, and the first ended when memory runs short",
+    help: "how many of a workspace's advisor sessions to keep started and idle, with its memory loaded, so a briefing or your question starts at once; within advisor.max-sessions, and the first ended when memory runs short",
     default: String(DEFAULT_ADVISOR_STANDBY),
     check: (v) => {
       const s = v.trim();
@@ -241,7 +251,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'writer',
-    help: "on: the client's writer keeps its docs current, turning docs ideas, drift in the repositories its tasks changed, and your requests into docs tasks it starts and follows to the PR; off: no writer runs",
+    help: "on: the workspace's writer keeps its docs current, turning docs ideas, drift in the repositories its tasks changed, and your requests into docs tasks it starts and follows to the PR; off: no writer runs",
     default: 'off',
     check: (v) => {
       const s = v.trim();
@@ -251,7 +261,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'writer.harness',
-    help: "the harness the client's writer runs on, under the client's profile for it",
+    help: "the harness the workspace's writer runs on, under the workspace's profile for it",
     default: 'codex',
     check: (v) => {
       const s = v.trim();
@@ -261,7 +271,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'writer.model',
-    help: "the model the client's writer uses; unset, its profile's default",
+    help: "the model the workspace's writer uses; unset, its profile's default",
     default: null,
     check: (v) => plainText('writer.model', v, { multiline: false, limit: 100 }),
   },
@@ -291,14 +301,14 @@ export const PREF_KEYS: readonly PrefKey[] = [
     default: null,
     check: (v) => {
       const roots = v.split(',').map((x) => x.trim()).filter(Boolean);
-      if (!roots.length) throw new Error('repos.roots is one or more directories, comma-separated, such as ~/workspace');
+      if (!roots.length) throw new Error('repos.roots is one or more directories, comma-separated, such as ~/src');
       for (const r of roots) if (!/^(~|\/)/.test(r)) throw new Error(`repos.roots: ${r} is not an absolute path or one under ~`);
       return roots.join(',');
     },
   },
   {
     key: 'lanes.enabled',
-    help: "on: the client's sessions run in a bubblewrap lane that sees only its own repositories, worktrees, profiles, and the shared paths (callboard lanes show). Set only with --client",
+    help: "on: the workspace's sessions run in a bubblewrap lane that sees only its own repositories, worktrees, profiles, and the shared paths (callboard lanes show). Set only with --workspace",
     default: 'off',
     check: (v) => {
       const s = v.trim();
@@ -314,13 +324,13 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'lanes.paths',
-    help: "paths only this client's lane sees, read-only unless one ends in :rw, such as a credential of the client's own. Set only with --client",
+    help: "paths only this workspace's lane sees, read-only unless one ends in :rw, such as a credential of the workspace's own. Set only with --workspace",
     default: null,
     check: (v) => checkLanePaths('lanes.paths', v, { rw: true }),
   },
   {
     key: 'lanes.env',
-    help: "variables only this client's lane gets, NAME=value one per line; shown by name only. Set only with --client",
+    help: "variables only this workspace's lane gets, NAME=value one per line; shown by name only. Set only with --workspace",
     default: null,
     check: (v) => checkLaneEnv(v),
   },
@@ -369,7 +379,7 @@ export function prefKey(key: string): PrefKey {
   return k;
 }
 
-/** One stored value on one layer. scope is '' for global, else the client, initiative, or repo path. */
+/** One stored value on one layer. scope is '' for global, else the workspace, initiative, or repo path. */
 export interface PrefRow {
   layer: Layer;
   scope: string;
@@ -380,12 +390,12 @@ export interface PrefRow {
 export interface Effective {
   key: string;
   value: string | null;
-  /** Where the value came from: 'default', 'global', or e.g. 'client iop'; null when unset. */
+  /** Where the value came from: 'default', 'global', or e.g. 'workspace iop'; null when unset. */
   from: string | null;
 }
 
 export function layerLabel(layer: Layer, scope: string): string {
-  return layer === 'global' ? 'global' : `${layer} ${scope}`;
+  return layer === 'global' ? 'global' : `${layerName(layer)} ${scope}`;
 }
 
 /**
@@ -438,7 +448,7 @@ const indent = (text: string, by: string) => text.split('\n').map((l) => `${by}$
  * policy is always in effect. A repository that keeps no engineering
  * journal gets no skills.journal line, so its sessions never read about one.
  */
-export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean; pair?: boolean }): string {
+export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean; pair?: boolean; branch?: string; scheduled?: unknown }): string {
   const lines: string[] = [];
   for (const work of Object.keys(SKILL_WORK) as SkillWork[]) {
     if (work === 'journal' && !repo.journal) continue;
@@ -454,6 +464,10 @@ export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean;
     lines.push(pushPolicy(eff) === 'allowed'
       ? "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Any other push you may make without asking."
       : "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Before any other push, ask the developer with callboard ask, and wait for the answer.");
+  } else if (repo.scheduled && repo.branch) {
+    // A scheduled solo run: the developer's schedule is the permission on record for the routine's own branch and PR.
+    // Whatever the push policy, a run pushes only its own branch, as its guardrails and its Scheduled run section say.
+    lines.push(`- The developer's schedule lets this run push ${repo.branch}, never with force, and open its pull request from it, without asking. Push no other branch.`);
   } else {
     lines.push(pushPolicy(eff) === 'allowed'
       ? '- You may push without asking the developer first.'

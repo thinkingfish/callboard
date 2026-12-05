@@ -122,7 +122,7 @@ test('a delegate acts only where a delegation covers it, and never on what stays
 
   // Never delegable, whatever the delegation names.
   for (const argv of [['delivery', 'on', 'demo'], ['answer', 'Q1', 'yes'], ['answered', 'Q1'], ['verdict', two, '1', 'converged'],
-    ['client', 'set', 'acme', '--fake', e.dir], ['pref', 'set', 'notes', 'x'], ['delegate', 'add', 'claude-lead', '--what', 'ready', '--client', 'acme']]) {
+    ['workspace', 'set', 'acme', '--fake', e.dir], ['pref', 'set', 'notes', 'x'], ['delegate', 'add', 'claude-lead', '--what', 'ready', '--workspace', 'acme']]) {
     const r = e.cbRaw({}, ...argv, '--as', 'claude-lead');
     assert.equal(r.status, 2, `${argv.join(' ')}: ${r.out}`);
     assert.match(r.out, /stays the developer's; no delegation covers it, whatever kinds it names/, argv.join(' '));
@@ -164,33 +164,33 @@ test('a delegate acts only where a delegation covers it, and never on what stays
   assert.match(e.cbRaw({}, 'plan', next, '--as', 'claude-lead').out, /claude-lead holds no ready delegation for demo\.3/);
 });
 
-test('delegate list --client shows only that client\'s delegations, and a delegation must name a client', (t) => {
+test('delegate list --workspace shows only that workspace\'s delegations, and a delegation must name a workspace', (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'beta', '--fake', e.profile('beta'));
-  e.cb('initiative', 'add', 'other', '--client', 'beta', '--name', 'Initiative other');
+  e.cb('workspace', 'set', 'beta', '--fake', e.profile('beta'));
+  e.cb('initiative', 'add', 'other', '--workspace', 'beta', '--name', 'Initiative other');
   e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--initiative', 'demo');
-  e.cb('delegate', 'add', 'beta-lead', '--what', 'ready,cleanup', '--client', 'beta');
+  e.cb('delegate', 'add', 'beta-lead', '--what', 'ready,cleanup', '--workspace', 'beta');
 
   const full = e.cb('delegate', 'list');
   assert.match(full, /claude-lead {2}initiative demo: converged/);
-  assert.match(full, /beta-lead {2}client beta: ready, cleanup/);
-  const scoped = e.cb('delegate', 'list', '--client', 'beta');
-  assert.match(scoped, /beta-lead {2}client beta: ready, cleanup/);
+  assert.match(full, /beta-lead {2}workspace beta: ready, cleanup/);
+  const scoped = e.cb('delegate', 'list', '--workspace', 'beta');
+  assert.match(scoped, /beta-lead {2}workspace beta: ready, cleanup/);
   assert.doesNotMatch(scoped, /claude-lead|demo/);
-  assert.match(e.cb('delegate', 'list', '--client', 'acme'), /claude-lead/);
+  assert.match(e.cb('delegate', 'list', '--workspace', 'acme'), /claude-lead/);
 
-  assert.match(e.cbRaw({}, 'delegate', 'add', 'x', '--what', 'converged').out, /name what it covers: --client C, --initiative I, or --repo PATH/);
-  assert.match(e.cbRaw({}, 'delegate', 'add', 'x', '--what', 'everything', '--client', 'acme').out, /unknown kind everything; the kinds are converged, ready, own-holds, cleanup/);
+  assert.match(e.cbRaw({}, 'delegate', 'add', 'x', '--what', 'converged').out, /name what it covers: --workspace W, --initiative I, or --repo PATH/);
+  assert.match(e.cbRaw({}, 'delegate', 'add', 'x', '--what', 'everything', '--workspace', 'acme').out, /unknown kind everything; the kinds are converged, ready, own-holds, cleanup/);
   // The repo holds work of acme only, so --repo names acme.
-  assert.match(e.cb('delegate', 'add', 'repo-lead', '--what', 'converged', '--repo', e.repo), /repo-lead now handles converged for repository .* \(client acme\)/);
+  assert.match(e.cb('delegate', 'add', 'repo-lead', '--what', 'converged', '--repo', e.repo), /repo-lead now handles converged for repository .* \(workspace acme\)/);
 });
 
-test('from a session Callboard launched, a developer action runs only under its own agent name\'s delegation, within its client', (t) => {
+test('from a session Callboard launched, a developer action runs only under its own agent name\'s delegation, within its workspace', (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'beta', '--fake', e.profile('beta'));
-  e.cb('initiative', 'add', 'other', '--client', 'beta', '--name', 'Initiative other', '--repo', e.repo);
+  e.cb('workspace', 'set', 'beta', '--fake', e.profile('beta'));
+  e.cb('initiative', 'add', 'other', '--workspace', 'beta', '--name', 'Initiative other', '--repo', e.repo);
   const two = addTask(e, 'demo', 'feat/two');
   const three = addTask(e, 'demo', 'feat/three');
   const theirs = addTask(e, 'other', 'feat/beta');
@@ -203,7 +203,7 @@ test('from a session Callboard launched, a developer action runs only under its 
 
   e.cb('delegate', 'add', 'rev-demo', '--what', 'converged', '--initiative', 'demo');
   // The same name holds a delegation in beta too; from an acme session it still reaches only acme.
-  e.cb('delegate', 'add', 'rev-demo', '--what', 'converged', '--client', 'beta');
+  e.cb('delegate', 'add', 'rev-demo', '--what', 'converged', '--workspace', 'beta');
   r = e.cbRaw(env, 'ack', three);
   assert.equal(r.status, 0, r.out);
   assert.match(e.cb('log', three), /by rev-demo under delegation \(converged\)/);
@@ -217,19 +217,19 @@ test('from a session Callboard launched, a developer action runs only under its 
   assert.match(r.out, /turning delivery on or off stays the developer's/);
   assert.equal(rows(e, `SELECT 1 FROM acks WHERE task_id = '${theirs}'`).length, 0);
   // Delegations are the developer's to set and to list, even for a session that holds one.
-  for (const argv of [['delegate', 'list'], ['delegate', 'list', '--client', 'acme'], ['delegate', 'rm', 'rev-demo']]) {
+  for (const argv of [['delegate', 'list'], ['delegate', 'list', '--workspace', 'acme'], ['delegate', 'rm', 'rev-demo']]) {
     r = e.cbRaw(env, ...argv);
     assert.equal(r.status, 2, `${argv.join(' ')}: ${r.out}`);
-    assert.doesNotMatch(r.out, /client beta|rev-demo {2}/, argv.join(' '));
+    assert.doesNotMatch(r.out, /workspace beta|rev-demo {2}/, argv.join(' '));
   }
   assert.equal(rows(e, "SELECT 1 FROM delegations WHERE agent = 'rev-demo'").length, 2);
 });
 
-test('a tests delegate moves a covered task\'s next test run to the head of the queue; the developer moves any; a session reads only its own client\'s runs', (t) => {
+test('a tests delegate moves a covered task\'s next test run to the head of the queue; the developer moves any; a session reads only its own workspace\'s runs', (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  e.cb('client', 'set', 'beta', '--fake', e.profile('beta'));
-  e.cb('initiative', 'add', 'other', '--client', 'beta', '--name', 'Initiative other', '--repo', e.repo);
+  e.cb('workspace', 'set', 'beta', '--fake', e.profile('beta'));
+  e.cb('initiative', 'add', 'other', '--workspace', 'beta', '--name', 'Initiative other', '--repo', e.repo);
   const mine = addTask(e, 'demo', 'feat/two', false);
   const theirs = addTask(e, 'other', 'feat/beta', false);
   // Each task's sessions in a worktree of its own: a directory several tasks share belongs to the latest open one.
@@ -250,11 +250,11 @@ test('a tests delegate moves a covered task\'s next test run to the head of the 
   assert.ok(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'delegated'").some((r) => /tests first demo\.2 by claude-lead under delegation \(tests\)/.test(r.detail)));
   assert.match(e.cb('tests', 'first', mine, '--undo'), /demo\.2's runs go back to their places by arrival/);
 
-  // From a session Callboard launched for demo.2: its own client's runs; another's is refused, and moving one is not its own to do.
+  // From a session Callboard launched for demo.2: its own workspace's runs; another's is refused, and moving one is not its own to do.
   const env = { CALLBOARD_PARTICIPANT: `${mine}.author`, CALLBOARD_TASK: mine, CALLBOARD_LAUNCH: '1' };
   const own = e.cbRaw(env, 'tests');
   assert.equal(own.status, 0, own.out);
-  assert.doesNotMatch(own.out, /other\.1/, "another client's task is not named");
-  assert.notEqual(e.cbRaw(env, 'tests', '--client', 'beta').status, 0);
+  assert.doesNotMatch(own.out, /other\.1/, "another workspace's task is not named");
+  assert.notEqual(e.cbRaw(env, 'tests', '--workspace', 'beta').status, 0);
   assert.notEqual(e.cbRaw(env, 'tests', 'first', mine).status, 0, "moving a run is the developer's, or a delegate's");
 });

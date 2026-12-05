@@ -117,7 +117,7 @@ test('the gate holds a launch below each threshold, names the preference, and ne
   assert.equal(launchGate(db, task, mem(3 * GiB, 1)).ok, true);
   setPref(db, { layer: 'global', scope: '' }, 'resources.max-sessions', '1');
   assert.equal(launchGate(db, task, mem(8 * GiB, 1)).ok, true, 'no session runs yet');
-  // Another client's session does not count toward this client's limit.
+  // Another workspace's session does not count toward this workspace's limit.
   run(db, "INSERT INTO clients (name) VALUES ('other')");
   run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('o', 'O', 'other', ?)", now());
   run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('o.1', 'o', '/o', 'b', ?)", now());
@@ -125,25 +125,25 @@ test('the gate holds a launch below each threshold, names the preference, and ne
   assert.equal(launchGate(db, task, mem(8 * GiB, 1)).ok, true);
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref) VALUES ('i.1.author', 'i.1', 'author', 'fake', '/w', 'a', 'running', 'ref')");
   const full = launchGate(db, task, mem(8 * GiB, 1));
-  assert.deepEqual(full.reasons, ['1 session of client acme is running, the limit set by resources.max-sessions']);
-  // The client's advisor sessions are counted apart: they do not fill the limit, and the limit does not hold their launch; memory still does.
+  assert.deepEqual(full.reasons, ['1 session of workspace acme is running, the limit set by resources.max-sessions']);
+  // The workspace's advisor sessions are counted apart: they do not fill the limit, and the limit does not hold their launch; memory still does.
   run(db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', ?)", now());
   run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('advisor-acme', 'advisor-acme', '/h', 'advisor', ?)", now());
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref) VALUES ('advisor-acme.advisor', 'advisor-acme', 'advisor', 'fake', '/h', 'v', 'running', 'ref3')");
   assert.equal(sessionCount(db, 'acme'), 1);
   assert.equal(sessionCount(db, 'acme', { advisors: 'only' }), 1);
   assert.equal(sessionCount(db, 'acme', { advisors: 'too' }), 2);
-  assert.deepEqual(launchGate(db, task, mem(8 * GiB, 1)).reasons, ['1 session of client acme is running, the limit set by resources.max-sessions']);
+  assert.deepEqual(launchGate(db, task, mem(8 * GiB, 1)).reasons, ['1 session of workspace acme is running, the limit set by resources.max-sessions']);
   const advisorTask = q.task(db, 'advisor-acme')!;
   assert.equal(launchGate(db, advisorTask, mem(8 * GiB, 1)).ok, true, "resources.max-sessions does not hold an advisor's launch");
   assert.deepEqual(launchGate(db, advisorTask, mem(1 * GiB, 1)).keys, ['resources.min-available'], 'memory still does');
 
-  // Memory another client reserved is left free; the reason names no client.
+  // Memory another workspace reserved is left free; the reason names no workspace.
   setPref(db, { layer: 'global', scope: '' }, 'resources.max-sessions', '9');
   setPref(db, { layer: 'client', scope: 'other' }, 'resources.reserve', '6GiB');
   const reserved = launchGate(db, task, mem(7 * GiB, 1));
   assert.deepEqual(reserved.keys, ['resources.reserve']);
   assert.equal(reserved.reasons[0], '7 GiB of memory is available, and a launch here must leave 8 GiB free: the 2 GiB threshold (resources.min-available) and memory reserved for other work');
-  assert.equal(launchGate(db, q.task(db, 'o.1')!, mem(7 * GiB, 1)).ok, true, "a client's own reserve never holds its own launch");
-  assert.throws(() => setPref(db, { layer: 'global', scope: '' }, 'resources.reserve', '1GiB'), /set only on a client layer/);
+  assert.equal(launchGate(db, q.task(db, 'o.1')!, mem(7 * GiB, 1)).ok, true, "a workspace's own reserve never holds its own launch");
+  assert.throws(() => setPref(db, { layer: 'global', scope: '' }, 'resources.reserve', '1GiB'), /set only on a workspace layer/);
 });

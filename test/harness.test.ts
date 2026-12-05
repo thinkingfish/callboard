@@ -10,7 +10,7 @@ import { tempDir } from './helpers.ts';
 
 test('Claude default profile is selected by leaving CLAUDE_CONFIG_DIR unset', () => {
   assert.deepEqual(profileSelection('claude', join(homedir(), '.claude')).env, {});
-  assert.deepEqual(profileSelection('claude', '/p/claude-client').env, { CLAUDE_CONFIG_DIR: '/p/claude-client' });
+  assert.deepEqual(profileSelection('claude', '/p/claude-workspace').env, { CLAUDE_CONFIG_DIR: '/p/claude-workspace' });
   assert.deepEqual(profileSelection('codex', join(homedir(), '.codex')).env, { CODEX_HOME: join(homedir(), '.codex') });
 });
 

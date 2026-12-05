@@ -39,7 +39,7 @@ test('a private name is found in added lines, new paths, commit messages, and fi
   assert.equal(placesSummary([{ place: 'a:1', name: 'x' }, { place: 'a:1', name: 'y' }, { place: 'b:2', name: 'x' }, { place: 'c:3', name: 'x' }, { place: 'd:4', name: 'x' }]), 'a:1, b:2, c:3, and 1 more place');
 });
 
-test('privacy.names takes a comma or line separated list, belongs to the global or client layer, and is shown only unscoped', () => {
+test('privacy.names takes a comma or line separated list, belongs to the global or workspace layer, and is shown only unscoped', () => {
   const check = (v: string) => prefKey('privacy.names').check(v);
   assert.equal(check(' Zanzibar, Atlantis ,\nZanzibar'), 'Zanzibar\nAtlantis');
   assert.throws(() => check(' , '), /at least one name/);
@@ -47,7 +47,7 @@ test('privacy.names takes a comma or line separated list, belongs to the global 
   assert.equal(maskedValue('privacy.names', 'Zanzibar\nAtlantis'), '2 names (shown only in callboard pref show with no scope)');
   assert.equal(maskedValue('notes', 'hi'), 'hi');
   const db = openDb(':memory:');
-  assert.throws(() => setPref(db, { layer: 'repo', scope: '/r' }, 'privacy.names', 'Zanzibar'), /set only on a global or client layer/);
+  assert.throws(() => setPref(db, { layer: 'repo', scope: '/r' }, 'privacy.names', 'Zanzibar'), /set only on a global or workspace layer/);
   setPref(db, { layer: 'client', scope: 'iop' }, 'privacy.names', 'Zanzibar');
   const events = all<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'pref-set'");
   assert.doesNotMatch(events.map((e) => e.detail).join('\n'), /Zanzibar/);
@@ -102,14 +102,14 @@ test('each prompt names the next command, and none asks the author to push or op
   assert.match(body, /^\[callboard handoff H9\]\nYour review converged: codex-reviewer signed round 4 on feat\/x \(commit c0ffee\) with verdict converged\. No PR is open yet\.\n/);
   assert.match(body, /callboard ask --task cb\.27 --kind pr-body --title "<the PR title>" --file \/w\/pr-bodies\/feat-x\.md "PR body for feat\/x is ready for your approval\. Approving it lets Callboard push feat\/x, open the PR with this title and body exactly/);
   assert.match(body, /Do not push, and do not open the PR: once the developer approves, Callboard does both/);
-  assert.match(body, /name no client the work is for that you saw in your brief, your task, or the review thread/);
-  // The check covers the listed names; the author is not sent looking for a list it cannot read (callboard client list is the developer's).
+  assert.match(body, /name no workspace the work is for that you saw in your brief, your task, or the review thread/);
+  // The check covers the listed names; the author is not sent looking for a list it cannot read (callboard workspace list is the developer's).
   assert.match(body, /That check already covers every name the developer marked private\./);
-  assert.match(body, /You cannot list clients, and you need no list: do not look for one, only remove names you saw\./);
+  assert.match(body, /You cannot list workspaces, and you need no list: do not look for one, only remove names you saw\./);
   const approved = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it', body: '/h/documents/Q5/v1-agent.md', approved: true });
   const comment = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'shorter, please', body: '/h/documents/Q5/v1-agent.md' });
   for (const prompt of [body, approved, comment]) {
-    assert.doesNotMatch(prompt, /callboard client|client list|list of clients|which names count/);
+    assert.doesNotMatch(prompt, /callboard workspace|workspace list|list of workspaces|which names count/);
     assert.doesNotMatch(prompt, /git push|gh pr create|gh pr edit|callboard pr --task/, 'Callboard pushes and opens the PR');
   }
   const allowed = { ...t, prefs: resolvePrefs([{ layer: 'global', scope: '', key: 'push.policy', value: 'allowed' }, { layer: 'global', scope: '', key: 'skills.pr-body', value: 'my-pr' }]) };

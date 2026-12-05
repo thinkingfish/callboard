@@ -31,9 +31,9 @@ test("memory reads by kind, each note with its number, and those resting on the 
   assert.match(renderMemory([]), /^No notes yet/);
   assert.equal(renderMemory([{ id: 2, kind: 'asks', topic: 'x', text: 'Y.', source: 'developer' }]), "What the developer asks first:\n- N2 [x] Y. (the developer's own words)");
   assert.equal(renderMemory([
-    { id: 3, kind: 'project', topic: 'lanes', text: 'Each client is a lane.' },
+    { id: 3, kind: 'project', topic: 'lanes', text: 'Each workspace is a lane.' },
     { id: 1, kind: 'understands', topic: 'tmux', text: 'Knows the adapter\nwell.' },
-  ]), "What the developer understands:\n- N1 [tmux] Knows the adapter well.\nThe project:\n- N3 [lanes] Each client is a lane.");
+  ]), "What the developer understands:\n- N1 [tmux] Knows the adapter well.\nThe project:\n- N3 [lanes] Each workspace is a lane.");
 });
 
 const k: CaseCtx = {
@@ -44,7 +44,7 @@ const k: CaseCtx = {
 
 test("the advisor's briefing: its role, its notes, the case, how to ask, the fixed sections with source labels, then memory and stop", () => {
   const b = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [{ id: 2, kind: 'asks', topic: 'tests', text: 'Asks what ran.' }], case: k });
-  assert.match(b, /^You are the advisor for client acme in Callboard\. You are briefing the developer on Callboard task demo\.4 \("Retry budget"\) in initiative Demo/);
+  assert.match(b, /^You are the advisor for workspace acme in Callboard\. You are briefing the developer on Callboard task demo\.4 \("Retry budget"\) in initiative Demo/);
   assert.match(b, /Branch: feat\/retry \(base main\)\. Your worktree: \/r\/\.callboard-worktrees\/feat-retry-advisor, a detached checkout of the converged commit abc123 \(round 5\)\./);
   assert.match(b, /claude-author wrote it and codex-reviewer reviewed it; you are neither/);
   assert.match(b, /- N2 \[tests\] Asks what ran\./);
@@ -56,7 +56,7 @@ test("the advisor's briefing: its role, its notes, the case, how to ask, the fix
   assert.match(b, /callboard advisor propose --task demo\.4 --kind <kind>/);
   assert.match(b, /callboard advisor propose --task demo\.4 --forget N<n>/);
   assert.match(b, /add --developer "<their words, quoted>": their word wins over any advisor's inference\. Never use it for what you inferred\./);
-  assert.match(b, /You do not change them yourself: you propose a change, and the client's memory-maker, the one session that writes them, settles each proposal/);
+  assert.match(b, /You do not change them yourself: you propose a change, and the workspace's memory-maker, the one session that writes them, settles each proposal/);
   assert.doesNotMatch(b, /advisor remember|--over/);
   assert.match(b, /Never run callboard ask, submit, done, derive, or idea/);
   assert.ok(b.indexOf('briefing submit') < b.indexOf('advisor propose'), 'proposals after the briefing');
@@ -86,7 +86,7 @@ test('a standby session is handed its case: the briefing without its role again,
 
 test("the memory-maker settles proposals in order, and reads each with who made it, why, and how the note reads now", () => {
   const start = memoryMakerStart({ client: 'acme', agentName: 'codex-memory-maker', worktree: '/h/advisors/acme' });
-  assert.match(start, /^You are the memory-maker for the advisor of client acme in Callboard: the one session that writes the advisor's memory\./);
+  assert.match(start, /^You are the memory-maker for the advisor of workspace acme in Callboard: the one session that writes the advisor's memory\./);
   assert.match(start, /The developer's word wins\./);
   assert.match(start, /callboard advisor remember --for P<n>\[,P<n>\.\.\.\] --kind <kind>/);
   assert.match(start, /callboard advisor decline P<n> --because "<why>"/);
@@ -97,7 +97,7 @@ test("the memory-maker settles proposals in order, and reads each with who made 
     { ...view, id: 4, action: 'change', noteId: 1, because: 'they said so', source: 'developer', words: 'I care which tests ran', by: 'codex-advisor-2', noteNow: 'asks [tests] Asks which tests ran.', changedSince: true, again: true },
     { ...view, id: 5, action: 'remove', noteId: 2, because: 'stale', source: 'advisor', by: 'codex-advisor' },
   ] });
-  assert.match(batch, /^\[callboard handoff H21\]\nProposals for the memory of client acme, in order: P3 to P5\./);
+  assert.match(batch, /^\[callboard handoff H21\]\nProposals for the memory of workspace acme, in order: P3 to P5\./);
   assert.match(batch, /- N1 \[tests\] Asks which tests ran\. \(the developer's own words\)/);
   assert.match(batch, /- P3, from codex-advisor's own inference, writing briefing B2 on demo\.4: add asks \[tests\] Asks what ran\. Because: the briefing on demo\.4\n/);
   assert.match(batch, /- P4 \(again: not settled last time\), from the developer's own words, "I care which tests ran", via codex-advisor-2: change N1 to asks \[tests\] Asks what ran\. \(N1 changed after it was proposed; it now reads: asks \[tests\] Asks which tests ran\.\)\. Because: they said so\n/);
@@ -112,8 +112,8 @@ test("the advisor's question reaches the author with its section, and the answer
   const qp = advisorQuestionPrompt({ id: 7, qid: 3, taskId: 'demo.4', advisor: 'codex-advisor', for: { section: 'judgment' }, question: 'Why three?' });
   assert.match(qp, /^\[callboard handoff H7\]\nThe developer's advisor, codex-advisor, .* \(question A3, for the briefing's section "Judgment calls"\):\nWhy three\?\n/);
   assert.match(qp, /callboard advisor answer --task demo\.4 --question A3 "<answer>"/);
-  const ap = advisorAnswerPrompt({ id: 8, qid: 3, taskId: 'demo.4', author: 'claude-author', question: 'Why three?', answer: 'Old client.', for: { section: 'judgment' } });
-  assert.match(ap, /^\[callboard handoff H8\]\nclaude-author, the author of task demo\.4, answered your question A3\.\nQuestion: Why three\?\nAnswer: Old client\.\nIt is the author's report \(\[author\]\) unless you check it\. Continue the briefing\.$/);
+  const ap = advisorAnswerPrompt({ id: 8, qid: 3, taskId: 'demo.4', author: 'claude-author', question: 'Why three?', answer: 'Old workspace.', for: { section: 'judgment' } });
+  assert.match(ap, /^\[callboard handoff H8\]\nclaude-author, the author of task demo\.4, answered your question A3\.\nQuestion: Why three\?\nAnswer: Old workspace\.\nIt is the author's report \(\[author\]\) unless you check it\. Continue the briefing\.$/);
   // Asked for the developer's question, or for the check: the author is told which, and the advisor where to go on.
   assert.match(advisorQuestionPrompt({ id: 7, qid: 4, taskId: 'demo.4', advisor: 'codex-advisor', for: { consult: 2 }, question: 'Why?' }),
     /codex-advisor, is answering a question the developer asked about task demo\.4 \(C2\), and asks you \(question A4\):\nWhy\?/);
@@ -217,7 +217,7 @@ test("a session for the developer's questions starts with the item, its task's c
   assert.match(b, /The developer is reading the PR body of question Q7 on task demo\.4 in the console/);
   assert.match(b, /It belongs to Callboard task demo\.4 \("Retry budget"\)/);
   assert.match(b, /\/h\/cases\/demo\.4\/thread\.md/);
-  assert.match(b, /every advisor session of client acme reads/);
+  assert.match(b, /every advisor session of workspace acme reads/);
   assert.match(b, /callboard advisor propose --task demo\.4/);
   assert.match(b, /Reply only with the word ready\.$/);
   const idea = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: '/h/advisors/acme', memory: [], case: null, conversation: { item: 'idea:I2', caseOf: null } });
@@ -232,11 +232,11 @@ test("the briefing's depth follows what the developer knows, from the default br
   assert.match(b, /The depths: short \(.*\); normal \(.*\); deep \(.*\)\. They can always ask you for more in the console\./);
   // What case.md says the developer knows: the default and where it is set, their answers, when they last looked, earlier briefings, related notes.
   const knows: Knows = {
-    depth: 'deep', depthFrom: 'set for client acme', answered: 2, open: 1, added: '3 days ago', lastLooked: { ago: '2 hours ago', what: 'answered Q7' },
+    depth: 'deep', depthFrom: 'set for workspace acme', answered: 2, open: 1, added: '3 days ago', lastLooked: { ago: '2 hours ago', what: 'answered Q7' },
     earlier: [{ round: 3, ago: 'yesterday', read: true, docs: false }], related: [{ task: 'demo.2', title: 'Lanes', notes: [4, 6] }],
   };
   assert.deepEqual(knowsLines(knows), [
-    'Your default depth: deep (briefing.depth, set for client acme): each section in full, with each concept behind the change explained from the code and its key paths walked through.',
+    'Your default depth: deep (briefing.depth, set for workspace acme): each section in full, with each concept behind the change explained from the code and its key paths walked through.',
     'Their questions on this task: 2 answered, 1 still open; the brief and the answers are above.',
     'They last looked at this task 2 hours ago: answered Q7. It was added 3 days ago.',
     'You briefed them on this task before: round 3, yesterday, read. Brief what changed since.',

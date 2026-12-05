@@ -1,8 +1,8 @@
 // The console's repository search: every repository Callboard knows (the
 // repos table and every task's repository) and the git repositories under
 // the developer's roots (the repos.roots preference), matched by name and
-// path. Under --client it keeps to that client: a repository another
-// client's initiatives use is left out entirely.
+// path. Under --workspace it keeps to that workspace: a repository another
+// workspace's initiatives use is left out entirely.
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { DB } from './db.ts';
@@ -14,7 +14,7 @@ import { valueOf } from './core/prefs.ts';
 export interface RepoHit {
   path: string;
   name: string;
-  /** The initiatives that use it, with each one's client; archived ones are marked. */
+  /** The initiatives that use it, with each one's workspace; archived ones are marked. */
   initiatives: { id: string; client: string; active: boolean }[];
   /** Callboard knows it (an initiative or a task uses it), rather than only finding it under a root. */
   known: boolean;
@@ -28,7 +28,7 @@ const real = (p: string): string => {
   }
 };
 
-/** The roots in effect: the client's repos.roots, else the global one. */
+/** The roots in effect: the workspace's repos.roots, else the global one. */
 export function rootsFor(db: DB, client?: string): string[] {
   const v = valueOf(prefsFor(db, client ? { client } : {}), 'repos.roots');
   return v ? v.split(',').map((r) => expandHome(r.trim())).filter(Boolean) : [];
@@ -76,7 +76,7 @@ function knownRepos(db: DB): Map<string, RepoHit> {
   return out;
 }
 
-/** Whether the console under this client may show the repository: never one another client's initiatives use. */
+/** Whether the console under this workspace may show the repository: never one another workspace's initiatives use. */
 export function repoInScope(hit: Pick<RepoHit, 'initiatives'>, client?: string): boolean {
   return !client || hit.initiatives.every((i) => i.client === client);
 }

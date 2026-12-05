@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { AUTHOR_STD, rows, setup } from './helpers.ts';
 
 
-test('contexts stay visible after a session disappears; a same-named session gets no client handoff', async (t) => {
+test('contexts stay visible after a session disappears; a same-named session gets no workspace handoff', async (t) => {
   const e = setup(t);
   const reviewerAsks = [{ match: 'Review request', do: [{ ask: 'Which retry budget does the client want?' }] }];
   const own = e.profile('own', { author: AUTHOR_STD, reviewer: reviewerAsks });
@@ -12,8 +12,8 @@ test('contexts stay visible after a session disappears; a same-named session get
   const bolt = e.profile('bolt', { author: AUTHOR_STD, reviewer: reviewerAsks });
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   for (const [client, prof] of [['own', own], ['acme', acme], ['bolt', bolt]] as const) {
-    e.cb('client', 'set', client, '--fake', prof);
-    e.cb('initiative', 'add', client, '--client', client, '--name', `Work for ${client}`, '--goal', `Goal ${client}`, '--repo', e.repo);
+    e.cb('workspace', 'set', client, '--fake', prof);
+    e.cb('initiative', 'add', client, '--workspace', client, '--name', `Work for ${client}`, '--goal', `Goal ${client}`, '--repo', e.repo);
     e.cb('task', 'add', client, '--repo', e.repo, '--branch', `feat/${client}`);
     e.cb('plan', `${client}.1`, '--template', 'fakepair');
     e.cb('delivery', 'on', client);
@@ -29,7 +29,7 @@ test('contexts stay visible after a session disappears; a same-named session get
   for (const s of acmeSessions) e.tmux('kill-session', '-t', `=${s}`);
   const r = e.cbRaw({ CLAUDE_CONFIG_DIR: own, CODEX_HOME: own, FAKE_PROFILE: own }, 'tick');
   assert.equal(r.status, 0);
-  const after = e.cb('status', '--client', 'acme');
+  const after = e.cb('status', '--workspace', 'acme');
   assert.match(after, /offline\/exited, seen \d+s ago/);
   assert.match(e.cb('attention'), /\[decision\][^\n]*acme\.1/);
 

@@ -13,7 +13,7 @@ import { all, one, run, q, type ParticipantRow } from '../src/store.ts';
 import { deliverable, describePrediction, eventState, ingestSpool, releaseHold, taskSnapshot, tick, typedHold, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
-import { TEST_CLOCK, nowMs } from '../src/clock.ts';
+import { nowMs, sleepSync } from '../src/clock.ts';
 import { briefing, speakersSection, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 import { DOCS_SKILLS, resolveSkills } from '../src/core/docs.ts';
@@ -22,7 +22,7 @@ import { checkDelegated, holdCausedBy, isYours } from '../src/delegate.ts';
 import { attention, idleTurns } from '../src/view.ts';
 import { awaitSay, promptsOf, say, sayRefusal, sayText, unsignalledStop } from '../src/speakers.ts';
 import { type Procs, backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
-import { tempDir, type Cleanup } from './helpers.ts';
+import { frozenClock, tempDir, type Cleanup } from './helpers.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
 
@@ -60,13 +60,14 @@ test('every briefing says who is talking: Callboard, a delegate, or the develope
 
 // ---------------------------------------------------------------- a world
 
-interface World { c: Ctx; db: DB; sent: string[]; screen: { raw: string }; off: { ms: number; file: string } }
+interface World { c: Ctx; db: DB; sent: string[]; screen: { raw: string }; clock: { advance: (ms: number) => void } }
 
 /**
  * A delivery-on task whose author is a confirmed Codex session (Codex's
  * notify reports a turn's prompts when it ends, which is also when the
  * session turns idle), its reviewer external, and claude-lead delegated
- * own-holds for the initiative. minutes() moves the test clock.
+ * own-holds for the initiative. The test clock is frozen, so a duration
+ * reads exactly the minutes() that moved it.
  */
 function world(tc: Cleanup): World {
   const home = tempDir(tc);
@@ -74,10 +75,7 @@ function world(tc: Cleanup): World {
   process.env['TMPDIR'] = home;
   for (const k of ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH']) delete process.env[k];
   // A test clock shared with the hooks, which run as processes of their own.
-  const off = { ms: 0, file: join(home, 'clock') };
-  writeFileSync(off.file, '0');
-  process.env[TEST_CLOCK] = off.file;
-  tc.after(() => { delete process.env[TEST_CLOCK]; });
+  const clock = frozenClock(tc, home);
   const repo = join(home, 'repo');
   mkdirSync(repo);
   const db = openDb(join(home, 'callboard.db'));
@@ -105,20 +103,22 @@ function world(tc: Cleanup): World {
     readCommand: (ref: string) => `tmux capture-pane -p -J -S -80 -t '=${ref}:'`,
     sessions: () => new Map(),
   } as unknown as TmuxAdapter;
-  return { c: { db, adapter, out: () => {} }, db, sent, screen, off };
+  return { c: { db, adapter, out: () => {} }, db, sent, screen, clock };
 }
 
-/** Codex's notify for a turn that ended, through the real hook command. */
+/**
+ * Codex's notify for a turn that ended, through the real hook command, a
+ * second after whatever came before it, as a real turn ends: on the frozen
+ * clock, the wait moves the clock on by that second.
+ */
 function turnEnds(inputMessages: string[]): void {
+  sleepSync(1000);
   const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'thread-1', 'input-messages': inputMessages })], { env: process.env });
   assert.equal(r.status, 0);
 }
 
 const author = (db: DB) => q.participant(db, 'demo.1.author')!;
-const minutes = (w: World, n: number) => {
-  w.off.ms += n * 60_000;
-  writeFileSync(w.off.file, String(w.off.ms));
-};
+const minutes = (w: World, n: number) => w.clock.advance(n * 60_000);
 const stopped = (w: World) => attention(w.c).filter((i) => i.kind === 'stopped');
 const BRIEFING = '[callboard launch L1]\nYou are the author on Callboard task demo.1 ...';
 

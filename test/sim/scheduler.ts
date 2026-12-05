@@ -49,7 +49,18 @@ export interface RunConfig {
   maxEvents: number;
   /** Fair events after that, at most. */
   fairEvents: number;
+  /**
+   * A daily schedule beside the pair task, never drawn from a seed: its runs
+   * queue at each due time and wait for the developer, who closes them
+   * sooner or later, and pauses and resumes it; the clock also jumps half a
+   * day at a time, so due times come and go while runs are open.
+   */
+  schedule?: boolean;
 }
+
+/** The sim's schedule: daily, ten minutes after the run starts (17:00 UTC). */
+export const SIM_SCHEDULE = 'nightly';
+const HALF_DAY = 12 * 3600_000;
 
 /** A run's configuration, drawn from its seed: harnesses, misbehavior, and how the developer behaves. */
 export function configFor(seed: number): RunConfig {
@@ -224,9 +235,9 @@ class SimGh {
 }
 
 /**
- * The sessions that act: the task's author and reviewer; its client's
+ * The sessions that act: the task's author and reviewer; its workspace's
  * advisor pool, whose sessions brief once the task converges (in the slot a
- * briefing started, or one on standby); and the client's memory-maker,
+ * briefing started, or one on standby); and the workspace's memory-maker,
  * which writes the advisors' proposals into the memory.
  */
 type Who = Role | 'advisor' | 'advisor-2' | 'advisor-3' | 'memory';
@@ -501,6 +512,7 @@ export class World implements RuntimeHost, ActorHost {
   choices(): { w: number; x: Ev }[] {
     const out: { w: number; x: Ev }[] = [{ w: this.quietTick ? 0 : 3, x: { k: 'tick' } }];
     out.push({ w: 0.4, x: { k: 'jump', ms: this.sched.pick([1000, 5000, 30_000, 61_000, 300_000]) } });
+    if (this.cfg.schedule) out.push({ w: 1, x: { k: 'jump', ms: HALF_DAY } });
     out.push(...this.concurrentChoices());
     for (const c of devChoices(this, false)) out.push({ w: c.w, x: { k: 'dev', a: c.x } });
     return out;
@@ -693,12 +705,12 @@ function stallWhy(w: World): string {
   return (held.length ? `; ${held.map((h) => `H${h.id} ${h.kind} ${h.status}${h.hold_reason ? ` (${h.hold_reason})` : ''}`).join('; ')}` : '') + crashed;
 }
 
-/** The developer's setup, through the CLI: client, initiative, task, template, plan, delivery, start. */
+/** The developer's setup, through the CLI: workspace, initiative, task, template, plan, delivery, start. */
 function setUp(w: World): void {
   const p = w.paths;
   const cmds = [
-    ['client', 'set', 'acme', '--claude', p.profiles.claude, '--codex', p.profiles.codex],
-    ['initiative', 'add', 'demo', '--client', 'acme', '--name', 'Demo', '--goal', 'Ship the demo', '--repo', p.repo],
+    ['workspace', 'set', 'acme', '--claude', p.profiles.claude, '--codex', p.profiles.codex],
+    ['initiative', 'add', 'demo', '--workspace', 'acme', '--name', 'Demo', '--goal', 'Ship the demo', '--repo', p.repo],
     ['task', 'add', 'demo', '--repo', p.repo, '--branch', 'feat/demo', '--title', 'Demo task', '--brief', 'Write the draft.'],
     ['template', 'set', 'simpair', '--author', w.cfg.author.harness, '--reviewer', w.cfg.reviewer.harness],
     ['plan', w.taskId, '--template', 'simpair'],
@@ -710,10 +722,16 @@ function setUp(w: World): void {
     writeFileSync(join(p.ghDir, 'visibility'), 'PUBLIC');
     cmds.unshift(['pref', 'set', 'privacy.names', w.privateName]);
   }
+  if (w.cfg.schedule) {
+    const brief = join(p.dir, 'nightly.md');
+    writeFileSync(brief, 'Tidy the notes changed from {{since}} to {{until}}.\n');
+    cmds.push(['template', 'set', 'simsolo', '--worker', 'claude'],
+      ['schedule', 'add', SIM_SCHEDULE, '--initiative', 'demo', '--every', 'day', '--after', '17:10', '--tz', 'UTC', '--brief-file', brief, '--template', 'simsolo']);
+  }
   for (const c of cmds) {
     const r = w.dev(c);
     if (r.code !== 0) throw new Error(`setup: callboard ${c.join(' ')} exited ${r.code}: ${r.out}`);
-  }  // What the client's advisor remembers from earlier work: one note in the developer's own words, one an advisor inferred.
+  }  // What the workspace's advisor remembers from earlier work: one note in the developer's own words, one an advisor inferred.
   const at = new Date(w.clock.t).toISOString();
   for (const [topic, text, source] of [['retries', 'Wants retries counted per operation.', 'developer'], ['tests', 'Asks which tests ran.', 'advisor']] as const) {
     w.db.prepare("INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at, source) VALUES ('acme', 'asks', ?, ?, ?, ?, ?)").run(topic, text, at, at, source);

@@ -239,12 +239,22 @@ test('a live process with the kernel lock and no pid on file yet is contention: 
   assert.ok(clock.now >= T0 + 30_000, `waited ${clock.now - T0}ms of its 30s`);
   assert.equal(readFileSync(join(home, TICK_LOCK), 'utf8'), '999999999', 'nothing removed the pid file under the holder');
   // The watcher waits for it too, and takes the lock once the holder has gone.
+  // Its third wait kills the holder; how many more it takes for the kernel to
+  // let go depends on how soon this process runs again, which a busy machine
+  // decides, so the test asserts only that the lock came after the kill.
   const from = clock.sleeps;
+  let killed = false;
   clock.onSleep = () => {
-    if (clock.sleeps === from + 3) k.kill('SIGKILL');
+    if (clock.sleeps === from + 3) {
+      k.kill('SIGKILL');
+      killed = true;
+    }
   };
   const release = await acquireForPass();
-  assert.ok(clock.sleeps > from + 3, 'it waited');
+  // Let go even if an assertion fails: the lock stays this process's until
+  // released, and every later test of this file would find it taken.
+  t.after(release);
+  assert.ok(killed && clock.sleeps >= from + 3, `it waited for the holder to go (${clock.sleeps - from} waits)`);
   assert.equal(holderOf(TICK_LOCK)?.pid, process.pid);
   release();
 });

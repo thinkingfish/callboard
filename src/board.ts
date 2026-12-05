@@ -32,6 +32,7 @@ import { describeTemplate, listTemplates, shapeOf, SHAPE_ROLES, roleLabel } from
 import { defaultBranch, startedReason } from './tasks.ts';
 import { type IdeaView, ideaViews } from './ideas.ts';
 import { inputForIdea, writerView } from './writer.ts';
+import { scheduleView, schedulesOf, type ScheduleView } from './schedule.ts';
 import { parseIdeaId } from './core/ideas.ts';
 import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingKind, briefingLine, depthLine, forDocsLine, latestBriefing, questionsOf } from './advisor.ts';
 import { bySectionOf, parseFindings } from './core/advisor.ts';
@@ -446,8 +447,8 @@ export interface TemplateView {
   docs: boolean;
 }
 
-/** A client and the profile each harness launches under, as client set bound them. */
-export interface ClientView {
+/** A workspace and the profile each harness launches under, as workspace set bound them. */
+export interface WorkspaceView {
   name: string;
   profiles: { harness: string; profile: string }[];
 }
@@ -463,25 +464,27 @@ export interface Board {
   attention: AttentionView[];
   repos: RepoView[];
   /** attention: the items that are the developer's; delegated: those a delegate holds, not counted as the developer's. */
-  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; waiting: number; typed: number; live: number; proposed: number; needsYou: number };
+  counts: { decisions: number; attention: number; delegated: number; nearStale: number; idle: number; waiting: number; typed: number; live: number; proposed: number };
   /** The one line attention keeps for the items delegates hold ("4 delegated to claude-lead"), or null when they hold none. */
   delegatedSummary: string | null;
   /** Sessions idle on their turn that wait on work they started, still making progress: attention shows them dimmed, last, and the delegated view those of delegated tasks. */
   waiting: WaitingView[];
   /** The status bar's machine line, and the watcher's state when it has stopped. */
   health: { resources: { text: string; tone: Tone }; watcher: string | null };
-  /** What the new-task form offers: every template, and the clients in view with their profile bindings. */
+  /** What the new-task form offers: every template, and the workspaces in view with their profile bindings. */
   templates: TemplateView[];
-  clients: ClientView[];
+  clients: WorkspaceView[];
   /** The agents view: each session Callboard launched, with its use, and each profile's quota. */
   agents: AgentsView;
-  /** The test queue (callboard tests), in the agents view: for a client's console, its tasks' runs, and the rest as counts. */
+  /** The test queue (callboard tests), in the agents view: for a workspace's console, its tasks' runs, and the rest as counts. */
   tests: TestQueueView;
-  /** The ideas view: every idea of the clients in view, in the list's order, without brief text (GET /api/idea has it), with the writer's input for it, if it took one. */
+  /** The ideas view: every idea of the workspaces in view, in the list's order, without brief text (GET /api/idea has it), with the writer's input for it, if it took one. */
   ideas: (IdeaView & { writer: ReturnType<typeof inputForIdea> })[];
-  /** Each client's writer in view, set up or on: its session, its queue, what it decided, and what it tracks (the agents and ideas views). */
+  /** Each workspace's writer in view, set up or on: its session, its queue, what it decided, and what it tracks (the agents and ideas views). */
   writers: NonNullable<ReturnType<typeof writerView>>[];
-  /** Every task of the clients in view, open or closed, by ID: the name shown beside it, for the rows that name a task by ID alone (agents, usage). */
+  /** Each schedule of the workspaces in view, not removed: its cadence, last run, next run, and state (the ideas view). */
+  schedules: ScheduleView[];
+  /** Every task of the workspaces in view, open or closed, by ID: the name shown beside it, for the rows that name a task by ID alone (agents, usage). */
   names: Record<string, string>;
   /**
    * The advisor beside what you read: your questions about each item (by
@@ -492,7 +495,7 @@ export interface Board {
 }
 
 export interface BoardOpts {
-  /** Only this client's initiatives, as --client narrows status and attention. */
+  /** Only this workspace's initiatives, as --workspace narrows status and attention. */
   client?: string;
   /** A repository's open pull requests (yours, and those you review), by its normalized remote, matched to its tasks by branch; the console fetches them with gh. */
   prs?: (remote: string | null, tasks: { id: string; branch: string }[]) => RepoPrs;
@@ -686,7 +689,7 @@ function briefingView(c: Ctx, taskId: string): BriefingView | null {
   };
 }
 
-/** Your questions to the advisor and its checks, for the items of the clients in view. */
+/** Your questions to the advisor and its checks, for the items of the workspaces in view. */
 function adviceView(c: Ctx, client: string | undefined): Board['advice'] {
   const consults: Record<string, ConsultView[]> = {};
   for (const x of all<ConsultRow>(c.db, 'SELECT * FROM advisor_consults WHERE deleted_at IS NULL ORDER BY id')) {
@@ -1129,7 +1132,7 @@ function repoViews(c: Ctx, inis: InitiativeRow[], tasks: TaskView[], client: str
 
 // ---------------------------------------------------------------- board
 
-/** Everything the console shows, narrowed to one client when asked. */
+/** Everything the console shows, narrowed to one workspace when asked. */
 export function buildBoard(c: Ctx, o: BoardOpts = {}): Board {
   // Every view in the build reads each thread at most once.
   return threadPass(() => build(c, o));
@@ -1179,9 +1182,8 @@ function build(c: Ctx, o: BoardOpts): Board {
       waiting: waiting.length,
       typed: sessions.filter((s) => s.typed).length,
       live: sessions.filter((s) => s.status === 'running').length,
+      // Proposed ideas: :ideas says how many there are, and how to accept or drop one.
       proposed: ideas.filter((i) => i.status === 'proposed').length,
-      // Open ideas that wait on a decision of the developer's: the ideas tab counts them.
-      needsYou: ideas.filter((i) => i.status === 'open' && i.blockerKind === 'decision').length,
     },
     delegatedSummary: delegatedSummary(items.filter((i) => !i.idle)),
     waiting,
@@ -1201,6 +1203,7 @@ function build(c: Ctx, o: BoardOpts): Board {
     ideas,
     writers: all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !o.client || x.name === o.client)
       .map((x) => writerView(c, x.name)).filter((w): w is NonNullable<typeof w> => !!w),
+    schedules: schedulesOf(c.db, o.client).map((s) => scheduleView(c.db, s)),
     names: Object.fromEntries(all<TaskRow & { client: string }>(c.db, 'SELECT t.*, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id')
       .filter((t) => !o.client || t.client === o.client).map((t) => [t.id, taskName(t)])),
     advice: adviceView(c, o.client),

@@ -1,7 +1,7 @@
 // callboard usage and the agents view's usage pane: what Callboard's sessions
 // used and roughly cost, from the calls the watcher kept (usage_calls; see
 // src/agents.ts), attributed to what Callboard knows of each launch: its
-// task, initiative, client, role, agent, profile, harness, and template,
+// task, initiative, workspace, role, agent, profile, harness, and template,
 // the task's phase when the call was made, and the turn it fell in, with
 // the skills invoked in that turn (skill_uses). A turn is one participant's
 // work from the prompt that started it (its launch, or a handoff) until the
@@ -75,7 +75,7 @@ export interface UsageQuery {
   /** Epoch ms; null for no bound. */
   since?: number | null;
   until?: number | null;
-  /** Only this client's sessions. */
+  /** Only this workspace's sessions. */
   client?: string | null;
 }
 
@@ -179,7 +179,7 @@ export function usageData(db: DB, o: UsageQuery): { calls: Call[]; turns: Turn[]
     const spans = spansOf(db, p);
     const t = q.task(db, p.task_id) as TaskRow | undefined;
     const base = {
-      task: p.task_id, initiative: p.initiative_id, client: p.client,
+      task: p.task_id, initiative: p.initiative_id, workspace: p.client,
       role: t ? labelOf(db, t, p.role as Parameters<typeof labelOf>[2]) : p.role,
       agent: p.agent_name, profile: profileName(resolve(p.profile)), harness: p.harness, template: p.template ?? NONE,
     };
@@ -260,7 +260,7 @@ export interface UsageReport {
   skill: string | null;
   since: string | null;
   until: string | null;
-  client: string | null;
+  workspace: string | null;
   /** The column values, in order. */
   colKeys: string[];
   total: UsageRow;
@@ -320,7 +320,7 @@ export function usageReport(db: DB, o: UsageQuery): UsageReport {
   });
   return {
     estimate: true, by: spec.rows, cols: spec.cols, measure: spec.measure, top: spec.top, where: spec.where, skill: spec.skill,
-    since: iso(o.since), until: iso(o.until), client: o.client ?? null,
+    since: iso(o.since), until: iso(o.until), workspace: o.client ?? null,
     colKeys: pv.cols, total: toRow(pv.total), rows: pv.rows.map(toRow), values: pv.values,
     perSkill: spec.measure !== 'coverage' && [...spec.rows, spec.cols].includes('skill'),
     noPrice: spec.measure === 'coverage' ? [] : used.filter((x) => !x.entry).map((x) => x.model),
@@ -374,7 +374,7 @@ export function usageText(r: UsageReport): string {
   const out: string[] = [];
   const m = r.measure;
   const head = m === 'cost' ? 'Use and estimated cost' : m === 'coverage' ? `Skill coverage${r.skill ? ` of ${r.skill}` : r.where.skill?.length === 1 ? ` of ${r.where.skill[0]}` : ''}` : `Use in ${MEASURE_LABEL[m]}`;
-  const parts = [head, rangeText(r.since, r.until), ...(r.client ? [`client ${r.client}`] : []),
+  const parts = [head, rangeText(r.since, r.until), ...(r.workspace ? [`workspace ${r.workspace}`] : []),
     ...(r.by.length ? [`by ${r.by.join(', then ')}`] : []), ...(r.cols ? [`across ${r.cols}`] : []),
     ...(Object.keys(r.where).length ? [`where ${whereText(r.where)}`] : []), ...(r.top ? [`top ${r.top}`] : [])];
   out.push(parts.join(' · '));
@@ -449,9 +449,9 @@ export function missingText(r: ReturnType<typeof missingReport>): string {
 }
 
 /** The export's columns: one row per call and token class (or per turn), with every attribute. */
-export const EXPORT_CALL_COLUMNS = ['at', 'call', 'task', 'initiative', 'client', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent',
+export const EXPORT_CALL_COLUMNS = ['at', 'call', 'task', 'initiative', 'workspace', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent',
   'turn', 'prompt', 'round', 'skills', 'day', 'week', 'class', 'tokens', 'est_cost_usd'] as const;
-export const EXPORT_TURN_COLUMNS = ['at', 'turn', 'task', 'initiative', 'client', 'role', 'agent', 'profile', 'harness', 'template', 'phase',
+export const EXPORT_TURN_COLUMNS = ['at', 'turn', 'task', 'initiative', 'workspace', 'role', 'agent', 'profile', 'harness', 'template', 'phase',
   'prompt', 'round', 'ended', 'skills', 'day', 'week', 'calls'] as const;
 
 /**
@@ -473,7 +473,7 @@ export function usageExport(db: DB, o: UsageQuery, what: 'calls' | 'turns'): Rec
       const a = t.attrs as Record<string, string>;
       const vals = (d: Dimension): string[] => d === 'day' || d === 'week' ? [periodOf(t.at, d)] : d === 'skill' ? (t.skills.length ? t.skills : [NONE]) : [a[d] || NONE];
       if (!(Object.keys(where) as Dimension[]).every((d) => has(vals(d), d))) continue;
-      out.push({ at: new Date(t.at).toISOString(), turn: t.id, task: a['task']!, initiative: a['initiative']!, client: a['client']!, role: a['role']!, agent: a['agent']!,
+      out.push({ at: new Date(t.at).toISOString(), turn: t.id, task: a['task']!, initiative: a['initiative']!, workspace: a['workspace']!, role: a['role']!, agent: a['agent']!,
         profile: a['profile']!, harness: a['harness']!, template: a['template']!, phase: a['phase']!, prompt: a['prompt']!, round: a['round']!, ended: t.ended,
         skills: t.skills.join(';'), day: periodOf(t.at, 'day'), week: periodOf(t.at, 'week'), calls: t.calls });
     }
@@ -488,7 +488,7 @@ export function usageExport(db: DB, o: UsageQuery, what: 'calls' | 'turns'): Rec
     const cost = costOf(c.tokens, entry);
     for (const k of CLASSES) {
       if (!c.tokens[k] || !has([CLASS_KEY[k]], 'class')) continue;
-      out.push({ at: new Date(c.at).toISOString(), call: c.key, task: a['task']!, initiative: a['initiative']!, client: a['client']!, role: a['role']!, agent: a['agent']!,
+      out.push({ at: new Date(c.at).toISOString(), call: c.key, task: a['task']!, initiative: a['initiative']!, workspace: a['workspace']!, role: a['role']!, agent: a['agent']!,
         profile: a['profile']!, harness: a['harness']!, model: a['model']!, template: a['template']!, phase: a['phase']!, subagent: a['subagent']!,
         turn: a['turn']!, prompt: a['prompt']!, round: a['round']!, skills: c.skills.join(';'), day: periodOf(c.at, 'day'), week: periodOf(c.at, 'week'),
         class: CLASS_KEY[k], tokens: c.tokens[k], est_cost_usd: entry?.price[k] === undefined ? null : cost.byClass[k] });

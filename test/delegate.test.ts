@@ -75,7 +75,7 @@ test('a hold that began within ten minutes after the delegate\'s claim is the de
   assert.equal(items[0]!.delegated?.agent, 'claude-lead');
   assert.equal(items[0]!.delegated?.stale, false);
   assert.ok(!isYours(items[0]!));
-  // Another agent's name does not reach it, and a launched session of another client acts on nothing here.
+  // Another agent's name does not reach it, and a launched session of another workspace acts on nothing here.
   assert.ok('refuse' in checkDelegated(c, ['release', 'demo.1.author'], 'someone-else'));
   assert.ok('refuse' in checkDelegated(c, ['release', 'demo.1.author'], 'claude-lead', 'beta'));
 });
@@ -99,7 +99,7 @@ test('a delegated hold with no status update for delegate-stale minutes is the d
 });
 
 test('the never-delegated commands', () => {
-  for (const argv of [['delivery', 'on', 'x'], ['client', 'set', 'x'], ['pref', 'set', 'k', 'v'], ['pref', 'unset', 'k'], ['answer', 'Q1', 'x'], ['answered', 'Q1'], ['verdict', 't', '1', 'converged'], ['delegate', 'add', 'a'], ['delegate', 'rm', 'a']]) {
+  for (const argv of [['delivery', 'on', 'x'], ['workspace', 'set', 'x'], ['pref', 'set', 'k', 'v'], ['pref', 'unset', 'k'], ['answer', 'Q1', 'x'], ['answered', 'Q1'], ['verdict', 't', '1', 'converged'], ['delegate', 'add', 'a'], ['delegate', 'rm', 'a']]) {
     assert.ok(neverDelegated(argv), argv.join(' '));
   }
   for (const argv of [['pref', 'show'], ['delegate', 'list'], ['ack', 't'], ['close', 't'], ['release', 'p']]) assert.equal(neverDelegated(argv), null, argv.join(' '));

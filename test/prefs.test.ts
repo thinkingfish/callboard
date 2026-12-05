@@ -1,5 +1,5 @@
 // Developer preferences without tmux: the key list and its checks, layer
-// precedence, client isolation, the event log, and the briefing section.
+// precedence, workspace isolation, the event log, and the briefing section.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PREF_KEYS, prefKey, renderPrefs, resolvePrefs, type PrefRow } from '../src/core/prefs.ts';
@@ -21,7 +21,7 @@ test('the keys are one list; unknown keys and bad values are refused with the re
   assert.equal(prefKey('briefing.depth').check(' deep '), 'deep');
   assert.throws(() => prefKey('briefing.depth').check('brief'), /briefing\.depth is short, normal, deep, not "brief"/);
   assert.equal(prefKey('advisor.max-sessions').default, '3');
-  // The writer is off until the developer turns it on for a client, and runs on Codex unless told otherwise.
+  // The writer is off until the developer turns it on for a workspace, and runs on Codex unless told otherwise.
   assert.equal(prefKey('writer').default, 'off');
   assert.equal(prefKey('writer.harness').default, 'codex');
   assert.throws(() => prefKey('writer').check('maybe'));
@@ -70,7 +70,7 @@ test('the most specific layer wins; push.policy defaults to ask', () => {
   const rows: PrefRow[] = [
     { layer: 'repo', scope: '/r', key: 'notes', value: 'repo notes' },
     { layer: 'global', scope: '', key: 'notes', value: 'global notes' },
-    { layer: 'client', scope: 'acme', key: 'notes', value: 'client notes' },
+    { layer: 'client', scope: 'acme', key: 'notes', value: 'workspace notes' },
     { layer: 'initiative', scope: 'demo', key: 'skills.prose', value: 'technical-prose' },
     { layer: 'global', scope: '', key: 'skills.prose', value: 'other-prose' },
   ];
@@ -85,7 +85,7 @@ test('the most specific layer wins; push.policy defaults to ask', () => {
   assert.deepEqual(get('review.max-rounds'), { key: 'review.max-rounds', value: '10', from: 'default' });
 });
 
-function twoClients() {
+function twoWorkspaces() {
   const db = openDb(':memory:');
   for (const c of ['acme', 'other']) {
     run(db, 'INSERT INTO clients (name) VALUES (?)', c);
@@ -95,8 +95,8 @@ function twoClients() {
   return db;
 }
 
-test("a client's preferences never reach another client's tasks; each change is an event", () => {
-  const db = twoClients();
+test("a workspace's preferences never reach another workspace's tasks; each change is an event", () => {
+  const db = twoWorkspaces();
   setPref(db, { layer: 'global', scope: '' }, 'skills.pr-body', 'pr-guide');
   setPref(db, { layer: 'client', scope: 'acme', }, 'notes', 'ACME-ONLY');
   setPref(db, { layer: 'initiative', scope: 'other-ini' }, 'push.policy', 'allowed');
@@ -126,13 +126,13 @@ test("a client's preferences never reach another client's tasks; each change is 
   const events = all<{ kind: string; detail: string; task_id: string | null }>(db, "SELECT kind, detail, task_id FROM events WHERE kind LIKE 'pref-%' ORDER BY id");
   assert.deepEqual(events.map((e) => `${e.kind} ${e.detail}`), [
     'pref-set skills.pr-body set on global: "pr-guide"',
-    'pref-set notes set on client acme: "ACME-ONLY"',
+    'pref-set notes set on workspace acme: "ACME-ONLY"',
     'pref-set push.policy set on initiative other-ini: "allowed"',
     'pref-set pr.footer set on repo /repos/acme: "Footer for acme repo"',
-    'pref-set skills.pr-body set on client acme: "acme-pr"',
-    'pref-unset skills.pr-body unset on client acme',
+    'pref-set skills.pr-body set on workspace acme: "acme-pr"',
+    'pref-unset skills.pr-body unset on workspace acme',
   ]);
-  // Not tied to a task, so no task's log shows another client's change.
+  // Not tied to a task, so no task's log shows another workspace's change.
   assert.ok(events.every((e) => e.task_id === null));
 });
 
@@ -181,7 +181,7 @@ test('every briefing carries the Developer preferences in effect, and the worker
 });
 
 test('receipt follows the launch a handoff was sent to, not when its send was confirmed', () => {
-  const db = twoClients();
+  const db = twoWorkspaces();
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('acme-ini.1.reviewer', 'acme-ini.1', 'reviewer', 'fake', '/w', 'fake-reviewer', 'running')");
   const p = q.participant(db, 'acme-ini.1.reviewer')!;
   const launch = (id: number, prefs: string | null, at: string) =>
@@ -210,8 +210,8 @@ test('receipt follows the launch a handoff was sent to, not when its send was co
   assert.equal(prefsReceived(db, q.participant(db, 'acme-ini.1.author')!), null);
 });
 
-test("a task's reviewer-round cap: its own, else review.max-rounds on the most specific layer, else 10; another client's never applies", () => {
-  const db = twoClients();
+test("a task's reviewer-round cap: its own, else review.max-rounds on the most specific layer, else 10; another workspace's never applies", () => {
+  const db = twoWorkspaces();
   const acme = () => roundCapFor(db, q.task(db, 'acme-ini.1')!);
   const other = () => roundCapFor(db, q.task(db, 'other-ini.1')!);
   assert.deepEqual(acme(), { cap: 10, from: 'default' });
@@ -227,11 +227,11 @@ test("a task's reviewer-round cap: its own, else review.max-rounds on the most s
   assert.equal(roundCapSource({ cap: 3, from: 'task' }), 'set for this task with callboard cap');
   assert.equal(roundCapSource({ cap: 10, from: 'default' }), 'the default of review.max-rounds');
   assert.equal(roundCapSource({ cap: 7, from: 'pref', layer: 'global', scope: '' }), 'review.max-rounds, set globally');
-  assert.equal(roundCapSource({ cap: 8, from: 'pref', layer: 'client', scope: 'acme' }), 'review.max-rounds on client acme');
+  assert.equal(roundCapSource({ cap: 8, from: 'pref', layer: 'client', scope: 'acme' }), 'review.max-rounds on workspace acme');
   // The command sets the preference on the layer the value came from.
   assert.equal(maxRoundsCommand({ cap: 3, from: 'task' }).command, 'callboard pref set review.max-rounds <reviewer rounds>');
   assert.deepEqual(maxRoundsCommand({ cap: 8, from: 'pref', layer: 'client', scope: 'acme' }),
-    { command: 'callboard pref set --client acme review.max-rounds <reviewer rounds>', reaches: "client acme's tasks" });
+    { command: 'callboard pref set --workspace acme review.max-rounds <reviewer rounds>', reaches: "workspace acme's tasks" });
   assert.deepEqual(maxRoundsCommand({ cap: 9, from: 'pref', layer: 'repo', scope: '/repos/acme' }),
     { command: 'callboard pref set --repo /repos/acme review.max-rounds <reviewer rounds>', reaches: 'the tasks in /repos/acme' });
 });

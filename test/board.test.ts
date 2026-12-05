@@ -1,5 +1,5 @@
 // The console's view model (src/board.ts): the repository view across
-// initiatives, worktree verdicts, the --client filter, and agreement with
+// initiatives, worktree verdicts, the --workspace filter, and agreement with
 // status and attention, whose code it reuses.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,7 +47,7 @@ const participant = (id: string, taskId: string, role: string, worktree: string,
   run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, state, adapter_ref, worktree_created)
            VALUES (?, ?, ?, 'fake', ?, ?, ?, ?, 'idle', ?, ?)`, id, taskId, role, worktree, `fake-${role}`, dir, status, ref, created);
 
-// Two initiatives of one client work in the same repository; a third client works there too.
+// Two initiatives of one workspace work in the same repository; a third workspace works there too.
 initiative('one', 'acme');
 initiative('two', 'acme');
 initiative('hush', 'globex');
@@ -71,7 +71,7 @@ run(db, "UPDATE tasks SET closed_at = ?, outcome = 'abandoned', close_reason = '
 git(repo, 'worktree', 'add', '-q', '-b', 'feat/old', wt('feat-old-author'), 'main');
 writeFileSync(join(wt('feat-old-author'), 'notes.md'), 'unsaved\n');
 participant('one.2.author', 'one.2', 'author', wt('feat-old-author'), 'ended', 1);
-// The other client's worktree, and one nobody recorded.
+// The other workspace's worktree, and one nobody recorded.
 git(repo, 'worktree', 'add', '-q', '-b', 'hush-branch', wt('hush-branch-author'), 'main');
 participant('hush.1.author', 'hush.1', 'author', wt('hush-branch-author'), 'planned', 1);
 git(repo, 'worktree', 'add', '-q', '--detach', wt('by-hand'), 'main');
@@ -123,7 +123,7 @@ test('once its worktree is clean and merged, a left-over worktree is one close w
   writeFileSync(join(wt('feat-old-author'), 'notes.md'), 'unsaved\n');
 });
 
-test('with a client, the board carries nothing of another client', () => {
+test('with a workspace, the board carries nothing of another workspace', () => {
   const all = JSON.stringify(buildBoard(c));
   assert.match(all, /hush/);
   const b = buildBoard(c, { client: 'acme' });
@@ -132,7 +132,7 @@ test('with a client, the board carries nothing of another client', () => {
   assert.deepEqual(b.streams.map((s) => s.id), ['one', 'two']);
   const r = b.repos[0]!;
   assert.deepEqual(r.initiatives, ['one', 'two']);
-  // A worktree nobody recorded may be anyone's, so a client's board leaves it out.
+  // A worktree nobody recorded may be anyone's, so a workspace's board leaves it out.
   assert.deepEqual(r.worktrees.map((w) => w.name).sort(), ['feat-old-author', 'feat-one-author']);
   assert.equal(buildBoard(c, { client: 'nobody' }).repos.length, 0);
 });
@@ -185,7 +185,7 @@ test('each attention item maps to a console command or to the shell command it n
   assert.deepEqual(consoleAct(item('permission', 'permission:x.1.author:t')), { command: null, run: 'do permission' });
   // [advisor-full]: the one busy session named, or several for you to pick from.
   const full = (action: string): AttentionItem => ({ ...item('advisor-full', 'advisor-full:acme'), task: '-', action });
-  assert.deepEqual(consoleAct(full('callboard advisor free advisor-acme.advisor; or: callboard pref set --client acme advisor.max-sessions 2')), { command: 'advisor free advisor-acme.advisor', run: null });
+  assert.deepEqual(consoleAct(full('callboard advisor free advisor-acme.advisor; or: callboard pref set --workspace acme advisor.max-sessions 2')), { command: 'advisor free advisor-acme.advisor', run: null });
   assert.deepEqual(consoleAct(full('callboard advisor free <session> (advisor-acme.advisor, advisor-acme-2.advisor)')), { command: 'advisor free ', run: null });
   assert.deepEqual(consoleAct(item('relay', 'relay:x.1:round:2')), { command: null, run: 'do relay' });
 });
@@ -327,7 +327,7 @@ test("the board names every task in view, and an attention dialog's attach line 
     const b = buildBoard(c, { client: 'acme' });
     assert.equal(b.tasks.find((t) => t.id === 'one.1')!.name, 'one first');
     assert.equal(b.tasks.find((t) => t.id === 'two.1')!.name, 'First of two', 'no name: the title, short enough to show whole');
-    // Closed tasks too, for agents and usage; never another client's.
+    // Closed tasks too, for agents and usage; never another workspace's.
     assert.equal(b.names['one.2'], 'Old work');
     assert.equal(b.names['hush.1'], undefined);
     const qn = b.attention.find((i) => i.kind === 'decision')!;

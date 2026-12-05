@@ -35,7 +35,7 @@ export interface RoleSpec {
 
 /** The roles a template plans. */
 export type TemplateRole = 'author' | 'reviewer' | 'worker';
-/** Every participant's role: a template's, or the client's standing advisor (src/advisor.ts) or writer (src/writer.ts), which no template plans. */
+/** Every participant's role: a template's, or the workspace's standing advisor (src/advisor.ts) or writer (src/writer.ts), which no template plans. */
 export type Role = TemplateRole | 'advisor' | 'writer';
 
 /**
@@ -190,15 +190,15 @@ export interface ProfileCheck {
   describe: string;
 }
 
-/** Resolve the client's binding for a harness. Never falls back. */
+/** Resolve the workspace's binding for a harness. Never falls back. */
 export function resolveProfile(db: DB, client: string, harness: HarnessName): ProfileCheck {
   const c = q.client(db, client);
-  if (!c) return { profile: '', ok: false, problem: `client ${client} is not configured`, describe: '' };
+  if (!c) return { profile: '', ok: false, problem: `workspace ${client} is not configured`, describe: '' };
   const raw = harness === 'claude' ? c.claude_profile : harness === 'codex' ? c.codex_profile : c.fake_profile;
-  if (!raw) return { profile: '', ok: false, problem: `client ${client} has no ${harness} profile binding`, describe: '' };
+  if (!raw) return { profile: '', ok: false, problem: `workspace ${client} has no ${harness} profile binding`, describe: '' };
   const profile = resolve(expandHome(raw));
   if (!existsSync(profile)) {
-    return { profile, ok: false, problem: `profile directory ${profile} for client ${client} does not exist`, describe: profile };
+    return { profile, ok: false, problem: `profile directory ${profile} for workspace ${client} does not exist`, describe: profile };
   }
   return { profile, ok: true, problem: null, describe: profileSelection(harness, profile).describe };
 }
@@ -208,7 +208,7 @@ export function checkProfile(db: DB, p: ParticipantRow): ProfileCheck {
   const ini = q.initiative(db, task.initiative_id)!;
   const r = resolveProfile(db, ini.client, p.harness);
   if (r.ok && r.profile !== resolve(p.profile)) {
-    return { ...r, ok: false, problem: `plan names profile ${p.profile} but client ${ini.client} is bound to ${r.profile}` };
+    return { ...r, ok: false, problem: `plan names profile ${p.profile} but workspace ${ini.client} is bound to ${r.profile}` };
   }
   return r;
 }
@@ -327,7 +327,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
     `  permission mode  ${p.permission_mode || `(profile default: ${profileDefault(p, 'permission')})`}`,
     `  worktree         ${p.worktree}${p.role === 'reviewer' ? ` (detached; bridge uses --branch ${task.branch})` : ''}`,
     `  agent name       ${p.agent_name}  (--as ${p.agent_name})`,
-    `  client profile   ${chk.ok ? chk.describe : `BLOCKED: ${chk.problem}`}`,
+    `  workspace profile   ${chk.ok ? chk.describe : `BLOCKED: ${chk.problem}`}`,
     `  context          ${(JSON.parse(p.context_json) as string[]).join(', ') || '(none beyond the task brief)'}`,
     ...docsPreview(db, task, p),
   ];
@@ -356,11 +356,11 @@ function settingsShown(json: string): string {
 
 /** Why a launch cannot start for want of bubblewrap, and what the developer can do. */
 function laneBlocked(client: string, problem: string): string {
-  return `client ${client}'s sessions start in a lane (lanes.enabled on), but ${problem}. Fix that, or turn the lane off: callboard pref unset --client ${client} lanes.enabled`;
+  return `workspace ${client}'s sessions start in a lane (lanes.enabled on), but ${problem}. Fix that, or turn the lane off: callboard pref unset --workspace ${client} lanes.enabled`;
 }
 
 /**
- * plan's lines for a session that starts in its client's lane: the bwrap
+ * plan's lines for a session that starts in its workspace's lane: the bwrap
  * command it runs, and what the lane cannot do. None when the lane is off.
  */
 function lanePreview(db: DB, task: TaskRow, cmd: LaunchCommand): string[] {
@@ -371,7 +371,7 @@ function lanePreview(db: DB, task: TaskRow, cmd: LaunchCommand): string[] {
   const lane = laneFor(db, client, { repos: [repoRoot(task.repo)] });
   const harness = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? settingsShown(a) : a.includes('[callboard launch') ? '<briefing>' : a));
   const lines = [
-    `  lane             client ${client}'s bubblewrap lane; every path it binds: callboard lanes show ${client}`,
+    `  lane             workspace ${client}'s bubblewrap lane; every path it binds: callboard lanes show ${client}`,
     `  lane command     ${shownCommand(lane, { ...cmd, argv: harness }, bw.path)}`,
   ];
   if (!lane.binds.some((b) => b.source === 'client')) lines.push(`  lane cannot      ${credentialsNote(client)}`);
@@ -616,7 +616,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       // In a lane, the advisor's directory or checkout and its case are bound like a worktree; its home is no repository.
       const extra = advisor
         ? { worktrees: [p.worktree], writable: writableDirs, repos: root === p.worktree ? [] : [root], session: ref }
-        // The writer writes only its directory: the client's repositories and worktrees, and their git metadata, are read-only.
+        // The writer writes only its directory: the workspace's repositories and worktrees, and their git metadata, are read-only.
         : writer ? { worktrees: [p.worktree], repos: readableDirs, readOnly: true, session: ref }
         : { repos: [root], session: ref };
       // A laned session's /tmp and home: a directory of its own on disk, removed when the session ends.
@@ -645,7 +645,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       // The writer's session is its input's from the launch on, whether it starts now or after waiting for memory.
       if (writer) noteWriterLaunch(db, p, r.lastId);
       const how = file ? `; briefing (${Buffer.byteLength(text)} bytes) in ${file}` : '';
-      const where = laned ? ` in client ${client}'s lane` : '';
+      const where = laned ? ` in workspace ${client}'s lane` : '';
       logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile}${where} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
       if (resume) markResumed(db, p, r.lastId, resume);
       else if (owed.length) requeueOwed(db, p, r.lastId, owed);

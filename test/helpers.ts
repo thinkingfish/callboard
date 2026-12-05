@@ -6,11 +6,12 @@
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { runInProcess } from './inprocess.ts';
 import { ensureExclude } from '../src/launch.ts';
+import { TEST_CLOCK, advanceClock, clockText, parseClock } from '../src/clock.ts';
 import { defaultSocket, killServer, killSessions, ownSharedSessions, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 
 import { markTeardown } from './coverage.ts';
@@ -21,7 +22,7 @@ export const ROOT = resolve(import.meta.dirname, '..');
 /**
  * The identity of a session Callboard launched (an agent running these
  * tests). Code under test that runs in the test process reads it too, and an
- * agent's views are scoped to its own client, so it goes: the suite behaves
+ * agent's views are scoped to its own workspace, so it goes: the suite behaves
  * the same from an agent session as from the developer's shell.
  */
 export const IDENTITY = ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH'] as const;
@@ -386,25 +387,41 @@ function clockFile(e: Env): string {
   return e.clock;
 }
 
-function offsetOf(e: Env): number {
-  return Number(readFileSync(clockFile(e), 'utf8').trim()) || 0;
-}
-
 /**
  * Moves Callboard's clock forward by ms for every process of this test: the
  * CLI, the watcher, the console, and the hooks of the sessions it launched.
  * A wait on that clock (close-grace, the lock wait) ends at once.
  */
 export function advance(e: Env, ms: number): void {
-  const path = clockFile(e);
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, String(offsetOf(e) + ms));
-  renameSync(tmp, path);
+  advanceClock(clockFile(e), ms);
 }
 
 /** The time now on Callboard's clock in this test, in milliseconds. */
 export function clockNow(e: Env): number {
-  return Date.now() + (e.clock ? offsetOf(e) : 0);
+  if (!e.clock) return Date.now();
+  const c = parseClock(readFileSync(e.clock, 'utf8'));
+  return (c.frozenAt ?? Date.now()) + c.offset;
+}
+
+/**
+ * A frozen Callboard clock for a test that runs Callboard in its own process
+ * (and the commands it spawns), with CALLBOARD_HOME inside the test's temp
+ * root (tempDir): CALLBOARD_TEST_CLOCK names a file in dir, frozen at the
+ * real time now, until the test ends. Time moves only by advance, and by
+ * Callboard's own waits, each of which moves it by its length and returns
+ * at once (src/clock.ts): a duration the test pins never takes in a real
+ * second of a busy machine.
+ */
+export function frozenClock(t: Cleanup, dir: string): { advance: (ms: number) => void } {
+  const file = join(dir, 'clock');
+  writeFileSync(file, clockText({ offset: 0, frozenAt: Date.now() }));
+  const before = process.env[TEST_CLOCK];
+  process.env[TEST_CLOCK] = file;
+  t.after(() => {
+    if (before === undefined) delete process.env[TEST_CLOCK];
+    else process.env[TEST_CLOCK] = before;
+  });
+  return { advance: (ms) => advanceClock(file, ms) };
 }
 
 /** Runs the CLI without blocking, so the test can act while the command waits: always spawned, as a process the test can watch and signal. */
@@ -601,15 +618,15 @@ export const REVIEWER_STD = [
 ];
 
 /**
- * A client, an initiative, and one queued task. The initiative starts with
+ * A workspace, an initiative, and one queued task. The initiative starts with
  * delivery off unless opts.delivery says on: the tests turn delivery on at
  * the step they mean to, as they did when every initiative started in shadow.
  */
 export function basicInitiative(e: Env, opts: { id?: string; profileDir: string; client?: string; brief?: string; delivery?: 'on' | 'off' }): string {
   const id = opts.id ?? 'demo';
   const client = opts.client ?? 'acme';
-  e.cb('client', 'set', client, '--fake', opts.profileDir);
-  e.cb('initiative', 'add', id, '--client', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo, '--delivery', opts.delivery ?? 'off');
+  e.cb('workspace', 'set', client, '--fake', opts.profileDir);
+  e.cb('initiative', 'add', id, '--workspace', client, '--name', `Initiative ${id}`, '--goal', `Goal of ${id}`, '--repo', e.repo, '--delivery', opts.delivery ?? 'off');
   e.cb('task', 'add', id, '--repo', e.repo, '--branch', `feat/${id}`, '--title', `Task of ${id}`, '--brief', opts.brief ?? 'Write the draft.');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   return `${id}.1`;
@@ -878,6 +895,8 @@ export interface FakeGh {
   /** Make gh pr create (or gh pr edit) fail with this message, or work again with null. */
   failCreate: (msg: string | null) => void;
   failEdit: (msg: string | null) => void;
+  /** Make gh pr merge fail with this message, or work again with null. */
+  failMerge: (msg: string | null) => void;
   /** Make gh api's read of a branch head fail with this message (not a 404), or work again with null. */
   failRef: (msg: string | null) => void;
   /** Make gh pr create succeed but print this text, with no PR URL and no PR opened; null: as GitHub's. */
@@ -910,7 +929,8 @@ export interface PrState {
   head: string;
   /** The base branch's commit (baseRefOid): a commit, or @<ref> resolved like head. Left out, gh reports none. */
   base?: string;
-  checks?: 'passing' | 'failing' | 'pending';
+  /** cancelled: the test check ended CANCELLED, neither failing nor passing. */
+  checks?: 'passing' | 'failing' | 'pending' | 'cancelled';
   /** The PR's body; kept from before when left out. */
   body?: string;
   /** With checks failing: they fail on this head only, as when a fix pushed after it passes. */
@@ -921,6 +941,8 @@ export interface PrState {
   /** The PR's head branch, and the repository (owner/name) it is in: by default the URL's repository, and the branch head names. */
   headRef?: string;
   headRepo?: string;
+  /** The branch it merges into (baseRefName); main when left out. */
+  baseRef?: string;
 }
 
 /**
@@ -958,6 +980,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     githubAt: (path) => toggle('github', path),
     createNumber: (n) => writeFileSync(join(dir, 'create-number'), String(n)),
     failCreate: (msg) => toggle('fail-create', msg),
+    failMerge: (msg) => toggle('fail-merge', msg),
     failEdit: (msg) => toggle('fail-edit', msg),
     failRef: (msg) => toggle('fail-ref', msg),
     createPrints: (text) => toggle('create-prints', text),
@@ -982,11 +1005,12 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
           { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/4241/job/1' },
           s.checks === 'pending'
             ? { __typename: 'CheckRun', name: 'test', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://github.com/acme/demo/actions/runs/4242/job/2' }
-            : { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: failing ? 'FAILURE' : 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/4242/job/2' },
+            : { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: failing ? 'FAILURE' : s.checks === 'cancelled' ? 'CANCELLED' : 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/4242/job/2' },
         ],
         latestReviews: s.review ? [{ author: { login: 'maintainer' }, state: s.review, submittedAt: '2026-11-29T11:00:00Z' }] : [],
         ...(s.failingOn ? { _failingOn: s.failingOn } : {}),
         ...(s.headRef ? { headRefName: s.headRef } : {}),
+        ...(s.baseRef ? { baseRefName: s.baseRef } : {}),
         ...(s.headRepo ? { headRepositoryOwner: { login: s.headRepo.split('/')[0] }, headRepository: { name: s.headRepo.split('/')[1] } } : {}),
         comments: [{ author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' }],
       }));

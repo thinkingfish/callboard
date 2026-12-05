@@ -25,8 +25,8 @@ export function nameProblem(text: string): string | null {
 
 /**
  * The first few words of a title, at most NAME_MAX characters, ending with
- * "…" when words were left out: "Runs each client's sessions in a bubblewrap
- * namespace." gives "Runs each client's sessions…". A single word too long
+ * "…" when words were left out: "Runs each workspace's sessions in a bubblewrap
+ * namespace." gives "Runs each workspace's sessions…". A single word too long
  * for the limit is cut.
  */
 export function titleWords(title: string): string {

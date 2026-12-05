@@ -12,9 +12,9 @@ export interface SpoolEntry {
   data: Record<string, unknown>;
   /**
    * The spool directory of the lane that wrote it (laneDirName of its
-   * client), or undefined for the spool itself. A session in a lane sees
-   * only its client's directory, bound where the spool is, so the
-   * directory, not the entry, says which client sent it.
+   * workspace), or undefined for the spool itself. A session in a lane sees
+   * only its workspace's directory, bound where the spool is, so the
+   * directory, not the entry, says which workspace sent it.
    */
   lane?: string;
 }

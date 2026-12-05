@@ -58,7 +58,7 @@ test('the bwrap command: system first, then a new /dev and /proc, /tmp and home 
   // Binds come after the /tmp and home they lie in, or those would hide them.
   assert.ok(s.indexOf('--bind-try /tmp/run/repo /tmp/run/repo') > s.indexOf(' /tmp --bind'));
   assert.ok(s.indexOf('--ro-bind-try /home/u/.cargo/bin') > s.indexOf(' /home/u '));
-  // The spool is the client's own directory, bound where the spool is; it must exist, so no -try.
+  // The spool is the workspace's own directory, bound where the spool is; it must exist, so no -try.
   assert.match(s, / --bind \/cb\/spool\/cust \/cb\/spool /);
   assert.ok(s.endsWith('--setenv A 1 --setenv B 2 --chdir /tmp/run/repo -- claude --x'), s);
 });
@@ -66,7 +66,7 @@ test('the bwrap command: system first, then a new /dev and /proc, /tmp and home 
 test('the pane runs bwrap with its options from the lane\'s arguments file, so its command does not grow with what the lane binds', () => {
   const argv = laneArgv('/usr/bin/bwrap', '/var/tmp/s/bwrap.args', ['claude', '--x']);
   assert.deepEqual(argv, ['sh', '-c', 'f=$1; shift; exec env -i TERM="${TERM:-xterm-256color}" "$0" --args 3 -- "$@" 3<"$f"', '/usr/bin/bwrap', '/var/tmp/s/bwrap.args', 'claude', '--x']);
-  // A client with many worktrees: four binds each, each naming two long paths.
+  // A workspace with many worktrees: four binds each, each naming two long paths.
   const many: Bind[] = [];
   for (let i = 0; i < 200; i++) {
     const wt = `/home/u/workspace/a-rather-long-repository-name/.callboard-worktrees/task-number-${i}-author`;
@@ -82,7 +82,7 @@ test('the pane runs bwrap with its options from the lane\'s arguments file, so i
   assert.throws(() => laneArgsText(['a\0b']), /NUL/);
 });
 
-test('a client directory name is the client name when it is plain, and hex otherwise, so no two clients share one', () => {
+test('a workspace directory name is the workspace name when it is plain, and hex otherwise, so no two workspaces share one', () => {
   assert.equal(laneDirName('customer'), 'customer');
   assert.equal(laneDirName('a.b-c_d'), 'a.b-c_d');
   assert.equal(laneDirName('../x'), `_${Buffer.from('../x').toString('hex')}`);
@@ -90,7 +90,7 @@ test('a client directory name is the client name when it is plain, and hex other
   assert.notEqual(laneDirName('ab'), laneDirName(`_${Buffer.from('ab').toString('hex')}`));
 });
 
-test('lanes.shared and lanes.paths: absolute paths or ~, read-only unless a client path asks for :rw', () => {
+test('lanes.shared and lanes.paths: absolute paths or ~, read-only unless a workspace path asks for :rw', () => {
   assert.deepEqual(parseLanePaths('~/.cargo/bin, /opt/x:rw\n/y:ro'), [{ path: '~/.cargo/bin', mode: 'ro' }, { path: '/opt/x', mode: 'rw' }, { path: '/y', mode: 'ro' }]);
   assert.equal(checkLanePaths('lanes.paths', '~/.ssh-cust, ~/notes:rw', { rw: true }), '~/.ssh-cust\n~/notes:rw');
   assert.throws(() => checkLanePaths('lanes.shared', '~/notes:rw', { rw: false }), /every lane sees these paths read-only/);
@@ -111,24 +111,24 @@ test('lanes.env: NAME=value lines; the lane\'s own variables are refused; reader
   for (const bad of ['HOME=/x', 'CALLBOARD_TASK=x', 'CODEX_HOME=/x', 'TMPDIR=/x']) assert.throws(() => checkLaneEnv(bad), /set by Callboard in every lane/);
   assert.throws(() => checkLaneEnv('1BAD=x'), /not a variable name/);
   assert.throws(() => checkLaneEnv('A=1\nA=2'), /names A twice/);
-  assert.equal(maskLaneEnv('A=secret\nB=x'), 'A, B (values shown only in your own callboard pref show --client <client>)');
+  assert.equal(maskLaneEnv('A=secret\nB=x'), 'A, B (values shown only in your own callboard pref show --workspace <workspace>)');
   assert.doesNotMatch(maskedValue('lanes.env', 'TOKEN=hunter2'), /hunter2/);
 });
 
 test('a lane refuses the home directory, its parents, and anything holding or inside a forbidden path', () => {
-  const o = { home: '/home/u', forbidden: [{ path: '/home/u/.local/share/callboard', what: "Callboard's home" }, { path: '/home/u/w/iop', what: "client iop's repository" }] };
+  const o = { home: '/home/u', forbidden: [{ path: '/home/u/.local/share/callboard', what: "Callboard's home" }, { path: '/home/u/w/iop', what: "workspace iop's repository" }] };
   assert.match(laneRefusal('/home/u', o)!, /is your home directory/);
   assert.match(laneRefusal('/home', o)!, /or holds it/);
   assert.match(laneRefusal('/', o)!, /or holds it/);
   assert.match(laneRefusal('/home/u/.local/share', o)!, /holds Callboard's home/);
   assert.match(laneRefusal('/home/u/.local/share/callboard/spool', o)!, /is inside Callboard's home/);
-  assert.match(laneRefusal('/home/u/w', o)!, /holds client iop's repository/);
-  assert.match(laneRefusal('/home/u/w/iop/sub', o)!, /is inside client iop's repository/);
+  assert.match(laneRefusal('/home/u/w', o)!, /holds workspace iop's repository/);
+  assert.match(laneRefusal('/home/u/w/iop/sub', o)!, /is inside workspace iop's repository/);
   assert.equal(laneRefusal('/home/u/.cargo/bin', o), null);
   assert.equal(laneRefusal('/home/u/w/iop2', o), null);
 });
 
-test('lanes preferences: enabled is per client and off by default; shared is global; paths and env are per client', () => {
+test('lanes preferences: enabled is per workspace and off by default; shared is global; paths and env are per workspace', () => {
   assert.equal(valueOf(resolvePrefs([]), 'lanes.enabled'), 'off');
   assert.deepEqual(ONLY_ON['lanes.enabled']!.layers, ['client']);
   assert.deepEqual(ONLY_ON['lanes.shared']!.layers, ['global']);
@@ -168,6 +168,6 @@ test('a briefing in a lane says what the lane allows; outside one it says nothin
   const p = { role: 'author' as const, agentName: 'a', worktree: '/w', context: [] };
   assert.doesNotMatch(briefing(t, p), /lane/i);
   const inLane = briefing({ ...t, lane: { client: 'customer' } }, p);
-  assert.match(inLane, /Your lane:\n- This session runs in client customer's lane/);
+  assert.match(inLane, /Your lane:\n- This session runs in workspace customer's lane/);
   assert.match(inLane, /ask the developer with callboard ask --task c\.1/);
 });

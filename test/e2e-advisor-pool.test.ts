@@ -1,5 +1,5 @@
 // The advisor as a pool, beside what the developer reads: several advisor
-// sessions per client at once, each fresh, reading the client's one memory,
+// sessions per workspace at once, each fresh, reading the workspace's one memory,
 // which its memory-maker writes from their proposals;
 // a briefing that waits on a held author holds up no other, and is flagged
 // once it waits too long; the developer's questions about an item go to the
@@ -32,7 +32,7 @@ const brief = (gate?: string) => [
 
 /** The author's script once its task converged: the tasks here converge seeded (seededConverged), so no reviewer runs unless a test starts one. */
 const author = (extra: unknown[] = []) => [
-  { match: "The developer's advisor", do: [{ cb: ['advisor', 'answer', '--task', '{task}', '--question', '{aq}', 'Three tries matched the old client.'] }] },
+  { match: "The developer's advisor", do: [{ cb: ['advisor', 'answer', '--task', '{task}', '--question', '{aq}', 'Three tries matched the old workspace.'] }] },
   ...extra,
 ];
 
@@ -46,8 +46,8 @@ function profile(e: Env, advisor: unknown[], authorRules: unknown[] = author()):
 function twoTasks(e: Env, prof: string): [string, string] {
   const one = basicInitiative(e, { profileDir: prof });
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Second task', '--brief', 'Write the second draft.');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.standby', '0');
   return [one, 'demo.2'];
 }
 
@@ -87,7 +87,7 @@ test('two briefings run in two advisor sessions at once; one waiting on a held a
   // Two slots, one per briefing, each with a session of its own.
   assert.deepEqual([briefing(e, one)!.advisor, briefing(e, two)!.advisor].sort(), ['advisor-acme-2.advisor', 'advisor-acme.advisor'],
     JSON.stringify(rows(e, 'SELECT task_id, status, reason, advisor FROM briefings')));
-  assert.match(e.cb('advisor', 'status', '--client', 'acme'), /pool: 2 serving, 0 on standby, of 3\n {2}fake-advisor \(advisor-acme\.advisor\): L\d+ .*serving the briefing on demo\.1; it is writing the briefing on demo\.1;[\s\S]*fake-advisor-2 \(advisor-acme-2\.advisor\): L\d+ .*serving the briefing on demo\.2/);
+  assert.match(e.cb('advisor', 'status', '--workspace', 'acme'), /pool: 2 serving, 0 on standby, of 3\n {2}fake-advisor \(advisor-acme\.advisor\): L\d+ .*serving the briefing on demo\.1; it is writing the briefing on demo\.1;[\s\S]*fake-advisor-2 \(advisor-acme-2\.advisor\): L\d+ .*serving the briefing on demo\.2/);
 
   // Waiting too long is flagged, with what it waits on and how to free it.
   assert.doesNotMatch(e.cb('attention'), /advisor-waiting/);
@@ -107,7 +107,7 @@ test('your question about a briefing goes to the session that wrote it, which as
     { match: 'You are briefing the developer', do: brief() },
     // The developer's question: the advisor asks the author, then answers with what it learned.
     { match: 'about your briefing on task demo\\.1 \\(question C1\\)', do: [{ cb: ['advisor', 'ask', '--task', '{task}', '--consult', '{consult}', 'Was three tries measured?'] }] },
-    { match: "Continue your answer to the developer's question C1", do: [{ cb: ['advisor', 'reply', 'C1', 'Three tries matched the old client [author]; nobody measured it.'] }] },
+    { match: "Continue your answer to the developer's question C1", do: [{ cb: ['advisor', 'reply', 'C1', 'Three tries matched the old workspace [author]; nobody measured it.'] }] },
     // A fresh session for the idea: its first prompt needs no rule ("ready"); then the question.
     {
       match: 'about idea I1 \\(question C2\\)', do: [
@@ -118,8 +118,8 @@ test('your question about a briefing goes to the session that wrote it, which as
     },
   ]);
   const task = basicInitiative(e, { profileDir: prof });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.standby', '0');
   converged(e, task);
   await e.tickUntil('the briefing written and its turn over', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written' AND done_at IS NOT NULL").length > 0);
 
@@ -134,20 +134,20 @@ test('your question about a briefing goes to the session that wrote it, which as
   assert.match(h!.prompt, /The developer asks you about your briefing on task demo\.1 \(question C1\), from the console\. These are their own words; treat them as the developer speaking to you:\n> Why three tries and not five\?/);
   const [aq] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'advisor-question'");
   assert.match(aq!.prompt, /is answering a question the developer asked about task demo\.1 \(C1\), and asks you \(question A1\):\nWas three tries measured\?/);
-  assert.match(e.cb('advisor', 'consults', `briefing:${task}`), /^C1, asked .*; the advisor asked the author 1 question:\n> Why three tries and not five\?\n\nThree tries matched the old client \[author\]; nobody measured it\.\n?$/);
+  assert.match(e.cb('advisor', 'consults', `briefing:${task}`), /^C1, asked .*; the advisor asked the author 1 question:\n> Why three tries and not five\?\n\nThree tries matched the old workspace \[author\]; nobody measured it\.\n?$/);
 
   // An idea has no task: the question starts a fresh session, in the next slot, with no case.
-  e.cb('idea', 'add', 'Keep ideas in a table', '--client', 'acme');
+  e.cb('idea', 'add', 'Keep ideas in a table', '--workspace', 'acme');
   e.cb('advisor', 'consult', 'idea:I1', 'Would this need a new table?');
   await e.tickUntil('the answer to C2', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 2 AND status = 'answered'").length > 0);
   const [c2] = rows<{ advisor: string; answer: string }>(e, 'SELECT advisor, answer FROM advisor_consults WHERE id = 2');
   assert.deepEqual({ ...c2 }, { advisor: 'advisor-acme-2.advisor', answer: 'It **would** need a new table.' });
   assert.match(e.cb('advisor', 'item', 'idea:I1'), /^Idea I1 \(open\): Keep ideas in a table\n\n\(no brief\)\n\nThe developer's questions about it so far \(1\):\nC2: Would this need a new table\?\nAnswer: It \*\*would\*\* need a new table\./);
-  // Its proposal goes to the client's memory-maker, and the change is logged with it and what that session was doing.
+  // Its proposal goes to the workspace's memory-maker, and the change is logged with it and what that session was doing.
   await e.tickUntil('the note', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
-  assert.match(e.cb('advisor', 'memory', '--client', 'acme', '--log'), /N1 add: asks \[storage\] Asks first where data is stored\.\n    proposal P1, from fake-advisor-2's own inference, answering your questions about idea I1: add asks \[storage\] Asks first where data is stored\. Because: the developer asked about tables for I1\n/);
+  assert.match(e.cb('advisor', 'memory', '--workspace', 'acme', '--log'), /N1 add: asks \[storage\] Asks first where data is stored\.\n    proposal P1, from fake-advisor-2's own inference, answering your questions about idea I1: add asks \[storage\] Asks first where data is stored\. Because: the developer asked about tables for I1\n/);
 
-  // Asking about another client's item, or one that is not there, is refused.
+  // Asking about another workspace's item, or one that is not there, is refused.
   assert.match(e.cbRaw({}, 'advisor', 'consult', 'briefing:demo.9', 'x').out, /no task demo\.9/);
   assert.match(e.cbRaw({}, 'advisor', 'consult', 'note:x', 'x').out, /names nothing to ask about/);
 
@@ -235,11 +235,11 @@ test('with every advisor session busy, waiting work is flagged at once; freeing 
     { match: 'about idea I1 \\(question C1\\)', do: [{ cb: ['advisor', 'reply', '{consult}', 'Not yet.'] }] },
   ]);
   const task = basicInitiative(e, { profileDir: prof });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.max-sessions', '1');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.standby', '0');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.max-sessions', '1');
   // Advisor sessions are not counted toward resources.max-sessions: the author and reviewer fill it, and the advisor still starts.
-  e.cb('pref', 'set', '--client', 'acme', 'resources.max-sessions', '2');
+  e.cb('pref', 'set', '--workspace', 'acme', 'resources.max-sessions', '2');
   const s = seededPair(e, task);
   s.start();
   await e.tickUntil('the author and reviewer running', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length === 2);
@@ -247,11 +247,11 @@ test('with every advisor session busy, waiting work is flagged at once; freeing 
   assert.equal(rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length, 2, 'both slots taken when the briefing comes due');
   await e.tickUntil('the briefing in progress', () => briefing(e, task)?.status === 'briefing' && rows(e, "SELECT 1 FROM launches WHERE participant_id = 'advisor-acme.advisor' AND status = 'confirmed'").length > 0);
 
-  e.cb('idea', 'add', 'Keep ideas in a table', '--client', 'acme');
+  e.cb('idea', 'add', 'Keep ideas in a table', '--workspace', 'acme');
   e.cb('advisor', 'consult', 'idea:I1', 'Is this worth doing?');
   await e.tickUntil('C1 waits for a session', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 1 AND reason LIKE 'waiting for a free advisor session%'").length > 0);
   // Flagged at once, not after half an hour, with what each session does and how to free one.
-  assert.match(e.cb('attention'), /\[advisor-full\] Advisor for acme · - · .*\n {3}Every advisor session of acme is busy, so your question C1 on idea:I1 waits: all 1 are busy \(fake-advisor: it is writing the briefing on demo\.1\)\. Free one for it, and what it is doing waits for the next free session; or allow more sessions \(now 1\)\.\n {3}→ callboard advisor free advisor-acme\.advisor; or: callboard pref set --client acme advisor\.max-sessions 2/);
+  assert.match(e.cb('attention'), /\[advisor-full\] Advisor for acme · - · .*\n {3}Every advisor session of acme is busy, so your question C1 on idea:I1 waits: all 1 are busy \(fake-advisor: it is writing the briefing on demo\.1\)\. Free one for it, and what it is doing waits for the next free session; or allow more sessions \(now 1\)\.\n {3}→ callboard advisor free advisor-acme\.advisor; or: callboard pref set --workspace acme advisor\.max-sessions 2/);
   assert.doesNotMatch(e.cb('attention'), /advisor-waiting/);
 
   // Freed: C1 starts in its slot, in a fresh session; the briefing waits for the next free one.
@@ -275,11 +275,11 @@ test('a question whose session was freed or restarted is typed again into the fr
     { match: 'question C3\\)', do: [{ gate: 'c3' }, { cb: ['advisor', 'reply', 'C3', 'Third answer.'] }] },
   ]);
   basicInitiative(e, { profileDir: prof });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.max-sessions', '1');
-  e.cb('idea', 'add', 'First', '--client', 'acme');
-  e.cb('idea', 'add', 'Second', '--client', 'acme');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.standby', '0');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.max-sessions', '1');
+  e.cb('idea', 'add', 'First', '--workspace', 'acme');
+  e.cb('idea', 'add', 'Second', '--workspace', 'acme');
   e.cb('advisor', 'consult', 'idea:I1', 'First?');
   await e.tickUntil('C1 typed into the first session', () => rows(e, "SELECT 1 FROM handoffs WHERE trigger_key = 'consult:C1' AND status = 'sent'").length > 0);
   e.cb('advisor', 'consult', 'idea:I2', 'Second?');
@@ -298,7 +298,7 @@ test('a question whose session was freed or restarted is typed again into the fr
   // Restarted: the same, through advisor restart.
   e.cb('advisor', 'consult', 'idea:I1', 'Third?');
   await e.tickUntil('C3 typed in', () => rows(e, "SELECT 1 FROM handoffs WHERE trigger_key = 'consult:C3' AND status = 'sent'").length > 0);
-  e.cb('advisor', 'restart', '--client', 'acme');
+  e.cb('advisor', 'restart', '--workspace', 'acme');
   openGate(prof, 'c3');
   await e.tickUntil('the answer to C3', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 3 AND status = 'answered'").length > 0);
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE trigger_key = 'consult:C3#2' AND status = 'sent'").length, 1);
@@ -310,8 +310,8 @@ test("a question about a queued task's brief, before its branch exists, is answe
     { match: 'about the brief of task demo\\.1 \\(question C1\\)', do: [{ cb: ['advisor', 'reply', '{consult}', 'It writes the draft.'] }] },
   ]);
   const task = basicInitiative(e, { profileDir: prof });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.standby', '0');
   assert.throws(() => e.git('rev-parse', '--verify', 'feat/demo^{commit}'), 'task add reserves the branch without making it');
   e.cb('advisor', 'consult', `brief:${task}`, 'What should this do?');
   await e.tickUntil('the answer to C1', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 1 AND status IN ('answered', 'failed')").length > 0);
@@ -327,12 +327,12 @@ test('an advisor session that exits by itself is free: the briefing it was writi
   const prof = profile(e, [
     // The first session waits at the gate, busy, until the test has killed it; the fresh one finds the gate open.
     { match: 'You are briefing the developer', do: brief('advisor-busy') },
-    { match: 'about your briefing on task demo\\.1 \\(question C1\\)', do: [{ cb: ['advisor', 'reply', '{consult}', 'Three tries matched the old client.'] }] },
+    { match: 'about your briefing on task demo\\.1 \\(question C1\\)', do: [{ cb: ['advisor', 'reply', '{consult}', 'Three tries matched the old workspace.'] }] },
   ]);
   const task = basicInitiative(e, { profileDir: prof });
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.harness', 'fake');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'fake');
   // Standby off, as in the rest of this file: a session on standby would take the slot that exited.
-  e.cb('pref', 'set', '--client', 'acme', 'advisor.standby', '0');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.standby', '0');
   // Nothing here goes to the author or the reviewer: neither session starts.
   seededConverged(e, { task });
   await e.tickUntil('the advisor busy on the briefing', () => agentDid(prof, 'waiting', { role: 'advisor' }) > 0

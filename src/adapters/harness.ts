@@ -45,7 +45,7 @@ export interface LaunchSpec {
    */
   checkBase?: string;
   /**
-   * The session runs in its client's bubblewrap lane (src/lanes.ts). The
+   * The session runs in its workspace's bubblewrap lane (src/lanes.ts). The
    * harnesses' own sandboxes are bubblewrap too, and a bwrap inside a lane
    * cannot make a namespace (measured on 2026-11-29: "No permissions to
    * create a new namespace"), so they are turned off and the lane is the
@@ -61,7 +61,7 @@ export interface LaunchSpec {
   writableDirs?: string[];
   /**
    * Directories outside the worktree the session reads without asking, and
-   * never writes: the writer's client's repositories. Claude Code gets Read
+   * never writes: the writer's workspace's repositories. Claude Code gets Read
    * rules for them; Codex reads outside its workspace already.
    */
   readableDirs?: string[];

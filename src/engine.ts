@@ -43,6 +43,7 @@ import { collectUsage } from './agents.ts';
 import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
+import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
@@ -75,7 +76,7 @@ export function ingestSpool(c: Ctx): void {
   for (const { name, data, lane } of readSpool()) {
     const kind = String(data['kind'] ?? '');
     try {
-      if (lane !== undefined) ownClientOnly(c, lanes.get(lane), lane, kind, data);
+      if (lane !== undefined) ownWorkspaceOnly(c, lanes.get(lane), lane, kind, data);
       if (OWN_TASK_SIGNALS.includes(kind)) ownTaskOnly(c, kind, data);
       if (kind === 'refused') ingestRefused(c, data);
       else if (kind === 'hook') ingestHook(c, name, data);
@@ -123,30 +124,30 @@ function ownTaskOnly(c: Ctx, kind: string, d: Record<string, unknown>): void {
 }
 
 /**
- * A signal from a lane's spool directory names only that lane's client: its
+ * A signal from a lane's spool directory names only that lane's workspace: its
  * task, its participant, and the launch a hook reports. A session in a lane
- * can write nowhere else in the spool, so the directory says which client
+ * can write nowhere else in the spool, so the directory says which workspace
  * sent it, whatever the entry claims. Throws, so the signal is rejected.
  */
-function ownClientOnly(c: Ctx, client: string | undefined, dir: string, kind: string, d: Record<string, unknown>): void {
-  if (client === undefined) throw new Error(`a ${kind} signal in spool directory ${dir}, which belongs to no client`);
-  const clientOfTask = (id: string) => one<{ client: string }>(c.db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
-  const other = (what: string) => new Error(`a ${kind} signal from client ${client}'s lane names ${what}, which is not client ${client}'s; a lane sends signals only for its own client`);
+function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind: string, d: Record<string, unknown>): void {
+  if (client === undefined) throw new Error(`a ${kind} signal in spool directory ${dir}, which belongs to no workspace`);
+  const workspaceOfTask = (id: string) => one<{ client: string }>(c.db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
+  const other = (what: string) => new Error(`a ${kind} signal from workspace ${client}'s lane names ${what}, which is not workspace ${client}'s; a lane sends signals only for its own workspace`);
   const task = d['task'];
   if (typeof task === 'string' && task) {
-    const owner = clientOfTask(task);
+    const owner = workspaceOfTask(task);
     if (owner !== undefined && owner !== client) throw other(`task ${task}`);
   }
   const pid = d['participant'];
   if (typeof pid === 'string' && pid) {
     const p = q.participant(c.db, pid);
-    if (p && clientOfTask(p.task_id) !== client) throw other(`participant ${pid}`);
+    if (p && workspaceOfTask(p.task_id) !== client) throw other(`participant ${pid}`);
   }
   for (const key of ['launch', 'session_launch']) {
     const id = Number(d[key]);
     if (!d[key] || !Number.isInteger(id)) continue;
     const l = one<{ task_id: string }>(c.db, 'SELECT p.task_id FROM launches l JOIN participants p ON p.id = l.participant_id WHERE l.id = ?', id);
-    if (l && clientOfTask(l.task_id) !== client) throw other(`launch L${id}`);
+    if (l && workspaceOfTask(l.task_id) !== client) throw other(`launch L${id}`);
   }
 }
 
@@ -175,7 +176,7 @@ function ingestRefused(c: Ctx, d: Record<string, unknown>): void {
   if (p && recent.length < LANE_REFUSALS_TO_ATTEND) return;
   const commands = [...new Set(recent.map((e) => /ran callboard (.*?); refused/.exec(e.detail)?.[1] ?? '?'))];
   const reason = `${who} was refused ${recent.length === 1 ? 'a command' : `${recent.length} commands`} that a session cannot run: ${commands.map((x) => `callboard ${x}`).join(', ')}. `
-    + 'A session reads only its own client\'s work and sends signals only for its own task. Look at what it is trying to do; if it needs one of these, answer it or run the command yourself.';
+    + 'A session reads only its own workspace\'s work and sends signals only for its own task. Look at what it is trying to do; if it needs one of these, answer it or run the command yourself.';
   run(c.db, `INSERT INTO rejected_signals (at, spool_name, reason, payload) VALUES (?, ?, ?, ?)
              ON CONFLICT(spool_name) DO UPDATE SET at = excluded.at, reason = excluded.reason, payload = excluded.payload, dismissed = 0`,
     now(), key, reason, JSON.stringify(d));
@@ -536,7 +537,7 @@ function checkSubmittedCommit(task: TaskRow, d: Record<string, unknown>): { comm
   return { commit, warning: null };
 }
 
-/** A derive; `lane` is the client whose lane sent it, if one did. */
+/** A derive; `lane` is the workspace whose lane sent it, if one did. */
 function ingestDerive(c: Ctx, d: Record<string, unknown>, lane?: string): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`derive names unknown task "${d['task']}"`);
@@ -593,9 +594,12 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`pr names unknown task "${d['task']}"`);
   refuseClosed(task, 'pr');
-  if (isSolo(c.db, task.id)) throw new Error(`pr for ${task.id}, which is a solo task: its worker never opens a pull request`);
+  // A scheduled run's worker records the PR its routine opened; any other solo worker opens none.
+  const solo = isSolo(c.db, task.id);
+  if (solo && !runOfTask(c.db, task.id)) throw new Error(`pr for ${task.id}, which is a solo task: its worker never opens a pull request`);
   const by = resolveParticipant(c, task, d);
-  if (by && (by.task_id !== task.id || by.role !== 'author')) throw new Error(`pr for ${task.id} came from ${by.id}, which is not that task's author`);
+  const role = solo ? 'worker' : 'author';
+  if (by && (by.task_id !== task.id || by.role !== role)) throw new Error(`pr for ${task.id} came from ${by.id}, which is not that task's ${role}`);
   const url = String(d['url'] ?? '').trim();
   const pr = parsePrUrl(url);
   if (!pr) throw new Error(`pr for ${task.id}: "${url}" is not a GitHub pull request URL (https://github.com/<owner>/<repo>/pull/<number>)`);
@@ -616,7 +620,7 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
 
 /**
  * callboard idea propose: an agent's idea for later work, proposed in the
- * client of its own task. The developer accepts or drops it.
+ * workspace of its own task. The developer accepts or drops it.
  */
 function ingestIdea(c: Ctx, d: Record<string, unknown>): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
@@ -1098,7 +1102,7 @@ function assigned(p: ParticipantRow | undefined, parts: ParticipantRow[]): Assig
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base) };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), scheduled: scheduledCtx(db, t.id) };
 }
 
 /**
@@ -1121,7 +1125,9 @@ export function prefsReceived(db: DB, p: ParticipantRow): string | null {
 
 /** The Developer preferences section a task's sessions get, in their briefing or appended to a handoff. */
 export function prefsSection(db: DB, task: TaskRow): string {
-  return renderPrefs(prefsForTask(db, task), { journal: keepsJournal(task.repo, task.base, task.branch), pair: hasAuthor(db, task.id) });
+  return renderPrefs(prefsForTask(db, task), {
+    journal: keepsJournal(task.repo, task.base, task.branch), pair: hasAuthor(db, task.id), branch: task.branch, scheduled: !!runOfTask(db, task.id),
+  });
 }
 
 /** The section to append to a prompt for this session now, or null when it already has the current one. */
@@ -1425,7 +1431,7 @@ export function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): vo
     if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) continue;
     const target = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
     if (!target) continue; // External asker: the developer replies in that terminal.
-    if (target.task_id !== task.id) continue; // Never route an answer outside the asker's task and client.
+    if (target.task_id !== task.id) continue; // Never route an answer outside the asker's task and workspace.
     tx(c.db, () => {
       const r = run(c.db,
         `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
@@ -1766,7 +1772,7 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
       continue;
     }
     if (h.hold_reason && h.hold_reason.startsWith('the first review needs')) continue;
-    // Only its own sessions' prompts wait: an answer to the client's advisor, whose session runs on, goes now.
+    // Only its own sessions' prompts wait: an answer to the workspace's advisor, whose session runs on, goes now.
     if (parked && q.participant(c.db, h.to_participant)?.task_id === task.id) {
       setHold(c, h, DEFERRED);
       continue;
@@ -1789,7 +1795,7 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   }
   // A preference set since the session last heard from Callboard reaches it here, and only here.
   // deliverable() checked that the latest launch is the confirmed one we type into.
-  // The advisor and the writer work for the developer across the client's tasks: no task's preferences reach them.
+  // The advisor and the writer work for the developer across the workspace's tasks: no task's preferences reach them.
   const prefs = target.role === 'advisor' || target.role === 'writer' ? null : prefsDue(c.db, task, target);
   const into = q.latestLaunch(c.db, target.id)!;
   const sendingAt = now();
@@ -1878,13 +1884,14 @@ function pass(c: Ctx): void {
       }
     }
   }
-  // Memory: a launch that waits starts once memory is available; a laned
+  // Schedules: a due time queues its run's task, and an auto-merge run's PR
+  // merges once it may. Memory: a launch that waits starts once memory is available; a laned
   // session's scratch goes once it has ended; the sweep lists what Callboard
   // does not track; usage reads what sessions appended
   // to their transcripts, for the agents view; background work reads the CPU
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
-  for (const [what, step] of [['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
+  for (const [what, step] of [['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
     try {
       step();
     } catch (e) {

@@ -27,7 +27,7 @@ export const KIND_HELP: Record<DelegationKind, string> = {
   converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
   ready: 'planning and starting a task once it is [ready] (not held, and nothing left to wait for: no task, or only tasks that have closed or merged), subject to the memory gate (callboard plan, callboard start, never --force), and retrying or abandoning a launch the delegate itself started (callboard retry, callboard launch abandon). Covers [ready], and the launch problems of launches it started',
   'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items',
-  cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's client (callboard cleanup temp). Covers those [cleanup] items",
+  cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's workspace (callboard cleanup temp). Covers those [cleanup] items",
   park: "parking a task while its work waits (callboard park: each session writes a handoff note, then ends), and resuming it (callboard resume, never --force), subject to the memory gate. Covers [parked]",
   tests: "moving a task's test run, waiting or next, to the head of the test queue, and putting it back (callboard tests first <task>|<pid> [--undo]). A run that belongs to no task stays yours to move",
 };
@@ -38,7 +38,7 @@ export const KIND_HELP: Record<DelegationKind, string> = {
  */
 export const NEVER_DELEGATED: { cmd: string; sub?: string; what: string }[] = [
   { cmd: 'delivery', what: 'turning delivery on or off' },
-  { cmd: 'client', what: 'client and profile settings' },
+  { cmd: 'workspace', what: 'workspace and profile settings' },
   { cmd: 'pref', sub: 'set', what: 'preferences' },
   { cmd: 'pref', sub: 'unset', what: 'preferences' },
   { cmd: 'answer', what: "answering a task's question" },
@@ -92,7 +92,7 @@ export interface NoteRow {
   at: string;
 }
 
-/** Where a delegation applies: a client, an initiative, or a repository within one client. */
+/** Where a delegation applies: a workspace, an initiative, or a repository within one workspace. */
 export interface DelegationScope {
   layer: DelegationRow['layer'];
   scope: string;
@@ -100,19 +100,19 @@ export interface DelegationScope {
 }
 
 export function scopeLabel(d: { layer: string; scope: string; client: string }): string {
-  return d.layer === 'client' ? `client ${d.client}` : d.layer === 'initiative' ? `initiative ${d.scope}` : `repository ${d.scope} (client ${d.client})`;
+  return d.layer === 'client' ? `workspace ${d.client}` : d.layer === 'initiative' ? `initiative ${d.scope}` : `repository ${d.scope} (workspace ${d.client})`;
 }
 
 /**
  * The scope a delegate add or rm names. A repository can hold tasks of more
- * than one client; then --client says whose, since a delegation never
- * reaches another client's work unless it names that client.
+ * than one workspace; then --workspace says whose, since a delegation never
+ * reaches another workspace's work unless it names that workspace.
  */
-export function scopeOf(db: DB, f: { client?: string; initiative?: string; repo?: string }): DelegationScope {
+export function scopeOf(db: DB, f: { workspace?: string; initiative?: string; repo?: string }): DelegationScope {
   const named = [f.initiative !== undefined, f.repo !== undefined].filter(Boolean).length;
-  if (named > 1) throw new Error('name one of --client, --initiative, or --repo (--client may go with --repo)');
+  if (named > 1) throw new Error('name one of --workspace, --initiative, or --repo (--workspace may go with --repo)');
   if (f.initiative !== undefined) {
-    if (f.client !== undefined) throw new Error('--initiative already names its client; leave out --client');
+    if (f.workspace !== undefined) throw new Error('--initiative already names its workspace; leave out --workspace');
     const ini = q.initiative(db, f.initiative);
     if (!ini) throw new Error(`no initiative ${f.initiative}`);
     return { layer: 'initiative', scope: ini.id, client: ini.client };
@@ -122,19 +122,19 @@ export function scopeOf(db: DB, f: { client?: string; initiative?: string; repo?
     const clients = all<{ client: string }>(db,
       `SELECT DISTINCT i.client FROM initiatives i WHERE i.id IN (SELECT initiative_id FROM repos WHERE path = ? UNION SELECT initiative_id FROM tasks WHERE repo = ?) ORDER BY i.client`,
       repo, repo).map((r) => r.client);
-    if (f.client !== undefined) {
-      if (!q.client(db, f.client)) throw new Error(`no client ${f.client}`);
-      return { layer: 'repo', scope: repo, client: f.client };
+    if (f.workspace !== undefined) {
+      if (!q.client(db, f.workspace)) throw new Error(`no workspace ${f.workspace}`);
+      return { layer: 'repo', scope: repo, client: f.workspace };
     }
     if (clients.length === 1) return { layer: 'repo', scope: repo, client: clients[0]! };
-    if (!clients.length) throw new Error(`no initiative or task uses ${repo}; add --client to say whose work there it covers`);
-    throw new Error(`${repo} holds work of clients ${clients.join(', ')}; add --client to name the one this covers`);
+    if (!clients.length) throw new Error(`no initiative or task uses ${repo}; add --workspace to say whose work there it covers`);
+    throw new Error(`${repo} holds work of workspaces ${clients.join(', ')}; add --workspace to name the one this covers`);
   }
-  if (f.client !== undefined) {
-    if (!q.client(db, f.client)) throw new Error(`no client ${f.client}`);
-    return { layer: 'client', scope: f.client, client: f.client };
+  if (f.workspace !== undefined) {
+    if (!q.client(db, f.workspace)) throw new Error(`no workspace ${f.workspace}`);
+    return { layer: 'client', scope: f.workspace, client: f.workspace };
   }
-  throw new Error('name what it covers: --client C, --initiative I, or --repo PATH. A delegation never covers every client at once');
+  throw new Error('name what it covers: --workspace W, --initiative I, or --repo PATH. A delegation never covers every workspace at once');
 }
 
 export function addDelegation(db: DB, agent: string, kinds: DelegationKind[], s: DelegationScope): string {
@@ -167,7 +167,7 @@ export function delegations(db: DB, client?: string): DelegationRow[] {
 
 export function delegationsText(db: DB, client?: string): string {
   const rows = delegations(db, client);
-  if (!rows.length) return `No delegations${client ? ` for client ${client}` : ''}. Add one with: callboard delegate add <agent> --what <kind>[,<kind>...] --client C | --initiative I | --repo PATH`;
+  if (!rows.length) return `No delegations${client ? ` for workspace ${client}` : ''}. Add one with: callboard delegate add <agent> --what <kind>[,<kind>...] --workspace W | --initiative I | --repo PATH`;
   const groups = new Map<string, DelegationRow[]>();
   for (const d of rows) {
     const k = `${d.agent}\t${scopeLabel(d)}`;
@@ -374,8 +374,8 @@ function ownLaunch(l: LaunchRow, agent: string): string | null {
 
 /**
  * A sweep finding a cleanup delegation may act on: the temp files of a
- * Callboard session whose client is known. Sessions and test directories
- * belong to no client, so they stay the developer's.
+ * Callboard session whose workspace is known. Sessions and test directories
+ * belong to no workspace, so they stay the developer's.
  */
 export function cleanupFinding(db: DB, key: string): { subject: string; client: string } | null {
   const f = one<{ kind: string; subject: string; client: string | null }>(db, 'SELECT kind, subject, client FROM cleanup_findings WHERE key = ?', key);
@@ -492,7 +492,7 @@ const COVERED = 'the kinds are converged (ack, close), ready (plan, start, and r
 
 /**
  * Whether a delegation lets agent take the action argv names (without
- * --as), and under which kind. A launched session passes its client, and
+ * --as), and under which kind. A launched session passes its workspace, and
  * acts only within it.
  */
 export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: string): Acting | { refuse: string } {
@@ -546,7 +546,7 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
     }
     case 'ack':
     case 'close': {
-      if (hasFlag(rest, 'all', 'client', 'initiative', 'yes')) return { refuse: `${cmd}: a delegate names each task; --all stays the developer's` };
+      if (hasFlag(rest, 'all', 'workspace', 'initiative', 'yes')) return { refuse: `${cmd}: a delegate names each task; --all stays the developer's` };
       if (hasFlag(rest, 'abandon', 'reason', 'force')) return { refuse: `${cmd}: --abandon and --force stay the developer's` };
       const tasks = positionals(rest);
       if (!tasks.length) return { refuse: `usage: ${cmd} <task>... --as ${agent}` };
@@ -620,9 +620,9 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
         .find((x) => x.subject === rest[1] || x.key === `temp:${rest[1]}`);
       const found = f ? cleanupFinding(db, f.key) : null;
       if (!found) return none(`${rest[1]} is not a listed temp directory of a Callboard session`);
-      if (client !== undefined && found.client !== client) return none(`${rest[1]} is another client's`);
+      if (client !== undefined && found.client !== client) return none(`${rest[1]} is another workspace's`);
       const d = one(db, "SELECT 1 FROM delegations WHERE agent = ? AND kind = 'cleanup' AND layer = 'client' AND client = ?", agent, found.client);
-      if (!d) return none(`${agent} holds no cleanup delegation for client ${found.client}`);
+      if (!d) return none(`${agent} holds no cleanup delegation for workspace ${found.client}`);
       return { agent, kind: 'cleanup', tasks: [] };
     }
     case 'tests': {

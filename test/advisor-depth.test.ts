@@ -70,12 +70,12 @@ test("a docs task's briefing needs the docs sections, not the code change's", (t
   assert.equal((db.prepare("SELECT docs_none FROM briefings WHERE task_id = 'demo.2'").get() as { docs_none: string }).docs_none, 'it documents everything it found');
 });
 
-test('the default depth is briefing.depth, by initiative, client, or for all work', (t) => {
+test('the default depth is briefing.depth, by initiative, workspace, or for all work', (t) => {
   const { db } = world(t);
   const task = q.task(db, 'demo.1')!;
   assert.deepEqual(depthDefault(db, task), { depth: 'normal', from: 'the default' });
   run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'briefing.depth', 'short', '')");
-  assert.deepEqual(depthDefault(db, task), { depth: 'short', from: 'set for client acme' });
+  assert.deepEqual(depthDefault(db, task), { depth: 'short', from: 'set for workspace acme' });
   run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('initiative', 'demo', 'briefing.depth', 'deep', '')");
   assert.deepEqual(depthDefault(db, task), { depth: 'deep', from: 'set for initiative demo' });
 });
@@ -206,7 +206,7 @@ test("at close, every briefing's note is proposed: a later briefing with nothing
   assert.deepEqual(briefingEvidence(db, 'acme').rows.map((r) => [r.round, r.docs]), [[1, 'I1'], [3, 'none']]);
 });
 
-test('the evidence per client: each briefing read and questioned how often, and the questions to authors it took', (t) => {
+test('the evidence per workspace: each briefing read and questioned how often, and the questions to authors it took', (t) => {
   const { db, c } = world(t);
   assert.match(evidenceText(db, 'acme'), /None yet/);
   // demo.1 is briefed twice: round 1, then round 2; the developer's question after round 2 was written is about round 2.
@@ -231,9 +231,9 @@ test('the evidence per client: each briefing read and questioned how often, and 
     ['demo.1', 2, 'short', 2, 2, 0, 'none'],
   ]);
   const text = evidenceText(db, 'acme');
-  assert.match(text, /^Briefings for client acme: how often you read and questioned each, and how many questions to the author each took\.\n2 briefings written \(1 not: the advisor was off; 1 not: you went on without it\); you read 1 of them, 2 times in all; questioned 2, with 3 questions; they took 2 questions to authors\.\n\nTask +Round/);
+  assert.match(text, /^Briefings for workspace acme: how often you read and questioned each, and how many questions to the author each took\.\n2 briefings written \(1 not: the advisor was off; 1 not: you went on without it\); you read 1 of them, 2 times in all; questioned 2, with 3 questions; they took 2 questions to authors\.\n\nTask +Round/);
   assert.match(text, /\ndemo\.1 +2 +\S+ \S+ +short +2 +2 +0 +none\n/);
-  assert.match(text, /callboard pref set \[--client acme \| --initiative <id>\] advisor off$/);
+  assert.match(text, /callboard pref set \[--workspace acme \| --initiative <id>\] advisor off$/);
 });
 
 test('briefing skip lets the PR-body prompt go without the briefing, whether it is being written or only due; the evidence counts it; nothing left to skip is refused', (t) => {

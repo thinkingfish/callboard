@@ -664,8 +664,8 @@ export interface TestRunView {
   /** The slot an older runner's run holds; null for the rest. */
   slot: number | null;
   state: QueueRun['state'];
-  /** The client of the task it maps to. */
-  client: string | null;
+  /** The workspace of the task it maps to (the client column of its initiative). */
+  workspace: string | null;
   /** Its place among the waiting runs, from 1; null for the others. */
   position: number | null;
   /** A waiting run: how many runs go before it, and how many earlier runs it goes ahead of (a unit-only run passing runs the end-to-end limit holds), as admission counts them. */
@@ -699,7 +699,7 @@ export interface TestRunView {
 export interface TestQueueView {
   /** Running, then waiting in the order they go, then quick checks. */
   runs: TestRunView[];
-  /** For a client's view: the runs of other clients' tasks, or of no task, as counts. */
+  /** For a workspace's view: the runs of other workspaces' tasks, or of no task, as counts. */
   others: { running: number; waiting: number; quick: number } | null;
   /** "load 12.3 on 16 cores", from /proc/loadavg (the last minute); '' in the console's board, whose status bar shows the machine. */
   load: string;
@@ -744,8 +744,8 @@ function waitingInOrder(files: QueueFiles, now: number): { run: QueueRun; ahead:
 }
 
 /**
- * The queue as `callboard tests` and the console show it. With a client,
- * only runs of that client's tasks are listed; the rest are counted.
+ * The queue as `callboard tests` and the console show it. With a workspace,
+ * only runs of that workspace's tasks are listed; the rest are counted.
  * `coarse` rounds the times to the minute and leaves the load out, for the
  * console's board, which is pushed only when it changes.
  */
@@ -775,7 +775,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
     const since = r.state === 'waiting' ? r.arrived : r.started;
     const moved = r.state === 'waiting' ? moves.get(r.pid)?.[0] ?? null : null;
     return {
-      pid: r.pid, slot: r.slot, state: r.state, client: t?.client ?? null, position: place?.position ?? null, ahead: place?.ahead ?? null, passing: place?.passing ?? 0,
+      pid: r.pid, slot: r.slot, state: r.state, workspace: t?.client ?? null, position: place?.position ?? null, ahead: place?.ahead ?? null, passing: place?.passing ?? 0,
       held: !!place && r.e2e !== false && inE2e >= (r.e2eRuns ?? limit),
       movable: !!place && place.ahead > 0 && !older(placed(r)), place: '',
       task: t?.task ?? null, taskName: t?.name ?? null, role: t?.role ?? null, dir: r.cwd ? tilde(r.cwd) : null, commit: r.commit,
@@ -800,7 +800,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
   const newWaitMs = waitForNew(left, ahead, limit);
   const newWaitUnknown = newWaitMs !== null ? null : running.some((r) => r.slot !== null) ? 'older-runner' : 'history';
 
-  const inView = (v: TestRunView) => !o.client || v.client === o.client;
+  const inView = (v: TestRunView) => !o.client || v.workspace === o.client;
   const shown = every.filter(inView);
   const hidden = every.filter((v) => !inView(v));
   const taskRow = (id: string) => all<{ name: string | null; title: string; branch: string; client: string }>(db,
@@ -862,7 +862,7 @@ export function movedText(m: Moved): string {
 export function queueSummary(q: TestQueueView): string {
   const count = (s: TestRunView['state']) => q.runs.filter((r) => r.state === s).length;
   const others = q.others && q.others.running + q.others.waiting + q.others.quick
-    ? `; other clients' runs or runs of no task: ${q.others.running} running, ${q.others.waiting} waiting${q.others.quick ? `, ${q.others.quick} quick` : ''}`
+    ? `; other workspaces' runs or runs of no task: ${q.others.running} running, ${q.others.waiting} waiting${q.others.quick ? `, ${q.others.quick} quick` : ''}`
     : '';
   const wait = q.newWaitMs === null
     ? `a new full run's wait is not known ${q.newWaitUnknown === 'older-runner' ? '(an older test runner\'s run is in progress, and its start is not recorded)' : 'yet (no finished run of its size in the log)'}`

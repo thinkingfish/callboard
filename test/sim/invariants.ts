@@ -25,6 +25,8 @@ import { memoryMakerIds } from '../../src/advisor.ts';
 import { prefsFor } from '../../src/prefs.ts';
 import { valueOf } from '../../src/core/prefs.ts';
 import type { World } from './scheduler.ts';
+import { cadenceOf, runState, runsOf, type ScheduleRow } from '../../src/schedule.ts';
+import { dueAtOrBefore } from '../../src/core/schedule.ts';
 
 /** One time Callboard typed into a session. */
 export interface Delivery {
@@ -54,18 +56,19 @@ export interface Typed {
   spooledSeq: number | null;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'publish' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'publish' | 'schedule' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
   'at-most-once': 'Invariant 2, at most once: no handoff\'s text is delivered twice to one session, and a delivery is never re-sent to the session that confirmed it (a relaunch may get what the session it replaces took in and never finished)',
-  'right-recipient': 'Invariant 3, the right recipient: every delivery goes to the participant the prediction named, under the profile its client is bound to',
+  'right-recipient': 'Invariant 3, the right recipient: every delivery goes to the participant the prediction named, under the profile its workspace is bound to',
   'prediction-history': 'Invariant 6, prediction agrees with history: the prediction is the pure function of the thread and the events, whatever order the watcher saw them in',
   'own-turn': 'A session\'s own turns: the state Callboard reads from a Codex session\'s hooks never comes from the turn end of a subagent it spawned, which Codex reports with the subagent\'s thread',
   'stopped-item': 'Stopped without a signal: attention never lists a session as [stopped] when the developer typed into it after Callboard last prompted it, once Callboard has read the hook that reports the typing (the developer is there)',
-  memory: "The advisor's memory: only the client's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs",
-  pool: "The advisor's pool: no more live sessions in a client's slots than advisor.max-sessions, and a session on standby holds no case",
+  memory: "The advisor's memory: only the workspace's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs",
+  pool: "The advisor's pool: no more live sessions in a workspace's slots than advisor.max-sessions, and a session on standby holds no case",
   publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
+  schedule: "A schedule's runs: at most one run of a schedule has an open task (no pile-ups); a run is queued or skipped only at one of the schedule's due times, after it counts from, each once, in order; and each run's window starts where the last run that succeeded before it ended, or at the schedule's start, and ends at its due time, so windows never skip or overlap",
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -103,7 +106,7 @@ export function checkAtDelivery(w: World, d: Delivery, actor: Actor): void {
       .some((e) => ((JSON.parse(e.payload) as { nonces?: string[] }).nonces ?? []).includes(nonce));
     if (confirmed) d.problems.push({ inv: 'at-most-once', text: `H${d.handoff} re-sent to ${d.ref} after the harness had confirmed it (a hook carrying ${nonce} was recorded)` });
   }
-  // Invariant 3: the participant, its confirmed session, its harness, and its client's profile.
+  // Invariant 3: the participant, its confirmed session, its harness, and its workspace's profile.
   const p = q.participant(w.db, h.to_participant);
   if (!p) {
     d.problems.push({ inv: 'right-recipient', text: `H${d.handoff} is for ${h.to_participant}, which Callboard has no record of` });
@@ -119,7 +122,7 @@ export function checkAtDelivery(w: World, d: Delivery, actor: Actor): void {
     'SELECT c.* FROM clients c JOIN initiatives i ON i.client = c.name JOIN tasks t ON t.initiative_id = i.id WHERE t.id = ?', h.task_id);
   const want = bound?.[`${p.harness}_profile`];
   if (!want || resolve(want) !== resolve(actor.profile)) {
-    d.problems.push({ inv: 'right-recipient', text: `H${d.handoff} reached a session under profile ${actor.profile}, but the client is bound to ${want ?? 'nothing'} for ${p.harness}` });
+    d.problems.push({ inv: 'right-recipient', text: `H${d.handoff} reached a session under profile ${actor.profile}, but the workspace is bound to ${want ?? 'nothing'} for ${p.harness}` });
   }
   if (REVIEW_KINDS.has(h.kind)) {
     const pred = one<{ next: string; agent: string | null; profile: string | null }>(w.db,
@@ -150,6 +153,34 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   out.push(...memoryRules(w));
   out.push(...poolRules(w));
   out.push(...publishRules(w));
+  out.push(...scheduleRules(w));
+  return out;
+}
+
+/** The schedules' runs, over the database as it stands: no pile-ups, due times only, and windows that never skip or overlap. */
+function scheduleRules(w: World): Violation[] {
+  const out: Violation[] = [];
+  for (const s of all<ScheduleRow>(w.db, 'SELECT * FROM schedules ORDER BY id')) {
+    const runs = runsOf(w.db, s.id);
+    const open = runs.filter((r) => r.task_id && !q.task(w.db, r.task_id)?.closed_at);
+    if (open.length > 1) out.push({ inv: 'schedule', text: `${s.name} has ${open.length} runs with open tasks at once: ${open.map((r) => r.task_id).join(', ')}` });
+    let prev = -Infinity;
+    for (const r of runs) {
+      const due = Date.parse(r.due_at);
+      if (dueAtOrBefore(cadenceOf(s), due) !== due) out.push({ inv: 'schedule', text: `${s.name}'s run R${r.id} is due ${r.due_at}, which is not one of its due times` });
+      if (due <= prev) out.push({ inv: 'schedule', text: `${s.name}'s run R${r.id} is due ${r.due_at}, not after the run before it` });
+      if (r.until !== r.due_at) out.push({ inv: 'schedule', text: `${s.name}'s run R${r.id} covers up to ${r.until}, not its due time ${r.due_at}` });
+      // A skip's window is moot (no task ran it), and the run it waited on may still have succeeded since.
+      if (!r.task_id) {
+        prev = due;
+        continue;
+      }
+      const before = runs.filter((x) => Date.parse(x.due_at) < due && x.task_id && runState(w.db, x) === 'succeeded').at(-1);
+      const since = before ? before.until : s.since;
+      if (r.since !== since) out.push({ inv: 'schedule', text: `${s.name}'s run R${r.id} covers from ${r.since}, but the window should start at ${since} (${before ? `where R${before.id} ended` : 'the schedule\'s start'})` });
+      prev = due;
+    }
+  }
   return out;
 }
 

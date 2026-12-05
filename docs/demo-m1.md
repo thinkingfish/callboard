@@ -31,39 +31,39 @@ that dialog. Worktrees of this repo do not trigger it.
 ## One-time setup
 
 Use a dedicated `CALLBOARD_HOME` for the live advisor walkthrough. Demo 5
-changes the demo client's lane and advisor preferences and writes notes
-that future advisors for that client will receive. Before configuring
-clients, run `export CALLBOARD_HOME="$HOME/.local/share/callboard-demo"`
+changes the demo workspace's lane and advisor preferences and writes notes
+that future advisors for that workspace will receive. Before configuring
+workspaces, run `export CALLBOARD_HOME="$HOME/.local/share/callboard-demo"`
 in the developer's shell and in the terminal that will run the watcher.
 
 ```sh
-callboard client set iop   --claude ~/.claude --codex ~/.codex
-# Stand-in client bound to a profile that does not exist (demo 1, last step).
-callboard client set ghost --claude ~/.claude-ghost --codex ~/.codex
+callboard workspace set iop   --claude ~/.claude --codex ~/.codex
+# Stand-in workspace bound to a profile that does not exist (demo 1, last step).
+callboard workspace set ghost --claude ~/.claude-ghost --codex ~/.codex
 callboard config set launch-timeout 60
 ```
 
 Keep `callboard watch` running in a spare terminal from demo 2 on, or run
 `callboard tick` by hand between steps.
 
-For Demo 5, configure the demo's `iop` client from the developer's shell.
-A client lane isolates each launch and keeps zero standby sessions. This
+For Demo 5, configure the demo's `iop` workspace from the developer's shell.
+A workspace lane isolates each launch and keeps zero standby sessions. This
 walkthrough needs a standby, so the first command turns lanes off. Leave
 enough free memory for the pool’s sessions and for the memory-maker, which runs alongside it and
 does not count toward `advisor.max-sessions`.
 
 ```sh
-callboard pref set --client iop lanes.enabled off
-callboard pref set --client iop advisor on
-callboard pref set --client iop advisor.max-sessions 3
-callboard pref set --client iop advisor.standby 1
-callboard pref set --client iop briefing.depth normal
+callboard pref set --workspace iop lanes.enabled off
+callboard pref set --workspace iop advisor on
+callboard pref set --workspace iop advisor.max-sessions 3
+callboard pref set --workspace iop advisor.standby 1
+callboard pref set --workspace iop briefing.depth normal
 ```
 
 ## Demo 1: preview, Start, reversed roles, missing profile
 
 ```sh
-callboard initiative add demo-a --client iop --name "Demo A" \
+callboard initiative add demo-a --workspace iop --name "Demo A" \
   --goal "Agree on a retry policy note" --repo . --delivery off
 callboard task add demo-a --repo . --branch demo/a --title "Retry policy note" \
   --brief-file docs/demo/brief-a.md
@@ -72,18 +72,18 @@ tmux ls | grep '^cb' || echo "no sessions: the preview started nothing"
 ```
 
 The preview shows each role's harness, model, permission mode, worktree,
-agent name, client profile, explicit context, and the launch command.
+agent name, workspace profile, explicit context, and the launch command.
 The default Claude profile appears as `CLAUDE_CONFIG_DIR unset`; see
 [design choices](design-m1.md#profiles).
 
 ```sh
-callboard initiative add demo-b --client iop --name "Demo B" --goal "Same pair, reversed" --repo .
+callboard initiative add demo-b --workspace iop --name "Demo B" --goal "Same pair, reversed" --repo .
 callboard task add demo-b --repo . --branch demo/b --title "Reversed roles"
 callboard plan demo-b.1 --swap                    # Codex authors, Claude reviews
 
-callboard initiative add demo-c --client ghost --name "Demo C" --goal "Missing profile" --repo .
+callboard initiative add demo-c --workspace ghost --name "Demo C" --goal "Missing profile" --repo .
 callboard task add demo-c --repo . --branch demo/c
-callboard plan demo-c.1                           # client profile: BLOCKED
+callboard plan demo-c.1                           # workspace profile: BLOCKED
 callboard attention                               # [profile] item; no fallback offered
 ```
 
@@ -129,7 +129,7 @@ Match `codex-reviewer` in `Next` to the row labeled `reviewer`. That
 session owes the review. The line underneath names the handoff (`H1`
 here), which you can inspect with `callboard handoff show`. A row shows
 the agent name, harness, model (when set), and session state. For the
-client profile, see Demo 1's launch preview. A row can say `running/idle`
+workspace profile, see Demo 1's launch preview. A row can say `running/idle`
 even when that session owes the next action. Read `Next` for whose turn it is.
 
 If round 1 has findings, `Next` says
@@ -212,7 +212,7 @@ callboard answer Q1 "Per operation."
 A harness rejection: an invalid sandbox mode makes Codex exit at launch.
 
 ```sh
-callboard initiative add demo-d --client iop --name "Demo D" --goal "Launch failure" --repo .
+callboard initiative add demo-d --workspace iop --name "Demo D" --goal "Launch failure" --repo .
 callboard task add demo-d --repo . --branch demo/d --brief-file docs/demo/brief-a.md
 callboard plan demo-d.1 --reviewer-permission bogus
 callboard start demo-d.1
@@ -253,9 +253,9 @@ For an advisor-enabled pair such as `demo-a.1`, the watcher assigns a
 briefing before the author drafts the PR body. Keep demo-a.1 open through Demo 5 so you can
 still ask about its briefing. Closing the task removes that briefing.
 
-Each client has an advisor *pool*. A *standby* is an advisor that started
-with the client's notes and has no assignment yet. Its *case* prompt gives
-it a briefing or question and names any files it needs. The client's
+Each workspace has an advisor *pool*. A *standby* is an advisor that started
+with the workspace's notes and has no assignment yet. Its *case* prompt gives
+it a briefing or question and names any files it needs. The workspace's
 *memory-maker* turns proposals (P numbers) into shared notes (N numbers).
 L numbers identify launches, H handoffs, B briefings and I ideas.
 
@@ -267,12 +267,12 @@ once the advisor has written it. While the briefing is in progress,
 callboard status      # "review converged at round N"; the initiative stays listed
 callboard attention
 callboard briefing show demo-a.1
-callboard advisor status --client iop
+callboard advisor status --workspace iop
 ```
 
 ### Give one advisor the correction
 
-**Developer’s shell** — check `callboard advisor status --client iop`.
+**Developer’s shell** — check `callboard advisor status --workspace iop`.
 If no advisor serves demo-a.1, as after a restart, wait for a confirmed
 standby and give it the open briefing to discuss:
 
@@ -353,8 +353,8 @@ A fast watcher and memory-maker may already have
 passed the waiting stage by the time you look.
 
 ```sh
-callboard advisor status --client iop
-callboard advisor memory --client iop --log
+callboard advisor status --workspace iop
+callboard advisor memory --workspace iop --log
 ```
 
 ```text
@@ -385,8 +385,8 @@ briefing through a consult, the log says `the briefing on demo-a.1`.
 
 ### If something goes wrong
 
-**Developer’s shell** — match the line in `callboard advisor status --client iop`
-or `callboard advisor memory --client iop --log`. When a row says *start again*,
+**Developer’s shell** — match the line in `callboard advisor status --workspace iop`
+or `callboard advisor memory --workspace iop --log`. When a row says *start again*,
 return to **Give one advisor the correction**. Record the serving advisor and
 standby, then give a fresh correction, such as “I also know how jitter works.
 Explain which errors are retried.” If P7 is still queued, leave it with the maker. The maker settles P7
@@ -397,14 +397,14 @@ P number to the N number cited by its change.
 | --- | --- | --- |
 | P7 under `Declined proposals`, with a `declined:` reason | The maker declined P7. That decision is final. | Read the reason, then start again. |
 | Maker line ends with `settling 1 proposal; attach: …` | P7 still awaits settlement. | Wait. The next row’s added text is the signal to act. |
-| Maker says `it ended its turn without settling it` and P7 is under `proposals waiting (1)` | The maker stopped with P7 pending. The next proposal can bring P7 back to the maker. | For this walkthrough, run the displayed `callboard advisor restart --client iop`. It ends all iop advisor sessions, including L21, L22 and the maker. Only briefings still being written restart. B1 was already written, so no advisor now serves demo-a.1. P7 stays queued for the next maker. L22 is gone, so start again. |
+| Maker says `it ended its turn without settling it` and P7 is under `proposals waiting (1)` | The maker stopped with P7 pending. The next proposal can bring P7 back to the maker. | For this walkthrough, run the displayed `callboard advisor restart --workspace iop`. It ends all iop advisor sessions, including L21, L22 and the maker. Only briefings still being written restart. B1 was already written, so no advisor now serves demo-a.1. P7 stays queued for the next maker. L22 is gone, so start again. |
 | `codex-advisor-2: no session (last: L22 ended, on standby; ended to free memory (…))` | The watcher shed L22. L21 still serves demo-a.1. | Once memory recovers and a replacement standby is confirmed, start again. |
 | Pool says `standby refills on the next pass` or `(now: another launch is starting)` | The watcher is preparing to refill standby. | Wait for a confirmed standby. |
 | Pool says `standby refills when it may (now: memory is below resources.min-available)` | Memory is too low for standby. | Free memory and leave the watcher running. Once a standby is confirmed, continue where you were. If L22 was shed, follow the shed row. Check the memory log separately for P7. |
 | Pool says `standby was ended to free memory …` | Memory has recovered, but the watcher waits ten minutes after shedding before it refills standby. | Wait for the watcher to refill standby after the pause. Then check L22’s status against the shed row. |
 | Maker says `its launch waits for memory` | The maker needs memory to start. | Free memory or wait for it to recover. The watcher retries. |
 | `memory-maker: starts on the next pass` | The maker is due to start. | Let the watcher run or run `callboard tick`. |
-| `memory-maker:` followed by a launch problem | The maker could not start. | Resolve the named problem, such as a missing client profile. Leave the watcher running. It retries the launch on its next pass. |
+| `memory-maker:` followed by a launch problem | The maker could not start. | Resolve the named problem, such as a missing workspace profile. Leave the watcher running. It retries the launch on its next pass. |
 | Question says `waiting for a free advisor session: all … are busy` | Every pool session is busy. | Wait, or release a session you typed into when you finish. |
 | Session says `you typed into it at …; release it to hand it back` | Callboard holds deliveries to this participant. | Run the displayed `callboard release` with the participant name. |
 
@@ -428,9 +428,9 @@ serving its item, then to a standby if the item has no advisor. Once N4 appears 
 ID printed by the first command in the remaining commands.
 
 ```sh
-callboard idea add "Explain retry accounting with an example" --client iop
+callboard idea add "Explain retry accounting with an example" --workspace iop
 callboard advisor consult idea:I8 "What did I ask you to emphasize when explaining retries?"
-callboard advisor status --client iop
+callboard advisor status --workspace iop
 callboard advisor consults idea:I8
 ```
 
@@ -476,7 +476,7 @@ Start the independent pair you reserved in Demo 3 (or use a new pair with
 no advisor serving its task).
 
 ```sh
-callboard advisor status --client iop
+callboard advisor status --workspace iop
 callboard plan demo-a.2 && callboard start demo-a.2
 ```
 
@@ -528,7 +528,7 @@ Propose a lasting lesson about the developer separately with
 `callboard advisor propose`. (`callboard@bacb8c3:src/core/advisor.ts:358`)
 
 **Developer's shell** — after submission, run
-`callboard advisor briefings --client iop`. Find the task and round and
+`callboard advisor briefings --workspace iop`. Find the task and round and
 compare these columns (example values from one row).
 
 | Task | Round | Depth | For the docs |
@@ -620,11 +620,11 @@ For timing, recovery, and command variants, see
 
 ## Clean up
 
-**Developer's shell** — when you finish the demos, turn off the demo client's advisor
+**Developer's shell** — when you finish the demos, turn off the demo workspace's advisor
 before abandoning launches so the watcher stops refilling standby.
 
 ```sh
-callboard pref set --client iop advisor off
+callboard pref set --workspace iop advisor off
 ```
 
 ```sh
@@ -637,38 +637,38 @@ briefings, you can remove the dedicated demo home.
 
 ## Follow a docs request
 
-For this independent walkthrough, choose an existing client that has an
+For this independent walkthrough, choose an existing workspace that has an
 active initiative and repository. Replace
-`C` with your client and the example IDs with the ones you receive. The
+`W` with your workspace and the example IDs with the ones you receive. The
 writer uses Codex by default. To use Claude, run
-`callboard pref set --client C writer.harness claude`. If the client has
+`callboard pref set --workspace W writer.harness claude`. If the workspace has
 no profile for the selected harness, `callboard writer status
---client C` says `cannot start` and why, whether the writer is on or off.
-For a missing Codex profile, run `callboard client set C --codex DIR`
+--workspace W` says `cannot start` and why, whether the writer is on or off.
+For a missing Codex profile, run `callboard workspace set W --codex DIR`
 with the account's `CODEX_HOME` directory (default `~/.codex`).
-For Claude's default profile, run `callboard client set C --claude ~/.claude`.
+For Claude's default profile, run `callboard workspace set W --claude ~/.claude`.
 Callboard leaves `CLAUDE_CONFIG_DIR` unset for that profile. For a custom
 Claude profile, pass its `CLAUDE_CONFIG_DIR` directory to `--claude`.
 See [Profiles](design-m1.md#profiles). Keep `callboard watch` running.
-For the console, open the URL printed by `callboard console --client C`.
+For the console, open the URL printed by `callboard console --workspace W`.
 
 **File the request.** In this fictional example, a service changed its
 default port in `src/defaults.ts` from 8080 to 3000. The *Local setup*
 guide gives the port but mentions neither the path nor the name
 `defaults.ts`. The writer's citation-based drift check can therefore miss
 the guide when that file changes. You can ask directly without tracking
-the repository for drift. The writer locates the guide in the client's
+the repository for drift. The writer locates the guide in the workspace's
 repositories and selects its repository for the edit.
 
 ```sh
-callboard pref set --client C writer on
-callboard writer ask --client C "Local setup says 8080. New installers need the default port, 3000."
+callboard pref set --workspace W writer on
+callboard writer ask --workspace W "Local setup says 8080. New installers need the default port, 3000."
 ```
 
-Save the returned request number, say `W7`. In **Ideas**, find **writer · C**
+Save the returned request number, say `W7`. In **Ideas**, find **writer · W**
 below the ideas. Match `W7 your request` and the request text. While queued,
 it says `waiting`. When the writer takes it, it says `the writer is on it`. This pane
-and `callboard writer status --client C` show the queue and recent decisions
+and `callboard writer status --workspace W` show the queue and recent decisions
 even after the writer session ends. Longer request text is shortened to
 70 characters, including the ellipsis.
 
@@ -676,7 +676,7 @@ even after the writer session ends. Longer request text is shortened to
 
 ```text
 W7 your request (callboard writer ask)
- ├─ If the writer asks → Q12 on writer-C → answer before it decides
+ ├─ If the writer asks → Q12 on writer-W → answer before it decides
  ├─ Guide already current → W7 closed with reason
  └─ Guide needs an edit → I9 docs idea → setup.4 docs task
                                          └─ Q13 on setup.4 → PR
@@ -687,7 +687,7 @@ closing W7 or filing I9. On the edit path, the docs task carries the change
 through editorial review and asks for approval to open the PR.
 
 **Answer if asked.** In **Attention** (or `callboard attention`), look for a
-question on `writer-C`, listed as a decision. Suppose `Q12` asks whether
+question on `writer-W`, listed as a decision. Suppose `Q12` asks whether
 the guide serves local installers or container users. Select it, press
 `a`, type your reply and choose **Send answer**, or use the terminal:
 
@@ -711,12 +711,12 @@ which shows the last ten finished inputs. In **Ideas**, match the source
 `started setup.4` tells you whether work has begun. For example,
 `waiting to start` can mean available memory is below the launch
 threshold. The watcher starts waiting launches oldest first once the
-limits allow it. Memory pressure or the client's session limit can also
+limits allow it. Memory pressure or the workspace's session limit can also
 delay launch. If the task is held or queued, its stage gives the unhold
 or plan command. If it waits on another task, the stage names that task.
 If a missing profile prevents the author or editor from launching, open
-the `[profile]` item in **Attention**. It shows how to bind the client's
-profile with `callboard client set`, then plan and start the task.
+the `[profile]` item in **Attention**. It shows how to bind the workspace's
+profile with `callboard workspace set`, then plan and start the task.
 Look for `running` while the author and editor work.
 
 When the author or editor asks for your judgment, **Attention** lists the
@@ -787,7 +787,7 @@ request with
 Callboard types the developer's answer into your session.
 
 Outside a lane, start with your task ID. Callboard scopes these reads to
-your task's client automatically:
+your task's workspace automatically:
 
 ```sh
 callboard docs show setup.4             # task title, Readers and their goals
@@ -838,7 +838,7 @@ Numbers in Demo refer to the demos above. Numbers in Walkthrough refer to steps 
 | `interrupted after the reviewer starts: restart reconciles one reviewer; ambiguous evidence holds` | 4 | 21 |
 | `interrupted after a prompt is sent: restart finds the evidence and never resends` | 4 | 17 (restart) |
 | `no evidence after an interrupted send: shown as uncertain, not resent` | 4 | 17 (restart) |
-| `template on two clients, reversed, partial second launch reuses its author` | 1 | 22 |
+| `template on two workspaces, reversed, partial second launch reuses its author` | 1 | 22 |
 | `one role alone: an external author is never launched; the reviewer starts by itself` | 1 | — |
 | `a handoff to an in-scope repo starts a new task; outside the scope it waits for approval` | — | — |
 | `signature mismatch and missing verdict are held for the developer` | — | limits |
@@ -871,7 +871,7 @@ The advisor checks cover these observations in Demo 5:
 | --- | --- |
 | `test/advisor-memory.test.ts`, “the developer's correction wins over an advisor's inference” | The log quotes the developer and names the proposing advisor. Later inference alone cannot change or remove that note. Declines retain their reasons. |
 | `test/e2e-advisor-standby.test.ts`, “a standby session takes the next briefing at once” | The second task gets its case in the recorded standby launch. Another session starts on standby. |
-| `test/e2e-advisor-standby.test.ts`, “standby is kept per client within its pool” | Low memory sheds standby sessions. The pool reports the block and refills after recovery and the pause. |
+| `test/e2e-advisor-standby.test.ts`, “standby is kept per workspace within its pool” | Low memory sheds standby sessions. The pool reports the block and refills after recovery and the pause. |
 | `test/advisor.test.ts`, “a standby session is handed its case” | The briefing handoff includes changed notes when supplied and names the depth and docs options. |
 | `test/e2e-advisor-pool.test.ts`, “your question about a briefing goes to the session that wrote it” | A question on an idea reaches another session and its answer is readable on the item. |
-| `test/advisor-depth.test.ts`, “a briefing is stored with the depth”, “at close, the note for the docs” and “the evidence per client” | Submission records depth and docs disposition. Ordinary close proposes the note once. The briefings view reports depth and docs outcome. |
+| `test/advisor-depth.test.ts`, “a briefing is stored with the depth”, “at close, the note for the docs” and “the evidence per workspace” | Submission records depth and docs disposition. Ordinary close proposes the note once. The briefings view reports depth and docs outcome. |

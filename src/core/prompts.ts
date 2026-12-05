@@ -4,6 +4,7 @@ import { pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx } from './docs.ts';
 import { briefingLines, type BriefingNote } from './advisor.ts';
 import { describeRun, needCommand, needSentence, type CheckStanding, type NeedView } from './check.ts';
+import { scheduledSection, type ScheduledCtx } from './schedule.ts';
 
 export interface TaskCtx {
   taskId: string;
@@ -19,7 +20,7 @@ export interface TaskCtx {
   docs?: DocsCtx | null;
   /** Whether the task's repository keeps an engineering journal (docs/journal at the base or on the branch). Without one, no text names a journal. */
   journal: boolean;
-  /** Set when the session starts in its client's bubblewrap lane (lanes.enabled): the briefing says what the lane allows. */
+  /** Set when the session starts in its workspace's bubblewrap lane (lanes.enabled): the briefing says what the lane allows. */
   lane?: { client: string } | null;
   /** A pair task (author and reviewer): Callboard pushes its branch, so the briefing's push rule says so. */
   pair?: boolean;
@@ -27,7 +28,12 @@ export interface TaskCtx {
   check?: string | null;
   /** For a prompt about one commit: what its change needs (src/scope.ts), or null where the repository declares no scope. */
   need?: NeedView | null;
+  /** Set when a schedule queued the task: the schedule, the window the run covers, and its PR policy. */
+  scheduled?: ScheduledCtx | null;
 }
+
+/** The scheduled run's section, with the blank line before it, or ''. */
+const scheduledPart = (t: TaskCtx) => (t.scheduled ? `\n${scheduledSection(t.scheduled, t.taskId)}\n` : '');
 
 /** The docs section of a briefing, with the blank line before it, or ''. */
 const docsPart = (t: TaskCtx, p: PartCtx) => (t.docs ? `\n${docsSection(t.docs, p.role)}\n` : '');
@@ -199,6 +205,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     (p.context.length ? `Context supplied for you:\n${p.context.map((c) => `- ${c}`).join('\n')}\n` : '') +
     `\nThis is a solo task: you do the chore by yourself, and nobody reviews it. The developer reads your report instead.\n` +
     (t.brief ? `\nTask:\n${t.brief}\n` : '') +
+    scheduledPart(t) +
     docsPart(t, p) +
     `\n${renderPrefs(t.prefs, t)}\n` +
     `\nWhen you are done, write a report to a file and run:\n` +
@@ -224,10 +231,14 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     IDEA_LINE(t, 'worker') +
     `\n${speakersSection(t, p)}` +
     `\nGuardrails:\n` +
-    `- Never open a pull request, and never push to a branch someone else is using.\n` +
+    (t.scheduled
+      // The developer's schedule is the permission on record: the routine may push this task's branch and open its PR.
+      ? `- Push only ${t.branch}, never with force, and open a pull request only from it, as the routine does; never push to a branch someone else is using.\n` +
+        `- Anything else that leaves this machine (a publish other than the routine's own PR, a message) needs callboard ask and the developer's answer first.\n`
+      : `- Never open a pull request, and never push to a branch someone else is using.\n` +
     (pushPolicy(t.prefs) === 'allowed'
       ? `- Anything else that leaves this machine (a publish, a message) needs callboard ask and the developer's answer first. Pushes follow the developer preferences above.\n`
-      : `- Anything that leaves this machine (a push, a publish, a message) needs callboard ask and the developer's answer first.\n`) +
+      : `- Anything that leaves this machine (a push, a publish, a message) needs callboard ask and the developer's answer first.\n`)) +
     `- Work in your own worktree, ${p.worktree}. The developer's other checkouts are theirs: do not edit them, and leave their uncommitted changes alone.\n` +
     `- Do not stop or kill processes this task did not start. Processes already running, such as servers other sessions use, belong to those sessions: ` +
     `install what the chore asks for, and say in the report when they pick it up (for example, when those sessions restart).\n` +
@@ -243,7 +254,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
 export function laneSection(client: string, taskId: string): string {
   return (
     `Your lane:\n` +
-    `- This session runs in client ${client}'s lane, a bubblewrap namespace: it sees only this client's repositories, worktrees, and profiles, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
+    `- This session runs in workspace ${client}'s lane, a bubblewrap namespace: it sees only this workspace's repositories, worktrees, and profiles, the system and shared tools, and a private /tmp. Other paths, Callboard's database among them, are not there.\n` +
     `- You write in your worktree. The rest of the repository is read-only, .git's hooks and config included, so git worktree add and git config fail here; if you need either, ask the developer.\n` +
     `- callboard check, submit, ask, done, derive, pr, handoff-note, and idea propose work as usual. callboard status and the other views do not: your prompts carry what you need. Nor does private-check: before a push, ask the developer to run it.\n` +
     `- The lane holds only the credentials the developer bound into it. If a push or a PR fails for want of them, do not work around it: ask the developer with callboard ask --task ${taskId}.`
@@ -280,6 +291,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
       head +
       ctx +
       (t.brief ? `\nTask:\n${t.brief}\n` : '') +
+      scheduledPart(t) +
       docsPart(t, p) +
       `\n${renderPrefs(t.prefs, t)}\n` +
       `\nWhen a revision is ready for review, commit it and run:\n` +
@@ -301,6 +313,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
   return (
     head +
     ctx +
+    scheduledPart(t) +
     docsPart(t, p) +
     `\n${renderPrefs(t.prefs, t)}\n\n` +
     `Your worktree has a detached HEAD, so pass --branch ${t.branch} to every bridge command.\n` +
@@ -515,16 +528,16 @@ export function prBodyQuestion(t: TaskCtx): string {
 }
 
 /**
- * A public repository must not name a client, whether or not the developer
+ * A public repository must not name a workspace, whether or not the developer
  * has listed names yet. The check covers the names the developer listed
- * (privacy.names); the author cannot list clients (callboard client list is
+ * (privacy.names); the author cannot list workspaces (callboard workspace list is
  * the developer's, and a refusal lands in attention), and needs no list: it
  * looks for the names it has seen in its own work.
  */
-export const NO_CLIENT_NAMES =
+export const NO_WORKSPACE_NAMES =
   'That check already covers every name the developer marked private. Beyond it, make sure the body, the diff, and the commit messages ' +
-  'name no client the work is for that you saw in your brief, your task, or the review thread: a public repository must not name one. ' +
-  'You cannot list clients, and you need no list: do not look for one, only remove names you saw.';
+  'name no workspace the work is for that you saw in your brief, your task, or the review thread: a public repository must not name one. ' +
+  'You cannot list workspaces, and you need no list: do not look for one, only remove names you saw.';
 
 export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   const head = convergedHead(t, a);
@@ -567,7 +580,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
     `\nNext: draft the PR body and ask the developer to approve it.\n` +
     `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed.` +
     (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +
-    `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_CLIENT_NAMES}\n` +
+    `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_WORKSPACE_NAMES}\n` +
     `3. Ask the developer to approve it, with the PR's title (a subject in the imperative mood):\n` +
     `   callboard ask --task ${t.taskId} --kind pr-body --title "<the PR title>" --file ${file} "${prBodyQuestion(t)}"\n` +
     `   Callboard keeps a copy of the file as it is when you ask; the developer reads, and may edit, that copy.\n` +
