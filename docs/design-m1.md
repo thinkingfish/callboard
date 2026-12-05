@@ -4381,8 +4381,9 @@ callboard schedule list|show|pause|resume|rm
     one, one that needs action, or a result Callboard does not know holds
     the merge. A head no check reported on waits 10 minutes, so a CI that
     registers its checks late is not read as having none, and then merges
-    only on a read from after the wait, which Callboard makes on its next
-    pass, whatever the poll interval. The PR must be
+    only on a read from after the wait, which Callboard asks for once on
+    its next pass, whatever the poll interval; after a failed read, the
+    watcher's own retry time holds. The PR must be
     mergeable with no requested changes: `gh pr merge <url> --squash
     --match-head-commit <head>`, the head as last polled, as the lead
     merges. It then closes the task

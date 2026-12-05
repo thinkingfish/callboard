@@ -279,7 +279,15 @@ test('auto-merge: Callboard merges a run\'s PR once the run reports done and its
   assert.equal(runsOf(e, 'auto')[0]!.status, 'succeeded');
   const att = e.cb('attention');
   assert.match(att, new RegExp(`\\[schedule-merge\\][^\\n]*${careful.replace('.', '\\.')}[^\\n]*\\n {3}Callboard does not merge ${careful.replace('.', '\\.')}'s work by itself \\(schedule careful, auto-merge-unless-asked\\): the run asked you a question, so PR #12 waits for you, as under review\\.`));
+  assert.match(att, /→ review it and merge it yourself \(gh pr merge https:\/\/github\.com\/acme\/demo\/pull\/12 /, 'the run\'s own PR is offered to merge by hand');
   assert.ok(!task(e, careful).closed_at);
+  // The PR the run recorded turns out to be from another branch: it is never offered to merge, asked or not.
+  gh.pr(12, { head, checks: 'passing', headRef: 'feat/unrelated' });
+  e.cb('tick');
+  const after = e.cb('attention');
+  assert.match(after, new RegExp(`Callboard does not merge ${careful.replace('.', '\\.')}'s work by itself \\(schedule careful, auto-merge-unless-asked\\): PR #12 is from feat/unrelated on acme/demo, not the run's branch`));
+  assert.match(after, new RegExp(`→ if the run opened another PR, record it \\(callboard pr --task ${careful.replace('.', '\\.')} --url <its URL>\\)`));
+  assert.doesNotMatch(after, /gh pr merge/);
 });
 
 test('auto-merge merges only the run\'s own PR, with every check succeeded: another branch, another base, or a cancelled check holds it; a head with no checks waits first; a removed schedule\'s held merge stays in attention', (t) => {
@@ -430,17 +438,23 @@ test('a head with no checks merges only on a read from after the wait: a check r
   assert.equal(rows<{ checks: string }>(e, 'SELECT checks FROM prs WHERE task_id = ?', id)[0]!.checks, 'none', 'read once, with no checks');
 
   // The wait ends, but the only read is from before it, and the read again fails: nothing merges on either.
+  const views = () => gh.calls().filter((c) => c.startsWith('pr view')).length;
+  const before = views();
   advance(e, 11 * 60_000);
   gh.fail('HTTP 502: Bad Gateway');
   e.cb('tick');
   e.cb('tick');
+  assert.equal(views(), before + 1, 'it read the PR again once, whatever the poll interval');
   e.cb('tick');
+  e.cb('tick');
+  assert.equal(views(), before + 1, 'after a failed read, the watcher\'s own retry time holds: no read on every pass');
   assert.deepEqual(merges(), [], 'not on a read from before the wait, nor on a failed one');
-  assert.ok(gh.calls().some((c) => c.startsWith('pr view')), 'it tried to read the PR again, whatever the poll interval');
-  // Meanwhile CI reported a check on the head, and it was cancelled: the read from after the wait shows it.
+  // Meanwhile CI reported a check on the head, and it was cancelled: the watcher's retry, once gh answers, shows it.
   gh.fail(null);
   gh.pr(41, { head, checks: 'cancelled', headRef: branch });
+  advance(e, 1801_000);
   e.cb('tick');
+  assert.equal(views(), before + 2);
   e.cb('tick');
   assert.deepEqual(merges(), []);
   assert.match(item(), /: PR #41's checks did not all succeed: test cancelled\./);

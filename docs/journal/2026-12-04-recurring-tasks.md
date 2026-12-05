@@ -104,15 +104,19 @@ Written after the work started, from the brief:
   the URL only against a GitHub origin), the polled head (the task's
   branch there, not a fork) and base (the task's base), and holds on
   anything else, with an item that says to fix the record or the PR and
-  never offers to merge it (review rounds 2 and 4). The watcher now
+  never offers to merge it, before any other reason to hold it, such as a
+  run that asked under `auto-merge-unless-asked` (review rounds 2, 4,
+  and 6). The watcher now
   reads `baseRefName` too. The poll's `passing` lets through a cancelled
   check, which the PR line may show as passing, but a merge Callboard makes
   itself may not: checks that ended neither failing nor succeeding are
   kept as unsettled and hold the merge. A head with no checks waits 10
   minutes first, since CI registers its checks shortly after a push, and
   then merges only on a successful read from after the wait, which
-  Callboard asks for on its next pass: the read from before may predate
-  a check (review round 4). Nothing merges on a read that failed. A
+  Callboard asks for once on its next pass: the read from before may
+  predate a check (review round 4). Nothing merges on a read that failed,
+  and after one the watcher's own retry time holds, so an outage does not
+  read the PR on every pass (review round 6). A
   pair run waits for its journal close: the first convergence's head
   matches the PR before the author has closed the entry, so the merge
   waits until the entry is closed in the converged head.

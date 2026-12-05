@@ -339,6 +339,9 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   const asked = q.openQuestions(db, t.id).filter((x) => x.kind === null);
   if (asked.length) return { act: 'wait', why: `waits for your answer to ${asked.map((x) => `Q${x.id}`).join(', ')}` };
   const pr = q.pr(db, t.id) ?? null;
+  // A PR read from GitHub that is not the run's comes first, whatever else holds it: what needs fixing is the record or the PR.
+  const foreign = pr?.state && pr.head_oid ? notTheRuns(t, pr) : null;
+  if (pr && foreign) return { act: 'hold', why: foreign, pr, foreign: true };
   if (s.pr_policy === 'auto-merge-unless-asked' && askedDuringRun(db, t.id)) {
     return { act: 'hold', why: `the run asked you a question, so ${pr ? `PR #${pr.number}` : 'its work'} waits for you, as under review`, pr };
   }
@@ -354,9 +357,7 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   }
   if (!pr) return snap.solo ? { act: 'close', why: 'the run reported done and opened no pull request: nothing to merge' } : { act: 'wait', why: 'its PR is not open yet' };
   if (!pr.state || !pr.head_oid) return { act: 'wait', why: `PR #${pr.number} has not been read from GitHub yet` };
-  // The worker names the PR it records: only the run's own branch, into the task's base, is the run's work, merged or not.
-  const foreign = notTheRuns(t, pr);
-  if (foreign) return { act: 'hold', why: foreign, pr, foreign: true };
+  // The worker names the PR it records: only the run's own branch, into the task's base, is the run's work, merged or not (checked above).
   if (pr.state === 'MERGED') return { act: 'close', why: `PR #${pr.number} merged` };
   if (pr.state === 'CLOSED') return { act: 'hold', why: `PR #${pr.number} was closed without merging`, pr };
   // What a failed read left is stale: nothing merges on it.
@@ -421,7 +422,8 @@ function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
     r = { ...r, bare_head: pr.head_oid, bare_since: now() };
   }
   // Its wait over, a head no check reported on is read again on the next pass, whatever the poll interval, and merges only on that read.
-  if (pr?.state === 'OPEN' && pr.checks === 'none' && r.bare_head === pr.head_oid && nowMs() >= bareDeadline(r) && (!pr.polled_at || Date.parse(pr.polled_at) < bareDeadline(r))) {
+  // A read that failed since keeps the watcher's own retry time, so an outage does not read the PR on every pass.
+  if (pr?.state === 'OPEN' && pr.checks === 'none' && !pr.error && pr.due_at !== null && r.bare_head === pr.head_oid && nowMs() >= bareDeadline(r) && (!pr.polled_at || Date.parse(pr.polled_at) < bareDeadline(r))) {
     run(c.db, 'UPDATE prs SET due_at = NULL WHERE task_id = ?', t.id);
   }
   const st = mergeStand(c, s, r, t);
@@ -631,9 +633,10 @@ export function scheduleItems(c: Ctx, client?: string): AttentionItem[] {
         key: `schedule-merge:${t.id}:${createKey(why)}`, kind: 'schedule-merge', initiative, task: t.id, at: pr?.polled_at ?? r.at,
         text: `Callboard does not merge ${t.id}'s work by itself (schedule ${s.name}, ${s.pr_policy}): ${why}.`,
         // A PR that is not the run's is never offered to merge: the record, or the PR, is what needs fixing.
-        action: st.act === 'hold' && st.foreign
+        // Only a PR established as the run's is offered to merge by hand.
+        action: (st.act === 'hold' && st.foreign) || (pr && pr.state && pr.head_oid && notTheRuns(t, pr))
           ? `if the run opened another PR, record it (callboard pr --task ${t.id} --url <its URL>); if this is the run's PR, point it at ${t.branch} into ${t.base}; then Callboard checks it on its next pass. Or look at the run and callboard close ${t.id}`
-          : pr && pr.state === 'OPEN'
+          : pr && pr.state === 'OPEN' && pr.head_oid
           ? `review it and merge it yourself (gh ${mergeArgs(pr).join(' ')}), then callboard close ${t.id}; or fix what holds it and Callboard merges on its next pass`
           : `look at it, then callboard close ${t.id}`,
       });
