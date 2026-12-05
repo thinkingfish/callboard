@@ -165,19 +165,21 @@ a hook killed in its start-up to have run what another run of the same
 command ran.
 
 One exception is sound and matters: work a process begins after its test's
-body has ended cannot change whether the test passed. The test's after
-hook (`setup` in `test/helpers.ts`) writes a teardown mark for its
-Callboard home before the cleanup ends its sessions, never a cleanup the
-test body calls itself (`e2e-cleanup` asserts what follows one), and a
-process of that home that begins unwritten work once the mark exists says
-so in its marker; the merger counts it complete. Work begun before the
-mark still counts against the file, even when the kill comes after it.
-
-In practice the fake agent runs its hooks synchronously every 100 ms, so
-at teardown it is usually blocked in a hook begun during the test body,
-and that hook dies in its start-up: in a sample of three session-heavy
-files, every one was incomplete for that reason. The cost of that on the
-whole suite is in Outcome.
+body has ended cannot change whether the test passed. Where coverage is
+recorded, the test's after hook (`setup` in `test/helpers.ts`) writes a
+teardown mark for its Callboard home and then waits, at most 10 s, until no
+live process of the home still has work it began before the mark; only
+then does the cleanup end the sessions. It never does this for a cleanup
+the test body calls itself (`e2e-cleanup` asserts what follows one). A
+process of the home whose unwritten work began after the mark says so in
+its marker, and the merger counts it complete. Work begun before the mark
+still counts against the file. The wait is needed because the fake agent
+runs its hooks synchronously every 100 ms: at teardown it was usually
+blocked in a hook started during the body, and that hook died in its
+start-up. Without the wait, 31 of the 36 end-to-end files came out
+incomplete; with it, 13 do. Those 13 are the files whose bodies end
+sessions mid-work themselves (the advisor pool, close, park, restarts),
+which is what incomplete should mean.
 
 **Staleness.** A map is keyed by a fingerprint: a SHA-256 over the path
 and blob of every file at the commit that the declaration does not class
@@ -287,30 +289,38 @@ Merge checks the lead ran without recording them are not counted.
 
 ### The first map
 
-Recorded by the full `callboard check` of 93d315f, which passed on a clean
-tree in 6m 49s (the suite 352 s, the end-to-end tier 213 s, on a machine
-whose CPU gate held files back for 131 s). The map is 157 KB and covers
-117 files. Three end-to-end files are incomplete (`e2e-delegation`,
-`e2e-derive`, `e2e-task-create`) and run for every mapped change; 29 had
-a process a signal ended after its last write.
+Recorded by the full `callboard check` of 178f60a, which passed on a clean
+tree in 8m 09s (the suite 373 s, the end-to-end tier 262 s, while the CPU
+gate held files back for 77 s). The map covers 118 files. Thirteen
+end-to-end files are incomplete and run for every mapped change. In 19
+more, a signal ended a process while it was idle, or once its test was
+tearing down, and they count as complete. (The map of 93d315f that the
+first round's revision reported came from the merger the reviewer found
+unsound, and is not read: its version is 1.)
 
 How selective it is, per source file: the median number of end-to-end
-files that ran a function of the file, among functions any ran.
+files a one-function change runs, counting the 13 incomplete ones, among
+the file's functions that any file ran.
 
-| End-to-end files per function (median) | Files |
+| End-to-end files a one-function change runs (median) | Source files |
 |---|---|
 | none ran (`codediff.ts`, `core/layout.ts`, `core/views.ts`) | 3 |
-| 1 (`board.ts`, `console.ts`, `check.ts`, `lanes.ts`, `usage.ts`, …) | 19 |
-| 2–6 (`cli.ts`, `writer.ts`, `docs.ts`, `advisor.ts`, `gate.ts`, `publish.ts`, …) | 27 |
-| 8–25 (`close.ts`, `view.ts`, `core/predict.ts`, `engine.ts`, …) | 9 |
-| 32–35 (`launch.ts`, `store.ts`, `clock.ts`, `tmux.ts`, `db.ts`, …) | 14 |
+| 13–15 (`cli.ts`, `advisor.ts`, `board.ts`, `check.ts`, `close.ts`, `console.ts`, …) | 43 |
+| 16–20 (`view.ts`, `publish.ts`, `prwatch.ts`, `scope.ts`, …) | 7 |
+| 21–30 (`engine.ts`, `core/predict.ts`, `core/attention.ts`, …) | 5 |
+| 31–35 (`adapters/harness.ts`, `db.ts`, `clock.ts`, `core/thread.ts`, …) | 14 |
 
-So a change to one function of `cli.ts` typically runs two end-to-end
-files plus the three incomplete ones, instead of all 36.
+So a change to one function of most source files runs about 14 of the 36
+end-to-end files, most of them the incomplete 13. Making those files
+complete means ending their sessions without killing work in flight,
+which changes the tests (Deferred).
 
-The coverage run's cost against a run without it is in the second full
-check below, of the same code (a docs-only commit keeps the fingerprint,
-so it records no new map).
+What recording costs: the end-to-end tier took 262 s with coverage,
+against 190 s for the full check of 561904e without it, the run before.
+The two ran under different load, so only the order of magnitude holds:
+about 70 s once per fingerprint of main's code, most of it the teardown
+waits. The first round's figure (213 s with coverage) was for the
+preload that wrote every 250 ms and waited for nothing.
 
 ### Validation
 
@@ -321,8 +331,19 @@ so it records no new map).
   deleted and new files, incomplete files, and every file as the full
   check.
 - `test/coverage.test.ts` runs real processes under the preload: what
-  ran, at exit and when a signal ends a process after a write; and the
-  merger's incomplete and cut files.
+  ran when a process exits, when a signal ends it while idle (complete),
+  and when one ends it mid-work (incomplete); the teardown wait, which
+  waits for work begun in the body and not for a dead process, with work
+  begun after the mark counted complete; and the merger's rules, from
+  hand-written dumps: a start-only process, a test file whose own process
+  wrote nothing, no dumps at all, and an unreadable dump.
+- `test/scope.test.ts` also covers a change that deletes or renames its
+  covering test, and the merge line's need for the polled base before a
+  quick run is reused.
+- `test/cli-check-scope.test.ts` also covers a task based on a release
+  branch (`--base`, and the session's `CALLBOARD_CHECK_BASE`); a PR whose
+  polled base is behind local main, measured from the polled base; and a
+  quick record, which never counts where only a full run does.
 - `test/cli-check-scope.test.ts`: `check:quick` with no files on a
   docs-only commit runs no end-to-end file and says why; on a commit
   touching `src/engine.ts` it says the change needs the full check; a full
@@ -336,13 +357,12 @@ so it records no new map).
 
 ## Deferred or Reopen Items
 
-- The map's two approximations (code run in a process's last 250 ms
-  before a signal; a killed hook taken to run what its siblings ran)
-  could be closed by tests that end their sessions and commands without
-  a signal, which changes the tests and was out of scope here.
-- The three incomplete end-to-end files run for every mapped change;
-  finding which of their processes ends unwritten would let them drop
-  out.
+- Thirteen end-to-end files are incomplete and run for every mapped
+  change, because their bodies end sessions while a fake agent or a hook
+  is mid-work. A fake agent that ran its hooks without blocking, or a
+  session end that let in-flight hooks finish, would make most of them
+  complete. Both change the tests, which was out of scope (proposed as an
+  idea).
 - A map exists only for code a full check has passed on. Until the first
   full check of main after this merges records one, every code change
   needs the full check, as before.
