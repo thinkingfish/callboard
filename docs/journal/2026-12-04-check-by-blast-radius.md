@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-04
 updated: 2026-12-04
+prs: [101]
 ---
 
 # Size each check to the change's blast radius
@@ -10,7 +11,7 @@ The tests a change runs follow from what it can break: a rule over the
 paths it touches against its merge base gives the quick check with no
 end-to-end file, the quick check with the end-to-end files that ran the
 changed code, or the full check. Callboard task `callboard.109`.
-Single-PR lifecycle.
+Single-PR lifecycle: shipped in #101, from branch `check-by-blast-radius`.
 
 ## Goal
 
@@ -265,6 +266,17 @@ file each function's span with the tests that ran it).
 
 ## Outcome
 
+Shipped in #101 from `check-by-blast-radius`. It lands the rule
+(`src/core/scope.ts`, `check-scope.json`), the coverage map
+(`test/coverage-preload.ts`, `test/coverage.ts`), and the rule's use in
+`check:quick`, `callboard check`, `submit`, the review request, and
+`status`'s `Check` line, with AGENTS.md and `docs/design-m1.md` to match.
+The reviewer's rounds 1 and 3 had findings, all fixed (described above);
+round 5 converged on bf9f3aa, and round 6 on a3fc22d, the branch merged
+with main at 618336d. All six of the brief's criteria are met: the
+validation PRs are in `test/scope.test.ts`, and the tests under Validation
+cover the other five.
+
 ### What the rule would have chosen on 2026-12-04
 
 No map existed that day, so every code change needs the full check. All
@@ -320,7 +332,12 @@ the file's functions that any file ran.
 | 31–35 (`adapters/harness.ts`, `db.ts`, `clock.ts`, `core/thread.ts`, …) | 14 |
 
 So a change to one function of most source files runs about 14 of the 36
-end-to-end files, most of them the incomplete 13. Making those files
+end-to-end files, most of them the incomplete 13.
+
+The map recorded by the full check of a3fc22d (the merge with main, which
+added `test/e2e-schedule.test.ts`) covers 121 files and 37 end-to-end
+files. Thirteen are incomplete, and a one-function change to most source
+files still runs about 14 at the median. Making those files
 complete means ending their sessions without killing work in flight,
 which changes the tests (Deferred).
 
@@ -363,6 +380,9 @@ preload that wrote every 250 ms and waited for nothing.
   what the change needs and that a recorded quick run covers it.
 - Under coverage the whole suite passed (above), after the signal-handler
   failure described in Design.
+- The full check (`callboard check --task callboard.109`) passed on a
+  clean tree at bf9f3aa in 6m 42s, and at a3fc22d, the merge with main, in
+  5m 23s, with the end-to-end tier's 37 files taking 199 s.
 
 ## Deferred or Reopen Items
 
@@ -375,3 +395,11 @@ preload that wrote every 250 ms and waited for nothing.
 - A map exists only for code a full check has passed on. Until the first
   full check of main after this merges records one, every code change
   needs the full check, as before.
+
+## Appendix: Skills Invoked
+
+The record is incomplete: the effort ran across a compacted context, and
+only the skills invoked after it are listed.
+
+- `pr-guide`: the PR body for #101.
+- `engineering-journal`: closing this entry.
