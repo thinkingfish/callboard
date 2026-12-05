@@ -40,8 +40,8 @@ The console's HTTP clients in the tests: `test/e2e-console.test.ts`,
 
 ### The mechanism
 
-Node 22 made the global HTTP agent keep connections alive
-(`http.globalAgent.keepAlive` is `true` on v22.23.2, measured). Each
+Node's global HTTP agent keeps connections alive, the default since
+Node 19 (`http.globalAgent.keepAlive` is `true` on v22.23.2, measured). Each
 test's `http` helper used `request()` with no agent, so a test's requests
 to its console shared one connection, put back in the agent's pool
 between requests.
@@ -138,10 +138,16 @@ ping, and a stalled worker answers 503 or 504 rather than closing a
 connection. The console's health log could not have shown the failure: a
 request reset on a closed connection never reaches the server.
 
-The console's only other client is its page. A browser resends a request
-that fails on a reused idle connection before any of the response
-arrives, so the developer does not see this race. That is the browsers'
-documented behavior, not tested here.
+The reproduction shows the race for the Node test client only. The
+console's only other client is its page, and what a browser does when a
+request fails on a reused idle connection was not tested. Some clients
+resend it, which for a POST is a heuristic (RFC 9110, section 9.2.2): no
+response leaves open whether the server already acted. One property of
+the console bounds the harm for actions, read from the code, not tested
+for a resend: the page sends each `POST /api/action` with an id of its
+own (`actionId()` in `src/console.html`), and the console answers a
+second request with that id with 409 and does not run it again
+(`src/console.ts`, `the console already has an action`).
 
 ## Design and Implementation
 
@@ -168,8 +174,10 @@ The stand-in runs in the CLI tier, since it needs no session. It costs
 Open until the PR merges. Against the criteria:
 
 1. Met: the cause is the test client, a pooled keep-alive connection
-   reused after the console closed it, and the fix is in the tests. The
-   console needs no change.
+   reused after the console closed it, and the fix is in the tests. This
+   work did not show the console dropping a request it received; whether
+   the page meets the same race in a browser was not tested (see Not the
+   console).
 2. Met: the stand-in in `test/cli-console.test.ts` failed before the fix
    with `socket hang up` and passes after it; so does the I192 test with
    the same hold inserted.
@@ -187,6 +195,9 @@ None.
 - A tmux server left after its test's cleanup, once in callboard.112's
   load runs (`2026-12-04-test-home-isolation.md`): this work found nothing
   about it. It stays deferred there.
+- Whether the console page, in a browser, meets the same race and what
+  the browser then does: not tested. Reopen with a browser trace of an
+  action or a board request that failed on a reused connection.
 - Reopen I192 if a console test fails with `socket hang up` or
   `ECONNRESET` on a tree with `consoleRequest`.
 
