@@ -15,18 +15,20 @@ export interface NeedView {
   /** The base branch, and the merge base the change was measured from (null when there is none). */
   baseRef: string;
   base: string | null;
+  /** The commit of baseRef the change was measured against, where it is not the local branch's: a PR's base as polled. */
+  at?: string;
   why: string[];
 }
 
-/** The command that runs a need: callboard check, with --quick for a quick need. */
-export function needCommand(task: string, need: Need): string {
-  return `callboard check --task ${task}${need.kind === 'quick' ? ' --quick' : ''}`;
+/** The command that runs a need: callboard check, with --quick and the base branch it was measured against for a quick need. */
+export function needCommand(task: string, nv: NeedView): string {
+  return `callboard check --task ${task}${nv.need.kind === 'quick' ? ` --quick --base ${nv.baseRef}` : ''}`;
 }
 
 /** "the change against main needs the quick check, with no end-to-end file (docs (no end-to-end file): docs/a.md)". */
 export function needSentence(nv: NeedView, max = 3): string {
   const why = nv.why.slice(0, max).join('; ') + (nv.why.length > max ? `; and ${nv.why.length - max} more` : '');
-  return `its change against ${nv.baseRef} needs ${needWords(nv.need)}${why ? ` (${why})` : ''}`;
+  return `its change against ${nv.baseRef}${nv.at ? ` at ${nv.at.slice(0, 12)}` : ''} needs ${needWords(nv.need)}${why ? ` (${why})` : ''}`;
 }
 
 /** One run of the check command, as recorded. */
@@ -221,9 +223,14 @@ export function mergeCheckLine(target: MergeTarget, s: CheckStanding, nv: NeedVi
   if (!target.head || !target.base) return `PR #${target.number}: its head and base are not polled yet, so nothing is reusable; the check before merging runs in full.`;
   const h = `${target.head.slice(0, 12)} (PR #${target.number}'s head as polled${target.polledAt ? ` at ${target.polledAt}` : ''})`;
   const base = `its base, ${target.baseRef} at ${target.base.slice(0, 12)}`;
-  if (s.kind !== 'passed') return `${h}: ${what}${standing}. The check before merging ${runs}${nv ? ` (${needCommand('<task>', nv.need)})` : ''}.`;
+  if (s.kind !== 'passed') return `${h}: ${what}${standing}. The check before merging ${runs}${nv ? ` (${needCommand('<task>', nv)})` : ''}.`;
   if (target.contained === null) return `${h}: ${what}${standing}. ${base[0]!.toUpperCase()}${base.slice(1)}, is not in this repository (git fetch), so the check before merging runs in full.`;
   if (!target.contained) return `${h}: ${what}${standing}. It does not contain ${base}, so the check before merging ${nv ? `${runs} on the merged tree` : 'runs on the merged tree'}.`;
+  // A quick scope was measured from this base: another base can need more, so it must be this one.
+  if (nv?.need.kind === 'quick') {
+    return `${h}: ${what}${standing}. It contains ${base}, so the check before merging may reuse this run if both still hold when you merge: ` +
+      `gh pr view ${target.number} --json headRefOid,baseRefOid must show headRefOid ${target.head} and baseRefOid ${target.base}. If the base moved, wait for the next poll, which measures what the change needs from the new base.`;
+  }
   return `${h}: ${what}${standing}. It contains ${base}, so the check before merging may reuse this run if both still hold when you merge: ` +
     `gh pr view ${target.number} --json headRefOid,baseRefOid must show headRefOid ${target.head}, and git merge-base --is-ancestor <its baseRefOid> ${target.head.slice(0, 12)} must succeed.`;
 }
@@ -237,7 +244,7 @@ export function submitCheckLine(commit: string, s: CheckStanding, command: strin
   const short = commit.slice(0, 12);
   if (nv) {
     const head = `${short}: ${needSentence(nv)}`;
-    const run = needCommand(task, nv.need);
+    const run = needCommand(task, nv);
     if (s.kind === 'passed') return `${head}. A recorded check covers it: ${describeRun(s.record)}. The reviewer is told not to run it again.`;
     if (s.kind === 'failed') return `${head}. The recorded check that covers it failed: ${describeRun(s.record)}. The reviewer runs ${run} before it converges.`;
     if (s.kind === 'unclean') return `${head}. No recorded check covers it: the latest, ${describeRun(s.record)}, ran with uncommitted changes. The reviewer runs ${run} before it converges.`;

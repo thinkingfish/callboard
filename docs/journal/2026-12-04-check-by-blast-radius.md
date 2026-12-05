@@ -129,9 +129,10 @@ inherit). `NODE_V8_COVERAGE` was tried first: it covers spawned commands,
 but writes about 0.8 MB per process for every script, Node's own
 included, and nothing for a process a signal ends. The inspector answers
 synchronously in-process, so the preload writes small files: once at
-start, once the process's synchronous start-up work is done, every 250 ms
-after, each time with all that ran so far, and at exit. `test/coverage.ts`
-merges them into the map after the tier. A bubblewrap lane starts its
+start, with nothing, then after each stretch of work, once the callbacks
+and the microtasks they queued are done, whenever something new ran, and
+at exit, after every exit listener. `test/coverage.ts` merges them into the
+map after the tier. A bubblewrap lane starts its
 processes with an empty environment, so `inLane` passes the preload's
 variables and binds its directory, only inside a test run's temp
 directory, as the test clock is passed (`lanes show` and status leave it
@@ -145,21 +146,38 @@ agent relies on dying the moment tmux hangs up. In
 gate before the deferred SIGHUP ran, and answered the question its
 restart was meant to take away; the test failed under coverage every time
 and passed without. The preload now installs no handler, so a process
-ends exactly as it would without coverage, and the periodic writes stand
-in for the write at death.
+ends exactly as it would without coverage.
 
-**Completeness.** A process a signal ends counts with what it wrote last,
-and its test file is listed as cut. One that wrote nothing but its start
-(SIGKILL, or a hook killed with its session in its first moments) is taken
-to have run what a process of the same test file ran that started the
-same command (script and first argument) and exited; with none, its test
-file is incomplete, and the map runs that file for every mapped change.
-Both are approximations, and they are where the map can be smaller than
-the truth: code a process ran in its last 250 ms before a signal, and the
-path a killed hook took if its completed siblings took another. In a
-sample of three session-heavy files, the cut processes were fake agents
-(whose own code is in the full class) and hooks killed with their
-sessions; four other files end the console or the watcher with SIGKILL.
+**Completeness.** Without a write at death, a process's last dump has to
+say whether it holds all the process ran. A marker file does: it exists
+from the process's start until its first write, and again from the moment
+any callback begins after a write until the next write. It is made in
+async_hooks' `before`, which every callback the event loop runs passes
+through (timers, I/O, immediates, ticks, and, with hooks on, promise
+reactions), so no code runs unrecorded without it. A process a signal ends
+while idle left no marker and counts with what it wrote; one it ends
+mid-work or in its start-up left the marker, and its test file is
+incomplete: the map runs it for every change to mapped code. So is a test
+file whose own process wrote no dump, and every file when a dump cannot be
+read. The reviewer's first round found the version before this unsound: it
+counted a killed process with its write from up to 250 ms before, and took
+a hook killed in its start-up to have run what another run of the same
+command ran.
+
+One exception is sound and matters: work a process begins after its test's
+body has ended cannot change whether the test passed. The test's after
+hook (`setup` in `test/helpers.ts`) writes a teardown mark for its
+Callboard home before the cleanup ends its sessions, never a cleanup the
+test body calls itself (`e2e-cleanup` asserts what follows one), and a
+process of that home that begins unwritten work once the mark exists says
+so in its marker; the merger counts it complete. Work begun before the
+mark still counts against the file, even when the kill comes after it.
+
+In practice the fake agent runs its hooks synchronously every 100 ms, so
+at teardown it is usually blocked in a hook begun during the test body,
+and that hook dies in its start-up: in a sample of three session-heavy
+files, every one was incomplete for that reason. The cost of that on the
+whole suite is in Outcome.
 
 **Staleness.** A map is keyed by a fingerprint: a SHA-256 over the path
 and blob of every file at the commit that the declaration does not class
@@ -180,19 +198,27 @@ every file that loaded the module. A new file needs the full check; a
 deleted one runs every file that loaded it.
 
 **Where it is kept.** A full `callboard check` sets
-`CALLBOARD_COVERAGE_MAP` to a temp file in the commit's record directory
-when the commit's code has no map yet; `test/run.ts` records coverage only
-for a run of the whole suite with that variable, and hides it from the
-tests. A passing run on a clean tree keeps the map as
+`CALLBOARD_COVERAGE_MAP` to a new file in a directory of the run's own
+(made with `mkdtemp`, mode 0700) when the commit's code has no map yet,
+never a path in the shared record store; `test/run.ts` records coverage
+only for a run of the whole suite with that variable, hides it from the
+tests, and writes the map as a new file there. A passing run on a clean
+tree keeps the map, written through the record store's held directory as
+the records are, as
 `<common>/callboard-checks/coverage/<fingerprint>.json`, pruned after 14
 days with the records. The map is what a session's run wrote, trusted as
 the records are.
 
 ### Where the rule is used
 
+- Every measure is against the task's base, as the engine has it. A
+  session gets it as `CALLBOARD_CHECK_BASE` at launch, which `submit`,
+  `callboard check`, and `check:quick` read (else origin's HEAD, else
+  `main`), and the review request's command names it
+  (`callboard check --task T --quick --base B`), so a task based on a
+  release branch is not measured against main.
 - `npm run check:quick` with no files reads the working tree's changes,
-  untracked files included, against the merge base with the base branch
-  (`CALLBOARD_CHECK_BASE`, else origin's HEAD, else `main`), runs the
+  untracked files included, against the merge base with the base branch, runs the
   scope's end-to-end files, and adds a `scope:` part to its summary with
   the need and why. When the change needs the full check, the summary
   says so and names `callboard check --task <task>`. A repository with no
@@ -203,9 +229,18 @@ the records are.
   full check, recorded with `scope: {kind: 'full'}`; records from before
   scopes read as full.
 - `submit`, the review request, and `status`'s `Check` line compute the
-  commit's need (the engine against the task's base) and count only the
-  latest clean run whose scope covers it (`standingFor`). With no
-  declaration, every line reads as before.
+  commit's need and count only the latest clean run whose scope covers it
+  (`standingFor`). With no declaration, every line reads as before, and
+  only a full run counts.
+- `status`'s `Check` line measures a PR's need from its base as polled,
+  not the local base branch, which may be ahead of it (the reviewer's
+  first round showed a docs-only reading of a PR whose polled base lacked
+  an engine change on local main). Without that commit locally it is the
+  full check. A quick need may reuse a run only while `baseRefOid` is the
+  polled one; a full run, while the head contains the base, as before.
+- A test the change deletes is dropped from the selection, though the map
+  names it; a renamed one runs by its new path, as an added end-to-end
+  file.
 
 ### A second repository
 

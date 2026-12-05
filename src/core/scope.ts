@@ -146,17 +146,21 @@ export function hunkSpans(text: string, hunks: Hunk[]): Span[] {
  * end-to-end tier loaded, each function V8 knew of, as [start, end, the
  * indices in tests of the files that ran it]. The first function of a file
  * is its top level, which every file that loaded it ran. incomplete names
- * the test files a process of which ended without writing its coverage: the
- * map cannot say what they ran.
+ * the test files whose coverage the map cannot vouch for: a process of the
+ * file ended while code it ran was not yet written, or the file's own
+ * process wrote nothing. A change to mapped code runs them all.
+ *
+ * Version 2: version 1 maps (never on main) counted a process a signal ended
+ * as complete, and are not read.
  */
 export interface CoverageMap {
-  version: 1;
+  version: 2;
   /** The commit the map was recorded on, and its fingerprint (see src/scope.ts). */
   commit?: string;
   fingerprint?: string;
   tests: string[];
   incomplete: string[];
-  /** The test files a process of which a signal ended after it wrote what it had run (informational: the map counts what it wrote). */
+  /** The test files a process of which a signal ended while all it had run was written (informational: the map counts them complete). */
   cut?: string[];
   files: Record<string, [number, number, number[]][]>;
 }
@@ -167,7 +171,7 @@ export type MapState = { kind: 'ok'; map: CoverageMap } | { kind: 'none'; why: s
 /** The structure of a map read from JSON, or null when it is not one. */
 export function asCoverageMap(j: unknown): CoverageMap | null {
   const m = j as Partial<CoverageMap>;
-  if (!m || m.version !== 1 || !Array.isArray(m.tests) || !Array.isArray(m.incomplete) || !m.files || typeof m.files !== 'object') return null;
+  if (!m || m.version !== 2 || !Array.isArray(m.tests) || !Array.isArray(m.incomplete) || !m.files || typeof m.files !== 'object') return null;
   for (const fns of Object.values(m.files)) {
     if (!Array.isArray(fns) || !fns.every((f) => Array.isArray(f) && typeof f[0] === 'number' && typeof f[1] === 'number' && Array.isArray(f[2]))) return null;
   }
@@ -213,11 +217,13 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 /** The scope of a change: each path's reason, and the need they add up to. */
 export function scopeOf(changes: Change[], decl: ScopeDecl, map: MapState): Scope {
-  const reasons = changes.map((c) => reasonFor(c, decl, map));
+  // The map names the end-to-end files at the merge base; one the change deletes is not there to run (a renamed one runs by its new path, as a file the change adds).
+  const gone = new Set(changes.filter((c) => c.status === 'D').map((c) => c.path));
+  const reasons = changes.map((c) => reasonFor(c, decl, map)).map((r) => (r.e2e.some((f) => gone.has(f)) ? { ...r, e2e: r.e2e.filter((f) => !gone.has(f)) } : r));
   const full = reasons.some((r) => r.needs === 'full');
   const e2e = [...new Set(reasons.flatMap((r) => r.e2e))].sort();
   if (full) return { need: { kind: 'full' }, reasons };
-  const every = map.kind === 'ok' ? map.map.tests : [];
+  const every = map.kind === 'ok' ? map.map.tests.filter((t) => !gone.has(t)) : [];
   if (e2e.length && every.length && every.every((t) => e2e.includes(t))) {
     return { need: { kind: 'full' }, reasons: [...reasons, { path: '(all)', class: null, needs: 'full', e2e: [], detail: 'together the paths run every end-to-end file, which is the full check' }] };
   }

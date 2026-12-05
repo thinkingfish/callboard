@@ -1,68 +1,90 @@
 // The coverage map's recording: test/coverage-preload.ts in each process
 // writes the functions that ran, as it runs and at exit, and
-// test/coverage.ts merges the dumps. A process a signal ends counts with
-// what it wrote last, and the preload never changes how a signal ends it;
-// one that wrote nothing but its start leaves its test file incomplete.
+// test/coverage.ts merges the dumps. The preload never changes how a signal
+// ends a process: one a signal ends while idle counts with what it wrote;
+// one it ends mid-work, or before its first write, leaves its test file
+// incomplete, as does a test file whose own process wrote nothing.
 // Real processes, no session.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ROOT, tempDir } from './helpers.ts';
+import { ROOT, tempDir, waitFor } from './helpers.ts';
 import { mergeCoverage } from './coverage.ts';
 
 const WORK = 'test/fixtures/coverage/work.ts';
 const PRELOAD = pathToFileURL(join(ROOT, 'test', 'coverage-preload.ts')).href;
 
-/** Runs the fixture under the preload for a test file, ended as given, and resolves with how it ended. */
-async function work(dir: string, file: string | null, end: 'exit' | 'SIGTERM'): Promise<{ code: number | null; signal: string | null }> {
+/**
+ * Runs the fixture under the preload for a test file, ended as given (idle:
+ * signalled once its marker is gone; busy: signalled as it works), and
+ * resolves with how it ended.
+ */
+async function work(dir: string, file: string | null, end: 'exit' | 'idle' | 'busy'): Promise<{ code: number | null; signal: string | null }> {
   const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}` };
   delete env['NODE_TEST_CONTEXT'];
   delete env['CALLBOARD_TEST_COVERAGE_FILE'];
   if (file) env['CALLBOARD_TEST_COVERAGE_FILE'] = file;
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, WORK), ...(end === 'exit' ? [] : ['hang'])], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, WORK), ...(end === 'exit' ? [] : [end])], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const exited = once(child, 'exit') as Promise<[number | null, string | null]>;
   if (end !== 'exit') {
     await once(child.stdout!, 'data');
-    child.kill(end);
+    if (end === 'idle') await waitFor('the process to write all it ran', () => !existsSync(join(dir, `${child.pid}-0.dirty`)));
+    child.kill('SIGTERM');
   }
-  const [code, signal] = (await once(child, 'exit')) as [number | null, string | null];
+  const [code, signal] = await exited;
   return { code, signal };
 }
 
-test('each process writes the functions that ran for its test file; one a signal ends counts with what it wrote, and is listed as cut', async (t) => {
+/** Marks a test file's own process as having written a finished dump. */
+function root(dir: string, file: string, n: number): void {
+  writeFileSync(join(dir, `${n}-0.json`), JSON.stringify({ file, argv: [`/r/${file}`], root: true, done: true, scripts: {} }));
+}
+
+test('each process writes the functions that ran for its test file; one a signal ends while idle counts with what it wrote, one it ends mid-work leaves its file incomplete', async (t) => {
   const dir = tempDir(t);
-  assert.deepEqual(await work(dir, 'test/e2e-a.test.ts', 'exit'), { code: 0, signal: null });
-  assert.deepEqual(await work(dir, 'test/e2e-b.test.ts', 'SIGTERM'), { code: null, signal: 'SIGTERM' }, 'the signal ends the process as it would without the preload');
+  const tests = ['test/e2e-a.test.ts', 'test/e2e-b.test.ts', 'test/e2e-c.test.ts'];
+  assert.deepEqual(await work(dir, tests[0]!, 'exit'), { code: 0, signal: null });
+  assert.deepEqual(await work(dir, tests[1]!, 'idle'), { code: null, signal: 'SIGTERM' }, 'the signal ends the process as it would without the preload');
+  assert.deepEqual(await work(dir, tests[2]!, 'busy'), { code: null, signal: 'SIGTERM' });
   assert.deepEqual(await work(dir, null, 'exit'), { code: 0, signal: null });
   const dumps = readdirSync(dir).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(readFileSync(join(dir, n), 'utf8')) as { file: string; done: boolean });
-  assert.deepEqual(dumps.map((d) => [d.file, d.done]).sort(), [['test/e2e-a.test.ts', true], ['test/e2e-b.test.ts', false]], 'a process for no test file writes nothing');
+  assert.deepEqual(dumps.map((d) => [d.file, d.done]).sort(), [[tests[0], true], [tests[1], false], [tests[2], false]], 'a process for no test file writes nothing');
+  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.dirty')).length, 1, 'only the process ended mid-work left its marker');
+  tests.forEach((f, i) => root(dir, f, 900 + i));
 
-  const map = mergeCoverage(dir, ['test/e2e-a.test.ts', 'test/e2e-b.test.ts']);
-  assert.deepEqual({ incomplete: map.incomplete, cut: map.cut }, { incomplete: [], cut: ['test/e2e-b.test.ts'] });
+  const map = mergeCoverage(dir, tests);
+  assert.deepEqual({ incomplete: map.incomplete, cut: map.cut }, { incomplete: [tests[2]], cut: [tests[1]] });
   const fns = map.files[WORK];
   assert.ok(fns, Object.keys(map.files).join(', '));
   const text = readFileSync(join(ROOT, WORK), 'utf8');
   const named = (name: string) => fns.find((f) => text.slice(f[0], f[1]).startsWith(`function ${name}`));
   // The top level comes first; it runs past the file's end, over the sourceURL comment Node's type stripping appends.
   assert.ok(fns[0]![0] === 0 && fns[0]![1] >= text.length, `the top level comes first: ${fns[0]}`);
-  assert.deepEqual(fns[0]![2], [0, 1], 'both files loaded it');
-  assert.deepEqual(named('used')?.[2], [0, 1]);
-  assert.deepEqual(named('unused')?.[2], [], 'known, and run by neither');
+  assert.deepEqual(fns[0]![2], [0, 1, 2], 'all three loaded it');
+  assert.deepEqual(named('used')?.[2], [0, 1, 2], 'what the process ended mid-work wrote still counts');
+  assert.deepEqual(named('unused')?.[2], [], 'known, and run by none');
 });
 
-test('a process that wrote nothing but its start counts as one of its file that ran the same command; with none, its file is incomplete', (t) => {
+test('a test file is incomplete when a process of it wrote nothing but its start, when its own process wrote nothing, or when a dump is broken', (t) => {
   const dir = tempDir(t);
-  const tests = ['test/e2e-a.test.ts', 'test/e2e-b.test.ts'];
+  const tests = ['test/e2e-a.test.ts', 'test/e2e-b.test.ts', 'test/e2e-c.test.ts'];
   const hook = ['/r/src/cli.ts', 'hook'];
+  root(dir, tests[0]!, 10);
+  root(dir, tests[1]!, 11);
   writeFileSync(join(dir, '1-0.json'), JSON.stringify({ file: tests[0], argv: hook, done: true, scripts: { 'src/a.ts': [[0, 10, 1]] } }));
+  // The same command, killed before its first write: what another run of it ran says nothing of what this one did.
   writeFileSync(join(dir, '2-0.json'), JSON.stringify({ file: tests[0], argv: hook, done: false }));
-  writeFileSync(join(dir, '3-0.json'), JSON.stringify({ file: tests[1], argv: hook, done: false }));
-  writeFileSync(join(dir, '4-0.json'), JSON.stringify({ file: tests[1], argv: ['/r/src/cli.ts', 'watch'], done: true, scripts: {} }));
+  writeFileSync(join(dir, '2-0.dirty'), '');
+  writeFileSync(join(dir, '3-0.json'), JSON.stringify({ file: tests[1], argv: ['/r/src/cli.ts', 'watch'], done: true, scripts: {} }));
+  // tests[2] ran a process, but its own process wrote nothing.
+  writeFileSync(join(dir, '4-0.json'), JSON.stringify({ file: tests[2], argv: hook, done: true, scripts: {} }));
   const map = mergeCoverage(dir, tests);
-  assert.deepEqual({ incomplete: map.incomplete, cut: map.cut, files: map.files }, { incomplete: [tests[1]], cut: [tests[0]], files: { 'src/a.ts': [[0, 10, [0]]] } });
+  assert.deepEqual({ incomplete: map.incomplete, cut: map.cut, files: map.files }, { incomplete: [tests[0], tests[2]], cut: [], files: { 'src/a.ts': [[0, 10, [0]]] } });
+  assert.deepEqual(mergeCoverage(join(dir, 'none'), tests.slice(0, 2)).incomplete, tests.slice(0, 2), 'no dumps at all: nothing is known');
   writeFileSync(join(dir, '3-0.json'), '{"file": "test/e2e-a');
   assert.deepEqual(mergeCoverage(dir, tests).incomplete, tests);
 });

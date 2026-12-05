@@ -338,6 +338,8 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
 
 const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_TEST_TMP: root };
 delete env['CALLBOARD_TEST_GATE'];
+// The base a session's change is measured against was read above (scoped); a test reads its own repositories' bases.
+delete env['CALLBOARD_CHECK_BASE'];
 // A full run of the whole suite that callboard check asks for a coverage map records one of its end-to-end tier
 // (test/coverage-preload.ts in each process, merged by test/coverage.ts). No test sees the request.
 const mapOut = !QUICK && !paths.length && process.env['CALLBOARD_COVERAGE_MAP'] ? resolve(process.env['CALLBOARD_COVERAGE_MAP']) : null;
@@ -452,7 +454,7 @@ function tierLines(): string[] {
     `    CLI files: ${result(cliFiles, cli)}`,
     `  end-to-end files, ${E2E} at once: ${result(e2eFiles, e2e)}`,
     ...(held ? [`  CPU gate: ${held}`] : []),
-    ...(mapped ? [`  coverage map: ${'error' in mapped ? `not written: ${mapped.error}` : `${mapped.files} files${mapped.incomplete.length ? `; incomplete for ${mapped.incomplete.join(', ')}, which run for every mapped change` : ''}${mapped.cut.length ? `; a signal ended a process of ${mapped.cut.length} file${mapped.cut.length === 1 ? '' : 's'} after its last write` : ''}`}`] : []),
+    ...(mapped ? [`  coverage map: ${'error' in mapped ? `not written: ${mapped.error}` : `${mapped.files} files${mapped.incomplete.length ? `; incomplete for ${mapped.incomplete.join(', ')}, which run for every mapped change` : ''}${mapped.cut.length ? `; a signal ended a process of ${mapped.cut.length} more file${mapped.cut.length === 1 ? '' : 's'} once all it ran was written` : ''}`}`] : []),
   ];
 }
 

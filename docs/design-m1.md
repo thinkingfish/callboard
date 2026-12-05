@@ -185,8 +185,9 @@ and records it, so the reviewer of that commit does not run it again.
 ### Check scope (callboard.109, requested by Yao on 2026-12-04)
 
 Which check a change needs follows from what it can break, by one rule
-over the paths it touches against its merge base with the base branch
-(`src/core/scope.ts`; git is read in `src/scope.ts`). The journal entry
+over the paths it touches against its merge base with the task's base
+branch, which sessions get as `CALLBOARD_CHECK_BASE` (a PR's, against its
+base as polled; `src/core/scope.ts`; git is read in `src/scope.ts`). The journal entry
 `2026-12-04-check-by-blast-radius.md` has the measurements and the
 decisions.
 
@@ -206,13 +207,14 @@ decisions.
 - **The coverage map.** A full `callboard check` of a commit whose code has
   no map records one: `test/coverage-preload.ts` in every process of the
   end-to-end tier writes the functions that ran (V8's binary function
-  coverage, through the inspector, after start-up, every 250 ms, and at
-  exit; it installs no signal handler, which would change how a session
-  dies), and `test/coverage.ts` merges them. A process a signal ends
-  counts with what it wrote last; one that wrote nothing counts as a
-  process of its test file that ran the same command and exited, and
-  without one its test file is incomplete and runs for every mapped
-  change. The map is kept under `.git/callboard-checks/coverage/` by a
+  coverage, through the inspector, after each stretch of work and at exit;
+  it installs no signal handler, which would change how a session dies),
+  and `test/coverage.ts` merges them. A marker says whether a process has
+  run code since its last write; a process a signal ends with the marker
+  there makes its test file incomplete, run for every mapped change,
+  unless the work began after its test's body ended. So does a test file
+  whose own process wrote nothing. A test the change deletes is not run.
+  The map is kept under `.git/callboard-checks/coverage/` by a
   fingerprint of every file the declaration does not class `quick`, and
   used only for a merge base with the same fingerprint. A change runs the
   end-to-end files that ran a function it changes; top-level code, every

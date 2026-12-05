@@ -144,7 +144,7 @@ export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | u
     const standing = s.kind === 'failed' ? `The recorded check that covers it failed: ${describeRun(s.record)}.`
       : s.kind === 'unclean' ? `No recorded check covers it: the latest, ${describeRun(s.record)}, ran with changes that are not in the commit.`
       : 'No recorded check covers it.';
-    return `${head} ${standing} Run the specific tests that bear on a finding. Before you sign --verdict converged, run ${needCommand(t.taskId, t.need.need)} on this commit, ` +
+    return `${head} ${standing} Run the specific tests that bear on a finding. Before you sign --verdict converged, run ${needCommand(t.taskId, t.need)} on this commit, ` +
       `which runs what it needs and records the result for the lead's check before merging to reuse, and converge only if it passes; a failure is a finding. ` +
       `If you think the change needs more tests than that, say so as a finding.\n`;
   }

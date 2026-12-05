@@ -51,8 +51,9 @@ export function scopeDeclIn(top: string): ScopeDecl | { error: string } | null {
 
 /**
  * The branch a change in this checkout is measured against, when the caller
- * does not know its task's: CALLBOARD_CHECK_BASE, else the branch origin's
- * HEAD names (as a local branch when there is one), else main, else master.
+ * does not know its task's: CALLBOARD_CHECK_BASE (a session's task's base,
+ * set at launch), else the branch origin's HEAD names (as a local branch
+ * when there is one), else main, else master.
  */
 export function defaultBase(repo: string): string {
   const given = process.env['CALLBOARD_CHECK_BASE'];
@@ -161,15 +162,21 @@ export function scopeFor(repo: string, head: string | null, baseRef: string): Sc
   return { kind: 'scoped', base, baseRef, decl, scope: scopeOf(changes, decl, mapStateFor(repo, base, decl)) };
 }
 
-/** What a commit's change needs, for the lines about its check: null where the repository declares no scope; the full check when it cannot be told. */
-export function needView(repo: string, head: string, baseRef: string): NeedView | null {
-  const r = scopeFor(repo, head, baseRef);
+/**
+ * What a commit's change needs, for the lines about its check, measured
+ * against its merge base with against (the base branch, or a commit of it,
+ * named branch): null where the repository declares no scope; the full check
+ * when it cannot be told.
+ */
+export function needView(repo: string, head: string, against: string, branch = against): NeedView | null {
+  const r = scopeFor(repo, head, against);
+  const baseRef = branch;
   if (r.kind === 'undeclared') return null;
   if (r.kind === 'unknown') return { need: { kind: 'full' }, baseRef, base: null, why: [`cannot tell what it needs: ${r.why}`] };
   return { need: r.scope.need, baseRef, base: r.base, why: reasonLines(r.scope.reasons) };
 }
 
-/** A commit's standing for its need: only runs whose scope covers it count. Without a need, the latest clean run of any scope. */
+/** A commit's standing for its need: only runs whose scope covers it count. Without a need (no scope is declared), only full runs. */
 export function standingWith(repo: string, commit: string, nv: NeedView | null): CheckStanding {
   if (!nv) return standingOf(repo, commit);
   const common = commonGitDir(repo);
@@ -198,10 +205,12 @@ export function mergeCheck(repo: string, branch: string, base: string, pr: Polle
   if (pr) {
     const head = pr.head && COMMIT_NAME.test(pr.head) ? pr.head : null;
     const at = pr.base && COMMIT_NAME.test(pr.base) ? pr.base : null;
-    const nv = head ? needView(repo, head, base) : null;
+    const known = at !== null && ok(['cat-file', '-e', `${at}^{commit}`]);
+    // What the change needs is measured from the base as polled, the commit the PR's change is shown against, not from the
+    // local branch, which may be ahead of it or behind; without that commit here, it cannot be told, so it is the full check.
+    const nv = !head ? null : known ? polledNeed(needView(repo, head, at!, base), at!) : unknownNeed(repo, head, base, at);
     const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
     if (head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
-    const known = at !== null && ok(['cat-file', '-e', `${at}^{commit}`]);
     const contained = head && at && known ? ok(['merge-base', '--is-ancestor', at, head]) : null;
     return mergeCheckLine({ kind: 'pr', number: pr.number, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
   }
@@ -211,4 +220,16 @@ export function mergeCheck(repo: string, branch: string, base: string, pr: Polle
   const standing = standingWith(repo, tip, nv);
   if (standing.kind === 'none' && !nv && !checkCommandAt(repo, tip)) return null;
   return mergeCheckLine({ kind: 'no-pr', tip }, standing, nv);
+}
+
+/** A need measured from a PR's polled base, which it names as its branch at that commit. */
+function polledNeed(nv: NeedView | null, at: string): NeedView | null {
+  return nv && { ...nv, at };
+}
+
+/** The need of a PR head whose polled base is not in this repository: the full check, where the head declares a scope. */
+function unknownNeed(repo: string, head: string, branch: string, at: string | null): NeedView | null {
+  if (scopeDeclAt(repo, head) === null) return null;
+  const why = at ? `${branch} at ${at.slice(0, 12)}, the PR's base as polled, is not in this repository (git fetch)` : 'the PR\'s base is not polled yet';
+  return { need: { kind: 'full' }, baseRef: branch, base: null, why: [`cannot tell what it needs: ${why}`] };
 }

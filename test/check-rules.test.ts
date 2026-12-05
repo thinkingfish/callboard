@@ -36,7 +36,8 @@ test("AGENTS.md: every round runs what the change's scope gives, the docs and co
   assert.match(agents, /docs \(`docs\/`, and `\*\.md` outside `src\/` and `test\/`\), the console page \(`src\/console\.html` and `src\/board\.ts`, the board only it reads\), and unit and CLI tests need the quick check with no end-to-end file/);
   assert.match(agents, /An author round needs `npm run check:quick` to pass; with no files named it runs the files the scope gives\./);
   assert.match(agents, /nobody runs less than the scope gives\. Before signing `--verdict converged`, it runs what the review request names on that exact commit/);
-  assert.match(agents, /Before merging, the lead runs what the `Check` line says the PR's change needs, on the PR merged with current main/);
+  assert.match(agents, /Before merging, the lead runs what the `Check` line says the PR's change needs, measured from the PR's base as last polled, on the PR merged with current main/);
+  assert.match(agents, /against its merge base with the task's base branch, main unless the task names another/);
   assert.doesNotMatch(agents, /A docs-only commit .* needs only `npm run check:quick`/, 'the docs rule is a case of the scope, not prose of its own');
   assert.doesNotMatch(agents, /must pass before you sign an author round/);
   const scripts = (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts;

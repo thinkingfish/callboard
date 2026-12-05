@@ -18,10 +18,11 @@
 // (O_NOFOLLOW) and used through /proc/self/fd, so a link put in its place
 // after the check is not followed, by a read, a write, or a removal.
 import { spawn, execFileSync } from 'node:child_process';
-import { closeSync, constants, createWriteStream, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, createWriteStream, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { nowIso, nowMs } from './clock.ts';
-import { NO_CHECK_COMMAND, checkEntryOf, checkStanding, type CheckEntry, type CheckRecord, type CheckStanding } from './core/check.ts';
+import { NO_CHECK_COMMAND, checkEntryOf, standingFor, type CheckEntry, type CheckRecord, type CheckStanding } from './core/check.ts';
 import { asCoverageMap, type CoverageMap, type Need } from './core/scope.ts';
 
 export const CHECKS_DIR = 'callboard-checks';
@@ -36,7 +37,7 @@ const RECORD_MAX = 64 * 1024;
 const COMMIT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** A run's files: <start ms>-<pid>.json and .log, the record's temp file while it is written, and the coverage map a full run writes. */
 const RUN_FILE = /^\d+-\d+\.(?:json|log)$/;
-const RUN_TEMP = /^\.\d+-\d+\.(?:json\.tmp|map\.json)$/;
+const RUN_TEMP = /^\.\d+-\d+\.json\.tmp$/;
 
 /** The coverage maps a full run records, by fingerprint (src/scope.ts): <common>/callboard-checks/coverage/<sha-256>.json. */
 const MAPS_DIR = 'coverage';
@@ -189,10 +190,11 @@ export function readChecks(common: string, commit: string): CheckRecord[] {
   }) ?? []) ?? [];
 }
 
-/** A commit's standing in a repository, read where any of its checkouts is (repo); none outside a repository. */
+/** A commit's standing for the full check in a repository, read where any of its checkouts is (repo); none outside a repository. */
 export function standingOf(repo: string, commit: string): CheckStanding {
   const common = commonGitDir(repo);
-  return common ? checkStanding(readChecks(common, commit)) : { kind: 'none' };
+  // Where no scope is declared the check is the full one, so only a full run counts; a record from before scopes were recorded is one.
+  return common ? standingFor(readChecks(common, commit), { kind: 'full' }) : { kind: 'none' };
 }
 
 /** The coverage map recorded for a fingerprint, or null when none is, or the file is not one. */
@@ -399,8 +401,20 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
     closeSync(dirFd);
     throw e;
   }
-  // A full run's test runner writes the coverage map here, if it maps coverage (test/run.ts); it is kept only from a passing run on a clean tree.
-  const mapTemp = o.map ? `.${stem}.map.json` : null;
+  // A full run's test runner writes the coverage map, if it maps coverage (test/run.ts), as a new file in a directory of this
+  // run's own (mode 0700, made here, never the shared check store); it is kept only from a passing run on a clean tree,
+  // stored through the held root like the run's other files.
+  let mapDir: string | null = null;
+  if (o.map) {
+    try {
+      mapDir = mkdtempSync(join(tmpdir(), 'callboard-map-'));
+    } catch (e) {
+      closeSync(dirFd);
+      out.end();
+      throw e;
+    }
+  }
+  const mapOut = mapDir ? join(mapDir, 'map.json') : null;
   started({ commit, command: entry.command, log, scope });
   return new Promise((done, fail) => {
     const finish = (e: unknown, r?: CheckRecord) => {
@@ -412,7 +426,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
       if (r) done(r);
       else fail(e);
     };
-    const env = mapTemp ? { ...process.env, CALLBOARD_COVERAGE_MAP: join(dir, mapTemp) } : process.env;
+    const env = mapOut ? { ...process.env, CALLBOARD_COVERAGE_MAP: mapOut } : process.env;
     const child = spawn('sh', ['-c', entry.command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'], env });
     const take = (chunk: Buffer) => {
       out.write(chunk);
@@ -430,8 +444,8 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
         const after = uncommitted(top);
         const unclean = before ? `before the run, ${before}` : head !== commit ? `HEAD moved to ${head?.slice(0, 12) ?? 'nothing'} during the run` : after ? `after the run, ${after}` : differs;
         let map: string | null = null;
-        if (mapTemp) {
-          const text = readRegular(join(at, mapTemp), MAP_MAX);
+        if (mapDir && mapOut) {
+          const text = readRegular(mapOut, MAP_MAX);
           if (text !== null && code === 0 && unclean === null && o.map) {
             try {
               const fp = o.map.fingerprint;
@@ -441,7 +455,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
             }
           }
           try {
-            rmSync(join(at, mapTemp), { force: true });
+            rmSync(mapDir, { recursive: true, force: true });
           } catch {
             /* gone */
           }

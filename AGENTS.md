@@ -256,8 +256,9 @@ agent that authors a change does not review it.
   position should move.
 
 Which check a round needs: what the change's scope gives. The scope is a
-rule over the paths the change touches against its merge base with main
-(`check-scope.json`, `src/core/scope.ts`): docs (`docs/`, and `*.md`
+rule over the paths the change touches against its merge base with the
+task's base branch, main unless the task names another (sessions get it
+as `CALLBOARD_CHECK_BASE`; `check-scope.json`, `src/core/scope.ts`): docs (`docs/`, and `*.md`
 outside `src/` and `test/`), the console page (`src/console.html` and
 `src/board.ts`, the board only it reads), and unit and CLI tests need the
 quick check with no end-to-end file; an end-to-end file runs itself; other
@@ -284,11 +285,12 @@ say what the scope is, why, and whether a recorded run covers it.
   run on a clean tree of that commit that covers the scope (a full run
   covers any).
 - Before merging, the lead runs what the `Check` line says the PR's change
-  needs, on the PR merged with current main, unless the line says the
-  PR's head, as last polled, has a passing recorded run on a clean tree
-  that covers it and contains the PR's base, as last polled. Then the lead
-  confirms both still hold with the two commands the line gives, and
-  reuses that run.
+  needs, measured from the PR's base as last polled, on the PR merged
+  with current main, unless the line says the PR's head, as last polled,
+  has a passing recorded run on a clean tree that covers it and contains
+  the PR's base, as last polled. Then the lead confirms both still hold
+  with the commands the line gives (for a quick scope, that the base has
+  not moved), and reuses that run.
 - Anyone may run the full check (`callboard check --task <task>`) at any
   time.
 

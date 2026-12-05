@@ -81,7 +81,7 @@ test('the test runner (#84, #97) and the tmux adapter (#93) need the full check,
 /** A map of src/a.ts: its top level [0, 100], f [10, 40] with a nested g [20, 30], and h [50, 90]; tests 0..3. */
 function mapOf(o: Partial<CoverageMap>): CoverageMap {
   return {
-    version: 1, tests: ['test/e2e-a.test.ts', 'test/e2e-b.test.ts', 'test/e2e-c.test.ts', 'test/e2e-d.test.ts'], incomplete: [],
+    version: 2, tests: ['test/e2e-a.test.ts', 'test/e2e-b.test.ts', 'test/e2e-c.test.ts', 'test/e2e-d.test.ts'], incomplete: [],
     files: { 'src/a.ts': [[0, 100, [0, 1, 2]], [10, 40, [0, 1]], [20, 30, [1]], [50, 90, [2]]] }, ...o,
   };
 }
@@ -120,6 +120,18 @@ test('a mapped path the map cannot speak for needs the full check; a file no end
 
 test('an end-to-end file runs itself; a deleted one runs nothing', () => {
   assert.deepEqual(scopeOf(pr('M test/e2e-say.test.ts|D test/e2e-gone.test.ts|M docs/x.md'), decl, noMap).need, { kind: 'quick', e2e: ['test/e2e-say.test.ts'] });
+});
+
+test('a test the change deletes is not run, even where the map says it ran the changed code; a renamed one runs by its new name', () => {
+  const m: MapState = { kind: 'ok', map: mapOf({}) };
+  const gone = scopeOf([...edit([{ start: 22, end: 25 }]), { path: 'test/e2e-b.test.ts', status: 'D', spans: null }], decl, m);
+  assert.deepEqual(gone.need, { kind: 'quick', e2e: [] }, 'its sole covering test is gone');
+  assert.ok(gone.reasons.every((r) => !r.e2e.includes('test/e2e-b.test.ts')), 'nor does a reason name it');
+  const renamed = scopeOf([...edit([{ start: 22, end: 25 }]), { path: 'test/e2e-b.test.ts', status: 'D', spans: null }, { path: 'test/e2e-b2.test.ts', status: 'A', spans: null }], decl, m);
+  assert.deepEqual(renamed.need, { kind: 'quick', e2e: ['test/e2e-b2.test.ts'] });
+  // Every test still there, with the deleted one gone: the full check.
+  const rest = scopeOf([...edit([{ start: 45, end: 45 }]), { path: 'test/e2e-d.test.ts', status: 'D', spans: null }], decl, m);
+  assert.equal(rest.need.kind, 'full');
 });
 
 test('a function a span changes is the innermost holding it; a span outside every function changes the top level', () => {
@@ -175,8 +187,9 @@ const nvQuick: NeedView = { need: { kind: 'quick', e2e: ['test/e2e-say.test.ts']
 const nvFull: NeedView = { need: { kind: 'full' }, baseRef: 'main', base: 'b'.repeat(40), why: ['test runner and its helpers (always the full check): test/run.ts'] };
 
 test('submit says what the commit\'s change needs and whether a recorded run covers it', () => {
-  assert.equal(needCommand('demo.1', nvQuick.need), 'callboard check --task demo.1 --quick');
-  assert.equal(needCommand('demo.1', nvFull.need), 'callboard check --task demo.1');
+  assert.equal(needCommand('demo.1', nvQuick), 'callboard check --task demo.1 --quick --base main', 'a quick need names the base it was measured against');
+  assert.equal(needCommand('demo.1', { ...nvQuick, baseRef: 'release-2' }), 'callboard check --task demo.1 --quick --base release-2');
+  assert.equal(needCommand('demo.1', nvFull), 'callboard check --task demo.1');
   const covered = submitCheckLine(C, standingFor([quickRun(['test/e2e-say.test.ts'])], nvQuick.need), 'npm run check', nvQuick, 'demo.1');
   assert.match(covered, /^a{12}: its change against main needs the quick check with 1 end-to-end file \(code \(changed code run by 1 end-to-end file\): src\/say\.ts\)\. A recorded check covers it: `npm run check:quick -- test\/e2e-say\.test\.ts` passed on a clean tree \(exit 0, 1m 01s, finished .*, quick check with 1 end-to-end file, run by demo\.1\.reviewer\).*The reviewer is told not to run it again\.$/);
   const short = submitCheckLine(C, standingFor([quickRun([])], nvFull.need), 'npm run check', nvFull, 'demo.1');
@@ -200,4 +213,8 @@ test('status\'s Check line says what the PR\'s change needs, and reuses only a r
   const notCovered = mergeCheckLine(pr, standingFor([quickRun([])], nvFull.need), nvFull);
   assert.match(notCovered, /needs the full check .*no recorded check covers it\. The check before merging runs the full check \(callboard check --task <task>\)\.$/);
   assert.match(mergeCheckLine({ ...pr, contained: false }, standingFor([run({})], nvQuick.need), nvQuick), /so the check before merging runs the quick check with 1 end-to-end file on the merged tree\.$/);
+  // A quick scope was measured from the polled base, so reusing the run needs that same base; a full run covers any base that the head contains.
+  assert.match(reused, /must show headRefOid a{40} and baseRefOid d{40}\. If the base moved, wait for the next poll, which measures what the change needs from the new base\.$/);
+  assert.match(mergeCheckLine(pr, standingFor([run({})], nvFull.need), nvFull), /must show headRefOid a{40}, and git merge-base --is-ancestor <its baseRefOid> a{12} must succeed\.$/);
+  assert.match(mergeCheckLine(pr, standingFor([run({})], nvQuick.need), { ...nvQuick, at: 'd'.repeat(40) }), /its change against main at d{12} needs/);
 });

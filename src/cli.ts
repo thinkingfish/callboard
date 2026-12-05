@@ -185,12 +185,15 @@ Sessions
   release <participant>                 you are done typing into a session; Callboard may deliver to it again
 
 Signals (run by agents)
-  check --task T [--quick] [--as NAME]  run the repository's check command (a "check" script in package.json, or a
+  check --task T [--quick [--base BRANCH]] [--as NAME]
+                                        run the repository's check command (a "check" script in package.json, or a
                                         check target in its Makefile) in the current checkout, and record the result
                                         by commit, with whether the tree was clean, so its reviewer need not run it again.
                                         --quick: run what the commit's change needs instead, where check-scope.json
                                         declares a quick check: its quick command with the end-to-end files the change
-                                        runs; refused when the change needs the full check
+                                        runs; refused when the change needs the full check. The change is measured
+                                        against BRANCH, else the task's base as its session has it
+                                        (CALLBOARD_CHECK_BASE), else origin's default branch
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--rebase-of OLD] [--as NAME]
                                         REV is resolved in the current checkout (HEAD is your worktree's HEAD).
                                         Prints what the commit's change needs and the recorded check that covers it.
@@ -2108,11 +2111,12 @@ export function main(argv: string[], given: CliIo = {}): void {
     return;
   }
   if (cmd === 'check') {
-    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, quick: { type: 'boolean' } });
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, quick: { type: 'boolean' }, base: { type: 'string' } });
     if (!a.values.task) die('check needs --task');
+    if (a.values.base !== undefined && !a.values.quick) die('--base goes with --quick: the full check runs everything, whatever the base');
     const by = process.env['CALLBOARD_PARTICIPANT'] || a.values.as || null;
     const cwd = process.cwd();
-    const plan = checkPlan(cwd, a.values.task, a.values.quick === true);
+    const plan = checkPlan(cwd, a.values.task, a.values.quick === true, a.values.base ?? defaultBase(cwd));
     let running: Promise<CheckRecord>;
     try {
       running = runCheck({ cwd, task: a.values.task, by, echo: (chunk) => process.stdout.write(chunk), ...plan }, (s) => {
@@ -4021,14 +4025,14 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
 
 /**
  * What callboard check runs in cwd: with --quick, the quick command and the
- * end-to-end files the change's scope gives, refused when the scope needs
+ * end-to-end files the change's scope against baseRef gives, refused when the scope needs
  * the full check, since nobody runs less than it gives; without, the full
  * check, which also records a coverage map when the commit's code maps
  * coverage and has none recorded yet.
  */
-function checkPlan(cwd: string, task: string, quick: boolean): { quick?: { command: string; e2e: string[]; base: string }; map?: { fingerprint: string } } {
+function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string): { quick?: { command: string; e2e: string[]; base: string }; map?: { fingerprint: string } } {
   if (quick) {
-    const sc = scopeFor(cwd, 'HEAD', defaultBase(cwd));
+    const sc = scopeFor(cwd, 'HEAD', baseRef);
     if (sc.kind === 'undeclared') die(`this repository declares no quick check (check-scope.json at its merge base); run callboard check --task ${task}, the full check`);
     if (sc.kind === 'unknown') die(`cannot tell what this commit's change needs (${sc.why}), so it needs the full check: run callboard check --task ${task}`);
     if (sc.scope.need.kind === 'full') {
