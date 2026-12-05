@@ -199,19 +199,32 @@ kill, was discarded because the copy passed. Not reproduced afterwards:
   covers homes made by a runner from before this change, and a server
   that outlived its home's cleanup.
 - `releaseTag(tag, within)` removes a claim only if the directory it names
-  is `within` or inside it. Only a home's cleanup and its run's sweep
-  remove a claim, so neither can remove another home's.
+  is `within` or inside it, and reads and removes it under the claims
+  lock: SQLite's exclusive lock on `claims.lock` in the claims directory,
+  the kernel lock #99's run roots use. Making a claim needs no lock.
+  Review round 1 found that without the lock, two runners sweeping one
+  orphaned root could both read its home's claim. The second then removed
+  the claim a new home had made after the first let go, so a third home
+  could take the same tag. The first version argued that only one remover
+  ever touches a claim, which two sweeps of one root disprove.
 - **Stale claims.** A claim outlives its home only when its process dies
   without cleanup (SIGKILL). Then the run's sweep at its end, or the
   next runner's orphan sweep, lets go of it. Outside a run, it stays,
   and its one tag of 65,536 is never taken again. A claim is never taken
   over from a home judged gone: two homes judging at once could both take
   it.
-- **The run's sweep** kills a tag's server, and the leftovers check counts
-  it, only while the run holds the tag (`runHolds`: no claim, or a claim
-  inside the run's root). An empty claim, one being written, counts as
-  another run's. The leftovers check also fails on a claim still held by
-  one of its run's homes.
+- **The run's sweep** kills a tag's server, and the leftovers check looks
+  for it, only while the run holds the tag (`holdingTag`). It holds the
+  tag through a claim one of its homes still holds, or, when no home
+  claims it, through a claim made for the run then and let go of right
+  after. Either way it holds the claims lock throughout, so no home can
+  claim the tag, and no other sweep let go of it, between the look and
+  the kill. A tag a home outside the run claims, or a claim being
+  written, is skipped. The leftovers check also fails on a claim still
+  held by one of its run's homes. Review round 1 found that the first
+  version checked the claim and then killed by name: a home of another
+  run could claim the tag and start its server in between, and the sweep
+  ended it.
 - **`setup`** claims and records its tag first, then registers a guard
   (tracked for exit and signals, and in `t.after`) that removes the
   directory and lets go of the tag until the full cleanup is in place.
@@ -227,10 +240,15 @@ kill, was discarded because the copy passed. Not reproduced afterwards:
   as soon as it is registered. The three files above use it, and
   `e2e-cleanup.test.ts` does the same for its scratch directory.
 - Tests: `test/e2e-tags.test.ts` (forced collision, then launches in both
-  homes; one home's cleanup leaves the other's sessions alone),
-  `test/tag-claims.test.ts` (claim rules; 8 processes, one tag), and a new
-  case in `test/e2e-cleanup.test.ts` (the sweep spares a server whose tag
-  another run claimed since, and lets go of its own homes' claims).
+  homes; one home's cleanup leaves the other's sessions alone; it passes
+  with `CALLBOARD_TEST_SHARED_TMUX=1` too, since review round 1),
+  `test/tag-claims.test.ts` (claim rules; 8 processes, one tag; a claim
+  arriving mid-sweep; two sweeps of one orphan in two processes, in the
+  order review round 1 forced), and a new case in
+  `test/e2e-cleanup.test.ts` (the sweep spares a server whose tag another
+  run claimed since, and lets go of its own homes' claims). The two
+  ordering tests fail without the claims lock and without the sweep's own
+  claim, respectively.
 
 ## Outcome
 

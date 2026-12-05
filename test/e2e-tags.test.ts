@@ -32,7 +32,7 @@ async function launch(e: Env): Promise<void> {
   assert.deepEqual(failed(), [], `no launch of the home with tag ${e.tag} failed`);
 }
 
-test('a home whose directory hashes to the tag of a home made before it takes another tag, and both homes launch on servers of their own', async (t) => {
+test('a home whose directory hashes to the tag of a home made before it takes another tag, and both homes launch sessions of their own', async (t) => {
   // Both homes are made before either starts its tmux server: until then, no socket file shows the first one's tag taken.
   const first = setup(t);
   const twin = twinOf(first.tag);
@@ -44,7 +44,8 @@ test('a home whose directory hashes to the tag of a home made before it takes an
   assert.ok(!existsSync(twin), 'the directory that would have shared the tag is gone');
   assert.equal(claimHolder(first.tag), first.dir);
   assert.equal(claimHolder(second.tag), second.dir);
-  assert.notEqual(second.server, first.server);
+  // On servers of their own, unless both share the default server (CALLBOARD_TEST_SHARED_TMUX=1), where each has the server ''.
+  if (first.server) assert.notEqual(second.server, first.server);
   const names = (e: Env) => e.sessions().sort();
   assert.deepEqual(names(first), [`${first.tag}demo-1-author-L1`, `${first.tag}demo-1-reviewer-L2`]);
   assert.deepEqual(names(second), [`${second.tag}demo-1-author-L1`, `${second.tag}demo-1-reviewer-L2`]);

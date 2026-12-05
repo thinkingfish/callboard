@@ -5,10 +5,10 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, tempDir } from './helpers.ts';
-import { claimFile, claimHolder, claimTag, releaseTag, runHolds, tagOf } from './tmux-server.ts';
+import { claimFile, claimHolder, claimTag, holdingTag, releaseTag, sweepRun, tagOf } from './tmux-server.ts';
 
 /** Claims made in this test go to a tmux directory of its own. */
 function ownClaims(t: TestContext): string {
@@ -36,27 +36,108 @@ function sameTag(base: string, n: number): string[] {
 test('a tag is held by one directory at a time, and only its holder, or the run holding it, lets go of it', (t) => {
   ownClaims(t);
   const base = tempDir(t);
-  const [a, b] = [join(base, 'cb-run-1', 'cb-e2e-a'), join(base, 'cb-run-2', 'cb-e2e-b')];
+  const [run1, run2] = [join(base, 'cb-run-1'), join(base, 'cb-run-2')];
+  const [a, b] = [join(run1, 'cb-e2e-a'), join(run2, 'cb-e2e-b')];
   const tag = 'cb0f0f-';
   assert.ok(claimTag(tag, a), 'the first claim holds');
   assert.equal(claimTag(tag, b), false, 'a second is refused while the first stands');
   assert.equal(claimHolder(tag), a);
   releaseTag(tag, b);
-  releaseTag(tag, join(base, 'cb-run-2'));
+  releaseTag(tag, run2);
   assert.equal(claimHolder(tag), a, 'neither another home nor another run lets go of it');
-  assert.ok(runHolds(tag, join(base, 'cb-run-1')), 'the run whose home holds it holds it');
-  assert.equal(runHolds(tag, join(base, 'cb-run-2')), false, 'another run does not');
+  const seen: (string | null)[] = [];
+  assert.ok(holdingTag(tag, run1, (home) => void seen.push(home)), 'the run whose home holds it holds it');
+  assert.equal(holdingTag(tag, run2, (home) => void seen.push(home)), false, 'another run does not');
+  assert.deepEqual([...seen], [a], 'and is told which of its homes claims it');
+  assert.equal(claimHolder(tag), a, 'holding a home\'s claim leaves it');
   releaseTag(tag, a);
   assert.equal(claimHolder(tag), null, 'the holder lets go of it');
-  assert.ok(runHolds(tag, join(base, 'cb-run-2')), 'a tag no home claims is any run\'s that used it');
-  assert.ok(claimTag(tag, b), 'and another home may claim it then');
-  releaseTag(tag, join(base, 'cb-run-2'));
+  assert.ok(holdingTag(tag, run2, (home) => {
+    seen.push(home);
+    assert.equal(claimHolder(tag), run2, 'a tag no home claims is claimed for the run while it holds it');
+    assert.equal(claimTag(tag, a), false, 'so no home can take it meanwhile');
+  }));
+  assert.deepEqual(seen, [a, null]);
+  assert.equal(claimHolder(tag), null, 'and let go of after');
+  assert.ok(claimTag(tag, b), 'another home may claim it then');
+  releaseTag(tag, run2);
   assert.equal(claimHolder(tag), null, 'a run\'s sweep lets go of its homes\' claims');
   // A claim being made names no directory yet: it is no run's to sweep, and no home's to let go of.
   writeFileSync(claimFile(tag), '');
-  assert.equal(runHolds(tag, join(base, 'cb-run-1')), false);
+  assert.equal(holdingTag(tag, run1, () => assert.fail('held a claim being made')), false);
   releaseTag(tag, base);
   assert.equal(claimHolder(tag), '');
+});
+
+test('a home cannot claim a tag while a run\'s sweep kills the server named for it', (t) => {
+  ownClaims(t);
+  const base = tempDir(t);
+  const root = join(base, 'cb-run-1');
+  mkdirSync(root);
+  const other = join(base, 'cb-run-2', 'cb-e2e-b');
+  // One tag no home claims any more, and one a home of the run still claims.
+  const [free, held] = ['cb0f10-', 'cb0f11-'];
+  writeFileSync(join(root, 'tags.txt'), `${free}\n${held}\n`);
+  assert.ok(claimTag(held, join(root, 'cb-e2e-a')));
+  const tried: Record<string, boolean> = {};
+  sweepRun(root, { beforeKill: (tag) => (tried[tag] = claimTag(tag, other)) });
+  assert.deepEqual(tried, { [free]: false, [held]: false }, 'a claim arriving between the sweep\'s look and its kill is refused');
+  assert.equal(claimHolder(free), null);
+  assert.equal(claimHolder(held), null, 'the sweep let go of its home\'s claim');
+  assert.ok(claimTag(free, other), 'once the sweep is done, another home may take either');
+  releaseTag(free, other);
+});
+
+/** Runs a release of a tag in a process of its own: it writes `<marks>/<name>-start`, and once it has read the claim, `<marks>/<name>-read`, then waits for `<marks>/<name>-go` before acting on it. */
+function releaser(env: NodeJS.ProcessEnv, marks: string, name: string, tag: string, within: string): Promise<number | null> {
+  const script = `
+    import { existsSync, writeFileSync } from 'node:fs';
+    const { releaseTag } = await import(${JSON.stringify(join(ROOT, 'test', 'tmux-server.ts'))});
+    const mark = (m) => writeFileSync(${JSON.stringify(marks)} + '/' + ${JSON.stringify(name)} + '-' + m, '');
+    mark('start');
+    releaseTag(${JSON.stringify(tag)}, ${JSON.stringify(within)}, { afterRead: () => {
+      mark('read');
+      while (!existsSync(${JSON.stringify(join(marks, `${name}-go`))})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    } });
+  `;
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script], { env, stdio: 'ignore' });
+  return new Promise((ok) => child.on('exit', (code) => ok(code)));
+}
+
+async function until(what: string, pred: () => boolean, ms = 60_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+test('two sweeps of one orphaned run never remove the claim a new home made once the first let go', async (t) => {
+  const tmux = ownClaims(t);
+  const base = tempDir(t);
+  const marks = tempDir(t);
+  const orphan = join(base, 'cb-run-1');
+  const live = join(base, 'cb-run-2', 'cb-e2e-b');
+  const tag = 'cb0f12-';
+  assert.ok(claimTag(tag, join(orphan, 'cb-e2e-a')));
+  const env = { ...process.env, TMUX_TMPDIR: tmux };
+  const at = (m: string) => existsSync(join(marks, m));
+  // The first sweep reads the orphan's claim and pauses before removing it ...
+  const first = releaser(env, marks, 'first', tag, orphan);
+  await until('the first sweep to read the claim', () => at('first-read'));
+  // ... while the second starts, and would read the same claim.
+  const second = releaser(env, marks, 'second', tag, orphan);
+  await until('the second sweep to start', () => at('second-start'));
+  await until('the second sweep to read the claim, or a second for it to try', () => at('second-read'), 1_000).catch(() => {});
+  writeFileSync(join(marks, 'first-go'), '');
+  assert.equal(await first, 0);
+  assert.equal(claimHolder(tag), null, 'the first sweep let go of the orphan\'s claim');
+  // A new home claims the tag before the second sweep goes on.
+  assert.ok(claimTag(tag, live));
+  writeFileSync(join(marks, 'second-go'), '');
+  assert.equal(await second, 0);
+  assert.equal(claimHolder(tag), live, 'the new home still holds its claim');
+  releaseTag(tag, live);
 });
 
 test('of eight processes that make homes hashing to one tag at once, exactly one takes the tag, and each other a tag of its own', async (t) => {

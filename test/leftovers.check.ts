@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { claimHolder, runHolds, serverRunning, serverSocket, testServer } from './tmux-server.ts';
+import { holdingTag, serverRunning, serverSocket, testServer } from './tmux-server.ts';
 
 const root = process.env['CALLBOARD_TEST_TMP'];
 
@@ -29,11 +29,19 @@ test('the suite leaves no cb-e2e-* or cb-test-* directory, no tmux session, no t
   // elsewhere is not this run's, though a tag may match: tags collide.
   const left = sessions.filter(([name, path]) => path.startsWith(root!) && (tags.some((t) => name.startsWith(t)) || /^cb[0-9a-f]{4}-demo-/.test(name)));
   assert.deepEqual(left.map(([name]) => name), [], 'tmux sessions left by the suite');
-  // Each test environment's own tmux server, and its socket file, while no
-  // other run's home has claimed its tag since this run's let go of it.
-  const servers = tags.filter((t) => runHolds(t, root!)).map(testServer).filter((s) => serverRunning(s) || existsSync(serverSocket(s)));
+  // Each test environment's own tmux server, and its socket file, and its
+  // claim on its tag, which its cleanup lets go of. Each is looked at while
+  // the run holds the tag: once its home let go, another run's home may
+  // have claimed it and run a server under its name.
+  const servers: string[] = [];
+  const claims: string[] = [];
+  for (const t of tags) {
+    holdingTag(t, root!, (home) => {
+      if (home) claims.push(`${t} (${home})`);
+      const s = testServer(t);
+      if (serverRunning(s) || existsSync(serverSocket(s))) servers.push(s);
+    });
+  }
   assert.deepEqual(servers, [], 'tmux servers (tmux -L) left by the suite, running or as socket files');
-  // Each test environment's claim on its tag, which its cleanup lets go of.
-  const claims = tags.filter((t) => claimHolder(t)?.startsWith(`${root}/`)).map((t) => `${t} (${claimHolder(t)})`);
   assert.deepEqual(claims, [], 'tags the suite\'s homes still claim');
 });
