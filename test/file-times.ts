@@ -66,6 +66,21 @@ export function readTimes(dir: string, project: string): Map<string, number> {
 }
 
 /**
+ * Whether NODE_OPTIONS may carry a node --test option, which would reach
+ * test/ordered.ts's own process: then the run keeps node --test (see
+ * test/run.ts). Node reads an option's name with _ as -, and a quoted
+ * argument whole, so the names are looked for anywhere in the value, with
+ * case and _ ignored. A config file or an env file, which can set test
+ * options or NODE_OPTIONS of their own, and a backslash, which node reads
+ * as an escape inside quotes, count as such an option, since what they
+ * carry is not read here (review rounds 1 and 3).
+ */
+export function inheritsTestOptions(nodeOptions: string | undefined): boolean {
+  const v = (nodeOptions ?? '').toLowerCase().replaceAll('_', '-');
+  return v.includes('\\') || /--(?:test|experimental-test|watch)|config-file|env-file/.test(v);
+}
+
+/**
  * The files in the order to start them: those with no recorded time first,
  * as their cost is unknown, in the order given; then the rest, longest
  * first, a tie in the order given.

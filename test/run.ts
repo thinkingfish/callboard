@@ -47,9 +47,10 @@
 //   run under test/ordered.ts, which starts files in the order given, unless
 //   the run passes node --test options of its own (npm test -- --test-...),
 //   which it does not read: such a run keeps node --test and path order. So
-//   does a run whose NODE_OPTIONS name one: they reach test/ordered.ts's own
-//   process, where run() would apply a test name filter to the files
-//   themselves, skipping each whose path it does not match (review round 1).
+//   does a run whose NODE_OPTIONS may name one (inheritsTestOptions): they
+//   reach test/ordered.ts's own process, where run() would apply a test name
+//   filter to the files themselves, skipping each whose path it does not
+//   match (review rounds 1 and 3).
 //   End-to-end files keep node --test.
 // - Within those limits, each file starts while the CPU has room for it
 //   (test/cpugate.ts): a run, quick or full, runs fewer files at once, down
@@ -80,7 +81,7 @@ import { admit, announce, E2E_RUNS, holdRoot, quickWhy, sweepOrphans, runCost, r
 import { commonGitDir } from '../src/check.ts';
 import { writeCoverageMap } from './coverage.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
-import { longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
+import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
 import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
 
@@ -225,8 +226,7 @@ const cliFiles = all.filter((f) => tierOf(f) === 'cli');
 const e2eFiles = all.filter(isE2e);
 // The unit phase starts its files longest first unless the run passes node --test options of its own, on its command
 // line or in NODE_OPTIONS (see the top of this file).
-const inheritedTestOptions = (process.env['NODE_OPTIONS'] ?? '').split(/\s+/).some((o) => /^--(?:test|experimental-test|watch)(?:-|=|$)/.test(o));
-const ordered = given.every((a) => a.files) && !inheritedTestOptions;
+const ordered = given.every((a) => a.files) && !inheritsTestOptions(process.env['NODE_OPTIONS']);
 // Where the times are kept: XDG_RUNTIME_DIR, or a directory of this user's own under the system temp directory. A run
 // with nowhere private to keep them keeps node --test too.
 const timesAt = ordered ? timesDir(process.env['XDG_RUNTIME_DIR']) : null;

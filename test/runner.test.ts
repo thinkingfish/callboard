@@ -134,12 +134,15 @@ test('a file named twice, however spelled, runs once, and an absolute path finds
   assert.deepEqual((await quick(t, dir, [abs('test/unit.test.ts'), abs('test/cli-pass.test.ts')], env, 'full')).order, ['cli', 'unit']);
 });
 
-test('a test filter in NODE_OPTIONS keeps node --test, which applies it to tests, not files: a failing test it matches still fails the run', async (t) => {
+test('a test filter in NODE_OPTIONS, however spelled, keeps node --test, which applies it to tests, not files: a failing test it matches still fails the run', async (t) => {
   const dir = testDir(t);
-  const run = await quick(t, dir, ['test/cli-pass.test.ts'], { ...machine(t, dir).env, NODE_OPTIONS: '--test-name-pattern=a.CLI.file', RUNNER_FAIL_CLI: '1' }, 'full');
-  assert.equal(run.code, 1, run.out);
-  assert.deepEqual(run.ran, ['cli']);
-  assert.match(run.out, /\n    CLI files: 1, failed in \d+s\n/);
+  const env = machine(t, dir).env;
+  for (const filter of ['--test-name-pattern=a.CLI.file', '"--test-name-pattern=a CLI file"', '--test_name_pattern=a.CLI.file']) {
+    const run = await quick(t, dir, ['test/cli-pass.test.ts'], { ...env, NODE_OPTIONS: filter, RUNNER_FAIL_CLI: '1' }, 'full');
+    assert.equal(run.code, 1, `${filter}\n${run.out}`);
+    assert.deepEqual(run.ran, ['cli'], filter);
+    assert.match(run.out, /\n    CLI files: 1, failed in \d+s\n/, filter);
+  }
 });
 
 test('a quick check that names a file that does not exist fails at once, naming it, and runs nothing', async (t) => {

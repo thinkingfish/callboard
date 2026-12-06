@@ -6,13 +6,31 @@ import assert from 'node:assert/strict';
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
-import { longestFirst, ownTimes, readTimes, recordTimes, TIMES_FILE, timesDir } from './file-times.ts';
+import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, TIMES_FILE, timesDir } from './file-times.ts';
 
 test('longestFirst: files with no time first, in the order given, then the rest longest first, a tie in the order given', () => {
   const times = new Map([['a', 10], ['b', 50], ['c', 50], ['d', 5]]);
   assert.deepEqual(longestFirst(['a', 'b', 'x', 'c', 'd', 'y'], times), ['x', 'y', 'b', 'c', 'a', 'd']);
   assert.deepEqual(longestFirst(['a', 'b'], new Map()), ['a', 'b'], 'with nothing recorded, the order given');
   assert.deepEqual(longestFirst([], times), []);
+});
+
+test('inheritsTestOptions: any spelling node reads as a test option, and what it cannot see into, keeps node --test', () => {
+  for (const v of [
+    '--test-name-pattern=a.CLI.file',
+    '"--test-name-pattern=a CLI file"',
+    '--test_name_pattern=a.CLI.file',
+    '--max-old-space-size=4096 --Test-Only',
+    '--experimental-test-coverage',
+    '--experimental_test_isolation=none',
+    '--watch-path=src',
+    '--experimental-config-file=node.config.json',
+    '--env-file=.env',
+    '"--te\\st-only"',
+  ]) assert.equal(inheritsTestOptions(v), true, v);
+  for (const v of [undefined, '', '--max-old-space-size=4096', '--import=./preload.ts --enable-source-maps', '--disable-warning=ExperimentalWarning']) {
+    assert.equal(inheritsTestOptions(v), false, String(v));
+  }
 });
 
 test('ownTimes: each file that passed, less what the gate held it; a failed file teaches nothing', () => {
