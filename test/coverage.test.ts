@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, tempDir, waitFor } from './helpers.ts';
@@ -151,7 +151,7 @@ test('processes with the same pid in two pid namespaces, as in two lanes, each k
   delete env['NODE_TEST_CONTEXT'];
   // Each its own pid namespace, so each process has the same pid, 2.
   const run = () => {
-    const p = spawn('bwrap', ['--unshare-pid', '--dev-bind', '/', '/', process.execPath, '--disable-warning=ExperimentalWarning', join(ROOT, WORK)], { env, stdio: 'ignore' });
+    const p = spawn((bw as { path: string }).path, ['--unshare-pid', '--dev-bind', '/', '/', process.execPath, '--disable-warning=ExperimentalWarning', join(ROOT, WORK)], { env, stdio: 'ignore' });
     return once(p, 'exit') as Promise<[number | null, string | null]>;
   };
   assert.deepEqual(await Promise.all([run(), run()]), [[0, null], [0, null]]);
@@ -169,7 +169,63 @@ test('a process whose coverage directory is gone stops recording, and exits once
   rmSync(dir, { recursive: true });
   writeFileSync(gate, '');
   // It used to schedule its write again after each one that failed, so it never ran out of work and never exited.
-  const ended = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 15_000))]);
+  let timer: NodeJS.Timeout | undefined;
+  const ended = await Promise.race([exited, new Promise<null>((r) => (timer = setTimeout(() => r(null), 15_000)))]);
+  clearTimeout(timer);
   if (ended === null) p.kill('SIGKILL');
   assert.deepEqual(ended, [0, null]);
+});
+
+/** Resolves once the fixture has said "tick" twice from callbacks that began after the time given. */
+function ticksAfter(p: ChildProcess, since: number): Promise<void> {
+  return new Promise((resolve) => {
+    let seen = 0;
+    let rest = '';
+    const on = (chunk: Buffer) => {
+      const lines = (rest + chunk.toString()).split('\n');
+      rest = lines.pop()!;
+      for (const l of lines) if (/^tick \d+$/.test(l) && Number(l.slice(5)) > since) seen++;
+      if (seen < 2) return;
+      p.stdout!.off('data', on);
+      resolve();
+    };
+    p.stdout!.on('data', on);
+  });
+}
+
+test('a process whose write fails writes no more until exit, then writes all it ran; ended by a signal first, its file is incomplete', async (t) => {
+  const dir = join(tempDir(t), 'coverage');
+  mkdirSync(dir);
+  const tests = ['test/e2e-a.test.ts', 'test/e2e-b.test.ts'];
+  tests.forEach((f, i) => root(dir, f, 900 + i));
+  const gate = join(dir, '..', 'go');
+  /** Starts the fixture, makes the directory unwritable until a write of it has failed, and gives it back. */
+  const failOnce = async (file: string) => {
+    const p = await started(dir, file, '/h/one', ['after', gate]);
+    const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
+    chmodSync(dir, 0o555);
+    try {
+      // The second tick's callback runs after the first's write was tried (an immediate, before the next timer).
+      await ticksAfter(p, Date.now());
+    } finally {
+      chmodSync(dir, 0o755);
+    }
+    return { p, exited };
+  };
+  const first = await failOnce(tests[0]!);
+  const killed = await failOnce(tests[1]!);
+  // A write that failed lost what ran since the last one: a signal now leaves the file incomplete, though idle.
+  killed.p.kill('SIGKILL');
+  assert.deepEqual(await killed.exited, [null, 'SIGKILL']);
+  assert.ok(markerOf(dir, killed.p.pid!), 'its marker stayed');
+  // One that exits writes all it ran, late() included, which it ran once the directory was back.
+  writeFileSync(gate, '');
+  assert.deepEqual(await first.exited, [0, null]);
+  assert.equal(markerOf(dir, first.p.pid!), null);
+
+  const map = mergeCoverage(dir, tests);
+  assert.deepEqual({ incomplete: map.incomplete, cut: map.cut }, { incomplete: [tests[1]], cut: [] });
+  const text = readFileSync(join(ROOT, WORK), 'utf8');
+  const late = map.files[WORK]?.find((f) => text.slice(f[0], f[1]).startsWith('function late'));
+  assert.deepEqual(late?.[2], [0], 'the write at exit holds late()');
 });

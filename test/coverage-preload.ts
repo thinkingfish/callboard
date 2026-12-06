@@ -115,10 +115,11 @@ if (DIR && file) {
   let pending = false;
   let wrote = false;
   let ended = false;
+  let failed = false;
   /** Writes what ran, if anything new did, then clears the marker: everything that ran is in the dump. */
   const flush = () => {
     pending = false;
-    if (ended) return;
+    if (ended || failed) return;
     try {
       if (take() || !wrote) {
         write(false, scripts());
@@ -127,10 +128,18 @@ if (DIR && file) {
       unlinkSync(marker);
       dirty = false;
     } catch {
-      // The run's directory is gone, or the marker with it: stop recording. Otherwise dirty stays set, the next
-      // callback's after schedules this again, and the immediates spin, keeping the process alive.
-      ended = true;
+      // A write failed (the run's directory is gone, or could not be written for a while): write no more until exit.
+      // Retried, it scheduled itself after each callback, and the immediates spun, keeping the process alive. Dirty
+      // stays set, and the marker with it (made again, in case it went), so a signal from here on leaves the file
+      // incomplete: what ran since the last write that worked is not on disk. The write at exit is still tried, and
+      // with all that ran, as seen keeps every take.
+      failed = true;
       hook.disable();
+      try {
+        mark();
+      } catch {
+        /* the run's directory is gone */
+      }
     }
   };
   const hook = createHook({
@@ -144,7 +153,7 @@ if (DIR && file) {
       }
     },
     after() {
-      if (!dirty || pending || ended) return;
+      if (!dirty || pending || ended || failed) return;
       pending = true;
       // Kept referenced: an unreferenced immediate does not wake the event loop, so the write would wait for the next
       // timer or input, and a process idle all that while (a fake agent, up to its next second's tick) read as mid-work.

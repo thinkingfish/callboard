@@ -4,8 +4,9 @@
 // that callback, working, until a signal ends it; with "late <file>" it says
 // it is ready, looks for the file every 50 ms, and once it is there says so
 // and works until a signal ends it; with "after <file>" it says it is ready,
-// looks for the file every 50 ms, and once it is there runs used() and has
-// nothing left to do, so it exits by itself.
+// looks for the file every 50 ms, saying "tick <ms>" each time it looks
+// and does not find it, and once it is there runs late() and has nothing
+// left to do, so it exits by itself.
 import { existsSync } from 'node:fs';
 
 function used(): number {
@@ -13,6 +14,9 @@ function used(): number {
 }
 function unused(): number {
   return 2;
+}
+function late(): number {
+  return 3;
 }
 used();
 const mode = process.argv[2];
@@ -35,8 +39,11 @@ if (mode === 'late') {
 if (mode === 'after') {
   process.stdout.write('ready\n');
   const look = () => {
-    if (existsSync(process.argv[3]!)) used();
-    else setTimeout(look, 50);
+    if (existsSync(process.argv[3]!)) late();
+    else {
+      process.stdout.write(`tick ${Date.now()}\n`);
+      setTimeout(look, 50);
+    }
   };
   setTimeout(look, 50);
 }

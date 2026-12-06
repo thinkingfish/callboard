@@ -102,7 +102,10 @@ after the blocking call now awaits it, so each marker, draw, and action
 still follows the same hooks as before. Input is not read while the Stop
 hook or the permission prompt's hooks are sent (`holdingInput`), nor
 before SessionStart is sent. A key that arrives meanwhile is therefore
-read at the same point as when a hook blocked. `<role>.hooks-held` now
+read at the same point as when a hook blocked. Once `/exit` starts the
+shutdown, no more input is read, the rest of the same read included, nor
+while an exit gate holds the shutdown: a blocking SessionEnd hook used to
+end the agent before it read on. `<role>.hooks-held` now
 polls only while a held event waits, not every 100 ms for the agent's
 whole life. A test's cleanup waits for every process of its home
 (`endProcessesOf`) before it removes the directory, so a detached hook
@@ -144,9 +147,17 @@ the fixes changes what a marker means or what the merger counts.
   burned CPU while the process lived but never kept it alive. Once the
   immediate was referenced, the loop never ended: a lane's `callboard
   hook` spun forever, so its fake agent waited forever, and four lane
-  tests timed out in the full check. A failed write now stops recording.
-  A new test removes a process's coverage directory and checks that the
-  process still exits once its work is done. On the old preload it fails.
+  tests timed out in the full check. A failed write now stops the writes
+  until exit, which still writes all that ran. The marker stays, so a
+  signal before then leaves the file incomplete, since what ran after the
+  last good write is not on disk. Two new tests cover this. One removes a
+  process's coverage directory and checks that the process still exits
+  once its work is done. The other makes the directory unwritable until a
+  write fails, then restores it. A process that then exits writes a
+  finished dump that holds what it ran afterwards; one a signal ends
+  leaves its file incomplete. The first fails on a referenced immediate
+  with no stop on failure. The second fails on the preload of b8d110a,
+  which stopped writing for good, even at exit.
 - *Torn markers.* Markers were written in place,
   so a process killed during the write left an empty marker, which reads
   as work begun in the body whenever it actually began. The marker now
@@ -210,8 +221,12 @@ Open until the PR merges. All four criteria are met.
 ### Validation
 
 - `test/coverage.test.ts`: the earlier tests, now finding markers by their
-  new names, plus the two regression tests above. Both fail on the
-  preload before this change.
+  new names, plus the three regression tests above, each failing on the
+  preload it was written against.
+- `test/fake-agent.test.ts` (new, unit tier): the fake agent on a pipe,
+  with its hooks dropped, reads no input after `/exit`, in the same read
+  or while an exit gate holds it. Both fail on the fake agent before this
+  change.
 - The end-to-end files pass with the new fake agent. Before c3a9d9b, the
   full checks of 79100ca failed twice on the four lane tests in
   `e2e-namespace`, the spinning hook described above. The second of those

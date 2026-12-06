@@ -502,15 +502,16 @@ function onExit(cmd: string): void {
     mark('exit-ignored', cmd);
     return;
   }
-  // Exits once SessionEnd is sent, as Claude Code runs its hook before it exits; keys typed meanwhile go nowhere.
+  // Exits once SessionEnd is sent, as Claude Code runs its hook before it exits.
   const bye = () => {
-    leaving = true;
     void hook('SessionEnd', { reason: 'prompt_input_exit' }).then(() => {
       mark('exited', '0');
       process.stdout.write('\nbye\n');
       process.exit(0);
     });
   };
+  // Shutting down from here, through an exit gate too: keys typed from now on, the rest of this read's included, go nowhere.
+  leaving = true;
   mark('exiting', cmd);
   const gate = existsSync(roleFile('exit-gate')) ? readFileSync(roleFile('exit-gate'), 'utf8').trim() : '';
   if (!gate) return bye();
@@ -601,7 +602,8 @@ function onData(chunk: string): void {
     carry = s.slice(esc);
     s = s.slice(0, esc);
   }
-  while (s.length) {
+  // Once a key starts the exit, the rest of the input goes unread, as Claude Code takes none after /exit.
+  while (s.length && !leaving) {
     if (s.startsWith('\x1b[200~')) { inPaste = true; pasted = true; s = s.slice(6); continue; }
     if (s.startsWith('\x1b[201~')) { inPaste = false; s = s.slice(6); continue; }
     const ch = s[0]!;
