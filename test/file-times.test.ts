@@ -1,0 +1,61 @@
+// test/file-times.ts: the order the unit phase starts its files in, and the
+// times it keeps between runs. The runner's use of them is in
+// test/runner.test.ts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tempDir } from './helpers.ts';
+import { longestFirst, ownTimes, readTimes, recordTimes, TIMES_FILE } from './file-times.ts';
+
+test('longestFirst: files with no time first, in the order given, then the rest longest first, a tie in the order given', () => {
+  const times = new Map([['a', 10], ['b', 50], ['c', 50], ['d', 5]]);
+  assert.deepEqual(longestFirst(['a', 'b', 'x', 'c', 'd', 'y'], times), ['x', 'y', 'b', 'c', 'a', 'd']);
+  assert.deepEqual(longestFirst(['a', 'b'], new Map()), ['a', 'b'], 'with nothing recorded, the order given');
+  assert.deepEqual(longestFirst([], times), []);
+});
+
+test('ownTimes: each file that passed, less what the gate held it; a failed file teaches nothing', () => {
+  const ran = [
+    { file: '/p/test/a.test.ts', end: 0, ms: 4000.4, failed: false },
+    { file: '/p/test/b.test.ts', end: 0, ms: 3000, failed: false },
+    { file: '/p/test/c.test.ts', end: 0, ms: 100, failed: true },
+    { file: '/p/test/d.test.ts', end: 0, ms: 200, failed: false },
+  ];
+  const held = new Map([['/p/test/b.test.ts', 2500], ['/p/test/d.test.ts', 900]]);
+  const own = ownTimes(ran, held, (f) => f.replace('/p/', ''));
+  assert.deepEqual([...own], [['test/a.test.ts', 4000], ['test/b.test.ts', 500], ['test/d.test.ts', 0]]);
+});
+
+test('recordTimes keeps each project apart, updates over what was there, and drops files that no longer exist', (t) => {
+  const dir = tempDir(t);
+  const project = join(dir, 'project');
+  mkdirSync(join(project, 'test'), { recursive: true });
+  for (const f of ['a', 'b', 'c']) writeFileSync(join(project, 'test', `${f}.test.ts`), '');
+  assert.deepEqual(readTimes(dir, 'p'), new Map(), 'nothing recorded yet');
+
+  recordTimes(dir, 'p', project, new Map([['test/a.test.ts', 100], ['test/b.test.ts', 200]]));
+  recordTimes(dir, 'q', project, new Map([['test/a.test.ts', 7]]));
+  recordTimes(dir, 'p', project, new Map([['test/b.test.ts', 300], ['test/c.test.ts', 50]]));
+  assert.deepEqual(readTimes(dir, 'p'), new Map([['test/a.test.ts', 100], ['test/b.test.ts', 300], ['test/c.test.ts', 50]]));
+  assert.deepEqual(readTimes(dir, 'q'), new Map([['test/a.test.ts', 7]]));
+
+  // A file removed from the project goes at the next record.
+  rmSync(join(project, 'test', 'c.test.ts'));
+  recordTimes(dir, 'p', project, new Map([['test/a.test.ts', 150]]));
+  assert.deepEqual(readTimes(dir, 'p'), new Map([['test/a.test.ts', 150], ['test/b.test.ts', 300]]));
+  assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith(TIMES_FILE)), [TIMES_FILE], 'no temp file left beside it');
+});
+
+test('readTimes reads a damaged or foreign file as nothing recorded', (t) => {
+  const dir = tempDir(t);
+  for (const text of ['{', '[1, 2]', '{"p": 3}', '{"p": {"test/a.test.ts": "slow", "test/b.test.ts": 20}}']) {
+    writeFileSync(join(dir, TIMES_FILE), text);
+    const got = readTimes(dir, 'p');
+    assert.ok(got.size <= 1 && (got.get('test/b.test.ts') ?? 20) === 20, `${text}: ${JSON.stringify([...got])}`);
+  }
+  // A damaged file is written over whole by the next record.
+  writeFileSync(join(dir, TIMES_FILE), '{');
+  recordTimes(dir, 'p', dir, new Map([[TIMES_FILE, 5]]));
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, TIMES_FILE), 'utf8')), { p: { [TIMES_FILE]: 5 } });
+});

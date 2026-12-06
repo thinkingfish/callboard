@@ -125,7 +125,7 @@ test('mayStart: the ceiling is 80 % of the cores, with the files just started an
   assert.equal(mayStart(null, 16, 3, 5), true, 'an unknown CPU holds nothing');
 });
 
-test('the gate grants a file over its socket, and learns that it ended when its connection closes', async (t) => {
+test('the gate grants a file over its socket, learns that it ended when its connection closes, and says how long it held each file', async (t) => {
   const dir = tempDir(t);
   // A machine whose counters move with real time, at 15 of 16 cores busy.
   const start = Date.now();
@@ -142,6 +142,8 @@ test('the gate grants a file over its socket, and learns that it ended when its 
   const said: string[] = [];
   const open = (name: string) => {
     const c = connect(address);
+    // As the preload does: the file's path first.
+    c.write(`/files/${name}.test.ts\n`);
     c.on('data', () => said.push(name));
     return c;
   };
@@ -159,4 +161,9 @@ test('the gate grants a file over its socket, and learns that it ended when its 
   assert.equal(said.length, 2, 'the other goes once the first ended');
   (said[0] === 'a' ? b : a).destroy();
   assert.deepEqual({ ...gate.stats(), heldMs: 0 }, { held: 1, heldMs: 0, fewest: 1 });
+  // The first went at once; the second waited at least the 200 ms the first ran.
+  const held = gate.held();
+  assert.deepEqual([...held.keys()].sort(), ['/files/a.test.ts', '/files/b.test.ts']);
+  const [first, second] = [held.get(`/files/${said[0]}.test.ts`)!, held.get(`/files/${said[1]}.test.ts`)!];
+  assert.ok(second >= 200 && first < second, `held ${first} ms, then ${second} ms`);
 });

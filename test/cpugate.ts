@@ -16,7 +16,9 @@
 // each window. It always grants a file when none of the run's is running, so
 // a run never stalls, and an unknown CPU never holds one. The connection
 // stays open while the file runs: its process's exit closes it, which tells
-// the gate the file ended.
+// the gate the file ended. The preload names its file first, so the gate can
+// say how long it held each file (Gate.held), which the run leaves out of
+// the file's time when it records it (test/file-times.ts).
 //
 // The socket goes in the run's root; where that path is too long for a
 // socket, in Linux's abstract namespace, passed to the preload as @name,
@@ -181,6 +183,8 @@ export interface Gate {
   args: string[];
   env: Record<string, string>;
   stats(): GateStats;
+  /** How long the gate held each file it let start, in ms, by the file's absolute path, as its preload named it. */
+  held(): Map<string, number>;
   close(): void;
 }
 
@@ -197,8 +201,26 @@ export async function openGate(root: string, changed?: (n: GateNow) => void, rea
   const address = Buffer.byteLength(file) <= 100 ? file : process.platform === 'linux' ? `\0callboard-test-gate-${process.pid}` : null;
   if (!address) return null;
   const sockets = new Set<Socket>();
+  const held = new Map<string, number>();
   const server: Server = createServer((s) => {
     sockets.add(s);
+    const asked = Date.now();
+    // The file, from the first line the preload sends, and how long it was held, once it may start: either may come first.
+    let file: string | null = null;
+    let waited: number | null = null;
+    const note = () => {
+      if (file !== null && waited !== null) held.set(file, waited);
+    };
+    let line = '';
+    s.setEncoding('utf8');
+    s.on('data', (d: string) => {
+      if (file !== null) return;
+      line += d;
+      const end = line.indexOf('\n');
+      if (end < 0) return;
+      file = line.slice(0, end);
+      note();
+    });
     let ended: (() => void) | null = null;
     s.on('error', () => {});
     s.on('close', () => {
@@ -206,6 +228,8 @@ export async function openGate(root: string, changed?: (n: GateNow) => void, rea
       ended?.();
     });
     ended = c.ask(() => {
+      waited = Date.now() - asked;
+      note();
       if (!s.destroyed) s.write('go\n');
     });
   });
@@ -225,6 +249,7 @@ export async function openGate(root: string, changed?: (n: GateNow) => void, rea
     // A process's environment holds no NUL: an abstract address goes as @name, which the preload turns back.
     env: { [GATE_VAR]: address.startsWith('\0') ? `@${address.slice(1)}` : address },
     stats: () => c.stats(),
+    held: () => new Map(held),
     close: () => {
       clearInterval(timer);
       for (const s of sockets) s.destroy();
