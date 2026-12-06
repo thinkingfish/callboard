@@ -4,12 +4,17 @@
 // holds come and go with the machine's load.
 //
 // The times are kept in one file beside the admission log, under
-// $XDG_RUNTIME_DIR (callboard-test-times.json), by project: every worktree of
-// a repository shares its times, and a project inside one (a test's fixture)
-// keeps its own. Two runs that end at once may each write the file whole; the
-// last one's times stand, and the other's files keep their earlier times.
+// $XDG_RUNTIME_DIR (callboard-test-times.json), or where that is unset, in a
+// directory of the user's own under the system temp directory (timesDir), by
+// project: every worktree of a repository shares its times, and a project
+// inside one (a test's fixture) keeps its own. A run writes the file whole, to
+// a temp file it alone creates, then renames it over the old one (review
+// round 1). Two runs that end at once may each write it; the last one's times
+// stand, and the other's files keep their earlier times.
 // Its name does not end in .test.ts, so the suite does not run it.
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { FileTime } from './tier-times.ts';
 
@@ -17,6 +22,31 @@ export const TIMES_FILE = 'callboard-test-times.json';
 
 /** Each project's times: for each test file, by its path in the project, its last time in ms. */
 type Store = Record<string, Record<string, number>>;
+
+/**
+ * Where the times are kept: the runtime directory given ($XDG_RUNTIME_DIR,
+ * the user's own), or else a directory under the system temp directory
+ * that this user owns and no one else may read or write, made when it is
+ * missing. Null when that directory is not such (another user's, a link,
+ * open to others): the run then neither reads nor records times.
+ */
+export function timesDir(runtime: string | undefined, base = tmpdir()): string | null {
+  if (runtime) return runtime;
+  const uid = process.getuid?.();
+  if (uid === undefined) return null;
+  const dir = join(base, `callboard-test-times-${uid}`);
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return null;
+  }
+  try {
+    const s = lstatSync(dir);
+    return s.isDirectory() && s.uid === uid && (s.mode & 0o077) === 0 ? dir : null;
+  } catch {
+    return null;
+  }
+}
 
 function readStore(dir: string): Store {
   try {
@@ -70,11 +100,13 @@ export function recordTimes(dir: string, project: string, root: string, times: M
   for (const [f, ms] of times) mine[f] = ms;
   for (const f of Object.keys(mine)) if (!existsSync(resolve(root, f))) delete mine[f];
   store[project] = mine;
-  const tmp = join(dir, `${TIMES_FILE}.${process.pid}.tmp`);
+  // A name no other run takes, created only if absent ('wx'), so the write never follows a link or opens another run's file.
+  const tmp = join(dir, `${TIMES_FILE}.${process.pid}.${randomUUID()}.tmp`);
   try {
-    writeFileSync(tmp, `${JSON.stringify(store)}\n`);
+    writeFileSync(tmp, `${JSON.stringify(store)}\n`, { flag: 'wx', mode: 0o600 });
     renameSync(tmp, join(dir, TIMES_FILE));
-  } catch {
-    /* the times are a hint: a run that cannot record them still ran */
+  } catch (e) {
+    // The times are a hint: a run that cannot record them still ran. The temp file goes, unless it was there before: not this run's.
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') rmSync(tmp, { force: true });
   }
 }

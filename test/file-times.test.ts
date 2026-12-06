@@ -3,10 +3,10 @@
 // test/runner.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
-import { longestFirst, ownTimes, readTimes, recordTimes, TIMES_FILE } from './file-times.ts';
+import { longestFirst, ownTimes, readTimes, recordTimes, TIMES_FILE, timesDir } from './file-times.ts';
 
 test('longestFirst: files with no time first, in the order given, then the rest longest first, a tie in the order given', () => {
   const times = new Map([['a', 10], ['b', 50], ['c', 50], ['d', 5]]);
@@ -58,4 +58,39 @@ test('readTimes reads a damaged or foreign file as nothing recorded', (t) => {
   writeFileSync(join(dir, TIMES_FILE), '{');
   recordTimes(dir, 'p', dir, new Map([[TIMES_FILE, 5]]));
   assert.deepEqual(JSON.parse(readFileSync(join(dir, TIMES_FILE), 'utf8')), { p: { [TIMES_FILE]: 5 } });
+});
+
+test('timesDir: the runtime directory when given; else a directory of this user\'s own under the temp directory, made private, and none when it is not private', (t) => {
+  const base = tempDir(t);
+  assert.equal(timesDir('/run/user/1000', base), '/run/user/1000');
+  const mine = timesDir(undefined, base)!;
+  assert.equal(mine, join(base, `callboard-test-times-${process.getuid!()}`));
+  assert.equal(statSync(mine).mode & 0o777, 0o700);
+  assert.equal(timesDir(undefined, base), mine, 'found again as it was made');
+  chmodSync(mine, 0o755);
+  assert.equal(timesDir(undefined, base), null, 'open to others: not used');
+  rmSync(mine, { recursive: true });
+  const elsewhere = join(base, 'elsewhere');
+  mkdirSync(elsewhere, { mode: 0o700 });
+  symlinkSync(elsewhere, mine);
+  assert.equal(timesDir(undefined, base), null, 'a link: not used');
+});
+
+test('recordTimes writes through no link, and leaves no temp file when it cannot replace the file', (t) => {
+  const dir = tempDir(t);
+  writeFileSync(join(dir, 'x'), '');
+  // Links where the file goes, and at a temp name another run could guess (this pid's): what they point at is untouched.
+  writeFileSync(join(dir, 'victim'), 'keep');
+  symlinkSync(join(dir, 'victim'), join(dir, TIMES_FILE));
+  symlinkSync(join(dir, 'victim'), join(dir, `${TIMES_FILE}.${process.pid}.tmp`));
+  recordTimes(dir, 'p', dir, new Map([['x', 5]]));
+  assert.equal(readFileSync(join(dir, 'victim'), 'utf8'), 'keep');
+  rmSync(join(dir, `${TIMES_FILE}.${process.pid}.tmp`));
+  assert.ok(lstatSync(join(dir, TIMES_FILE)).isFile());
+  assert.deepEqual(readTimes(dir, 'p'), new Map([['x', 5]]));
+  // A directory in its place cannot be renamed over: nothing is recorded, and the temp file goes.
+  rmSync(join(dir, TIMES_FILE));
+  mkdirSync(join(dir, TIMES_FILE, 'inside'), { recursive: true });
+  recordTimes(dir, 'p', dir, new Map([['x', 6]]));
+  assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith(`${TIMES_FILE}.`)), []);
 });

@@ -44,8 +44,9 @@ followup's read-only private-check test. Out: which tests a change runs
 
 All measured on 2026-12-05 on the shared 16-core machine, from two
 checkouts side by side: main at `e9e235b` (this branch's base) in a scratch
-worktree, and this branch at `6753e28` (the code as submitted; the journal
-came after). Each run was `npm run check:quick` with no file named, in the
+worktree, and this branch at `6753e28` (the code first submitted; the
+journal came after, and review round 1's fixes, which change only how
+options, path spellings, and the times file are handled, after that). Each run was `npm run check:quick` with no file named, in the
 order main, branch, branch, main, main, branch, after one branch run that
 recorded the times; the CPU gate on, as usual. The unit phase is the later
 of the unit and CLI tiers' times in the summary, each measured from the
@@ -109,15 +110,28 @@ Each was then run against a deliberate break in `src/`, reverted after:
   `process.execArgv`), so the CPU gate's `--import` of its preload still
   reaches each file.
 - **Options keep `node --test`.** The driver reads none of `node --test`'s
-  options, and node reads some of them (`--test-concurrency`,
-  `--test-timeout`, `--test-shard`) only with `--test` itself
-  (`parseCommandLine` in node's `internal/test_runner/utils`), so passing
-  them on would mean parsing them again. So a run that passes any option of its own
-  (`npm test -- --test-...`, `--require`, a reporter) runs its unit phase
-  under `node --test` in path order, as before, and records no times. A
-  quick check takes no options, and `callboard check` passes none, so every
-  check is ordered. Globs are expanded by `test/run.ts` already, so a run
-  that names files or globs is ordered too.
+  options. Node reads some of them (`--test-concurrency`, `--test-timeout`,
+  `--test-shard`) only with `--test` itself (`parseCommandLine` in node's
+  `internal/test_runner/utils`). And a test name filter in the driver's own
+  options is applied by `run()` to the files themselves, skipping each file
+  whose path it does not match: a prototype driver, run with
+  `--test-name-pattern=a` on `test/c.test.ts` and `test/a.test.ts` ran only
+  the second. The first version of this change kept `node --test` for
+  options on the command line only, and missed that a filter in
+  `NODE_OPTIONS` reaches the driver too: there it skipped a failing file
+  and passed the run (review round 1). So a run that passes any option of its own
+  (`npm test -- --test-...`, `--require`, a reporter), or whose
+  `NODE_OPTIONS` names a `--test-*`, `--experimental-test-*`, or `--watch`
+  option, runs its unit phase under `node --test` in path order, as
+  before, and records no times. A quick check takes no options, and
+  `callboard check` passes none, so every check is ordered unless the
+  environment carries such an option. Globs are expanded by `test/run.ts`
+  already, so a run that names files or globs is ordered too.
+- **Each file once, by its path in the project.** `npm test` names each
+  file it is given by its path relative to the project, however it was
+  spelled (`./test/x.test.ts`, an absolute path), as a quick check already
+  did. `node --test` ran a file named twice once, while the driver ran it
+  twice, and an absolute path missed its recorded time (review round 1).
 - **The order.** `longestFirst` in `test/file-times.ts`: files with no
   recorded time first, as their cost is unknown, in the order given (unit
   files, then CLI files, each by path); then the rest by time, longest
@@ -129,9 +143,17 @@ Each was then run against a deliberate break in `src/`, reverted after:
   beside the admission log, by project: the repository's common git
   directory and the project's path in it, so every worktree shares them
   and the runner's fixture project (inside this repository) keeps its own.
-  Two runs that end together may each write the file whole; the last one
-  wins, and the other's files keep their earlier times until their next
-  run. A reboot empties it: the next run starts in path order and records.
+  Where `XDG_RUNTIME_DIR` is unset, they go in a directory of the user's
+  own under the system temp directory, mode 0700, which is used only while
+  it is a directory the user owns and no one else can open; otherwise the
+  run keeps `node --test` and records nothing. A run writes the file whole
+  to a temp file of a random name that it alone creates (`wx`, mode 0600),
+  then renames it over the old one, and removes the temp file if that fails
+  (review round 1: the first version's temp name took only the pid, and
+  its write would follow a link left at that name). Two runs that end
+  together may each write the file; the last one wins, and the other's
+  files keep their earlier times until their next run. A reboot empties
+  it: the next run starts in path order and records.
 - **The gate's holds.** The reporter's duration for a file includes the time
   the gate held its process before the file's code ran. Under load the gate
   holds the files that start last, which the order makes the shortest;

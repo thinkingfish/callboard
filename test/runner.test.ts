@@ -121,6 +121,27 @@ test('the unit and CLI files start longest first, by the times they took when th
   assert.deepEqual(recorded(dir), { 'test/unit.test.ts': 5000, 'test/cli-pass.test.ts': 1 });
 });
 
+test('a file named twice, however spelled, runs once, and an absolute path finds the time recorded for it', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_UNIT_CONCURRENCY: '1' };
+  const abs = (f: string) => join(ROOT, 'test', 'fixtures', 'quick', f);
+  const twice = await quick(t, dir, ['test/unit.test.ts', './test/unit.test.ts', abs('test/unit.test.ts')], env, 'full');
+  assert.equal(twice.code, 0, twice.out);
+  assert.deepEqual(twice.order, ['unit']);
+  assert.match(twice.out, /\n    unit files: 1, passed in \d+s\n/);
+  assert.deepEqual(Object.keys(recorded(dir)), ['test/unit.test.ts']);
+  record(dir, { 'test/unit.test.ts': 1, 'test/cli-pass.test.ts': 5000 });
+  assert.deepEqual((await quick(t, dir, [abs('test/unit.test.ts'), abs('test/cli-pass.test.ts')], env, 'full')).order, ['cli', 'unit']);
+});
+
+test('a test filter in NODE_OPTIONS keeps node --test, which applies it to tests, not files: a failing test it matches still fails the run', async (t) => {
+  const dir = testDir(t);
+  const run = await quick(t, dir, ['test/cli-pass.test.ts'], { ...machine(t, dir).env, NODE_OPTIONS: '--test-name-pattern=a.CLI.file', RUNNER_FAIL_CLI: '1' }, 'full');
+  assert.equal(run.code, 1, run.out);
+  assert.deepEqual(run.ran, ['cli']);
+  assert.match(run.out, /\n    CLI files: 1, failed in \d+s\n/);
+});
+
 test('a quick check that names a file that does not exist fails at once, naming it, and runs nothing', async (t) => {
   const dir = testDir(t);
   const q = await quick(t, dir, ['test/e2e-pass.test.ts', 'test/e2e-missing.test.ts']);
