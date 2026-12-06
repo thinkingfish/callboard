@@ -2,7 +2,8 @@
 // PR poll reads the head's Actions jobs from gh's statusCheckRollup.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { type CiJob, ciSentence, readCheckedNotice } from '../src/core/ci.ts';
+import { readFileSync } from 'node:fs';
+import { CI_JOBS, CI_WORKFLOW, type CiJob, ciSentence, readCheckedNotice } from '../src/core/ci.ts';
 import { readPoll } from '../src/prwatch.ts';
 
 const H = 'a'.repeat(40);
@@ -19,35 +20,66 @@ test('only a notice titled callboard check that names a head and a base says wha
   assert.equal(readCheckedNotice({ message: 'not a list' }), null);
 });
 
-test('the poll keeps the head\'s Actions jobs, with each job\'s id and run from its link, and how each ended', () => {
+test('the poll keeps the head\'s jobs of the CI check, with each job\'s id and run from its link, and how each ended', () => {
   const p = readPoll(JSON.stringify({
     state: 'OPEN', statusCheckRollup: [
-      { __typename: 'CheckRun', name: 'unit and CLI', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:06:00Z', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/701' },
-      { __typename: 'CheckRun', name: 'end-to-end', status: 'IN_PROGRESS', conclusion: '', startedAt: '2026-12-05T10:00:00Z', completedAt: null, detailsUrl: 'https://github.com/o/r/actions/runs/77/job/702' },
-      { __typename: 'CheckRun', name: 'old', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://github.com/o/r/actions/runs/76/job/600' },
+      { __typename: 'CheckRun', name: 'unit and CLI', workflowName: 'check', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:06:00Z', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/701' },
+      { __typename: 'CheckRun', name: 'end-to-end', workflowName: 'check', status: 'IN_PROGRESS', conclusion: '', startedAt: '2026-12-05T10:00:00Z', completedAt: null, detailsUrl: 'https://github.com/o/r/actions/runs/77/job/702' },
+      { __typename: 'CheckRun', name: 'end-to-end', workflowName: 'check', status: 'COMPLETED', conclusion: 'SKIPPED', detailsUrl: 'https://github.com/o/r/actions/runs/76/job/600' },
+      { __typename: 'CheckRun', name: 'unit and CLI', workflowName: 'release', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/75/job/500' },
+      { __typename: 'CheckRun', name: 'lint', workflowName: 'check', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/703' },
       { __typename: 'CheckRun', name: 'external', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://ci.example/build/3' },
       { __typename: 'StatusContext', context: 'legacy', state: 'SUCCESS', targetUrl: 'https://ci.example/4' },
     ],
   }), null);
   assert.deepEqual(p.jobs, [
-    { id: '701', run: '77', name: 'unit and CLI', result: 'passed', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:06:00Z' },
-    { id: '702', run: '77', name: 'end-to-end', result: 'running', startedAt: '2026-12-05T10:00:00Z', completedAt: null },
-    { id: '600', run: '76', name: 'old', result: 'cancelled', startedAt: null, completedAt: null },
-  ]);
+    { id: '701', run: '77', name: 'unit and CLI', workflow: 'check', result: 'passed', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:06:00Z' },
+    { id: '702', run: '77', name: 'end-to-end', workflow: 'check', result: 'running', startedAt: '2026-12-05T10:00:00Z', completedAt: null },
+    { id: '600', run: '76', name: 'end-to-end', workflow: 'check', result: 'skipped', startedAt: null, completedAt: null },
+  ], 'a skipped job did not pass; another workflow\'s job, or a job the check does not name, is not CI\'s');
   assert.equal(p.checks, 'failing', 'what the checks say as a whole is as before');
 });
 
-test('CI says nothing where no job is the check\'s; the latest run is the one read; jobs that disagree, or a pass on another head, stand in for nothing', () => {
-  const t = { number: 4, head: H, base: B, baseRef: 'main' };
-  const job = (o: Partial<CiJob>): CiJob => ({ id: '1', run: '10', name: 'check', result: 'passed', startedAt: null, completedAt: null, ...o });
+test('the CI check\'s jobs are the ones .github/workflows/check.yml runs', () => {
+  const yml = readFileSync(new URL('../.github/workflows/check.yml', import.meta.url), 'utf8');
+  assert.equal(/^name: (.+)$/m.exec(yml)?.[1], CI_WORKFLOW);
+  const jobs = yml.slice(yml.indexOf('\njobs:')).match(/^ {4}name: (.+)$/gm)?.map((l) => l.replace(/^ {4}name: /, ''));
+  assert.deepEqual(jobs, [...CI_JOBS]);
+});
+
+const t = { number: 4, head: H, base: B, baseRef: 'main' };
+const C = 'c'.repeat(40);
+const job = (o: Partial<CiJob>): CiJob => ({ id: '1', run: '10', name: 'unit and CLI', workflow: 'check', result: 'passed', startedAt: null, completedAt: null, checked: { head: H, base: B }, ...o });
+const both = (unit: Partial<CiJob>, e2e: Partial<CiJob>): CiJob[] => [job(unit), job({ id: '2', name: 'end-to-end', ...e2e })];
+
+test('CI stands in only when every job of the check passed, each naming the polled head merged into the polled base', () => {
   assert.equal(ciSentence([], t), null);
-  assert.equal(ciSentence([job({ checked: null })], t), null, 'a finished job of another workflow');
-  assert.equal(ciSentence([job({})], t), null, 'a finished job gh would not give the annotations of');
+  assert.equal(ciSentence([job({ workflow: 'release' })], t), null, 'another workflow\'s job');
+  assert.match(ciSentence(both({}, {}), t)!, /^CI passed on it merged with main at b{12} \(run 10: unit and CLI passed, end-to-end passed\), so it stands in/);
+  assert.match(ciSentence(both({}, { result: 'skipped' }), t)!, /^CI did not pass on it merged with main at b{12} \(run 10: unit and CLI passed, end-to-end skipped\), so it does not stand in/);
+  assert.match(ciSentence(both({}, { result: 'neutral', checked: null }), t)!, /^CI did not pass .*end-to-end neutral\), so it does not stand in/);
+  assert.match(ciSentence([job({})], t)!, /^CI's run 10 on it merged with main at b{12} has no end-to-end job \(run 10: unit and CLI passed\), so it does not stand in/);
+  assert.match(ciSentence(both({}, { checked: undefined }), t)!, /^CI passed on it merged .* but what end-to-end checked is not read yet, so it does not stand in/);
+  assert.match(ciSentence(both({}, { checked: null }), t)!, /^CI passed on it merged .* but end-to-end names no commits it checked, so it does not stand in/);
+  assert.match(ciSentence(both({ checked: undefined }, { checked: undefined }), t)!, /^CI passed on this head \(run 10: .*\), but what unit and CLI checked is not read yet, and what end-to-end checked is not read yet, so/);
+});
+
+test('the latest run is read whether or not a job of it has named what it checks, and a job run again counts by its latest attempt', () => {
+  const older = both({ id: '1', run: '9' }, { id: '2', run: '9' });
+  const running = ciSentence([...older, job({ id: '3', run: '11', result: 'running', checked: undefined }), job({ id: '4', run: '11', name: 'end-to-end', result: 'running', checked: undefined })], t)!;
+  assert.equal(running, 'CI is running on this head (run 11: unit and CLI running, end-to-end running); what it checks is read once a job finishes.');
+  const failed = ciSentence([...older, job({ id: '3', run: '11', result: 'failed', checked: undefined }), job({ id: '4', run: '11', name: 'end-to-end', checked: undefined })], t)!;
+  assert.match(failed, /^CI failed on this head \(run 11: unit and CLI failed, end-to-end passed\); gh run view 11 --log-failed shows why\.$/);
   // An older run failed; the later run on the same head passed.
-  const later = ciSentence([job({ id: '1', run: '9', result: 'failed', checked: { head: H, base: 'c'.repeat(40) } }), job({ id: '2', run: '10', checked: { head: H, base: B } })], t)!;
-  assert.match(later, /^CI passed on it merged with main at b{12} \(run 10: check passed\), so it stands in/);
-  const differ = ciSentence([job({ id: '1', checked: { head: H, base: B } }), job({ id: '2', name: 'e2e', checked: { head: H, base: 'c'.repeat(40) } })], t)!;
-  assert.match(differ, /^CI: the jobs of run 10 say they checked different commits \(e2e: a{12} merged with c{12}\), so CI does not stand in/);
-  const other = ciSentence([job({ checked: { head: 'd'.repeat(40), base: B } })], t)!;
-  assert.match(other, /^CI passed on d{12} merged with main at b{12} \(run 10: check passed\), which is not the PR's head as polled, so it does not stand in/);
+  const later = ciSentence([...both({ run: '9', result: 'failed', checked: { head: H, base: C } }, { run: '9', checked: { head: H, base: C } }), ...both({ id: '3' }, { id: '4' })], t)!;
+  assert.match(later, /^CI passed on it merged with main at b{12} \(run 10: unit and CLI passed, end-to-end passed\), so it stands in/);
+  const rerun = ciSentence([...both({}, { result: 'failed' }), job({ id: '5', name: 'end-to-end' })], t)!;
+  assert.match(rerun, /^CI passed on it .*\(run 10: unit and CLI passed, end-to-end passed\), so it stands in/, 'the failed attempt is replaced by its rerun');
+});
+
+test('jobs that disagree, or a pass on another head, stand in for nothing', () => {
+  const differ = ciSentence(both({}, { checked: { head: H, base: C } }), t)!;
+  assert.match(differ, /^CI: the jobs of run 10 say they checked different commits \(end-to-end: a{12} merged with c{12}\), so CI does not stand in/);
+  const other = ciSentence(both({ checked: { head: 'd'.repeat(40), base: B } }, { checked: { head: 'd'.repeat(40), base: B } }), t)!;
+  assert.match(other, /^CI passed on d{12} merged with main at b{12} \(run 10: unit and CLI passed, end-to-end passed\), which is not the PR's head as polled, so it does not stand in/);
 });

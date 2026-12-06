@@ -1027,10 +1027,21 @@ export interface PrState {
 /** A GitHub Actions run of the CI check, as fake gh gives it: its jobs, and their notice (src/core/ci.ts). */
 export interface FakeCiRun {
   run: number;
-  /** The commits the jobs' notice names; left out, the jobs write none, as another workflow's. */
+  /** The commits the jobs' notice names; left out, the jobs write none. */
   checked?: { head: string; base: string };
   /** Each job: its check run id, name, how it ended, and how long it took when it ended. */
-  jobs: { id: number; name: string; result: 'passed' | 'failed' | 'running' | 'cancelled'; minutes?: number }[];
+  jobs: { id: number; name: string; result: 'passed' | 'failed' | 'running' | 'cancelled' | 'skipped'; minutes?: number }[];
+}
+
+/** A CI job as a check run on the head, in gh's statusCheckRollup: a job of the run, started at 10:00 and ended after its minutes. */
+function ciCheck(run: number, j: FakeCiRun['jobs'][number]): Record<string, unknown> {
+  const started = '2026-12-05T10:00:00Z';
+  const ended = j.result === 'running' ? null : new Date(Date.parse(started) + (j.minutes ?? 1) * 60_000).toISOString().replace('.000Z', 'Z');
+  return {
+    __typename: 'CheckRun', name: j.name, workflowName: 'check', startedAt: started, completedAt: ended,
+    status: j.result === 'running' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: j.result === 'running' ? '' : j.result === 'passed' ? 'SUCCESS' : j.result === 'failed' ? 'FAILURE' : j.result.toUpperCase(),
+    detailsUrl: `https://github.com/acme/demo/actions/runs/${run}/job/${j.id}`,
+  };
 }
 
 /**
@@ -1039,17 +1050,6 @@ export interface FakeCiRun {
  * to origin goes to a bare repository in the test's directory
  * (pushInsteadOf), so the origin's URL still reads as GitHub's.
  */
-/** A CI job as a check run on the head, in gh's statusCheckRollup: a job of the run, started at 10:00 and ended after its minutes. */
-function ciCheck(run: number, j: FakeCiRun['jobs'][number]): Record<string, unknown> {
-  const started = '2026-12-05T10:00:00Z';
-  const ended = j.result === 'running' ? null : new Date(Date.parse(started) + (j.minutes ?? 1) * 60_000).toISOString().replace('.000Z', 'Z');
-  return {
-    __typename: 'CheckRun', name: j.name, workflowName: 'check', startedAt: started, completedAt: ended,
-    status: j.result === 'running' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: j.result === 'running' ? '' : j.result === 'passed' ? 'SUCCESS' : j.result === 'failed' ? 'FAILURE' : 'CANCELLED',
-    detailsUrl: `https://github.com/acme/demo/actions/runs/${run}/job/${j.id}`,
-  };
-}
-
 export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): FakeGh {
   const dir = join(e.dir, 'gh');
   const bin = join(e.dir, 'gh-bin');

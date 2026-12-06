@@ -37,8 +37,8 @@ test('status shows CI\'s run on the polled head beside the recorded check, and C
   assert.match(line, new RegExp(`^${head.slice(0, 12)} \\(PR #4's head as polled at [^)]+\\): no check is recorded for it\\. The check before merging runs in full\\. `), 'the recorded check is shown as before');
   assert.ok(line.endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9001: unit and CLI passed in 6m 00s, end-to-end passed in 14m 00s), so it stands in for the check before merging if both still hold when you merge: ` +
     `gh pr view 4 --json headRefOid,baseRefOid must show headRefOid ${head} and baseRefOid ${main}.`), line);
-  // The fixture's own lint and test jobs write no notice: they are read once, as CI's are, and are not CI's check.
-  assert.deepEqual(annotationReads(gh).sort(), ['1', '2', '31', '32'].map((id) => `api repos/acme/demo/check-runs/${id}/annotations`).sort());
+  // The fixture's own lint and test jobs are not the CI check's: only CI's jobs are read.
+  assert.deepEqual(annotationReads(gh).sort(), ['31', '32'].map((id) => `api repos/acme/demo/check-runs/${id}/annotations`));
 
   // The base moves on GitHub: CI's pass was on the old base, so it does not stand in, and its jobs are not read again.
   const moved = e.git('commit-tree', '-p', 'main', '-m', 'main moves on', 'main^{tree}');
@@ -46,10 +46,10 @@ test('status shows CI\'s run on the polled head beside the recorded check, and C
   e.cb('tick');
   assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9001: unit and CLI passed in 6m 00s, end-to-end passed in 14m 00s), not on its base as polled, main at ${moved.slice(0, 12)}, ` +
     'so it does not stand in for the check before merging; CI runs again on the PR\'s next push, merged with its base then.'), checkLine(e));
-  assert.equal(annotationReads(gh).length, 4, 'a finished job\'s annotations are read once');
+  assert.equal(annotationReads(gh).length, 2, 'a finished job\'s annotations are read once');
 });
 
-test('a CI run that fails, one still running, and one that was cancelled each say so, and none stands in for the check before merging', (t) => {
+test('a CI run that fails, one still running, one cancelled, one with a job skipped, and one short of a job each say so, and none stands in for the check before merging', (t) => {
   const e = setup(t);
   const { gh, head, main } = prTask(e);
   const checked = { head, base: main };
@@ -57,7 +57,7 @@ test('a CI run that fails, one still running, and one that was cancelled each sa
   // Running, before any job of the check has finished: what it checks is not read yet.
   gh.pr(4, { head, base: main, ci: { run: 9002, checked, jobs: [{ id: 41, name: 'unit and CLI', result: 'running' }, { id: 42, name: 'end-to-end', result: 'running' }] } });
   e.cb('tick');
-  assert.ok(checkLine(e).endsWith('CI: GitHub Actions jobs are running on this head; what CI checked is read once they finish.'), checkLine(e));
+  assert.ok(checkLine(e).endsWith('CI is running on this head (run 9002: unit and CLI running, end-to-end running); what it checks is read once a job finishes.'), checkLine(e));
   assert.ok(!annotationReads(gh).some((c) => /\/(41|42)\//.test(c)), 'a running job is not read');
 
   // One job finished: it names what the run checks, and the run is still running.
@@ -72,19 +72,29 @@ test('a CI run that fails, one still running, and one that was cancelled each sa
   gh.pr(4, { head, base: main, ci: { run: 9003, checked, jobs: [{ id: 51, name: 'unit and CLI', result: 'passed', minutes: 5 }, { id: 52, name: 'end-to-end', result: 'cancelled', minutes: 3 }] } });
   e.cb('tick');
   assert.ok(checkLine(e).endsWith(`CI did not pass on it merged with main at ${main.slice(0, 12)} (run 9003: unit and CLI passed in 5m 00s, end-to-end cancelled in 3m 00s), so it does not stand in for the check before merging.`), checkLine(e));
+
+  gh.pr(4, { head, base: main, ci: { run: 9005, checked, jobs: [{ id: 71, name: 'unit and CLI', result: 'passed', minutes: 5 }, { id: 72, name: 'end-to-end', result: 'skipped', minutes: 0 }] } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI did not pass on it merged with main at ${main.slice(0, 12)} (run 9005: unit and CLI passed in 5m 00s, end-to-end skipped in 0s), so it does not stand in for the check before merging.`), checkLine(e));
+
+  gh.pr(4, { head, base: main, ci: { run: 9006, checked, jobs: [{ id: 81, name: 'unit and CLI', result: 'passed', minutes: 5 }] } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI's run 9006 on it merged with main at ${main.slice(0, 12)} has no end-to-end job (run 9006: unit and CLI passed in 5m 00s), so it does not stand in for the check before merging.`), checkLine(e));
 });
 
-test('a job whose annotations gh will not give is read again when the head\'s checks next change, and the line says nothing of CI until then', (t) => {
+test('a job whose annotations gh will not give is read again on the next poll of an unchanged PR, and CI does not stand in until it is read', (t) => {
   const e = setup(t);
   const { gh, head, main } = prTask(e);
-  const ci = (minutes: number) => ({ run: 9004, checked: { head, base: main }, jobs: [{ id: 61, name: 'check', result: 'passed' as const, minutes }] });
+  const ci = { run: 9004, checked: { head, base: main }, jobs: [{ id: 61, name: 'unit and CLI', result: 'passed' as const, minutes: 5 }, { id: 62, name: 'end-to-end', result: 'passed' as const, minutes: 9 }] };
   gh.failAnnotations('HTTP 502: Bad Gateway');
-  gh.pr(4, { head, base: main, ci: ci(9) });
+  gh.pr(4, { head, base: main, ci });
   e.cb('tick');
-  assert.doesNotMatch(checkLine(e), /CI/);
+  assert.ok(checkLine(e).endsWith(`CI passed on this head (run 9004: unit and CLI passed in 5m 00s, end-to-end passed in 9m 00s), but what unit and CLI checked is not read yet, and what end-to-end checked is not read yet, so it does not stand in for the check before merging.`), checkLine(e));
   gh.failAnnotations(null);
-  // Re-run: a later attempt of the job changes the head's checks, and the next poll reads it.
-  gh.pr(4, { head, base: main, ci: ci(10) });
+  // Nothing on GitHub changed: the next poll reads the jobs again all the same.
   e.cb('tick');
-  assert.match(checkLine(e), /CI passed on it merged with main at [0-9a-f]{12} \(run 9004: check passed in 10m 00s\), so it stands in/);
+  assert.match(checkLine(e), /CI passed on it merged with main at [0-9a-f]{12} \(run 9004: unit and CLI passed in 5m 00s, end-to-end passed in 9m 00s\), so it stands in/);
+  const reads = annotationReads(gh).length;
+  e.cb('tick');
+  assert.equal(annotationReads(gh).length, reads, 'once read, an unchanged PR\'s jobs are not read again');
 });

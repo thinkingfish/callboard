@@ -14,8 +14,9 @@
 # - bubblewrap: Ubuntu 24.04 lets an unprivileged process make a user
 #   namespace only under an AppArmor profile that allows it; the runner is a
 #   VM of its own, so the restriction is lifted for the run. The lane tests
-#   skip themselves where bwrap cannot run; here it can, so the step fails
-#   rather than let them skip.
+#   skip themselves where bwrap cannot run; the step runs their own probe
+#   (bwrapStatus in src/lanes.ts) and fails with its reason rather than let
+#   them skip. It runs after actions/setup-node, from the checkout.
 set -eu
 TMUX_VERSION=3.6
 
@@ -44,3 +45,9 @@ fi
 
 "$prefix/bin/tmux" -V
 bwrap --version
+NODE_NO_WARNINGS=1 node --input-type=module -e "
+  const { bwrapStatus } = await import('./src/lanes.ts');
+  const r = bwrapStatus();
+  if ('problem' in r) { console.error('setup-runner: the lane tests would skip: ' + r.problem); process.exit(1); }
+  console.log('lanes: bubblewrap makes a namespace at ' + r.path);
+"

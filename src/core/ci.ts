@@ -17,6 +17,14 @@ import { duration } from './check.ts';
 /** The title of the notice a CI check's job writes, naming what it checked. */
 export const CHECKED_TITLE = 'callboard check';
 
+/**
+ * The CI check's workflow and its jobs, as .github/workflows/check.yml
+ * names them (test/ci.test.ts holds the two to each other). CI stands in for
+ * the check before merging only when every one of these jobs passed.
+ */
+export const CI_WORKFLOW = 'check';
+export const CI_JOBS: readonly string[] = ['unit and CLI', 'end-to-end'];
+
 /** One GitHub Actions job among a PR head's checks, as the poll read it. */
 export interface ActionsJob {
   /** The job's check run id, which its annotations are read by. */
@@ -24,7 +32,9 @@ export interface ActionsJob {
   /** The Actions run the job is in. */
   run: string;
   name: string;
-  /** passed, failed, running, or how else it ended (cancelled, action_required, ...), lowercased. */
+  /** The workflow the job is in. */
+  workflow: string | null;
+  /** passed (a success), failed, running, or how else it ended (skipped, neutral, cancelled, ...), lowercased. */
   result: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -46,6 +56,11 @@ export interface CiJob extends ActionsJob {
 }
 
 const NOTICE = /^head ([0-9a-f]{40}|[0-9a-f]{64}) merged with base ([0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** Whether a job is one of the CI check's, by its workflow and name. */
+export function isCiJob(j: Pick<ActionsJob, 'workflow' | 'name'>): boolean {
+  return j.workflow === CI_WORKFLOW && CI_JOBS.includes(j.name);
+}
 
 /** The commits a job's annotations (gh api .../check-runs/<id>/annotations) say it checked, or null when no notice says. */
 export function readCheckedNotice(annotations: unknown): Checked | null {
@@ -69,33 +84,43 @@ export interface CiTarget {
 /**
  * The CI part of a PR's Check line: the latest run of the CI check on the
  * polled head, how each of its jobs ended and how long each took, and
- * whether its pass stands in for the check before merging: only a pass of
- * every job, on the polled head merged into the polled base, and only if
- * both still hold when the lead merges. Null when no job on the head is the
- * CI check's and none is running (a repository without the check, or a head
- * CI has not reached).
+ * whether its pass stands in for the check before merging: only when every
+ * job of the check (CI_JOBS) passed, and each names the polled head merged
+ * into the polled base, and only if both still hold when the lead merges.
+ * Null when no job on the head is the CI check's (a repository without the
+ * check, or a head CI has not reached).
  */
 export function ciSentence(jobs: CiJob[], t: CiTarget): string | null {
-  const ours = jobs.filter((j) => j.checked);
-  if (!ours.length) {
-    return jobs.some((j) => j.result === 'running') ? 'CI: GitHub Actions jobs are running on this head; what CI checked is read once they finish.' : null;
+  const ci = jobs.filter(isCiJob);
+  if (!ci.length) return null;
+  // The latest run, whether or not its jobs have finished: run ids grow, and a run started again later (a new pull_request event on the same head) has a larger one.
+  const run = ci.map((j) => j.run).sort((a, b) => Number(b) - Number(a))[0]!;
+  // A job run again in the same run is a new check run: its latest attempt counts.
+  const latest = new Map<string, CiJob>();
+  for (const j of ci.filter((x) => x.run === run)) {
+    const had = latest.get(j.name);
+    if (!had || Number(j.id) > Number(had.id)) latest.set(j.name, j);
   }
-  // The latest run: run ids grow, and a run started again later (a new pull_request event on the same head) has a larger one.
-  const run = ours.map((j) => j.run).sort((a, b) => Number(b) - Number(a))[0]!;
-  const inRun = jobs.filter((j) => j.run === run);
-  const checked = ours.find((j) => j.run === run)!.checked!;
-  const on = `${checked.head === t.head ? 'it' : checked.head.slice(0, 12)} merged with ${t.baseRef} at ${checked.base.slice(0, 12)}`;
+  const inRun = [...latest.values()];
   const each = inRun.map((j) => `${j.name} ${j.result}${j.startedAt && j.completedAt ? ` in ${duration(Date.parse(j.completedAt) - Date.parse(j.startedAt))}` : ''}`).join(', ');
   const what = `run ${run}: ${each}`;
-  const differ = inRun.find((j) => j.checked && (j.checked.head !== checked.head || j.checked.base !== checked.base));
+  const named = inRun.filter((j) => j.checked);
+  const checked = named[0]?.checked ?? null;
+  const differ = named.find((j) => j.checked!.head !== checked!.head || j.checked!.base !== checked!.base);
   if (differ) return `CI: the jobs of run ${run} say they checked different commits (${differ.name}: ${differ.checked!.head.slice(0, 12)} merged with ${differ.checked!.base.slice(0, 12)}), so CI does not stand in for the check before merging.`;
-  const failed = inRun.filter((j) => j.result === 'failed');
-  if (failed.length) return `CI failed on ${on} (${what}); gh run view ${run} --log-failed shows why.`;
-  if (inRun.some((j) => j.result === 'running')) return `CI is running on ${on} (${what}).`;
-  const other = inRun.filter((j) => j.result !== 'passed');
-  if (other.length) return `CI did not pass on ${on} (${what}), so it does not stand in for the check before merging.`;
-  if (checked.head !== t.head) return `CI passed on ${on} (${what}), which is not the PR's head as polled, so it does not stand in for the check before merging.`;
-  if (checked.base !== t.base) {
+  const on = checked ? `${checked.head === t.head ? 'it' : checked.head.slice(0, 12)} merged with ${t.baseRef} at ${checked.base.slice(0, 12)}` : 'this head';
+  if (inRun.some((j) => j.result === 'failed')) return `CI failed on ${on} (${what}); gh run view ${run} --log-failed shows why.`;
+  if (inRun.some((j) => j.result === 'running')) return `CI is running on ${on} (${what})${checked ? '' : '; what it checks is read once a job finishes'}.`;
+  const missing = CI_JOBS.filter((n) => !latest.has(n));
+  if (missing.length) return `CI's run ${run} on ${on} has no ${missing.join(' or ')} job (${what}), so it does not stand in for the check before merging.`;
+  if (inRun.some((j) => j.result !== 'passed')) return `CI did not pass on ${on} (${what}), so it does not stand in for the check before merging.`;
+  const unnamed = inRun.filter((j) => !j.checked);
+  if (unnamed.length) {
+    const why = unnamed.map((j) => j.checked === null ? `${j.name} names no commits it checked` : `what ${j.name} checked is not read yet`).join(', and ');
+    return `CI passed on ${on} (${what}), but ${why}, so it does not stand in for the check before merging.`;
+  }
+  if (checked!.head !== t.head) return `CI passed on ${on} (${what}), which is not the PR's head as polled, so it does not stand in for the check before merging.`;
+  if (checked!.base !== t.base) {
     return `CI passed on ${on} (${what}), not on its base as polled, ${t.baseRef} at ${t.base.slice(0, 12)}, so it does not stand in for the check before merging; ` +
       'CI runs again on the PR\'s next push, merged with its base then.';
   }

@@ -12,7 +12,7 @@ import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
 import { gh } from './privacy.ts';
 import { all, run, type PrRow } from './store.ts';
-import { type ActionsJob, type CiJob, readCheckedNotice } from './core/ci.ts';
+import { type ActionsJob, type CiJob, isCiJob, readCheckedNotice } from './core/ci.ts';
 
 const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body';
 /** Polls while mergeable is UNKNOWN: GitHub computes it shortly after the base moves. */
@@ -102,12 +102,14 @@ export function readPoll(json: string, viewer: string | null): Polled {
       unsettled.push({ name, result: conclusion || state || 'no result' });
       result = (conclusion || state || 'no result').toLowerCase();
     } else {
-      result = 'passed';
+      // Skipped and neutral settle the checks as a whole, but a CI job that ended so did not pass.
+      result = (conclusion || state) === 'SUCCESS' ? 'passed' : (conclusion || state).toLowerCase();
     }
-    // An Actions job's check run links to its job; the job's id is the check run's, which its annotations are read by.
+    // A job of the CI check: its check run links to the Actions job, whose id is the check run's, which its annotations are read by.
     const job = /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(link);
-    if (job) {
-      jobs.push({ id: job[2]!, run: job[1]!, name, result, startedAt: (x['startedAt'] as string | null) || null, completedAt: (x['completedAt'] as string | null) || null });
+    const workflow = (x['workflowName'] as string | null) || null;
+    if (job && isCiJob({ workflow, name })) {
+      jobs.push({ id: job[2]!, run: job[1]!, name, workflow, result, startedAt: (x['startedAt'] as string | null) || null, completedAt: (x['completedAt'] as string | null) || null });
     }
   }
   const people = [...(Array.isArray(r['latestReviews']) ? r['latestReviews'] : []), ...(Array.isArray(r['comments']) ? r['comments'] : [])] as Record<string, unknown>[];
@@ -142,12 +144,12 @@ export function readPoll(json: string, viewer: string | null): Polled {
 }
 
 /**
- * What CI checked on the head: each Actions job, with the commits its
+ * What CI checked on the head: each job of the CI check, with the commits its
  * notice says it checked (readCheckedNotice). A finished job's annotations
  * are read once, with gh, and kept with the PR (prs.ci_json), so a poll
  * reads only the jobs that finished since; a running job is read once it
- * finishes. A read gh refuses is left unread, and tried again on a later
- * poll that sees the head's checks change.
+ * finishes. A read gh refuses is left unread, and tried again on the next
+ * poll (pollOne reads again while one is unread).
  */
 export function ciOf(repo: string, jobs: ActionsJob[], known: CiJob[]): CiJob[] {
   const before = new Map(known.map((j) => [j.id, j]));
@@ -232,13 +234,15 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
     : polled.mergeable === 'UNKNOWN' ? later(Math.min(UNKNOWN_RETRY_S, interval))
     : later(interval);
   if (row.error) logEvent(c.db, 'pr-watch-recovered', `PR #${row.number}: gh answers again`, { task: row.task_id });
-  // Nothing new: only the schedule moves. A job whose annotations gh would not give is read again when the checks next change.
-  if (fingerprint === row.fingerprint) {
+  // Nothing new: only the schedule moves, unless a finished CI job's annotations are still unread (gh refused them), which are read again.
+  const known = ciJobs(row);
+  const unread = known.some((j) => j.result !== 'running' && j.checked === undefined);
+  if (fingerprint === row.fingerprint && !unread) {
     run(c.db, 'UPDATE prs SET polled_at = ?, due_at = ?, pushed_oid = ?, failures = 0, error = NULL, error_at = NULL WHERE task_id = ?', now(), due, pushed, row.task_id);
     return;
   }
   const at = now();
-  const ci = ciOf(row.repo, polled.jobs, ciJobs(row));
+  const ci = ciOf(row.repo, polled.jobs, known);
   const stateAt = polled.state !== row.state ? at : row.state_at;
   // Changes requested counts from when Callboard first saw it, unless a human's review is dated later.
   const requestedAt = polled.reviewDecision === 'CHANGES_REQUESTED' && row.review_decision !== 'CHANGES_REQUESTED' ? at : null;
