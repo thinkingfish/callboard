@@ -213,7 +213,12 @@ decisions.
   run code since its last write; a process a signal ends with the marker
   there makes its test file incomplete, run for every mapped change,
   unless the work began after its test's body ended. So does a test file
-  whose own process wrote nothing. A test the change deletes is not run.
+  whose own process wrote nothing. So that a session the test or Callboard
+  ends does not do that, the fake agent sends its hooks and runs its
+  commands without blocking, detached so they finish, and on its
+  terminal's hangup exits without acting again. A test stops a watcher in
+  its cleanup, not at the end of its body. A test the change deletes is
+  not run.
   The map is kept under `.git/callboard-checks/coverage/` by a
   fingerprint of every file the declaration does not class `quick`, and
   used only for a merge base with the same fingerprint. A change runs the
