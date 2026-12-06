@@ -1175,6 +1175,8 @@ function setUp(db: DB): void {
   // The branch the PR merges into, and the checks on its head that ended neither failing nor succeeding: a merge Callboard makes itself checks both.
   addColumn(db, 'prs', 'base_ref', 'TEXT');
   addColumn(db, 'prs', 'unsettled_json', 'TEXT');
+  // The head's GitHub Actions jobs, with what each CI check job's notice says it checked: the Check line's CI part.
+  addColumn(db, 'prs', 'ci_json', 'TEXT');
   // A pr-body question's PR title, and the document version the developer approved (NULL until approved).
   addColumn(db, 'questions', 'title', 'TEXT');
   // The converged review round a no-pr decision was asked for: a later round (even at the same commit) gets a decision of its own.

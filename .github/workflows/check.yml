@@ -1,0 +1,68 @@
+# The full check (npm run check, as two jobs) on each pull request and each
+# push to main. A pull_request run checks out GitHub's merge of the PR's head
+# into its base (refs/pull/<n>/merge), the tree a merge would make, and each
+# job names the two commits of that merge in a notice:
+#
+#   head <sha> merged with base <sha>
+#
+# Callboard's PR poll reads it (src/core/ci.ts), and status's Check line says
+# whether CI passed on the PR's head merged with its base as polled, which
+# the lead may merge on in place of the local full check (AGENTS.md, Review
+# exchange). The suite starts no Claude or Codex session and needs no secret.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# tmux writes a tab in a format's output as "_" without a UTF-8 locale, and
+# Callboard's tmux adapter separates a format's fields with tabs.
+env:
+  LANG: C.UTF-8
+
+# A newer push to the same PR or branch makes an older run moot.
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: unit and CLI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Name the commits this job checks
+        run: .github/name-checked.sh
+      - uses: actions/setup-node@v5
+        with:
+          # package.json's engines asks for Node 22.18 or later: the latest 22.
+          node-version: 22
+          cache: npm
+      - run: .github/setup-runner.sh
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Unit and CLI tests
+        # Every test file but the end-to-end ones, which the other job runs.
+        run: npm test -- $(ls test/*.test.ts | grep -v '^test/e2e-')
+
+  e2e:
+    name: end-to-end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Name the commits this job checks
+        run: .github/name-checked.sh
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: .github/setup-runner.sh
+      - run: npm ci
+      - name: End-to-end tests
+        run: npm test -- 'test/e2e-*.test.ts'

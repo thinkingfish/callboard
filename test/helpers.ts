@@ -984,6 +984,8 @@ export interface FakeGh {
   failMerge: (msg: string | null) => void;
   /** Make gh api's read of a branch head fail with this message (not a 404), or work again with null. */
   failRef: (msg: string | null) => void;
+  /** gh api's read of a check run's annotations fails with this text; null: it answers again. */
+  failAnnotations: (msg: string | null) => void;
   /** Make gh pr create succeed but print this text, with no PR URL and no PR opened; null: as GitHub's. */
   createPrints: (text: string | null) => void;
   /** PR #n as the fake GitHub has it: what gh pr view answers, with its title and body. */
@@ -1028,6 +1030,29 @@ export interface PrState {
   headRepo?: string;
   /** The branch it merges into (baseRefName); main when left out. */
   baseRef?: string;
+  /** A run of the CI check on the head, its jobs among the head's checks: what each job's notice says it checked, and how each ended. */
+  ci?: FakeCiRun;
+}
+
+/** A GitHub Actions run of the CI check, as fake gh gives it: its jobs, and their notice (src/core/ci.ts). */
+export interface FakeCiRun {
+  run: number;
+  /** The commits the jobs' notice names; left out, the jobs write none. */
+  checked?: { head: string; base: string };
+  /** Each job: its check run id, name, how it ended, and how long it took when it ended. */
+  jobs: { id: number; name: string; result: 'passed' | 'failed' | 'running' | 'cancelled' | 'skipped'; minutes?: number }[];
+}
+
+/** A CI job as a check run on the head, in gh's statusCheckRollup: a job of the run, started at 10:00 and ended after its minutes. */
+function ciCheck(run: number, j: FakeCiRun['jobs'][number]): Record<string, unknown> {
+  const started = '2026-12-05T10:00:00Z';
+  // gh gives a job not yet finished this placeholder, not null.
+  const ended = j.result === 'running' ? '0001-01-01T00:00:00Z' : new Date(Date.parse(started) + (j.minutes ?? 1) * 60_000).toISOString().replace('.000Z', 'Z');
+  return {
+    __typename: 'CheckRun', name: j.name, workflowName: 'check', startedAt: started, completedAt: ended,
+    status: j.result === 'running' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: j.result === 'running' ? '' : j.result === 'passed' ? 'SUCCESS' : j.result === 'failed' ? 'FAILURE' : j.result.toUpperCase(),
+    detailsUrl: `https://github.com/acme/demo/actions/runs/${run}/job/${j.id}`,
+  };
 }
 
 /**
@@ -1068,6 +1093,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     failMerge: (msg) => toggle('fail-merge', msg),
     failEdit: (msg) => toggle('fail-edit', msg),
     failRef: (msg) => toggle('fail-ref', msg),
+    failAnnotations: (msg) => toggle('fail-annotations', msg),
     createPrints: (text) => toggle('create-prints', text),
     view: read,
     editBody(n, body) {
@@ -1076,6 +1102,10 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     pr(n, s) {
       const failing = s.checks === 'failing';
       const had = read(n);
+      for (const j of s.ci?.jobs ?? []) {
+        const notice = s.ci!.checked ? [{ annotation_level: 'notice', title: 'callboard check', message: `head ${s.ci!.checked.head} merged with base ${s.ci!.checked.base}`, path: '.github', start_line: 1, end_line: 1 }] : [];
+        writeFileSync(join(dir, `annotations-${j.id}.json`), JSON.stringify(notice));
+      }
       writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
         ...(s.body !== undefined ? { body: s.body } : had.body !== undefined ? { body: had.body } : {}),
         ...(had.title !== undefined ? { title: had.title } : {}),
@@ -1091,6 +1121,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
           s.checks === 'pending'
             ? { __typename: 'CheckRun', name: 'test', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://github.com/acme/demo/actions/runs/4242/job/2' }
             : { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: failing ? 'FAILURE' : s.checks === 'cancelled' ? 'CANCELLED' : 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/4242/job/2' },
+          ...(s.ci?.jobs ?? []).map((j) => ciCheck(s.ci!.run, j)),
         ],
         latestReviews: s.review ? [{ author: { login: 'maintainer' }, state: s.review, submittedAt: '2026-11-29T11:00:00Z' }] : [],
         ...(s.failingOn ? { _failingOn: s.failingOn } : {}),

@@ -20,6 +20,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkCommandAt, commonGitDir, readChecks, readCoverageMap, standingOf } from './check.ts';
 import { type CheckStanding, mergeCheckLine, type NeedView, standingFor } from './core/check.ts';
+import { type CiJob, ciSentence } from './core/ci.ts';
 import {
   type Change, classOf, hunkSpans, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, type ScopeDecl,
 } from './core/scope.ts';
@@ -188,6 +189,8 @@ export interface PolledPr {
   head: string | null;
   base: string | null;
   polledAt: string | null;
+  /** The head's Actions jobs as polled, for the line's CI part (ciSentence); none when left out. */
+  ci?: CiJob[];
 }
 
 const COMMIT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -211,7 +214,9 @@ export function mergeCheck(repo: string, branch: string, base: string, pr: Polle
     const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
     if (head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
     const contained = head && at && known ? ok(['merge-base', '--is-ancestor', at, head]) : null;
-    return mergeCheckLine({ kind: 'pr', number: pr.number, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
+    const line = mergeCheckLine({ kind: 'pr', number: pr.number, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
+    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, head, base: at, baseRef: base }) : null;
+    return ci ? `${line} ${ci}` : line;
   }
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();
   if (!tip) return null;
