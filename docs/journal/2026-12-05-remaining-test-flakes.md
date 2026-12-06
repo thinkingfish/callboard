@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-05
 updated: 2026-12-05
+prs: [108]
+beta_skills: [pr-guide]
 ---
 
 # Fix the last known flaky tests and the failing simulator seed
@@ -173,18 +175,40 @@ timing is not the cause.
 
 ## Outcome
 
-Open until the PR merges. Each failure has a cause and a before-and-after
-reproduction above. I35 and I129 were mostly fixed by earlier PRs
-(`341b89f`, #79, #85), which landed after the failures were seen; this
-branch fixes the assertions those PRs missed and makes the I129 test wait
-for the question it means. I107 was a fault in the simulator's
-invariant, not in Callboard. The 200-seed run passes.
+Shipped on branch `remaining-test-flakes`, in PR #108. Each failure has a
+cause and a before-and-after reproduction above. I35 and I129 were mostly
+fixed by earlier PRs (`341b89f`, #79, #85), which landed after the
+failures were seen. This branch fixes the assertions those PRs missed and
+makes the I129 test wait for the question it means. I107 was a fault in
+the simulator's invariant, not in Callboard.
+
+Verified at `9a3507e`: `callboard check` passed on a clean tree (72 unit,
+18 CLI, and 38 end-to-end files, nothing left behind), and
+`npm run sim -- --seeds 200` had 0 failures and 0 known issues.
+codex-reviewer converged at round 1. The lead marks I35, I107, and I129
+done once the PR merges.
 
 ## Deferred or Reopen Items
 
-None yet.
+- The `HHMM` case in `test/cli-ack-close-all.test.ts` was fixed without a
+  reproduction: it fails only when the real clock crosses midnight during
+  the test. Reopen if a check fails there on a recorded time.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction** — Asked for the PR body. The skill says "Do not impose a
+  fixed word count"; the developer's standing preference is a body under
+  about 400 words, with detail in the journal. The first draft ran to 501
+  words. It was cut to 408 by moving the per-failure reproductions to this
+  entry and keeping only their results in the body.
+- **Confirmation** — "Report validation at its actual strength" kept the
+  one case without a reproduction (`cli-ack-close-all`) in the body's
+  validation rather than under a blanket "reproduced before and after".
 
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` — cause before change, for all three.
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the body of PR #108.
