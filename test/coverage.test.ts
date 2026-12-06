@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, tempDir, waitFor } from './helpers.ts';
 import { markTeardown, mergeCoverage } from './coverage.ts';
+import { withStdio } from '../src/stdio.ts';
 
 const WORK = 'test/fixtures/coverage/work.ts';
 const PRELOAD = pathToFileURL(join(ROOT, 'test', 'coverage-preload.ts')).href;
@@ -24,7 +25,8 @@ const PRELOAD = pathToFileURL(join(ROOT, 'test', 'coverage-preload.ts')).href;
  * resolves with how it ended.
  */
 async function work(dir: string, file: string | null, end: 'exit' | 'idle' | 'busy'): Promise<{ code: number | null; signal: string | null }> {
-  const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}` };
+  // The coverage preload, with src/stdio.ts after it so the child's output reaches its pipe inside an agent's sandbox.
+  const env: NodeJS.ProcessEnv = withStdio({ ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}` });
   delete env['NODE_TEST_CONTEXT'];
   delete env['CALLBOARD_TEST_COVERAGE_FILE'];
   if (file) env['CALLBOARD_TEST_COVERAGE_FILE'] = file;
@@ -91,7 +93,7 @@ test('a test file is incomplete when a process of it wrote nothing but its start
 
 /** Starts the fixture in a mode under the preload, for a test file and a Callboard home, once it says it is ready. */
 async function started(dir: string, file: string, home: string, args: string[]): Promise<ChildProcess> {
-  const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}`, CALLBOARD_TEST_COVERAGE_FILE: file, CALLBOARD_HOME: home };
+  const env: NodeJS.ProcessEnv = withStdio({ ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}`, CALLBOARD_TEST_COVERAGE_FILE: file, CALLBOARD_HOME: home });
   delete env['NODE_TEST_CONTEXT'];
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, WORK), ...args], { env, stdio: ['ignore', 'pipe', 'inherit'] });
   await once(child.stdout!, 'data');

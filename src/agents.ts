@@ -33,7 +33,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn.ts';
 import { type DB, logEvent, tx } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import { callboardHome, inside } from './paths.ts';

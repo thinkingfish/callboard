@@ -14,7 +14,7 @@ import { journalState, keepsJournal } from '../src/followup.ts';
 import { prefsSection, taskCtx } from '../src/engine.ts';
 import { openDb } from '../src/db.ts';
 import { q } from '../src/store.ts';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 
 const JOURNAL = /journal/i;
 // The developer has a journal skill preference everywhere; a repository without a journal still must not hear of it.

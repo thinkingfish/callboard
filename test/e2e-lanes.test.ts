@@ -4,7 +4,7 @@
 // in test/cli-lanes.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AUTHOR_STD, REVIEWER_STD, ROOT, rows, setup, type Cleanup, type Env } from './helpers.ts';

@@ -2,7 +2,7 @@
 // whether its origin is public, which places of a commit hold a name, and the
 // check Callboard records per commit. Names never go into events, prompts, or
 // any text an agent reads; only the developer's unscoped views show them.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';

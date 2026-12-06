@@ -14,7 +14,7 @@
 // for a merge base with the same fingerprint, so the code it saw run is the
 // code the change starts from, byte for byte; any other merge base has no
 // map, and its mapped paths need the full check.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';

@@ -4,7 +4,7 @@
 // there and nowhere else.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { TMUX_COMMAND_MAX, TmuxAdapter, adapterNow, commandBytes, respawnArgs, tmuxServer } from '../src/adapters/tmux.ts';
 import { buildLaunch } from '../src/adapters/harness.ts';
 import { killServer } from './tmux-server.ts';

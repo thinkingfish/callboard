@@ -7,7 +7,7 @@
 // engine (taskSnapshot, describePrediction), so the views cannot disagree.
 // Building a board reads the database, the review threads, git, and tmux; it
 // never writes.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold } from './engine.ts';

@@ -135,7 +135,16 @@ Each was then run against a deliberate break in `src/`, reverted after:
   `--test_name_pattern` still passing a failing file; round 4's fix looked
   for the names anywhere, and round 5 showed `--"test-name-pattern=a b"`,
   whose quotes node drops from inside the word. Each spelling is now in the
-  runner's regression test. A quick check takes no options, and
+  runner's regression test.
+- **Inside an agent's sandbox (merged with #106).** Main's #106 has
+  `callboard check` and each test run add `--require="<path>/src/stdio.cjs"`
+  to `NODE_OPTIONS` wherever a Node child would drop its output to a pipe,
+  as in Codex's sandbox. Its quotes would have sent every run there,
+  `callboard check`'s included, back to path order. `src/stdio.ts` now
+  exports that option as written (`STDIO_OPTION`), and
+  `inheritsTestOptions` takes it out before reading the rest; its path
+  under any other option is still read as unknown. The runner's ordering
+  test runs once with it in `NODE_OPTIONS`. A quick check takes no options, and
   `callboard check` passes none, so every check is ordered unless the
   environment carries such an option. Globs are expanded by `test/run.ts`
   already, so a run that names files or globs is ordered too.

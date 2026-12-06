@@ -4,7 +4,7 @@
 // and the developer's shared paths. This module gathers a workspace's binds
 // from the database and the filesystem; src/core/lanes.ts turns them into
 // the bwrap command.
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn.ts';
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';

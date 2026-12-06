@@ -8,7 +8,8 @@
 // test/console-page.test.ts.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { join } from 'node:path';
 import { ROOT, advance, basicInitiative, consoleRequest, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';
 

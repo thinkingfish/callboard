@@ -1,7 +1,7 @@
 // What the engine reads from git to decide an author's next step after
 // convergence: whether the branch's journal entry is closed, how a reviewer
 // compares a rebased branch with its old head, and where a PR body goes.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { dirname, join } from 'node:path';
 import { forkPoint } from './privacy.ts';
 

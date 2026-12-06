@@ -6,7 +6,7 @@
 // or gone needs none. A push is never forced. Every attempt is a row in
 // publishes; a failed one waits for the developer (attention shows the error
 // and the command to run by hand) until they retry it or do it by hand.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { hasCommits, isAncestor } from './followup.ts';

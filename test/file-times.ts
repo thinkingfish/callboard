@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { STDIO_OPTION } from '../src/stdio.ts';
 import type { FileTime } from './tier-times.ts';
 
 export const TIMES_FILE = 'callboard-test-times.json';
@@ -76,10 +77,12 @@ export function readTimes(dir: string, project: string): Map<string, number> {
  * options or NODE_OPTIONS of their own. Anything else, a quote anywhere
  * (node drops quotes from inside a word: --"test-name-pattern=x"), a
  * backslash, a short option, or a value as a word of its own, keeps
- * node --test (review rounds 1, 3, and 5).
+ * node --test (review rounds 1, 3, and 5). The one quoted option it knows,
+ * src/stdio.ts's preload, which an agent's sandbox adds to every Node
+ * process of a run (withStdio), it takes out first, as written.
  */
 export function inheritsTestOptions(nodeOptions: string | undefined): boolean {
-  const v = nodeOptions ?? '';
+  const v = (nodeOptions ?? '').replaceAll(STDIO_OPTION, ' ');
   if (/["'\\]/.test(v)) return true;
   return v.split(/\s+/).filter(Boolean).some((word) => {
     const m = /^--([A-Za-z0-9_-]+)(?:=\S*)?$/.exec(word);

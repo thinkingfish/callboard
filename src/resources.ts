@@ -6,7 +6,7 @@
 // Callboard's state; src/gate.ts applies the thresholds. On other platforms,
 // or when a file cannot be read, a figure is unknown, and an unknown figure
 // never holds a launch.
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn.ts';
 import { readdirSync, readFileSync, readlinkSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
 

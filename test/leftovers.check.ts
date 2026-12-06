@@ -3,7 +3,7 @@
 // in .test.ts, so the suite itself does not pick it up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { holdingTag, serverRunning, serverSocket, testServer } from './tmux-server.ts';

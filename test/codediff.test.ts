@@ -3,7 +3,7 @@
 // files, and where a large diff is cut off.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { blockPath, diffFiles, isGenerated, latestConverged, parseNumstat, splitPatch, unquotePath } from '../src/core/codediff.ts';

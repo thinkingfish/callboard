@@ -144,6 +144,14 @@ text. Change it here, not in a harness-specific copy.
   `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),
   `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`, and
   `test/sim-publish.test.ts` run it in `npm test`. `npm run sim:core` checks the pure core exhaustively.
+- `src/spawn.ts` holds the synchronous spawns (`execFileSync`,
+  `spawnSync`) every other file imports instead of `node:child_process`'s,
+  so no child's standard input is a pipe, which Codex's sandbox cannot
+  close (`test/sandbox-io.test.ts` checks the imports). `src/stdio.cjs`
+  gives a Node process inside that sandbox the standard output and error
+  Node cannot give it on a pipe; the CLI loads it first (`src/stdio.ts`),
+  and where a Node child would drop its output, a test run and
+  `callboard check` add it to `NODE_OPTIONS` for every process they start.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it, or freeze it (`CALLBOARD_TEST_CLOCK`).

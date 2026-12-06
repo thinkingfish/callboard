@@ -69,7 +69,9 @@
 // The root goes under CALLBOARD_TEST_TMP when that is set, and under the
 // system temp directory otherwise. Tests see the run's root as
 // CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
+import { withStdio } from '../src/stdio.ts';
 import { createRequire } from 'node:module';
 import { existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
@@ -361,7 +363,9 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   });
 }
 
-const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_TEST_TMP: root };
+// Every Node process of the run loads src/stdio.ts first, so what one prints reaches the pipe that reads it inside an
+// agent's sandbox: the test files' reports to node --test, and the output of the children a test reads.
+const env: NodeJS.ProcessEnv = withStdio({ ...process.env, CALLBOARD_TEST_TMP: root });
 delete env['CALLBOARD_TEST_GATE'];
 // The base a session's change is measured against was read above (scoped); a test reads its own repositories' bases.
 delete env['CALLBOARD_CHECK_BASE'];

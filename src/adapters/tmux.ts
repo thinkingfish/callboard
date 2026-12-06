@@ -1,7 +1,8 @@
 // tmux runtime adapter. Each participant runs in its own tmux session, so
 // harness processes survive a Callboard restart and the developer can attach
 // and answer in the native TUI.
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { execFileSync, spawnSync } from '../spawn.ts';
 import { randomBytes } from 'node:crypto';
 import type { DeliveryResult, LaunchCommand, Pace, RuntimeAdapter, SessionInfo } from './types.ts';
 

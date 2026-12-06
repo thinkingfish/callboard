@@ -84,7 +84,8 @@
 // CALLBOARD_TEST_MACHINE (readCounters), memory with fake files
 // (CALLBOARD_MEMINFO, CALLBOARD_PRESSURE), and shorten the windows with
 // CALLBOARD_TEST_CHECK_MS.
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';

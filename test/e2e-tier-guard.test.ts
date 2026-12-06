@@ -5,7 +5,7 @@
 // whose tests start tmux sessions, so this is an end-to-end file.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { killServer, ROOT, serverSocket, tempDir, testServer } from './helpers.ts';

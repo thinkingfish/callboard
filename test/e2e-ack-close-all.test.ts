@@ -4,7 +4,7 @@
 // test/cli-ack-close-all.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { atPrompt, ROOT, basicInitiative, rows, setup, typeInto, waitForScreen, type Env } from './helpers.ts';

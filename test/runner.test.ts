@@ -5,7 +5,9 @@
 // test/runner-admission.test.ts and test/runner-queue.test.ts.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
+import { withStdio } from '../src/stdio.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gateListening } from './cpugate.ts';
@@ -102,6 +104,11 @@ test('the unit and CLI files start longest first, by the times they took when th
   assert.deepEqual((await quick(t, dir, files, env, 'full')).order, ['cli', 'unit']);
   record(dir, { 'test/unit.test.ts': 1, 'test/cli-pass.test.ts': 5000 });
   assert.deepEqual((await quick(t, dir, [], env)).order, ['cli', 'unit']);
+  // In an agent's sandbox, every Node process of a run carries src/stdio.ts's preload in NODE_OPTIONS: still ordered.
+  record(dir, { 'test/unit.test.ts': 1, 'test/cli-pass.test.ts': 5000 });
+  const sandboxed = await quick(t, dir, files, { ...env, NODE_OPTIONS: withStdio({}, true)['NODE_OPTIONS'] }, 'full');
+  assert.equal(sandboxed.code, 0, sandboxed.out);
+  assert.deepEqual(sandboxed.order, ['cli', 'unit']);
   // A file with no time recorded starts before the longest.
   record(dir, { 'test/cli-pass.test.ts': 5000 });
   assert.deepEqual((await quick(t, dir, files, env, 'full')).order, ['unit', 'cli']);

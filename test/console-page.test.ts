@@ -1404,6 +1404,27 @@ test(':1 to :7 open the numbered views, Tab cycles through all seven, and bare d
   assert.equal(p.sent.length, 0);
 });
 
+test('Shift+Tab goes to the previous view, from the first to the last, and resets what Tab resets', () => {
+  const p = withBoard();
+  p.run(`B.ideas = []; B.counts.proposed = 0;`);
+  const shiftTab = () => { for (const fn of p.doc.listeners['keydown'] ?? []) fn({ key: 'Tab', shiftKey: true, target: null, preventDefault() {} }); };
+  p.run("runCommand(':1'); render();");
+  // From the first view, Shift+Tab wraps to the last; from any other, it lands on the one before.
+  const seen = [];
+  for (let i = 0; i < 7; i++) { shiftTab(); seen.push(p.run('S.mode')); }
+  assert.deepEqual(seen, ['health', 'delegated', 'ideas', 'repos', 'agents', 'attention', 'streams']);
+  // It resets the level, the focus, and the search, as Tab does.
+  p.run("runCommand(':4'); render(); S.focus = 1; S.only = true; S.search = 'x'; S.searching = true;");
+  shiftTab();
+  assert.equal(p.run('S.mode'), 'agents');
+  assert.equal(p.run('JSON.stringify([S.level, S.focus, S.only, S.search, S.searching])'), '[0,0,false,null,false]');
+  // Tab without Shift still goes forward.
+  p.run("key('Tab');");
+  assert.equal(p.run('S.mode'), 'repos');
+  // The help names Shift+Tab beside Tab.
+  assert.match(pageSource(), /<tr><td>Tab, Shift\+Tab<\/td><td>Cycle through the views, forward with Tab and back with Shift\+Tab: /);
+});
+
 test("the page's help and key hints name no view or key that is gone", () => {
   const html = pageSource();
   assert.doesNotMatch(html, /shadow(?!:|\s*\{|-)/i, 'nothing names the shadow view (box-shadow is CSS)');
