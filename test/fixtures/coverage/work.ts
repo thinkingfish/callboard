@@ -6,7 +6,10 @@
 // and works until a signal ends it; with "after <file>" it says it is ready,
 // looks for the file every 50 ms, saying "tick <ms>" each time it looks
 // and does not find it, and once it is there runs late() and has nothing
-// left to do, so it exits by itself.
+// left to do, so it exits by itself; with "hold <gate> <go>" it says it is
+// ready, looks for the gate every 50 ms, and once it is there says
+// "working" and works until go exists, then runs late(), says "done" from
+// the next turn of the event loop, and waits, idle, to be signalled.
 import { existsSync } from 'node:fs';
 
 function used(): number {
@@ -46,5 +49,18 @@ if (mode === 'after') {
     }
   };
   setTimeout(look, 50);
+}
+if (mode === 'hold') {
+  setInterval(() => {}, 1e9);
+  process.stdout.write('ready\n');
+  const look = setInterval(() => {
+    if (!existsSync(process.argv[3]!)) return;
+    clearInterval(look);
+    process.stdout.write('working\n');
+    while (!existsSync(process.argv[4]!)) used();
+    late();
+    // A timer due in the next turn, after the write this work schedules (an immediate).
+    setTimeout(() => process.stdout.write('done\n'), 0);
+  }, 50);
 }
 export { unused };

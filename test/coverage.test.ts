@@ -13,7 +13,7 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync 
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, tempDir, waitFor } from './helpers.ts';
-import { markTeardown, mergeCoverage } from './coverage.ts';
+import { markTeardown, mergeCoverage, teardownName } from './coverage.ts';
 import { withStdio } from '../src/stdio.ts';
 import { bwrapStatus } from '../src/lanes.ts';
 
@@ -45,10 +45,19 @@ async function work(dir: string, file: string | null, end: 'exit' | 'idle' | 'bu
   return { code, signal };
 }
 
-/** The marker of a process, named <pid>-<thread>-<token>.dirty, while it has one. */
-function markerOf(dir: string, pid: number): string | null {
-  const n = readdirSync(dir).find((f) => f.startsWith(`${pid}-0-`) && f.endsWith('.dirty'));
+/** The file of a process, named <pid>-<thread>-<token>, with this extension. */
+function fileOf(dir: string, pid: number, ext: string): string | null {
+  const n = readdirSync(dir).find((f) => f.startsWith(`${pid}-0-`) && f.endsWith(ext));
   return n ? join(dir, n) : null;
+}
+
+/** Whether a marker says its process has work it has not written. */
+const unwritten = (path: string) => !readFileSync(path, 'utf8').startsWith('idle\n');
+
+/** The marker of a process, while it says the process has unwritten work. */
+function markerOf(dir: string, pid: number): string | null {
+  const m = fileOf(dir, pid, '.dirty');
+  return m && unwritten(m) ? m : null;
 }
 
 /** Marks a test file's own process as having written a finished dump. */
@@ -65,7 +74,7 @@ test('each process writes the functions that ran for its test file; one a signal
   assert.deepEqual(await work(dir, null, 'exit'), { code: 0, signal: null });
   const dumps = readdirSync(dir).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(readFileSync(join(dir, n), 'utf8')) as { file: string; done: boolean });
   assert.deepEqual(dumps.map((d) => [d.file, d.done]).sort(), [[tests[0], true], [tests[1], false], [tests[2], false]], 'a process for no test file writes nothing');
-  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.dirty')).length, 1, 'only the process ended mid-work left its marker');
+  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.dirty') && unwritten(join(dir, n))).length, 1, 'only the process ended mid-work left its marker saying so');
   tests.forEach((f, i) => root(dir, f, 900 + i));
 
   const map = mergeCoverage(dir, tests);
@@ -139,7 +148,7 @@ test('the teardown mark waits for work its home began in the body; work begun af
   await once(late.stdout!, 'data');
   late.kill('SIGTERM');
   await once(late, 'exit');
-  assert.match(readFileSync(markerOf(dir, late.pid!)!, 'utf8'), /^teardown\n\/h\/two\n$/);
+  assert.match(readFileSync(markerOf(dir, late.pid!)!, 'utf8'), /^teardown\n\/h\/two\n *$/);
 
   const map = mergeCoverage(dir, tests);
   assert.deepEqual({ incomplete: map.incomplete, cut: map.cut }, { incomplete: [tests[0]], cut: [tests[1]] });
@@ -202,7 +211,10 @@ test('a process whose write fails writes no more until exit, then writes all it 
   /** Starts the fixture, makes the directory unwritable until a write of it has failed, and gives it back. */
   const failOnce = async (file: string) => {
     const p = await started(dir, file, '/h/one', ['after', gate]);
+    t.after(() => p.kill('SIGKILL'));
     const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
+    // From a clean dump: its marker says idle, so the next callback has to mark with the directory unwritable.
+    await waitFor('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
     chmodSync(dir, 0o555);
     try {
       // The second tick's callback runs after the first's write was tried (an immediate, before the next timer).
@@ -217,11 +229,11 @@ test('a process whose write fails writes no more until exit, then writes all it 
   // A write that failed lost what ran since the last one: a signal now leaves the file incomplete, though idle.
   killed.p.kill('SIGKILL');
   assert.deepEqual(await killed.exited, [null, 'SIGKILL']);
-  assert.ok(markerOf(dir, killed.p.pid!), 'its marker stayed');
+  assert.ok(markerOf(dir, killed.p.pid!), 'its marker says it has unwritten work');
   // One that exits writes all it ran, late() included, which it ran once the directory was back.
   writeFileSync(gate, '');
   assert.deepEqual(await first.exited, [0, null]);
-  assert.equal(markerOf(dir, first.p.pid!), null);
+  assert.equal(fileOf(dir, first.p.pid!, '.dirty'), null, 'its marker is gone');
 
   const map = mergeCoverage(dir, tests);
   assert.deepEqual({ incomplete: map.incomplete, cut: map.cut }, { incomplete: [tests[1]], cut: [] });
@@ -229,3 +241,52 @@ test('a process whose write fails writes no more until exit, then writes all it 
   const late = map.files[WORK]?.find((f) => text.slice(f[0], f[1]).startsWith('function late'));
   assert.deepEqual(late?.[2], [0], 'the write at exit holds late()');
 });
+
+test('a write that fails keeps the marker as it was: work begun in the body still counts against the file, though teardown began since', async (t) => {
+  const dir = tempDir(t);
+  const file = 'test/e2e-a.test.ts';
+  root(dir, file, 900);
+  const gate = join(dir, 'gate');
+  const go = join(dir, 'go');
+  const p = await started(dir, file, '/h/one', ['hold', gate, go]);
+  t.after(() => p.kill('SIGKILL'));
+  await waitFor('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
+  const out = readLines(p);
+  writeFileSync(gate, '');
+  await out('working');
+  const marker = markerOf(dir, p.pid!);
+  assert.match(readFileSync(marker!, 'utf8'), /^body\n/);
+  // Teardown begins while that work runs, and the dump's next write fails: its temp path is taken.
+  writeFileSync(join(dir, teardownName('/h/one')), '');
+  mkdirSync(`${fileOf(dir, p.pid!, '.json')!}.tmp`);
+  writeFileSync(go, '');
+  await out('done');
+  p.kill('SIGKILL');
+  await once(p, 'exit');
+  assert.match(readFileSync(marker!, 'utf8'), /^body\n/, 'the work began in the body');
+  assert.deepEqual(mergeCoverage(dir, [file]).incomplete, [file]);
+});
+
+/** Resolves, each time it is called, once the process has printed that line since the last. */
+function readLines(p: ChildProcess): (line: string) => Promise<void> {
+  const seen: string[] = [];
+  let rest = '';
+  let waiter: (() => void) | null = null;
+  p.stdout!.on('data', (chunk: Buffer) => {
+    const lines = (rest + chunk.toString()).split('\n');
+    rest = lines.pop()!;
+    seen.push(...lines);
+    waiter?.();
+  });
+  return (line) => new Promise((resolve) => {
+    const look = () => {
+      const i = seen.indexOf(line);
+      if (i < 0) return;
+      seen.splice(0, i + 1);
+      waiter = null;
+      resolve();
+    };
+    waiter = look;
+    look();
+  });
+}

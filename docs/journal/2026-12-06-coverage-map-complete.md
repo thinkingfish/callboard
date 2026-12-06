@@ -123,7 +123,8 @@ that was mid-work when kill-session came, and in the handler that ran
 after it. In a lane the agent installs no handler (Lanes).
 
 **The preload's bugs.** Four, all in `test/coverage-preload.ts`. None of
-the fixes changes what a marker means or what the merger counts.
+the fixes changes what the merger counts. A marker that says idle now
+means what no marker meant, so `test/coverage.ts` reads it that way.
 
 - *Late writes.* The preload scheduled its write with
   `setImmediate(flush).unref()`. Node does not wake the event loop for an
@@ -148,23 +149,38 @@ the fixes changes what a marker means or what the merger counts.
   immediate was referenced, the loop never ended: a lane's `callboard
   hook` spun forever, so its fake agent waited forever, and four lane
   tests timed out in the full check. A failed write now stops the writes
-  until exit, which still writes all that ran. The marker stays, so a
-  signal before then leaves the file incomplete, since what ran after the
-  last good write is not on disk. Two new tests cover this. One removes a
-  process's coverage directory and checks that the process still exits
-  once its work is done. The other makes the directory unwritable until a
-  write fails, then restores it. A process that then exits writes a
-  finished dump that holds what it ran afterwards; one a signal ends
-  leaves its file incomplete. The first fails on a referenced immediate
-  with no stop on failure. The second fails on the preload of b8d110a,
-  which stopped writing for good, even at exit.
-- *Torn markers.* Markers were written in place,
-  so a process killed during the write left an empty marker, which reads
-  as work begun in the body whenever it actually began. The marker now
-  goes through a temp file and a rename, as the dump already did. Killed
-  before the rename, the process leaves no marker, which is correct: the
-  callback being marked has not started, so none of its work is
-  unwritten.
+  until exit, and the exit write still holds everything that ran. Before
+  exit, a signal must leave the file incomplete, because what ran after
+  the last good write is not on disk. That needs a marker that can always
+  be set, and one in the directory could not be: the directory that
+  refused the dump also refused the marker. So the marker is now made once,
+  next to the first dump, and kept open. Each later state (idle, body, or
+  teardown, with the home) is written in place through the descriptor, as
+  one fixed-size write at offset 0 within a page, so a kill never leaves
+  a torn state. A process killed while idle leaves its marker saying
+  idle, which the merger and `markTeardown` read as no marker; a process
+  that exits removes it. A failed write leaves the marker as it was, so
+  work begun in the body still counts against the file even when
+  teardown has begun since. Four new tests cover this:
+  - The coverage directory is removed: the process still exits once its
+    work is done. This fails on a referenced immediate with no stop on
+    failure.
+  - The directory becomes unwritable after a clean dump, until a write
+    fails, and is then restored. A process that exits writes a finished
+    dump holding what it ran after the restore. A process that a signal
+    ends leaves its file incomplete.
+  - A dump write fails (its temp path is taken) while body work runs and
+    teardown begins. The marker still says body, and the file is
+    incomplete.
+  - (Names across lanes, above.)
+
+  The second and third fail on the preload of 7bbb89e, where the
+  marker was a file in the directory.
+- *Torn markers.* Markers were written in place by path, so a process
+  killed during the write left an empty marker. An empty marker reads as
+  work begun in the body, whenever it actually began. The marker is now
+  made through a temp file and a rename, and its later states are single
+  in-place writes (above).
 
 **Watchers.** `e2e-tick-lock` (three tests) and `e2e-resources` (one)
 ended their bodies by killing the watcher they had started. Those kills
@@ -224,20 +240,25 @@ Open until the PR merges. All four criteria are met.
    one-function change selected 16 end-to-end files with main's map and
    selects 3 with this one (derived from the two maps). For the engine
    change the map alone would select 35 files; its class still decides.
-3. `test/coverage.ts` and `check-scope.json` are unchanged. The preload
-   changes are the bug fixes above.
+3. `check-scope.json` and `test/coverage.ts`'s rules are unchanged.
+   `test/coverage.ts` only learns to read an idle marker as no marker.
+   The preload changes are the bug fixes above.
 4. A full `callboard check` passes on the final commit. `callboard
    submit` shows the recorded run.
 
 ### Validation
 
 - `test/coverage.test.ts`: the earlier tests, now finding markers by their
-  new names, plus the three regression tests above, each failing on the
-  preload it was written against.
-- `test/fake-agent.test.ts` (new, unit tier): the fake agent on a pipe,
-  with its hooks dropped, reads no input after `/exit`, in the same read
-  or while an exit gate holds it. Both fail on the fake agent before this
-  change.
+  new names and reading an idle marker as none, plus the four regression
+  tests above. Each fails on the preload it was written against. They
+  pass inside `codex sandbox` too, except the namespace test, which skips
+  there because bwrap cannot run.
+- `test/fake-agent.test.ts` (new, unit tier): the fake agent, with its
+  hooks dropped, reads no input after `/exit`, either in the same read or
+  while an exit gate holds it. Both tests fail on the fake agent before
+  this change. They feed its input through a FIFO, since a Node child in
+  Codex's sandbox cannot read Node's pipe, which is a socket pair. Inside
+  `codex sandbox`, both pass, and a pipe-fed version fails.
 - The end-to-end files pass with the new fake agent. Before c3a9d9b, the
   full checks of 79100ca failed twice on the four lane tests in
   `e2e-namespace`, the spinning hook described above. The second of those

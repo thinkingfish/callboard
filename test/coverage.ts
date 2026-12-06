@@ -12,7 +12,7 @@
 // or in its start-up; see test/coverage-preload.ts), when its own process
 // wrote no dump, or when a dump cannot be read (then every file's is). What
 // such a process did write still counts. A process a signal ended while
-// idle, with no marker, wrote all it ran: its test file is listed as cut,
+// idle, with no marker or one that says idle, wrote all it ran: its test file is listed as cut,
 // for the summary, and counts as complete. So does one whose marker says its
 // unwritten work began after its test's teardown had (markTeardown, which
 // also waits for work begun before it to be written): work done once a
@@ -67,7 +67,7 @@ export function markTeardown(home: string, budgetMs = 10_000): void {
       for (const n of readdirSync(dir)) {
         if (!n.endsWith('.dirty') || !alive(Number(n.split('-')[0]))) continue;
         try {
-          if (readFileSync(join(dir, n), 'utf8') === before) {
+          if (readFileSync(join(dir, n), 'utf8').startsWith(before)) {
             busy = true;
             break;
           }
@@ -106,7 +106,8 @@ export function mergeCoverage(dir: string, tests: string[]): CoverageMap {
   } catch {
     /* no process wrote */
   }
-  // Each process's marker, if it left one: whether its unwritten work began after its test's teardown did.
+  // Each process's marker, if it left one that says it had unwritten work: whether that work began after its test's
+  // teardown did. A marker that says idle is no unwritten work.
   const dirty = new Map<string, boolean>();
   for (const n of names.filter((n) => n.endsWith('.dirty'))) {
     let text = '';
@@ -115,7 +116,7 @@ export function mergeCoverage(dir: string, tests: string[]): CoverageMap {
     } catch {
       /* gone: read as unwritten work of unknown time */
     }
-    dirty.set(n.slice(0, -'.dirty'.length), text.startsWith('teardown'));
+    if (!text.startsWith('idle\n')) dirty.set(n.slice(0, -'.dirty'.length), text.startsWith('teardown'));
   }
   // A dump cut short as its process was killed names no file: then no file's coverage is known to be complete.
   let broken = false;
