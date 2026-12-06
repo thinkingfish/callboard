@@ -205,7 +205,7 @@ test('status and attention say when the watcher has stopped while sessions run; 
   // Its passes clear the warning.
   await waitFor("the watcher's passes to clear the warning", () => !/watcher is not running/.test(e.cb('status')), { env: e });
   assert.equal(rows<{ value: string }>(e, "SELECT value FROM settings WHERE key = 'watch_interval_s'")[0]!.value, '1');
-  w.kill();
+  // The cleanup stops the watcher, once the body has ended: killed here, mid-pass, it would leave the coverage map incomplete (test/coverage.ts).
 });
 
 test('a fake agent whose test directory is gone ends its own tmux session, so a test that dies leaves none running', async (t) => {

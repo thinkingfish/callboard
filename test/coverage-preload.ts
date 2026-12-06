@@ -134,12 +134,15 @@ if (DIR && file) {
     after() {
       if (!dirty || pending || ended) return;
       pending = true;
-      setImmediate(flush).unref();
+      // Kept referenced: an unreferenced immediate does not wake the event loop, so the write would wait for the next
+      // timer or input, and a process idle all that while (a fake agent, up to its next second's tick) read as mid-work.
+      // Referenced, it runs in the loop's next turn and keeps no process alive past it.
+      setImmediate(flush);
     },
   });
   hook.enable();
   pending = true;
-  setImmediate(flush).unref();
+  setImmediate(flush);
   // The last write comes after every exit listener, whichever registered first, so what they run is in it.
   const emit = process.emit;
   process.emit = function (this: NodeJS.Process, event: string | symbol, ...args: unknown[]) {
