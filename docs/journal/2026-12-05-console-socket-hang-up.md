@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-05
 updated: 2026-12-05
+prs: [105]
+beta_skills: [pr-guide]
 ---
 
 # Console tests that keep no idle connection
@@ -171,7 +173,11 @@ The stand-in runs in the CLI tier, since it needs no session. It costs
 
 ## Outcome
 
-Open until the PR merges. Against the criteria:
+Shipped: branch `console-socket-hang-up` merges it, in PR #105.
+codex-reviewer converged on `7d1ecb2` in review round 3, after round 1's
+two findings on this entry's claims (a browser's resend stated as fact,
+and the Node version of the keep-alive default) were fixed. Against the
+criteria:
 
 1. Met: the cause is the test client, a pooled keep-alive connection
    reused after the console closed it, and the fix is in the tests. This
@@ -183,8 +189,10 @@ Open until the PR merges. Against the criteria:
    the same hold inserted.
 3. Met: 24 of 24 copies passed, 8 at once, three rounds, at loads 11 to
    32.
-4. The full check is run with `callboard check --task callboard.115` on
-   the commit submitted for review, which records it for that commit.
+4. Met: `callboard check --task callboard.115` (`npm run check`) passed
+   on a clean tree of `ac74fb3` and again of `7d1ecb2`, the reviewed
+   commit, with 72 unit, 18 CLI, and 38 end-to-end files, and nothing
+   left behind.
 
 ## Derived Documents
 
@@ -201,8 +209,21 @@ None.
 - Reopen I192 if a console test fails with `socket hang up` or
   `ECONNRESET` on a tree with `consoleRequest`.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: "Separate these claims" (author report, observed
+  check, independent review) kept the body's two results apart: the
+  forced pause that failed before the fix and passes after, which shows
+  the cause is gone, and the 24 copies at usual load, which show only
+  that nothing broke. The advisor's suggestion for the body asked for the
+  same split.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging`: the investigation's order, cause
   before fix.
-- `engineering-journal`: this entry.
+- `engineering-journal`: this entry, opened and closed.
+- `review-exchange`: the answer to review round 1.
+- `pr-guide` (beta): the PR body.
