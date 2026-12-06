@@ -218,16 +218,23 @@ Open until the PR merges. All four criteria are met.
    that run. As Lanes explains, it usually is not, so a map recorded later
    may list it as incomplete.
 
-   The review's fixes (28b3089) changed the code, so its full check
-   recorded a new map. That map lists 2 of 38 incomplete: `e2e-namespace`
-   (Lanes) and `e2e-console`. `e2e-console` has been complete in every
-   other map and diagnostic run, including six runs of it after this one:
-   three alone and three beside 24 busy loops. In each of those the
-   console and its worker threads were ended by a signal while idle.
-   Where it went incomplete once, a console process was probably still
-   busy with work it began in the body when the teardown mark's 10 s wait
-   ran out, on a loaded machine. A dump cut short leaves no record of why,
-   so this is not confirmed.
+   The review's fixes changed the code, so later full checks recorded new
+   maps:
+   - 28b3089: 2 of 38 incomplete, `e2e-namespace` (Lanes) and
+     `e2e-console`.
+   - 791414c: 1 of 38, `e2e-namespace`. That run failed, but only on a
+     flaw in a new unit test, which ba2f18b fixes.
+   - ba2f18b: 1 of 38, `e2e-namespace`. The full check passed in
+     8m 27s.
+
+   `e2e-console` was complete in every other map and diagnostic run,
+   including six runs of it alone after 28b3089: three alone and three
+   beside 24 busy loops. In each of those, a signal ended the console and
+   its worker threads while they were idle. The one time it went
+   incomplete, a console process was probably still busy with work it
+   began in the body when the teardown mark's 10 s wait ran out, on a
+   loaded machine. A dump cut short leaves no record of why, so this is
+   not confirmed.
 2. The scope for the sample one-function changes, each a comment line
    added inside one function and measured with `scopeFor` against each
    map (measured):
