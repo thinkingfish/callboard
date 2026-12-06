@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-05
-updated: 2026-12-05
+updated: 2026-12-06
+prs: [110]
+beta_skills: [pr-guide]
 ---
 
 # Make the unit phase of every check end sooner
@@ -199,7 +201,15 @@ Each was then run against a deliberate break in `src/`, reverted after:
 
 ## Outcome
 
-Open until the PR merges. Against the criteria, so far:
+Shipped on branch `faster-unit-phase`, which merges it, in PR #110. The
+review converged at round 7 on `a3225c7`, whose full check passed on a
+clean tree (recorded by `callboard check`). The branch then merged main
+(`f5563c4`, with the sandbox fix above), for a catch-up review. That
+commit's full check failed two tick-lock tests: the run reached local
+midnight while they advanced the clock, an existing calendar edge (see
+Deferred), not this change. The full check of the revision that closes
+this entry is recorded by `callboard check` for it. I144 and I145 are
+done once the PR merges. Against the criteria:
 
 1. Met, narrowly as measured: the branch's median phase was 17% shorter
    (171 s to 205 s), but the load moved single runs by more than that, and
@@ -208,13 +218,30 @@ Open until the PR merges. Against the criteria, so far:
    the change doing what it was for.
 2. Met: five tests moved unchanged, each runs in every quick check, passes
    the CLI tier's guard, and fails when its behavior is broken (Evidence).
-3. Recorded by `callboard check` for the submitted commit.
+3. Met at `a3225c7`; recorded for each later revision.
 
 ## Deferred or Reopen Items
 
 - The end-to-end phase keeps `node --test`'s path order (out of scope). The
   driver would order it too, by the same times.
+- Two tests in `test/e2e-tick-lock.test.ts` fail when a run starts within
+  about four minutes of local midnight, as their message's time gains a date
+  their patterns do not expect. Proposed to the developer as an idea.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction**: asked to draft the body of PR #110. The skill sets no word
+  count, but the developer asks for bodies under about 400 words; the first
+  draft ran to 474. I cut it to 421 by tightening the decisions and the
+  validation, and kept the load caveat and the adjacent pair in which main
+  finished sooner, which the skill's "validation at its actual strength"
+  asks for.
+- **Confirmation**: reading every cited line at the stated commit
+  (`a3225c7`) before asking for approval confirmed all four citations.
 
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the body of PR #110.
