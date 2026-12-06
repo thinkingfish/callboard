@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-05
 updated: 2026-12-05
+prs: [106]
+beta_skills: [pr-guide]
 ---
 
 # Let the suite run in agents' sandboxes and worktrees
@@ -196,8 +198,18 @@ a directory. The scope's rule is unchanged.
 
 ## Outcome
 
-Open until the PR merges. A full `callboard check` passed on a clean tree
-at 564c209 (5m 25s); the revision under review records its own.
+Shipped on branch `tests-in-agent-sandboxes`, PR #106, which merges it.
+Resolves I191 and I198. Review converged in round 3 at 7e5bce4, and a
+full `callboard check` passed on a clean tree at that commit (5m 27s;
+also at 564c209, 5m 25s). The decision criteria:
+
+1. Met. Every synchronous spawn in `src/` and `test/` comes from
+   `src/spawn.ts`, and `test/sandbox-io.test.ts` fails on a direct import.
+2. Met: the runs below list each file that still fails in the sandbox,
+   with the rule it needs broken (sockets).
+3. Met: the new test in `test/cli-check-scope.test.ts` fails on
+   `node_modules/` and passes on `node_modules`.
+4. Met, at 7e5bce4.
 
 ### The sandbox runs
 
@@ -229,8 +241,8 @@ by hand (the runner adds the preload itself):
   already did when the gate failed to open.
 
 - `npm run check:quick -- test/e2e-*.test.ts` at 564c209 (38 files): 154 tests, 38
-  passed and 105 failed. `test/e2e-check.test.ts` passes whole (13 of
-  13). The 37 other files each fail where they start a session:
+  passed, 105 failed, and 11 skipped themselves (they need bubblewrap).
+  `test/e2e-check.test.ts` passes whole (13 of 13). The 37 other files each fail where they start a session:
   `tmux new-session: error connecting to /tmp/tmux-1000/cb-test-<tag>
   (Operation not permitted)`, and the waits for those sessions then time
   out. `test/e2e-console.test.ts` also needs the console's listener. No
@@ -246,6 +258,19 @@ because the tmux session it would run in cannot.
   Proposed as an idea: the runner could tell it cannot listen, run those
   tests only outside the sandbox, and say which it left.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: pinning each code link to the reviewed commit held
+  for PR #106. The two links (`src/stdio.ts#L38`, `src/check.ts#L435`,
+  at 7e5bce4) point at `withStdio` and the one line that changes another
+  repository's check, and the PR opened on that commit.
+
+The author's session was compacted after the PR body was drafted, so
+this section records only what can still be checked.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
+- `pr-guide`: the PR body.
