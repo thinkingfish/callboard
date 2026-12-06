@@ -1,0 +1,237 @@
+---
+status: open
+opened: 2026-12-06
+updated: 2026-12-06
+---
+
+# Make the coverage map's incomplete end-to-end files complete
+
+A change to mapped code runs the end-to-end files whose coverage reached
+a function it changes, plus every file the coverage map counts
+incomplete. This effort makes those files complete by changing the fake
+agent and two tests, and by fixing four bugs in the coverage preload.
+What the map counts is unchanged. Callboard task `callboard.116`, the
+developer's idea I184. Single-PR lifecycle.
+
+## Goal
+
+#101 (`2026-12-04-check-by-blast-radius.md`) sizes each check to what a
+change can break. The map counts a test file incomplete when one of its
+processes dies with work it began in the test body still unwritten, and
+an incomplete file runs for every mapped change. In the map recorded for
+main at 96b302b (by the full check of c18e495), 15 of the 38 end-to-end
+files were incomplete. So a one-function change to most source files ran
+at least those 15, whatever it touched.
+
+## Decision Criteria
+
+Written from the brief after the first diagnostic run (Evidence), before
+any fix:
+
+1. The full check's map counts fewer incomplete end-to-end files than 15,
+   ideally none. A file that stays incomplete is named, with the reason.
+2. For three sample one-function changes (in `src/engine.ts`,
+   `src/close.ts`, and `src/core/`), the scope selects fewer end-to-end
+   files than with main's map. An engine change still needs the full
+   check, by its class.
+3. What the map counts stays the same (`test/coverage.ts`'s rules,
+   `check-scope.json`), except where a bug is fixed.
+4. A full `callboard check` passes on the final commit.
+
+## Scope
+
+In scope: `test/fake-agent.ts`, the end-to-end tests whose bodies kill a
+process mid-work, and bugs found in `test/coverage-preload.ts`. Out of
+scope, per the brief: how the map classifies files (`check-scope.json`,
+so `src/engine.ts` still always needs the full check), and how fast each
+test runs.
+
+## Evidence
+
+A diagnostic outside the suite ran end-to-end files under the preload,
+kept the coverage directory, and listed every process that left a marker
+saying its work began in the body (the script it ran and its test file).
+The first run, on e9e235b, covered the 15 files then incomplete. It was
+measured once and all tests passed; 14 files came out incomplete that
+time:
+
+| Process killed mid-work | Markers | Files |
+|---|---|---|
+| fake agent, past its start-up | 59 | 12 |
+| `callboard hook` in its start-up | 13 | 7 |
+| fake agent in its start-up | 6 | 4 |
+| `callboard watch` | 3 | 2 (`tick-lock`, `resources`) |
+
+The fake agent ran each hook with `spawnSync`, so it spent much of its
+life blocked on a hook whose own Node process was still starting. A
+session end killed both: a kill-session by Callboard (park, restart, an
+advisor shed, `close --force`) or by the test itself. The watchers were
+killed by each test's last statement, `w.kill()`, often in mid-pass.
+
+Once hooks were sent without blocking, the fake agent still died mid-work
+in 13 of the 15 files. A temporary record of each dirty window's length
+(not committed) showed why. Windows averaged 350 ms and reached 3 s while
+the agent ran its turn's `git` and `callboard` commands with
+`execFileSync`. With those also non-blocking, windows still averaged
+200 ms, and their lengths matched the agent's timer periods (51, 201, and
+1002 ms). That pointed to the preload's first bug (Design).
+
+That diagnostic placed its coverage directory outside the run's `cb-run-*`
+root. `testCoverage` in `src/lanes.ts` then passes no coverage into a lane,
+so lane processes went unrecorded. The full check does record them, and
+its first two runs failed the same four lane tests in `e2e-namespace`,
+which led to the preload's other two bugs. Every later diagnostic run kept
+the directory inside the root.
+
+## Design and Implementation
+
+The brief named two ways out: a fake agent that runs its hooks without
+blocking, so it sits idle between them, or a session end that lets
+in-flight hooks finish. The diagnostic showed that neither works alone.
+An idle agent's hook still dies in its start-up when the hangup reaches
+the pane's process group. A hook that is allowed to finish still leaves
+the agent killed wherever it was in its turn. So the fake agent does
+both, and also exits cleanly on hangup.
+
+**Hooks and commands.** `sendHook` and `sh` spawn without blocking, and
+detached in a session of their own, so tmux's hangup of the pane's process
+group does not reach them. An event or command that has already started
+finishes, as a real hook that got that far would. Hooks go one at a time
+and in order, through a promise chain. Every caller that used to continue
+after the blocking call now awaits it, so each marker, draw, and action
+still follows the same hooks as before. Input is not read while the Stop
+hook or the permission prompt's hooks are sent (`holdingInput`), nor
+before SessionStart is sent. A key that arrives meanwhile is therefore
+read at the same point as when a hook blocked. `<role>.hooks-held` now
+polls only while a held event waits, not every 100 ms for the agent's
+whole life. A test's cleanup waits for every process of its home
+(`endProcessesOf`) before it removes the directory, so a detached hook
+does not outlive its test.
+
+**Hangup.** On SIGHUP the agent exits through `exit`, so the preload
+writes its final dump, marked done. A handler runs only after the
+callback in progress ends, and #101 found what that can cost: a deferred
+handler (then in the preload) let a restarted session's agent answer the
+question its restart was meant to take away. So before each mark, hook,
+command, draw, input chunk, and action, the agent checks `isatty(0)`,
+which turns false the moment the terminal hangs up, and exits instead of
+acting. This was checked in tmux: `isatty(0)` was false inside a callback
+that was mid-work when kill-session came, and in the handler that ran
+after it. In a lane the agent installs no handler (Lanes).
+
+**The preload's bugs.** Four, all in `test/coverage-preload.ts`. None of
+the fixes changes what a marker means or what the merger counts.
+
+- *Late writes.* The preload scheduled its write with
+  `setImmediate(flush).unref()`. Node does not wake the event loop for an
+  unreferenced immediate, so the write waited for the next timer or
+  input. Until then an idle process still read as mid-work: the fake
+  agent for up to the watchdog's one-second tick. The immediate is now
+  referenced. It runs in the loop's next turn and keeps no process alive
+  past it. Afterwards the agent's dirty windows in `e2e-close` averaged
+  2 ms, with a maximum of 12 ms over 352 windows (measured).
+- *Names across lanes.* Dumps and markers were named `<pid>-<thread>`,
+  but in a lane `process.pid` is the lane's own pid, and a process in
+  another lane can have the same one. Each overwrote the other's dump
+  and removed the other's marker: unsound, since a process could then
+  count as idle. The names now carry a random token. A new test runs two
+  processes in separate pid namespaces (`bwrap --unshare-pid`) and gets
+  both dumps. On the old preload it fails.
+- *Failed writes spin.* When a write or the marker's removal failed (the
+  run's directory gone, or the marker removed by the other process of a
+  colliding name), `dirty` stayed set and the next callback's `after`
+  scheduled the flush again. With the unreferenced immediate, that loop
+  burned CPU while the process lived but never kept it alive. Once the
+  immediate was referenced, the loop never ended: a lane's `callboard
+  hook` spun forever, so its fake agent waited forever, and four lane
+  tests timed out in the full check. A failed write now stops recording.
+  A new test removes a process's coverage directory and checks that the
+  process still exits once its work is done. On the old preload it fails.
+- *Torn markers.* Markers were written in place,
+  so a process killed during the write left an empty marker, which reads
+  as work begun in the body whenever it actually began. The marker now
+  goes through a temp file and a rename, as the dump already did. Killed
+  before the rename, the process leaves no marker, which is correct: the
+  callback being marked has not started, so none of its work is
+  unwritten.
+
+**Watchers.** `e2e-tick-lock` (three tests) and `e2e-resources` (one)
+ended their bodies by killing the watcher they had started. Those kills
+are gone. The cleanup's `stopFirst` kills the watcher after the teardown
+mark, and the mark waits for any pass in progress to be written.
+
+**Lanes.** Ending a session that runs in a lane kills every process in
+the lane's pid namespace at once: the hangup ends bwrap, and the lane's
+process 1 goes with it. Two things in a lane can still be cut short
+there. One is a `callboard hook` that has written its spool entry but not
+yet exited, since Callboard can read the entry and end the session first.
+The other is the fake agent itself. In a lane it is not the session
+leader, so it learns of the hangup from its terminal, through a read
+callback, before any signal arrives. In a lane the agent installs no
+SIGHUP handler, since the handler would itself be a callback the
+namespace kill cuts off; an idle agent killed at once has nothing
+unwritten. Even so, `e2e-namespace` came out incomplete in five of the
+six diagnostic runs after the fixes. Each time the cause was one lane
+process: either a hook killed after its spool write or a fake agent
+killed in its hangup callback. Fixing that means changing how a lane
+session ends, which is outside this task (Deferred).
+
+## Outcome
+
+Open until the PR merges. All four criteria are met.
+
+1. The full `callboard check` of c3a9d9b passed on a clean tree in
+   4m 55s (end-to-end tier 188 s). Its map covers 125 files, and **0 of
+   38** end-to-end files are incomplete, down from 15 in main's map. In 6
+   files a signal ended a process while idle, or after its teardown mark,
+   and they count as complete. `e2e-namespace` happened to be complete in
+   that run. As Lanes explains, it usually is not, so a map recorded later
+   may list it as incomplete.
+2. The scope for the sample one-function changes, each a comment line
+   added inside one function and measured with `scopeFor` against each
+   map (measured):
+
+   | Change | Main's map (c18e495) | This map (c3a9d9b) |
+   |---|---|---|
+   | `src/engine.ts` `ingestHook` | full check (class) | full check (class) |
+   | `src/close.ts` `clearDeadPane` | 15 end-to-end files | 1 (`park`) |
+   | `src/close.ts` `endSession` | 18 | 14 |
+   | `src/core/attention.ts` `bySection` | 30 | 27 |
+
+   Over every source function that some end-to-end file ran, the median
+   one-function change selected 16 end-to-end files with main's map and
+   selects 3 with this one (derived from the two maps). For the engine
+   change the map alone would select 35 files; its class still decides.
+3. `test/coverage.ts` and `check-scope.json` are unchanged. The preload
+   changes are the bug fixes above.
+4. A full `callboard check` passes on the final commit, which adds only
+   this entry to c3a9d9b. `callboard submit` shows the recorded run.
+
+### Validation
+
+- `test/coverage.test.ts`: the earlier tests, now finding markers by their
+  new names, plus the two regression tests above. Both fail on the
+  preload before this change.
+- The end-to-end files pass with the new fake agent. Before c3a9d9b, the
+  full checks of 79100ca failed twice on the four lane tests in
+  `e2e-namespace`, the spinning hook described above. The second of those
+  runs also left one hook spool file in a removed test directory, and
+  once hit `e2e-cleanup`'s "server exited unexpectedly". Neither recurred
+  in later runs, and no cause was found.
+- Diagnostic runs of all 38 files after the fixes left only
+  `e2e-namespace` incomplete. The three `e2e-cleanup` failures in those
+  runs come from its scratch default server's socket path, which was too
+  long under the diagnostic's temp root; the real runner's root is short.
+
+## Deferred or Reopen Items
+
+- `e2e-namespace` stays incomplete in most runs, because a lane's session
+  end kills its processes mid-work. Proposed to the developer as an idea:
+  a lane session end that lets its processes finish, for example ending a
+  laned session with `/exit` and a grace period, or a lane wrapper that
+  signals its children and waits before its process 1 exits.
+- I184 is done once this merges; the lead marks it.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal`: this entry.
