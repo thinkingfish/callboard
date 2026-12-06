@@ -252,8 +252,10 @@ function memoryRules(w: World): Violation[] {
   const cited = (change: number) => all<{ id: number; source: string; status: string }>(w.db,
     'SELECT p.id, p.source, p.status FROM advisor_change_proposals c JOIN advisor_proposals p ON p.id = c.proposal_id WHERE c.change_id = ? ORDER BY p.id', change);
   // A note once written in the developer's words stays theirs: only a change citing a proposal of theirs may touch it after.
-  const developers = new Set(all<{ id: number }>(w.db,
-    "SELECT id FROM advisor_notes WHERE source = 'developer' AND id NOT IN (SELECT note_id FROM advisor_memory_log WHERE action = 'add')").map((n) => n.id));
+  // The notes seeded in their words start the set, and the changes join theirs in the order made. Not the notes' source as it
+  // reads now: a note of an advisor's that a proposal of the developer's later rewrote reads as theirs, and the advisor's
+  // changes made to it before that are not against their words (seed 148).
+  const developers = new Set(w.developerNotes);
   for (const c of changes) {
     const by = c.launch_id === null ? undefined : one<{ participant_id: string }>(w.db, 'SELECT participant_id FROM launches WHERE id = ?', c.launch_id)?.participant_id;
     if (by !== maker) out.push({ inv: 'memory', text: `change ${c.id} (N${c.note_id} ${c.action}) was written by ${by ?? 'no launch'}, not the memory-maker ${maker}` });
