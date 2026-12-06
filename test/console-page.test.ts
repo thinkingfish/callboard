@@ -3873,3 +3873,19 @@ test("the page keeps the console's word only on its own actions in flight", () =
   for (let i = 0; i < 1000; i++) p.run(`applyAction(${JSON.stringify(actEvent(`other-${i}`, 'done'))});`);
   assert.equal(p.run('Object.keys(ACTS).length'), 0, "another tab's actions are not kept");
 });
+
+test("a pane body's scrolled rows stop short of the pane's border, in every view", () => {
+  // A scroller clips at its padding edge: vertical padding on the scrolling body would let a cut
+  // row slide under it to the border. The space above and below is a transparent border instead.
+  const css = /<style>([\s\S]*?)<\/style>/.exec(pageSource())![1]!.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]*\.pane-body)\s*\{([^}]*)\}/g)].map((m) => [m[1]!.trim(), m[2]!] as const);
+  const base = rules.find(([sel]) => sel === '.pane-body');
+  assert.ok(base, 'the shared rule for every pane body');
+  assert.match(base[1], /overflow: auto;/, 'the body is the scroller');
+  assert.match(base[1], /border-block: \d+px solid transparent;/);
+  for (const [sel, body] of rules) {
+    const pad = /padding: ([^;]*);/.exec(body);
+    if (pad) assert.match(pad[1]!, /^0 \S+$/, `${sel}: no vertical padding on the scroller`);
+  }
+  assert.ok(rules.some(([sel, body]) => sel === '.panes.spaced .pane-body' && /border-block-width: \d+px;/.test(body)), "attention's wider spacing is border too");
+});

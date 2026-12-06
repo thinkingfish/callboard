@@ -57,7 +57,7 @@ body {
 .panes.spaced .pane { margin: 6px; border: 1px solid var(--line); }
 .panes.spaced .pane.focus { border-color: var(--focus); box-shadow: none; }
 .panes.spaced .pane-title { padding: 6px 14px; }
-.panes.spaced .pane-body { padding: 12px 14px; }
+.panes.spaced .pane-body { padding: 0 14px; border-block-width: 12px; }
 .panes.spaced .pane-body > * + * { margin-top: 6px; }
 .panes.spaced .pane-body .sep { margin: 12px 0; }
 .section-head { grid-column: 1 / -1; display: flex; align-items: flex-end; gap: 6px; padding: 0 8px 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; }
@@ -82,7 +82,10 @@ body {
 .tname { color: var(--dim); }
 .attach { margin: 2px 0 8px; overflow-wrap: anywhere; }
 .attach .cmd { user-select: all; }
-.pane-body { padding: 8px 10px; overflow: auto; flex: 1; min-height: 0; cursor: auto; }
+/* A scroller clips at its padding edge, so a row scrolled under bottom padding runs into the pane's border.
+   The space above and below is a transparent border instead, outside the clip: a cut row stops short of the border.
+   The sides keep padding, so the scrollbar stays at the pane's edge. */
+.pane-body { padding: 0 10px; border-block: 8px solid transparent; overflow: auto; flex: 1; min-height: 0; cursor: auto; }
 .empty { color: var(--dim); padding: 12px; }
 pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
 .row { display: flex; gap: 8px; }
@@ -251,7 +254,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
   .crumbs { margin-left: 0; width: 100%; }
   .panes.spaced .pane { margin: 4px 2px; }
   .panes.spaced .pane-title { padding: 5px 10px; }
-  .panes.spaced .pane-body { padding: 10px; }
+  .panes.spaced .pane-body { padding: 0 10px; border-block-width: 10px; }
 }
 </style>
 </head>
