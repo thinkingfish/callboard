@@ -117,7 +117,45 @@ file's other tests skipped), on this branch: 8/8 passed, in 123 s.
 
 ### I107: the invariant read a note's source as it is now
 
-TODO: the shrunk run.
+Seed 148 passes on main at `e9e235b`: its run has changed since
+`bacb8c3`, and no longer makes the two changes below. At `bacb8c3` it
+still fails. The memory log and notes at the failure, dumped from a
+scratch copy of the invariant there:
+
+```
+change 1  N2 change  "asks [tests] Asks which tests ran." → "... as of L3."  cites P1 (advisor)
+change 2  N2 change  "... as of L3." → "... as of L4."                      cites P2 (developer)
+notes now: N1 retries, source developer; N2 tests, source developer
+```
+
+The simulator seeds two notes (`test/sim/scheduler.ts`): N1 in the
+developer's own words, N2 an advisor's inference. An advisor proposed a
+change to N2, and the memory-maker applied it as change 1. The developer's
+consult on idea I1 then led to a proposal in the developer's words, also a
+change to N2, applied as change 2. That change set N2's `source` to
+`developer`, as it should: N2 now rests on the developer's words.
+
+The invariant (`memoryRules`, `test/sim/invariants.ts`) started its set of
+the developer's notes from every note whose `source` reads `developer`
+now, less those a logged change added. N2 was in it from the start, so
+change 1 read as an advisor rewriting the developer's words. When change
+1 was made, N2 was the advisor's. The product's own check
+(`ingestMemory`, `src/advisor.ts`) reads the note's source at the time of
+the change, and was right to let change 1 through. The invariant was
+wrong, not the product.
+
+What the idea's shrunk run shows (a consult while the memory-maker's
+launch is unconfirmed past 60 s, then confirmed) is the order that lets
+the two proposals reach the memory-maker one after the other; the launch
+timing is not the cause.
+
+| Run | Tree | Result |
+| --- | --- | --- |
+| `npm run sim -- --seed 148` | `bacb8c3` | fails memory; shrunk to 56 events after 300 replays |
+| the 56-event regression, replayed | `e9e235b` | fails memory, the same violation |
+| the 56-event regression, replayed | this branch | passes |
+| `npm run sim -- --seed 148 --no-shrink` | `bacb8c3` with this branch's invariant | closed, 104 events |
+| `npm run sim -- --seeds 200` | this branch | 0 failed, 0 known; 195 closed, 1 converged and left open, 4 stalled (520 s) |
 
 ## Design and Implementation
 
@@ -125,11 +163,22 @@ TODO: the shrunk run.
   time matches with or without its date.
 - `test/e2e-advisor.test.ts`: the PR-body question on the first
   convergence's commit, by ID, and no no-pr question.
-- `test/sim/invariants.ts`, `test/sim/scheduler.ts`: TODO.
+- `test/sim/scheduler.ts`: the world records the notes it seeds in the
+  developer's own words (`developerNotes`).
+- `test/sim/invariants.ts`: the memory invariant starts from those, and
+  adds a note to the set only when a change citing a proposal of the
+  developer's writes it, in the order the changes were made.
+- `test/sim/regressions/memory-seed148.json`: the shrunk run from
+  `bacb8c3`, which `test/sim-scenarios.test.ts` replays.
 
 ## Outcome
 
-Open.
+Open until the PR merges. Each failure has a cause and a before-and-after
+reproduction above. I35 and I129 were mostly fixed by earlier PRs
+(`341b89f`, #79, #85), which landed after the failures were seen; this
+branch fixes the assertions those PRs missed and makes the I129 test wait
+for the question it means. I107 was a fault in the simulator's
+invariant, not in Callboard. The 200-seed run passes.
 
 ## Deferred or Reopen Items
 

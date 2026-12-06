@@ -1,0 +1,546 @@
+{
+ "name": "an advisor's proposal changes the note an advisor inferred, then one in the developer's words changes it again; the first change was not against their words",
+ "inv": "memory",
+ "seed": 148,
+ "cfg": {
+  "seed": 148,
+  "author": {
+   "harness": "claude",
+   "mis": {
+    "hookDelay": 0,
+    "replyBeforeHook": 0,
+    "hookLoss": 0,
+    "unsubmitted": 0,
+    "slowSubmit": 0,
+    "exitDialog": false,
+    "crash": 0.005,
+    "ask": 0.6,
+    "noVerdict": 0
+   }
+  },
+  "reviewer": {
+   "harness": "codex",
+   "mis": {
+    "hookDelay": 0.1,
+    "replyBeforeHook": 0,
+    "hookLoss": 0,
+    "unsubmitted": 0,
+    "slowSubmit": 0,
+    "exitDialog": false,
+    "crash": 0.005,
+    "ask": 0,
+    "noVerdict": 0,
+    "subagentTurnEnd": 0
+   }
+  },
+  "findingsRounds": 1,
+  "concurrency": 0.6,
+  "prFlow": true,
+  "dev": {
+   "type": 0.15,
+   "draft": 0
+  },
+  "maxEvents": 300,
+  "fairEvents": 400
+ },
+ "log": [
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "type",
+     "who": "reviewer"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "type",
+     "who": "author"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "release",
+     "who": "reviewer"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   },
+   "during": [
+    [
+     0,
+     [
+      {
+       "k": "actor",
+       "who": "author"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "release",
+     "who": "author"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   },
+   "during": [
+    [
+     2,
+     [
+      {
+       "k": "actor",
+       "who": "author"
+      },
+      {
+       "k": "actor",
+       "who": "author"
+      },
+      {
+       "k": "actor",
+       "who": "author"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "type",
+     "who": "author"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   },
+   "during": [
+    [
+     2,
+     [
+      {
+       "k": "actor",
+       "who": "reviewer"
+      },
+      {
+       "k": "actor",
+       "who": "reviewer"
+      },
+      {
+       "k": "actor",
+       "who": "reviewer"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "release",
+     "who": "author"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "hook",
+    "who": "reviewer",
+    "ev": "agent-turn-complete"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "advisor"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "advisor"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "advisor"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   },
+   "during": [
+    [
+     0,
+     [
+      {
+       "k": "actor",
+       "who": "advisor"
+      },
+      {
+       "k": "actor",
+       "who": "advisor"
+      }
+     ]
+    ],
+    [
+     2,
+     [
+      {
+       "k": "actor",
+       "who": "author"
+      },
+      {
+       "k": "actor",
+       "who": "author"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "consult"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   },
+   "during": [
+    [
+     0,
+     [
+      {
+       "k": "actor",
+       "who": "author"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "advisor-2"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "answer",
+     "q": 1
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   },
+   "during": [
+    [
+     2,
+     [
+      {
+       "k": "actor",
+       "who": "advisor-2"
+      },
+      {
+       "k": "actor",
+       "who": "memory"
+      },
+      {
+       "k": "actor",
+       "who": "advisor-2"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "memory"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "memory"
+   }
+  },
+  {
+   "e": {
+    "k": "jump",
+    "ms": 61000
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "resolve",
+     "h": 6
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "advisor-2"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   },
+   "during": [
+    [
+     0,
+     [
+      {
+       "k": "actor",
+       "who": "advisor-3"
+      },
+      {
+       "k": "actor",
+       "who": "advisor-3"
+      },
+      {
+       "k": "actor",
+       "who": "advisor-3"
+      }
+     ]
+    ],
+    [
+     1,
+     [
+      {
+       "k": "actor",
+       "who": "advisor-3"
+      }
+     ]
+    ],
+    [
+     6,
+     [
+      {
+       "k": "actor",
+       "who": "memory"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "consult"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "advisor-2"
+   }
+  }
+ ],
+ "found": "The advisor's memory: only the client's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs\n  change 1 (N2 change) touched a note in the developer's own words citing only advisors' inferences (P1)\nseed 148; event log (65 events):\n   1. author step\n          $ callboard client set acme --claude /tmp/cb-sim-OF3UPc/profile-claude --codex /tmp/cb-sim-OF3UPc/profile-codex → 0\n          $ callboard initiative add demo --client acme --name Demo --goal Ship the demo --repo /tmp/cb-sim-OF3UPc/repo → 0\n          $ callboard task add demo --repo /tmp/cb-sim-OF3UPc/repo --branch feat/demo --title Demo task --brief Write the draft. → 0\n          $ callboard template set simpair --author claude --reviewer codex → 0\n          $ callboard plan demo.1 --template simpair → 0\n          $ callboard delivery on demo → 0\n          $ callboard start demo.1 → 0\n          author-L1: SessionStart hook reached the spool\n   2. reviewer step\n   3. author step\n          author-L1: UserPromptSubmit hook reached the spool\n   4. author step\n   5. author step\n   6. author step\n          author-L1: Stop hook reached the spool\n   7. developer: type reviewer\n          reviewer-L2 took a prompt typed by the developer\n   8. reviewer step\n   9. reviewer step\n  10. reviewer step\n          reviewer-L2: agent-turn-complete hook reached the spool\n  11. reviewer step\n  12. developer: type author\n          author-L1 took a prompt typed by the developer\n  13. reviewer step\n  14. reviewer step\n          reviewer-L2: agent-turn-complete hook reached the spool\n  15. author step\n          author-L1: UserPromptSubmit hook reached the spool\n  16. watcher pass\n          callboard: submission S1 recorded for demo.1\n          callboard: demo.1.reviewer was typed into; delivery held until callboard release demo.1.reviewer\n          callboard: demo.1.author was typed into; delivery held until callboard release demo.1.author\n          callboard: launch L1 confirmed (demo.1.author)\n          callboard: launch L2 confirmed (demo.1.reviewer)\n          callboard: P1 demo.1: codex-reviewer's turn: author submitted 29318181c0 (HEAD) for review\n  17. author step\n  18. developer: release reviewer\n          $ callboard release demo.1.reviewer → 0\n  19. watcher pass\n        (while Callboard waits, pause 0) author step\n          author-L1: Stop hook reached the spool\n          reviewer-L2 took a prompt (H1)\n          callboard: H1 sent to codex-reviewer\n  20. reviewer step\n  21. reviewer step\n  22. reviewer step\n  23. reviewer step\n          reviewer-L2: agent-turn-complete hook reached the spool\n  24. developer: release author\n          $ callboard release demo.1.author → 0\n  25. watcher pass\n        (while Callboard waits, pause 2) author step\n        (while Callboard waits, pause 2) author step\n        (while Callboard waits, pause 2) author step\n          callboard: P2 demo.1: claude-author's turn: reviewer round 1 has findings\n          author-L1 took a prompt (H2)\n          author-L1: UserPromptSubmit hook reached the spool\n          callboard: H2 sent to claude-author\n  26. developer: type author\n          author-L1 took a prompt typed by the developer\n  27. author step\n          author-L1: Stop hook reached the spool\n  28. author step\n          author-L1: UserPromptSubmit hook reached the spool\n  29. author step\n  30. author step\n          author-L1: Stop hook reached the spool\n  31. watcher pass\n        (while Callboard waits, pause 2) reviewer step\n        (while Callboard waits, pause 2) reviewer step\n        (while Callboard waits, pause 2) reviewer step\n          callboard: demo.1.author was typed into; delivery held until callboard release demo.1.author\n          callboard: P3 demo.1: codex-reviewer's turn: author round 2 answers the review\n          reviewer-L2 took a prompt (H3)\n          callboard: H3 sent to codex-reviewer\n  32. developer: release author\n          $ callboard release demo.1.author → 0\n  33. reviewer step\n  34. reviewer agent-turn-complete hook lands\n          reviewer-L2: agent-turn-complete hook reached the spool\n  35. watcher pass\n          callboard: P4 demo.1: nobody, the review has converged: reviewer round 3 has verdict converged\n          callboard: demo.1: the advisor is briefing round 3 (started cbd518-advisor-acme-advisor-L3; awaiting startup confirmation)\n  36. advisor step\n  37. watcher pass\n  38. advisor step\n  39. advisor step\n  40. watcher pass\n        (while Callboard waits, pause 0) advisor step\n        (while Callboard waits, pause 0) advisor step\n        (while Callboard waits, pause 2) author step\n        (while Callboard waits, pause 2) author step\n          callboard: demo.1: the advisor wrote its briefing (callboard briefing show demo.1)\n          cbd518-advisor-acme-advisor-L3: agent-turn-complete hook reached the spool\n          author-L1 took a prompt (H4)\n          author-L1: UserPromptSubmit hook reached the spool\n          callboard: H4 sent to claude-author\n  41. developer: ask the advisor about idea I1\n          $ callboard idea add Keep a retry budget per operation --client acme → 0\n          $ callboard advisor consult idea:I1 Would this change how retries are counted? → 0\n  42. watcher pass\n        (while Callboard waits, pause 0) author step\n          callboard: question Q1 opened on demo.1\n          callboard: launch L3 confirmed (advisor-acme.advisor)\n          callboard: P5 demo.1: nobody, waiting on Yao (question): question Q1 is open: PR body for feat/demo is ready for your approval. Approving it also approves pushing feat/demo, opening the PR, and pushing again after each review of it converges. Answer 'open it', or say what to change.\n          author-L1: Stop hook reached the spool\n          callboard: idea:I1: an advisor session (advisor-acme-2.advisor) starts for it (started cbd518-advisor-acme-2-advisor-L4; awaiting startup confirmation)\n          callboard: advisor-acme-memory.advisor: starts for 1 proposal (started cbd518-advisor-acme-memory-advisor-L5; awaiting startup confirmation)\n  43. advisor-2 step\n  44. watcher pass\n  45. developer: answer Q1\n          $ callboard answer Q1 --approve → 0\n  46. watcher pass\n        (while Callboard waits, pause 2) advisor-2 step\n        (while Callboard waits, pause 2) memory step\n        (while Callboard waits, pause 2) advisor-2 step\n          callboard: P6 demo.1: nobody, the review has converged: reviewer round 3 has verdict converged\n          author-L1 took a prompt (H6)\n          callboard: H6 sent to claude-author\n  47. watcher pass\n  48. author step\n  49. memory step\n  50. memory step\n  51. clock +61s\n  52. developer: resolve H6\n          $ callboard handoff resolve H6 --delivered → 0\n  53. advisor-2 step\n          cbd518-advisor-acme-2-advisor-L4: agent-turn-complete hook reached the spool\n  54. watcher pass\n        (while Callboard waits, pause 0) advisor-3 step\n        (while Callboard waits, pause 0) advisor-3 step\n        (while Callboard waits, pause 0) advisor-3 step\n        (while Callboard waits, pause 1) advisor-3 step\n          callboard: launch L4 confirmed (advisor-acme-2.advisor)\n          callboard: launch L5 unconfirmed: no startup confirmation; harness shows it is working after 62s (limit 60s)\n          callboard: advisor-acme-3.advisor: starts on standby (started cbd518-advisor-acme-3-advisor-L6; awaiting startup confirmation)\n          cbd518-advisor-acme-3-advisor-L6: agent-turn-complete hook reached the spool\n          cbd518-advisor-acme-2-advisor-L4 took a prompt (H5)\n          callboard: H5 sent to codex-advisor-2\n  55. developer: ask the advisor about idea I1\n          $ callboard advisor consult idea:I1 Would this change how retries are counted? → 0\n  56. advisor-2 step\n  57. advisor-2 step\n  58. advisor-2 step\n  59. advisor-2 step\n          cbd518-advisor-acme-2-advisor-L4: agent-turn-complete hook reached the spool\n  60. memory step\n          cbd518-advisor-acme-memory-advisor-L5: agent-turn-complete hook reached the spool\n  61. watcher pass\n        (while Callboard waits, pause 3) advisor-2 step\n        (while Callboard waits, pause 4) advisor-2 step\n        (while Callboard waits, pause 5) advisor-2 step\n        (while Callboard waits, pause 6) advisor-2 step\n          callboard: idea:I1: the advisor answered your question C1\n          callboard: launch L5 confirmed (advisor-acme-memory.advisor)\n          callboard: launch L6 confirmed (advisor-acme-3.advisor)\n          cbd518-advisor-acme-2-advisor-L4 took a prompt (H7)\n          callboard: H7 sent to codex-advisor-2\n          cbd518-advisor-acme-memory-advisor-L5 took a prompt (H8)\n          cbd518-advisor-acme-2-advisor-L4: agent-turn-complete hook reached the spool\n          callboard: H8 sent to codex-memory-maker\n  62. memory step\n  63. memory step\n  64. memory step\n          cbd518-advisor-acme-memory-advisor-L5: agent-turn-complete hook reached the spool\n  65. watcher pass\n        (while Callboard waits, pause 3) memory step\n          callboard: idea:I1: the advisor answered your question C2\n          cbd518-advisor-acme-memory-advisor-L5 took a prompt (H9)\n          callboard: H9 sent to codex-memory-maker"
+}
