@@ -4,7 +4,7 @@
 // starts is in test/e2e-task-create.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { basicInitiative, rows, setup, tempDir } from './helpers.ts';
 
 test('task add without --repo uses the initiative\'s repository, and is refused, saying why, when it has none or several', (t) => {

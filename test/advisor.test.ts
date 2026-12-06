@@ -10,7 +10,7 @@ import {
 } from '../src/core/advisor.ts';
 import { convergedPrompt, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, tempDir } from './helpers.ts';

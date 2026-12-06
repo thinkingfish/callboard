@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { advance, basicInitiative, clockNow, fakeGh, rows, seededPair, setup, type Env } from './helpers.ts';
 import { dueAfter, dueDate, parseCadence } from '../src/core/schedule.ts';
 

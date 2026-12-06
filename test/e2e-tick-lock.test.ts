@@ -4,7 +4,8 @@
 // much longer than a pass takes is reported, by a waiter and in attention.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, advance, agentDid, basicInitiative, clockNow, rows, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';

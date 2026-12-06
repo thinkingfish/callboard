@@ -13,7 +13,7 @@
 // the exchange in tmux end to end, with the fake harness.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { basicInitiative, fakeGh, rows, seededConverged, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';

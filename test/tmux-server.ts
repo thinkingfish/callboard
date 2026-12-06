@@ -22,7 +22,7 @@
 // of a claim, or acts on a server by its tag's name, does so under one lock
 // (holdingTag), so no two of them, in any processes, act on one claim at
 // once.
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';

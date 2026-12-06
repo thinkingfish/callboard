@@ -7,7 +7,7 @@
 // Callboard pushes it and opens its PR on the developer's approval.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentDid, fakeGh, rows, setup, waitFor, type Env } from './helpers.ts';

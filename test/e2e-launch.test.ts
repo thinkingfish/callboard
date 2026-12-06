@@ -1,7 +1,7 @@
 // Demos 1 and 4; walkthroughs 1, 15, 21, 22 and 23.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AUTHOR_STD, REVIEWER_STD, advance, agentDid, atPrompt, basicInitiative, openGate, rows, setup, waitFor, waitForScreen } from './helpers.ts';

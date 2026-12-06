@@ -9,7 +9,8 @@
 // --check. The console with sessions running is in test/e2e-console.test.ts.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { type IncomingHttpHeaders } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

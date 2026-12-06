@@ -3,7 +3,7 @@
 // test in test/migration.test.ts opens each one with the current openDb.
 // Run it again after a schema change merges:
 //   node test/fixtures/schemas/generate.ts origin/main
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../../../src/spawn.ts';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

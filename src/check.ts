@@ -17,7 +17,9 @@
 // (the engine reads records inside its pass). Each directory is opened once
 // (O_NOFOLLOW) and used through /proc/self/fd, so a link put in its place
 // after the check is not followed, by a read, a write, or a removal.
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
+import { withStdio } from './stdio.ts';
 import { closeSync, constants, createWriteStream, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -429,7 +431,8 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
       else fail(e);
     };
     // A quick run's runner measures the scope again, for its summary and its files: against the base this run was planned from.
-    const env = mapOut ? { ...process.env, CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { ...process.env, CALLBOARD_CHECK_BASE: o.quick.baseRef } : process.env;
+    // Its Node processes load src/stdio.ts first, so what they print reaches this pipe inside an agent's sandbox too.
+    const env = withStdio(mapOut ? { ...process.env, CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { ...process.env, CALLBOARD_CHECK_BASE: o.quick.baseRef } : process.env);
     const child = spawn('sh', ['-c', entry.command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'], env });
     const take = (chunk: Buffer) => {
       out.write(chunk);

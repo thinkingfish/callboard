@@ -2,7 +2,7 @@
 // records the outcome, ends the sessions it launched for the task by typing
 // /exit the way it delivers a prompt, and removes the worktrees it created
 // when that loses nothing. External sessions are never touched.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';

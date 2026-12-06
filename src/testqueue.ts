@@ -35,7 +35,7 @@
 // A session in a lane runs in a pid namespace and a /tmp of its own, so the
 // ticket's path is the lane's: the queue is read through the flock
 // process's /proc/<pid>/root.
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from './spawn.ts';
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir, loadavg, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';

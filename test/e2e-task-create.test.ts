@@ -3,7 +3,7 @@
 // test/cli-task-create.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { join } from 'node:path';
 import { basicInitiative, rows, setup } from './helpers.ts';
 

@@ -7,7 +7,7 @@
 // at most once, and a handoff that was sent stays sent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';

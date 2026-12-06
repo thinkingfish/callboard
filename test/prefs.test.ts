@@ -6,7 +6,7 @@ import { PREF_KEYS, prefKey, renderPrefs, resolvePrefs, type PrefRow } from '../
 import { briefing, type TaskCtx } from '../src/core/prompts.ts';
 import { openDb, now } from '../src/db.ts';
 import { maxRoundsCommand, prefsFor, prefsForTask, roundCapFor, roundCapSource, setPref, shellWord, unsetPref } from '../src/prefs.ts';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../src/spawn.ts';
 import { prefsReceived } from '../src/engine.ts';
 import { all, q, run } from '../src/store.ts';
 

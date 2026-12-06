@@ -15,7 +15,7 @@
 // rules), or closes the input with the reason. It never edits docs itself.
 // Once its turn ends after the decision, its notes are in: the session ends,
 // and the next input starts a fresh one.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DB, logEvent, now, tx } from './db.ts';

@@ -4,7 +4,7 @@
 // process; and a call that cannot start leaves the process as it was.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../src/spawn.ts';
 import { readdirSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, setup } from './helpers.ts';

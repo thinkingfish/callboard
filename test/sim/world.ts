@@ -3,7 +3,7 @@
 // scripted gh, the virtual clock, the simulated runtime, its sessions'
 // actors, and the developer. Callboard itself is the real code, called in
 // this process: the engine's tick, and the CLI's commands through main().
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../../src/spawn.ts';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

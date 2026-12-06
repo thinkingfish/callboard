@@ -3,7 +3,7 @@
 // add an entry merge without a conflict.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { journalCommand, journalTable, parseEntry, readJournal } from '../src/journal.ts';

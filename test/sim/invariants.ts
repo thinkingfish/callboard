@@ -16,7 +16,7 @@ import { all, one, q, type HandoffRow } from '../../src/store.ts';
 import { spoolDir } from '../../src/paths.ts';
 import { roundCapFor } from '../../src/prefs.ts';
 import { readSpool } from '../../src/spool.ts';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../../src/spawn.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Actor } from './harness.ts';

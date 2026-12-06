@@ -24,7 +24,7 @@
 // memory-maker runs while proposals wait, settles them in order (applied by
 // a change that cites them, or declined), and ends when none wait.
 // docs/journal/2026-12-01-memory-maker.md
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';

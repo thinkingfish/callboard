@@ -3,7 +3,8 @@
 // an item as notified before it starts the command, so a restarted watcher
 // never pushes it twice, and starts the command in a detached runner, so a
 // slow or failing command never holds up or breaks the pass.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { spawnSync } from './spawn.ts';
 import { join } from 'node:path';
 import { type DB, getSetting, logEvent, now, openDb, setSetting, tx } from './db.ts';
 import { dbPath } from './paths.ts';

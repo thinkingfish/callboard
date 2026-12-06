@@ -7,7 +7,7 @@
 // hold one back (task add --hold, task hold), and a held task is not [ready]
 // until released. A delegate with the ready kind plans and starts a [ready]
 // task; Callboard never starts one by itself.
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from './spawn.ts';
 import { type DB, logEvent, now } from './db.ts';
 import { type TaskRow, all, one, q, run } from './store.ts';
 import { mergedDecision } from './core/merged.ts';

@@ -8,7 +8,7 @@
 // test/scope.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { cpSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -16,7 +16,7 @@ import { basicInitiative, ROOT, setup, tempDir } from './helpers.ts';
 import { inherited, quick, summary, testDir } from './runner-helpers.ts';
 import { commonGitDir, readChecks, readCoverageMap } from '../src/check.ts';
 import { needCommand } from '../src/core/check.ts';
-import { mergeCheck, needView, standingWith } from '../src/scope.ts';
+import { mergeCheck, needView, scopeFor, standingWith } from '../src/scope.ts';
 
 /** A declaration like this repository's, for a small project. */
 const DECL = {
@@ -228,4 +228,22 @@ test('the Check line\'s command for a PR measures what the line does: from the b
   const ran = e.cbRaw({}, 'check', '--task', task, ...command!.split(' '), '--as', 'lead');
   assert.equal(ran.status, 0, ran.out);
   assert.match(ran.out, /quick ran: test\/e2e-two\.test\.ts\n/);
+});
+
+test('a node_modules symlink is no change: a worktree that links it and changes only docs needs the quick check (I198)', (t) => {
+  // This repository's own .gitignore and declaration, in a checkout that links another checkout's node_modules, as the lead's verify worktrees do.
+  const dir = tempDir(t);
+  const modules = tempDir(t);
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 't@example.invalid');
+  git(dir, 'config', 'user.name', 'T');
+  commit(dir, { '.gitignore': readFileSync(join(ROOT, '.gitignore'), 'utf8'), 'check-scope.json': readFileSync(join(ROOT, 'check-scope.json'), 'utf8'), 'docs/notes.md': 'notes\n' }, 'init');
+  git(dir, 'checkout', '-qb', 'feat');
+  symlinkSync(modules, join(dir, 'node_modules'));
+  writeFileSync(join(dir, 'docs', 'notes.md'), 'more notes\n');
+  const r = scopeFor(dir, null, 'main');
+  assert.equal(r.kind, 'scoped');
+  if (r.kind !== 'scoped') return;
+  assert.deepEqual(r.scope.reasons.map((x) => x.path), ['docs/notes.md']);
+  assert.deepEqual(r.scope.need, { kind: 'quick', e2e: [] });
 });
