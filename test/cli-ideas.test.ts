@@ -5,10 +5,9 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
-import { request } from 'node:http';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, basicInitiative, rows, setup, waitFor, type Env } from './helpers.ts';
+import { ROOT, basicInitiative, consoleRequest, rows, setup, waitFor, type Env } from './helpers.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -227,7 +226,7 @@ function http(c: Console, method: string, path: string, body?: unknown): Promise
   const data = body === undefined ? undefined : JSON.stringify(body);
   const headers: Record<string, string> = { Host: `127.0.0.1:${c.port}`, 'X-Callboard-Token': c.token, ...(data ? { 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${c.port}` } : {}) };
   return new Promise((ok, fail) => {
-    const req = request({ host: '127.0.0.1', port: c.port, method, path, headers }, (res) => {
+    const req = consoleRequest(c.port, { method, path, headers }, (res) => {
       let text = '';
       res.on('data', (d) => (text += d));
       res.on('end', () => ok({ status: res.statusCode!, json: JSON.parse(text) as Record<string, unknown> }));

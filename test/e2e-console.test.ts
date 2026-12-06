@@ -8,9 +8,9 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
-import { request, type IncomingHttpHeaders } from 'node:http';
+import { type IncomingHttpHeaders } from 'node:http';
 import { join } from 'node:path';
-import { AUTHOR_STD, ROOT, agentDid, basicInitiative, killServer, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
+import { AUTHOR_STD, ROOT, agentDid, basicInitiative, consoleRequest, killServer, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -55,7 +55,7 @@ function http(c: Console, method: string, path: string, o: { headers?: Record<st
   const data = o.body === undefined ? undefined : JSON.stringify(o.body);
   if (data !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
   return new Promise((ok, fail) => {
-    const req = request({ host: '127.0.0.1', port: c.port, method, path, headers }, (res) => {
+    const req = consoleRequest(c.port, { method, path, headers }, (res) => {
       let body = '';
       res.on('data', (d) => (body += d));
       res.on('end', () => ok({ status: res.statusCode!, headers: res.headers, body }));
@@ -72,7 +72,7 @@ const action = (c: Console, cmd: string, args: string[]) =>
 function subscribe(c: Console): { boards: Board[]; until: (pred: (b: Board) => boolean, what: string) => Promise<Board>; close: () => void } {
   const boards: Board[] = [];
   let buf = '';
-  const req = request({ host: '127.0.0.1', port: c.port, path: `/events?token=${c.token}` }, (res) => {
+  const req = consoleRequest(c.port, { path: `/events?token=${c.token}` }, (res) => {
     assert.equal(res.statusCode, 200);
     assert.match(String(res.headers['content-type']), /text\/event-stream/);
     res.setEncoding('utf8');

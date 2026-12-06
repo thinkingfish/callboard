@@ -1,21 +1,22 @@
 // callboard console's server, with no session running: the token, Host, and
-// Origin rules; a board build that does not finish, which holds up no
-// request; GET /api/board alone; the --workspace filter; delegated items, the
-// relays of shadow mode, the approval dialog's diff, the new-task form, the
-// repositories view, and the advisor beside what you read; watch --console,
-// and a restarted console's URL. No browser: the endpoints are tested over
-// HTTP, and the page's script with node --check. The console with sessions
-// running is in test/e2e-console.test.ts.
+// Origin rules; a request made after the test's own process held its event
+// loop past the console's keep-alive window; a board build that does not
+// finish, which holds up no request; GET /api/board alone; the --workspace
+// filter; delegated items, the relays of shadow mode, the approval dialog's
+// diff, the new-task form, the repositories view, and the advisor beside
+// what you read; watch --console, and a restarted console's URL. No browser:
+// the endpoints are tested over HTTP, and the page's script with node
+// --check. The console with sessions running is in test/e2e-console.test.ts.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { execFileSync } from '../src/spawn.ts';
-import { request, type IncomingHttpHeaders } from 'node:http';
+import { type IncomingHttpHeaders } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WORKER_GATE } from '../src/consoleworker.ts';
-import { AUTHOR_STD, ROOT, advance, basicInitiative, fakeGh, rows, setup, waitFor, type Env } from './helpers.ts';
+import { AUTHOR_STD, ROOT, advance, basicInitiative, consoleRequest, fakeGh, rows, setup, waitFor, type Env } from './helpers.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -65,7 +66,7 @@ function http(c: Console, method: string, path: string, o: { headers?: Record<st
   const data = o.body === undefined ? undefined : JSON.stringify(o.body);
   if (data !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
   return new Promise((ok, fail) => {
-    const req = request({ host: '127.0.0.1', port: c.port, method, path, headers }, (res) => {
+    const req = consoleRequest(c.port, { method, path, headers }, (res) => {
       let body = '';
       res.on('data', (d) => (body += d));
       res.on('end', () => ok({ status: res.statusCode!, headers: res.headers, body }));
@@ -91,7 +92,7 @@ function subscribe(c: Console): { boards: Board[]; states: BoardState[]; until: 
   const boards: Board[] = [];
   const states: BoardState[] = [];
   let buf = '';
-  const req = request({ host: '127.0.0.1', port: c.port, path: `/events?token=${c.token}` }, (res) => {
+  const req = consoleRequest(c.port, { path: `/events?token=${c.token}` }, (res) => {
     assert.equal(res.statusCode, 200);
     assert.match(String(res.headers['content-type']), /text\/event-stream/);
     res.setEncoding('utf8');
@@ -189,6 +190,18 @@ test('every request needs the token and this host; a state change from a foreign
   // The console reads; it never takes the tick lock, so a tick runs beside it.
   assert.equal(existsSync(join(e.home, 'tick.lock')), false);
   tick(e);
+});
+
+test("a request made after the test's own process was held past the console's keep-alive window gets its answer, not a reset connection", async (t) => {
+  // A test runs `callboard tick` and its kin in its own process: on a busy
+  // machine one can hold the event loop for longer than the console keeps
+  // an idle connection open (Node's 5 s keepAliveTimeout, plus its 1 s
+  // buffer). Held here on purpose, without using the CPU.
+  const e = setup(t);
+  const c = await startConsole(e, 'console');
+  assert.equal((await http(c, 'GET', '/api/health')).status, 200);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7_000);
+  assert.equal((await http(c, 'GET', '/api/health')).status, 200);
 });
 
 /** The process's children that exited and were not reaped: what an event loop that never runs leaves behind. */

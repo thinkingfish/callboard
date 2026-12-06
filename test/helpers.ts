@@ -6,6 +6,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { once } from 'node:events';
+import { type ClientRequest, type IncomingMessage, type RequestOptions, request } from 'node:http';
 import { after, beforeEach } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -909,6 +910,18 @@ export const atPrompt = (s: string): boolean => s.trimEnd().endsWith('\n❯') &&
 /** The visible text of a tmux session of this test, without colours. */
 export function screen(e: Env, ref: string): string {
   return timed('tmux', () => spawnSync('tmux', [...(e.server ? ['-L', e.server] : []), 'capture-pane', '-p', '-t', `=${ref}:`], { encoding: 'utf8' }).stdout ?? '');
+}
+
+/**
+ * An HTTP request to a test's console on 127.0.0.1, on a connection of its
+ * own. Node's global agent keeps a connection open between requests, and a
+ * test can hold its event loop (an in-process `callboard tick`, slow on a
+ * busy machine) for longer than the console keeps an idle connection: the
+ * next request would then go out on a connection the console has closed,
+ * and fail with "socket hang up" before the console sees it.
+ */
+export function consoleRequest(port: number, o: RequestOptions, onResponse?: (res: IncomingMessage) => void): ClientRequest {
+  return request({ host: '127.0.0.1', port, ...o, agent: false }, onResponse);
 }
 
 /** Waits until a session's screen matches, and returns that screen; a wait that runs out shows the last one. */
