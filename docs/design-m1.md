@@ -209,11 +209,18 @@ decisions.
   end-to-end tier writes the functions that ran (V8's binary function
   coverage, through the inspector, after each stretch of work and at exit;
   it installs no signal handler, which would change how a session dies),
-  and `test/coverage.ts` merges them. A marker says whether a process has
-  run code since its last write; a process a signal ends with the marker
-  there makes its test file incomplete, run for every mapped change,
-  unless the work began after its test's body ended. So does a test file
-  whose own process wrote nothing. A test the change deletes is not run.
+  and `test/coverage.ts` merges them. Each process keeps a marker whose
+  state says whether it has run code since its last write: idle, or work
+  begun in the test's body, or work begun once its teardown began. The
+  merger reads the state a process left when a signal ended it. Body work
+  makes its test file incomplete, run for every mapped change. Idle and
+  teardown work leave the file complete, and so does a marker removed at
+  exit. A test file whose own process wrote nothing is incomplete too. So that a session the test or Callboard
+  ends does not do that, the fake agent sends its hooks and runs its
+  commands without blocking, detached so they finish, and on its
+  terminal's hangup exits without acting again. A test stops a watcher in
+  its cleanup, not at the end of its body. A test the change deletes is
+  not run.
   The map is kept under `.git/callboard-checks/coverage/` by a
   fingerprint of every file the declaration does not class `quick`, and
   used only for a merge base with the same fingerprint. A change runs the

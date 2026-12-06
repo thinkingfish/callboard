@@ -9,12 +9,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, tempDir, waitFor } from './helpers.ts';
-import { markTeardown, mergeCoverage } from './coverage.ts';
+import { markTeardown, mergeCoverage, teardownName } from './coverage.ts';
 import { withStdio } from '../src/stdio.ts';
+import { bwrapStatus } from '../src/lanes.ts';
+
+const bw = bwrapStatus();
+const noBwrap = 'problem' in bw ? `bubblewrap cannot run here: ${bw.problem}` : false;
 
 const WORK = 'test/fixtures/coverage/work.ts';
 const PRELOAD = pathToFileURL(join(ROOT, 'test', 'coverage-preload.ts')).href;
@@ -34,11 +38,26 @@ async function work(dir: string, file: string | null, end: 'exit' | 'idle' | 'bu
   const exited = once(child, 'exit') as Promise<[number | null, string | null]>;
   if (end !== 'exit') {
     await once(child.stdout!, 'data');
-    if (end === 'idle') await waitFor('the process to write all it ran', () => !existsSync(join(dir, `${child.pid}-0.dirty`)));
+    if (end === 'idle') await waitFor('the process to write all it ran', () => markerOf(dir, child.pid!) === null);
     child.kill('SIGTERM');
   }
   const [code, signal] = await exited;
   return { code, signal };
+}
+
+/** The file of a process, named <pid>-<thread>-<token>, with this extension. */
+function fileOf(dir: string, pid: number, ext: string): string | null {
+  const n = readdirSync(dir).find((f) => f.startsWith(`${pid}-0-`) && f.endsWith(ext));
+  return n ? join(dir, n) : null;
+}
+
+/** Whether a marker says its process has work it has not written. */
+const unwritten = (path: string) => !readFileSync(path, 'utf8').startsWith('idle\n');
+
+/** The marker of a process, while it says the process has unwritten work. */
+function markerOf(dir: string, pid: number): string | null {
+  const m = fileOf(dir, pid, '.dirty');
+  return m && unwritten(m) ? m : null;
 }
 
 /** Marks a test file's own process as having written a finished dump. */
@@ -55,7 +74,7 @@ test('each process writes the functions that ran for its test file; one a signal
   assert.deepEqual(await work(dir, null, 'exit'), { code: 0, signal: null });
   const dumps = readdirSync(dir).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(readFileSync(join(dir, n), 'utf8')) as { file: string; done: boolean });
   assert.deepEqual(dumps.map((d) => [d.file, d.done]).sort(), [[tests[0], true], [tests[1], false], [tests[2], false]], 'a process for no test file writes nothing');
-  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.dirty')).length, 1, 'only the process ended mid-work left its marker');
+  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.dirty') && unwritten(join(dir, n))).length, 1, 'only the process ended mid-work left its marker saying so');
   tests.forEach((f, i) => root(dir, f, 900 + i));
 
   const map = mergeCoverage(dir, tests);
@@ -129,8 +148,138 @@ test('the teardown mark waits for work its home began in the body; work begun af
   await once(late.stdout!, 'data');
   late.kill('SIGTERM');
   await once(late, 'exit');
-  assert.match(readFileSync(join(dir, `${late.pid}-0.dirty`), 'utf8'), /^teardown\n\/h\/two\n$/);
+  assert.match(readFileSync(markerOf(dir, late.pid!)!, 'utf8'), /^teardown\n\/h\/two\n *$/);
 
   const map = mergeCoverage(dir, tests);
   assert.deepEqual({ incomplete: map.incomplete, cut: map.cut }, { incomplete: [tests[0]], cut: [tests[1]] });
 });
+
+test('processes with the same pid in two pid namespaces, as in two lanes, each keep their own dump', { skip: noBwrap }, async (t) => {
+  const dir = tempDir(t);
+  const env: NodeJS.ProcessEnv = withStdio({ ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}`, CALLBOARD_TEST_COVERAGE_FILE: 'test/e2e-a.test.ts' });
+  delete env['NODE_TEST_CONTEXT'];
+  // Each its own pid namespace, so each process has the same pid, 2.
+  const run = () => {
+    const p = spawn((bw as { path: string }).path, ['--unshare-pid', '--dev-bind', '/', '/', process.execPath, '--disable-warning=ExperimentalWarning', join(ROOT, WORK)], { env, stdio: 'ignore' });
+    return once(p, 'exit') as Promise<[number | null, string | null]>;
+  };
+  assert.deepEqual(await Promise.all([run(), run()]), [[0, null], [0, null]]);
+  const dumps = readdirSync(dir).filter((n) => n.endsWith('.json'));
+  assert.equal(new Set(dumps.map((n) => n.split('-')[0])).size, 1, `the two had the same pid: ${dumps.join(', ')}`);
+  assert.deepEqual(dumps.map((n) => (JSON.parse(readFileSync(join(dir, n), 'utf8')) as { done: boolean }).done), [true, true], 'both dumps are there, each written at exit');
+});
+
+test('a process whose coverage directory is gone stops recording, and exits once its work is done', async (t) => {
+  const dir = join(tempDir(t), 'coverage');
+  mkdirSync(dir);
+  const gate = join(dir, '..', 'go');
+  const p = await started(dir, 'test/e2e-a.test.ts', '/h/one', ['after', gate]);
+  const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
+  rmSync(dir, { recursive: true });
+  writeFileSync(gate, '');
+  // It used to schedule its write again after each one that failed, so it never ran out of work and never exited.
+  let timer: NodeJS.Timeout | undefined;
+  const ended = await Promise.race([exited, new Promise<null>((r) => (timer = setTimeout(() => r(null), 15_000)))]);
+  clearTimeout(timer);
+  if (ended === null) p.kill('SIGKILL');
+  assert.deepEqual(ended, [0, null]);
+});
+
+test('a process whose write fails writes no more until exit, then writes all it ran; ended by a signal first, its file is incomplete', async (t) => {
+  const dir = join(tempDir(t), 'coverage');
+  mkdirSync(dir);
+  const tests = ['test/e2e-a.test.ts', 'test/e2e-b.test.ts'];
+  tests.forEach((f, i) => root(dir, f, 900 + i));
+  const gate = join(dir, '..', 'go');
+  /** Starts the fixture, makes its dump's writes fail until a write of new work has failed, and lets them work again. */
+  const failOnce = async (file: string, step: string) => {
+    const p = await started(dir, file, '/h/one', ['after', gate, step]);
+    const out = readLines(p);
+    t.after(() => p.kill('SIGKILL'));
+    const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
+    // From a clean dump: its marker says idle, so the next callback has to mark while writes fail.
+    await waitFor('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
+    // The temp paths a write goes through, the dump's and the marker's, taken by directories: a write by path fails,
+    // as in a directory that refuses new files, whatever the process's privileges (a chmod of the directory would not
+    // stop one running as root). Only a marker kept open can still be set.
+    const name = fileOf(dir, p.pid!, '.json')!.slice(0, -'.json'.length);
+    const blocked = [`${name}.json.tmp`, `${name}.dirty.tmp`];
+    for (const b of blocked) mkdirSync(b);
+    try {
+      // Something new runs, so its write is tried (a write of nothing new is skipped), in an immediate after that
+      // callback, so before the next tick's.
+      writeFileSync(step, '');
+      await out('stepped');
+      await out('tick');
+      await out('tick');
+    } finally {
+      for (const b of blocked) rmSync(b, { recursive: true });
+    }
+    return { p, exited };
+  };
+  const first = await failOnce(tests[0]!, join(dir, '..', 'step-a'));
+  const killed = await failOnce(tests[1]!, join(dir, '..', 'step-b'));
+  // A write that failed lost what ran since the last one: a signal now leaves the file incomplete, though idle.
+  killed.p.kill('SIGKILL');
+  assert.deepEqual(await killed.exited, [null, 'SIGKILL']);
+  assert.ok(markerOf(dir, killed.p.pid!), 'its marker says it has unwritten work');
+  // One that exits writes all it ran, late() included, which it ran once writes worked again.
+  writeFileSync(gate, '');
+  assert.deepEqual(await first.exited, [0, null]);
+  assert.equal(fileOf(dir, first.p.pid!, '.dirty'), null, 'its marker is gone');
+
+  const map = mergeCoverage(dir, tests);
+  assert.deepEqual({ incomplete: map.incomplete, cut: map.cut }, { incomplete: [tests[1]], cut: [] });
+  const text = readFileSync(join(ROOT, WORK), 'utf8');
+  const late = map.files[WORK]?.find((f) => text.slice(f[0], f[1]).startsWith('function late'));
+  assert.deepEqual(late?.[2], [0], 'the write at exit holds late()');
+});
+
+test('a write that fails keeps the marker as it was: work begun in the body still counts against the file, though teardown began since', async (t) => {
+  const dir = tempDir(t);
+  const file = 'test/e2e-a.test.ts';
+  root(dir, file, 900);
+  const gate = join(dir, 'gate');
+  const go = join(dir, 'go');
+  const p = await started(dir, file, '/h/one', ['hold', gate, go]);
+  t.after(() => p.kill('SIGKILL'));
+  await waitFor('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
+  const out = readLines(p);
+  writeFileSync(gate, '');
+  await out('working');
+  const marker = markerOf(dir, p.pid!);
+  assert.match(readFileSync(marker!, 'utf8'), /^body\n/);
+  // Teardown begins while that work runs, and the dump's next write fails: its temp path is taken.
+  writeFileSync(join(dir, teardownName('/h/one')), '');
+  mkdirSync(`${fileOf(dir, p.pid!, '.json')!}.tmp`);
+  writeFileSync(go, '');
+  await out('done');
+  p.kill('SIGKILL');
+  await once(p, 'exit');
+  assert.match(readFileSync(marker!, 'utf8'), /^body\n/, 'the work began in the body');
+  assert.deepEqual(mergeCoverage(dir, [file]).incomplete, [file]);
+});
+
+/** Resolves, each time it is called, once the process has printed that line since the last. */
+function readLines(p: ChildProcess): (line: string) => Promise<void> {
+  const seen: string[] = [];
+  let rest = '';
+  let waiter: (() => void) | null = null;
+  p.stdout!.on('data', (chunk: Buffer) => {
+    const lines = (rest + chunk.toString()).split('\n');
+    rest = lines.pop()!;
+    seen.push(...lines);
+    waiter?.();
+  });
+  return (line) => new Promise((resolve) => {
+    const look = () => {
+      const i = seen.indexOf(line);
+      if (i < 0) return;
+      seen.splice(0, i + 1);
+      waiter = null;
+      resolve();
+    };
+    waiter = look;
+    look();
+  });
+}

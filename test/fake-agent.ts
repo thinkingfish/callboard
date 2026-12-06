@@ -56,9 +56,10 @@
 // <task-notification> when a background command finishes: it emits
 // UserPromptSubmit with that text and matches no rule.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { spawnSync, execFileSync } from '../src/spawn.ts';
+import { spawnSync } from '../src/spawn.ts';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { isatty } from 'node:tty';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { briefingFileOf } from '../src/core/prompts.ts';
@@ -73,6 +74,30 @@ const initial = a.positionals.join(' ');
 const briefingPath = briefingFileOf(initial);
 const briefing = briefingPath ? `${initial}\n${readFileSync(briefingPath, 'utf8')}` : initial;
 const bin = resolve(import.meta.dirname, '..', 'bin', 'callboard');
+
+/**
+ * When tmux ends the session (Callboard kills it, or a test's cleanup kills
+ * the server), the terminal hangs up and the agent gets SIGHUP. It exits
+ * then, through exit, rather than being killed by the signal wherever it
+ * was: a process killed in the middle of its work leaves its test file's
+ * coverage incomplete (test/coverage.ts). A handler runs only once the
+ * callback in progress ends, so a timer or input already due could make the
+ * agent act after its session ended (an earlier signal handler, in the
+ * coverage preload, let a restarted session answer a question its restart
+ * was meant to take away). So before each step, a mark, a hook, a command,
+ * or a draw, the agent looks at its terminal, which reads as no terminal
+ * from the moment it hangs up, and exits instead of acting.
+ *
+ * In a lane there is no handler: the hangup also ends the lane's process 1,
+ * and with it the kernel kills every process of the lane's pid namespace, so
+ * the handler, itself a callback, would be cut off before it exits. An idle
+ * agent killed at once has nothing unwritten.
+ */
+const onTty = isatty(0);
+function exitIfHungUp(): void {
+  if (onTty && !isatty(0)) process.exit(0);
+}
+if (!process.env['CALLBOARD_LANE']) process.on('SIGHUP', () => process.exit(0));
 
 const profile = process.env['FAKE_PROFILE'];
 if (!profile || !existsSync(profile)) {
@@ -145,6 +170,7 @@ mkdirSync(dirname(events), { recursive: true });
  * (below), not die on a marker and leave a dead pane.
  */
 function mark(event: string, detail = ''): void {
+  exitIfHungUp();
   try {
     appendFileSync(events, `${Date.now()}\t${event}\t${detail.replace(/[\t\n]+/g, ' ')}\n`);
   } catch {
@@ -161,35 +187,91 @@ let branch = '';
 /**
  * Commands started in the background: ended when the fake agent exits. When
  * tmux ends the session instead, they share its process group and get the
- * same hangup. No signal handler here: the fake agent must die at once, as
- * before, or a hook it is still sending could write into a test's
- * directory after the test removed it.
+ * same hangup.
  */
 const backgroundKids: ChildProcess[] = [];
 process.on('exit', () => {
   for (const k of backgroundKids) k.kill();
 });
 
+/** Whether input is read yet: from once the agent has started (the end of this file). */
+let listening = false;
+
+/**
+ * Runs work, which sends hook events, with input left unread until it is
+ * done: a key that arrives meanwhile is read after the screen and markers
+ * work leaves, as it was when a hook blocked the agent.
+ */
+async function holdingInput<T>(work: () => Promise<T>): Promise<T> {
+  if (!listening) return work();
+  process.stdin.pause();
+  try {
+    return await work();
+  } finally {
+    process.stdin.resume();
+  }
+}
+
 /** Hook events waiting for <role>.hooks-held to go, oldest first. */
 const heldHooks: string[] = [];
+/** Polls for <role>.hooks-held to go, only while hook events wait for it: an idle agent runs no timer it does not need. */
+let heldPoll: NodeJS.Timeout | null = null;
+/** The last hook event sent: the next one starts once its process has exited, so they reach Callboard in order. */
+let lastHook: Promise<void> = Promise.resolve();
 
-function sendHook(input: string): void {
-  spawnSync(bin, ['hook', 'fake', '--launch', launch], { input, stdio: ['pipe', 'ignore', 'ignore'] });
+/**
+ * Sends a hook event, as a harness runs its hook command, and resolves once
+ * the command has exited. It does not block: while the command runs, the
+ * agent waits on its event loop, idle, as a process with nothing to do. And
+ * the command runs detached, in a session of its own, so a session that
+ * ends while it runs (Callboard kills the tmux session, which hangs up on
+ * the pane's process group) lets it finish: an event already sent is
+ * recorded, as a real hook that got that far would be. The cleanup of a
+ * test waits for every process of its home, so none outlives the test.
+ * The coverage map (test/coverage.ts) needs both: a process killed in the
+ * middle of its work, or in its start-up, leaves its test file's coverage
+ * incomplete, and the agent used to be killed in the middle of a hook,
+ * blocked in spawnSync, with the hook in its start-up.
+ */
+function sendHook(input: string): Promise<void> {
+  const send = () => new Promise<void>((done) => {
+    exitIfHungUp();
+    const child = spawn(bin, ['hook', 'fake', '--launch', launch], { stdio: ['pipe', 'ignore', 'ignore'], detached: true });
+    child.on('error', () => done());
+    child.on('close', () => done());
+    child.stdin!.on('error', () => { /* the hook exited without reading it */ });
+    child.stdin!.end(input);
+  });
+  lastHook = lastHook.then(send);
+  return lastHook;
 }
 
 function flushHooks(): void {
-  while (heldHooks.length && !existsSync(roleFile('hooks-held'))) sendHook(heldHooks.shift()!);
+  while (heldHooks.length && !existsSync(roleFile('hooks-held'))) void sendHook(heldHooks.shift()!);
+  if (!heldHooks.length && heldPoll) {
+    clearInterval(heldPoll);
+    heldPoll = null;
+  }
 }
 
-function hook(event: string, extra: Record<string, unknown> = {}): void {
-  if (drop.has(event)) return;
+/**
+ * Sends a hook event, unless <role>.drop names it. Resolves once it has been
+ * sent; a held one resolves at once, and goes when the hold does.
+ */
+function hook(event: string, extra: Record<string, unknown> = {}): Promise<void> {
+  if (drop.has(event)) return Promise.resolve();
   const input = JSON.stringify({ hook_event_name: event, session_id: sessionId, transcript_path: transcript, ...extra });
-  if (heldHooks.length || existsSync(roleFile('hooks-held'))) heldHooks.push(input);
-  else sendHook(input);
+  if (heldHooks.length || existsSync(roleFile('hooks-held'))) {
+    heldHooks.push(input);
+    heldPoll ??= setInterval(flushHooks, 100);
+    heldPoll.unref();
+    return Promise.resolve();
+  }
+  return sendHook(input);
 }
-setInterval(flushHooks, 100).unref();
 
 function draw(status: string): void {
+  exitIfHungUp();
   process.stdout.write(`\x1b[?2004h\x1b[2J\x1b[H fake-agent (${agentName || 'unnamed'}) session ${sessionId}\n`);
   for (const l of log.slice(-30)) process.stdout.write(`${l}\n`);
   process.stdout.write(`\n${status}\n`);
@@ -199,8 +281,30 @@ const log: string[] = [];
 let busy = false;
 let waitingPermission: (() => void) | null = null;
 
-function sh(cmd: string, args: string[], input?: string): string {
-  return execFileSync(cmd, args, { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] }).trim();
+/**
+ * Runs a command of the agent's turn (git, callboard) and resolves with its
+ * output, trimmed; rejects as execFileSync throws when it fails. Like a hook
+ * (sendHook), it does not block the agent, and it runs detached, so a session
+ * that ends while it runs lets it finish rather than killing it part done.
+ */
+function sh(cmd: string, args: string[], input?: string): Promise<string> {
+  return new Promise((done, fail) => {
+    exitIfHungUp();
+    const child = spawn(cmd, args, { stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], detached: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout!.setEncoding('utf8').on('data', (d: string) => (stdout += d));
+    child.stderr!.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+    child.on('error', fail);
+    child.on('close', (status, signal) => {
+      if (status === 0) done(stdout.trim());
+      else fail(new Error(`Command failed: ${[cmd, ...args].join(' ')}${signal ? ` (${signal})` : ''}\n${stderr}`));
+    });
+    if (input !== undefined) {
+      child.stdin!.on('error', () => { /* it exited without reading its input */ });
+      child.stdin!.end(input);
+    }
+  });
 }
 
 function sub(s: string, round: number | null, prompt = ''): string {
@@ -236,36 +340,37 @@ function itemWords(prompt: string): string {
 async function act(rule: Rule, prompt: string): Promise<void> {
   const replyRound = Number(/round (\d+)/.exec(prompt)?.[1] ?? 0) || null;
   for (const x of rule.do) {
+    exitIfHungUp();
     if ('note' in x) {
       const args = ['review-note', '--as', agentName, '--role', x.note.role, '--branch', branch, '-m', sub(x.note.body, replyRound)];
       if (x.note.verdict) args.push('--verdict', x.note.verdict);
       if (x.note.role === 'author') args.push('--replies-to', String(x.note.repliesTo ?? replyRound ?? 1));
-      const out = sh('git', args);
+      const out = await sh('git', args);
       log.push(`$ git review-note ... → ${out}`);
       mark('round', `${x.note.role} ${Number(/(\d{3})-[^/\s]*\.md/.exec(out)?.[1] ?? 0) || '?'}${x.note.verdict ? ` ${x.note.verdict}` : ''}`);
     } else if ('commit' in x) {
       mkdirSync(dirname(resolve(sub(x.commit.file, replyRound))), { recursive: true });
       writeFileSync(sub(x.commit.file, replyRound), sub(x.commit.text, replyRound));
-      sh('git', ['add', sub(x.commit.file, replyRound)]);
-      sh('git', ['commit', '-qm', x.commit.message]);
-      const head = sh('git', ['rev-parse', '--short', 'HEAD']);
+      await sh('git', ['add', sub(x.commit.file, replyRound)]);
+      await sh('git', ['commit', '-qm', x.commit.message]);
+      const head = await sh('git', ['rev-parse', '--short', 'HEAD']);
       log.push(`$ git commit → ${head}`);
       mark('committed', head);
     } else if ('submit' in x) {
       // Without a revision, the full SHA of HEAD, as most authors pass it.
-      const rev = x.submit.revision ?? sh('git', ['rev-parse', 'HEAD']);
+      const rev = x.submit.revision ?? (await sh('git', ['rev-parse', 'HEAD']));
       const args = ['submit', '--task', taskId, '--revision', rev, ...x.submit.inputs.flatMap((i) => ['--input', i])];
       if (x.submit.note) args.push('--note', x.submit.note);
       if (x.submit.rebaseOf) args.push('--rebase-of', sub(x.submit.rebaseOf, replyRound, prompt));
-      log.push(`$ callboard submit → ${sh(bin, args)}`);
+      log.push(`$ callboard submit → ${await sh(bin, args)}`);
       mark('submitted', rev);
     } else if ('ask' in x) {
-      log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, x.ask])}`);
+      log.push(`$ callboard ask → ${await sh(bin, ['ask', '--task', taskId, x.ask])}`);
       mark('asked', x.ask);
     } else if ('askDoc' in x) {
       // Asks with a document (a PR body), written to the file first.
       writeFileSync(x.askDoc.file, x.askDoc.text);
-      log.push(`$ callboard ask --kind pr-body → ${sh(bin, ['ask', '--task', taskId, '--kind', 'pr-body', '--title', x.askDoc.title ?? `Change ${branch}`, '--file', x.askDoc.file, x.askDoc.question]).split('.')[0]}`);
+      log.push(`$ callboard ask --kind pr-body → ${(await sh(bin, ['ask', '--task', taskId, '--kind', 'pr-body', '--title', x.askDoc.title ?? `Change ${branch}`, '--file', x.askDoc.file, x.askDoc.question])).split('.')[0]}`);
     } else if ('quote' in x) {
       // Shows the prompt's first line that matches, so a test can read it on the screen.
       log.push(`● ${prompt.split('\n').find((l) => new RegExp(x.quote).test(l)) ?? `(no line matches ${x.quote})`}`);
@@ -278,26 +383,26 @@ async function act(rule: Rule, prompt: string): Promise<void> {
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, `## Summary\n\nThe change on ${branch}.\n`);
       }
-      log.push(`$ callboard ask → ${sh(bin, ['ask', '--task', taskId, ...(kind && file ? ['--kind', kind, '--title', `Change ${branch}`, '--file', file] : []), q!])}`);
+      log.push(`$ callboard ask → ${await sh(bin, ['ask', '--task', taskId, ...(kind && file ? ['--kind', kind, '--title', `Change ${branch}`, '--file', file] : []), q!])}`);
     } else if ('pr' in x) {
-      log.push(`$ callboard pr → ${sh(bin, ['pr', '--task', taskId, '--url', sub(x.pr, replyRound)])}`);
+      log.push(`$ callboard pr → ${await sh(bin, ['pr', '--task', taskId, '--url', sub(x.pr, replyRound)])}`);
     } else if ('push' in x) {
       // Stands in for git push: the remote-tracking ref moves, as a real push moves it.
-      sh('git', ['update-ref', `refs/remotes/origin/${branch}`, 'HEAD']);
-      log.push(`$ git push → origin/${branch} at ${sh('git', ['rev-parse', '--short', 'HEAD'])}`);
+      await sh('git', ['update-ref', `refs/remotes/origin/${branch}`, 'HEAD']);
+      log.push(`$ git push → origin/${branch} at ${await sh('git', ['rev-parse', '--short', 'HEAD'])}`);
     } else if ('resetSoft' in x) {
-      sh('git', ['reset', '-q', '--soft', x.resetSoft]);
+      await sh('git', ['reset', '-q', '--soft', x.resetSoft]);
     } else if ('rebaseOnto' in x) {
-      sh('git', ['rebase', '-q', x.rebaseOnto]);
-      log.push(`$ git rebase ${x.rebaseOnto} → ${sh('git', ['rev-parse', '--short', 'HEAD'])}`);
+      await sh('git', ['rebase', '-q', x.rebaseOnto]);
+      log.push(`$ git rebase ${x.rebaseOnto} → ${await sh('git', ['rev-parse', '--short', 'HEAD'])}`);
     } else if ('done' in x) {
       const file = join(profile!, `report-${process.pid}.md`);
       writeFileSync(file, sub(x.done, replyRound));
       const outcome = x.outcome ? ['--outcome', x.outcome] : [];
-      log.push(`$ callboard done → ${sh(bin, ['done', '--task', taskId, ...outcome, '--note-file', file])}`);
+      log.push(`$ callboard done → ${await sh(bin, ['done', '--task', taskId, ...outcome, '--note-file', file])}`);
       mark('done', x.outcome ?? '');
     } else if ('checkout' in x) {
-      sh('git', ['checkout', '-q', '--detach', sub(x.checkout, replyRound) || branch]);
+      await sh('git', ['checkout', '-q', '--detach', sub(x.checkout, replyRound) || branch]);
     } else if ('sleep' in x) {
       await new Promise((r) => setTimeout(r, x.sleep));
     } else if ('gate' in x) {
@@ -306,17 +411,21 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       while (!existsSync(gate)) await new Promise((r) => setTimeout(r, 50));
       mark('opened', x.gate);
     } else if ('permission' in x) {
-      hook('PermissionRequest');
-      hook('Notification', { notification_type: 'permission_prompt' });
-      draw(' Do you want to proceed?\n ❯ 1. Yes\n   2. No');
-      await new Promise<void>((r) => (waitingPermission = r));
+      // Wrapped: an async function returning the promise itself would wait for the answer with input held.
+      const { answered } = await holdingInput(async () => {
+        await hook('PermissionRequest');
+        await hook('Notification', { notification_type: 'permission_prompt' });
+        draw(' Do you want to proceed?\n ❯ 1. Yes\n   2. No');
+        return { answered: new Promise<void>((r) => (waitingPermission = r)) };
+      });
+      await answered;
     } else if ('say' in x) {
       log.push(`● ${x.say}`);
     } else if ('skill' in x) {
-      hook('PostToolUse', { tool_name: `mcp__skills-mcp__${x.skill}`, tool_input: {} });
+      await hook('PostToolUse', { tool_name: `mcp__skills-mcp__${x.skill}`, tool_input: {} });
       log.push(`● ${x.skill} (skills-mcp)`);
     } else if ('skillTool' in x) {
-      hook('PostToolUse', { tool_name: 'Skill', tool_input: { skill: x.skillTool } });
+      await hook('PostToolUse', { tool_name: 'Skill', tool_input: { skill: x.skillTool } });
       log.push(`● Skill(${x.skillTool})`);
     } else if ('touchTracked' in x) {
       const dir = /^- \S+@[0-9a-f]{7} \([0-9a-f]+\) at ([^;\s]+)/m.exec(briefing)?.[1];
@@ -339,7 +448,7 @@ async function act(rule: Rule, prompt: string): Promise<void> {
     } else if ('cb' in x) {
       const args = x.cb.map((v) => sub(v, replyRound, prompt));
       const input = x.input === undefined ? undefined : sub(x.input, replyRound, prompt);
-      log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${sh(bin, args, input).split('\n')[0]}`);
+      log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${(await sh(bin, args, input)).split('\n')[0]}`);
       mark('cb', args.slice(0, 2).join(' '));
     } else if ('settle' in x) {
       for (const p of proposalsIn(prompt)) {
@@ -347,7 +456,7 @@ async function act(rule: Rule, prompt: string): Promise<void> {
           ? ['advisor', 'decline', `P${p.id}`, '--because', p.gone ? 'its note is gone' : 'the memory says otherwise']
           : p.action === 'remove' ? ['advisor', 'forget', `N${p.note}`, '--for', `P${p.id}`]
           : ['advisor', 'remember', '--for', `P${p.id}`, ...(p.action === 'change' ? ['--replaces', `N${p.note}`] : []), '--kind', p.kind, '--topic', p.topic, `${p.text}.`];
-        log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${sh(bin, args).split('\n')[0]}`);
+        log.push(`$ callboard ${args.slice(0, 2).join(' ')} → ${(await sh(bin, args)).split('\n')[0]}`);
         mark('cb', args.slice(0, 2).join(' '));
       }
     } else if ('write' in x) {
@@ -356,13 +465,15 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       writeFileSync(file, sub(x.write.text, replyRound, prompt));
     } else if ('notify' in x) {
       if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt: x.notify }) + '\n');
-      hook('UserPromptSubmit', { prompt: x.notify });
+      await hook('UserPromptSubmit', { prompt: x.notify });
       mark('prompt', 'harness');
       log.push(`⎿ ${x.notify.split('\n')[0]} (from the harness)`);
     }
   }
 }
 
+/** Set once the agent is exiting: input is no longer read. */
+let leaving = false;
 /** Set while the exit prompt is shown: what a keystroke does to it. */
 let exitPrompt: ((key: string) => void) | null = null;
 let exitConfirmed = false;
@@ -391,12 +502,16 @@ function onExit(cmd: string): void {
     mark('exit-ignored', cmd);
     return;
   }
+  // Exits once SessionEnd is sent, as Claude Code runs its hook before it exits.
   const bye = () => {
-    hook('SessionEnd', { reason: 'prompt_input_exit' });
-    mark('exited', '0');
-    process.stdout.write('\nbye\n');
-    process.exit(0);
+    void hook('SessionEnd', { reason: 'prompt_input_exit' }).then(() => {
+      mark('exited', '0');
+      process.stdout.write('\nbye\n');
+      process.exit(0);
+    });
   };
+  // Shutting down from here, through an exit gate too: keys typed from now on, the rest of this read's included, go nowhere.
+  leaving = true;
   mark('exiting', cmd);
   const gate = existsSync(roleFile('exit-gate')) ? readFileSync(roleFile('exit-gate'), 'utf8').trim() : '';
   if (!gate) return bye();
@@ -443,7 +558,7 @@ async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise
   // above, which reads as a draft still in the input box when Callboard
   // looks before this turn ends (a slow turn on a loaded machine).
   draw('✻ Working… (esc to interrupt)\n\n❯ ');
-  hook('UserPromptSubmit', { prompt });
+  await hook('UserPromptSubmit', { prompt });
   const rule = rules.find((r) => !r.used && new RegExp(r.match).test(reads));
   try {
     if (rule) {
@@ -457,10 +572,12 @@ async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise
     mark('error', (e as Error).message.split('\n')[0] ?? '');
   }
   await new Promise((r) => setTimeout(r, 200));
-  busy = false;
-  hook('Stop');
-  draw('❯ ');
-  mark('turn-end', rule ? rule.match : 'no rule');
+  await holdingInput(async () => {
+    busy = false;
+    await hook('Stop');
+    draw('❯ ');
+    mark('turn-end', rule ? rule.match : 'no rule');
+  });
 }
 
 let input = '';
@@ -473,7 +590,10 @@ process.stdin.setEncoding('utf8');
 // wraps pasted text in markers when the application enabled them.
 process.stdout.write('\x1b[?2004h');
 let carry = '';
-process.stdin.on('data', (chunk: string) => {
+/** Input, read once the agent has started (below): until then it waits in the terminal, as it did while SessionStart blocked. */
+function onData(chunk: string): void {
+  exitIfHungUp();
+  if (leaving) return;
   let s = carry + chunk;
   carry = '';
   // Keep a partial escape sequence for the next chunk.
@@ -482,7 +602,8 @@ process.stdin.on('data', (chunk: string) => {
     carry = s.slice(esc);
     s = s.slice(0, esc);
   }
-  while (s.length) {
+  // Once a key starts the exit, the rest of the input goes unread, as Claude Code takes none after /exit.
+  while (s.length && !leaving) {
     if (s.startsWith('\x1b[200~')) { inPaste = true; pasted = true; s = s.slice(6); continue; }
     if (s.startsWith('\x1b[201~')) { inPaste = false; s = s.slice(6); continue; }
     const ch = s[0]!;
@@ -507,7 +628,7 @@ process.stdin.on('data', (chunk: string) => {
     }
     input += ch === '\r' ? '\n' : ch;
   }
-});
+}
 
 // Temp files, as Claude Code keeps them per session.
 const temp = join(tmpdir(), `fake-${process.getuid?.() ?? 0}`, process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), sessionId);
@@ -527,8 +648,11 @@ setInterval(() => {
 }, 1000).unref();
 
 writeFileSync(transcript, '');
-hook('SessionStart');
-draw('❯ ');
-mark('started', launch);
-if (briefingPath) mark('briefing-file', briefingPath);
-if (initial) void onPrompt(initial, false, briefing);
+void hook('SessionStart').then(() => {
+  draw('❯ ');
+  mark('started', launch);
+  if (briefingPath) mark('briefing-file', briefingPath);
+  if (initial) void onPrompt(initial, false, briefing);
+  process.stdin.on('data', onData);
+  listening = true;
+});

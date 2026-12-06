@@ -88,7 +88,7 @@ test('callboard say goes through while a watcher runs, and a second watcher stil
   assert.notEqual(await second.exited, 0);
   assert.match(second.out(), new RegExp(`another watcher \\(callboard process ${w.proc.pid}\\) is still running after 30s\\. If it is a watcher you meant to replace, stop it \\(kill ${w.proc.pid}\\)`));
   assert.equal(w.proc.exitCode, null, 'the first watcher runs on');
-  w.proc.kill();
+  // The cleanup stops it, once the body has ended: killed here, mid-pass, it would leave the coverage map incomplete (test/coverage.ts).
 });
 
 test('no pass runs while another process holds the tick lock; a holder kept past the pass threshold is reported', async (t) => {
@@ -125,7 +125,7 @@ test('no pass runs while another process holds the tick lock; a holder kept past
   holder.kill();
   await waitFor('the watcher to take in the question', () => rows(e, 'SELECT 1 FROM questions').length > 0, { env: e });
   assert.doesNotMatch(e.cb('attention'), /\[lock\]/);
-  w.proc.kill();
+  // The cleanup stops the watcher, as above.
 });
 
 test('a watcher from before per-pass locks, which holds the tick lock for its life, keeps a new watcher from starting, and is reported only once its passes stop', async (t) => {
@@ -163,5 +163,5 @@ test('a watcher from before per-pass locks, which holds the tick lock for its li
   e.cb('ask', '--task', 'demo.1', 'Is the new watcher running?');
   await waitFor('the new watcher to take in the question', () => rows(e, 'SELECT 1 FROM questions').length > 0, { env: e });
   assert.match(next.out(), /^watching every 1s/);
-  next.proc.kill();
+  // The cleanup stops the watcher, as above.
 });
