@@ -27,8 +27,14 @@ test('inheritsTestOptions: any spelling node reads as a test option, and what it
     '--experimental-config-file=node.config.json',
     '--env-file=.env',
     '"--te\\st-only"',
+    '--"test-name-pattern=a CLI file"',
+    "--'test-only'",
+    '--max-old-space-size=4096 "--enable-source-maps"',
+    '--require ./preload.cjs',
+    '-r ./preload.cjs',
+    '--',
   ]) assert.equal(inheritsTestOptions(v), true, v);
-  for (const v of [undefined, '', '--max-old-space-size=4096', '--import=./preload.ts --enable-source-maps', '--disable-warning=ExperimentalWarning']) {
+  for (const v of [undefined, '', '  ', '--max-old-space-size=4096', '--import=./preload.ts  --enable-source-maps', '--disable-warning=ExperimentalWarning', '--stack-trace-limit=50']) {
     assert.equal(inheritsTestOptions(v), false, String(v));
   }
 });

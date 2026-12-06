@@ -68,16 +68,25 @@ export function readTimes(dir: string, project: string): Map<string, number> {
 /**
  * Whether NODE_OPTIONS may carry a node --test option, which would reach
  * test/ordered.ts's own process: then the run keeps node --test (see
- * test/run.ts). Node reads an option's name with _ as -, and a quoted
- * argument whole, so the names are looked for anywhere in the value, with
- * case and _ ignored. A config file or an env file, which can set test
- * options or NODE_OPTIONS of their own, and a backslash, which node reads
- * as an escape inside quotes, count as such an option, since what they
- * carry is not read here (review rounds 1 and 3).
+ * test/run.ts). It says no only when it can read every option for sure:
+ * with no quote and no backslash, node splits the value at whitespace, so
+ * each word is an option exactly as written; each must be --name or
+ * --name=value, and no name (with _ read as -, as node reads it) may be a
+ * test or watch option, or a config file or env file, which can carry test
+ * options or NODE_OPTIONS of their own. Anything else, a quote anywhere
+ * (node drops quotes from inside a word: --"test-name-pattern=x"), a
+ * backslash, a short option, or a value as a word of its own, keeps
+ * node --test (review rounds 1, 3, and 5).
  */
 export function inheritsTestOptions(nodeOptions: string | undefined): boolean {
-  const v = (nodeOptions ?? '').toLowerCase().replaceAll('_', '-');
-  return v.includes('\\') || /--(?:test|experimental-test|watch)|config-file|env-file/.test(v);
+  const v = nodeOptions ?? '';
+  if (/["'\\]/.test(v)) return true;
+  return v.split(/\s+/).filter(Boolean).some((word) => {
+    const m = /^--([A-Za-z0-9_-]+)(?:=\S*)?$/.exec(word);
+    if (!m) return true;
+    const name = m[1]!.toLowerCase().replaceAll('_', '-');
+    return /^(?:test|experimental-test|watch)(?:-|$)/.test(name) || /config-file|env-file/.test(name);
+  });
 }
 
 /**

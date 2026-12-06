@@ -137,7 +137,7 @@ test('a file named twice, however spelled, runs once, and an absolute path finds
 test('a test filter in NODE_OPTIONS, however spelled, keeps node --test, which applies it to tests, not files: a failing test it matches still fails the run', async (t) => {
   const dir = testDir(t);
   const env = machine(t, dir).env;
-  for (const filter of ['--test-name-pattern=a.CLI.file', '"--test-name-pattern=a CLI file"', '--test_name_pattern=a.CLI.file']) {
+  for (const filter of ['--test-name-pattern=a.CLI.file', '"--test-name-pattern=a CLI file"', '--test_name_pattern=a.CLI.file', '--"test-name-pattern=a CLI file"']) {
     const run = await quick(t, dir, ['test/cli-pass.test.ts'], { ...env, NODE_OPTIONS: filter, RUNNER_FAIL_CLI: '1' }, 'full');
     assert.equal(run.code, 1, `${filter}\n${run.out}`);
     assert.deepEqual(run.ran, ['cli'], filter);

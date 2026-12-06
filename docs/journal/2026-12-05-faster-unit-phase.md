@@ -123,15 +123,19 @@ Each was then run against a deliberate break in `src/`, reverted after:
   (`npm test -- --test-...`, `--require`, a reporter), or whose
   `NODE_OPTIONS` may carry a test option, runs its unit phase under
   `node --test` in path order, as before, and records no times.
-  `inheritsTestOptions` (`test/file-times.ts`) errs toward `node --test`:
-  it looks for `--test`, `--experimental-test`, and `--watch` anywhere in
-  the value, with case ignored and `_` read as `-` (node takes
-  `--test_name_pattern`, and a quoted `"--test-name-pattern=a b"` whole),
-  and counts a backslash, a config file, or an env file as one, since what
-  they carry is not read. Round 2's fix split the value on spaces and
-  matched only the hyphenated spelling at a word's start; review round 3
-  showed the quoted and underscore spellings still passing a failing
-  file. A quick check takes no options, and
+  `inheritsTestOptions` (`test/file-times.ts`) says a run may use the
+  driver only when it can read every option for sure: no quote and no
+  backslash, so node splits the value at whitespace and each word is an
+  option as written; every word `--name` or `--name=value`; and no name,
+  with `_` read as `-` as node reads it, a test or watch option, a config
+  file, or an env file (which can carry test options or `NODE_OPTIONS` of
+  their own). Anything else keeps `node --test`. It took three rounds to
+  get there: round 2's fix matched the hyphenated spelling at a word's
+  start, and round 3 showed `"--test-name-pattern=a b"` and
+  `--test_name_pattern` still passing a failing file; round 4's fix looked
+  for the names anywhere, and round 5 showed `--"test-name-pattern=a b"`,
+  whose quotes node drops from inside the word. Each spelling is now in the
+  runner's regression test. A quick check takes no options, and
   `callboard check` passes none, so every check is ordered unless the
   environment carries such an option. Globs are expanded by `test/run.ts`
   already, so a run that names files or globs is ordered too.
