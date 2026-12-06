@@ -288,6 +288,8 @@ export class World implements RuntimeHost, ActorHost {
   private depth = 0;
   private fair = false;
   readonly notes = new Map<number, string[]>();
+  /** The advisor's notes seeded in the developer's own words, before any change: the memory invariant starts from these. */
+  readonly developerNotes = new Set<number>();
   private at = 0;
   private snap: { at: number; value: ReturnType<typeof taskSnapshot> | null } | null = null;
   private thr: { key: string; value: Round[] } | null = null;
@@ -734,7 +736,8 @@ function setUp(w: World): void {
   }  // What the workspace's advisor remembers from earlier work: one note in the developer's own words, one an advisor inferred.
   const at = new Date(w.clock.t).toISOString();
   for (const [topic, text, source] of [['retries', 'Wants retries counted per operation.', 'developer'], ['tests', 'Asks which tests ran.', 'advisor']] as const) {
-    w.db.prepare("INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at, source) VALUES ('acme', 'asks', ?, ?, ?, ?, ?)").run(topic, text, at, at, source);
+    const r = w.db.prepare("INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at, source) VALUES ('acme', 'asks', ?, ?, ?, ?, ?)").run(topic, text, at, at, source);
+    if (source === 'developer') w.developerNotes.add(Number(r.lastInsertRowid));
   }
 }
 

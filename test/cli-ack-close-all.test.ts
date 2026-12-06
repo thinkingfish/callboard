@@ -24,7 +24,8 @@ function twoWorkspaces(e: Env): void {
   e.cb('initiative', 'add', 'other', '--workspace', 'beta', '--name', 'Initiative other', '--repo', e.repo);
 }
 
-const HHMM = '\\d\\d:\\d\\d';
+// A recorded time: the clock time today, with its date once the run has crossed midnight since.
+const HHMM = '(?:\\d{4}-\\d\\d-\\d\\d )?\\d\\d:\\d\\d';
 
 test('ack and close several tasks: an ineligible one gets its own error line and the rest go through', (t) => {
   const e = setup(t);

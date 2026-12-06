@@ -284,15 +284,20 @@ test('a convergence with a PR open is briefed too, without holding the push, a j
   fakeAdvisor(e);
   // The first convergence seeded; both sessions run from there, for the changes after the PR opens.
   converged(e, task, [{ file: entry, text: '---\nstatus: open\n---\n# Demo\n', message: 'Draft' }]).start('reviewer');
+  const first = e.git('rev-parse', 'feat/demo');
 
-  const [body] = await e.tickUntil('the PR-body question', () => {
-    const open = rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'");
+  // The question on the first convergence's commit, by its ID: a round signed on another commit (as a reviewer that
+  // answers its own launch text once did, on the bare base) raises another question first, and Q1 is not this one.
+  const [body] = await e.tickUntil('the PR-body question on the first convergence', () => {
+    const open = rows<{ id: number }>(e, "SELECT id FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'open' AND commit_sha = ?", task, first);
     return open.length === 1 ? open : null;
   });
   // The first convergence is the review of the author's submission, not a round signed before it.
   const firstSubmitted = rows<{ commit_sha: string; rounds_before: number }>(e, 'SELECT commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id LIMIT 1', task)[0]!;
   assert.equal(firstSubmitted.rounds_before, 0, 'no round was signed before the first submission');
-  assert.equal(rows<{ commit_sha: string }>(e, "SELECT commit_sha FROM rounds WHERE task_id = ? AND verdict = 'converged' ORDER BY n LIMIT 1", task)[0]!.commit_sha, firstSubmitted.commit_sha);
+  assert.equal(firstSubmitted.commit_sha, first);
+  assert.equal(rows<{ commit_sha: string }>(e, "SELECT commit_sha FROM rounds WHERE task_id = ? AND verdict = 'converged' ORDER BY n LIMIT 1", task)[0]!.commit_sha, first);
+  assert.deepEqual(rows(e, "SELECT id FROM questions WHERE task_id = ? AND kind = 'no-pr'", task), [], 'no round converged on a branch with nothing beyond its base');
   e.cb('answer', `Q${body!.id}`, 'open it');
   const all = () => rows<{ round: number; status: string; commit_sha: string }>(e, 'SELECT round, status, commit_sha FROM briefings ORDER BY round');
   const pushed = () => rows<{ commit_sha: string }>(e, "SELECT commit_sha FROM publishes WHERE step = 'push' AND status = 'done' ORDER BY id").map((r) => r.commit_sha);
