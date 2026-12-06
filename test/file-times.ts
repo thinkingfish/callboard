@@ -16,7 +16,6 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { STDIO_OPTION } from '../src/stdio.ts';
 import type { FileTime } from './tier-times.ts';
 
 export const TIMES_FILE = 'callboard-test-times.json';
@@ -66,27 +65,29 @@ export function readTimes(dir: string, project: string): Map<string, number> {
   return out;
 }
 
+/** A word of NODE_OPTIONS node reads exactly as written: --name, --name=value, or --name="value" (no quote or backslash in it). */
+const PLAIN = String.raw`--([A-Za-z0-9_-]+)(?:=(?:"[^"\\]*"|[^\s"'\\]*))?`;
+
 /**
  * Whether NODE_OPTIONS may carry a node --test option, which would reach
  * test/ordered.ts's own process: then the run keeps node --test (see
  * test/run.ts). It says no only when it can read every option for sure:
- * with no quote and no backslash, node splits the value at whitespace, so
- * each word is an option exactly as written; each must be --name or
- * --name=value, and no name (with _ read as -, as node reads it) may be a
+ * the value must be words parted by whitespace, each --name, --name=value,
+ * or --name="value" with no quote or backslash inside, which node reads as
+ * --name=value; and no name, with _ read as -, as node reads it, may be a
  * test or watch option, or a config file or env file, which can carry test
  * options or NODE_OPTIONS of their own. Anything else, a quote anywhere
- * (node drops quotes from inside a word: --"test-name-pattern=x"), a
+ * else (node drops quotes from inside a word: --"test-name-pattern=x"), a
  * backslash, a short option, or a value as a word of its own, keeps
- * node --test (review rounds 1, 3, and 5). The one quoted option it knows,
- * src/stdio.ts's preload, which an agent's sandbox adds to every Node
- * process of a run (withStdio), it takes out first, as written.
+ * node --test (review rounds 1, 3, and 5). An agent's sandbox adds
+ * --require="<checkout>/src/stdio.cjs" (withStdio in src/stdio.ts), from
+ * whichever checkout started the run: a plain word (review round 8).
  */
 export function inheritsTestOptions(nodeOptions: string | undefined): boolean {
-  const v = (nodeOptions ?? '').replaceAll(STDIO_OPTION, ' ');
-  if (/["'\\]/.test(v)) return true;
-  return v.split(/\s+/).filter(Boolean).some((word) => {
-    const m = /^--([A-Za-z0-9_-]+)(?:=\S*)?$/.exec(word);
-    if (!m) return true;
+  const v = (nodeOptions ?? '').trim();
+  if (!v) return false;
+  if (!new RegExp(`^${PLAIN}(?:\\s+${PLAIN})*$`).test(v)) return true;
+  return [...v.matchAll(new RegExp(PLAIN, 'g'))].some((m) => {
     const name = m[1]!.toLowerCase().replaceAll('_', '-');
     return /^(?:test|experimental-test|watch)(?:-|$)/.test(name) || /config-file|env-file/.test(name);
   });

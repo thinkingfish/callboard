@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { spawnSync } from '../src/spawn.ts';
 import { withStdio } from '../src/stdio.ts';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gateListening } from './cpugate.ts';
 import { TIMES_FILE } from './file-times.ts';
@@ -104,11 +104,19 @@ test('the unit and CLI files start longest first, by the times they took when th
   assert.deepEqual((await quick(t, dir, files, env, 'full')).order, ['cli', 'unit']);
   record(dir, { 'test/unit.test.ts': 1, 'test/cli-pass.test.ts': 5000 });
   assert.deepEqual((await quick(t, dir, [], env)).order, ['cli', 'unit']);
-  // In an agent's sandbox, every Node process of a run carries src/stdio.ts's preload in NODE_OPTIONS: still ordered.
-  record(dir, { 'test/unit.test.ts': 1, 'test/cli-pass.test.ts': 5000 });
-  const sandboxed = await quick(t, dir, files, { ...env, NODE_OPTIONS: withStdio({}, true)['NODE_OPTIONS'] }, 'full');
-  assert.equal(sandboxed.code, 0, sandboxed.out);
-  assert.deepEqual(sandboxed.order, ['cli', 'unit']);
+  // In an agent's sandbox, every Node process of a run carries src/stdio.ts's preload in NODE_OPTIONS, quoted, from
+  // whichever checkout started the run (an installed callboard's, say), here a copy at a path with a space: still ordered.
+  const other = join(dir, 'another checkout', 'src');
+  mkdirSync(other, { recursive: true });
+  copyFileSync(join(ROOT, 'src', 'stdio.cjs'), join(other, 'stdio.cjs'));
+  for (const preload of [withStdio({}, true)['NODE_OPTIONS']!, `--require=${JSON.stringify(join(other, 'stdio.cjs'))}`]) {
+    // Longest first starts the unit file first; path order, the CLI file.
+    record(dir, { 'test/unit.test.ts': 5000, 'test/cli-pass.test.ts': 1 });
+    const sandboxed = await quick(t, dir, files, { ...env, NODE_OPTIONS: preload }, 'full');
+    assert.equal(sandboxed.code, 0, sandboxed.out);
+    assert.deepEqual(sandboxed.order, ['unit', 'cli'], preload);
+    assert.ok(recorded(dir)['test/cli-pass.test.ts']! > 1, `${preload}: the run recorded its times`);
+  }
   // A file with no time recorded starts before the longest.
   record(dir, { 'test/cli-pass.test.ts': 5000 });
   assert.deepEqual((await quick(t, dir, files, env, 'full')).order, ['unit', 'cli']);

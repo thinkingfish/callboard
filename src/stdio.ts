@@ -10,9 +10,6 @@ import { spawnSync } from './spawn.ts';
 /** The preload's path, for --require. */
 export const STDIO_PRELOAD = fileURLToPath(new URL('./stdio.cjs', import.meta.url));
 
-/** The option withStdio adds to NODE_OPTIONS, exactly: test/file-times.ts knows it as no test option. */
-export const STDIO_OPTION = `--require=${JSON.stringify(STDIO_PRELOAD)}`;
-
 // The child asks whether Node gave it its dropping stream for a socket: a plain Writable that src/stdio.cjs did not put there.
 const PROBE = `const s = process.stdout, { Writable } = require('node:stream');
 process.exit(require('node:fs').fstatSync(1).isSocket() && Object.getPrototypeOf(s) === Writable.prototype && !s.callboardStdio ? 3 : 0);`;
@@ -40,7 +37,7 @@ export function pipesDropOutput(): boolean {
  */
 export function withStdio(env: NodeJS.ProcessEnv, needed: boolean = pipesDropOutput()): NodeJS.ProcessEnv {
   if (!needed) return env;
-  const own = STDIO_OPTION;
+  const own = `--require=${JSON.stringify(STDIO_PRELOAD)}`;
   const prior = env['NODE_OPTIONS'] ?? '';
   if (prior.includes(own)) return env;
   return { ...env, NODE_OPTIONS: prior ? `${prior} ${own}` : own };

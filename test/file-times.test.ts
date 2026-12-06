@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
-import { STDIO_OPTION, withStdio } from '../src/stdio.ts';
+import { withStdio } from '../src/stdio.ts';
 import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, TIMES_FILE, timesDir } from './file-times.ts';
 
 test('longestFirst: files with no time first, in the order given, then the rest longest first, a tie in the order given', () => {
@@ -35,11 +35,19 @@ test('inheritsTestOptions: any spelling node reads as a test option, and what it
     '-r ./preload.cjs',
     '--',
   ]) assert.equal(inheritsTestOptions(v), true, v);
-  // The sandbox's preload (src/stdio.ts) is known as written; anything beside it is read as ever.
+  // The sandbox's preload (withStdio in src/stdio.ts), from this checkout or any other, is a quoted value node reads as written.
   assert.equal(inheritsTestOptions(withStdio({}, true)['NODE_OPTIONS']), false);
-  assert.equal(inheritsTestOptions(withStdio({ NODE_OPTIONS: '--max-old-space-size=4096' }, true)['NODE_OPTIONS']), false);
+  assert.equal(inheritsTestOptions('--require="/home/someone/callboard/src/stdio.cjs"'), false, 'another checkout');
+  assert.equal(inheritsTestOptions('--require="/a dir/with spaces/src/stdio.cjs" --max-old-space-size=4096'), false);
+  assert.equal(inheritsTestOptions('--require="/x/--test-only/src/stdio.cjs"'), false, 'a name inside a value is the value');
   assert.equal(inheritsTestOptions(withStdio({ NODE_OPTIONS: '--test-only' }, true)['NODE_OPTIONS']), true);
-  assert.equal(inheritsTestOptions(`${STDIO_OPTION.replace('--require=', '--test-name-pattern=')}`), true, 'its path under another option is not it');
+  for (const v of [
+    '--test-name-pattern="a CLI file"',
+    '--require="/x/src/stdio.cjs"--test-only',
+    '--require="/x/src/stdio.cjs" "--test-only"',
+    '--require="/x/\\"y/stdio.cjs"',
+    '--require="/x/src/stdio.cjs',
+  ]) assert.equal(inheritsTestOptions(v), true, v);
   for (const v of [undefined, '', '  ', '--max-old-space-size=4096', '--import=./preload.ts  --enable-source-maps', '--disable-warning=ExperimentalWarning', '--stack-trace-limit=50']) {
     assert.equal(inheritsTestOptions(v), false, String(v));
   }

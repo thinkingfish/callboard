@@ -126,9 +126,9 @@ Each was then run against a deliberate break in `src/`, reverted after:
   `NODE_OPTIONS` may carry a test option, runs its unit phase under
   `node --test` in path order, as before, and records no times.
   `inheritsTestOptions` (`test/file-times.ts`) says a run may use the
-  driver only when it can read every option for sure: no quote and no
-  backslash, so node splits the value at whitespace and each word is an
-  option as written; every word `--name` or `--name=value`; and no name,
+  driver only when it can read every option for sure: words parted by
+  whitespace, each `--name`, `--name=value`, or `--name="value"` with no
+  quote or backslash inside, which node reads as `--name=value`; and no name,
   with `_` read as `-` as node reads it, a test or watch option, a config
   file, or an env file (which can carry test options or `NODE_OPTIONS` of
   their own). Anything else keeps `node --test`. It took three rounds to
@@ -142,11 +142,13 @@ Each was then run against a deliberate break in `src/`, reverted after:
   `callboard check` and each test run add `--require="<path>/src/stdio.cjs"`
   to `NODE_OPTIONS` wherever a Node child would drop its output to a pipe,
   as in Codex's sandbox. Its quotes would have sent every run there,
-  `callboard check`'s included, back to path order. `src/stdio.ts` now
-  exports that option as written (`STDIO_OPTION`), and
-  `inheritsTestOptions` takes it out before reading the rest; its path
-  under any other option is still read as unknown. The runner's ordering
-  test runs once with it in `NODE_OPTIONS`. A quick check takes no options, and
+  `callboard check`'s included, back to path order. The merge first took
+  out that option as this checkout writes it; review round 8 showed the
+  installed `callboard`, in another checkout, passing its own path, which
+  still sent the run to path order. So a quoted value with no quote or
+  backslash inside is now a plain word, read by its option's name, from
+  any checkout. The runner's ordering test runs with this checkout's
+  preload and with a copy at another path, with a space in it. A quick check takes no options, and
   `callboard check` passes none, so every check is ordered unless the
   environment carries such an option. Globs are expanded by `test/run.ts`
   already, so a run that names files or globs is ordered too.
