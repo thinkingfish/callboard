@@ -264,6 +264,8 @@ export interface PrRow {
   failing_json: string | null;
   /** [{name, result}] of the checks on head_oid that were cancelled, need action, or ended otherwise without a success. */
   unsettled_json: string | null;
+  /** [CiJob] of head_oid: its Actions jobs, and what each CI check job said it checked (src/core/ci.ts). */
+  ci_json: string | null;
   review_decision: string | null;
   review_at: string | null;
   seen_at: string | null;

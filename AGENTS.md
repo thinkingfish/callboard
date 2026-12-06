@@ -156,7 +156,10 @@ text. Change it here, not in a harness-specific copy.
 - `src/publish.ts` is what Callboard publishes once the developer approves
   a PR body: each converged commit pushed (never forced), the PR opened, a
   newly approved body set on it, failures and an edited body raised to the
-  developer. `src/prwatch.ts` polls task PRs with `gh`; `src/privacy.ts` checks
+  developer. `src/prwatch.ts` polls task PRs with `gh`, and what CI's jobs
+  on the head say they checked, which `src/core/ci.ts` reads for the
+  `Check` line; `.github/workflows/check.yml` is that CI, and
+  `.github/setup-runner.sh` what its runner needs. `src/privacy.ts` checks
   branches for private names; `src/followup.ts` reads the git state the
   engine's post-convergence prompts depend on, and whether a repository
   keeps an engineering journal, which decides whether any prompt names
@@ -302,6 +305,15 @@ say what the scope is, why, and whether a recorded run covers it.
   the PR's base, as last polled. Then the lead confirms both still hold
   with the commands the line gives (for a quick scope, that the base has
   not moved), and reuses that run.
+- Or the lead merges on CI, in place of any local run: GitHub Actions
+  runs the full check on each PR merged with its base
+  (`.github/workflows/check.yml`), and when the `Check` line says CI
+  passed on the PR's head merged with its base, both as last polled, the
+  lead confirms both still hold with the command the line gives, and
+  runs nothing. A pass on an older base does not count; CI runs again on
+  the PR's next push. CI starts only once the PR is open, when Callboard
+  first pushes a pair task's branch, so the author's and reviewer's
+  checks above are unchanged.
 - Anyone may run the full check (`callboard check --task <task>`) at any
   time.
 

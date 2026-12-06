@@ -19,6 +19,7 @@
 //   fail             if present, its text goes to stderr and gh exits 1
 //   fail-create      if present, gh pr create fails with its text, and
 //                    fail-edit gh pr edit
+//   fail-annotations if present, gh api's read of a check run's annotations fails with its text
 //   fail-ref         if present, gh api's read of a branch head fails with its text
 //                    (an error other than 404, so not "no such branch")
 //   create-prints    if present, gh pr create succeeds but prints its text, and
@@ -30,6 +31,8 @@
 // gh pr merge <url> --squash --match-head-commit <sha> merges it in pr-<n>.json
 // (its merge commit is its head), unless the file fail-merge is present (its
 // text to stderr), or <sha> is not the PR's head, as GitHub refuses it.
+// gh api repos/<o>/<r>/check-runs/<id>/annotations answers annotations-<id>.json,
+// or [] when there is none, as for a job that wrote no annotation.
 // gh api repos/<o>/<r>/git/ref/heads/<branch> answers the branch's head in the
 // repository standing in for GitHub: the path in the file github, when present,
 // else where FAKE_GH_REPO's origin pushes (its first push URL).
@@ -72,6 +75,10 @@ if (a === 'repo' && b === 'view') {
     process.exit(1);
   }
   process.stdout.write(`${head}\n`);
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/check-runs\/\d+\/annotations$/.test(b ?? '')) {
+  failIf('fail-annotations');
+  const file = join(dir, `annotations-${/check-runs\/(\d+)\//.exec(b!)![1]}.json`);
+  process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '[]\n');
 } else if (a === 'pr' && b === 'view') {
   const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
   const file = join(dir, `pr-${n}.json`);
