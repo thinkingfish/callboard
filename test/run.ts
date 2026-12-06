@@ -39,6 +39,19 @@
 //   journal entry 2026-11-29-resource-manager.md for the measurements
 //   behind it). A reporter of its own (test/tier-times.ts) says when each
 //   file ended, so the run can say how long each tier took.
+// - The unit and CLI files start longest first, by the times they took the
+//   last time they passed (test/file-times.ts, kept beside the admission
+//   log), and a file with no time recorded before them all, as its cost is
+//   unknown: started in the order of their paths, as node --test starts
+//   files, a few long files started last would end the phase late. So they
+//   run under test/ordered.ts, which starts files in the order given, unless
+//   the run passes node --test options of its own (npm test -- --test-...),
+//   which it does not read: such a run keeps node --test and path order. So
+//   does a run whose NODE_OPTIONS may name one (inheritsTestOptions): they
+//   reach test/ordered.ts's own process, where run() would apply a test name
+//   filter to the files themselves, skipping each whose path it does not
+//   match (review rounds 1 and 3).
+//   End-to-end files keep node --test.
 // - Within those limits, each file starts while the CPU has room for it
 //   (test/cpugate.ts): a run, quick or full, runs fewer files at once, down
 //   to one, while the machine is busy, and says in its summary when it held
@@ -67,8 +80,10 @@ import { pathToFileURL } from 'node:url';
 import { needWords, reasonLines } from '../src/core/scope.ts';
 import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
 import { admit, announce, E2E_RUNS, holdRoot, quickWhy, sweepOrphans, runCost, runSession } from './admission.ts';
+import { commonGitDir } from '../src/check.ts';
 import { writeCoverageMap } from './coverage.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
+import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
 import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
 
@@ -211,6 +226,24 @@ const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...ruled, ..
 const unitFiles = all.filter((f) => tierOf(f) === 'unit');
 const cliFiles = all.filter((f) => tierOf(f) === 'cli');
 const e2eFiles = all.filter(isE2e);
+// The unit phase starts its files longest first unless the run passes node --test options of its own, on its command
+// line or in NODE_OPTIONS (see the top of this file).
+const ordered = given.every((a) => a.files) && !inheritsTestOptions(process.env['NODE_OPTIONS']);
+// Where the times are kept: XDG_RUNTIME_DIR, or a directory of this user's own under the system temp directory. A run
+// with nowhere private to keep them keeps node --test too.
+const timesAt = ordered ? timesDir(process.env['XDG_RUNTIME_DIR']) : null;
+
+/**
+ * The project's key in the times file (test/file-times.ts): its
+ * repository's common git directory and its path in the repository, so
+ * every worktree shares its times, and a fixture inside the repository
+ * keeps its own; outside a repository, its own path.
+ */
+function timesKey(): string {
+  const common = commonGitDir(PROJECT);
+  const prefix = spawnSync('git', ['rev-parse', '--show-prefix'], { cwd: PROJECT, encoding: 'utf8' });
+  return common && prefix.status === 0 ? join(common, prefix.stdout.trim()) : PROJECT;
+}
 
 /** One of npm test's arguments: its text, and when it is a path or a glob, the test files it names (none when it names nothing). */
 interface Arg {
@@ -245,8 +278,11 @@ function passThrough(list: string[]): Arg[] {
   const takesValue = valueOptions();
   return list.map((text, i): Arg => {
     if (text.startsWith('-') || (i > 0 && takesValue.has(list[i - 1]!))) return { text };
-    if (/[*?[\]{}]/.test(text)) return { text, files: globSync(text, { cwd: PROJECT }).sort() };
-    return { text, files: existsSync(resolve(PROJECT, text)) ? [text] : [] };
+    // Each file by its path in the project, however it was spelled (./test/x, an absolute path), so a file named twice runs
+    // once, and its recorded time is found (review round 1).
+    const inProject = (f: string) => relative(PROJECT, resolve(PROJECT, f));
+    if (/[*?[\]{}]/.test(text)) return { text, files: [...new Set(globSync(text, { cwd: PROJECT }).map(inProject))].sort() };
+    return { text, files: existsSync(resolve(PROJECT, text)) ? [inProject(text)] : [] };
   });
 }
 
@@ -370,10 +406,13 @@ const typesStart = Date.now();
 const types: Part = { code: QUICK ? await node([createRequire(import.meta.url).resolve('typescript/bin/tsc'), '--noEmit', '-p', PROJECT], env) : 0, ms: Date.now() - typesStart };
 if (stopping) await halt();
 // Unit and CLI files run in one node --test process, so the CLI files fill the slots beside the unit files' longest.
-const first = await files([...unitFiles, ...cliFiles], UNIT);
+const kept = timesAt ? { dir: timesAt, project: timesKey() } : null;
+const first = await files([...unitFiles, ...cliFiles], UNIT, {}, kept);
 const unit = first.tier('unit', unitFiles);
 const cli = first.tier('cli', cliFiles);
 if (stopping) await halt();
+// What the phase teaches of its files' times, for the next run's order: each file that passed, less what the gate held it.
+if (kept && first.times) recordTimes(kept.dir, kept.project, PROJECT, ownTimes(first.times, gate?.held() ?? new Map(), (f) => relative(PROJECT, f)));
 const last = await files(e2eFiles, E2E, coverageEnv);
 const e2e = last.tier('e2e', e2eFiles);
 /** The coverage map written for callboard check: how many files it maps, and which test files' coverage is incomplete. */
@@ -408,16 +447,23 @@ process.exit(failed || check);
  * file to blame; it took until its last file ended. A run that names a
  * reporter of its own (npm test -- --test-reporter=...) keeps it alone, and
  * each tier gets the process's status and time. node --test starts files in
- * the order of their paths, whatever order they are given in.
+ * the order of their paths, whatever order they are given in; given where
+ * the times of a run that passes no options of its own are kept, the files
+ * run under test/ordered.ts instead, longest first by those times
+ * (test/file-times.ts).
  */
-async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}): Promise<{ code: number; tier: (t: Tier, given: string[]) => Part }> {
-  if (!list.length) return { code: 0, tier: () => ({ code: 0, ms: 0 }) };
+async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, kept: { dir: string; project: string } | null = null): Promise<{ code: number; tier: (t: Tier, given: string[]) => Part; times: FileTime[] | null }> {
+  if (!list.length) return { code: 0, tier: () => ({ code: 0, ms: 0 }), times: null };
   const out = join(root, `tier-times-${list.length}.json`);
   const own = given.some((a) => !a.files && a.text.startsWith('--test-reporter'));
   // node --test's own reporter: spec on a terminal, tap otherwise, as when none is named.
-  const reporters = own ? [] : [`--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
+  const shown = process.stdout.isTTY ? 'spec' : 'tap';
+  const reporters = own ? [] : [`--test-reporter=${shown}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
+  const how = kept
+    ? [join(ROOT, 'test', 'ordered.ts'), `--concurrency=${n}`, `--reporter=${shown}`, `--times=${out}`, '--', ...longestFirst(list, readTimes(kept.dir, kept.project))]
+    : ['--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)];
   const begin = Date.now();
-  const code = await node([...(gate?.args ?? []), '--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)], { ...env, ...gate?.env, ...extra });
+  const code = await node([...(gate?.args ?? []), ...how], { ...env, ...gate?.env, ...extra });
   const ms = Date.now() - begin;
   let times: FileTime[] | null = null;
   try {
@@ -428,6 +474,7 @@ async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}): 
   const blamed = times?.some((x) => x.failed) ?? false;
   return {
     code,
+    times,
     tier: (t, given) => {
       if (!given.length) return { code: 0, ms: 0 };
       if (!times) return { code, ms };

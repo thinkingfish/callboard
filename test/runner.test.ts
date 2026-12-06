@@ -7,9 +7,11 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { spawnSync } from '../src/spawn.ts';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { withStdio } from '../src/stdio.ts';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gateListening } from './cpugate.ts';
+import { TIMES_FILE } from './file-times.ts';
 import { ROOT } from './helpers.ts';
 import { alive, inherited, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
 
@@ -72,6 +74,90 @@ test('a full run says how each tier ended and how long it took', async (t) => {
   assert.equal(run.code, 0, run.out);
   assert.deepEqual(run.ran, ['cli', 'e2e-pass', 'unit']);
   assert.match(run.out, /\nSuite took \d+s:\n  unit and CLI files, 8 at once:\n    unit files: 1, passed in \d+s\n    CLI files: 1, passed in \d+s\n  end-to-end files, 4 at once: 1, passed in \d+s\nChecking that the run left nothing behind:\n/);
+});
+
+/** The times the runner recorded for the fixture project, the only project in the test's directory (test/file-times.ts). */
+function recorded(dir: string): Record<string, number> {
+  return Object.values(JSON.parse(readFileSync(join(dir, TIMES_FILE), 'utf8')) as Record<string, Record<string, number>>)[0]!;
+}
+
+/** Sets the fixture project's recorded times. */
+function record(dir: string, times: Record<string, number>): void {
+  const store = JSON.parse(readFileSync(join(dir, TIMES_FILE), 'utf8')) as Record<string, Record<string, number>>;
+  store[Object.keys(store)[0]!] = times;
+  writeFileSync(join(dir, TIMES_FILE), JSON.stringify(store));
+}
+
+test('the unit and CLI files start longest first, by the times they took when they last passed, and a file with no time first; a run with node --test options of its own keeps path order and records nothing', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_UNIT_CONCURRENCY: '1' };
+  const files = ['test/unit.test.ts', 'test/cli-pass.test.ts'];
+  // Nothing recorded: the unit file, then the CLI file. The run records both.
+  const fresh = await quick(t, dir, files, env, 'full');
+  assert.equal(fresh.code, 0, fresh.out);
+  assert.deepEqual(fresh.order, ['unit', 'cli']);
+  assert.deepEqual(Object.keys(recorded(dir)).sort(), ['test/cli-pass.test.ts', 'test/unit.test.ts']);
+  assert.ok(Object.values(recorded(dir)).every((ms) => Number.isInteger(ms) && ms > 0), JSON.stringify(recorded(dir)));
+
+  // The CLI file took longer last time: it starts first, in a quick check too.
+  record(dir, { 'test/unit.test.ts': 1, 'test/cli-pass.test.ts': 5000 });
+  assert.deepEqual((await quick(t, dir, files, env, 'full')).order, ['cli', 'unit']);
+  record(dir, { 'test/unit.test.ts': 1, 'test/cli-pass.test.ts': 5000 });
+  assert.deepEqual((await quick(t, dir, [], env)).order, ['cli', 'unit']);
+  // In an agent's sandbox, every Node process of a run carries src/stdio.ts's preload in NODE_OPTIONS, quoted, from
+  // whichever checkout started the run (an installed callboard's, say), here a copy at a path with a space: still ordered.
+  const other = join(dir, 'another checkout', 'src');
+  mkdirSync(other, { recursive: true });
+  copyFileSync(join(ROOT, 'src', 'stdio.cjs'), join(other, 'stdio.cjs'));
+  for (const preload of [withStdio({}, true)['NODE_OPTIONS']!, `--require=${JSON.stringify(join(other, 'stdio.cjs'))}`]) {
+    // Longest first starts the unit file first; path order, the CLI file.
+    record(dir, { 'test/unit.test.ts': 5000, 'test/cli-pass.test.ts': 1 });
+    const sandboxed = await quick(t, dir, files, { ...env, NODE_OPTIONS: preload }, 'full');
+    assert.equal(sandboxed.code, 0, sandboxed.out);
+    assert.deepEqual(sandboxed.order, ['unit', 'cli'], preload);
+    assert.ok(recorded(dir)['test/cli-pass.test.ts']! > 1, `${preload}: the run recorded its times`);
+  }
+  // A file with no time recorded starts before the longest.
+  record(dir, { 'test/cli-pass.test.ts': 5000 });
+  assert.deepEqual((await quick(t, dir, files, env, 'full')).order, ['unit', 'cli']);
+
+  // A file that failed keeps the time it had; one that passed takes its new time.
+  record(dir, { 'test/unit.test.ts': 1, 'test/cli-pass.test.ts': 5000 });
+  const failing = await quick(t, dir, files, { ...env, RUNNER_FAIL_CLI: '1' }, 'full');
+  assert.equal(failing.code, 1, failing.out);
+  assert.equal(recorded(dir)['test/cli-pass.test.ts'], 5000);
+  assert.ok(recorded(dir)['test/unit.test.ts']! > 1, JSON.stringify(recorded(dir)));
+
+  // Options of its own go to node --test, which starts files in the order of their paths; the run records nothing.
+  record(dir, { 'test/unit.test.ts': 5000, 'test/cli-pass.test.ts': 1 });
+  const optioned = await quick(t, dir, ['--test-name-pattern=a ', ...files], env, 'full');
+  assert.equal(optioned.code, 0, optioned.out);
+  assert.deepEqual(optioned.order, ['cli', 'unit']);
+  assert.deepEqual(recorded(dir), { 'test/unit.test.ts': 5000, 'test/cli-pass.test.ts': 1 });
+});
+
+test('a file named twice, however spelled, runs once, and an absolute path finds the time recorded for it', async (t) => {
+  const dir = testDir(t);
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_UNIT_CONCURRENCY: '1' };
+  const abs = (f: string) => join(ROOT, 'test', 'fixtures', 'quick', f);
+  const twice = await quick(t, dir, ['test/unit.test.ts', './test/unit.test.ts', abs('test/unit.test.ts')], env, 'full');
+  assert.equal(twice.code, 0, twice.out);
+  assert.deepEqual(twice.order, ['unit']);
+  assert.match(twice.out, /\n    unit files: 1, passed in \d+s\n/);
+  assert.deepEqual(Object.keys(recorded(dir)), ['test/unit.test.ts']);
+  record(dir, { 'test/unit.test.ts': 1, 'test/cli-pass.test.ts': 5000 });
+  assert.deepEqual((await quick(t, dir, [abs('test/unit.test.ts'), abs('test/cli-pass.test.ts')], env, 'full')).order, ['cli', 'unit']);
+});
+
+test('a test filter in NODE_OPTIONS, however spelled, keeps node --test, which applies it to tests, not files: a failing test it matches still fails the run', async (t) => {
+  const dir = testDir(t);
+  const env = machine(t, dir).env;
+  for (const filter of ['--test-name-pattern=a.CLI.file', '"--test-name-pattern=a CLI file"', '--test_name_pattern=a.CLI.file', '--"test-name-pattern=a CLI file"']) {
+    const run = await quick(t, dir, ['test/cli-pass.test.ts'], { ...env, NODE_OPTIONS: filter, RUNNER_FAIL_CLI: '1' }, 'full');
+    assert.equal(run.code, 1, `${filter}\n${run.out}`);
+    assert.deepEqual(run.ran, ['cli'], filter);
+    assert.match(run.out, /\n    CLI files: 1, failed in \d+s\n/, filter);
+  }
 });
 
 test('a quick check that names a file that does not exist fails at once, naming it, and runs nothing', async (t) => {
@@ -201,6 +287,10 @@ test('a full run on a busy CPU holds its files back too, and says so with its ti
   assert.equal(run.code, 0, run.out);
   assert.deepEqual(run.overlap, []);
   assert.match(run.out, /\n  end-to-end files, 4 at once: none\n  CPU gate: held back 1 file for CPU, \d+ s in all; ran 1 file at once at the busiest\nChecking that the run left nothing behind:\n/);
+  // The file held back waited at least the 1.5 s the other ran: the time recorded for it leaves the wait out.
+  const t1 = recorded(dir);
+  const [unit, cli] = [t1['test/unit.test.ts']!, t1['test/cli-pass.test.ts']!];
+  assert.ok(unit > 1500 && cli > 1500 && Math.abs(unit - cli) < 1500, `recorded ${unit} ms and ${cli} ms`);
 });
 
 test('where the run\'s root is too long a path for a socket, the gate listens in the abstract namespace, and its files still reach it', async (t) => {

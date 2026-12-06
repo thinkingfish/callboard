@@ -3,11 +3,12 @@
 // directory the runner test names.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * Records that the file ran. With RUNNER_OVERLAP_MS, it also says it runs
+ * Records that the file ran, and adds its name to the order the run's files
+ * ran in (order: one at a time, the order they started in). With RUNNER_OVERLAP_MS, it also says it runs
  * (running-<name>) and waits that long for another file of the run to say
  * so, recording overlap-<name> when one does: whether files ran at once.
  */
@@ -15,6 +16,7 @@ export async function ran(name: string): Promise<void> {
   const probe = process.env['RUNNER_PROBE'];
   if (!probe) return;
   writeFileSync(join(probe, `ran-${name}`), String(process.pid));
+  appendFileSync(join(probe, 'order'), `${name}\n`);
   const ms = Number(process.env['RUNNER_OVERLAP_MS']);
   if (!ms) return;
   const mine = join(probe, `running-${name}`);

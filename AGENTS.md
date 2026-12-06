@@ -41,7 +41,10 @@ text. Change it here, not in a harness-specific copy.
   runs in progress and waiting, with each one's task and why it waits, and
   `callboard tests first <task>|<pid>` moves one to the head of the queue.
   It runs unit and CLI files
-  together, eight at once (`CALLBOARD_TEST_UNIT_CONCURRENCY`), then
+  together, eight at once (`CALLBOARD_TEST_UNIT_CONCURRENCY`), the
+  longest first by the times they took when they last passed (a file
+  with no time first; a run that passes `node --test` options of its own
+  keeps path order), then
   end-to-end files four at once (`CALLBOARD_TEST_CONCURRENCY`), and within
   those limits starts each file only while the CPU has room for it, fewer
   at once, down to one, while the machine is busy (`test/cpugate.ts`;
@@ -126,6 +129,8 @@ text. Change it here, not in a harness-specific copy.
   `test/run.ts` is the runner behind `npm test` and
   `npm run check:quick`, which tells a file's tier by its name, and
   `test/tier-times.ts` its reporter of when each file ended;
+  `test/ordered.ts` the process that starts the unit and CLI files in the
+  order given, longest first by the times `test/file-times.ts` keeps;
   `test/cpugate.ts` its CPU gate, which `test/cpugate-preload.ts`
   makes each test file's process wait for;
   `test/tmux-server.ts` names, kills, and checks

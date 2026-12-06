@@ -185,7 +185,8 @@ export async function quick(t: TestContext, dir: string, files: string[], env: N
   assert.notEqual(code, 'late', `the quick check ended within a minute:\n${out}`);
   const marked = (prefix: string) => readdirSync(probe).filter((n) => n.startsWith(prefix)).map((n) => n.slice(prefix.length)).sort();
   // With RUNNER_OVERLAP_MS, the files that saw another of the run's files running (test/fixtures/quick/test/ran.ts).
-  return { code, out, ran: marked('ran-'), overlap: marked('overlap-'), pid: child.pid! };
+  const order = existsSync(join(probe, 'order')) ? readFileSync(join(probe, 'order'), 'utf8').split('\n').filter(Boolean) : [];
+  return { code, out, ran: marked('ran-'), overlap: marked('overlap-'), order, pid: child.pid! };
 }
 
 /** The summary a quick check ends with, from its first line to the end. */
