@@ -393,6 +393,11 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
     killOwn();
     endProcessesOf(home);
     rmSync(dir, { recursive: true, force: true });
+    // A process the scans missed that wrote the directory back: end it, and remove the directory again.
+    if (existsSync(dir) || processesOf(home).length > 0) {
+      endProcessesOf(home);
+      rmSync(dir, { recursive: true, force: true });
+    }
     // A session started while the directory was going: end it too.
     killOwn();
     // Only now, with its server gone, may another home take the tag.
@@ -859,10 +864,14 @@ export function processesOf(home: string): { pid: number; cmd: string }[] {
  */
 function endProcessesOf(home: string): void {
   const deadline = Date.now() + 5000 * busyFactor();
+  // A process in an exec (a hook the fake agent just started, bin/callboard's shell becoming node) shows no
+  // environment for that moment, so one scan that finds none is not enough: three in a row, 30 ms apart.
   let left = processesOf(home);
-  while (left.length > 0 && Date.now() < deadline) {
-    sleep(50);
+  let empty = left.length === 0 ? 1 : 0;
+  while (empty < 3 && Date.now() < deadline) {
+    sleep(left.length > 0 ? 50 : 30);
     left = processesOf(home);
+    empty = left.length === 0 ? empty + 1 : 0;
   }
   if (left.length === 0) return;
   process.stderr.write(`# cleanup of ${home} killed processes still running: ${left.map((p) => `${p.pid} ${p.cmd}`).join('; ')}\n`);

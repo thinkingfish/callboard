@@ -109,7 +109,13 @@ end the agent before it read on. `<role>.hooks-held` now
 polls only while a held event waits, not every 100 ms for the agent's
 whole life. A test's cleanup waits for every process of its home
 (`endProcessesOf`) before it removes the directory, so a detached hook
-does not outlive its test.
+does not outlive its test. The wait finds those processes by the home in
+`/proc/<pid>/environ`. A process in the middle of an exec briefly reads
+as having no environment: a hook just started, or `bin/callboard`'s
+shell becoming node. A scratch scan of 2,283 short-lived processes saw
+this 1,123 times. So the wait ends only after three empty scans in a
+row, and if the directory has come back after its removal, it ends the
+writer and removes the directory again.
 
 **Hangup.** On SIGHUP the agent exits through `exit`, so the preload
 writes its final dump, marked done. A handler runs only after the
@@ -274,9 +280,11 @@ Open until the PR merges. All four criteria are met.
 - The end-to-end files pass with the new fake agent. Before c3a9d9b, the
   full checks of 79100ca failed twice on the four lane tests in
   `e2e-namespace`, the spinning hook described above. The second of those
-  runs also left one hook spool file in a removed test directory, and
-  once hit `e2e-cleanup`'s "server exited unexpectedly". Neither recurred
-  in later runs, and no cause was found.
+  runs also left one hook spool file in a removed test directory. The
+  full check of a6545f2 did so again, which traced it to the cleanup's
+  wait missing a hook mid-exec (Hooks and commands). The second run also
+  once hit `e2e-cleanup`'s "server exited unexpectedly". That did not
+  recur, and no cause was found.
 - Diagnostic runs of all 38 files after the fixes left only
   `e2e-namespace` incomplete. The three `e2e-cleanup` failures in those
   runs come from its scratch default server's socket path, which was too
