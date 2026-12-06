@@ -3,7 +3,9 @@
 // to be signalled; with "busy" it says it is ready from a timer and stays in
 // that callback, working, until a signal ends it; with "late <file>" it says
 // it is ready, looks for the file every 50 ms, and once it is there says so
-// and works until a signal ends it.
+// and works until a signal ends it; with "after <file>" it says it is ready,
+// looks for the file every 50 ms, and once it is there runs used() and has
+// nothing left to do, so it exits by itself.
 import { existsSync } from 'node:fs';
 
 function used(): number {
@@ -29,5 +31,13 @@ if (mode === 'late') {
     process.stdout.write('working\n');
     for (;;) used();
   }, 50);
+}
+if (mode === 'after') {
+  process.stdout.write('ready\n');
+  const look = () => {
+    if (existsSync(process.argv[3]!)) used();
+    else setTimeout(look, 50);
+  };
+  setTimeout(look, 50);
 }
 export { unused };

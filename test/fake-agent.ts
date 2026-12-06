@@ -87,12 +87,17 @@ const bin = resolve(import.meta.dirname, '..', 'bin', 'callboard');
  * was meant to take away). So before each step, a mark, a hook, a command,
  * or a draw, the agent looks at its terminal, which reads as no terminal
  * from the moment it hangs up, and exits instead of acting.
+ *
+ * In a lane there is no handler: the hangup also ends the lane's process 1,
+ * and with it the kernel kills every process of the lane's pid namespace, so
+ * the handler, itself a callback, would be cut off before it exits. An idle
+ * agent killed at once has nothing unwritten.
  */
 const onTty = isatty(0);
 function exitIfHungUp(): void {
   if (onTty && !isatty(0)) process.exit(0);
 }
-process.on('SIGHUP', () => process.exit(0));
+if (!process.env['CALLBOARD_LANE']) process.on('SIGHUP', () => process.exit(0));
 
 const profile = process.env['FAKE_PROFILE'];
 if (!profile || !existsSync(profile)) {

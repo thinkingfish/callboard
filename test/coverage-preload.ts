@@ -5,7 +5,7 @@
 // signals in its tmux panes, and the console's workers. Each records which of
 // the repository's functions ran (V8's binary function coverage, through the
 // inspector, which answers synchronously in-process) and writes them to
-// CALLBOARD_TEST_COVERAGE/<pid>-<thread>.json, with the test file it ran for
+// CALLBOARD_TEST_COVERAGE/<pid>-<thread>-<token>.json, with the test file it ran for
 // (test/coverage.ts merges them into the map src/scope.ts reads).
 //
 // It installs no signal handler: a handler would put off the process's death
@@ -13,7 +13,7 @@
 // tmux hangs up would act once more first (it answered a question its restart
 // was meant to take away). So a process a signal ends writes nothing as it
 // dies, and what it wrote before has to say whether it was all it ran. That
-// is what <pid>-<thread>.dirty says: it exists from the process's start until
+// is what <pid>-<thread>-<token>.dirty says: it exists from the process's start until
 // its first write, and again from the moment any callback starts after a write
 // (async_hooks' before, which every callback the event loop runs passes
 // through, timers, I/O, immediates, ticks, and promise reactions alike) until
@@ -31,7 +31,7 @@
 // dumps root, so test/coverage.ts can tell a test file whose own process
 // wrote nothing.
 import { createHook } from 'node:async_hooks';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import { join, relative, resolve, sep } from 'node:path';
@@ -50,15 +50,24 @@ if (DIR && !process.env[FILE_VAR] && process.env['NODE_TEST_CONTEXT'] && process
 const file = process.env[FILE_VAR];
 
 if (DIR && file) {
-  const out = join(DIR, `${process.pid}-${threadId}.json`);
-  const marker = join(DIR, `${process.pid}-${threadId}.dirty`);
+  // The token keeps names apart across pid namespaces: in a lane, process.pid is the lane's own, and a process of
+  // another lane may have the same one; with the pid alone, each overwrote the other's dump and removed its marker.
+  const name = `${process.pid}-${threadId}-${randomBytes(4).toString('hex')}`;
+  const out = join(DIR, `${name}.json`);
+  const marker = join(DIR, `${name}.dirty`);
   const argv = process.argv.slice(1, 3);
   // A process of a Callboard home: once its test is tearing down (markTeardown), unwritten work it starts is marked so.
   // The name is teardownName's in test/coverage.ts, which a lane does not bind, so it is spelled here too.
   const home = process.env['CALLBOARD_HOME'];
   const teardown = home ? join(DIR, `teardown-${createHash('sha256').update(home).digest('hex').slice(0, 24)}`) : null;
-  // Whether the work began after the teardown mark, and the home, which markTeardown waits on.
-  const mark = () => writeFileSync(marker, `${teardown && existsSync(teardown) ? 'teardown' : 'body'}\n${home ?? ''}\n`);
+  // Whether the work began after the teardown mark, and the home, which markTeardown waits on. Through a temp file,
+  // as the dump is: written in place, a process killed as it wrote left an empty marker, which reads as work begun in
+  // the body whenever it began. Killed before the rename, it leaves no marker, and rightly: the callback this marks
+  // has not started, so nothing it ran is unwritten (a process killed in its start-up still left its start-only dump).
+  const mark = () => {
+    writeFileSync(`${marker}.tmp`, `${teardown && existsSync(teardown) ? 'teardown' : 'body'}\n${home ?? ''}\n`);
+    renameSync(`${marker}.tmp`, marker);
+  };
   // Through a temp file, so a process killed as it writes leaves its last whole dump.
   const write = (done: boolean, scripts?: Record<string, [number, number, number][]>) => {
     writeFileSync(`${out}.tmp`, JSON.stringify({ file, argv, root, done, ...(scripts ? { scripts } : {}) }));
@@ -118,7 +127,10 @@ if (DIR && file) {
       unlinkSync(marker);
       dirty = false;
     } catch {
-      /* the run's directory is gone */
+      // The run's directory is gone, or the marker with it: stop recording. Otherwise dirty stays set, the next
+      // callback's after schedules this again, and the immediates spin, keeping the process alive.
+      ended = true;
+      hook.disable();
     }
   };
   const hook = createHook({

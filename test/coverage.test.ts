@@ -9,12 +9,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, tempDir, waitFor } from './helpers.ts';
 import { markTeardown, mergeCoverage } from './coverage.ts';
 import { withStdio } from '../src/stdio.ts';
+import { bwrapStatus } from '../src/lanes.ts';
+
+const bw = bwrapStatus();
+const noBwrap = 'problem' in bw ? `bubblewrap cannot run here: ${bw.problem}` : false;
 
 const WORK = 'test/fixtures/coverage/work.ts';
 const PRELOAD = pathToFileURL(join(ROOT, 'test', 'coverage-preload.ts')).href;
@@ -34,11 +38,17 @@ async function work(dir: string, file: string | null, end: 'exit' | 'idle' | 'bu
   const exited = once(child, 'exit') as Promise<[number | null, string | null]>;
   if (end !== 'exit') {
     await once(child.stdout!, 'data');
-    if (end === 'idle') await waitFor('the process to write all it ran', () => !existsSync(join(dir, `${child.pid}-0.dirty`)));
+    if (end === 'idle') await waitFor('the process to write all it ran', () => markerOf(dir, child.pid!) === null);
     child.kill('SIGTERM');
   }
   const [code, signal] = await exited;
   return { code, signal };
+}
+
+/** The marker of a process, named <pid>-<thread>-<token>.dirty, while it has one. */
+function markerOf(dir: string, pid: number): string | null {
+  const n = readdirSync(dir).find((f) => f.startsWith(`${pid}-0-`) && f.endsWith('.dirty'));
+  return n ? join(dir, n) : null;
 }
 
 /** Marks a test file's own process as having written a finished dump. */
@@ -129,8 +139,37 @@ test('the teardown mark waits for work its home began in the body; work begun af
   await once(late.stdout!, 'data');
   late.kill('SIGTERM');
   await once(late, 'exit');
-  assert.match(readFileSync(join(dir, `${late.pid}-0.dirty`), 'utf8'), /^teardown\n\/h\/two\n$/);
+  assert.match(readFileSync(markerOf(dir, late.pid!)!, 'utf8'), /^teardown\n\/h\/two\n$/);
 
   const map = mergeCoverage(dir, tests);
   assert.deepEqual({ incomplete: map.incomplete, cut: map.cut }, { incomplete: [tests[0]], cut: [tests[1]] });
+});
+
+test('processes with the same pid in two pid namespaces, as in two lanes, each keep their own dump', { skip: noBwrap }, async (t) => {
+  const dir = tempDir(t);
+  const env: NodeJS.ProcessEnv = withStdio({ ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}`, CALLBOARD_TEST_COVERAGE_FILE: 'test/e2e-a.test.ts' });
+  delete env['NODE_TEST_CONTEXT'];
+  // Each its own pid namespace, so each process has the same pid, 2.
+  const run = () => {
+    const p = spawn('bwrap', ['--unshare-pid', '--dev-bind', '/', '/', process.execPath, '--disable-warning=ExperimentalWarning', join(ROOT, WORK)], { env, stdio: 'ignore' });
+    return once(p, 'exit') as Promise<[number | null, string | null]>;
+  };
+  assert.deepEqual(await Promise.all([run(), run()]), [[0, null], [0, null]]);
+  const dumps = readdirSync(dir).filter((n) => n.endsWith('.json'));
+  assert.equal(new Set(dumps.map((n) => n.split('-')[0])).size, 1, `the two had the same pid: ${dumps.join(', ')}`);
+  assert.deepEqual(dumps.map((n) => (JSON.parse(readFileSync(join(dir, n), 'utf8')) as { done: boolean }).done), [true, true], 'both dumps are there, each written at exit');
+});
+
+test('a process whose coverage directory is gone stops recording, and exits once its work is done', async (t) => {
+  const dir = join(tempDir(t), 'coverage');
+  mkdirSync(dir);
+  const gate = join(dir, '..', 'go');
+  const p = await started(dir, 'test/e2e-a.test.ts', '/h/one', ['after', gate]);
+  const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
+  rmSync(dir, { recursive: true });
+  writeFileSync(gate, '');
+  // It used to schedule its write again after each one that failed, so it never ran out of work and never exited.
+  const ended = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 15_000))]);
+  if (ended === null) p.kill('SIGKILL');
+  assert.deepEqual(ended, [0, null]);
 });
