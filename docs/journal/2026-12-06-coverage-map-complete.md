@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-06
 updated: 2026-12-06
+prs: [112]
+beta_skills: [pr-guide]
 ---
 
 # Make the coverage map's incomplete end-to-end files complete
@@ -11,7 +13,8 @@ a function it changes, plus every file the coverage map counts
 incomplete. This effort makes those files complete by changing the fake
 agent and two tests, and by fixing four bugs in the coverage preload.
 What the map counts is unchanged. Callboard task `callboard.116`, the
-developer's idea I184. Single-PR lifecycle.
+developer's idea I184. Single-PR lifecycle: the branch
+`coverage-map-complete` merges it, as PR #112.
 
 ## Goal
 
@@ -216,7 +219,8 @@ session ends, which is outside this task (Deferred).
 
 ## Outcome
 
-Open until the PR merges. All four criteria are met.
+Shipped in PR #112 from `coverage-map-complete`; the reviewed code is
+42cea8a. All four criteria are met.
 
 1. The full `callboard check` of c3a9d9b passed on a clean tree in
    4m 55s (end-to-end tier 188 s). Its map covers 125 files, and **0 of
@@ -234,6 +238,10 @@ Open until the PR merges. All four criteria are met.
      flaw in a new unit test, which ba2f18b fixes.
    - ba2f18b: 1 of 38, `e2e-namespace`. The full check passed in
      8m 27s.
+   - 42cea8a, the final code: 1 of 38, `e2e-namespace`, plus 6 files
+     counted complete because a signal ended a process after everything
+     it ran was written. The full check passed on a clean tree in
+     6m 36s.
 
    `e2e-console` was complete in every other map and diagnostic run,
    including six runs of it alone after 28b3089: three alone and three
@@ -247,22 +255,30 @@ Open until the PR merges. All four criteria are met.
    added inside one function and measured with `scopeFor` against each
    map (measured):
 
-   | Change | Main's map (c18e495) | This map (c3a9d9b) |
-   |---|---|---|
-   | `src/engine.ts` `ingestHook` | full check (class) | full check (class) |
-   | `src/close.ts` `clearDeadPane` | 15 end-to-end files | 1 (`park`) |
-   | `src/close.ts` `endSession` | 18 | 14 |
-   | `src/core/attention.ts` `bySection` | 30 | 27 |
+   | Change | Main's map (c18e495) | c3a9d9b's map | Final map (42cea8a) |
+   |---|---|---|---|
+   | `src/engine.ts` `ingestHook` | full check (class) | full check (class) | full check (class) |
+   | `src/close.ts` `clearDeadPane` | 15 end-to-end files | 1 (`park`) | 2 (`park`, `namespace`) |
+   | `src/close.ts` `endSession` | 18 | 14 | 14 |
+   | `src/core/attention.ts` `bySection` | 30 | 27 | 27 |
+
+   An earlier version of this entry gave only c3a9d9b's column, which
+   the final map replaces. `clearDeadPane` selects 2 there, not 1,
+   because `e2e-namespace` is incomplete in that map and so runs for
+   every mapped change.
 
    Over every source function that some end-to-end file ran, the median
    one-function change selected 16 end-to-end files with main's map and
-   selects 3 with this one (derived from the two maps). For the engine
+   selects 3 with the final map, as with c3a9d9b's (derived from the
+   maps). For the engine
    change the map alone would select 35 files; its class still decides.
 3. `check-scope.json` and `test/coverage.ts`'s rules are unchanged.
    `test/coverage.ts` only learns to read an idle marker as no marker.
    The preload changes are the bug fixes above.
-4. A full `callboard check` passes on the final commit. `callboard
-   submit` shows the recorded run.
+4. A full `callboard check` passed on 42cea8a, the final code, on a
+   clean tree. The commit that closes this entry changes only this file.
+   An independent reviewer (`codex-reviewer`) converged on 42cea8a at
+   round 7.
 
 ### Validation
 
@@ -301,8 +317,21 @@ Open until the PR merges. All four criteria are met.
   because the map does not say which process left a file incomplete.
   Proposed as an idea: record that process in the map. Reopen if the
   file goes incomplete again.
-- I184 is done once this merges; the lead marks it.
+- I184 is done when PR #112 merges; the lead marks it.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: recomputing the body's table against the final map
+  (42cea8a) before asking for approval caught that this entry's table,
+  measured on c3a9d9b's map, gave 1 file for `clearDeadPane` where the
+  final map gives 2. The body went out with 2, and Outcome now gives both.
 
 ## Appendix: Skills Invoked
 
+The session's record was compacted during the review, so this list holds
+the skills the remaining record shows.
+
 - `engineering-journal`: this entry.
+- `pr-guide` (beta): the body of PR #112.
