@@ -293,7 +293,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
       <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
       <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
-      <tr><td>Tab</td><td>Cycle through the views: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
+      <tr><td>Tab, Shift+Tab</td><td>Cycle through the views, forward with Tab and back with Shift+Tab: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back. When an advisor has already taken in the item's task (it briefed you on it, is briefing it, or answered your questions on it), the question and report dialogs show which advisor holds it, what it has read, and how to ask it, with the ask panel beside; otherwise they say nothing of the advisor and start none. Every dialog you open from an attention item (with a, or b) shows under its heading the command to attach to the item's session, with a copy button, or why there is none.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, name, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/src). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
@@ -5123,8 +5123,10 @@ function key(k) {
     else say(S.level === 2 ? 'deepest level: a shows how to attach, i types into a session' : 'nothing to open here');
   } else if (k === '-' || k === 'Backspace') zoomOut(false);
   else if (k === 'o') S.only = !S.only;
-  else if (k === 'Tab') {
-    S.mode = VIEWS[(VIEWS.findIndex((v) => v.mode === S.mode) + 1) % VIEWS.length].mode;
+  else if (k === 'Tab' || k === 'S-Tab') {
+    // Tab steps forward through the views, Shift+Tab back, each wrapping around.
+    const step = k === 'Tab' ? 1 : VIEWS.length - 1;
+    S.mode = VIEWS[(VIEWS.findIndex((v) => v.mode === S.mode) + step) % VIEWS.length].mode;
     S.level = 0; S.focus = 0; S.only = false; S.search = null; S.searching = false; say('');
   } else if (k === 'a') {
     const f = ps[S.focus];
@@ -5156,7 +5158,8 @@ document.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '/', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoain1-9]$/.test(e.key)) e.preventDefault();
   if (S.pending && e.key === 'Shift') return;
-  key(e.key);
+  // Shift+Tab arrives as Tab; it goes to the previous view.
+  key(e.key === 'Tab' && e.shiftKey ? 'S-Tab' : e.key);
   // A key that opened the command line (q asking for a repository) must not type itself into it.
   if (S.cmd !== null) e.preventDefault();
 });
