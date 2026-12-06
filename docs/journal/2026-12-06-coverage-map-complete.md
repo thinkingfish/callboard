@@ -165,8 +165,11 @@ means what no marker meant, so `test/coverage.ts` reads it that way.
   - The coverage directory is removed: the process still exits once its
     work is done. This fails on a referenced immediate with no stop on
     failure.
-  - The directory becomes unwritable after a clean dump, until a write
-    fails, and is then restored. A process that exits writes a finished
+  - The directory becomes unwritable after a clean dump. The process then
+    runs new code, so its next write is tried and fails, and the
+    directory is restored. A write is skipped when nothing new has run,
+    and the test's first version missed this: in one full check, its
+    write never came while the directory was unwritable. A process that exits writes a finished
     dump holding what it ran after the restore. A process that a signal
     ends leaves its file incomplete.
   - A dump write fails (its temp path is taken) while body work runs and

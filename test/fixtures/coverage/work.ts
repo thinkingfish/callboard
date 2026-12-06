@@ -3,10 +3,11 @@
 // to be signalled; with "busy" it says it is ready from a timer and stays in
 // that callback, working, until a signal ends it; with "late <file>" it says
 // it is ready, looks for the file every 50 ms, and once it is there says so
-// and works until a signal ends it; with "after <file>" it says it is ready,
-// looks for the file every 50 ms, saying "tick <ms>" each time it looks
+// and works until a signal ends it; with "after <file> [<step>]" it says it
+// is ready, looks for the file every 50 ms, saying "tick" each time it looks
 // and does not find it, and once it is there runs late() and has nothing
-// left to do, so it exits by itself; with "hold <gate> <go>" it says it is
+// left to do, so it exits by itself (the first time it finds step there, it
+// runs onStep() and says "stepped" before that tick); with "hold <gate> <go>" it says it is
 // ready, looks for the gate every 50 ms, and once it is there says
 // "working" and works until go exists, then runs late(), says "done" from
 // the next turn of the event loop, and waits, idle, to be signalled.
@@ -20,6 +21,9 @@ function unused(): number {
 }
 function late(): number {
   return 3;
+}
+function onStep(): number {
+  return 4;
 }
 used();
 const mode = process.argv[2];
@@ -41,12 +45,17 @@ if (mode === 'late') {
 }
 if (mode === 'after') {
   process.stdout.write('ready\n');
+  const step = process.argv[4];
+  let stepped = false;
   const look = () => {
-    if (existsSync(process.argv[3]!)) late();
-    else {
-      process.stdout.write(`tick ${Date.now()}\n`);
-      setTimeout(look, 50);
+    if (existsSync(process.argv[3]!)) return void late();
+    if (step && !stepped && existsSync(step)) {
+      stepped = true;
+      onStep();
+      process.stdout.write('stepped\n');
     }
+    process.stdout.write('tick\n');
+    setTimeout(look, 50);
   };
   setTimeout(look, 50);
 }

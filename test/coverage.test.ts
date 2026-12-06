@@ -185,47 +185,35 @@ test('a process whose coverage directory is gone stops recording, and exits once
   assert.deepEqual(ended, [0, null]);
 });
 
-/** Resolves once the fixture has said "tick" twice from callbacks that began after the time given. */
-function ticksAfter(p: ChildProcess, since: number): Promise<void> {
-  return new Promise((resolve) => {
-    let seen = 0;
-    let rest = '';
-    const on = (chunk: Buffer) => {
-      const lines = (rest + chunk.toString()).split('\n');
-      rest = lines.pop()!;
-      for (const l of lines) if (/^tick \d+$/.test(l) && Number(l.slice(5)) > since) seen++;
-      if (seen < 2) return;
-      p.stdout!.off('data', on);
-      resolve();
-    };
-    p.stdout!.on('data', on);
-  });
-}
-
 test('a process whose write fails writes no more until exit, then writes all it ran; ended by a signal first, its file is incomplete', async (t) => {
   const dir = join(tempDir(t), 'coverage');
   mkdirSync(dir);
   const tests = ['test/e2e-a.test.ts', 'test/e2e-b.test.ts'];
   tests.forEach((f, i) => root(dir, f, 900 + i));
   const gate = join(dir, '..', 'go');
-  /** Starts the fixture, makes the directory unwritable until a write of it has failed, and gives it back. */
-  const failOnce = async (file: string) => {
-    const p = await started(dir, file, '/h/one', ['after', gate]);
+  /** Starts the fixture, makes the directory unwritable until a write of new work has failed, and gives it back. */
+  const failOnce = async (file: string, step: string) => {
+    const p = await started(dir, file, '/h/one', ['after', gate, step]);
+    const out = readLines(p);
     t.after(() => p.kill('SIGKILL'));
     const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
     // From a clean dump: its marker says idle, so the next callback has to mark with the directory unwritable.
     await waitFor('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
     chmodSync(dir, 0o555);
     try {
-      // The second tick's callback runs after the first's write was tried (an immediate, before the next timer).
-      await ticksAfter(p, Date.now());
+      // Something new runs, so its write is tried (a write of nothing new is skipped), in an immediate after that
+      // callback, so before the next tick's.
+      writeFileSync(step, '');
+      await out('stepped');
+      await out('tick');
+      await out('tick');
     } finally {
       chmodSync(dir, 0o755);
     }
     return { p, exited };
   };
-  const first = await failOnce(tests[0]!);
-  const killed = await failOnce(tests[1]!);
+  const first = await failOnce(tests[0]!, join(dir, '..', 'step-a'));
+  const killed = await failOnce(tests[1]!, join(dir, '..', 'step-b'));
   // A write that failed lost what ran since the last one: a signal now leaves the file incomplete, though idle.
   killed.p.kill('SIGKILL');
   assert.deepEqual(await killed.exited, [null, 'SIGKILL']);
