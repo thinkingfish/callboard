@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, tempDir, waitFor } from './helpers.ts';
@@ -191,15 +191,20 @@ test('a process whose write fails writes no more until exit, then writes all it 
   const tests = ['test/e2e-a.test.ts', 'test/e2e-b.test.ts'];
   tests.forEach((f, i) => root(dir, f, 900 + i));
   const gate = join(dir, '..', 'go');
-  /** Starts the fixture, makes the directory unwritable until a write of new work has failed, and gives it back. */
+  /** Starts the fixture, makes its dump's writes fail until a write of new work has failed, and lets them work again. */
   const failOnce = async (file: string, step: string) => {
     const p = await started(dir, file, '/h/one', ['after', gate, step]);
     const out = readLines(p);
     t.after(() => p.kill('SIGKILL'));
     const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
-    // From a clean dump: its marker says idle, so the next callback has to mark with the directory unwritable.
+    // From a clean dump: its marker says idle, so the next callback has to mark while writes fail.
     await waitFor('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
-    chmodSync(dir, 0o555);
+    // The temp paths a write goes through, the dump's and the marker's, taken by directories: a write by path fails,
+    // as in a directory that refuses new files, whatever the process's privileges (a chmod of the directory would not
+    // stop one running as root). Only a marker kept open can still be set.
+    const name = fileOf(dir, p.pid!, '.json')!.slice(0, -'.json'.length);
+    const blocked = [`${name}.json.tmp`, `${name}.dirty.tmp`];
+    for (const b of blocked) mkdirSync(b);
     try {
       // Something new runs, so its write is tried (a write of nothing new is skipped), in an immediate after that
       // callback, so before the next tick's.
@@ -208,7 +213,7 @@ test('a process whose write fails writes no more until exit, then writes all it 
       await out('tick');
       await out('tick');
     } finally {
-      chmodSync(dir, 0o755);
+      for (const b of blocked) rmSync(b, { recursive: true });
     }
     return { p, exited };
   };
@@ -218,7 +223,7 @@ test('a process whose write fails writes no more until exit, then writes all it 
   killed.p.kill('SIGKILL');
   assert.deepEqual(await killed.exited, [null, 'SIGKILL']);
   assert.ok(markerOf(dir, killed.p.pid!), 'its marker says it has unwritten work');
-  // One that exits writes all it ran, late() included, which it ran once the directory was back.
+  // One that exits writes all it ran, late() included, which it ran once writes worked again.
   writeFileSync(gate, '');
   assert.deepEqual(await first.exited, [0, null]);
   assert.equal(fileOf(dir, first.p.pid!, '.dirty'), null, 'its marker is gone');

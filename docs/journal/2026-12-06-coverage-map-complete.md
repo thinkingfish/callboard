@@ -165,13 +165,15 @@ means what no marker meant, so `test/coverage.ts` reads it that way.
   - The coverage directory is removed: the process still exits once its
     work is done. This fails on a referenced immediate with no stop on
     failure.
-  - The directory becomes unwritable after a clean dump. The process then
-    runs new code, so its next write is tried and fails, and the
-    directory is restored. A write is skipped when nothing new has run,
-    and the test's first version missed this: in one full check, its
-    write never came while the directory was unwritable. A process that exits writes a finished
-    dump holding what it ran after the restore. A process that a signal
-    ends leaves its file incomplete.
+  - After a clean dump, writes by path start to fail. The test takes the
+    dump's and the marker's temp paths with directories, which stops
+    root too, where a chmod would not. The process then runs new code, so
+    its next write is tried and fails, and the paths are freed. A
+    process that exits writes a finished dump holding what it ran
+    afterwards; one a signal ends leaves its file incomplete. A write
+    is skipped when nothing new has run. The test's first version
+    missed that: in one full check, its write never came while writes
+    failed.
   - A dump write fails (its temp path is taken) while body work runs and
     teardown begins. The marker still says body, and the file is
     incomplete.
