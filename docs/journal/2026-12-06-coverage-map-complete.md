@@ -198,6 +198,17 @@ Open until the PR merges. All four criteria are met.
    and they count as complete. `e2e-namespace` happened to be complete in
    that run. As Lanes explains, it usually is not, so a map recorded later
    may list it as incomplete.
+
+   The review's fixes (28b3089) changed the code, so its full check
+   recorded a new map. That map lists 2 of 38 incomplete: `e2e-namespace`
+   (Lanes) and `e2e-console`. `e2e-console` has been complete in every
+   other map and diagnostic run, including six runs of it after this one:
+   three alone and three beside 24 busy loops. In each of those the
+   console and its worker threads were ended by a signal while idle.
+   Where it went incomplete once, a console process was probably still
+   busy with work it began in the body when the teardown mark's 10 s wait
+   ran out, on a loaded machine. A dump cut short leaves no record of why,
+   so this is not confirmed.
 2. The scope for the sample one-function changes, each a comment line
    added inside one function and measured with `scopeFor` against each
    map (measured):
@@ -215,8 +226,8 @@ Open until the PR merges. All four criteria are met.
    change the map alone would select 35 files; its class still decides.
 3. `test/coverage.ts` and `check-scope.json` are unchanged. The preload
    changes are the bug fixes above.
-4. A full `callboard check` passes on the final commit, which adds only
-   this entry to c3a9d9b. `callboard submit` shows the recorded run.
+4. A full `callboard check` passes on the final commit. `callboard
+   submit` shows the recorded run.
 
 ### Validation
 
@@ -245,6 +256,10 @@ Open until the PR merges. All four criteria are met.
   a lane session end that lets its processes finish, for example ending a
   laned session with `/exit` and a grace period, or a lane wrapper that
   signals its children and waits before its process 1 exits.
+- `e2e-console` went incomplete once (Outcome). The cause is unknown,
+  because the map does not say which process left a file incomplete.
+  Proposed as an idea: record that process in the map. Reopen if the
+  file goes incomplete again.
 - I184 is done once this merges; the lead marks it.
 
 ## Appendix: Skills Invoked
