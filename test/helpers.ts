@@ -1036,7 +1036,8 @@ export interface FakeCiRun {
 /** A CI job as a check run on the head, in gh's statusCheckRollup: a job of the run, started at 10:00 and ended after its minutes. */
 function ciCheck(run: number, j: FakeCiRun['jobs'][number]): Record<string, unknown> {
   const started = '2026-12-05T10:00:00Z';
-  const ended = j.result === 'running' ? null : new Date(Date.parse(started) + (j.minutes ?? 1) * 60_000).toISOString().replace('.000Z', 'Z');
+  // gh gives a job not yet finished this placeholder, not null.
+  const ended = j.result === 'running' ? '0001-01-01T00:00:00Z' : new Date(Date.parse(started) + (j.minutes ?? 1) * 60_000).toISOString().replace('.000Z', 'Z');
   return {
     __typename: 'CheckRun', name: j.name, workflowName: 'check', startedAt: started, completedAt: ended,
     status: j.result === 'running' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: j.result === 'running' ? '' : j.result === 'passed' ? 'SUCCESS' : j.result === 'failed' ? 'FAILURE' : j.result.toUpperCase(),

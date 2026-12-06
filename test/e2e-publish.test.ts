@@ -85,6 +85,9 @@ test('a failed push and a failed gh pr create go to the developer with the comma
   // Someone else pushed to the branch: the push is rejected, not forced.
   const other = e.git('commit-tree', '-m', 'Someone else', `${e.git('rev-parse', 'main')}^{tree}`);
   execFileSync('git', ['push', '-q', gh.remote, `${other}:refs/heads/feat/demo`], { cwd: e.repo, stdio: 'ignore' });
+  // Nobody here fetched it. Git 2.56 moves origin/feat/demo on that push all the same (the path is origin's push URL), which would
+  // make this the rebased-branch case below; without it, Callboard pushes and origin rejects the push.
+  execFileSync('git', ['update-ref', '-d', 'refs/remotes/origin/feat/demo'], { cwd: e.repo });
   gh.failCreate('GraphQL: Resource not accessible by integration (createPullRequest)');
 
   e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');

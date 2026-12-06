@@ -109,7 +109,8 @@ export function readPoll(json: string, viewer: string | null): Polled {
     const job = /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(link);
     const workflow = (x['workflowName'] as string | null) || null;
     if (job && isCiJob({ workflow, name })) {
-      jobs.push({ id: job[2]!, run: job[1]!, name, workflow, result, startedAt: (x['startedAt'] as string | null) || null, completedAt: (x['completedAt'] as string | null) || null });
+      // gh gives a job not yet finished a completedAt of 0001-01-01T00:00:00Z, not null.
+      jobs.push({ id: job[2]!, run: job[1]!, name, workflow, result, startedAt: (x['startedAt'] as string | null) || null, completedAt: result === 'running' ? null : (x['completedAt'] as string | null) || null });
     }
   }
   const people = [...(Array.isArray(r['latestReviews']) ? r['latestReviews'] : []), ...(Array.isArray(r['comments']) ? r['comments'] : [])] as Record<string, unknown>[];

@@ -24,7 +24,7 @@ test('the poll keeps the head\'s jobs of the CI check, with each job\'s id and r
   const p = readPoll(JSON.stringify({
     state: 'OPEN', statusCheckRollup: [
       { __typename: 'CheckRun', name: 'unit and CLI', workflowName: 'check', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:06:00Z', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/701' },
-      { __typename: 'CheckRun', name: 'end-to-end', workflowName: 'check', status: 'IN_PROGRESS', conclusion: '', startedAt: '2026-12-05T10:00:00Z', completedAt: null, detailsUrl: 'https://github.com/o/r/actions/runs/77/job/702' },
+      { __typename: 'CheckRun', name: 'end-to-end', workflowName: 'check', status: 'IN_PROGRESS', conclusion: '', startedAt: '2026-12-05T10:00:00Z', completedAt: '0001-01-01T00:00:00Z', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/702' },
       { __typename: 'CheckRun', name: 'end-to-end', workflowName: 'check', status: 'COMPLETED', conclusion: 'SKIPPED', detailsUrl: 'https://github.com/o/r/actions/runs/76/job/600' },
       { __typename: 'CheckRun', name: 'unit and CLI', workflowName: 'release', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/75/job/500' },
       { __typename: 'CheckRun', name: 'lint', workflowName: 'check', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/703' },
