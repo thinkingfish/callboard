@@ -954,11 +954,11 @@ test('sessions waiting on work they started fold into one dimmed pane, last in a
   const p = loadPage();
   const wait = (task: string, delegates: string[]) => ({
     key: `waiting:${task}:${task}.author`, initiative: 'Demo', task, name: '', participant: `${task}.author`, who: 'fake-author', since: '', ago: '42m ago',
-    text: 'waiting for a test run: 3 runs ahead, 42m 05s so far', delegates, section: 'waiting', attach: "tmux attach -t '=ref'", read: "tmux capture-pane -p -J -S -80 -t '=ref:'",
+    text: 'waiting for a test run: 3 runs ahead, 42m 05s so far', delegates, section: 'waiting', attach: `tmux attach -t '=ref-${task}'`, read: `tmux capture-pane -p -J -S -80 -t '=ref-${task}:'`,
   });
   const board = {
     ...BOARD, waitingAfter: 120,
-    tasks: [{ ...taskView('demo.1'), state: 'waiting' }, taskView('demo.2')],
+    tasks: [{ ...taskView('demo.1'), state: 'waiting' }, taskView('demo.2'), taskView('demo.3')],
     attention: [inSection('wrong', 'stopped', 'stopped:demo.2.author:3', 'demo.2')],
     waiting: [wait('demo.1', ['claude-lead']), wait('demo.3', []), wait('demo.4', [])],
     counts: { ...BOARD.counts, attention: 1, delegated: 1, waiting: 2 },
@@ -976,9 +976,12 @@ test('sessions waiting on work they started fold into one dimmed pane, last in a
   assert.match(body, /demo\.4fake-author/);
   assert.doesNotMatch(body, /demo\.1/);
   assert.match(body, /once it has waited 120 min \(callboard config set waiting-after <minutes>\)/);
-  // a says where each is listed in full.
+  // Each row says how to look at its session without taking over.
+  assert.match(body, /tmux capture-pane -p -J -S -80 -t '=ref-demo\.3:'/);
+  assert.match(body, /tmux capture-pane -p -J -S -80 -t '=ref-demo\.4:'/);
+  // a shows those commands, one per session.
   p.run("S.focus = 1; key('a');");
-  assert.match(String(p.run('S.msg')), /callboard status/);
+  assert.match(String(p.run('S.msg')), /look at the sessions without taking over: demo\.3: tmux capture-pane -p -J -S -80 -t '=ref-demo\.3:'; demo\.4: tmux capture-pane -p -J -S -80 -t '=ref-demo\.4:'/);
   // The tab counts what needs you, not what waits.
   assert.equal((p.run("tabLabel('attention')") as { text: string }).text, 'attention (1)');
   // The delegated view: the waiting session of the delegated task, a pane of its own, with how to look at it.
@@ -988,12 +991,19 @@ test('sessions waiting on work they started fold into one dimmed pane, last in a
   assert.equal(held.title, '[waiting] demo.1');
   assert.match(text(held.body()), /delegated to claude-lead/);
   p.run("S.focus = 0; key('a');");
-  assert.match(String(p.run('S.msg')), /tmux capture-pane -p -J -S -80 -t '=ref:'/);
+  assert.match(String(p.run('S.msg')), /tmux capture-pane -p -J -S -80 -t '=ref-demo\.1:'/);
   // Its task, dimmed with the waiting glyph.
   assert.equal(p.run("GLYPH['waiting'] + ' ' + STATE_TONE['waiting']"), '◔ dim');
+  // :delegated counts a waiting session as a session the delegate follows, not an item to take back.
+  p.run("runCommand(':delegated');");
+  assert.equal(p.run('S.msg'), '1 session of a delegated task waits on work it started, which its delegate follows');
   // With only a delegated one waiting, attention has no waiting pane at all.
   p.run("B.waiting = B.waiting.slice(0, 1); runCommand(':attention'); render();");
   assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['att:stopped:demo.2.author:3']);
+  // With one undelegated session, its pane's a shows that session's command, and Enter opens its task.
+  p.run("B.waiting = [B.waiting[0], " + JSON.stringify(wait('demo.3', [])) + "]; render(); S.focus = 1; key('a');");
+  assert.match(String(p.run('S.msg')), /^look at the session without taking over: tmux capture-pane -p -J -S -80 -t '=ref-demo\.3:'/);
+  assert.equal(typeof (p.run('panesNow()[1].enter') as unknown), 'function');
 });
 
 test('a long list of attention items scrolls, keeping the focused pane, and its section\'s heading, in view as j and k move', (t) => {
