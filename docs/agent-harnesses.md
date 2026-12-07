@@ -1,0 +1,189 @@
+# Agent harnesses: what Callboard needs to know
+
+Reference for the harnesses Callboard runs or could run. Each question has
+one row per harness. Evidence is a file and line in `src/` for what
+Callboard already does, or a command that was run and what it showed.
+
+Checked 2026-12-06 on Linux 7.0, tmux 3.6:
+
+| Harness | Version checked | Callboard's code observed |
+| --- | --- | --- |
+| Claude Code | 2.1.337 (`claude --version`) | 2.1.332 and 2.1.333 |
+| Codex | codex-cli 0.173.0 (`codex --version`) | 0.164.0, 0.172, 0.173.0 |
+| Antigravity CLI (`agy`) | 1.5.25 (`agy --version`) | none: no harness yet |
+
+How agy was checked: five `agy -p` runs and one TUI session in tmux, all
+in a scratch git repository under `/tmp` with hooks of its own, plus
+`agy usage`, `agy models`, and an `agy acp` handshake with no prompt.
+agy's own documentation was read from its changelog
+(`~/.gemini/antigravity-cli/cache/CHANGELOG.md`) and the hooks guide
+embedded in its binary (`strings ~/.local/bin/agy`). Codex was not run;
+one question was settled with `codex sandbox`, which calls no model.
+Unverified answers say so.
+
+## 1. Launch
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | `claude --settings <json> [--session-id <uuid>] [--model M] [--permission-mode P] <briefing>`. The JSON carries hooks, the status line, `Read`/`Edit` allow rules for added directories (not `--add-dir`, which asks for trust), and `sandbox.enabled=false` in a lane. Effort comes from the profile (`effortLevel`). Profile: `CLAUDE_CONFIG_DIR`, left unset for `~/.claude`. | `src/adapters/harness.ts:158-189`; `:100` (default profile); `src/agents.ts:614` |
+| Codex | `codex -c projects={<repo>={trust_level="trusted"}} -c notify=[…] --add-dir <spool> [--add-dir D]… [-m M] [-s S -a A] <briefing>`. In a lane, `-s danger-full-access`. Effort comes from the profile (`model_reasoning_effort`). Profile: `CODEX_HOME`. | `src/adapters/harness.ts:191-235`; `src/agents.ts:614` |
+| agy | Would be `agy --settings <json> --model <id> [--effort E] [--mode auto] [--add-dir D]… -i <briefing>`. `-i` starts the TUI with a first prompt. `--model` takes a variant id such as `gemini-4-carbon-low` (`agy models`); the run's hooks reported `"modelName":"gemini-4-carbon-low"`. `--settings` takes settings.json keys for this session only: `trustedWorkspaces` skipped the trust dialog, `permissions.allow` and `statusLine` worked; `hooks` is refused (`Error: --settings: unknown setting "hooks"`). Profile: always `$HOME/.gemini`. The TUI has no flag or variable for another directory (`agy --gemini-dir …` → `flags provided but not defined`); only `agy acp` takes `--gemini-dir` and `--app-data-dir` (`agy help acp`). | runs in the scratch repo |
+
+## 2. Account and quota
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | The login lives in `<profile>/.credentials.json`. Quota: the status line command receives `rate_limits` (five-hour, weekly, per-model weekly; used percent and reset), which `callboard statusline` keeps per launch. | `src/agents.ts:15-21`, `:510`, `:552` |
+| Codex | The login lives in `<CODEX_HOME>/auth.json`. Quota: each rollout's `token_count` events carry `rate_limits` (primary and secondary windows, used percent, reset); Callboard reads the profile's newest rollout. | `src/agents.ts:188`, `:205`, `:836` |
+| agy | The login lives in the OS keyring. With `HOME` set to an empty directory, `agy usage --json` still answered for the same account, and its log said `ChainedAuth: authenticated via keyring`. A file fallback exists (`Failed to load stored token from keyring, falling back to file` in the binary); `~/.gemini/oauth_creds.json` and `~/.gemini/google_accounts.json` exist and were not opened. So one OS user has one agy account: a separate profile directory does not give a separate login. Quota: `agy usage --json` gives buckets `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`, each with `remaining_fraction` and `reset_time`. The status line command receives the same buckets under `quota`, plus `context_window`, `session_id`, `model`, and `agent_state`. | `agy usage --json`; status line input captured from the TUI run |
+
+## 3. Hooks
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | Callboard registers `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Notification`, `Stop`, `SessionEnd` through `--settings`. `SessionStart` gives the session id and transcript path, which confirm startup and profile. `UserPromptSubmit` carries the prompt, from which only nonces are kept, the receipt evidence. | `src/adapters/harness.ts:160`, `:241-270`, `:377`; `src/cli.ts:857`; `src/engine.ts:974` |
+| Codex | Callboard uses only `notify`: `agent-turn-complete` with `thread-id` and every user message of the thread so far, and `approval-requested`. Startup is confirmed by the nonce in a turn's messages and a rollout under `CODEX_HOME`. Codex 0.173 also lists `hooks` as `stable true` (`codex features list`), and its binary names `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `SubagentStart`, `Stop`. Not exercised; whether they could replace `notify` is open. | `src/adapters/harness.ts:197`, `:271-293`, `:464`; `src/engine.ts:990` |
+| agy | Events: `SessionStart`, `PreInvocation` (before each model call), `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`. No `SessionEnd`, no permission event. Hooks load only from files: `~/.gemini/config/hooks.json` (user), `<workspace>/.agents/hooks.json` (workspace), or a plugin. Every payload has `conversationId`, `rootConversationId`, `transcriptPath`, `cwd`, `modelName`, `lastUserInput`, `hookEventName`; `Stop` adds `terminationReason` and `fullyIdle`. The hook process inherits the session's environment (`CALLBOARD_LAUNCH=4242` reached it). Stand-ins: `SessionStart` for startup confirmation (conversation id and a transcript under `~/.gemini/antigravity-cli/brain/`); `PreInvocation` with `invocationNum` 0 for prompt receipt (`lastUserInput` held the pasted handoff nonce). A `PreToolUse` hook that prints `{}` **denied every tool call** (`tool call denied by pre-tool hook:`), although agy's guide says such errors fail open. | `.agents/hooks.json` in the scratch repo; hook log of the runs |
+
+## 4. Working or idle
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | Hooks set the state (`Stop` idle; prompt and tool events working; `PermissionRequest` and `Notification(permission_prompt)` permission). The screen check: `esc to interrupt` is busy; a numbered menu or a known question is a dialog; idle needs an empty `❯` input box on an unchanged screen. The exit confirmation ("Background work is running … Enter to confirm · Esc to cancel") is matched exactly and answered with `1`. | `src/engine.ts:974-1000`; `src/adapters/tmux.ts:67-104`, `:331-353`; `src/adapters/harness.ts:506-544` |
+| Codex | `agent-turn-complete` is idle, `approval-requested` permission. Screen: `Working (… esc to interrupt)`, the `Would you like to run…` dialog, `›` input box whose dim text is a placeholder. No exit confirmation is known. | `src/engine.ts:992`; `src/adapters/tmux.ts:65-104` |
+| agy | Files: the status line input has `"agent_state":"idle"`; the `Stop` hook has `fullyIdle` (background tasks done). Screen, observed: working shows a braille spinner and a phase (`⣾  Generating...`, `⢿  Running command...`, `⣷  Loading...`), with no `esc to interrupt`; idle is an empty `>` input line between two rules. The permission dialog ends `Run this command?`, `> 1. Yes, run command` … `4. No, cancel`, `↑/↓ Navigate · tab Amend …`; the trust dialog says `Do you trust the contents of this project?`. Callboard's `composerDraft` knows only `❯` and `›`, so today it would never call agy idle. No exit confirmation appeared on `/exit` with no background work; with background work, not checked. | tmux captures of the TUI run |
+
+## 5. Transcript
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | `<profile>/projects/<path slug>/<session>.jsonl`, named by `SessionStart`'s `transcript_path`. Each assistant line has `usage`: input, cache read, cache write (5-minute and 1-hour), output. Subagents write `<session>/subagents/agent-<id>.jsonl`, or sidechain lines in older versions. | `src/agents.ts:143`, `:308`; `src/core/usage.ts:37`; `src/inharness.ts:9-24` |
+| Codex | `<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-<ts>-<thread>.jsonl`, found by thread id (`findCodexRollout`). Cumulative `token_count`: input, cached input, cache write, output, reasoning. Each subagent writes its own rollout; the first line, `session_meta`, says whether it is one. | `src/adapters/harness.ts:306`, `:343`; `src/core/usage.ts:62`; `src/inharness.ts:26-39` |
+| agy | `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript.jsonl` (and `transcript_full.jsonl`), one JSON line per step; the conversation id comes from the `SessionStart` hook. Each `PLANNER_RESPONSE` line has `model`, `input_tokens`, `cache_read_tokens`, `output_tokens` (thinking is counted in output: 9239 + 310 = 9549 total, with 221 thinking in the stream-json event). No cache-write class. State is also kept in `~/.gemini/antigravity-cli/conversations/<conversation>.db` (SQLite). The status line's `transcript_path` named `~/.gemini/antigravity/brain/…`, a directory that does not exist; the hook's path is the right one. Subagents carry `rootConversationId` (changelog 1.5.22); how their transcripts are laid out was not checked. | transcript of the scratch runs; `ls` of the profile |
+
+## 6. Prompt delivery
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | `tmux paste-buffer -p` (bracketed paste), then Enter after 400 ms; the screen must be unchanged for 800 ms before typing. | `src/adapters/tmux.ts:15`, `:355-368` |
+| Codex | The same. An Enter sent too soon after typed text became a newline (paste-burst), so delivery checks the input box afterwards. | `src/adapters/tmux.ts:9-15`; `docs/adapter-evaluation.md` |
+| agy | A three-line bracketed paste stayed in the input box as one draft, and Enter 400 ms later submitted it; the `PreInvocation` hook's `lastUserInput` held all three lines with the nonce. The default pace worked. | tmux run: `paste-buffer -p`, `sleep 0.4`, `send-keys Enter` |
+
+## 7. Exit
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | `/exit` typed; `SessionEnd` hook; answers the background-work confirmation with `1`. Leaves `$TMPDIR/claude-<uid>/<slug>/<session>/`, which close removes. | `src/close.ts:212-283`; `src/adapters/harness.ts:120` |
+| Codex | `/exit` typed; no end hook, so close waits for the pane to die. Leaves its rollout under `CODEX_HOME/sessions`. | `src/close.ts:226-283` |
+| agy | `/exit` typed: the pane was dead within 1 s, status 0, printing `Resume with -c … agy --conversation=<id>`. No end hook fires. Leaves, per conversation: `conversations/<id>.db`, `brain/<id>/`, `presence/<id>.lock`, `annotations/<id>.pbtxt`, a log in `log/`, and the prompt in `history.jsonl`, all under `~/.gemini/antigravity-cli/`. Nothing in `TMPDIR`. | tmux run; `find ~/.gemini -newer …` |
+
+## 8. Skills, plugins, and MCP servers
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | Configured in the profile (settings, plugins, MCP servers). Use is seen through the `PostToolUse` hook: the `Skill` tool or an `mcp__skills-mcp__*` tool gives the skill's name. | `src/cli.ts:890`; `src/core/docs.ts:121` |
+| Codex | Configured in `config.toml` (`codex mcp`, `codex plugin`). Use is seen in the rollout: an `McpToolCall` of a skills server. | `src/agents.ts:13-14`, `:416` |
+| agy | MCP servers in `~/.gemini/config/mcp_config.json` (`agy mcp add\|list\|…`); plugins with `agy plugin`, which can import Claude Code plugins; skills from `~/.gemini`, `~/.agents/skills`, and a workspace's `.agents/skills.json` (changelog 1.5.16, 1.5.2). Use could be seen in the `PostToolUse` hook (`toolCall.name`, `call_mcp_tool`) or the transcript's `tool_calls`; not checked for a skill. | `agy help mcp`; `agy help plugin`; changelog |
+
+## 9. Sandbox and protected paths
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | Profile default here: `permissions.defaultMode` `auto`, no `sandbox` key. Shell commands are judged by the auto-mode classifier, not confined to the worktree, so `git review-note` writes the common git directory. In a lane the sandbox is turned off and the lane binds `review-feedback` and git's write directories read-write. | `~/.claude/settings.json`; `src/adapters/harness.ts:182`; `src/lanes.ts:420-437` |
+| Codex | `workspace-write` (no `sandbox_mode` in the profile). From a linked worktree, with `/tmp` excluded, `codex sandbox` wrote the worktree but not the common git directory: `mkdir <common>/review-feedback/x` → `Read-only file system`, and `git add` → `Unable to create '<common>/worktrees/wt/index.lock': Read-only file system`. So outside a lane, `git review-note` and commits need the approval policy to escalate. Callboard adds only the spool and the checks directory (`--add-dir`). In a lane: `danger-full-access`. | `codex sandbox -c sandbox_mode=workspace-write -c sandbox_workspace_write.exclude_slash_tmp=true -c sandbox_workspace_write.exclude_tmpdir_env_var=true`; `src/launch.ts:613-614`; `src/check.ts:299` |
+| agy | `--mode auto` is **not available on this machine**: `warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1 …); continuing in the default mode.` In default mode every shell command not allowed by a rule asks; headless, it is denied (`a tool required the "command" permission that headless mode cannot prompt for`). Allow rules match by prefix: `command(git rev-parse)` allowed `git rev-parse --short HEAD`, `command(mkdir)` allowed `mkdir -p .git/review-feedback`; `printf hello > .git/review-feedback/probe.txt` was still refused under `command(printf)`. In the TUI, writes to `notes.txt` and to `.git/review-feedback/probe.txt` each asked, and each ran once approved. agy protects `.env`, `.git`, `.vscode`, and `~/.gemini` even in auto mode for its own file tools (changelog 1.5.24); not checked for shell commands in auto mode. | `agy -p` runs 2 and 3; TUI run |
+
+## 10. Headless
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | `claude -p` with `--output-format json\|stream-json` and `--input-format stream-json`. Callboard does not use it. | `claude --help` |
+| Codex | `codex exec [--json]`, `codex review`, and `codex app-server` (experimental). Callboard does not use them. | `codex --help` |
+| agy | `agy -p` with `--output-format text\|json\|stream-json`, `--input-format stream-json` (one turn per stdin line), `--json-schema`, `--print-timeout`. stream-json emits `init` (conversation id, tools), `step_update` per step with usage (`input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens`), and `result` with `denied_actions`. Headless cannot ask: a command needing permission is denied, and `-p` does not start the status line. `agy acp` answered `initialize` with `loadSession`, sessions that resume, close, list, fork, take added directories, and `_meta.antigravity.systemPrompt.append`. Prompting over ACP was not tried. | `agy -p` runs 1-5; `agy acp` handshake |
+
+## 11. Review bridge
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | Yes. Its sessions run `git review-note` and the `callboard` signals unprompted in auto mode; this session does. | `AGENTS.md` (Review exchange) |
+| Codex | Inside a lane, yes (`danger-full-access`, the lane binds the store). Outside one, under `workspace-write`, the bridge store and the worktree's git directory are read-only (question 9), so it needs an approved escalation. `callboard` signals write the spool, which is added. | question 9; `src/adapters/harness.ts:198` |
+| agy | Not unprompted on this machine: without auto mode each command asks unless a per-session rule allows it, and a write into `.git` asks again. A launch could pass `permissions.allow` with `command(git review-note)` and `command(callboard)` in `--settings`; that prefix form worked for other commands but was not tried with these. | question 9 |
+
+## agy as a Callboard harness
+
+**Decision: go for the advisor role only, after one prerequisite; no-go
+for author and reviewer for now.**
+
+The advisor fits agy's strengths. It is a standing session that takes
+pasted briefings and questions, which agy accepted as multi-line pastes;
+it runs only `callboard …` commands (`src/core/advisor.ts`), which a
+per-session `command(callboard)` rule can allow; and it never writes the
+review bridge, which agy guards. The author and reviewer roles need
+`git review-note` and commits without asking, which agy gives only in auto
+mode.
+
+**Prerequisite.** Auto mode on this machine. agy needs unprivileged user
+namespaces, which AppArmor refuses here. Allowing them is a system change
+(a sysctl or an AppArmor profile for agy) and the developer's decision.
+Without it, an advisor works only as far as its allow rules reach, and
+every other command waits at a dialog.
+
+**What building it takes** (roughly 700–1,000 lines with tests):
+
+1. `HarnessName` `agy` and its launch: `--settings` with `statusLine`,
+   `permissions.allow`, and `trustedWorkspaces`; `--model`, `--effort`,
+   `--mode auto`, `--add-dir` for the case directory; `-i` for the
+   briefing. The profile is fixed at `~/.gemini`: a binding to any other
+   directory is refused, since the login does not follow it. (~80)
+2. Hooks: a user-level entry in `~/.gemini/config/hooks.json`, since
+   `--settings` refuses hooks and a workspace `.agents/hooks.json` would
+   sit untracked in every worktree. The hook acts only when
+   `CALLBOARD_LAUNCH` is set and does nothing otherwise. No `PreToolUse`
+   hook, which denies tools unless it returns a decision. `callboard
+   hook agy` reads the camelCase payload. (~150)
+3. Startup confirmation from `SessionStart` (conversation id, transcript
+   under the profile) and prompt receipt from `PreInvocation` with
+   `invocationNum` 0; states from `PreInvocation` and `PostToolUse`
+   (working) and `Stop` (idle). (~60)
+4. Screen markers: the braille spinner, `Run this command?`, the trust
+   question, and a `>` input box in `composerDraft`. (~60)
+5. Usage and quota: a transcript line reader for `PLANNER_RESPONSE`, and
+   `quota` from the status line (`remaining_fraction` to used percent).
+   (~120)
+6. Close: `/exit`, ending on the pane's death. (~10)
+7. A fake-agent mode that draws agy's screens, and end-to-end tests of
+   launch, delivery, idle, and close. (~300)
+8. Lanes: bind `~/.gemini` and the keyring's D-Bus socket; untested. (~50
+   and a measurement)
+
+**Risks.**
+
+- One account per OS user: Callboard's profile binding means nothing for
+  agy, and every agy session bills the same Google account.
+- agy updates itself often (109 releases, 1.0.0 to 1.5.25, in its changelog), and the
+  screen markers, hook payloads, and transcript format are not a stable
+  interface.
+- Hooks live in a file shared by every agy session of the user; a broken
+  or slow hook blocks the agent loop (hooks run synchronously).
+- The status line's `transcript_path` is wrong today; only the hook's can
+  be trusted.
+- In a lane, agy's own sandbox cannot nest, as with the other two, and the
+  keyring must be reachable from inside.
+
+**Can agy serve as the advisor?** Yes, with auto mode allowed: it keeps a
+standing session, takes pasted briefings, reports idle through its status
+line and `Stop` hook, and its transcript and status line give tokens and
+quota. Without auto mode, only with an allow list that covers every
+command the advisor runs, and any command outside it stops for the
+developer.
+
+## Ideas proposed from this investigation
+
+Proposed with `callboard idea propose --task callboard.137`:
+
+- Run the workspace's advisor on agy (the section above).
+- Confirm Codex sessions' startup and prompts from Codex's own hooks, not
+  only `notify` (question 3).
+- Let Codex authors and reviewers record review rounds and commit without
+  asking, outside a lane: add the bridge store and the worktree's git
+  directory to `--add-dir` (questions 9 and 11).

@@ -265,7 +265,10 @@ text. Change it here, not in a harness-specific copy.
   plus a reviewer's `--commit`, which stamps a round with the commit it
   reviewed.
 - `docs/` holds the kickoff letter, the requirements, the design notes,
-  and the reports. `docs/journal/` holds the engineering journal.
+  and the reports. `docs/agent-harnesses.md` records what Callboard
+  relies on in each harness (Claude Code, Codex, agy), with the versions
+  checked; recheck it when a harness updates. `docs/journal/` holds the
+  engineering journal.
 
 ## Review exchange
 
