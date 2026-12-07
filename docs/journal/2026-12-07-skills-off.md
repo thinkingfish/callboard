@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-07
 updated: 2026-12-07
+prs: [122]
+beta_skills: [pr-guide]
 ---
 
 # Turn skills and plugins off for one task's sessions
@@ -128,7 +130,14 @@ scratch directories, with every switch on the command line
 
 ## Outcome
 
-Open until review converges. Criteria 1 to 5 are covered by
+Shipped in PR #122, merged from the branch `skills-off`. The review
+converged at 1ad4fe1 after three rounds of findings (the launch race, the
+MCP route, Codex config layering, and a disabled server that refused a
+valid launch); the reviewer checked the Codex cases against codex-cli
+0.173.0 independently. A full `callboard check` passed on a clean tree at
+1ad4fe1.
+
+Criteria 1 to 5 are covered by
 `test/switches.test.ts`, `test/harness.test.ts`, and
 `test/cli-switches.test.ts`: the last runs `start` and `retry` against a
 stand-in tmux and reads the `--settings` JSON each launch passed. Park
@@ -137,7 +146,8 @@ and resume reach the same launch function and were not run separately.
 For the systematic-debugging A/B test, the arm with the skill off still
 sees it listed and is refused when it calls it; the alternative,
 `--plugins-off superpowers@superpowers-marketplace`, removes every
-superpowers skill and hook, TDD's included.
+superpowers skill and hook, TDD's included. The A/B replay itself has
+not run; its result belongs to a later entry.
 
 ## Deferred or Reopen Items
 
@@ -146,8 +156,22 @@ superpowers skill and hook, TDD's included.
   `docs/agent-harnesses.md` section 8 when the harness updates.
 - A Codex plugin switch, once a Codex plugin is installed to check one.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Report validation at its actual strength" kept the
+  by-hand harness checks (Claude Code 2.1.337, codex-cli 0.173.0, which CI
+  lacks) apart from the full check, and the reviewer's independent Codex
+  checks apart from the author's report.
+- **Friction** — the developer wants PR bodies under about 400 words; the
+  skill says to impose no fixed word count. The body came to about 460
+  words with its commit-pinned links. The ask for approval said so and
+  offered to cut "Where to look", instead of cutting it unasked.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development` — each test shown failing before
   its code.
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the PR body.
