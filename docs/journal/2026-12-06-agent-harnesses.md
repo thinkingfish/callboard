@@ -54,6 +54,12 @@ shaped the decision:
   `permissions.allow: ["command(git rev-parse)", "command(mkdir)", …]`
   let those commands run headless, matched by prefix. A redirect into
   `.git` under `command(printf)` was still refused.
+- **`accept-edits` works here and covers file edits.** Added in review
+  round 1: `agy --mode accept-edits --add-dir <dir> -p` printed no
+  warning, wrote a new file in the added directory with its file tool
+  without asking, and still denied `git log -1 --format=%h`. The
+  stream-json event for that denied step said `DONE`; the transcript said
+  `CANCELED`, and the result's `denied_actions` named it.
 - **Hooks give the evidence Callboard needs, from a file only.** A
   workspace `.agents/hooks.json` fired `SessionStart`, `PreInvocation`,
   `PostInvocation`, `PostToolUse`, and `Stop` with `conversationId` and
@@ -76,7 +82,7 @@ shaped the decision:
   with `/tmp` writable, succeeded at the first and misled; the scratch
   repository was under `/tmp`.
 
-Runs, all short: five `agy -p` runs, one TUI session, `agy usage`,
+Runs, all short: six `agy -p` runs (the sixth for review round 1), one TUI session, `agy usage`,
 `agy models`, an `agy acp` initialize, and two `codex sandbox` commands.
 One `agy -p` run with `--dangerously-skip-permissions` was refused by this
 session's own permission classifier and not run; the per-session allow
@@ -92,8 +98,13 @@ one table per question with a row per harness, and the agy decision.
 Against the criteria: (1) met; the unchecked answers are marked. (2) agy
 passes (a) through (d) in the TUI: paste, `SessionStart` and
 `PreInvocation` evidence, spinner, idle prompt, and status line state,
-and `/exit`. The roles split on the last clause. The advisor runs only
-`callboard …` commands, which a per-session allow rule can cover: go,
+and `/exit`. The roles split on the last clause. The advisor writes its
+briefings and answers in directories its launch adds, runs `callboard …`
+commands, and may read code and run tests and git commands (review round
+1 corrected the first draft, which said it ran only `callboard …`
+commands). `accept-edits` covers its file writes, and a per-session allow
+list can cover its usual commands, though that list was not tried; any
+other command stops at a dialog. So: go for the advisor, unattended only
 once auto mode is allowed on this machine, which is the developer's
 system decision. The author and reviewer need `git review-note` and
 commits, which ask without auto mode: no-go for now. Reopen for them when

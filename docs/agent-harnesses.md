@@ -12,7 +12,7 @@ Checked 2026-12-06 on Linux 7.0, tmux 3.6:
 | Codex | codex-cli 0.173.0 (`codex --version`) | 0.164.0, 0.172, 0.173.0 |
 | Antigravity CLI (`agy`) | 1.5.25 (`agy --version`) | none: no harness yet |
 
-How agy was checked: five `agy -p` runs and one TUI session in tmux, all
+How agy was checked: six `agy -p` runs and one TUI session in tmux, all
 in a scratch git repository under `/tmp` with hooks of its own, plus
 `agy usage`, `agy models`, and an `agy acp` handshake with no prompt.
 agy's own documentation was read from its changelog
@@ -33,8 +33,8 @@ Unverified answers say so.
 
 | Harness | Answer | Evidence |
 | --- | --- | --- |
-| Claude Code | The login lives in `<profile>/.credentials.json`. Quota: the status line command receives `rate_limits` (five-hour, weekly, per-model weekly; used percent and reset), which `callboard statusline` keeps per launch. | `src/agents.ts:15-21`, `:510`, `:552` |
-| Codex | The login lives in `<CODEX_HOME>/auth.json`. Quota: each rollout's `token_count` events carry `rate_limits` (primary and secondary windows, used percent, reset); Callboard reads the profile's newest rollout. | `src/agents.ts:188`, `:205`, `:836` |
+| Claude Code | The login lives in `<profile>/.credentials.json`. Quota: the status line command receives `rate_limits` (five-hour, weekly, per-model weekly; used percent and reset), which `callboard statusline` keeps per launch. | login: `ls ~/.claude/.credentials.json` (exists, mode 600; not opened); quota: `src/agents.ts:15-21`, `:510`, `:552` |
+| Codex | The login lives in `<CODEX_HOME>/auth.json`. Quota: each rollout's `token_count` events carry `rate_limits` (primary and secondary windows, used percent, reset); Callboard reads the profile's newest rollout. | login: `ls ~/.codex/auth.json` (exists, mode 600; not opened); quota: `src/agents.ts:188`, `:205`, `:836` |
 | agy | The login lives in the OS keyring. With `HOME` set to an empty directory, `agy usage --json` still answered for the same account, and its log said `ChainedAuth: authenticated via keyring`. A file fallback exists (`Failed to load stored token from keyring, falling back to file` in the binary); `~/.gemini/oauth_creds.json` and `~/.gemini/google_accounts.json` exist and were not opened. So one OS user has one agy account: a separate profile directory does not give a separate login. Quota: `agy usage --json` gives buckets `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`, each with `remaining_fraction` and `reset_time`. The status line command receives the same buckets under `quota`, plus `context_window`, `session_id`, `model`, and `agent_state`. | `agy usage --json`; status line input captured from the TUI run |
 
 ## 3. Hooks
@@ -91,7 +91,7 @@ Unverified answers say so.
 | --- | --- | --- |
 | Claude Code | Profile default here: `permissions.defaultMode` `auto`, no `sandbox` key. Shell commands are judged by the auto-mode classifier, not confined to the worktree, so `git review-note` writes the common git directory. In a lane the sandbox is turned off and the lane binds `review-feedback` and git's write directories read-write. | `~/.claude/settings.json`; `src/adapters/harness.ts:182`; `src/lanes.ts:420-437` |
 | Codex | `workspace-write` (no `sandbox_mode` in the profile). From a linked worktree, with `/tmp` excluded, `codex sandbox` wrote the worktree but not the common git directory: `mkdir <common>/review-feedback/x` → `Read-only file system`, and `git add` → `Unable to create '<common>/worktrees/wt/index.lock': Read-only file system`. So outside a lane, `git review-note` and commits need the approval policy to escalate. Callboard adds only the spool and the checks directory (`--add-dir`). In a lane: `danger-full-access`. | `codex sandbox -c sandbox_mode=workspace-write -c sandbox_workspace_write.exclude_slash_tmp=true -c sandbox_workspace_write.exclude_tmpdir_env_var=true`; `src/launch.ts:613-614`; `src/check.ts:299` |
-| agy | `--mode auto` is **not available on this machine**: `warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1 …); continuing in the default mode.` In default mode every shell command not allowed by a rule asks; headless, it is denied (`a tool required the "command" permission that headless mode cannot prompt for`). Allow rules match by prefix: `command(git rev-parse)` allowed `git rev-parse --short HEAD`, `command(mkdir)` allowed `mkdir -p .git/review-feedback`; `printf hello > .git/review-feedback/probe.txt` was still refused under `command(printf)`. In the TUI, writes to `notes.txt` and to `.git/review-feedback/probe.txt` each asked, and each ran once approved. agy protects `.env`, `.git`, `.vscode`, and `~/.gemini` even in auto mode for its own file tools (changelog 1.5.24); not checked for shell commands in auto mode. | `agy -p` runs 2 and 3; TUI run |
+| agy | `--mode auto` is **not available on this machine**: `warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1 …); continuing in the default mode.` In default mode every shell command not allowed by a rule asks; headless, it is denied (`a tool required the "command" permission that headless mode cannot prompt for`). Allow rules match by prefix: `command(git rev-parse)` allowed `git rev-parse --short HEAD`, `command(mkdir)` allowed `mkdir -p .git/review-feedback`; `printf hello > .git/review-feedback/probe.txt` was still refused under `command(printf)`. In the TUI, writes to `notes.txt` and to `.git/review-feedback/probe.txt` each asked, and each ran once approved. `--mode accept-edits` is available here (no warning): headless, its file tool wrote a new file in an `--add-dir` directory without asking, while `git log -1 --format=%h` was still denied. The profile's own `settings.json` allows `command(git log)`, so a `permissions` key in `--settings` seems to replace the profile's rules rather than add to them; not checked further. agy protects `.env`, `.git`, `.vscode`, and `~/.gemini` even in auto mode for its own file tools (changelog 1.5.24); not checked for shell commands in auto mode. | `agy -p` runs 2, 3, and 6; TUI run |
 
 ## 10. Headless
 
@@ -99,7 +99,7 @@ Unverified answers say so.
 | --- | --- | --- |
 | Claude Code | `claude -p` with `--output-format json\|stream-json` and `--input-format stream-json`. Callboard does not use it. | `claude --help` |
 | Codex | `codex exec [--json]`, `codex review`, and `codex app-server` (experimental). Callboard does not use them. | `codex --help` |
-| agy | `agy -p` with `--output-format text\|json\|stream-json`, `--input-format stream-json` (one turn per stdin line), `--json-schema`, `--print-timeout`. stream-json emits `init` (conversation id, tools), `step_update` per step with usage (`input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens`), and `result` with `denied_actions`. Headless cannot ask: a command needing permission is denied, and `-p` does not start the status line. `agy acp` answered `initialize` with `loadSession`, sessions that resume, close, list, fork, take added directories, and `_meta.antigravity.systemPrompt.append`. Prompting over ACP was not tried. | `agy -p` runs 1-5; `agy acp` handshake |
+| agy | `agy -p` with `--output-format text\|json\|stream-json`, `--input-format stream-json` (one turn per stdin line), `--json-schema`, `--print-timeout`. stream-json emits `init` (conversation id, tools), `step_update` per step with usage (`input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens`), and `result` with `denied_actions`. A denied command's `step_update` can still say `DONE` (runs 3 and 6) while the transcript says `CANCELED`; `denied_actions` and the transcript are the reliable record. Headless cannot ask: a command needing permission is denied, and `-p` does not start the status line. `agy acp` answered `initialize` with `loadSession`, sessions that resume, close, list, fork, take added directories, and `_meta.antigravity.systemPrompt.append`. Prompting over ACP was not tried. | `agy -p` runs 1-6; `agy acp` handshake |
 
 ## 11. Review bridge
 
@@ -107,32 +107,47 @@ Unverified answers say so.
 | --- | --- | --- |
 | Claude Code | Yes. Its sessions run `git review-note` and the `callboard` signals unprompted in auto mode; this session does. | `AGENTS.md` (Review exchange) |
 | Codex | Inside a lane, yes (`danger-full-access`, the lane binds the store). Outside one, under `workspace-write`, the bridge store and the worktree's git directory are read-only (question 9), so it needs an approved escalation. `callboard` signals write the spool, which is added. | question 9; `src/adapters/harness.ts:198` |
-| agy | Not unprompted on this machine: without auto mode each command asks unless a per-session rule allows it, and a write into `.git` asks again. A launch could pass `permissions.allow` with `command(git review-note)` and `command(callboard)` in `--settings`; that prefix form worked for other commands but was not tried with these. | question 9 |
+| agy | Not unprompted on this machine: without auto mode each shell command asks unless a per-session rule allows it (`accept-edits` covers file edits, not commands), and a write into `.git` asks again. A launch could pass `permissions.allow` with `command(git review-note)` and `command(callboard)` in `--settings`; that prefix form worked for other commands but was not tried with these. | question 9 |
 
 ## agy as a Callboard harness
 
-**Decision: go for the advisor role only, after one prerequisite; no-go
-for author and reviewer for now.**
+**Decision: go for the advisor role only; no-go for author and reviewer
+for now.**
 
-The advisor fits agy's strengths. It is a standing session that takes
-pasted briefings and questions, which agy accepted as multi-line pastes;
-it runs only `callboard …` commands (`src/core/advisor.ts`), which a
-per-session `command(callboard)` rule can allow; and it never writes the
-review bridge, which agy guards. The author and reviewer roles need
-`git review-note` and commits without asking, which agy gives only in auto
-mode.
+What the advisor does (`src/core/advisor.ts`): it is a standing session
+that takes pasted briefings and questions, which agy accepted as
+multi-line pastes. It writes files in its advisor home and case
+directories, which its launch adds (`advisorDirs`, `src/advisor.ts:1334`):
+the briefing draft (`src/core/advisor.ts:379-385`), consult answers
+(`:644-645`), and check findings (`:668`). It runs `callboard …` commands
+to send them. And it is told to check claims against the code and the
+tests (`:298`, `:367`), so
+it reads code and may run tests and `git log` or `git show`. It never
+writes the review bridge, which agy guards. The author and reviewer roles
+need `git review-note` and commits without asking, which agy gives only in
+auto mode.
 
-**Prerequisite.** Auto mode on this machine. agy needs unprivileged user
-namespaces, which AppArmor refuses here. Allowing them is a system change
-(a sysctl or an AppArmor profile for agy) and the developer's decision.
-Without it, an advisor works only as far as its allow rules reach, and
-every other command waits at a dialog.
+**Modes on this machine.** Auto mode needs unprivileged user namespaces,
+which AppArmor refuses here; allowing them is a system change (a sysctl or
+an AppArmor profile for agy) and the developer's decision. Without it:
+
+- `--mode accept-edits` works here and covers the advisor's file writes in
+  its added directories (run 6).
+- Its commands need a per-session allow list: `command(callboard)`, the
+  read-only git commands, and the repository's test commands. Any other
+  command it chooses to run stops at a dialog until the developer answers.
+  That allow list has not been tried with these commands.
+
+So the advisor can run today in `accept-edits` with an allow list, and
+will sometimes stop for the developer; auto mode, once allowed, removes
+those stops.
 
 **What building it takes** (roughly 700–1,000 lines with tests):
 
 1. `HarnessName` `agy` and its launch: `--settings` with `statusLine`,
    `permissions.allow`, and `trustedWorkspaces`; `--model`, `--effort`,
-   `--mode auto`, `--add-dir` for the case directory; `-i` for the
+   `--mode auto` (or `accept-edits` while auto is unavailable), `--add-dir`
+   for the advisor home and case directories; `-i` for the
    briefing. The profile is fixed at `~/.gemini`: a binding to any other
    directory is refused, since the login does not follow it. (~80)
 2. Hooks: a user-level entry in `~/.gemini/config/hooks.json`, since
@@ -170,12 +185,12 @@ every other command waits at a dialog.
 - In a lane, agy's own sandbox cannot nest, as with the other two, and the
   keyring must be reachable from inside.
 
-**Can agy serve as the advisor?** Yes, with auto mode allowed: it keeps a
-standing session, takes pasted briefings, reports idle through its status
-line and `Stop` hook, and its transcript and status line give tokens and
-quota. Without auto mode, only with an allow list that covers every
-command the advisor runs, and any command outside it stops for the
-developer.
+**Can agy serve as the advisor?** Yes. It keeps a standing session,
+takes pasted briefings, reports idle through its status line and `Stop`
+hook, and its transcript and status line give tokens and quota. With auto
+mode it can work unattended. Without it, in `accept-edits` with an allow
+list, its file writes go through but any command outside the list waits
+for the developer, so it is not unattended.
 
 ## Ideas proposed from this investigation
 
