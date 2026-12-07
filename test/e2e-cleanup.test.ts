@@ -55,15 +55,23 @@ function startDefault(t: { after: (fn: () => void) => void }, name: string, cwd:
   return id;
 }
 
-/** Waits for a process to exit; throws if it is still there after 10 s, stretched on a busy machine. */
+/**
+ * Waits for a process to exit; throws if it is still there after 10 s,
+ * stretched on a busy machine. One that has exited counts though nothing
+ * has reaped it yet (a zombie, state Z): a daemon that exits under a
+ * subreaper that does not reap it, as some container inits do, stays one.
+ */
 function waitGone(pid: number): void {
   const end = Date.now() + 10_000 * busyFactor();
   for (;;) {
+    let stat: string;
     try {
-      process.kill(pid, 0);
+      stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
     } catch {
       return;
     }
+    // The state follows the command, which is in parentheses and may hold any character.
+    if (stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z')) return;
     if (Date.now() > end) throw new Error(`process ${pid} still runs`);
     sleep(5);
   }
