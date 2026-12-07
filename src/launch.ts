@@ -494,6 +494,14 @@ export interface LaunchOpts {
 
 /** A launch refused before it started anything; nothing it did is kept. */
 class Refused extends Error {}
+/** A launch its task's switches refuse (switchRefusal). */
+class SwitchRefused extends Error {}
+
+/** Why a participant's harness cannot start with the task's switches, with what to do; null when it can. */
+function switchRefusal(p: ParticipantRow, switches: ReturnType<typeof parseSwitches>): string | null {
+  const problem = harnessSwitchProblem(p.harness, switches);
+  return problem ? `${problem}. Plan the ${p.role} with Claude: callboard plan ${p.task_id} --role ${p.role} --${p.role}-harness claude` : null;
+}
 
 /**
  * The explicit Start: launches every planned role of the task, author first,
@@ -558,12 +566,11 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     return { participant: p.id, launch: null, outcome: `blocked: ${chk.problem}` };
   }
   const task = q.task(db, p.task_id)!;
-  const switches = parseSwitches(task);
-  const unswitchable = harnessSwitchProblem(p.harness, switches);
+  // Refused before the worktree is made; checked again, on the switches the launch takes, as it is recorded.
+  const unswitchable = switchRefusal(p, parseSwitches(task));
   if (unswitchable) {
-    const why = `${unswitchable}. Plan the ${p.role} with Claude: callboard plan ${p.task_id} --role ${p.role} --${p.role}-harness claude`;
-    logEvent(db, 'launch-blocked', `${p.role}: ${why}`, { task: p.task_id, participant: p.id });
-    return { participant: p.id, launch: null, outcome: `blocked: ${why}` };
+    logEvent(db, 'launch-blocked', `${p.role}: ${unswitchable}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, launch: null, outcome: `blocked: ${unswitchable}` };
   }
   const pending = waitOf(db, p.id);
   const by: Requester = o.by ?? (pending && requesterOf(pending)) ?? { by: 'developer' };
@@ -632,6 +639,11 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   let made: { launchId: number; cmd: LaunchCommand; file: string | null; scratch: string | null };
   try {
     made = tx(db, () => {
+      // The switches are read in the transaction that records the launch, so a change either lands before it
+      // and reaches this launch, or finds the launch recorded and is refused (setSwitches).
+      const switches = parseSwitches(q.task(db, p.task_id)!);
+      const refusal = switchRefusal(p, switches);
+      if (refusal) throw new SwitchRefused(refusal);
       const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at)
                          VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?)`,
         // A lane's temp files are in its scratch, recorded below once the session has its name.
@@ -682,6 +694,10 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       return { launchId: r.lastId, cmd, file, scratch };
     });
   } catch (e) {
+    if (e instanceof SwitchRefused) {
+      logEvent(db, 'launch-blocked', `${p.role}: ${e.message}`, { task: p.task_id, participant: p.id });
+      return { participant: p.id, launch: null, outcome: `blocked: ${e.message}` };
+    }
     if (!(e instanceof Refused)) throw e;
     const again = p.status === 'planned' ? `callboard start ${p.task_id} --role ${p.role}` : `callboard retry ${p.id}`;
     logEvent(db, 'launch-blocked', `${p.role}: ${e.message}`, { task: p.task_id, participant: p.id });

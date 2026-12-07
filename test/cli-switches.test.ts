@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { basicInitiative, rows, setup, type Env } from './helpers.ts';
 
 const SKILL = 'superpowers:systematic-debugging';
@@ -131,4 +131,31 @@ test('Codex takes a skill off but no plugin: a plan, a change, and a launch that
   w.prepare('UPDATE tasks SET plugins_off = ? WHERE id = ?').run(JSON.stringify([PLUGIN]), task);
   assert.match(e.cbRaw({}, 'start', task, '--role', 'author', '--force').out, new RegExp(`author: blocked: Codex cannot turn a plugin off for one session, so it would run with ${PLUGIN} on`));
   assert.doesNotMatch(readFileSync(log, { encoding: 'utf8', flag: 'a+' }), /respawn-pane/);
+});
+
+test('a change that lands while a start prepares its worktree reaches that launch: the switches are read with the launch reserved', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  const { log } = harnesses(e);
+  e.cb('plan', task, '--template', 'claudepair');
+  // git runs post-checkout when the start makes the author's worktree, after the start has checked the task and before it records the launch.
+  const envFile = join(e.dir, 'hook-env.json');
+  const out = join(e.dir, 'hook.out');
+  writeFileSync(envFile, JSON.stringify(e.env));
+  writeFileSync(join(e.repo, '.git', 'hooks', 'post-checkout'), [
+    '#!/usr/bin/env node',
+    "const { spawnSync } = require('node:child_process');",
+    "const fs = require('node:fs');",
+    `const r = spawnSync(${JSON.stringify(resolve(import.meta.dirname, '..', 'bin', 'callboard'))}, ['task', 'skills-off', ${JSON.stringify(task)}, 'probe'], { env: JSON.parse(fs.readFileSync(${JSON.stringify(envFile)}, 'utf8')), encoding: 'utf8' });`,
+    `fs.appendFileSync(${JSON.stringify(out)}, r.stdout + r.stderr);`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+
+  e.cbRaw({}, 'start', task, '--role', 'author', '--force');
+  const said = readFileSync(out, 'utf8');
+  const launched = claudeSettings(log);
+  assert.equal(launched.length, 1);
+  // Either the change landed first and the launch carries it, or the launch was reserved first and the change was refused; never a change reported and missed.
+  if (/sessions start with skills probe off/.test(said)) assert.deepEqual(launched[0]!.skillOverrides, { probe: 'off' }, said);
+  else assert.match(said, /switches can no longer change/);
 });

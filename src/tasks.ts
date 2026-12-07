@@ -257,20 +257,22 @@ export function setSwitches(db: DB, taskId: string, kind: 'skills' | 'plugins', 
   if (t.closed_at) throw new Error(`${taskId} is closed (${t.outcome})`);
   const problem = switchNamesProblem(kind, names);
   if (problem) throw new Error(problem);
-  const why = startedReason(db, taskId);
-  if (why) throw new Error(`${taskId}'s switches can no longer change: ${why}: its sessions keep the switches they started with. To run with others, add a task`);
-  const was = parseSwitches(t);
-  const next: Switches = { ...was, [kind]: [...new Set(names)] };
-  for (const p of q.participantsOf(db, taskId)) {
-    const refusal = harnessSwitchProblem(p.harness, next);
-    if (refusal) throw new Error(`${refusal}: ${p.id} is planned with Codex. Plan it with Claude first: callboard plan ${taskId} --role ${p.role} --${p.role}-harness claude`);
-  }
-  if (next[kind].join('\n') === was[kind].join('\n')) return `${taskId}'s ${kind} off are unchanged: ${switchesSaid(next)}`;
-  tx(db, () => {
+  // Checked and changed in one transaction, which a launch records itself in too: a change either reaches
+  // the first launch or is refused once it is recorded (launchParticipant).
+  return tx(db, () => {
+    const why = startedReason(db, taskId);
+    if (why) throw new Error(`${taskId}'s switches can no longer change: ${why}: its sessions keep the switches they started with. To run with others, add a task`);
+    const was = parseSwitches(q.task(db, taskId)!);
+    const next: Switches = { ...was, [kind]: [...new Set(names)] };
+    for (const p of q.participantsOf(db, taskId)) {
+      const refusal = harnessSwitchProblem(p.harness, next);
+      if (refusal) throw new Error(`${refusal}: ${p.id} is planned with Codex. Plan it with Claude first: callboard plan ${taskId} --role ${p.role} --${p.role}-harness claude`);
+    }
+    if (next[kind].join('\n') === was[kind].join('\n')) return `${taskId}'s ${kind} off are unchanged: ${switchesSaid(next)}`;
     run(db, `UPDATE tasks SET ${kind === 'skills' ? 'skills_off' : 'plugins_off'} = ? WHERE id = ?`, JSON.stringify(next[kind]), taskId);
     logEvent(db, 'switches', `${kind} off set to ${next[kind].join(', ') || '(none)'} (was ${was[kind].join(', ') || 'none'})`, { task: taskId });
+    return `${taskId}'s ${switchesSaid(next).replace(/^its /, '')}`;
   });
-  return `${taskId}'s ${switchesSaid(next).replace(/^its /, '')}`;
 }
 
 /** Replaces a task's title, at any time: it is only shown. The event keeps both texts. */

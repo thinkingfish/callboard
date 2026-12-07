@@ -1,13 +1,13 @@
 // How each harness is launched under a profile and how Callboard confirms,
 // from evidence the harness itself produced, which session and profile it is.
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LaunchCommand, Pace } from './types.ts';
 import { TEST_CLOCK, testClock } from '../clock.ts';
 import { briefingFilePrompt } from '../core/prompts.ts';
-import { type Switches, claudeSwitchSettings, codexSwitchArgs } from '../core/switches.ts';
+import { type Switches, claudeSwitchSettings, codexSkillServers, codexSwitchArgs } from '../core/switches.ts';
 import { inside } from '../paths.ts';
 import { TMUX_SERVER_ENV } from './tmux.ts';
 
@@ -202,7 +202,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
       '-c', `notify=${JSON.stringify(hook('codex'))}`,
       '--add-dir', spool,
       ...(spec.writableDirs ?? []).flatMap((d) => ['--add-dir', resolve(d)]),
-      ...(spec.switches ? codexSwitchArgs(spec.switches) : []),
+      ...(spec.switches?.skills.length ? codexSwitchArgs(spec.switches, codexSkillServers(profileConfig(spec.profile))) : []),
     ];
     if (spec.model) argv.push('-m', spec.model);
     if (spec.lane) argv.push(...codexInLane(spec.permissionMode));
@@ -219,6 +219,15 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
   if (spec.sessionId) argv.push('--session-id', spec.sessionId);
   argv.push(briefing);
   return { argv, env, unset, cwd: spec.worktree, pace: FAKE_PACE };
+}
+
+/** A Codex profile's config.toml, or '' when it has none to read. */
+function profileConfig(profile: string): string {
+  try {
+    return readFileSync(join(profile, 'config.toml'), 'utf8');
+  } catch {
+    return '';
+  }
 }
 
 function codexPermission(mode: string): string[] {

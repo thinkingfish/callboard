@@ -76,6 +76,19 @@ scratch directories, with every switch on the command line
   rollout named the probe skill twice without the flag, never with it.
 - No Codex plugin is installed on this machine, so no Codex plugin switch
   was checked.
+- A skill served by a skills MCP server is another route to the same skill
+  (`mcp__skills-mcp__technical-prose`; review round 1, finding 2). Claude:
+  `permissions.deny: ["mcp__*__technical-prose"]` removed exactly that tool
+  from the session's tools (33 skills-mcp tools to 32). Codex:
+  `-c mcp_servers.skills.disabled_tools=["technical-prose"]` left the
+  session without it (no `McpToolCall`; the control run called it). That
+  `-c` list replaced the profile's own `disabled_tools`
+  (`codex mcp get skills --json` on a scratch profile), and a quoted
+  server name broke the config load.
+- The reviewer measured that a `skills.config` override does not re-enable
+  a skill the profile disables (finding 3); the first draft of
+  `docs/agent-harnesses.md` claimed it replaced the profile's list, which
+  was not measured.
 
 ## Design and Implementation
 
@@ -87,6 +100,17 @@ scratch directories, with every switch on the command line
   `Skill(<name>)`; each plugin is `false` in `enabledPlugins`. The deny
   covers the plugin skills that `skillOverrides` misses; it narrows
   permissions, so criterion 5 holds. Existing allow rules stay beside it.
+- A kebab-case skill name is also turned off as a skills server's tool:
+  for Claude a `mcp__*__<skill>` deny rule; for Codex, `disabled_tools` on
+  each `[mcp_servers.<name>]` whose name says skill in the profile's
+  `config.toml`, merged with the profile's own list so no tool it disables
+  comes back on. A server only a quoted name reaches is not covered.
+- The switches are read, and checked against the harness, in the
+  transaction that records the launch, and `task skills-off|plugins-off`
+  checks and writes in one transaction too. Review round 1 (finding 1)
+  showed a change made while the start created the worktree reported
+  success and missed the first launch; `test/cli-switches.test.ts`
+  reproduces that ordering with a `post-checkout` hook.
 - Codex: each skill goes in one `skills.config` override. A plugin is
   refused for a Codex role when the task is planned, when the switch is
   set on a task planned with Codex, and, as a backstop, at launch.

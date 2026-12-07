@@ -3,7 +3,7 @@
 // given, and what a harness that cannot take a switch refuses.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { claudeSwitchSettings, codexSwitchArgs, harnessSwitchProblem, parseSwitches, pluginKeyProblem, skillNameProblem, switchesText } from '../src/core/switches.ts';
+import { claudeSwitchSettings, codexSkillServers, codexSwitchArgs, harnessSwitchProblem, parseSwitches, pluginKeyProblem, skillNameProblem, switchesText } from '../src/core/switches.ts';
 
 test('a skill is named as the harness lists it, a plugin as name@marketplace; anything else is refused with what was wrong', () => {
   for (const ok of ['systematic-debugging', 'superpowers:systematic-debugging', 'my_skill', 'a.b']) assert.equal(skillNameProblem(ok), null, ok);
@@ -24,14 +24,45 @@ test('Claude Code gets each skill off in skillOverrides and denied as a Skill ca
   assert.deepEqual(claudeSwitchSettings({ skills: [], plugins: [] }), { deny: [] });
   assert.deepEqual(claudeSwitchSettings({ skills: ['probe', 'superpowers:systematic-debugging'], plugins: ['superpowers@superpowers-marketplace'] }), {
     skillOverrides: { probe: 'off', 'superpowers:systematic-debugging': 'off' },
-    deny: ['Skill(probe)', 'Skill(superpowers:systematic-debugging)'],
+    // A skill named as a skills server's tool is (kebab-case) is denied as that tool on any server too.
+    deny: ['Skill(probe)', 'mcp__*__probe', 'Skill(superpowers:systematic-debugging)'],
     enabledPlugins: { 'superpowers@superpowers-marketplace': false },
   });
 });
 
 test('Codex gets each skill as a skills.config entry, disabled by name; no switches, no flag', () => {
-  assert.deepEqual(codexSwitchArgs({ skills: [], plugins: [] }), []);
-  assert.deepEqual(codexSwitchArgs({ skills: ['probe', 'b:c'], plugins: [] }), ['-c', 'skills.config=[{name="probe",enabled=false},{name="b:c",enabled=false}]']);
+  assert.deepEqual(codexSwitchArgs({ skills: [], plugins: [] }, []), []);
+  assert.deepEqual(codexSwitchArgs({ skills: ['probe', 'b:c'], plugins: [] }, []), ['-c', 'skills.config=[{name="probe",enabled=false},{name="b:c",enabled=false}]']);
+});
+
+test("Codex's skills servers are read from the profile's config.toml, each with the tools it already disables", () => {
+  const toml = [
+    'model = "x"',
+    '[mcp_servers.skills]',
+    'command = "/bin/skills-mcp"',
+    'disabled_tools = ["profile-off", "other"]',
+    '',
+    '[mcp_servers.github]',
+    'command = "gh-mcp"',
+    '[mcp_servers.more-skills]',
+    'command = "x"',
+    'disabled_tools = [',
+    '  "a",',
+    ']',
+    '[mcp_servers.skills.env]',
+    'X = "1"',
+  ].join('\n');
+  assert.deepEqual(codexSkillServers(toml), [{ name: 'skills', disabled: ['profile-off', 'other'] }, { name: 'more-skills', disabled: ['a'] }]);
+  assert.deepEqual(codexSkillServers(''), []);
+});
+
+test("Codex disables a skill on each skills server too, keeping the tools the profile disables, since -c replaces that list", () => {
+  const servers = [{ name: 'skills', disabled: ['profile-off'] }];
+  assert.deepEqual(codexSwitchArgs({ skills: ['technical-prose', 'superpowers:x'], plugins: [] }, servers), [
+    '-c', 'skills.config=[{name="technical-prose",enabled=false},{name="superpowers:x",enabled=false}]',
+    '-c', 'mcp_servers.skills.disabled_tools=["profile-off","technical-prose"]',
+  ]);
+  assert.deepEqual(codexSwitchArgs({ skills: ['superpowers:x'], plugins: [] }, servers).length, 2, 'a plugin-qualified skill is no server tool');
 });
 
 test('only Codex refuses a switch: a plugin, which it cannot turn off for one session', () => {

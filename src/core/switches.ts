@@ -3,6 +3,7 @@
 // effect can be measured with it on and off. Only switching off: nothing
 // here widens what a session may do. What each harness takes was checked
 // in docs/agent-harnesses.md (section 8).
+import { skillOfMcp } from './docs.ts';
 
 export interface Switches {
   /** Skills off, named as the harness lists them: a plugin's as plugin:skill. */
@@ -44,15 +45,58 @@ export function parseSwitches(row: { skills_off: string | null; plugins_off: str
 export function claudeSwitchSettings(s: Switches): { skillOverrides?: Record<string, 'off'>; deny: string[]; enabledPlugins?: Record<string, false> } {
   return {
     ...(s.skills.length ? { skillOverrides: Object.fromEntries(s.skills.map((k) => [k, 'off' as const])) } : {}),
-    deny: s.skills.map((k) => `Skill(${k})`),
+    // A skill a skills server serves as a tool (mcp__skills-mcp__technical-prose) is denied as that tool on any
+    // server, which takes it out of the session's tools (2.1.337).
+    deny: s.skills.flatMap((k) => [`Skill(${k})`, ...(serverTool(k) ? [`mcp__*__${k}`] : [])]),
     ...(s.plugins.length ? { enabledPlugins: Object.fromEntries(s.plugins.map((k) => [k, false as const])) } : {}),
   };
 }
 
-/** Codex's flags for the switches: each skill disabled by name in skills.config (codex-cli 0.173.0). */
-export function codexSwitchArgs(s: Switches): string[] {
+/** Whether a skill's name is one a skills server serves it as (kebab-case, as Callboard attributes a server's tool: skillOfMcp). */
+function serverTool(skill: string): boolean {
+  return skillOfMcp('skill', skill) !== null;
+}
+
+/** A skills server in a Codex profile, and the tools its config.toml already disables. */
+export interface CodexSkillServer {
+  name: string;
+  disabled: string[];
+}
+
+/**
+ * The skills servers a Codex profile's config.toml defines: an
+ * [mcp_servers.<name>] table whose name says skill, as Callboard counts a
+ * server's tools as skills (skillOfMcp). Only a bare name: codex-cli 0.173.0
+ * cannot address a quoted one with -c.
+ */
+export function codexSkillServers(toml: string): CodexSkillServer[] {
+  const out: CodexSkillServer[] = [];
+  const lines = toml.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^\s*\[mcp_servers\.([A-Za-z0-9_-]+)\]\s*(?:#.*)?$/.exec(lines[i]!);
+    if (!m || !/skill/i.test(m[1]!)) continue;
+    let end = i + 1;
+    while (end < lines.length && !/^\s*\[/.test(lines[end]!)) end++;
+    const body = lines.slice(i + 1, end).join('\n');
+    const list = /^\s*disabled_tools\s*=\s*\[([^\]]*)\]/m.exec(body)?.[1] ?? '';
+    out.push({ name: m[1]!, disabled: [...list.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]!) });
+  }
+  return out;
+}
+
+/**
+ * Codex's flags for the switches: each skill disabled by name in
+ * skills.config, and, for a name a skills server serves as a tool, in each
+ * of the profile's skills servers' disabled_tools (codex-cli 0.173.0). A -c
+ * list replaces the profile's, so the tools the profile disables are kept.
+ */
+export function codexSwitchArgs(s: Switches, servers: CodexSkillServer[]): string[] {
   if (!s.skills.length) return [];
-  return ['-c', `skills.config=[${s.skills.map((k) => `{name=${JSON.stringify(k)},enabled=false}`).join(',')}]`];
+  const tools = s.skills.filter(serverTool);
+  return [
+    '-c', `skills.config=[${s.skills.map((k) => `{name=${JSON.stringify(k)},enabled=false}`).join(',')}]`,
+    ...(tools.length ? servers.flatMap((v) => ['-c', `mcp_servers.${v.name}.disabled_tools=${JSON.stringify([...new Set([...v.disabled, ...tools])])}`]) : []),
+  ];
 }
 
 /** Why a harness's session cannot run with the switches, or null: Codex has no per-session switch for a plugin. */
