@@ -139,7 +139,80 @@ address holds, and the proxy never made it. A long workspace name under
 the default `/var/tmp` scratch could do the same.
 Residual risk: agy, through the proxy, can read every secret in the
 developer's unlocked keyring, not only its own token. `callboard lanes
-show` says so.
+show` says so. The Secret Service has no per-application scope: any
+client of an unlocked collection may read any item in it.
+
+**Can the keyring be narrowed?** Asked by the lead after review round 1.
+Measured 2026-12-07 with agy 1.5.25 and `xdg-dbus-proxy` 0.1.7, in the
+scratch lane, with `agy usage` (a quota query, no model call). The proxy
+ran with `--log`, which prints each message's method and path, never its
+body. No secret was read, and the keyring was not changed by anything but
+agy itself.
+
+- **What agy calls.** agy is a Go binary that uses `zalando/go-keyring`
+  (its strings name the package and its Secret Service calls). One
+  `agy usage` made these calls on `org.freedesktop.secrets`:
+  - `Properties.Get` (the `Collections` property), `Service.OpenSession`,
+    `Service.Unlock`, and `Session.Close`;
+  - `Collection.SearchItems` on `/org/freedesktop/secrets/collection/login`;
+  - `Item.GetSecret` on one item, `…/collection/login/12` on this machine;
+  - once, last, `Collection.CreateItem` on the login collection, as it
+    saved a refreshed token.
+
+  After the CreateItem, the item was still `…/login/12`, and it is the
+  only item with `service=gemini`. Its attributes are `service=gemini`,
+  `username=antigravity` (a key compiled into agy, not the account), and
+  the generic schema. I read only the attribute names and these two
+  values, never the label or the secret.
+- **Possible: per-method, per-path `--call` rules.** In place of `--talk`,
+  the proxy took:
+  - `Properties.Get`, `OpenSession`, and `Unlock` at
+    `/org/freedesktop/secrets`;
+  - `Session.Close` at `…/session/*`;
+  - `SearchItems` and `CreateItem` at `…/collection/login`;
+  - `Item.GetSecret` at `…/collection/login/12` only.
+
+  `agy usage` then worked, with no sign-in prompt. From the same lane,
+  the proxy itself refused each of these with `AccessDenied` (not the
+  service's "no such object"):
+  - `Item.GetSecret` on any other item path;
+  - `Properties.Get` of an item's label;
+  - the batch `Service.GetSecrets`, which names its items in the message
+    body, where no rule can see them.
+
+  So the lane could read agy's own secret and no other.
+- **What such rules cannot close.**
+  - `SearchItems` still lists every item path in the login collection
+    (paths only: no labels, attributes, or secrets).
+  - `CreateItem` must stay open for agy to save a refreshed token. A
+    rule cannot see its body, so agy could add items, or, with `replace`
+    and another item's attributes, overwrite that item's secret. That is
+    a write, not a read, and it comes from the Secret Service spec, not
+    a measurement here.
+  - `Unlock` takes its paths in the body. Without `Prompt.Prompt`, which
+    the rules leave out, it cannot unlock a locked collection. If the
+    login keyring is locked, agy cannot ask the developer to unlock it.
+  - The item's path is per machine and changes if the item is deleted
+    and made again (a fresh sign-in). Callboard would have to find it at
+    each launch, outside the lane, with `SearchItems` on
+    `{service: gemini, username: antigravity}`. That returns a path,
+    never a secret, and needs a D-Bus client such as `gdbus`, since
+    Callboard has no D-Bus library. If no item is found, the launch
+    would be refused with "sign in to agy once outside Callboard".
+- **Not possible: a collection of agy's own.** go-keyring always uses
+  the `login` collection, or the default alias when there is none (both
+  paths are compiled in; agy has no setting for it). Callboard cannot
+  move agy's token without changing agy.
+- **A step only the developer can take.** Move the secrets they care
+  most about out of the login keyring into a keyring of their own that
+  stays locked, for example a "Sensitive" keyring made in Seahorse
+  (Passwords and Keys) that is not unlocked at login. While it is locked,
+  no rule set and no client can read it, agy included. That is a change
+  to their keyring, so Callboard does not make it.
+
+This revision keeps `--talk=org.freedesktop.secrets` and does not build
+the narrowing. Whether to build it, to accept the risk as it stands, or
+to take the keyring step above is the developer's decision.
 
 **Refusals.** No bubblewrap, no `xdg-dbus-proxy`, or no session bus
 (an address whose socket path is not a socket counts as none, since the
@@ -203,6 +276,10 @@ lane decision and the measurements.
 
 - Usage and quota for agy (the doc's item 5): read its transcript for
   token use and its status line for quota. Proposed as an idea.
+- Narrowing the keyring proxy to agy's own item (see "Can the keyring be
+  narrowed?"): waits for the developer's decision. If built, the `--call`
+  rules above, with the item's path found at each launch; it would need
+  updating if agy's keyring library or its item's attributes change.
 - agy updates often; its screens, hook payloads, and hook locations are
   not a stable interface. A changed version is the first suspect when an
   advisor on agy stops confirming or reporting idle.
