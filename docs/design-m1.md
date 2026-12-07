@@ -1772,17 +1772,28 @@ pass has recorded its round is timed now, never from an older
 delegation. A `[cleanup]` finding's time is when the sweep first
 found it: each sweep keeps that time for a finding it finds again, so a
 sweep never counts as a delegate's update.
+A stale item is listed among the developer's items as
+`delegated to claude-lead, no update for 45 min`, and leaves the
+delegated list. Within `min(5, delegate-stale / 3)` minutes of going
+stale (at least 1), an item is *near*: the summary line says so, and the
+console's delegated tab shows ⚠. notify-command pushes a delegated item
+only once it is the developer's again. The console counts only the
+developer's items in "N need you", and shows "N delegated" beside it.
 
 **Items that wait.** An item whose next step is no delegate's never
 goes stale; the listing says what it waits on instead of when it comes
 back (`waits on a resume (callboard resume callboard.18), so it stays
 with claude-lead without a status`). Two kinds wait: a task parked on
 purpose waits on a resume (while it is being parked, on its handoff
-notes or the watcher ending its sessions), and a converged task whose PR
-is open at the converged commit, with no failing check, no conflict,
-and no review since the developer last looked, waits on the developer's
-merge. What needs the delegate raises an item that does not wait,
-timed by that event, so `delegate-stale` counts again: a PR review on a
+notes or the watcher ending its sessions), and a converged task waits
+on the developer while it has an open question for them (most often the
+author's PR body to approve: `your approval of the PR body (Q12)`), or
+while its PR is open at the converged commit, with no failing check, no
+conflict, and no review since the developer last looked (`your merge of
+PR #7`). Once the developer answers, the follow-up is the delegate's
+again, and `delegate-stale` counts from the answer, as from a note.
+What needs the delegate raises an item that does not wait, timed by
+that event, so `delegate-stale` counts again: a PR review on a
 parked task, its sessions lost, an advisor's question to its author; a
 failing check, a conflict, a review, or a push still to come on a
 converged task's PR. A failing check on a converged task's PR has no
@@ -1796,13 +1807,7 @@ or a date and time ahead. The items the note was posted on are held
 until then, and `delegate-stale` counts from that time; the listing
 shows `good until 14:30` beside the status. The horizon does not hold
 an item raised after the note: that is news the note did not answer.
-Quiet time (`no update for … min`) is still counted from the note. It is listed among the developer's items as
-`delegated to claude-lead, no update for 45 min`, and leaves the
-delegated list. Within `min(5, delegate-stale / 3)` minutes of going
-stale (at least 1), an item is *near*: the summary line says so, and the
-console's delegated tab shows ⚠. notify-command pushes a delegated item
-only once it is the developer's again. The console counts only the
-developer's items in "N need you", and shows "N delegated" beside it.
+Quiet time (`no update for … min`) is still counted from the note.
 
 **Taking an item back.** `callboard delegated take <task>|<item>` makes
 a delegated item the developer's (the console's `:take`). A task names

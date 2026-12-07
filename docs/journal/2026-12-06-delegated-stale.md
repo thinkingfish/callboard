@@ -82,10 +82,22 @@ window passed without a note.
     waits on its handoff notes, the watcher ending its sessions, or the
     developer's release of a session they typed into. A task whose
     sessions were lost does not wait: resuming it is the delegate's.
-  - `convergedItem`, through `mergeWait`: an open PR at the converged
-    commit, with no failing check, no conflict, no gh error, and no review
-    since the developer last looked, waits on `your merge of PR #N` (or
-    `its checks, then your merge of PR #N` while checks are pending).
+  - `convergedItem`, through `developerWait`: an open question for the
+    developer waits on `your approval of the PR body (Q<n>)` for the
+    author's pr-body question, or `your answer to Q<n>`. Otherwise,
+    through `mergeWait`, an open PR at the converged commit, with no
+    failing check, no conflict, no gh error, and no review since the
+    developer last looked, waits on `your merge of PR #N` (or `its
+    checks, then your merge of PR #N` while checks are pending). The
+    pr-body wait came from review round 1: between convergence and the PR
+    opening, the author's pr-body question is the developer's (`answer`
+    is never delegated), yet the `[converged]` item went stale beside the
+    question's `[decision]` item, two items for one decision.
+  - When the developer answers, the item stops waiting, and
+    `AttentionItem.waitEnded` (the latest `answered_at` since the
+    convergence) restarts the delegate's window, as a note would.
+    Without it, quiet time counted from the convergence, and the item came
+    back stale the moment the answer landed.
   What needs the delegate raises an item that does not wait. For a parked
   task the item's key and `at` change with the PR review, so the window
   starts at the review. For a converged task a failing check or a moved
@@ -107,10 +119,17 @@ window passed without a note.
 
 ## Outcome
 
-Open. Five new CLI tests in `test/cli-delegation.test.ts`, one per
-criterion and one for a horizon that predates its item; the four I115
-tests failed on the base for want of the feature. `npm run check:quick`
-passed (893 tests). The full check is still to run.
+Open until the PR merges. Six new CLI tests in
+`test/cli-delegation.test.ts`: one per criterion, one for a horizon that
+predates its item, and one for the pr-body wait (review round 1). Each
+failed before its fix: the I194 test on the base (`452ace6`) read `no
+update for 7200 min`, and the pr-body test failed on `494386420f9e`,
+first with the item stale beside the question, then, once it waited,
+with the item stale the moment the answer landed.
+
+Revision `494386420f9e`: `npm run check:quick` passed (893 tests), and
+the full check (`callboard check`) passed on a clean tree in 19m 23s
+(76 unit, 22 CLI, and 38 end-to-end files).
 
 ## Derived Documents
 

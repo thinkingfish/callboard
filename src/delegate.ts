@@ -421,8 +421,8 @@ export function markDelegated(db: DB, items: AttentionItem[]): void {
       i.takenBack = { agent: d.agent, at: took.at };
       continue;
     }
-    // Quiet since the latest of the delegate's note, the event that raised the item, and the delegation.
-    const since = [note?.at, i.at, d.set_at].filter((x): x is string => !!x).sort().at(-1)!;
+    // Quiet since the latest of the delegate's note, the event that raised the item (or the end of its wait on the developer), and the delegation.
+    const since = [note?.at, i.at, i.waitEnded, d.set_at].filter((x): x is string => !!x).sort().at(-1)!;
     const quietMs = nowMs() - Date.parse(since);
     // A note's horizon holds the items it was posted on, not one raised after it: that is news the note did not answer.
     const until = note?.good_until && (!i.at || i.at <= note.at) ? note.good_until : null;
