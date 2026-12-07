@@ -179,7 +179,12 @@ rounds, load 12 → 16), so that run does not reproduce it either way.
 
 - `test/e2e-cleanup.test.ts`: the restart test reads the server's pid
   before `kill-server` and starts the new server once that process has
-  exited (`waitGone`, 10 s stretched on a busy machine).
+  exited (`waitGone`, 10 s stretched on a busy machine). An exited server
+  that nothing has reaped yet (state Z in `/proc/<pid>/stat`) counts as
+  gone: review round 1 found the test timing out under a child subreaper
+  that reaps only the test's process, as some container inits do.
+  Reproduced so, and passing so after; the revised test passed 80 of 80
+  copies again (16 at once, load 26 → 29).
 - `test/helpers.ts`: `removeHomeDir` removes a test's directory, ending
   the home's processes before each try, and tries again while `rmSync`
   threw or the directory came back, until 5 s (stretched) have passed. It
@@ -190,9 +195,15 @@ rounds, load 12 → 16), so that run does not reproduce it either way.
   `rmSync` that writes a spool entry partway and throws `ENOTEMPTY`, one
   that writes the directory back once it has gone, and one whose writes
   never stop, which fails at the deadline.
-- `test/leftovers.check.ts`: a leftover file under 2 KiB is shown with
-  what it says, so a stray spool entry names its event, launch, and
-  harness.
+- `test/leftovers.ts` (`leftIn`), which `test/leftovers.check.ts` uses:
+  a left directory's first 40 paths, with the text of each spool entry
+  (a `.json` file in a `spool` directory), at most 2 KiB of it, so a
+  stray entry names its event, launch, and harness. It follows no link:
+  a link is listed by its name, and an entry is opened with `O_NOFOLLOW`.
+  Review round 1 found that the first version read a small file through
+  a link, so a link in a left directory showed a file outside the run;
+  the recursive `readdirSync` the check had used before also listed what
+  a linked directory held. `test/leftovers.test.ts` covers both.
 
 ## Outcome
 
