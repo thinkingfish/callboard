@@ -1,13 +1,15 @@
 // Callboard watches each task's PR with a fake gh: failing checks prompt the
 // author once per head, review activity goes to the developer only, a merge
-// tells the author to stop and asks the developer to close, and another
+// tells the author to stop and, once the developer acknowledged the task and
+// its sessions are ready for /exit, Callboard closes it, and another
 // task's PR that now conflicts gets a rebase, which its reviewer compares with
 // git range-diff. Callboard itself pushed each branch and opened each PR when
 // the developer approved its body. A PR closed without merging, and a failing
 // gh, need no session: they are in test/cli-prwatch.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { basicInitiative, fakeGh, rows, seededConverged, setup, type Env, type Seeded } from './helpers.ts';
+import { existsSync } from 'node:fs';
+import { agentDid, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, type Env, type Seeded } from './helpers.ts';
 
 const FOLLOW_UPS = "('journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged')";
 
@@ -109,11 +111,16 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   gh.pr(2, { head: '@refs/remotes/origin/feat/two' });
   const merged = sent(e, one, 'pr-merged')[0]!.prompt;
   assert.match(merged, new RegExp(`PR #1 \\(https://github\\.com/acme/demo/pull/1\\) merged as ${e.git('rev-parse', 'main')}\\. Your work on task demo\\.1 is done: stop here\\.`));
+  assert.match(merged, /Callboard closes the task once the developer has acknowledged it, which ends this session and removes its worktree\./);
+  // Once the author's turn on the merge prompt ended: until then the item names that session as well.
+  const prof = rows<{ profile: string }>(e, 'SELECT profile FROM participants WHERE id = ?', `${one}.author`)[0]!.profile;
+  await e.tickUntil("demo.1's author idle after the merge prompt", () => agentDid(prof, 'turn-end', { role: 'author', detail: 'merged as' }) > 0
+    && rows(e, "SELECT 1 FROM participants WHERE id = ? AND state = 'idle'", `${one}.author`).length === 1);
   const att = e.cb('attention', '--workspace', 'acme');
-  assert.match(att, /\[merged\] Initiative demo · demo\.1[^\n]*\n {3}PR #1 \(https:\/\/github\.com\/acme\/demo\/pull\/1\) merged as [0-9a-f]{10}\. Its author was told the work is done\.\n {3}→ callboard close demo\.1: it ends the sessions and removes the worktrees/);
+  assert.match(att, /\[merged\] Initiative demo · demo\.1[^\n]*\n {3}PR #1 \(https:\/\/github\.com\/acme\/demo\/pull\/1\) merged as [0-9a-f]{10}\. Its author was told the work is done\. Callboard closes demo\.1 once nothing waits on its close: it waits on your acknowledgment of round 1 \(callboard ack demo\.1\)\.\n {3}→ callboard ack demo\.1; Callboard then closes it, or close it now: callboard close demo\.1/);
   assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /merged/);
   assert.match(e.cb('status'), /PR\s+PR #1 merged as [0-9a-f]{10}/);
-  assert.equal(rows(e, 'SELECT closed_at FROM tasks WHERE id = ?', one)[0]!['closed_at' as never], null, 'Callboard does not close it by itself');
+  assert.equal(rows(e, 'SELECT closed_at FROM tasks WHERE id = ?', one)[0]!['closed_at' as never], null, 'Callboard does not close it before the developer acknowledges it');
   const rebase = sent(e, two, 'rebase')[0]!.prompt;
   assert.match(rebase, new RegExp(`PR #2 \\(https://github\\.com/acme/demo/pull/2\\) now conflicts with main: .* The PR's head is ${old}\\.`));
   assert.match(rebase, new RegExp(`callboard submit --task demo\\.2 --revision HEAD --rebase-of ${old}`));
@@ -129,4 +136,76 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(followUps(e, one).filter((h) => h.kind === 'pr-merged').length, 1, 'the merge is told once');
   assert.equal(followUps(e, two).filter((h) => h.kind === 'rebase').length, 1);
+});
+
+/**
+ * demo.1 converged, its PR body approved, and PR #7 opened by Callboard, with
+ * only its author's session running: its turn on the merge prompt does `onMerge`.
+ */
+async function authorOnPr(e: Env, onMerge: unknown[]): Promise<{ gh: ReturnType<typeof fakeGh>; task: string; author: { worktree: string; profile: string; adapter_ref: string } }> {
+  const gh = fakeGh(e);
+  const prof = e.profile('acme', {
+    author: [
+      { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
+      { match: 'merged as', do: onMerge },
+    ],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('config', 'set', 'pr-poll', '0');
+  const s = seededConverged(e, { task, prBody: true });
+  s.start('author');
+  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length === 1);
+  e.cb('answer', `Q${rows<{ id: number }>(e, "SELECT id FROM questions WHERE status = 'open'")[0]!.id}`, '--approve');
+  await e.tickUntil('the PR opened and polled', () => rows(e, 'SELECT 1 FROM prs WHERE head_oid IS NOT NULL').length === 1);
+  const author = rows<{ worktree: string; profile: string; adapter_ref: string }>(e, 'SELECT worktree, profile, adapter_ref FROM participants WHERE id = ?', `${task}.author`)[0]!;
+  return { gh, task, author };
+}
+
+test('an acknowledged task whose PR merged waits for its author to finish its turn, then Callboard closes it', async (t) => {
+  const e = setup(t);
+  const { gh, task, author } = await authorOnPr(e, [{ gate: 'merged' }, { say: 'stopping' }]);
+  e.cb('ack', task);
+
+  // Squash-merged: main never gets the branch's commits, and Callboard's push set no upstream.
+  gh.pr(7, { state: 'MERGED', head: '@refs/remotes/origin/feat/demo', mergeCommit: 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5' });
+  await e.tickUntil('the author on its turn on the merge', () => agentDid(author.profile, 'waiting', { role: 'author', detail: 'merged' }) > 0
+    && rows(e, "SELECT 1 FROM participants WHERE id = ? AND state = 'working'", `${task}.author`).length === 1);
+  e.cb('tick');
+  assert.equal(rows<{ closed_at: string | null }>(e, 'SELECT closed_at FROM tasks WHERE id = ?', task)[0]!.closed_at, null, 'not closed while its author works');
+  const att = e.cb('attention').replace(/\n\s+/g, ' ');
+  assert.match(att, /Callboard closes demo\.1 once nothing waits on its close: it waits on demo\.1\.author \(fake-author\) to be ready for \/exit: [^.;]+\. → nothing: Callboard closes it once that ends \(callboard close demo\.1 says what closing it now would take\)/);
+  assert.doesNotMatch(att, /acknowledgment|docs/, 'only what still waits');
+
+  openGate(author.profile, 'merged');
+  await e.tickUntil('the task closed', () => rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NOT NULL', task).length === 1);
+  assert.match(e.cb('log', task), /session-ended[^\n]*\/exit typed/);
+  // The test made the author's worktree before its launch, so close keeps it: removing a pushed one is in cli-close-merged.test.ts.
+  assert.match(e.cb('log', task), /worktree-kept[^\n]*it existed before Callboard launched the session/);
+  assert.ok(existsSync(author.worktree));
+  assert.equal(e.sessions().length, 0);
+});
+
+test('a merged task that waits on the acknowledgment never waits for its idle session to settle, in attention or in a pass', async (t) => {
+  const e = setup(t);
+  const { gh, task, author } = await authorOnPr(e, [{ say: 'stopping' }]);
+  gh.pr(7, { state: 'MERGED', head: '@refs/remotes/origin/feat/demo', mergeCommit: 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5' });
+  await e.tickUntil('the author idle after the merge prompt', () => agentDid(author.profile, 'turn-end', { role: 'author', detail: 'merged as' }) > 0
+    && rows(e, "SELECT 1 FROM participants WHERE id = ? AND state = 'idle'", `${task}.author`).length === 1);
+  // A minute between the two screen reads that tell an idle session has settled: a view or pass that settles it takes that long.
+  e.tmux('set-option', '-t', `${author.adapter_ref}:`, '@callboard_settle_ms', '60000');
+  const timed = (what: string, f: () => string): string => {
+    const t0 = performance.now();
+    const out = f();
+    assert.ok(performance.now() - t0 < 30_000, `${what} settled the idle session (${Math.round(performance.now() - t0)} ms)`);
+    return out;
+  };
+  const att = timed('attention', () => e.cb('attention')).replace(/\n\s+/g, ' ');
+  assert.match(att, /it waits on your acknowledgment of round 1 \(callboard ack demo\.1\)\./);
+  timed('a pass', () => e.cb('tick'));
+  assert.equal(rows<{ closed_at: string | null }>(e, 'SELECT closed_at FROM tasks WHERE id = ?', task)[0]!.closed_at, null);
+
+  // Once acknowledged, the close settles the session before it types /exit, at the fake harness's own pace.
+  e.tmux('set-option', '-t', `${author.adapter_ref}:`, '@callboard_settle_ms', '100');
+  e.cb('ack', task);
+  await e.tickUntil('the task closed', () => rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NOT NULL', task).length === 1);
 });

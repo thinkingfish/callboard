@@ -54,9 +54,21 @@ that round's tip if it asked for a catch-up, each author round after it
 saw at least that commit. If the recorded commit differs, the round does not count
 as convergence, and the reviewer is asked to review the diff from that
 commit to the tip. These catch-up rounds count toward the round cap, and
-only an accepted convergence resets it. Recording the checked-out commit in
-the bridge would remove the inference; that would be another upstream
-change.
+only an accepted convergence resets it.
+
+**Format 4: the round names its commit.** `bridge/install.sh` now installs
+format 4, which adds a second optional reviewer flag, `--commit <rev>`. The
+round is stamped with that commit, and a `tip:` line records the branch tip
+beside it; when the tip has moved past it, the bridge says so on standard
+error. Callboard takes a round that names its commit at its word: it counts
+as convergence only if the tip had not moved, and otherwise the catch-up
+covers the diff from the named commit to the tip. Each review request names
+the commit to pass when the repository's bridge is format 4, and every
+request says that a branch moved during the review needs no question to the
+developer: in callboard.114 the reviewer asked one, and the catch-up
+Callboard had already queued waited on the answer. A round signed without
+`--commit` (or by an older bridge) is read as before. Format 4 is not
+upstream yet.
 
 ## Signals from agents
 
@@ -1766,15 +1778,48 @@ The delegate posts that status with
 An item with no update for `delegate-stale` minutes (default 30;
 `callboard config set delegate-stale <minutes>`), counted from the
 latest note, the item, or the delegation, whichever is newest, is the
-developer's again. A `[cleanup]` finding's time is when the sweep first
+developer's again. An item's time is the event that raised it, as
+Callboard first saw it: a `[converged]` item read before the watcher's
+pass has recorded its round is timed now, never from an older
+delegation. A `[cleanup]` finding's time is when the sweep first
 found it: each sweep keeps that time for a finding it finds again, so a
-sweep never counts as a delegate's update. It is listed among the developer's items as
+sweep never counts as a delegate's update.
+A stale item is listed among the developer's items as
 `delegated to claude-lead, no update for 45 min`, and leaves the
 delegated list. Within `min(5, delegate-stale / 3)` minutes of going
 stale (at least 1), an item is *near*: the summary line says so, and the
 console's delegated tab shows ⚠. notify-command pushes a delegated item
 only once it is the developer's again. The console counts only the
 developer's items in "N need you", and shows "N delegated" beside it.
+
+**Items that wait.** An item whose next step is no delegate's never
+goes stale; the listing says what it waits on instead of when it comes
+back (`waits on a resume (callboard resume callboard.18), so it stays
+with claude-lead without a status`). Two kinds wait: a task parked on
+purpose waits on a resume (while it is being parked, on its handoff
+notes or the watcher ending its sessions), and a converged task waits
+on the developer while it has an open question for them (most often the
+author's PR body to approve: `your approval of the PR body (Q12)`), or
+while its PR is open at the converged commit, with no failing check, no
+conflict, and no review since the developer last looked (`your merge of
+PR #7`). Once the developer answers, the follow-up is the delegate's
+again, and `delegate-stale` counts from the answer, as from a note.
+What needs the delegate raises an item that does not wait, timed by
+that event, so `delegate-stale` counts again: a PR review on a
+parked task, its sessions lost, an advisor's question to its author; a
+failing check, a conflict, a review, or a push still to come on a
+converged task's PR. A failing check on a converged task's PR has no
+time of its own, so its quiet time counts from the delegate's latest
+note, and it may come back at once.
+
+**A status's horizon.** For a wait Callboard cannot see, the delegate
+gives its status one: `callboard note <task> "<text>" --until <time>
+--as <agent>`, where the time is how long from now (`90m`, `4h`, `2d`)
+or a date and time ahead. The items the note was posted on are held
+until then, and `delegate-stale` counts from that time; the listing
+shows `good until 14:30` beside the status. The horizon does not hold
+an item raised after the note: that is news the note did not answer.
+Quiet time (`no update for … min`) is still counted from the note.
 
 **Taking an item back.** `callboard delegated take <task>|<item>` makes
 a delegated item the developer's (the console's `:take`). A task names

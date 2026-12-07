@@ -238,6 +238,41 @@ test('a converged round stamped with a newer submission than the one first hande
   assert.match(last('demo.2').reason, new RegExp(`converged on ${cc.slice(0, 10)}`));
 });
 
+// callboard.114: the reviewer was handed the journal close, the author merged
+// main during the review, and the round was stamped with the merge.
+test('a reviewer round that names the commit it reviewed, signed after the branch moved, sends the newer commits for review, with no question', (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'codex-reviewer', '--harness', 'fake', '--profile', prof);
+  const head = () => e.git('rev-parse', 'HEAD').toString().trim();
+  const last = () => rows<{ next: string; reason: string }>(e, 'SELECT next, reason FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', task)[0]!;
+  e.git('checkout', '-qb', 'feat/demo');
+  e.git('commit', '-q', '--allow-empty', '-m', 'A');
+  const a = head();
+  e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  e.cb('tick');
+  assert.match(e.cb('relay', 'show', task), new RegExp(`--branch feat/demo --commit ${a} --verdict converged\\|findings`), 'the request names the commit to stamp');
+
+  e.git('commit', '-q', '--allow-empty', '-m', 'B');
+  const b = head();
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--branch', 'feat/demo', '--commit', a, '--verdict', 'converged', '-m', 'Nothing actionable.');
+  e.cb('tick');
+  assert.equal(last().next, 'reviewer');
+  assert.equal(last().reason, `reviewer round 1 converged on ${a.slice(0, 10)}, but the branch was at ${b.slice(0, 10)} when it was signed; the newer commits need review`);
+  const relay = e.cb('relay', 'show', task);
+  assert.match(relay, new RegExp(`converged for commit ${a}, the commit it names, but the branch was at ${b}`));
+  assert.match(relay, new RegExp(`git diff ${a} ${b}`));
+  assert.match(relay, new RegExp(`--commit ${b} --verdict`));
+  assert.equal(rows(e, 'SELECT id FROM questions WHERE task_id = ?', task).length, 0);
+
+  e.git('review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--branch', 'feat/demo', '--commit', b, '--verdict', 'converged', '-m', 'Caught up.');
+  e.cb('tick');
+  assert.equal(last().next, 'converged', last().reason);
+  assert.match(last().reason, /reviewer round 2 has verdict converged/);
+});
+
 test('in shadow mode, attention lists each due relay until it is relayed or the round is read', (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {});

@@ -12,16 +12,17 @@ import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } f
 import { deliverable, isSolo, taskSnapshot, type Ctx } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
-import { ackedAt, endingOf, endingText } from './view.ts';
+import { ackedAt, endingAck, endingOf, endingText } from './view.ts';
 import { composerDraft } from './adapters/tmux.ts';
 import { EXIT_CONFIRM_KEY, exitConfirmation, pathSlug } from './adapters/harness.ts';
 import { diskUsage } from './resources.ts';
 import { fmt } from './gate.ts';
-import { removeTracked } from './docs.ts';
+import { isDocsTask, readOf, removeTracked } from './docs.ts';
 import { briefingFile } from './paths.ts';
 import { isScratchPath } from './lanes.ts';
 import { ADVISOR_LIFECYCLE, briefingsOnClose } from './advisor.ts';
 import { WRITER_LIFECYCLE } from './writer.ts';
+import { parkState } from './park.ts';
 
 export const CLOSE_GRACE_SETTING = 'close_grace_s';
 
@@ -90,15 +91,98 @@ export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
     }
   }
   if (o.force) return out;
-  for (const l of launchedParticipants(c.db, task)) {
-    if (sessionState(c, l.launch) !== 'live') continue;
-    const d = deliverable(c, l.p);
-    if (!d.ok) {
-      out.push(`${l.p.id} (${l.launch.adapter_ref}) is not ready to exit: ${d.why}. Callboard types /exit only into a session it would deliver to. ` +
-        `Finish in ${c.adapter.attachCommand(l.launch.adapter_ref)} and close again, or pass --force to kill the session.`);
-    }
+  for (const { l, why } of notReadyToExit(c, task)) {
+    out.push(`${l.p.id} (${l.launch.adapter_ref}) is not ready to exit: ${why}. Callboard types /exit only into a session it would deliver to. ` +
+      `Finish in ${c.adapter.attachCommand(l.launch.adapter_ref)} and close again, or pass --force to kill the session.`);
   }
   return out;
+}
+
+/**
+ * The task's live sessions that a close would not type /exit into, each with
+ * why: the ones that refuse a close without --force. With `settle: false`,
+ * by the checks that do not wait for a screen to settle (deliverable).
+ */
+function notReadyToExit(c: Ctx, task: TaskRow, settle = true): { l: Launched; why: string }[] {
+  const out: { l: Launched; why: string }[] = [];
+  for (const l of launchedParticipants(c.db, task)) {
+    if (sessionState(c, l.launch) !== 'live') continue;
+    const d = deliverable(c, l.p, { settle });
+    if (!d.ok) out.push({ l, why: d.why });
+  }
+  return out;
+}
+
+/** One thing the watcher's close of a merged task waits on, and the command that ends the wait, when one does. */
+export interface CloseWait {
+  what: string;
+  command: string | null;
+}
+
+/**
+ * What the watcher's close of a task whose PR merged still waits on, in the
+ * order the developer meets them: its ending acknowledged (callboard ack),
+ * a docs task's read given (callboard docs helped), no park under way, and
+ * each session ready to take /exit, by the checks that do not sleep. Empty when nothing waits, and the
+ * watcher closes it (closeMerged). Null for a task the watcher does not
+ * close: one closed already, outside an active initiative, whose PR has not
+ * merged, a scheduled run (its schedule closes it), or one in an initiative
+ * with delivery off (`off` says so: the developer drives its sessions).
+ */
+export function mergedCloseWaits(c: Ctx, task: TaskRow): CloseWait[] | { off: string } | null {
+  const ini = q.initiative(c.db, task.initiative_id);
+  if (task.closed_at || ini?.lifecycle !== 'active' || q.pr(c.db, task.id)?.state !== 'MERGED') return null;
+  if (one(c.db, 'SELECT 1 FROM schedule_runs WHERE task_id = ?', task.id)) return null;
+  if (!ini.delivery) return { off: `Delivery is off in ${ini.id}, so Callboard leaves its close to you` };
+  const waits: CloseWait[] = [];
+  let p: Prediction;
+  try {
+    p = taskSnapshot(c, task).prediction;
+  } catch (e) {
+    return [{ what: `a thread Callboard can read (${(e as Error).message.split('\n')[0]})`, command: null }];
+  }
+  const end = endingOf(c.db, p);
+  if (!end) {
+    waits.push({ what: isSolo(c.db, task.id) ? 'its worker to signal done' : 'its review to converge', command: null });
+  } else if (!endingAck(c.db, task.id, end)) {
+    waits.push(end.kind === 'converged'
+      ? { what: `your acknowledgment of round ${end.round.n}`, command: `callboard ack ${task.id}` }
+      : { what: `your acknowledgment of report R${end.report.id}`, command: `callboard ack ${task.id}` });
+  }
+  if (end?.kind === 'converged' && isDocsTask(c.db, task) && !readOf(c.db, task.id, end.round.n)) {
+    waits.push({ what: `your read of the docs converged at round ${end.round.n}`, command: `callboard docs helped ${task.id} yes|partly|no` });
+  }
+  if (parkState(task)?.kind === 'parking') waits.push({ what: 'its park, which is collecting the sessions\' notes', command: null });
+  // Without waiting for a screen to settle: attention and every pass read this. closeTask settles each session before it types /exit.
+  for (const { l, why } of notReadyToExit(c, task, false)) waits.push({ what: `${l.p.id} (${l.p.agent_name}) to be ready for /exit: ${why}`, command: null });
+  return waits;
+}
+
+/**
+ * Closes each task whose PR merged once nothing waits on its close
+ * (mergedCloseWaits), as callboard close would: its sessions end with
+ * /exit, and its worktrees go when that loses nothing. Run by the watcher.
+ */
+export function closeMerged(c: Ctx): void {
+  const tasks = all<TaskRow>(c.db,
+    `SELECT t.* FROM tasks t JOIN prs p ON p.task_id = t.id JOIN initiatives i ON i.id = t.initiative_id
+     WHERE t.closed_at IS NULL AND i.lifecycle = 'active' AND p.state = 'MERGED' ORDER BY t.id`);
+  for (const task of tasks) {
+    const waits = mergedCloseWaits(c, task);
+    if (!Array.isArray(waits) || waits.length) continue;
+    const pr = q.pr(c.db, task.id)!;
+    let res: CloseResult;
+    try {
+      res = closeTask(c, task, { reason: `closed by Callboard: PR #${pr.number} merged, and nothing else waited on the close` });
+    } catch (e) {
+      // closeTask logged close-failed; the other merged tasks still close.
+      c.out(`${task.id}: the close after PR #${pr.number} merged failed: ${(e as Error).message.split('\n')[0]}`);
+      continue;
+    }
+    // A session that turned busy since: tried again on the next pass, and the [merged] item says what it waits on.
+    if (res.refused.length) continue;
+    c.out(`${task.id}: closed; PR #${pr.number} merged${res.leftRunning.length ? `; ${res.leftRunning.length} session(s) left running` : ''}`);
+  }
 }
 
 /** A SessionEnd hook event for this launch at or after `since`, ingested or still in the spool. */
@@ -322,12 +406,35 @@ function gitOk(cwd: string, args: string[]): boolean {
 }
 
 /**
+ * What Callboard itself recorded that publishes a task's commits: each
+ * commit it pushed to the task's branch (publish's push step that
+ * succeeded), and the head of the task's PR once the watcher saw it merged.
+ * Neither leaves a trace git keeps: Callboard's push sets no upstream, and
+ * once GitHub deletes a merged branch, a fetch with --prune drops
+ * origin/<branch>; a squash or rebase merge puts none of the branch's
+ * commits in the base.
+ */
+export interface Published {
+  pushed: string[];
+  merged: { number: number; head: string } | null;
+}
+
+export function publishedOf(db: DB, task: TaskRow): Published {
+  const pushed = all<{ commit_sha: string }>(db,
+    "SELECT commit_sha FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' AND commit_sha IS NOT NULL ORDER BY id DESC", task.id).map((r) => r.commit_sha);
+  const pr = q.pr(db, task.id);
+  return { pushed, merged: pr?.state === 'MERGED' && pr.head_oid ? { number: pr.number, head: pr.head_oid } : null };
+}
+
+/**
  * Whether the participant's worktree can go without losing anything, and why.
  * It must be one Callboard created under <repo>/.callboard-worktrees/, be
- * clean, and its checked-out commit must be in the task branch's upstream or
- * merged into the task's base, locally or on origin (baseRefs).
+ * clean, and its checked-out commit must be published: in the task branch's
+ * upstream or origin/<branch>, in a commit Callboard pushed, merged into the
+ * task's base, locally or on origin (baseRefs), or in the head of the task's
+ * PR once it merged (pub, from publishedOf).
  */
-export function worktreeVerdict(task: TaskRow, p: ParticipantRow): { remove: boolean; why: string } {
+export function worktreeVerdict(task: TaskRow, p: ParticipantRow, pub: Published): { remove: boolean; why: string } {
   const root = repoRoot(task.repo);
   const dir = join(root, '.callboard-worktrees');
   if (!existsSync(p.worktree)) return { remove: false, why: 'already gone' };
@@ -354,14 +461,27 @@ export function worktreeVerdict(task: TaskRow, p: ParticipantRow): { remove: boo
   } catch {
     upstream = null;
   }
-  if (upstream && gitOk(root, ['merge-base', '--is-ancestor', head, upstream])) return { remove: true, why: `clean; ${short} is pushed (${upstream} contains it)` };
+  const contains = (ref: string) => gitOk(root, ['merge-base', '--is-ancestor', head, ref]);
+  if (upstream && contains(upstream)) return { remove: true, why: `clean; ${short} is pushed (${upstream} contains it)` };
+  // Pushed without an upstream, as Callboard pushes: origin/<branch>, as git moved it on that push.
+  const tracking = `origin/${task.branch}`;
+  const tracked = tracking !== upstream && gitOk(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/${tracking}^{commit}`]);
+  if (tracked && contains(`refs/remotes/${tracking}`)) return { remove: true, why: `clean; ${short} is pushed (${tracking} contains it)` };
+  const ours = pub.pushed.find(contains);
+  if (ours) return { remove: true, why: `clean; ${short} is pushed (Callboard pushed ${ours.slice(0, 10)} to ${task.branch})` };
   const bases = baseRefs(root, task.base);
-  const merged = bases.find((b) => gitOk(root, ['merge-base', '--is-ancestor', head, b]));
+  const merged = bases.find(contains);
   if (merged) return { remove: true, why: `clean; ${short} is merged into ${merged}` };
-  return {
-    remove: false,
-    why: `${short} is not pushed (${upstream ? `${upstream} does not contain it` : `${task.branch} has no upstream`}) and not merged into ${bases.length ? bases.join(' or ') : `${task.base} (no such ref)`}`,
-  };
+  // A squash or rebase merge puts none of the branch's commits in the base: the head the PR merged holds them.
+  const pr = pub.merged && contains(pub.merged.head) ? pub.merged : null;
+  if (pr) return { remove: true, why: `clean; ${short} is merged (PR #${pr.number} merged ${pr.head.slice(0, 10)}, which contains it)` };
+  const notPushed = [
+    upstream ? `${upstream} does not contain it` : `${task.branch} has no upstream`,
+    ...(tracked ? [`${tracking} does not contain it`] : []),
+    ...(pub.pushed.length ? ['no commit Callboard pushed contains it'] : []),
+  ];
+  const notMerged = `not merged into ${bases.length ? bases.join(' or ') : `${task.base} (no such ref)`}${pub.merged ? `, nor into ${pub.merged.head.slice(0, 10)}, the head PR #${pub.merged.number} merged` : ''}`;
+  return { remove: false, why: `${short} is not pushed (${notPushed.join('; ')}) and ${notMerged}` };
 }
 
 /**
@@ -471,6 +591,7 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
   // A launch that waited for memory never starts now.
   run(c.db, 'DELETE FROM launch_waits WHERE participant_id IN (SELECT id FROM participants WHERE task_id = ?)', task.id);
   for (const id of endedIds) removeTempDirs(c, task, q.participant(c.db, id)!, lines);
+  const pub = publishedOf(c.db, task);
   for (const p of q.participantsOf(c.db, task.id)) {
     if (p.status === 'external' || !q.latestLaunch(c.db, p.id)) continue;
     if (!endedIds.has(p.id)) {
@@ -479,7 +600,7 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
     }
     let v: { remove: boolean; why: string };
     try {
-      v = worktreeVerdict(task, p);
+      v = worktreeVerdict(task, p, pub);
     } catch (e) {
       v = { remove: false, why: `could not check it: ${(e as Error).message.split('\n')[0]}` };
     }
@@ -556,6 +677,7 @@ function removeTempDirs(c: Ctx, task: TaskRow, p: ParticipantRow, lines: string[
 export function closePreview(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   const lines: string[] = [];
   const grace = closeGrace(c.db);
+  const pub = publishedOf(c.db, task);
   for (const p of q.participantsOf(c.db, task.id)) {
     if (p.status === 'external') lines.push(`${p.id} (${p.agent_name}, ${p.harness}): external session; left alone, with its worktree`);
   }
@@ -585,7 +707,7 @@ export function closePreview(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
     if (state === 'foreign') continue;
     let v: { remove: boolean; why: string };
     try {
-      v = worktreeVerdict(task, l.p);
+      v = worktreeVerdict(task, l.p, pub);
     } catch (e) {
       v = { remove: false, why: `could not check it: ${(e as Error).message.split('\n')[0]}` };
     }

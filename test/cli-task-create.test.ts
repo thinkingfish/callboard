@@ -12,7 +12,7 @@ test('task add without --repo uses the initiative\'s repository, and is refused,
   e.cb('workspace', 'set', 'acme', '--fake', e.profile('acme'));
   e.cb('initiative', 'add', 'demo', '--workspace', 'acme', '--name', 'Demo', '--repo', e.repo);
   const out = e.cb('task', 'add', 'demo', '--branch', 'feat/x', '--title', 'Adds x');
-  assert.match(out, new RegExp(`task demo\\.1 added in ${e.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(branch feat/x; review bridge v3\\)`));
+  assert.match(out, new RegExp(`task demo\\.1 added in ${e.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(branch feat/x; review bridge v4\\)`));
   assert.equal(rows<{ repo: string }>(e, "SELECT repo FROM tasks WHERE id = 'demo.1'")[0]!.repo, e.repo);
 
   e.cb('initiative', 'add', 'bare', '--workspace', 'acme', '--name', 'No repository');

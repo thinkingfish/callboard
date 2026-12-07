@@ -14,7 +14,7 @@ import {
   all, one, q, run,
 } from './store.ts';
 import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
-import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
+import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, tipOf, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
@@ -44,6 +44,7 @@ import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
+import { closeMerged } from './close.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
@@ -1074,8 +1075,14 @@ export function refreshParticipants(c: Ctx): void {
   }
 }
 
-/** Every check that must pass before Callboard types into a session. */
-export function deliverable(c: Ctx, p: ParticipantRow): { ok: boolean; why: string } {
+/**
+ * Every check that must pass before Callboard types into a session. The
+ * last one reads the screen twice, the session's settle time apart, so it
+ * sleeps; `settle: false` leaves it out, for a view or a pass that only
+ * says whether a session looks ready (a session idle by its hooks, in the
+ * launch it records): typing still makes the full check.
+ */
+export function deliverable(c: Ctx, p: ParticipantRow, o: { settle?: boolean } = {}): { ok: boolean; why: string } {
   if (p.status === 'external') return { ok: false, why: `${p.agent_name} was not launched by Callboard; relay by hand` };
   if (p.status !== 'running') return { ok: false, why: `${p.agent_name} is ${p.status}` };
   if (!p.verified || !p.harness_session) return { ok: false, why: `${p.agent_name} is not verified` };
@@ -1085,6 +1092,12 @@ export function deliverable(c: Ctx, p: ParticipantRow): { ok: boolean; why: stri
   if (held) return { ok: false, why: `${p.agent_name} was typed into at ${held.at} (${held.event}); Callboard will not type into it until: callboard release ${p.id}` };
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return { ok: false, why: `${p.agent_name} is ${ev.state === 'unknown' ? 'in an unknown state' : ev.state}` };
+  if (o.settle === false) {
+    const info = c.adapter.status(p.adapter_ref!);
+    if (!info || info.tag !== p.adapter_tag) return { ok: false, why: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
+    if (info.launchId !== launch.id) return { ok: false, why: `${p.adapter_ref} carries a different launch` };
+    return { ok: true, why: 'idle by its hooks' };
+  }
   const settled = c.adapter.settledIdle(p.adapter_ref!);
   if (!settled.info || settled.info.tag !== p.adapter_tag) return { ok: false, why: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
   if (settled.info.launchId !== launch.id) return { ok: false, why: `${p.adapter_ref} carries a different launch` };
@@ -1102,7 +1115,7 @@ function assigned(p: ParticipantRow | undefined, parts: ParticipantRow[]): Assig
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), scheduled: scheduledCtx(db, t.id) };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), scheduled: scheduledCtx(db, t.id), bridge: bridgeVersion(t.repo) };
 }
 
 /**
@@ -1329,8 +1342,9 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   }
   const inputs = p.submission ? (JSON.parse(q.latestSubmission(c.db, task.id)!.inputs_json) as string[]) : [];
   if (p.kind === 'catch-up') {
-    const at = atCommit(t, task, p.round!.commit);
-    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip: p.round!.commit, check: standingWith(task.repo, p.round!.commit, at.need ?? null) });
+    const tip = tipOf(p.round!);
+    const at = atCommit(t, task, tip);
+    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null) });
   }
   const rebase = rebaseOf(c, task, p.submission);
   if (p.kind === 'first-review' && p.submission) {
@@ -1389,6 +1403,13 @@ function revive(c: Ctx, task: TaskRow, h: HandoffRow, hold: string | null, commi
   logEvent(c.db, 'handoff-revived', `H${h.id} is pending again: ${h.trigger_key} is current again`, { task: task.id, participant: h.to_participant });
 }
 
+/** The commit a handoff asks its recipient to act on: the submission's, a catch-up's tip, else the round's. */
+function handoffCommit(p: Turn): string | null {
+  if (p.submission) return p.submission.commit;
+  if (!p.round) return null;
+  return p.kind === 'catch-up' ? tipOf(p.round) : p.round.commit;
+}
+
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
   if (!isTurn(p)) return;
   if (!p.trigger || !p.target) return;
@@ -1397,7 +1418,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
     if (superseded(existing)) {
       const target = q.participant(c.db, existing.to_participant)!;
       revive(c, task, existing, p.kind === 'first-review' && !p.submission ? NEEDS_SUBMISSION : null,
-        p.submission?.commit ?? p.round?.commit ?? null, composePrompt(c, task, p, target, existing.id, rounds));
+        handoffCommit(p), composePrompt(c, task, p, target, existing.id, rounds));
       return;
     }
     // The submission it was held for has arrived: carry its commit and inputs.
@@ -1417,7 +1438,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, commit_sha, round_hash, prompt, status, hold_reason, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)`,
       task.id, p.trigger!, p.kind!, target.id, task.branch, p.round?.n ?? null, lastRoundNumber(rounds),
-      p.submission?.commit ?? p.round?.commit ?? null, p.round?.hash ?? null, hold, now());
+      handoffCommit(p), p.round?.hash ?? null, hold, now());
     run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${p.kind} to ${target.agent_name} (${p.trigger})`, { task: task.id, participant: target.id });
   });
@@ -1884,6 +1905,7 @@ function pass(c: Ctx): void {
       }
     }
   }
+  // Merged tasks: one whose PR merged closes once nothing waits on it.
   // Schedules: a due time queues its run's task, and an auto-merge run's PR
   // merges once it may. Memory: a launch that waits starts once memory is available; a laned
   // session's scratch goes once it has ended; the sweep lists what Callboard
@@ -1891,7 +1913,7 @@ function pass(c: Ctx): void {
   // to their transcripts, for the agents view; background work reads the CPU
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
-  for (const [what, step] of [['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
+  for (const [what, step] of [['merged tasks', () => closeMerged(c)], ['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
     try {
       step();
     } catch (e) {
