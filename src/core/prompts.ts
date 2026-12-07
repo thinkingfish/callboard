@@ -663,7 +663,7 @@ export function prMergedPrompt(t: TaskCtx, a: { id: number; number: number; url:
   return (
     `${handoffNonce(a.id)}\n` +
     `PR #${a.number} (${a.url}) merged${a.sha ? ` as ${a.sha}` : ''}. Your work on task ${t.taskId} is done: stop here.\n` +
-    `Do not push to ${t.branch} again, and do not start anything new. The developer closes the task, which ends this session and removes its worktree.`
+    `Do not push to ${t.branch} again, and do not start anything new. Callboard closes the task once the developer has acknowledged it, which ends this session and removes its worktree.`
   );
 }
 

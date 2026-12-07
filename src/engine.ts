@@ -44,6 +44,7 @@ import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
+import { closeMerged } from './close.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
@@ -1074,8 +1075,14 @@ export function refreshParticipants(c: Ctx): void {
   }
 }
 
-/** Every check that must pass before Callboard types into a session. */
-export function deliverable(c: Ctx, p: ParticipantRow): { ok: boolean; why: string } {
+/**
+ * Every check that must pass before Callboard types into a session. The
+ * last one reads the screen twice, the session's settle time apart, so it
+ * sleeps; `settle: false` leaves it out, for a view or a pass that only
+ * says whether a session looks ready (a session idle by its hooks, in the
+ * launch it records): typing still makes the full check.
+ */
+export function deliverable(c: Ctx, p: ParticipantRow, o: { settle?: boolean } = {}): { ok: boolean; why: string } {
   if (p.status === 'external') return { ok: false, why: `${p.agent_name} was not launched by Callboard; relay by hand` };
   if (p.status !== 'running') return { ok: false, why: `${p.agent_name} is ${p.status}` };
   if (!p.verified || !p.harness_session) return { ok: false, why: `${p.agent_name} is not verified` };
@@ -1085,6 +1092,12 @@ export function deliverable(c: Ctx, p: ParticipantRow): { ok: boolean; why: stri
   if (held) return { ok: false, why: `${p.agent_name} was typed into at ${held.at} (${held.event}); Callboard will not type into it until: callboard release ${p.id}` };
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return { ok: false, why: `${p.agent_name} is ${ev.state === 'unknown' ? 'in an unknown state' : ev.state}` };
+  if (o.settle === false) {
+    const info = c.adapter.status(p.adapter_ref!);
+    if (!info || info.tag !== p.adapter_tag) return { ok: false, why: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
+    if (info.launchId !== launch.id) return { ok: false, why: `${p.adapter_ref} carries a different launch` };
+    return { ok: true, why: 'idle by its hooks' };
+  }
   const settled = c.adapter.settledIdle(p.adapter_ref!);
   if (!settled.info || settled.info.tag !== p.adapter_tag) return { ok: false, why: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
   if (settled.info.launchId !== launch.id) return { ok: false, why: `${p.adapter_ref} carries a different launch` };
@@ -1892,6 +1905,7 @@ function pass(c: Ctx): void {
       }
     }
   }
+  // Merged tasks: one whose PR merged closes once nothing waits on it.
   // Schedules: a due time queues its run's task, and an auto-merge run's PR
   // merges once it may. Memory: a launch that waits starts once memory is available; a laned
   // session's scratch goes once it has ended; the sweep lists what Callboard
@@ -1899,7 +1913,7 @@ function pass(c: Ctx): void {
   // to their transcripts, for the agents view; background work reads the CPU
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
-  for (const [what, step] of [['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
+  for (const [what, step] of [['merged tasks', () => closeMerged(c)], ['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
     try {
       step();
     } catch (e) {

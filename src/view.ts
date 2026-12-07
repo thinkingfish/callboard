@@ -12,7 +12,7 @@ import { ownerOf, scopeOf } from './derive.ts';
 import { describePrediction, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { composerDraft } from './adapters/tmux.ts';
 import { handoffNonce } from './core/prompts.ts';
-import { closeInProgress, leftoverSessions } from './close.ts';
+import { closeInProgress, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
@@ -640,10 +640,21 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
   }
   const seen = pr.seen_at ?? '';
   if (pr.state === 'MERGED') {
+    // What the watcher's close still waits on, each named once and only while it does.
+    const waits = mergedCloseWaits(c, t);
+    const close = `callboard close ${t.id}`;
+    let closing = '';
+    let action = `${close}: it ends the sessions and removes the worktrees`;
+    if (waits && 'off' in waits) closing = ` ${waits.off}.`;
+    else if (waits?.length) {
+      closing = ` Callboard closes ${t.id} once nothing waits on its close: it waits on ${waits.map((w) => (w.command ? `${w.what} (${w.command})` : w.what)).join('; ')}.`;
+      const next = waits.find((w) => w.command)?.command;
+      action = next ? `${next}; Callboard then closes it, or close it now: ${close}` : `nothing: Callboard closes it once that ends (${close} says what closing it now would take)`;
+    } else if (waits) closing = ' Nothing waits on its close: Callboard closes it on its next pass.';
     items.push({
       ...base, key: `merged:${t.id}:${pr.number}`, kind: 'merged', at: pr.state_at,
-      text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}. Its author was told the work is done.`,
-      action: `callboard close ${t.id}: it ends the sessions and removes the worktrees`,
+      text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}. Its author was told the work is done.${closing}`,
+      action,
     });
   } else if (pr.state === 'CLOSED' && (pr.state_at ?? '') > seen) {
     items.push({
