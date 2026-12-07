@@ -628,6 +628,7 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
     const held = launched(c.db, t).filter(({ p }) => isLive(p) && typedHold(c.db, p)).map(({ p }) => p);
     return {
       key: `parking:${t.id}:${s.since}`, kind: 'parked', initiative: t.ini_name, task: t.id, at: s.since, noPush: true,
+      waitsOn: held.length ? `your release of ${held.map((p) => sessionName(c.db, p)).join(', ')}` : missing.length ? 'its handoff notes' : 'the watcher ending its sessions',
       text: held.length
         ? `${title} is being parked, but you typed into ${held.map((p) => sessionName(c.db, p)).join(', ')}, so its sessions are not ended until you hand ${held.length === 1 ? 'it' : 'them'} back.`
         : missing.length
@@ -641,6 +642,7 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
     const held = heldOpen(c.db, t);
     return {
       key: `parked-ending:${t.id}:${s.since}${held.length ? ':held' : ''}`, kind: 'parked', initiative: t.ini_name, task: t.id, at: s.since, noPush: !held.length,
+      waitsOn: held.length ? `your release of ${held.map((p) => sessionName(c.db, p)).join(', ')}` : 'the watcher ending its sessions',
       text: `${title} is parked: ${ending}.`,
       action: held.length ? held.map((p) => `callboard release ${p.id}`).join('; ') : 'nothing: the watcher ends them',
     };
@@ -663,6 +665,8 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
     key: `parked:${t.id}:${s.since}${review ? `:${review.review_at}` : ''}${asks.length ? `:${asks.join(',')}` : ''}`, kind: 'parked', initiative: t.ini_name, task: t.id, at: review?.review_at ?? s.since,
     // Parking is the developer's own step; a review that needs the author, the advisor waiting on it, or sessions lost, is news.
     noPush: s.how === 'park' && !review && !asks.length,
+    // Parked on purpose, it waits on a resume, which nothing yet asks of its delegate; any of that news is the delegate's to act on.
+    ...(s.how === 'park' && !review && !asks.length ? { waitsOn: `a resume (callboard resume ${t.id})` } : {}),
     text: `${how}. Parked since ${clock(s.since)}; it waits on ${waitsOn(c, t)}.${news}${asked}`,
     action: review ? `read it on GitHub; to have the author address it: ${resume}; then callboard pr seen ${t.id}` : resume,
   };

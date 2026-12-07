@@ -1,0 +1,133 @@
+---
+status: open
+opened: 2026-12-06
+updated: 2026-12-06
+---
+
+# Delegated items stop going stale when the delegate has nothing to do
+
+## Goal
+
+Stop sending a delegated attention item back to the developer as stale
+when its delegate had nothing to act on. This is Callboard task
+`callboard.134`, which fixes two ideas:
+
+- I194: a newly converged task delegated to the lead went straight to the
+  developer as `no update for 7234 min`, about the age of the lead's
+  delegation (2026-12-05, `callboard.111`).
+- I115: parked tasks, and a converged task whose PR waited on the
+  developer's merge, went back to the developer every `delegate-stale`
+  minutes (30 by default) unless the lead re-posted an unchanged note
+  (2026-12-03).
+
+Mode: single-PR. The entry opens and closes in the implementation PR.
+
+## Decision Criteria
+
+From the task brief, written before the work. The change ships when:
+
+1. a task delegated long ago that converges now is on the delegate's list
+   with the full `delegate-stale` window left;
+2. a parked delegated item stays delegated past `delegate-stale` with no
+   notes;
+3. an item whose status horizon has expired returns to the developer;
+4. a change on the task that needs the delegate still returns the item.
+
+## Scope
+
+`markDelegated` and the delegated listings (`src/delegate.ts`,
+`src/view.ts`, `src/console.html`), the parked and converged items that
+feed them (`src/park.ts`, `src/view.ts`), `callboard note --until`
+(`src/cli.ts`), and one column, `delegate_notes.good_until` (`src/db.ts`).
+Who may act under a delegation is unchanged.
+
+## Evidence
+
+**I194's cause.** `markDelegated` counts quiet time from the newest of the
+delegate's latest note, the item's `at`, and the delegation's `set_at`. A
+`[converged]` item's `at` is `rounds.seen_at`, which only the watcher's
+pass writes (`recordRounds` in `processTask`, `src/engine.ts`).
+`attention` reads the thread itself, so a read between the reviewer's
+converged note and the next pass found the convergence but no `rounds`
+row. `at` was null, and quiet time fell back to the delegation's
+`set_at`. That explains why `callboard.113`, converged 20 minutes earlier
+and already recorded by a pass, was listed as expected. The idea's
+account (the item's `at` missing, or older than the convergence) was
+right: it was missing.
+
+The new CLI test reproduces it on the base (`452ace6`): five days after
+the delegation, a convergence read before any tick is listed as
+`delegated to claude-lead, no update for 7200 min` (measured in the test
+run).
+
+**I115.** `delegate-stale` applied to every delegated item alike, so an
+item with no step for its delegate (a parked task waits on a resume, and
+a PR waiting on the merge waits on the developer) came back once the
+window passed without a note.
+
+## Design and Implementation
+
+- **The convergence's time.** `convergedItem` times an item whose round no
+  pass has recorded at Callboard's clock now (`nowIso()`), instead of
+  null. The pass that records the round a moment later writes the same
+  time, near enough, so the window does not move.
+- **Items that wait.** `AttentionItem.waitsOn` names what an item waits on
+  when its next step is no delegate's, in words. `markDelegated` never
+  marks such an item stale, and `Delegated.waits` carries the words to
+  `callboard delegated` and the console's delegated pane (`waits on …, so
+  it stays with <agent> without a status`). The producers set it:
+  - `parkedItem`: a task parked on purpose, with no PR review since the
+    developer last looked and no advisor question for its author, waits
+    on `a resume (callboard resume <task>)`. While it is being parked, it
+    waits on its handoff notes, the watcher ending its sessions, or the
+    developer's release of a session they typed into. A task whose
+    sessions were lost does not wait: resuming it is the delegate's.
+  - `convergedItem`, through `mergeWait`: an open PR at the converged
+    commit, with no failing check, no conflict, no gh error, and no review
+    since the developer last looked, waits on `your merge of PR #N` (or
+    `its checks, then your merge of PR #N` while checks are pending).
+  What needs the delegate raises an item that does not wait. For a parked
+  task the item's key and `at` change with the PR review, so the window
+  starts at the review. For a converged task a failing check or a moved
+  head only drops `waitsOn`, so quiet time counts from the delegate's
+  latest note and the item may come back at once. The brief asked for the
+  item to return, and the PR row keeps no time for when its checks began
+  to fail.
+- **A status's horizon.** `callboard note <task> "<status>" --until <time>`
+  stores `good_until`: how long from now (`90m`, `4h`, `2d`, `1w`) or a
+  date and time, which must be ahead. The items the note was posted on
+  are held until then, and `delegate-stale` counts from it. It does not
+  hold an item raised after the note. The quiet minutes shown (`no update
+  for … min`) still count from the note itself. The brief offered horizons
+  as an alternative to inferring waits, with events (`--until resumed`,
+  `--until pr-merged`) as examples. Callboard now infers those two waits,
+  so `--until` takes only times. A horizon covers a wait Callboard cannot
+  see, such as an upstream release. The option is taken out of the
+  arguments by hand, so the status's own words are left as written.
+
+## Outcome
+
+Open. Five new CLI tests in `test/cli-delegation.test.ts`, one per
+criterion and one for a horizon that predates its item; the four I115
+tests failed on the base for want of the feature. `npm run check:quick`
+passed (893 tests). The full check is still to run.
+
+## Derived Documents
+
+- `docs/design-m1.md`, delegations: the item's time, items that wait, and
+  a status's horizon.
+- `callboard help` (`note`), the console's help for `:delegated`, and the
+  last line of `callboard delegated` and `callboard delegate list`.
+
+## Deferred or Reopen Items
+
+- A converged item stays the delegate's while the author works on a
+  follow-up (PR body, journal close), and it can go stale meanwhile. That
+  wait is the author's, not the developer's, so this change leaves it
+  alone.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development` — failing tests first for each
+  idea.
+- `engineering-journal` — this entry.

@@ -1766,9 +1766,37 @@ The delegate posts that status with
 An item with no update for `delegate-stale` minutes (default 30;
 `callboard config set delegate-stale <minutes>`), counted from the
 latest note, the item, or the delegation, whichever is newest, is the
-developer's again. A `[cleanup]` finding's time is when the sweep first
+developer's again. An item's time is the event that raised it, as
+Callboard first saw it: a `[converged]` item read before the watcher's
+pass has recorded its round is timed now, never from an older
+delegation. A `[cleanup]` finding's time is when the sweep first
 found it: each sweep keeps that time for a finding it finds again, so a
-sweep never counts as a delegate's update. It is listed among the developer's items as
+sweep never counts as a delegate's update.
+
+**Items that wait.** An item whose next step is no delegate's never
+goes stale; the listing says what it waits on instead of when it comes
+back (`waits on a resume (callboard resume callboard.18), so it stays
+with claude-lead without a status`). Two kinds wait: a task parked on
+purpose waits on a resume (while it is being parked, on its handoff
+notes or the watcher ending its sessions), and a converged task whose PR
+is open at the converged commit, with no failing check, no conflict,
+and no review since the developer last looked, waits on the developer's
+merge. What needs the delegate raises an item that does not wait,
+timed by that event, so `delegate-stale` counts again: a PR review on a
+parked task, its sessions lost, an advisor's question to its author; a
+failing check, a conflict, a review, or a push still to come on a
+converged task's PR. A failing check on a converged task's PR has no
+time of its own, so its quiet time counts from the delegate's latest
+note, and it may come back at once.
+
+**A status's horizon.** For a wait Callboard cannot see, the delegate
+gives its status one: `callboard note <task> "<text>" --until <time>
+--as <agent>`, where the time is how long from now (`90m`, `4h`, `2d`)
+or a date and time ahead. The items the note was posted on are held
+until then, and `delegate-stale` counts from that time; the listing
+shows `good until 14:30` beside the status. The horizon does not hold
+an item raised after the note: that is news the note did not answer.
+Quiet time (`no update for … min`) is still counted from the note. It is listed among the developer's items as
 `delegated to claude-lead, no update for 45 min`, and leaves the
 delegated list. Within `min(5, delegate-stale / 3)` minutes of going
 stale (at least 1), an item is *near*: the summary line says so, and the
