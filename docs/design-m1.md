@@ -54,9 +54,21 @@ that round's tip if it asked for a catch-up, each author round after it
 saw at least that commit. If the recorded commit differs, the round does not count
 as convergence, and the reviewer is asked to review the diff from that
 commit to the tip. These catch-up rounds count toward the round cap, and
-only an accepted convergence resets it. Recording the checked-out commit in
-the bridge would remove the inference; that would be another upstream
-change.
+only an accepted convergence resets it.
+
+**Format 4: the round names its commit.** `bridge/install.sh` now installs
+format 4, which adds a second optional reviewer flag, `--commit <rev>`. The
+round is stamped with that commit, and a `tip:` line records the branch tip
+beside it; when the tip has moved past it, the bridge says so on standard
+error. Callboard takes a round that names its commit at its word: it counts
+as convergence only if the tip had not moved, and otherwise the catch-up
+covers the diff from the named commit to the tip. Each review request names
+the commit to pass when the repository's bridge is format 4, and every
+request says that a branch moved during the review needs no question to the
+developer: in callboard.114 the reviewer asked one, and the catch-up
+Callboard had already queued waited on the answer. A round signed without
+`--commit` (or by an older bridge) is read as before. Format 4 is not
+upstream yet.
 
 ## Signals from agents
 

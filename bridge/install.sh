@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Review-exchange bridge installer, format 3.
+# Review-exchange bridge installer, format 4.
 #
 # Format 3 is format 2 from the review-exchange skill
 # (iopsystems/skills-mcp, skills/repository/review-exchange) plus one
 # optional reviewer flag, approved for Callboard M1 and merged upstream in
-# iopsystems/skills-mcp#96. Below this comment, this file matches the skill's
-# installer at skills-mcp 26e7806 byte for byte.
+# iopsystems/skills-mcp#96 (the skill's installer at skills-mcp 26e7806).
 #
 #   git review-note --role reviewer --verdict converged|findings ...
 #
@@ -13,6 +12,16 @@
 # has no findings and no open questions; `findings` means it has at least one
 # of either. Rounds written without --verdict keep the format 2 header, and
 # Callboard holds on them instead of guessing from prose.
+#
+# Format 4 adds a second optional reviewer flag, not yet upstream:
+#
+#   git review-note --role reviewer --commit <rev> ...
+#
+# stamps the round with the commit the reviewer reviewed, in place of the
+# branch's tip, and writes the tip beside it in a `tip:` line. When the
+# branch moved past the reviewed commit during the review, the bridge says
+# so on standard error: the commits after it still need review. Rounds
+# written without --commit keep the format 3 header.
 set -euo pipefail
 
 common=$(git rev-parse --git-common-dir) || {
@@ -20,7 +29,7 @@ common=$(git rev-parse --git-common-dir) || {
 store="$(cd "$common" && pwd -P)/review-feedback"
 
 mkdir -p "$store/bin" "$store/threads" "$store/cursors"
-printf '3\n' > "$store/VERSION"
+printf '4\n' > "$store/VERSION"
 
 cat > "$store/bin/review-bridge" <<'REVIEW_BRIDGE_EOF'
 #!/usr/bin/env bash
@@ -29,7 +38,7 @@ cat > "$store/bin/review-bridge" <<'REVIEW_BRIDGE_EOF'
 # installer to upgrade.
 set -euo pipefail
 
-FORMAT_VERSION=3
+FORMAT_VERSION=4
 
 die() { printf 'review-bridge: %s\n' "$1" >&2; exit 2; }
 
@@ -60,6 +69,7 @@ usage() {
 usage:
   git review-note     --as <name> --role reviewer|author
                       [--verdict converged|findings]   (reviewer only)
+                      [--commit <rev>]                 (reviewer only)
                       [--branch <b>] [--base <b>] [--replies-to <n>]
                       [-F <file> | -m <text>]
   git review-feedback --as <name> [--branch <b>] [--all] [--peek] [--list]
@@ -117,12 +127,13 @@ agent_of() {
 }
 
 cmd_note() {
-  local agent='' role='' verdict='' branch='' base='' replies_to='' body_file='' message='' have_message=0
+  local agent='' role='' verdict='' named='' branch='' base='' replies_to='' body_file='' message='' have_message=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --as)         agent=${2:-}; shift 2 ;;
       --role)       role=${2:-}; shift 2 ;;
       --verdict)    verdict=${2:-}; shift 2 ;;
+      --commit)     named=${2:-}; shift 2 ;;
       --branch)     branch=${2:-}; shift 2 ;;
       --base)       base=${2:-}; shift 2 ;;
       --replies-to) replies_to=${2:-}; shift 2 ;;
@@ -146,6 +157,9 @@ cmd_note() {
       [ "$role" = reviewer ] || die '--verdict is only valid with --role reviewer' ;;
     *) die "invalid --verdict: $verdict (expected converged or findings)" ;;
   esac
+  if [ -n "$named" ] && [ "$role" != reviewer ]; then
+    die '--commit is only valid with --role reviewer'
+  fi
 
   [ -n "$branch" ] || branch=$(current_branch)
   if [ -z "$base" ]; then
@@ -153,9 +167,15 @@ cmd_note() {
     [ -n "$base" ] || base=main
   fi
 
-  local commit merge_base short
+  local commit tip='' merge_base short
   commit=$(git rev-parse --verify --quiet "$branch^{commit}") \
     || die "cannot resolve branch: $branch"
+  if [ -n "$named" ]; then
+    # The round covers the commit the reviewer names; the tip is kept beside it.
+    tip=$commit
+    commit=$(git rev-parse --verify --quiet "$named^{commit}") \
+      || die "cannot resolve commit: $named"
+  fi
   merge_base=$(git merge-base "$commit" "$base" 2>/dev/null) \
     || die "cannot find the merge base of $branch and $base"
   short=$(git rev-parse --short "$commit")
@@ -204,6 +224,9 @@ cmd_note() {
     printf 'branch:      %s\n' "$branch"
     printf 'base:        %s\n' "$base"
     printf 'commit:      %s\n' "$commit"
+    if [ -n "$tip" ]; then
+      printf 'tip:         %s\n' "$tip"
+    fi
     printf 'merge_base:  %s\n' "$merge_base"
     if [ -n "$replies_to" ]; then
       printf 'replies_to:  %s\n' "$replies_to"
@@ -214,6 +237,10 @@ cmd_note() {
   } > "$path"
   rm -f "$claim"
 
+  if [ -n "$tip" ] && [ "$tip" != "$commit" ]; then
+    printf 'review-bridge: %s is at %s, past %s, the commit this round reviewed: the round is stamped with %s, and the commits after it still need review\n' \
+      "$branch" "$(git rev-parse --short "$tip")" "$short" "$short" >&2
+  fi
   set_cursor "$branch" "$agent" "$n"
   printf '%s\n' "$path"
 }

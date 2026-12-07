@@ -85,7 +85,7 @@ test('the repository view lists tasks from both initiatives, its worktrees and w
   assert.equal(b.repos.length, 1);
   const r = b.repos[0]!;
   assert.equal(r.key, 'repo');
-  assert.equal(r.bridge, 3);
+  assert.equal(r.bridge, 4);
   assert.deepEqual(r.initiatives, ['hush', 'one', 'two']);
   assert.deepEqual(r.tasks.map((t) => [t.id, t.initiative, t.branch, t.template, t.state]), [
     ['one.1', 'one', 'feat/one', 'fakepair', 'you'],

@@ -177,7 +177,7 @@ test('a round written a moment ago is read once by a build or a watcher pass, an
   assert.equal(reads.roundFiles(), 0);
 
   // A format Callboard does not read directly: one bridge command per thread per build or pass.
-  writeFileSync(join(w.repo, '.git', 'review-feedback', 'VERSION'), '4\n');
+  writeFileSync(join(w.repo, '.git', 'review-feedback', 'VERSION'), '5\n');
   reads.reset();
   buildBoard(w.c);
   const commands = () => reads.gitCalls().filter((a) => a.includes('review-feedback') && a.includes('--all'));

@@ -1,5 +1,5 @@
 // Reads review-exchange threads. For the bridge formats whose store layout
-// Callboard knows (2 and 3), it reads the round files and cursors under the
+// Callboard knows (2 to 4), it reads the round files and cursors under the
 // common git dir directly, and keeps each thread's parsed rounds until a
 // round file changes; for any other format it runs the bridge's own
 // commands. Either way it never writes, so no participant's read position
@@ -22,7 +22,15 @@ export interface Round {
   verdict: Verdict | null;
   branch: string;
   base: string;
+  /** The commit the round covers: the one a reviewer named (--commit, format 4), else the branch's tip when it was signed. */
   commit: string;
+  /**
+   * The branch's tip when the round was signed, set only when the reviewer
+   * named the commit it reviewed: then a tip other than `commit` means the
+   * branch moved during the review, and the commits after `commit` were not
+   * reviewed. Absent, the round names no commit, and `commit` is the tip.
+   */
+  tip?: string;
   mergeBase: string;
   repliesTo: number | null;
   written: string;
@@ -129,8 +137,8 @@ function versionAt(store: string): number {
   return Number.isFinite(v) ? v : 0;
 }
 
-/** Bridge formats whose store layout Callboard reads directly: threads/<slug>/NNN-<agent>-<short>.md and cursors/<slug>/<agent>. */
-const DIRECT_FORMATS = new Set([2, 3]);
+/** Bridge formats whose store layout Callboard reads directly: threads/<slug>/NNN-<agent>-<short>.md and cursors/<slug>/<agent>. Format 4 only adds a header line. */
+const DIRECT_FORMATS = new Set([2, 3, 4]);
 
 /** The bridge's store when its format is one Callboard reads directly, else null. */
 function directStore(repo: string): string | null {
@@ -318,6 +326,7 @@ export function parseRoundFile(fileText: string): Round {
   }
   const body = lines.slice(i + 1).join('\n').replace(/^\n/, '').replace(/\n+$/, '');
   const verdict = header['verdict'];
+  const tip = header['tip'];
   return {
     n: Number(header['round']),
     agent: header['agent'] ?? '',
@@ -326,6 +335,7 @@ export function parseRoundFile(fileText: string): Round {
     branch: header['branch'] ?? '',
     base: header['base'] ?? '',
     commit: header['commit'] ?? '',
+    ...(tip ? { tip } : {}),
     mergeBase: header['merge_base'] ?? '',
     repliesTo: header['replies_to'] ? Number(header['replies_to']) : null,
     written: header['written'] ?? '',

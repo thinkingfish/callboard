@@ -136,3 +136,24 @@ test('a handoff that was sent is never put back to pending', (t) => {
   tick(c);
   assert.deepEqual(handoffs(c), [{ id: 1, trigger_key: 'round:1', status: 'sent' }]);
 });
+
+test('a catch-up handoff carries the tip it asks the reviewer to review, created and revived', (t) => {
+  const { c, note } = world(t);
+  const repo = all<{ repo: string }>(c.db, "SELECT repo FROM tasks WHERE id = 'demo.1'")[0]!.repo;
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const reviewed = g('rev-parse', 'HEAD');
+  g('commit', '-q', '--allow-empty', '-m', 'pushed during the review');
+  const tip = g('rev-parse', 'HEAD');
+  // The round names the commit it reviewed; the branch had moved past it.
+  note('--commit', reviewed, '--verdict', 'converged', '-m', 'Nothing actionable.');
+  const catchUp = () => all<{ status: string; commit_sha: string }>(c.db, "SELECT status, commit_sha FROM handoffs WHERE trigger_key = 'round:1:catch-up'").map((h) => ({ ...h }));
+  tick(c);
+  assert.deepEqual(catchUp(), [{ status: 'pending', commit_sha: tip }]);
+  run(c.db, "UPDATE tasks SET cap = 1 WHERE id = 'demo.1'");
+  tick(c);
+  assert.deepEqual(catchUp(), [{ status: 'cancelled', commit_sha: tip }], 'the cap holds the task');
+  run(c.db, "UPDATE handoffs SET commit_sha = NULL WHERE trigger_key = 'round:1:catch-up'");
+  run(c.db, "UPDATE tasks SET cap = 2 WHERE id = 'demo.1'");
+  tick(c);
+  assert.deepEqual(catchUp(), [{ status: 'pending', commit_sha: tip }], 'revived with the tip again');
+});

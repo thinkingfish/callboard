@@ -136,6 +136,30 @@ test('a converged round signed after the branch moved asks the reviewer to catch
   assert.ok(later.next === 'reviewer' && later.kind === 'catch-up' && later.reviewed === 'B');
 });
 
+test('a round stamped with the commit it reviewed, signed after the branch moved, asks for a catch-up from that commit to the tip', () => {
+  // callboard.114: handed A (the journal close); the author merged main as B during the review; the round names A.
+  const sub = { id: 1, revision: 'A', commit: 'A', roundsBefore: 0 };
+  const named = round(1, 'reviewer', { verdict: 'converged', commit: 'A', tip: 'B' });
+  const p = predict({ ...base, rounds: [named], submission: sub });
+  assert.ok(p.next === 'reviewer' && p.kind === 'catch-up' && p.trigger === 'round:1:catch-up' && p.reviewed === 'A' && p.round === named, JSON.stringify(p));
+  assert.equal(p.reason, 'reviewer round 1 converged on A, but the branch was at B when it was signed; the newer commits need review');
+  // The catch-up round names the tip it reviewed: accepted.
+  const caught = predict({ ...base, rounds: [named, round(2, 'reviewer', { verdict: 'converged', commit: 'B', tip: 'B' })], submission: sub });
+  assert.ok(caught.next === 'converged' && caught.round.n === 2, JSON.stringify(caught));
+  // A round that names the tip is accepted as it stands.
+  assert.equal(predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'A', tip: 'A' })], submission: sub }).next, 'converged');
+});
+
+test('a round that names the commit it reviewed is taken at its word over the commit first handed', () => {
+  // A is handed; B is submitted while the reviewer works; the reviewer reviews B and names it.
+  const subs = [{ id: 1, revision: 'A', commit: 'A', roundsBefore: 0 }, { id: 2, revision: 'B', commit: 'B', roundsBefore: 0 }];
+  const p = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B', tip: 'B' })], submission: subs[1]!, submissions: subs });
+  assert.equal(p.next, 'converged', JSON.stringify(p));
+  // A catch-up asked by a named round hands its tip: the next round that names that tip is accepted.
+  const r = [round(1, 'reviewer', { verdict: 'converged', commit: 'A', tip: 'B' }), round(2, 'reviewer', { verdict: 'converged', commit: 'B' })];
+  assert.equal(predict({ ...base, rounds: r, submission: subs[0]!, submissions: subs.slice(0, 1) }).next, 'converged');
+});
+
 test('missing reviewer assignment holds', () => {
   const p = predict({ ...base, reviewer: null, rounds: [], submission: { id: 1, revision: 'r', commit: 'r', roundsBefore: 0 } });
   assert.ok(p.next === 'waiting-on-yao' && p.why === 'missing-role');
