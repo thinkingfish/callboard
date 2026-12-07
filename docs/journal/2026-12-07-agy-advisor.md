@@ -219,12 +219,17 @@ that answers. The proxy makes its own socket before it ever reaches the
 bus, so a dead bus would otherwise show only inside the session, as a
 login agy cannot find. Callboard reads `DBUS_SESSION_BUS_ADDRESS` as D-Bus
 does: a `;` list tried in order, its values `%`-escaped, `unix:path=` and
-`unix:abstract=` alike. It connects to each socket in a child process and
-gives the proxy the first address that answers. An address of another
-transport is passed on untried. Review round 3 found the first version of
-this check read the address as a bare path: it refused a live bus whose
-name needed escaping, or that came second in a list, and it passed a
-socket file nothing listened on.
+`unix:abstract=` alike. It connects to each socket in a child process,
+and refuses the launch only when every address is a socket that does not
+answer. Otherwise the proxy gets the address as given and falls back
+through the list itself: through `tcp:` on port 1 and a missing socket to
+the live bus, `xdg-dbus-proxy` 0.1.7 reached it, measured. An address of
+another transport is the proxy's to try. Review round 3 found the first
+version of this check read the address as a bare path: it refused a live
+bus whose name needed escaping, or that came second in a list, and it
+passed a socket file nothing listened on. Round 5 found the second
+version handed the proxy one address, the first it could not try, which
+dropped the live one after it.
 the launch is refused with "agy runs only in a lane of its own, with its
 permission checks off, but <problem>. Fix that, or run the advisor on
 another harness: callboard pref set --workspace <w> advisor.harness

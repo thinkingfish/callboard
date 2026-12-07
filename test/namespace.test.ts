@@ -270,13 +270,20 @@ test("the keyring's session bus is read as D-Bus reads an address: escaped, a li
   };
   const escaped = `unix:path=${join(dir, 'live%20bus')}`;
   assert.deepEqual(status(escaped), { proxy, bus: escaped });
-  // The first address that answers is the one the proxy is given.
-  assert.deepEqual(status(`unix:path=${join(dir, 'missing')};${escaped},guid=0123`), { proxy, bus: `${escaped},guid=0123` });
+  // A list with an address that answers, or one Callboard cannot try, goes to the proxy whole: D-Bus falls back through it, the proxy too.
+  const list = `unix:path=${join(dir, 'missing')};${escaped},guid=0123`;
+  assert.deepEqual(status(list), { proxy, bus: list });
+  const mixed = `tcp:host=127.0.0.1,port=1;${escaped}`;
+  assert.deepEqual(status(mixed), { proxy, bus: mixed });
+  // And so it is what the lane's shell hands the proxy.
+  const argv = laneArgv('/usr/bin/bwrap', '/s/bwrap.args', ['agy'], { ...(status(mixed) as { proxy: string; bus: string }), socket: '/s/tmp/k.bus' });
+  assert.equal(argv[7], mixed);
   assert.deepEqual(status(`unix:abstract=${abstract}`), { proxy, bus: `unix:abstract=${abstract}` });
   // None answers: refused, naming what each address gave.
   const refused = status(`unix:path=${stale};unix:path=${join(dir, 'missing')}`);
   assert.ok('problem' in refused, JSON.stringify(refused));
   assert.equal(refused.problem, `the D-Bus session bus that DBUS_SESSION_BUS_ADDRESS names is not there (nothing listens at ${stale}; no socket at ${join(dir, 'missing')}), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it`);
-  // An address of another transport is the proxy's to reach, as Callboard cannot try it.
+  // An address of another transport is the proxy's to reach, as Callboard cannot try it; with a dead socket before it, the list still goes whole.
   assert.deepEqual(status('tcp:host=localhost,port=1'), { proxy, bus: 'tcp:host=localhost,port=1' });
+  assert.deepEqual(status(`unix:path=${stale};tcp:host=localhost,port=1`), { proxy, bus: `unix:path=${stale};tcp:host=localhost,port=1` });
 });

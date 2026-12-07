@@ -227,10 +227,11 @@ function probeSockets(sockets: string[]): string[] {
  * $XDG_RUNTIME_DIR/bus. The proxy makes its own socket before it reaches
  * the bus, which it does only when the harness first asks, so a bus that
  * does not answer would show only inside the session, as a login agy
- * cannot find. So the address is read as D-Bus reads it (a list, tried in
- * order, its values %-escaped), and the proxy is given the first address
- * whose socket answers; one of another transport, which Callboard cannot
- * try, is the proxy's to reach.
+ * cannot find. So the address is read as D-Bus reads it (a list, its
+ * values %-escaped), and the launch is refused only when every address is
+ * a socket that does not answer. Otherwise the proxy gets the address as
+ * given, and falls back through the list itself; an address of another
+ * transport, which Callboard cannot try, is the proxy's to reach.
  */
 export function keyringStatus(): { proxy: string; bus: string } | { problem: string } {
   const named = process.env['CALLBOARD_DBUS_PROXY'];
@@ -246,12 +247,14 @@ export function keyringStatus(): { proxy: string; bus: string } | { problem: str
   const sockets = candidates.flatMap((c) => (c.socket === null ? [] : [c.socket]));
   const probed = sockets.length ? probeSockets(sockets) : [];
   const answers = new Map(sockets.map((p, i) => [p, probed[i]!]));
+  // Any address that answers, or that Callboard cannot try, and the proxy gets the whole list, as given: D-Bus, the proxy included, falls back through it.
+  const bus = given ?? candidates[0]!.address;
+  if (candidates.some((c) => c.socket === null || answers.get(c.socket) === 'ok')) return { proxy, bus };
   const why: string[] = [];
   for (const c of candidates) {
-    if (c.socket === null) return { proxy, bus: c.address };
-    const a = answers.get(c.socket)!;
-    if (a === 'ok') return { proxy, bus: c.address };
-    const shown = c.socket.startsWith('\0') ? `abstract ${c.socket.slice(1)}` : c.socket;
+    const socket = c.socket!;
+    const a = answers.get(socket)!;
+    const shown = socket.startsWith('\0') ? `abstract ${socket.slice(1)}` : socket;
     why.push(a === 'ENOENT' || a === 'ENOTSOCK' ? `no socket at ${shown}` : a === 'ECONNREFUSED' ? `nothing listens at ${shown}` : `${shown} did not answer (${a})`);
   }
   if (!given) return { problem: `no D-Bus session bus was found (DBUS_SESSION_BUS_ADDRESS is unset, and ${why.join('; ')}), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it` };
