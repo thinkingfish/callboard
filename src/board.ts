@@ -17,7 +17,7 @@ import { type AttentionSection, attentionSection } from './core/attention.ts';
 import { type AttentionItem, type WaitingTurn, ago, attention, clock, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
-import { worktreeVerdict } from './close.ts';
+import { publishedOf, worktreeVerdict } from './close.ts';
 import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, watchCommand, watcherHealth } from './gate.ts';
 import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
@@ -958,7 +958,7 @@ function worktreeViews(c: Ctx, root: string, parts: RepoPart[], client: string |
       const task = q.task(c.db, p.task_id)!;
       let v: { remove: boolean; why: string };
       try {
-        v = worktreeVerdict(task, p);
+        v = worktreeVerdict(task, p, publishedOf(c.db, task));
       } catch (e) {
         v = { remove: false, why: `could not check it: ${(e as Error).message.split('\n')[0]}` };
       }

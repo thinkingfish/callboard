@@ -1,13 +1,15 @@
 // Callboard watches each task's PR with a fake gh: failing checks prompt the
 // author once per head, review activity goes to the developer only, a merge
-// tells the author to stop and asks the developer to close, and another
+// tells the author to stop and, once the developer acknowledged the task and
+// its sessions are ready for /exit, Callboard closes it, and another
 // task's PR that now conflicts gets a rebase, which its reviewer compares with
 // git range-diff. Callboard itself pushed each branch and opened each PR when
 // the developer approved its body. A PR closed without merging, and a failing
 // gh, need no session: they are in test/cli-prwatch.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { basicInitiative, fakeGh, rows, seededConverged, setup, type Env, type Seeded } from './helpers.ts';
+import { existsSync } from 'node:fs';
+import { agentDid, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, type Env, type Seeded } from './helpers.ts';
 
 const FOLLOW_UPS = "('journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged')";
 
@@ -110,10 +112,10 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   const merged = sent(e, one, 'pr-merged')[0]!.prompt;
   assert.match(merged, new RegExp(`PR #1 \\(https://github\\.com/acme/demo/pull/1\\) merged as ${e.git('rev-parse', 'main')}\\. Your work on task demo\\.1 is done: stop here\\.`));
   const att = e.cb('attention', '--workspace', 'acme');
-  assert.match(att, /\[merged\] Initiative demo · demo\.1[^\n]*\n {3}PR #1 \(https:\/\/github\.com\/acme\/demo\/pull\/1\) merged as [0-9a-f]{10}\. Its author was told the work is done\.\n {3}→ callboard close demo\.1: it ends the sessions and removes the worktrees/);
+  assert.match(att, /\[merged\] Initiative demo · demo\.1[^\n]*\n {3}PR #1 \(https:\/\/github\.com\/acme\/demo\/pull\/1\) merged as [0-9a-f]{10}\. Its author was told the work is done\. Callboard closes demo\.1 once nothing waits on its close: it waits on your acknowledgment of round 1 \(callboard ack demo\.1\)\.\n {3}→ callboard ack demo\.1; Callboard then closes it, or close it now: callboard close demo\.1/);
   assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /merged/);
   assert.match(e.cb('status'), /PR\s+PR #1 merged as [0-9a-f]{10}/);
-  assert.equal(rows(e, 'SELECT closed_at FROM tasks WHERE id = ?', one)[0]!['closed_at' as never], null, 'Callboard does not close it by itself');
+  assert.equal(rows(e, 'SELECT closed_at FROM tasks WHERE id = ?', one)[0]!['closed_at' as never], null, 'Callboard does not close it before the developer acknowledges it');
   const rebase = sent(e, two, 'rebase')[0]!.prompt;
   assert.match(rebase, new RegExp(`PR #2 \\(https://github\\.com/acme/demo/pull/2\\) now conflicts with main: .* The PR's head is ${old}\\.`));
   assert.match(rebase, new RegExp(`callboard submit --task demo\\.2 --revision HEAD --rebase-of ${old}`));
@@ -129,4 +131,43 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(followUps(e, one).filter((h) => h.kind === 'pr-merged').length, 1, 'the merge is told once');
   assert.equal(followUps(e, two).filter((h) => h.kind === 'rebase').length, 1);
+});
+
+test('an acknowledged task whose PR merged waits for its author to finish its turn, then Callboard closes it', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  // The author stays on its turn on the merge until the test opens the gate.
+  const prof = e.profile('acme', {
+    author: [
+      { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
+      { match: 'merged as', do: [{ gate: 'merged' }, { say: 'stopping' }] },
+    ],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('config', 'set', 'pr-poll', '0');
+  const s = seededConverged(e, { task, prBody: true });
+  s.start('author');
+  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length === 1);
+  e.cb('answer', `Q${rows<{ id: number }>(e, "SELECT id FROM questions WHERE status = 'open'")[0]!.id}`, '--approve');
+  await e.tickUntil('the PR opened and polled', () => rows(e, 'SELECT 1 FROM prs WHERE head_oid IS NOT NULL').length === 1);
+  e.cb('ack', task);
+  const author = rows<{ worktree: string; profile: string }>(e, 'SELECT worktree, profile FROM participants WHERE id = ?', `${task}.author`)[0]!;
+
+  // Squash-merged: main never gets the branch's commits, and Callboard's push set no upstream.
+  gh.pr(7, { state: 'MERGED', head: '@refs/remotes/origin/feat/demo', mergeCommit: 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5' });
+  await e.tickUntil('the author on its turn on the merge', () => agentDid(author.profile, 'waiting', { role: 'author', detail: 'merged' }) > 0
+    && rows(e, "SELECT 1 FROM participants WHERE id = ? AND state = 'working'", `${task}.author`).length === 1);
+  e.cb('tick');
+  assert.equal(rows<{ closed_at: string | null }>(e, 'SELECT closed_at FROM tasks WHERE id = ?', task)[0]!.closed_at, null, 'not closed while its author works');
+  const att = e.cb('attention').replace(/\n\s+/g, ' ');
+  assert.match(att, /Callboard closes demo\.1 once nothing waits on its close: it waits on demo\.1\.author \(fake-author\) to be ready for \/exit: [^.;]+\. → nothing: Callboard closes it once that ends \(callboard close demo\.1 says what closing it now would take\)/);
+  assert.doesNotMatch(att, /acknowledgment|docs/, 'only what still waits');
+
+  openGate(author.profile, 'merged');
+  await e.tickUntil('the task closed', () => rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NOT NULL', task).length === 1);
+  assert.match(e.cb('log', task), /session-ended[^\n]*\/exit typed/);
+  // The test made the author's worktree before its launch, so close keeps it: removing a pushed one is in cli-close-merged.test.ts.
+  assert.match(e.cb('log', task), /worktree-kept[^\n]*it existed before Callboard launched the session/);
+  assert.ok(existsSync(author.worktree));
+  assert.equal(e.sessions().length, 0);
 });
