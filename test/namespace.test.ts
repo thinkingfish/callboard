@@ -257,11 +257,13 @@ test("the keyring's session bus is read as D-Bus reads an address: escaped, a li
   const stale = join(dir, 'stale-bus');
   spawnSync(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(stale)}, () => process.kill(process.pid, 'SIGKILL'))`]);
   assert.ok(existsSync(stale), 'the stale socket file is there');
-  const status = (address: string) => {
+  const status = (address: string | undefined, runtime?: string) => {
     const saved = { ...process.env };
     try {
       process.env['CALLBOARD_DBUS_PROXY'] = proxy;
-      process.env['DBUS_SESSION_BUS_ADDRESS'] = address;
+      if (address === undefined) delete process.env['DBUS_SESSION_BUS_ADDRESS'];
+      else process.env['DBUS_SESSION_BUS_ADDRESS'] = address;
+      if (runtime) process.env['XDG_RUNTIME_DIR'] = runtime;
       return keyringStatus();
     } finally {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
@@ -283,6 +285,15 @@ test("the keyring's session bus is read as D-Bus reads an address: escaped, a li
   const refused = status(`unix:path=${stale};unix:path=${join(dir, 'missing')}`);
   assert.ok('problem' in refused, JSON.stringify(refused));
   assert.equal(refused.problem, `the D-Bus session bus that DBUS_SESSION_BUS_ADDRESS names is not there (nothing listens at ${stale}; no socket at ${join(dir, 'missing')}), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it`);
+  // With no address, unset or empty alike, the bus is $XDG_RUNTIME_DIR/bus, tried, and named to the proxy escaped.
+  const runtime = join(dir, 'run time');
+  mkdirSync(runtime);
+  const own = createServer((c) => c.destroy());
+  await new Promise<void>((done) => own.listen(join(runtime, 'bus'), done));
+  t.after(() => own.close());
+  const fallback = `unix:path=${join(dir, 'run%20time', 'bus')}`;
+  assert.deepEqual(status(undefined, runtime), { proxy, bus: fallback });
+  assert.deepEqual(status('', runtime), { proxy, bus: fallback });
   // An address of another transport is the proxy's to reach, as Callboard cannot try it; with a dead socket before it, the list still goes whole.
   assert.deepEqual(status('tcp:host=localhost,port=1'), { proxy, bus: 'tcp:host=localhost,port=1' });
   assert.deepEqual(status(`unix:path=${stale};tcp:host=localhost,port=1`), { proxy, bus: `unix:path=${stale};tcp:host=localhost,port=1` });

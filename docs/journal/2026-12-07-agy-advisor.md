@@ -229,7 +229,9 @@ version of this check read the address as a bare path: it refused a live
 bus whose name needed escaping, or that came second in a list, and it
 passed a socket file nothing listened on. Round 5 found the second
 version handed the proxy one address, the first it could not try, which
-dropped the live one after it.
+dropped the live one after it. Round 7 found an empty
+`DBUS_SESSION_BUS_ADDRESS` was tried as unset but handed to the proxy
+empty; it is now unset in both.
 the launch is refused with "agy runs only in a lane of its own, with its
 permission checks off, but <problem>. Fix that, or run the advisor on
 another harness: callboard pref set --workspace <w> advisor.harness

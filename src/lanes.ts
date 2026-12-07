@@ -239,7 +239,8 @@ export function keyringStatus(): { proxy: string; bus: string } | { problem: str
   if (!proxy || !existsSync(proxy)) {
     return { problem: `xdg-dbus-proxy is not installed${named ? ` (CALLBOARD_DBUS_PROXY names ${named}, which does not exist)` : ' (none on PATH)'}, and agy reaches its login in your keyring only through it; install it (on Ubuntu: sudo apt install xdg-dbus-proxy)` };
   }
-  const given = process.env['DBUS_SESSION_BUS_ADDRESS'];
+  // Empty is unset, as D-Bus's clients read it.
+  const given = process.env['DBUS_SESSION_BUS_ADDRESS'] || undefined;
   const runtime = process.env['XDG_RUNTIME_DIR'] || `/run/user/${process.getuid?.() ?? 0}`;
   // A value in an address escapes every byte but a few, as D-Bus's own clients do.
   const escape = (v: string) => [...Buffer.from(v)].map((b) => (/[-0-9A-Za-z_/.*]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `%${b.toString(16).padStart(2, '0')}`)).join('');
