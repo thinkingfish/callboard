@@ -9,10 +9,18 @@ const ENTRY_BYTES = 2048;
 /**
  * The first 40 paths under a left directory, by name, with a spool entry's
  * text beside its name: it names the event, launch, and harness that wrote
- * it. A link is listed by its name and never followed, so nothing outside
- * the directory is listed or read.
+ * it. A link, the left entry itself included, is listed by its name and
+ * never followed, so nothing outside the directory is listed or read.
  */
 export function leftIn(dir: string, max = 40): string[] {
+  // The left entry itself may be a link: it is reported as one, and not walked.
+  try {
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink()) return ['(a link, not followed)'];
+    if (!st.isDirectory()) return [];
+  } catch {
+    return [];
+  }
   const out: string[] = [];
   const walk = (rel: string) => {
     let names: string[];

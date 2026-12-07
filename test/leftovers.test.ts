@@ -37,6 +37,15 @@ test('a link is listed by its name only: neither a file nor a directory it point
   assert.doesNotMatch(got.join(' '), /marker/);
 });
 
+test('a left entry that is itself a link is reported as one, and what it points to is neither listed nor read', (t) => {
+  const outside = tempDir(t);
+  mkdirSync(join(outside, 'home', 'spool'), { recursive: true });
+  writeFileSync(join(outside, 'home', 'spool', '001-hook-a.json'), 'outside-marker');
+  const root = tempDir(t);
+  symlinkSync(outside, join(root, 'cb-test-link'));
+  assert.deepEqual(leftIn(join(root, 'cb-test-link')), ['(a link, not followed)']);
+});
+
 test('at most 40 paths are listed', (t) => {
   const dir = join(tempDir(t), 'cb-e2e-y');
   mkdirSync(dir);
