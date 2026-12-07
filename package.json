@@ -2,6 +2,7 @@
   "name": "callboard",
   "version": "0.1.0",
   "private": true,
+  "license": "(MIT OR Apache-2.0)",
   "description": "Coordinate local coding-agent sessions across initiatives",
   "type": "module",
   "bin": {
