@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-06
 updated: 2026-12-06
+prs: [114]
+beta_skills: [pr-guide]
 ---
 
 # Close a merged task and its clean worktrees without the lead
@@ -11,7 +13,7 @@ Close kept its clean worktrees after Callboard pushed the branch and the
 PR merged by squash (idea I114). And nothing closed an acknowledged,
 merged task, nor said what it waited on (idea I188). Callboard task
 `callboard.132`. Single-PR lifecycle: the branch `post-merge-close`
-merges it.
+merges it, in PR #114.
 
 ## Goal
 
@@ -144,7 +146,22 @@ acknowledged it.
 
 ## Outcome
 
-Open until the review converges.
+Shipped in PR #114 from the branch `post-merge-close`. The review
+converged at round 3 on ce18ca0. Criteria 1 to 4 hold, by the tests
+below. Close counts a commit as published through Callboard's record of
+its push or the merged PR's head, and keeps an unpushed or dirty
+worktree. The watcher closes an acknowledged, merged task, and the
+`[merged]` item names only the waits that still hold.
+
+Verification: `callboard check --task callboard.132` (full) passed on a
+clean tree of ce18ca0 in 8m 44s: 76 unit, 23 CLI, and 38 end-to-end
+files (measured). An earlier full run on 446fdfb failed in the existing
+merge test of `test/e2e-prwatch.test.ts`. The test read the `[merged]`
+item while demo.1's author was still on its merge turn, so the item also
+named that session. ce18ca0 makes the test wait until the author's turn
+has ended and the session reads idle; the test then passed 3 times alone
+and in the full run above. Every test uses the fake harness and fake
+`gh`. Nothing ran against real Claude Code or Codex sessions or GitHub.
 
 Tests, each failing on the base (452ace6), with the fix's file copied in
 (9 of the 14 in the three files; the other 5 were unchanged):
@@ -169,10 +186,24 @@ Tests, each failing on the base (452ace6), with the fix's file copied in
 
 ## Deferred or Reopen Items
 
-None yet.
+None. Setting the upstream on Callboard's push is not deferred: Design
+and Implementation gives the reasons it is not done.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule against listing checks without their limits
+  put the body's line that every test used the fake harness and fake
+  `gh`, and that nothing ran against real sessions or GitHub, under
+  Validation next to the passing full check.
 
 ## Appendix: Skills Invoked
+
+The session's record was compacted before this entry closed, so this
+list holds the skills the remaining record shows.
 
 - `superpowers:test-driven-development`: tests first, each checked to
   fail on the base.
 - `engineering-journal`: this entry.
+- `pr-guide` (beta): the body of PR #114.
