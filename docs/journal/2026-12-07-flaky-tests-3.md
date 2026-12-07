@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-07
 updated: 2026-12-07
+prs: [121]
+beta_skills: [pr-guide]
 ---
 
 # The tests that still fail now and then
@@ -211,6 +213,15 @@ rounds, load 12 → 16), so that run does not reproduce it either way.
 
 ## Outcome
 
+Shipped on branch `flaky-tests-3`, PR #121. The review converged at
+round 5 on `0011d01`. Rounds 1 and 3 brought findings, each fixed with a
+test as Design and Implementation describes: a symlink the leftovers
+report read or walked (round 1, and in round 3 the case where the left
+entry is itself a link), and a server counted as running while it was a
+zombie (round 1). `callboard check` on `0011d01`, clean tree: passed
+(5m 12s; 79 unit, 23 CLI, and 38 end-to-end files; nothing left behind),
+recorded for the commit with its coverage map.
+
 Against the decision criteria:
 
 1. Met. The restart race (1) and the cleanup that stopped on a throw (2)
@@ -224,8 +235,7 @@ Against the decision criteria:
 3. Met. No budget changed; the laned tests took at most 48 s against
    120 s per wait under coverage at load 64.
 4. Met. The sweep found nothing new.
-5. The full `callboard check` of the submitted revision is recorded with
-   it (`callboard submit` shows it).
+5. Met. The full `callboard check` of `0011d01`, above.
 
 ## Deferred or Reopen Items
 
@@ -235,9 +245,33 @@ Against the decision criteria:
   would still be left. The leftovers check now shows the entry, which
   names its event, launch, and harness, and a cleanup that stops says
   why: reopen with that if it recurs.
+- A leftover tmux server, `cb-test-cbd690`, from one check of `4cab012`
+  (a branch commit before #104), is not attributed. A second check of the
+  same commit left nothing, and it did not recur in this effort's runs.
+  #104's journal defers a similar one (`cb-test-cbfa0f`). Reopen if a
+  run on main leaves a test's tmux server.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction**: the developer asked for PR bodies of about 400 words at
+  most, with decisions first. The guide says "Do not impose a fixed word
+  count". The target won: I cut wording rather than numbers or limits,
+  and the body for #121 came to about 440 words, its links included.
+- **Confirmation**: keeping observed checks apart from the review's
+  status held. The body gives the `callboard check` run and its commit
+  separately from "review converged at round 5", and states the gaps it
+  leaves (the unseen writer, the unattributed server) instead of a clean
+  conclusion.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` — cause before change, for each
   failure.
 - `engineering-journal` — this entry.
+- `review-exchange` — the author's rounds.
+- `pr-guide` (beta) — the body of PR #121.
+
+The session's context was summarized partway through, so this list may
+be incomplete.
