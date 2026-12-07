@@ -125,6 +125,11 @@ with its socket in the session's scratch `/tmp` and only
 `org.freedesktop.secrets` passed, waits up to 10s for the socket, and
 stops the proxy when bwrap exits (`LANE_KEYRING_SHELL`,
 `src/core/lanes.ts`); inside, `DBUS_SESSION_BUS_ADDRESS` names it.
+The proxy runs in its socket's directory and is given the socket's bare
+name. The first full check failed without that: under the test runner's
+temp root, the socket's path was 108 bytes, past the 107 a Unix socket's
+address holds, and the proxy never made it. A long workspace name under
+the default `/var/tmp` scratch could do the same.
 Residual risk: agy, through the proxy, can read every secret in the
 developer's unlocked keyring, not only its own token. `callboard lanes
 show` says so.

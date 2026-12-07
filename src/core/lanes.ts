@@ -58,11 +58,13 @@ export const LANE_SHELL = 'f=$1; shift; exec env -i TERM="${TERM:-xterm-256color
  * The shell stays, outside the lane, and ends the proxy when the harness
  * exits, with the harness's status; when tmux ends the session, the hangup
  * ends both. $0 is bwrap, $1 the arguments file, $2 the proxy, $3 its socket
- * outside the lane, $4 the session bus, and the rest the command.
+ * outside the lane, $4 the session bus, and the rest the command. The proxy
+ * runs in its socket's directory and is given the socket's bare name: a
+ * socket's address holds at most 107 bytes, which a scratch's path can pass.
  */
-export const LANE_KEYRING_SHELL = 'f=$1; p=$2; s=$3; b=$4; shift 4; rm -f "$s"; "$p" "$b" "$s" --filter --talk=org.freedesktop.secrets & k=$!; i=0; '
-  + 'while [ ! -S "$s" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; '
-  + 'if [ ! -S "$s" ]; then kill $k 2>/dev/null; echo "callboard: the keyring proxy ($p) did not start within 10s, so the harness cannot read its login; the lane did not start" >&2; exit 1; fi; '
+export const LANE_KEYRING_SHELL = 'f=$1; p=$2; s=$3; b=$4; shift 4; rm -f "$s"; (cd "${s%/*}" && exec "$p" "$b" "${s##*/}" --filter --talk=org.freedesktop.secrets) & k=$!; i=0; '
+  + 'while [ ! -S "$s" ] && [ $i -lt 200 ] && kill -0 $k 2>/dev/null; do sleep 0.05; i=$((i+1)); done; '
+  + 'if [ ! -S "$s" ]; then kill $k 2>/dev/null; echo "callboard: the keyring proxy ($p) did not start (it exited, or made no socket within 10s), so the harness cannot read its login; the lane did not start" >&2; exit 1; fi; '
   + 'env -i TERM="${TERM:-xterm-256color}" "$0" --args 3 -- "$@" 3<"$f"; r=$?; kill $k 2>/dev/null; exit $r';
 
 /** Where a lane's keyring proxy socket is inside it: in its own /tmp, so it needs no bind of its own. */

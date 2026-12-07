@@ -9,8 +9,8 @@ import {
 import { maskedValue, ONLY_ON, prefKey, resolvePrefs, valueOf } from '../src/core/prefs.ts';
 import { buildLaunch, type LaunchSpec } from '../src/adapters/harness.ts';
 import { briefing } from '../src/core/prompts.ts';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { tempDir } from './helpers.ts';
 
@@ -186,19 +186,39 @@ test("a lane that needs the keyring starts a D-Bus proxy that passes only the se
   const dir = tempDir(t);
   const log = join(dir, 'log');
   const proxy = join(dir, 'proxy');
-  writeFileSync(proxy, `#!/bin/sh\necho "proxy $*" >> ${log}\nexec node -e "require('net').createServer().listen(process.argv[1]); setTimeout(() => {}, 30000)" "$2"\n`, { mode: 0o755 });
+  writeFileSync(proxy, `#!/bin/sh\necho "proxy $* in $(pwd)" >> ${log}\necho $$ > ${join(dir, 'pid')}\nexec node -e "require('net').createServer().listen(process.argv[1]); setTimeout(() => {}, 30000)" "$2"\n`, { mode: 0o755 });
   const bwrap = join(dir, 'bwrap');
   writeFileSync(bwrap, `#!/bin/sh\n[ -S ${join(dir, 'bus')} ] && echo "socket ready" >> ${log}\necho "bwrap $*" >> ${log}\nexit 7\n`, { mode: 0o755 });
   writeFileSync(join(dir, 'args'), '');
   const r = spawnSync(argv[0]!, [argv[1]!, argv[2]!, bwrap, join(dir, 'args'), proxy, join(dir, 'bus'), 'unix:path=/nowhere', 'agy', '-i', 'x'], { encoding: 'utf8', timeout: 20_000 });
   assert.equal(r.status, 7, 'the pane ends with the harness\'s status');
   const lines = readFileSync(log, 'utf8').trim().split('\n');
-  assert.deepEqual(lines, [`proxy unix:path=/nowhere ${join(dir, 'bus')} --filter --talk=org.freedesktop.secrets`, 'socket ready', 'bwrap --args 3 -- agy -i x']);
-  assert.equal(spawnSync('pgrep', ['-f', join(dir, 'bus')]).status, 1, 'the proxy is gone with the session');
+  // In its socket's directory, given the socket's bare name, which keeps the socket's address short.
+  assert.deepEqual(lines, [`proxy unix:path=/nowhere bus --filter --talk=org.freedesktop.secrets in ${dir}`, 'socket ready', 'bwrap --args 3 -- agy -i x']);
+  const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'));
+  assert.throws(() => process.kill(pid, 0), 'the proxy is gone with the session');
   // A proxy that never makes its socket: the session does not start, and the pane says why.
-  writeFileSync(proxy, '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+  writeFileSync(proxy, `#!/bin/sh\necho $$ > ${join(dir, 'pid2')}\nexec sleep 30\n`, { mode: 0o755 });
   const r2 = spawnSync(argv[0]!, [argv[1]!, argv[2]!, bwrap, join(dir, 'args'), proxy, join(dir, 'bus2'), 'unix:path=/nowhere', 'agy'], { encoding: 'utf8', timeout: 20_000 });
   assert.notEqual(r2.status, 0);
   assert.match(r2.stderr, /the keyring proxy .* did not start/);
-  assert.equal(spawnSync('pgrep', ['-f', join(dir, 'bus2')]).status, 1);
+  assert.throws(() => process.kill(Number(readFileSync(join(dir, 'pid2'), 'utf8')), 0), 'the proxy that made no socket is ended');
+});
+
+const realProxy = spawnSync('sh', ['-c', 'command -v xdg-dbus-proxy'], { encoding: 'utf8' }).stdout.trim();
+
+test("the keyring proxy makes its socket in a lane's scratch whose path is longer than a socket's address can be", { skip: realProxy ? false : 'xdg-dbus-proxy is not installed' }, (t) => {
+  // A scratch under a long root, for a workspace and session with long names: the socket's path is past the 108 bytes of a Unix socket's address.
+  const dir = join(tempDir(t), 'scratch', 'lanes', 'a-workspace-with-a-long-name', 'cbabcdef-advisor-a-workspace-with-a-long-name-advisor-L12345', 'tmp');
+  mkdirSync(dir, { recursive: true });
+  const socket = join(dir, basename(KEYRING_SOCKET));
+  assert.ok(Buffer.byteLength(socket) > 108, socket);
+  const ready = join(dir, 'ready');
+  const bwrap = join(dir, 'bwrap');
+  writeFileSync(bwrap, `#!/bin/sh\n[ -S ${socket} ] && : > ${ready}\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(dir, 'args'), '');
+  const argv = laneArgv(bwrap, join(dir, 'args'), ['agy'], { proxy: realProxy, socket, bus: 'unix:path=/nowhere' });
+  const r = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8', timeout: 20_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(ready), 'the socket was there when the lane started');
 });

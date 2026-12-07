@@ -6,7 +6,7 @@
 // The parts that start no session are in test/cli-agy.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { bwrapStatus, keyringStatus } from '../src/lanes.ts';
@@ -44,10 +44,16 @@ function profile(e: Env): string {
   return prof;
 }
 
-/** The keyring proxies whose socket is in a scratch under dir (the lane's shell, whose arguments name both, is not one). */
+/** The keyring proxies whose socket is in a scratch under dir: each runs in its socket's directory. */
 function proxiesUnder(dir: string): string[] {
-  const r = spawnSync('pgrep', ['-f', `^\\S*xdg-dbus-proxy \\S+ ${dir}/`], { encoding: 'utf8' });
-  return (r.stdout ?? '').split('\n').filter(Boolean);
+  const r = spawnSync('pgrep', ['-f', '^\\S*xdg-dbus-proxy \\S+ callboard-keyring\\.bus '], { encoding: 'utf8' });
+  return (r.stdout ?? '').split('\n').filter(Boolean).filter((pid) => {
+    try {
+      return readlinkSync(`/proc/${pid}/cwd`).startsWith(`${dir}/`);
+    } catch {
+      return false;
+    }
+  });
 }
 
 const advisorLaunches = (e: Env) => rows<{ id: number; status: string }>(e, "SELECT id, status FROM launches WHERE participant_id = 'advisor-acme.advisor' ORDER BY id");
