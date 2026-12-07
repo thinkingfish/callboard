@@ -279,10 +279,12 @@ agent that authors a change does not review it.
   questions) or `--verdict findings` (at least one of either) on every
   reviewer round. Callboard holds a reviewer round that has no verdict and
   asks the developer instead of reading the prose.
-- Reviewers pass `--commit <commit>`, naming the commit their review
-  request named, so the round is stamped with what they reviewed. If the
-  branch moved during the review, Callboard sends the newer commits for
-  review as a catch-up: there is nothing to ask the developer.
+- When the review request's `git review-note` command includes
+  `--commit <commit>` (bridge format 4), pass it as given, so the round is
+  stamped with the commit reviewed. A format 3 bridge refuses the flag,
+  and its requests leave it out. Either way, if the branch moved during
+  the review, Callboard sends the newer commits for review as a catch-up:
+  there is nothing to ask the developer.
 - Reviewers work in their own worktree with a detached HEAD, so they pass
   `--branch <name>` on every bridge command.
 - Read threads with `--peek` whenever you are not the participant whose

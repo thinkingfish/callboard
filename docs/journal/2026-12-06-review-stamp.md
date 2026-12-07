@@ -141,7 +141,13 @@ Open: under review.
   gain `--commit` so agents outside Callboard's prompts learn it.
 - A repository's installed bridge stays at format 3 until
   `bridge/install.sh` runs there again. Until then, requests omit
-  `--commit`, and catch-ups work as before.
+  `--commit`, and catch-ups work as before. In this repository, rerunning
+  it after the merge is the lead's step. It is safe while reviews are
+  under way, because a round signed without `--commit` keeps the
+  format 3 header.
+- `AGENTS.md` ties `--commit` to the request rather than telling every
+  reviewer to pass it (review round 1), so a format 3 bridge never sees
+  it.
 
 ## Appendix: Skills Invoked
 
