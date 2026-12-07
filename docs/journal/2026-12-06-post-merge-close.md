@@ -164,7 +164,7 @@ and in the full run above. Every test uses the fake harness and fake
 `gh`. Nothing ran against real Claude Code or Codex sessions or GitHub.
 
 Tests, each failing on the base (452ace6), with the fix's file copied in
-(9 of the 14 in the three files; the other 5 were unchanged):
+(10 of the 15 in the three files; the other 5 were unchanged):
 
 - `test/worktree-verdict.test.ts`: a push without an upstream counts
   through `origin/<branch>`, then, once that is pruned, through
@@ -180,9 +180,12 @@ Tests, each failing on the base (452ace6), with the fix's file copied in
   and closes with `/exit` once the author's turn ends. A merged task that
   waits on the acknowledgment never settles its idle session: with a
   60-second settle time set on that session, attention and a pass each
-  finish within 30 seconds. Before the round-1 fix, attention took 60.05
-  seconds (measured). The existing merge test's expected item text now
-  names the acknowledgment, and it pins the merge prompt's new sentence.
+  finish within 30 seconds. Before the round-1 fix (3a78a25), attention
+  took 60.05 seconds (measured). On the base, the test fails instead on
+  the item's naming of the acknowledgment, since the base's attention
+  never settles; its timing bound passes there (run on 2026-12-06). The
+  existing merge test's expected item text now names the acknowledgment,
+  and it pins the merge prompt's new sentence.
 
 ## Deferred or Reopen Items
 
