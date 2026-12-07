@@ -446,12 +446,17 @@ export function takeBack(db: DB, items: AttentionItem[], ref: string): { ok: boo
   return { ok: true, lines };
 }
 
-/** The one line attention keeps for delegated items: "4 delegated to claude-lead", by delegate. */
-export function delegatedSummary(items: AttentionItem[]): string | null {
+/**
+ * The one line attention keeps for delegated items: "4 delegated to
+ * claude-lead", by delegate. A session of a delegated task that waits on
+ * work it started counts for each agent a delegation of its task names.
+ */
+export function delegatedSummary(items: AttentionItem[], waiting: { delegates: string[] }[] = []): string | null {
   const held = items.filter(isHeld);
-  if (!held.length) return null;
   const by = new Map<string, number>();
   for (const i of held) by.set(i.delegated!.agent, (by.get(i.delegated!.agent) ?? 0) + 1);
+  for (const agent of waiting.flatMap((w) => w.delegates)) by.set(agent, (by.get(agent) ?? 0) + 1);
+  if (!by.size) return null;
   const parts = [...by].sort((a, b) => a[0].localeCompare(b[0])).map(([agent, n], k) => (k ? `${n} to ${agent}` : `${n} delegated to ${agent}`));
   const near = held.filter((i) => i.delegated!.near);
   const soon = near.length ? ` (${near.length} ${near.length === 1 ? 'comes' : 'come'} back to you within ${Math.max(...near.map((i) => i.delegated!.leftMin))} min)` : '';

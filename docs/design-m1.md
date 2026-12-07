@@ -1918,13 +1918,17 @@ waiting, not idle. It is not listed among the idle turns, so not pushed
 either (decided 2026-12-03, after four authors waiting on `npm run check`
 in the test queue, one for over an hour, showed as idle turns). It shows
 as waiting instead: a `Waiting` line in the task's `status` with what it
-waits on and since when; in `attention`, last and unnumbered, under
-"Waiting on work they started"; on the console, dimmed, under that heading
-in attention, with the task's glyph `◔`; and in `callboard delegated` and
-the console's delegated view under each delegate whose delegation covers
-the task. What it waits on reads "waiting for a test run: 3 runs ahead,
-42m 05s so far" for a run in the test queue, and "waiting on background
-work: <command>, <how long>" otherwise.
+waits on and since when; the task's glyph `◔` on the console; and in
+`callboard delegated` and the console's delegated view under each delegate
+whose delegation covers the task. Attention gives it no block of its own,
+as it asks nothing of you (decided 2026-12-06, I205): a delegated task's
+waiting session counts in the delegated line ("2 delegated to
+claude-lead"), as any item a delegate holds does, and the rest share one
+line, "3 sessions wait on their own work: see callboard status", which on
+the console is one dimmed pane under "Waiting on work they started". What
+it waits on reads "waiting for a test run: 3 runs ahead, 42m 05s so far"
+for a run in the test queue, "waiting on background work: <command>,
+<how long>" otherwise, and "<command> (polling)" for a poll loop.
 
 It becomes an idle turn, under "Something looks wrong", once:
 
@@ -1933,7 +1937,12 @@ It becomes an idle turn, under "Something looks wrong", once:
   no CPU time, itself or through any process under it, and in-harness work
   writes nothing to its records (see Agents below; a command the watcher
   has not measured yet counts as making progress); its item says the work
-  may be hung;
+  may be hung. A poll loop, a command whose tree is only shells and the
+  short commands they poll with (`sleep`, `pgrep`, `test`, and the like),
+  makes no progress of its own whatever CPU time its forks use: one that
+  waited on a `pgrep` matching its own shell held a session as waiting for
+  two hours (decided 2026-12-06, I211). It is stale after `idle-after` of
+  nothing but polling, unless other work of the session moves;
 - or the session has waited longer than `waiting-after` (default 120
   minutes, `callboard config set waiting-after <minutes>`), however the
   work goes and even when `idle-after` is the longer of the two, so a
@@ -3364,7 +3373,10 @@ and start time, so a reused pid is another command, and the row goes
 once the command ends or the session is no longer idle. Views only read
 the table: the console opens the database read-only. A command with no
 CPU time for longer than `idle-after` is stale, like quiet in-harness
-work. A command waits for a test run when a process under it holds a
+work. A poll loop's CPU time is kept but never moves its last progress,
+so it is stale after `idle-after` from when the watcher first saw it; a
+tree with nothing under its shell, as a loop is between two polls, counts
+as polling too, so no sample between polls reads as progress. A command waits for a test run when a process under it holds a
 ticket in the test runner's queue (`test/admission.ts`): the `flock` that
 holds `callboard-test-wait-<pid>.ticket` names it in its arguments, and
 `/proc/locks` names that process as the lock's holder. A command that

@@ -16,7 +16,8 @@ import type { SessionInfo } from '../src/adapters/types.ts';
 import { nowMs } from '../src/clock.ts';
 import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts';
 import { unsignalledStop } from '../src/speakers.ts';
-import { backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
+import { backgroundText, idleBackground, lazyProcs, shorten } from '../src/background.ts';
+import { buildBoard } from '../src/board.ts';
 import { processTable } from '../src/resources.ts';
 import { LOCK_READINGS, flockHeld, heldInProcLocks, lockKey, parseTicket, procLocks, queue, queuePlace, runsIn, testQueueView, testsText, ticketName, waitersIn } from '../src/testqueue.ts';
 import { DEFAULT, firstRequests, inProgress, waiters } from './admission.ts';
@@ -49,7 +50,8 @@ function writeProc(dir: string, procs: Proc[]): void {
 }
 
 const harness: Proc = { pid: HARNESS, ppid: 1, args: ['codex'], stdin: '/dev/pts/0', startTicks: 100, cpu: 5000 };
-const check = (cpu: number): Proc => ({ pid: COMMAND, ppid: HARNESS, args: ['/bin/sh', '-c', 'npm run check'], stdin: '/dev/null', startTicks: 900_000, cpu });
+// The command itself, as Codex starts it in a terminal of its own: a shell with no work under it would be a poll loop.
+const check = (cpu: number): Proc => ({ pid: COMMAND, ppid: HARNESS, args: ['npm', 'run', 'check'], stdin: '/dev/null', startTicks: 900_000, cpu });
 
 interface World { c: Ctx; db: DB; clock: { advance: (ms: number) => void }; proc: string }
 
@@ -135,11 +137,9 @@ test('a session waiting on a command that makes progress is waiting, not an idle
   assert.equal(wt!.who, 'codex-author');
   assert.match(wt!.text, /^waiting on background work: npm run check, /);
   assert.deepEqual(wt!.delegates, ['claude-lead']);
-  // Status says it waits; attention shows it last, unnumbered; the delegate's list shows it too.
+  // Status says it waits; attention folds it into the delegated count, as its task is delegated; the delegate's list shows it.
   assert.match(statusText(w.c), /\n {4}Waiting codex-author, idle on its turn since .*, is waiting on background work: npm run check, .*Not an idle turn while that work makes progress, for up to 120 min \(waiting-after\)\./);
-  const att = attentionText(w.c);
-  assert.match(att, /^Nothing needs your attention\.\n\nWaiting on work they started \(1\)\n- {2}Demo · demo\.1 .*· codex-author, idle on its turn since .*\n {3}waiting on background work: npm run check, /);
-  assert.match(att, /once it has waited 120 min \(callboard config set waiting-after <minutes> changes it\)/);
+  assert.equal(attentionText(w.c), 'Nothing needs your attention.\n\n1 delegated to claude-lead: see callboard delegated');
   assert.match(attentionText(w.c, undefined, { delegated: true }), /Delegated to claude-lead \(0 items; 1 session waiting on work it started\):\n- \[waiting\] Demo · demo\.1 .*codex-author/);
 
   // Past waiting-after (120 min), it is listed, though the work still makes progress.
@@ -252,7 +252,8 @@ test('a session in the test queue is waiting for a test run, with the runs still
   const [wt] = waiting(w);
   assert.equal(wt?.text, 'waiting for a test run: 3 runs ahead, 1h 22m so far');
   assert.deepEqual(listed(w), []);
-  assert.match(attentionText(w.c), /\n {3}waiting for a test run: 3 runs ahead, 1h 22m so far\n/);
+  // Its task is delegated: the delegate's list shows it in full.
+  assert.match(attentionText(w.c, undefined, { delegated: true }), /\n {3}waiting for a test run: 3 runs ahead, 1h 22m so far\n/);
   // A run of unit files only passes the earlier runs that the end-to-end limit holds: two runs with end-to-end files are in progress.
   writeFileSync(join(lock, ticketName(1003)), JSON.stringify({ pid: 1003, arrived, e2e: false, e2eRuns: 2 }));
   for (const n of [1, 2]) {
@@ -518,4 +519,95 @@ test('a monitor whose command the tree shows counts once, with the latest progre
   watch(w);
   assert.equal(backgroundText(idleBackground(procs(w), author(w.db))!), 'waiting on background work: npm run check, 16m 40s, no progress for 32m 00s');
   assert.deepEqual(waiting(w), []);
+});
+
+test('an undelegated session waiting on its own work is one line in attention, not a block: callboard status lists it', (t) => {
+  const w = world(t);
+  run(w.db, 'DELETE FROM delegations');
+  writeProc(w.proc, [harness, check(100)]);
+  watch(w);
+  assert.equal(waiting(w).length, 1);
+  const att = attentionText(w.c);
+  assert.equal(att, 'Nothing needs your attention.\n\n1 session waits on its own work: see callboard status');
+  assert.doesNotMatch(att, /npm run check|codex-author/, 'no block per session');
+  // Once the work ends, and the session does not go on: listed, under what looks wrong, as now.
+  writeProc(w.proc, [harness]);
+  watch(w);
+  minutes(w, 31);
+  assert.doesNotMatch(attentionText(w.c), /waits on its own work/);
+});
+
+test('the console\'s board counts a delegated waiting session as delegated, and only the others as waiting', (t) => {
+  const w = world(t);
+  writeProc(w.proc, [harness, check(100)]);
+  watch(w);
+  let b = buildBoard(w.c);
+  assert.equal(b.waiting.length, 1, 'the delegated view still shows it');
+  assert.equal(b.counts.delegated, 1);
+  assert.equal(b.counts.waiting, 0);
+  assert.equal(b.delegatedSummary, '1 delegated to claude-lead');
+  run(w.db, 'DELETE FROM delegations');
+  b = buildBoard(w.c);
+  assert.equal(b.counts.delegated, 0);
+  assert.equal(b.counts.waiting, 1);
+  assert.equal(b.delegatedSummary, null);
+});
+
+/**
+ * Claude Code's wrapper around a loop that polls for a run with pgrep, as
+ * an agent wrote it, and what runs under it at that moment: a sleep, a
+ * pgrep, or nothing between the two. pgrep matches the loop's own shell, so
+ * the loop never ends.
+ */
+const LOOP = 'until ! pgrep -f "diag/run.sh --long"; do sleep 30; done';
+const pollLoop = (cpu: number, under: 'sleep' | 'pgrep' | 'none'): Proc[] => [
+  { pid: COMMAND, ppid: HARNESS, args: ['/usr/bin/zsh', '-c', `source /home/u/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && eval '${LOOP.replaceAll("'", `'"'"'`)}' < /dev/null && pwd -P >| /tmp/claude-1-cwd`], stdin: 'pipe:[2]', startTicks: 900_000, cpu },
+  ...(under === 'sleep' ? [{ pid: 1002, ppid: COMMAND, args: ['sleep', '30'], stdin: '/dev/null', startTicks: 900_100, cpu: 0 }] : []),
+  ...(under === 'pgrep' ? [{ pid: 1003, ppid: COMMAND, args: ['pgrep', '-f', 'diag/run.sh --long'], stdin: '/dev/null', startTicks: 900_200, cpu: 3 }] : []),
+];
+
+test('a poll loop is not progress by itself: it shows as polling, and once it has only polled for longer than idle-after the session is listed', (t) => {
+  const w = world(t);
+  run(w.db, 'DELETE FROM delegations');
+  // Each pass, the loop's CPU time grows: its shell forks, and the pgreps it reaped add theirs.
+  let cpu = 100;
+  const unders = ['sleep', 'pgrep', 'none'] as const;
+  writeProc(w.proc, [harness, ...pollLoop(cpu, 'sleep')]);
+  watch(w);
+  for (let n = 1; n <= 20; n++) {
+    minutes(w, 1);
+    cpu += 7;
+    writeProc(w.proc, [harness, ...pollLoop(cpu, unders[n % 3]!)]);
+    watch(w);
+  }
+  // 20 minutes: still within idle-after, so waiting, and said to be polling.
+  const [wt] = waiting(w);
+  assert.equal(wt?.text, `waiting on background work: ${LOOP} (polling), 16m 40s`.replace(LOOP, shorten(LOOP)));
+  assert.match(statusText(w.c), /Waiting codex-author, .* is waiting on background work: until ! pgrep .* \(polling\), /);
+  for (let n = 21; n <= 31; n++) {
+    minutes(w, 1);
+    cpu += 7;
+    writeProc(w.proc, [harness, ...pollLoop(cpu, unders[n % 3]!)]);
+    watch(w);
+  }
+  // 31 minutes of nothing but polling: it may wait on something that never comes, so the session is listed.
+  assert.deepEqual(waiting(w), []);
+  assert.equal(backgroundText(idleBackground(procs(w), author(w.db))!), `waiting on background work: ${shorten(LOOP)} (polling), 16m 40s, nothing but polling for 31m 00s`);
+  assert.equal(listed(w).length, 1, 'listed for the developer after idle-after, not waiting-after');
+});
+
+test('a shell with real work under it is not a poll loop, though it sleeps too', (t) => {
+  const w = world(t);
+  const tree = (cpu: number): Proc[] => [harness,
+    { pid: COMMAND, ppid: HARNESS, args: ['bash', '-lc', 'npm run check; sleep 5'], stdin: '/dev/null', startTicks: 900_000, cpu: 1 },
+    { pid: 1002, ppid: COMMAND, args: ['node', 'test/run.ts'], stdin: '/dev/null', startTicks: 900_010, cpu }];
+  writeProc(w.proc, tree(100));
+  watch(w);
+  for (let n = 1; n <= 40; n++) {
+    minutes(w, 1);
+    writeProc(w.proc, tree(100 + n * 5));
+    watch(w);
+  }
+  const [wt] = waiting(w);
+  assert.equal(wt?.text, 'waiting on background work: npm run check; sleep 5, 16m 40s');
 });

@@ -1044,8 +1044,9 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
 
 /**
  * callboard attention: the developer's items and idle turns, then one line
- * for the items delegates hold, which callboard delegated (or attention
- * --delegated) lists in full.
+ * for the sessions waiting on work they started, which callboard status
+ * lists, and one for the items delegates hold, which callboard delegated
+ * (or attention --delegated) lists in full.
  */
 export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean } = {}): string {
   const listed = attention(c, client);
@@ -1072,13 +1073,11 @@ export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean 
     for (const i of these) out.push(fmt(i, `${++n}.`));
     if (these.some((i) => i.kind === 'idle')) out.push(`   Idle turns: no new round or signal for more than ${idleAfterMinutes(c.db)} min (callboard config set idle-after <minutes> changes it).`);
   }
-  // Sessions waiting on work they started: shown, not numbered, as they need nothing from you yet.
-  if (waiting.length) {
-    out.push('', `${ATTENTION_SECTIONS.find((x) => x.key === 'waiting')!.heading} (${waiting.length})`);
-    for (const w of waiting) out.push(`-  ${w.initiative} · ${w.task}${w.name ? ` ${w.name}` : ''} · ${w.who}, idle on its turn since ${clock(w.since)}\n   ${w.text}`);
-    out.push(`   ${waitingHelp(c.db)}`);
-  }
-  const summary = delegatedSummary(listed);
+  // Sessions waiting on work they started need nothing from you yet: a delegated task's count with the
+  // delegate's items, and the rest are one line; status lists each.
+  const mine = waiting.filter((w) => !w.delegates.length);
+  if (mine.length) out.push('', `${plural(mine.length, 'session')} ${mine.length === 1 ? 'waits' : 'wait'} on ${mine.length === 1 ? 'its' : 'their'} own work: see callboard status`);
+  const summary = delegatedSummary(listed, waiting);
   if (summary) out.push(`\n${summary}: see callboard delegated`);
   return out.join('\n');
 }

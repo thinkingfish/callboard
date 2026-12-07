@@ -3,12 +3,13 @@
 // headings, in this order, each keeping attention's own order within it.
 // The page gets ATTENTION_SECTIONS put in by the server.
 //
-// The last, waiting, holds no item: it lists, dimmed and unnumbered, the
-// sessions idle on their turn that wait on work they started, which is
-// still making progress (a test run in the queue, a build). They need
-// nothing from the developer until that work ends or stops making
-// progress, or they have waited longer than waiting-after; then they are
-// idle turns, under what looks wrong.
+// The last, waiting, holds no item: the console shows under it, dimmed, one
+// pane for the sessions idle on their turn that wait on work they started,
+// which is still making progress (a test run in the queue, a build); the
+// CLI gives them one line. A delegated task's such sessions count with the
+// delegate's items instead. They need nothing from the developer until that
+// work ends or stops making progress, or they have waited longer than
+// waiting-after; then they are idle turns, under what looks wrong.
 
 export const ATTENTION_SECTIONS = [
   { key: 'pr-body', heading: 'PR bodies to approve' },
