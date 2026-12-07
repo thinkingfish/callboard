@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from '../src/spawn.ts';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { holdingTag, serverRunning, serverSocket, testServer } from './tmux-server.ts';
 
@@ -13,7 +13,16 @@ const root = process.env['CALLBOARD_TEST_TMP'];
 test('the suite leaves no cb-e2e-* or cb-test-* directory, no tmux session, no tmux server of its own, and no tag claimed behind', { skip: !root && 'run through npm test (test/run.ts), which sets CALLBOARD_TEST_TMP' }, () => {
   const dirs = readdirSync(root!).filter((n) => /^cb-(e2e|test)-/.test(n));
   // What is inside says which test, or which process that outlived it, left it.
-  const inside = (d: string) => (readdirSync(join(root!, d), { recursive: true }) as string[]).slice(0, 40).join(', ');
+  // A small file is shown too: a spool entry names the event, launch, and harness that wrote it.
+  const inside = (d: string) => (readdirSync(join(root!, d), { recursive: true }) as string[]).slice(0, 40).map((p) => {
+    const path = join(root!, d, p);
+    try {
+      if (!statSync(path).isFile() || statSync(path).size > 2048) return p;
+      return `${p} ${JSON.stringify(readFileSync(path, 'utf8'))}`;
+    } catch {
+      return p;
+    }
+  }).join(', ');
   assert.deepEqual(dirs, [], `test directories left in ${root}: ${dirs.map((d) => `${d} (${inside(d)})`).join('; ')}`);
 
   let tags: string[] = [];
