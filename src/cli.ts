@@ -57,7 +57,7 @@ import { STOPPED_SETTING, awaitSay, excerpt, say as sayInto, stoppedAfterMinutes
 import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, setReaders } from './docs.ts';
 import { parseTrack, skillOfTool } from './core/docs.ts';
 import {
-  DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, checkDelegated, claimTyping, delegationsText,
+  DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, parseUntil, UNTIL_USAGE, checkDelegated, claimTyping, delegationsText,
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
 import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setTitle, validBranch } from './tasks.ts';
@@ -434,8 +434,13 @@ Delegation (the developer's; delegates act with --as <agent>)
   <action> ... --as <agent>             take a delegated action; refused unless a delegation covers it,
                                         and logged as by <agent> under delegation. A name is not proof
                                         of identity: every session runs as the same Unix user
-  note <task> "<status>" --as <agent>   a delegate's status line, shown on its delegated items; an item
-                                        with none for delegate-stale minutes (default 30) is yours again
+  note <task> "<status>" [--until <time>] --as <agent>
+                                        a delegate's status line, shown on its delegated items; an item
+                                        with none for delegate-stale minutes (default 30) is yours again.
+                                        --until (90m, 4h, 2d, or a date and time) holds the items it is
+                                        posted on until then, and delegate-stale counts from it. An item
+                                        that waits on something no delegate does (a parked task's resume,
+                                        your merge of its PR) never comes back to you for want of a status
   say <participant> --as <agent> "<text>" | --file F
                                         a delegate types a message into an idle session: Callboard starts
                                         it with [<agent>], marks it as the delegate's (not the developer's
@@ -4005,11 +4010,21 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'note': {
       // checkDelegated has confirmed the task and the delegation.
       const task = rest[0]!;
-      const text = rest.slice(1).join(' ').trim();
-      if (!text) die(`usage: note <task> "<status>" --as ${acting!.agent}`);
+      // --until is taken out by hand: the status's own words are left as written.
+      const words = rest.slice(1);
+      let until: string | null = null;
+      const at = words.findIndex((w) => w === '--until' || w.startsWith('--until='));
+      if (at >= 0) {
+        const value = words[at]!.startsWith('--until=') ? words[at]!.slice('--until='.length) : words[at + 1];
+        words.splice(at, words[at]!.startsWith('--until=') ? 1 : 2);
+        until = value === undefined ? null : parseUntil(value, nowMs());
+        if (!until) die(UNTIL_USAGE);
+      }
+      const text = words.join(' ').trim();
+      if (!text) die(`usage: note <task> "<status>" [--until <time>] --as ${acting!.agent}`);
       if (text.length > 300) die('a status line is at most 300 characters');
-      addNote(db, task, acting!.agent, text);
-      say(`${task}: status from ${acting!.agent} recorded; attention shows it on the items delegated to ${acting!.agent}`);
+      addNote(db, task, acting!.agent, text, until);
+      say(`${task}: status from ${acting!.agent} recorded${until ? `, good until ${clock(until)}` : ''}; attention shows it on the items delegated to ${acting!.agent}`);
       return;
     }
     case 'say': {

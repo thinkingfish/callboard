@@ -91,7 +91,7 @@ export type HoldWhy =
 interface TurnFields {
   /** Event that makes it this participant's turn; null while the author works unprompted. */
   trigger: string | null;
-  /** For catch-up: the commit the reviewer was handed, which the converged round covers. */
+  /** For catch-up: the commit the converged round covers (the one it names, else the one handed); its tip is where the catch-up goes. */
   reviewed?: string;
   /** catch-up: a converged round signed after the branch moved past the commit under review. */
   kind: 'first-review' | 're-review' | 'findings' | 'catch-up' | 'docs-return' | null;
@@ -125,6 +125,11 @@ export function isTurn(p: Prediction): p is Turn {
   return p.next === 'author' || p.next === 'reviewer' || p.next === 'worker';
 }
 
+/** The branch's tip when a round was signed: the tip it records beside a named commit, else its commit. */
+export function tipOf(r: Round): string {
+  return r.tip ?? r.commit;
+}
+
 function hold(why: HoldWhy, round: Round | null, reason: string): Prediction {
   return { next: 'waiting-on-yao', why, round, reason };
 }
@@ -147,9 +152,10 @@ export function signatureProblem(r: Round, author: Assigned | null, reviewer: As
  * have been handed to the reviewer since its own previous round. Candidates
  * are that round's tip if it asked for a catch-up, each author round after it
  * (unless it was an accepted convergence, after which only a submission
- * reopens review), and each submission. The bridge records the branch tip
- * when a round is signed, so a catch-up from this commit to the recorded tip
- * covers every commit nobody reviewed, whichever candidate was reviewed.
+ * reopens review), and each submission. A round that names no commit is
+ * stamped with the branch tip when it is signed, so a catch-up from this
+ * commit to that tip covers every commit nobody reviewed, whichever
+ * candidate was reviewed.
  */
 function handedCommit(rounds: Round[], submissions: SubmissionRef[], last: Round): string | null {
   const i = rounds.indexOf(last);
@@ -160,20 +166,29 @@ function handedCommit(rounds: Round[], submissions: SubmissionRef[], last: Round
   // Each candidate with its place in the history: a round at index k sits at
   // k; a submission made when m rounds existed sits just before index m.
   const cands: { at: number; commit: string }[] = [];
-  if (prev && prev.verdict === 'converged' && !prevAccepted) cands.push({ at: j, commit: prev.commit });
+  if (prev && prev.verdict === 'converged' && !prevAccepted) cands.push({ at: j, commit: tipOf(prev) });
   if (prev && !prevAccepted) {
     for (let k = j + 1; k < i; k++) if (rounds[k]!.role === 'author') cands.push({ at: k, commit: rounds[k]!.commit });
   }
   for (const s of submissions) if (s.roundsBefore > j && s.roundsBefore <= i) cands.push({ at: s.roundsBefore - 0.5, commit: s.commit });
   if (cands.length) return cands.reduce((a, b) => (b.at < a.at ? b : a)).commit;
-  return i > 0 ? rounds[i - 1]!.commit : null;
+  return i > 0 ? tipOf(rounds[i - 1]!) : null;
 }
 
-/** A converged verdict counts only if no commit after the handed one went unreviewed. */
+/**
+ * The commit a reviewer round reviewed: the one it names (--commit, bridge
+ * format 4), which it is taken at its word for; else the commit it was
+ * handed, since the bridge stamped it with the branch's tip.
+ */
+function reviewedCommit(rounds: Round[], submissions: SubmissionRef[], r: Round): string | null {
+  return r.tip !== undefined ? r.commit : handedCommit(rounds, submissions, r);
+}
+
+/** A converged verdict counts only if no commit after the reviewed one went unreviewed: the branch was still there when the round was signed. */
 function acceptedConvergence(rounds: Round[], submissions: SubmissionRef[], r: Round): boolean {
   if (r.role !== 'reviewer' || r.verdict !== 'converged') return false;
-  const handed = handedCommit(rounds, submissions, r);
-  return handed === null || handed === r.commit;
+  const reviewed = reviewedCommit(rounds, submissions, r);
+  return reviewed === null || reviewed === tipOf(r);
 }
 
 /** Reviewer rounds since the last accepted convergence: the rounds the cap counts. */
@@ -309,8 +324,9 @@ export function predict(input: PredictInput): Prediction {
       return hold('no-verdict', last, `reviewer round ${last.n} has no verdict field; Callboard cannot tell whether it is empty`);
     }
     if (last.verdict === 'converged') {
-      const handed = handedCommit(rounds, submissions, last);
-      if (handed && handed !== last.commit) {
+      const handed = reviewedCommit(rounds, submissions, last);
+      const tip = tipOf(last);
+      if (handed && handed !== tip) {
         if (!reviewer) return hold('missing-role', last, `reviewer round ${last.n} needs a follow-up review but no reviewer is assigned`);
         if (capped) return capped;
         return {
@@ -321,7 +337,7 @@ export function predict(input: PredictInput): Prediction {
           round: last,
           submission: null,
           reviewed: handed,
-          reason: `reviewer round ${last.n} converged on ${short(handed)}, but the branch was at ${short(last.commit)} when it was signed; the newer commits need review`,
+          reason: `reviewer round ${last.n} converged on ${short(handed)}, but the branch was at ${short(tip)} when it was signed; the newer commits need review`,
         };
       }
       const blocks = input.docs ?? [];

@@ -30,6 +30,8 @@ export interface TaskCtx {
   need?: NeedView | null;
   /** Set when a schedule queued the task: the schedule, the window the run covers, and its PR policy. */
   scheduled?: ScheduledCtx | null;
+  /** The review bridge's format in the task's repository; from 4 a reviewer round names the commit it reviewed (--commit). Absent, taken for an older one. */
+  bridge?: number;
 }
 
 /** The scheduled run's section, with the blank line before it, or ''. */
@@ -346,12 +348,18 @@ const AUTHOR_CHECK =
 const REVIEWER_CHECK =
   `Check the commit as the repository's agent instructions (AGENTS.md or CLAUDE.md) say. Where they keep a full check for convergence, run it on this exact commit before --verdict converged, unless this request shows a passing recorded check of it; a failure there is a finding.\n`;
 
-function reviewerSteps(t: TaskCtx, p: PartCtx): string {
+/** The bridge format from which a reviewer round names the commit it reviewed. */
+const NAMED_COMMIT_FORMAT = 4;
+
+/** commit: the commit the request asks the reviewer to review, which the round names where the bridge can stamp it. */
+function reviewerSteps(t: TaskCtx, p: PartCtx, commit: string): string {
+  const named = (t.bridge ?? 0) >= NAMED_COMMIT_FORMAT ? ` --commit ${commit}` : '';
   return (
     REVIEWER_CHECK +
     `Write exactly one round:\n` +
-    `  git review-note --as ${p.agentName} --role reviewer --branch ${t.branch} --verdict converged|findings -F <file>\n` +
+    `  git review-note --as ${p.agentName} --role reviewer --branch ${t.branch}${named} --verdict converged|findings -F <file>\n` +
     `Use --verdict converged only when the round has no findings and no open questions; otherwise use --verdict findings.\n` +
+    `If the branch moves while you review, sign your round as usual: Callboard then sends you the newer commits to review, so there is nothing to ask the developer.\n` +
     `Questions for the author go in the round under Open questions. ` +
     SIGNALS(t)
   );
@@ -370,7 +378,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
     `2. Review the changes since the merge base with ${t.base}, following the review-exchange skill.\n` +
-    `3. ${reviewerSteps(t, p)}`
+    `3. ${reviewerSteps(t, p, a.commit)}`
   );
 }
 
@@ -390,24 +398,27 @@ export function reReviewPrompt(
     `2. Read the unread rounds: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
     (a.priorRounds.length ? `   Your earlier findings are in round${a.priorRounds.length > 1 ? 's' : ''} ${a.priorRounds.join(', ')}.\n` : '') +
     `3. For each earlier finding, state whether it is resolved or still open, and why. Then review what changed.\n` +
-    `4. ${reviewerSteps(t, p)}`
+    `4. ${reviewerSteps(t, p, a.commit)}`
   );
 }
 
 export function catchUpPrompt(
   t: TaskCtx,
   p: PartCtx,
-  a: { id: number; round: number; reviewed: string; tip: string; check?: CheckStanding },
+  /** named: the round named the commit it reviewed (reviewed), and recorded the tip beside it; else the bridge stamped it with the tip. */
+  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
-    `Your round ${a.round} on ${t.branch} has verdict converged for commit ${a.reviewed}, but the branch was at ${a.tip} when you signed it, so the bridge recorded ${a.tip}. ` +
+    (a.named
+      ? `Your round ${a.round} on ${t.branch} has verdict converged for commit ${a.reviewed}, the commit it names, but the branch was at ${a.tip} when you signed it. `
+      : `Your round ${a.round} on ${t.branch} has verdict converged for commit ${a.reviewed}, but the branch was at ${a.tip} when you signed it, so the bridge recorded ${a.tip}. `) +
     `The commits in between have not been reviewed.\n` +
     reviewCheckLine(t, a.tip, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.tip}\n` +
     `2. Review what changed since the commit you reviewed: git log --oneline ${a.reviewed}..${a.tip} and git diff ${a.reviewed} ${a.tip}\n` +
-    `3. ${reviewerSteps(t, p)}`
+    `3. ${reviewerSteps(t, p, a.tip)}`
   );
 }
 

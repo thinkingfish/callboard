@@ -60,14 +60,15 @@ function frozen(input: PredictInput): PredictInput {
 /**
  * parseFeedback of the thread as the bridge prints it, cached: many
  * sequences share one thread. The model derives every header field and the
- * body of a round from its role, verdict, and commit, so those make the key.
+ * body of a round from its role, verdict, commit, and the tip a named round
+ * records, so those make the key.
  */
 const parsed = new Map<string, Round[]>();
 const parsedOf = new WeakMap<readonly Round[], Round[]>();
 function readBack(rounds: readonly Round[]): Round[] {
   let r = parsedOf.get(rounds);
   if (r) return r;
-  const key = rounds.map((x) => `${x.role}/${x.verdict}/${x.commit.slice(0, 2)}`).join(' ');
+  const key = rounds.map((x) => `${x.role}/${x.verdict}/${x.commit.slice(0, 2)}/${x.tip?.slice(0, 2) ?? ''}`).join(' ');
   r = parsed.get(key);
   if (!r) {
     r = parseFeedback(feedbackText(rounds));
@@ -109,6 +110,9 @@ const PAUSES = new Set<Ev['kind']>(['ask', 'answer', 'typed', 'release']);
  * Commits only move forward in the model, so "every one equals the tip"
  * is "the earliest equals the tip".
  */
+/** Where the branch was when a round was signed. */
+const tipAt = (r: { commit: string; tip?: string }) => r.tip ?? r.commit;
+
 function reviewState(input: PredictInput): { accepted: Set<number>; unconverged: number } {
   const rounds = input.rounds;
   const subs = input.submissions ?? [];
@@ -119,12 +123,14 @@ function reviewState(input: PredictInput): { accepted: Set<number>; unconverged:
     if (r.role !== 'reviewer') return;
     const prevAccepted = prev >= 0 && accepted.has(rounds[prev]!.n);
     const handed: string[] = subs.filter((s) => s.roundsBefore > prev && s.roundsBefore <= i).map((s) => s.commit);
+    // A catch-up hands the tip its round was signed at.
     if (prev >= 0 && !prevAccepted) {
-      if (rounds[prev]!.verdict === 'converged') handed.push(rounds[prev]!.commit);
+      if (rounds[prev]!.verdict === 'converged') handed.push(tipAt(rounds[prev]!));
       for (const a of rounds.slice(prev + 1, i)) if (a.role === 'author') handed.push(a.commit);
     }
-    if (!handed.length && i > 0) handed.push(rounds[i - 1]!.commit);
-    const ok = r.verdict === 'converged' && handed.every((c) => c === r.commit);
+    if (!handed.length && i > 0) handed.push(tipAt(rounds[i - 1]!));
+    // A round that names the commit it reviewed is taken at its word: it covers the branch if the tip had not moved past it.
+    const ok = r.verdict === 'converged' && (r.tip !== undefined ? r.commit === r.tip : handed.every((c) => c === r.commit));
     if (ok) accepted.add(r.n);
     unconverged = ok ? 0 : unconverged + 1;
     prev = i;
@@ -222,8 +228,8 @@ export const PROPERTIES: readonly Property[] = [
       if (review.unconverged >= (input.cap ?? DEFAULT_MAX_ROUNDS)) {
         return p.next === 'waiting-on-yao' && p.why === 'round-cap' ? null : `a catch-up is due at the cap, but the prediction is ${describe(p)}`;
       }
-      if (p.next === 'reviewer' && p.kind === 'catch-up' && p.round === last && p.reviewed && p.reviewed !== last.commit) return null;
-      return `round ${last.n} was signed at ${last.commit.slice(0, 4)} past a commit handed to the reviewer, but the prediction is ${describe(p)}: ${p.reason}`;
+      if (p.next === 'reviewer' && p.kind === 'catch-up' && p.round === last && p.reviewed && p.reviewed !== tipAt(last)) return null;
+      return `round ${last.n} was signed at ${tipAt(last).slice(0, 4)} past a commit handed to the reviewer, but the prediction is ${describe(p)}: ${p.reason}`;
     },
   },
   {

@@ -90,6 +90,8 @@ export interface NoteRow {
   agent: string;
   text: string;
   at: string;
+  /** note --until: the items it was posted on are held until then. */
+  good_until: string | null;
 }
 
 /** Where a delegation applies: a workspace, an initiative, or a repository within one workspace. */
@@ -174,7 +176,7 @@ export function delegationsText(db: DB, client?: string): string {
     groups.set(k, [...(groups.get(k) ?? []), d]);
   }
   const out = [...groups.values()].map((g) => `${g[0]!.agent}  ${scopeLabel(g[0]!)}: ${g.map((d) => d.kind).join(', ')} (since ${g.map((d) => d.set_at).sort()[0]})`);
-  out.push(`A delegated item that has no status update for ${staleAfterMinutes(db)} min is listed as yours again (callboard config set delegate-stale <minutes>).`);
+  out.push(`A delegated item that has no status update for ${staleAfterMinutes(db)} min is listed as yours again (callboard config set delegate-stale <minutes>), unless it waits on something else, such as a resume or your merge.`);
   return out.join('\n');
 }
 
@@ -210,8 +212,24 @@ export function delegatesOf(db: DB, taskId: string): { agent: string; kinds: Del
 
 // ---------------------------------------------------------------- notes and claims
 
-export function addNote(db: DB, taskId: string, agent: string, text: string): void {
-  run(db, 'INSERT INTO delegate_notes (task_id, agent, text, at) VALUES (?, ?, ?, ?)', taskId, agent, text, now());
+export function addNote(db: DB, taskId: string, agent: string, text: string, until: string | null = null): void {
+  run(db, 'INSERT INTO delegate_notes (task_id, agent, text, at, good_until) VALUES (?, ?, ?, ?, ?)', taskId, agent, text, now(), until);
+}
+
+export const UNTIL_USAGE = '--until takes a time ahead: how long from now (90m, 4h, 2d) or a date and time (2026-12-07T09:00)';
+
+/**
+ * A status's horizon as the delegate writes it (note --until): how long
+ * from now (90m, 4h, 2d, 1w), or a date and time, which must be ahead. A
+ * bare date is the start of that day, local time. Null when it is neither.
+ */
+export function parseUntil(s: string, nowAt: number): string | null {
+  const rel = /^(\d+(?:\.\d+)?)(m|h|d|w)$/.exec(s);
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  const ms = rel ? nowAt + Number(rel[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }[rel[2] as 'm' | 'h' | 'd' | 'w']
+    : day ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])).getTime()
+    : /^\d{4}-\d{2}-\d{2}T/.test(s) ? Date.parse(s) : NaN;
+  return Number.isFinite(ms) && ms > nowAt ? new Date(ms).toISOString() : null;
 }
 
 export function latestNote(db: DB, taskId: string, agent?: string): NoteRow | null {
@@ -257,6 +275,10 @@ export interface Delegated {
   noteAt: string | null;
   /** Minutes since the latest status update, or since the item was delegated. */
   quietMin: number;
+  /** What the item waits on, when its next step is no delegate's (AttentionItem.waitsOn): it never goes stale then. */
+  waits: string | null;
+  /** The latest status's horizon (note --until), when it holds this item: delegate-stale counts from it. */
+  until: string | null;
   /** No update for longer than delegate-stale: the item is the developer's again. */
   stale: boolean;
   /** Minutes until the item comes back to the developer as stale; 0 once stale. */
@@ -399,13 +421,17 @@ export function markDelegated(db: DB, items: AttentionItem[]): void {
       i.takenBack = { agent: d.agent, at: took.at };
       continue;
     }
-    const since = [note?.at, i.at, d.set_at].filter((x): x is string => !!x).sort().at(-1)!;
+    // Quiet since the latest of the delegate's note, the event that raised the item (or the end of its wait on the developer), and the delegation.
+    const since = [note?.at, i.at, i.waitEnded, d.set_at].filter((x): x is string => !!x).sort().at(-1)!;
     const quietMs = nowMs() - Date.parse(since);
-    const leftMs = limit * 60_000 - quietMs;
+    // A note's horizon holds the items it was posted on, not one raised after it: that is news the note did not answer.
+    const until = note?.good_until && (!i.at || i.at <= note.at) ? note.good_until : null;
+    const waits = i.waitsOn ?? null;
+    const leftMs = waits ? limit * 60_000 : limit * 60_000 - (nowMs() - Math.max(Date.parse(since), until ? Date.parse(until) : 0));
     i.delegated = {
       agent: d.agent, kind: d.kind, note: note?.text ?? null, noteAt: note?.at ?? null,
-      quietMin: Math.max(0, Math.floor(quietMs / 60_000)), stale: leftMs < 0,
-      leftMin: Math.max(0, Math.ceil(leftMs / 60_000)), near: leftMs >= 0 && leftMs <= nearStaleMinutes(limit) * 60_000,
+      quietMin: Math.max(0, Math.floor(quietMs / 60_000)), waits, until, stale: leftMs < 0,
+      leftMin: Math.max(0, Math.ceil(leftMs / 60_000)), near: !waits && leftMs >= 0 && leftMs <= nearStaleMinutes(limit) * 60_000,
       command: delegateCommand(db, i, d.agent),
     };
   }

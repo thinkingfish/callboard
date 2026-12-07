@@ -329,7 +329,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
-      <tr><td><span class="vk" data-view="delegated">:6</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none (also :del). The tab's title counts them, and the waiting sessions below, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
+      <tr><td><span class="vk" data-view="delegated">:6</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none, or what it waits on when that is something no delegate does, such as a parked task's resume or your merge, which never comes back to you for want of a status (also :del). The tab's title counts them, and the waiting sessions below, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
       <tr><td><span class="vk" data-view="health">:7</span> :health</td><td>The console itself: since when it runs and which Callboard, and whether this page came from it (after the console restarts with another, a banner says to reload); the actions you did here, newest first, each with when the console received it, when its command started and ended, how it ended, and what it waited on (an action sent before it on the same item, or the tick lock and who holds it); the requests it serves and the times something held it up so it answered nothing; and the watcher's last pass and the tick lock's holder. It reads again every 2 s while open.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
@@ -975,14 +975,16 @@ function heldPane(i) {
   const t = task(i.task);
   return {
     key: `del:${i.key}`, kind: 'item', item: i, title: `[${i.kind}] ${i.task}`, sub: i.task === '-' ? undefined : nameOf(i.task) || i.name || '',
-    tag: `${d.agent} · back to you in ${d.leftMin} min`,
+    tag: d.waits ? `${d.agent} · waits on ${d.waits}` : `${d.agent} · back to you in ${d.leftMin} min`,
     tone: d.near ? 'hold' : '',
     body: () => [
       row('kind', `[${i.kind}]`, 'dim'),
       taskRow(i.task, i.name),
       row('delegate', d.agent),
-      row('status', d.note ? [d.note, h('span', { class: 'dim' }, ` · ${i.notes[0] ? i.notes[0].ago : ''}`)] : `${d.agent} has posted no status yet`, d.note ? '' : 'dim'),
-      row('returns', `in ${d.leftMin} min, unless ${d.agent} posts a status${d.near ? ' (soon)' : ''}`, d.near ? 'hold' : 'dim'),
+      row('status', d.note ? [d.note, h('span', { class: 'dim' }, ` · ${i.notes[0] ? i.notes[0].ago : ''}${d.until ? ` · good until ${clock(d.until)}` : ''}`)] : `${d.agent} has posted no status yet`, d.note ? '' : 'dim'),
+      d.waits
+        ? row('waits on', `${d.waits}, so it stays with ${d.agent} without a status`, 'dim')
+        : row('returns', `in ${d.leftMin} min, unless ${d.agent} posts a status${d.near ? ' (soon)' : ''}`, d.near ? 'hold' : 'dim'),
       sep(),
       h('div', { class: 'v' }, i.text),
       sep(),

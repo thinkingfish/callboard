@@ -181,7 +181,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   <h2>The exchange Callboard relays</h2>
   <p>The review-exchange skill pairs an <b>author</b> agent with a <b>reviewer</b> agent on one branch. Each writes numbered rounds with <code>git review-note</code> into <code>.git/review-feedback/threads/&lt;branch&gt;/</code>. The reviewer lists findings, the author answers each one, and the exchange ends when a reviewer round has no findings and no open questions.</p>
   <p>Without Callboard, the developer reads every round and pastes a prompt into the other agent's terminal. Callboard removes that relay. A <b>task</b> is one branch and its thread; an <b>initiative</b> groups tasks for one <b>workspace</b>, whose accounts every session in it must use.</p>
-  <p>Callboard depends on bridge format 3, which adds one header field: a reviewer passes <code>--verdict converged</code> or <code>--verdict findings</code>, and the bridge writes <code>verdict:</code> into the round header. Format 3 merged upstream in iopsystems/skills-mcp#96.</p>
+  <p>Callboard depends on bridge format 3, which adds one header field: a reviewer passes <code>--verdict converged</code> or <code>--verdict findings</code>, and the bridge writes <code>verdict:</code> into the round header. Format 3 merged upstream in iopsystems/skills-mcp#96. Format 4, which Callboard installs now, adds <code>--commit &lt;rev&gt;</code>: a reviewer names the commit it reviewed, and the bridge stamps the round with it and records the branch tip beside it.</p>
 </section>
 
 <section id="parts">
