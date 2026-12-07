@@ -13,6 +13,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { tempDir } from './helpers.ts';
+import { createServer } from 'node:net';
+import { keyringStatus } from '../src/lanes.ts';
 
 test('within: a path is within itself and its parents, never a sibling with a longer name', () => {
   assert.ok(within('/a/b', '/a/b'));
@@ -176,6 +178,20 @@ test('a briefing in a lane says what the lane allows; outside one it says nothin
   assert.match(inLane, /ask the developer with callboard ask --task c\.1/);
 });
 
+/** Whether a process ends within ms: the shell signals the proxy and exits without waiting for it. */
+function goneWithin(pid: number, ms: number): boolean {
+  const end = Date.now() + ms;
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+    if (Date.now() > end) return false;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+}
+
 test("a lane that needs the keyring starts a D-Bus proxy that passes only the secret service, waits for its socket, and ends it with the session", (t) => {
   const keyring = { proxy: '/usr/bin/xdg-dbus-proxy', socket: '/var/tmp/s/tmp/callboard-keyring.bus', bus: 'unix:path=/run/user/1000/bus' };
   const argv = laneArgv('/usr/bin/bwrap', '/var/tmp/s/bwrap.args', ['agy', '-i', 'x'], keyring);
@@ -195,14 +211,13 @@ test("a lane that needs the keyring starts a D-Bus proxy that passes only the se
   const lines = readFileSync(log, 'utf8').trim().split('\n');
   // In its socket's directory, given the socket's bare name, which keeps the socket's address short.
   assert.deepEqual(lines, [`proxy unix:path=/nowhere bus --filter --talk=org.freedesktop.secrets in ${dir}`, 'socket ready', 'bwrap --args 3 -- agy -i x']);
-  const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'));
-  assert.throws(() => process.kill(pid, 0), 'the proxy is gone with the session');
+  assert.ok(goneWithin(Number(readFileSync(join(dir, 'pid'), 'utf8')), 5000), 'the proxy is gone with the session');
   // A proxy that never makes its socket: the session does not start, and the pane says why.
   writeFileSync(proxy, `#!/bin/sh\necho $$ > ${join(dir, 'pid2')}\nexec sleep 30\n`, { mode: 0o755 });
   const r2 = spawnSync(argv[0]!, [argv[1]!, argv[2]!, bwrap, join(dir, 'args'), proxy, join(dir, 'bus2'), 'unix:path=/nowhere', 'agy'], { encoding: 'utf8', timeout: 20_000 });
   assert.notEqual(r2.status, 0);
   assert.match(r2.stderr, /the keyring proxy .* did not start/);
-  assert.throws(() => process.kill(Number(readFileSync(join(dir, 'pid2'), 'utf8')), 0), 'the proxy that made no socket is ended');
+  assert.ok(goneWithin(Number(readFileSync(join(dir, 'pid2'), 'utf8')), 5000), 'the proxy that made no socket is ended');
 });
 
 const realProxy = spawnSync('sh', ['-c', 'command -v xdg-dbus-proxy'], { encoding: 'utf8' }).stdout.trim();
@@ -221,4 +236,47 @@ test("the keyring proxy makes its socket in a lane's scratch whose path is longe
   const r = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8', timeout: 20_000 });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(ready), 'the socket was there when the lane started');
+});
+
+test("the keyring's session bus is read as D-Bus reads an address: escaped, a list tried in order, and reached only where something listens", async (t) => {
+  const dir = tempDir(t);
+  const proxy = join(dir, 'xdg-dbus-proxy');
+  writeFileSync(proxy, '#!/bin/sh\n', { mode: 0o755 });
+  // A bus that listens, at a name D-Bus escapes (a space is %20 in an address).
+  const live = join(dir, 'live bus');
+  const server = createServer((c) => c.destroy());
+  await new Promise<void>((done) => server.listen(live, done));
+  const abstract = `cb-test-bus-${process.pid}-${Date.now()}`;
+  const abs = createServer((c) => c.destroy());
+  await new Promise<void>((done) => abs.listen(`\0${abstract}`, done));
+  t.after(() => {
+    server.close();
+    abs.close();
+  });
+  // A socket file left behind by a bus that is gone: nothing listens on it.
+  const stale = join(dir, 'stale-bus');
+  spawnSync(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(stale)}, () => process.kill(process.pid, 'SIGKILL'))`]);
+  assert.ok(existsSync(stale), 'the stale socket file is there');
+  const status = (address: string) => {
+    const saved = { ...process.env };
+    try {
+      process.env['CALLBOARD_DBUS_PROXY'] = proxy;
+      process.env['DBUS_SESSION_BUS_ADDRESS'] = address;
+      return keyringStatus();
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+  };
+  const escaped = `unix:path=${join(dir, 'live%20bus')}`;
+  assert.deepEqual(status(escaped), { proxy, bus: escaped });
+  // The first address that answers is the one the proxy is given.
+  assert.deepEqual(status(`unix:path=${join(dir, 'missing')};${escaped},guid=0123`), { proxy, bus: `${escaped},guid=0123` });
+  assert.deepEqual(status(`unix:abstract=${abstract}`), { proxy, bus: `unix:abstract=${abstract}` });
+  // None answers: refused, naming what each address gave.
+  const refused = status(`unix:path=${stale};unix:path=${join(dir, 'missing')}`);
+  assert.ok('problem' in refused, JSON.stringify(refused));
+  assert.equal(refused.problem, `the D-Bus session bus that DBUS_SESSION_BUS_ADDRESS names is not there (nothing listens at ${stale}; no socket at ${join(dir, 'missing')}), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it`);
+  // An address of another transport is the proxy's to reach, as Callboard cannot try it.
+  assert.deepEqual(status('tcp:host=localhost,port=1'), { proxy, bus: 'tcp:host=localhost,port=1' });
 });

@@ -215,10 +215,16 @@ the narrowing. Whether to build it, to accept the risk as it stands, or
 to take the keyring step above is the developer's decision.
 
 **Refusals.** No bubblewrap, no `xdg-dbus-proxy`, or no session bus
-(an address whose socket path is not a socket counts as none, since the
-proxy makes its own socket before it ever reaches the bus; an abstract
-socket address cannot be checked, and a socket file no daemon listens on
-passes):
+that answers. The proxy makes its own socket before it ever reaches the
+bus, so a dead bus would otherwise show only inside the session, as a
+login agy cannot find. Callboard reads `DBUS_SESSION_BUS_ADDRESS` as D-Bus
+does: a `;` list tried in order, its values `%`-escaped, `unix:path=` and
+`unix:abstract=` alike. It connects to each socket in a child process and
+gives the proxy the first address that answers. An address of another
+transport is passed on untried. Review round 3 found the first version of
+this check read the address as a bare path: it refused a live bus whose
+name needed escaping, or that came second in a list, and it passed a
+socket file nothing listened on.
 the launch is refused with "agy runs only in a lane of its own, with its
 permission checks off, but <problem>. Fix that, or run the advisor on
 another harness: callboard pref set --workspace <w> advisor.harness

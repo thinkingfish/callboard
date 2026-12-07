@@ -19,7 +19,7 @@ import { valueOf } from './core/prefs.ts';
 import { callboardBin, callboardHome, expandHome } from './paths.ts';
 import { insideTestRoot, testClock } from './clock.ts';
 import {
-  type Bind, type BindMode, type BindSource, bwrapArgs, bwrapOptions, credentialsNote, KEYRING_SOCKET, type KeyringProxy, LANE_ARGS_FILE, LANE_ENV, laneArgsText, laneArgv, laneDirName, laneRefusal,
+  type Bind, type BindMode, type BindSource, busAddresses, bwrapArgs, bwrapOptions, credentialsNote, KEYRING_SOCKET, type KeyringProxy, LANE_ARGS_FILE, LANE_ENV, laneArgsText, laneArgv, laneDirName, laneRefusal,
   normalizeBinds, parseLaneEnv, parseLanePaths, SCRATCH_DIRS, within,
 } from './core/lanes.ts';
 
@@ -208,24 +208,30 @@ export function bwrapStatus(): { path: string } | { problem: string } {
   return r;
 }
 
-function isSocket(p: string): boolean {
-  try {
-    return statSync(p).isSocket();
-  } catch {
-    return false;
-  }
+/** How each socket answers a connection: ok, or the error (ENOENT, ECONNREFUSED, timeout), tried in a child, as a connection cannot be made synchronously. */
+function probeSockets(sockets: string[]): string[] {
+  const script = `const net = require('net');
+(async () => { for (const p of JSON.parse(process.argv[1])) console.log(await new Promise((done) => {
+  const s = net.connect(p); const t = setTimeout(() => { s.destroy(); done('timeout'); }, 2000);
+  s.on('connect', () => { clearTimeout(t); s.destroy(); done('ok'); }); s.on('error', (e) => { clearTimeout(t); done(e.code || 'error'); });
+})); })();`;
+  const r = spawnSync(process.execPath, ['-e', script, JSON.stringify(sockets)], { encoding: 'utf8', timeout: 5000 + 2500 * sockets.length });
+  const lines = (r.stdout ?? '').split('\n');
+  return sockets.map((_, i) => lines[i] || 'error');
 }
 
 /**
  * What a lane needs to reach the keyring (a harness whose login is there,
  * agy): xdg-dbus-proxy, found at run time (CALLBOARD_DBUS_PROXY names
  * another), and the session bus, from DBUS_SESSION_BUS_ADDRESS or
- * $XDG_RUNTIME_DIR/bus, whose socket must be there: the proxy makes its own
- * socket before it reaches the bus, which it does only when the harness
- * first asks, so a missing bus would otherwise show only inside the
- * session, as a login agy cannot find.
+ * $XDG_RUNTIME_DIR/bus. The proxy makes its own socket before it reaches
+ * the bus, which it does only when the harness first asks, so a bus that
+ * does not answer would show only inside the session, as a login agy
+ * cannot find. So the address is read as D-Bus reads it (a list, tried in
+ * order, its values %-escaped), and the proxy is given the first address
+ * whose socket answers; one of another transport, which Callboard cannot
+ * try, is the proxy's to reach.
  */
-
 export function keyringStatus(): { proxy: string; bus: string } | { problem: string } {
   const named = process.env['CALLBOARD_DBUS_PROXY'];
   const proxy = named || onPath('xdg-dbus-proxy');
@@ -233,18 +239,23 @@ export function keyringStatus(): { proxy: string; bus: string } | { problem: str
     return { problem: `xdg-dbus-proxy is not installed${named ? ` (CALLBOARD_DBUS_PROXY names ${named}, which does not exist)` : ' (none on PATH)'}, and agy reaches its login in your keyring only through it; install it (on Ubuntu: sudo apt install xdg-dbus-proxy)` };
   }
   const given = process.env['DBUS_SESSION_BUS_ADDRESS'];
-  if (given) {
-    // A bus on a socket path is checked: the proxy makes its own socket before it connects, so a stale address would let the lane start with no login. An abstract socket cannot be checked here.
-    const path = /(?:^|;)unix:(?:[^;]*,)?path=([^,;]+)/.exec(given)?.[1];
-    if (path && !isSocket(path)) {
-      return { problem: `the D-Bus session bus that DBUS_SESSION_BUS_ADDRESS names is not there (no socket at ${path}), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it` };
-    }
-    return { proxy, bus: given };
-  }
   const runtime = process.env['XDG_RUNTIME_DIR'] || `/run/user/${process.getuid?.() ?? 0}`;
-  const socket = join(runtime, 'bus');
-  if (isSocket(socket)) return { proxy, bus: `unix:path=${socket}` };
-  return { problem: `no D-Bus session bus was found (DBUS_SESSION_BUS_ADDRESS is unset and ${socket} does not exist), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it` };
+  // A value in an address escapes every byte but a few, as D-Bus's own clients do.
+  const escape = (v: string) => [...Buffer.from(v)].map((b) => (/[-0-9A-Za-z_/.*]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `%${b.toString(16).padStart(2, '0')}`)).join('');
+  const candidates = given ? busAddresses(given) : [{ address: `unix:path=${escape(join(runtime, 'bus'))}`, socket: join(runtime, 'bus') }];
+  const sockets = candidates.flatMap((c) => (c.socket === null ? [] : [c.socket]));
+  const probed = sockets.length ? probeSockets(sockets) : [];
+  const answers = new Map(sockets.map((p, i) => [p, probed[i]!]));
+  const why: string[] = [];
+  for (const c of candidates) {
+    if (c.socket === null) return { proxy, bus: c.address };
+    const a = answers.get(c.socket)!;
+    if (a === 'ok') return { proxy, bus: c.address };
+    const shown = c.socket.startsWith('\0') ? `abstract ${c.socket.slice(1)}` : c.socket;
+    why.push(a === 'ENOENT' || a === 'ENOTSOCK' ? `no socket at ${shown}` : a === 'ECONNREFUSED' ? `nothing listens at ${shown}` : `${shown} did not answer (${a})`);
+  }
+  if (!given) return { problem: `no D-Bus session bus was found (DBUS_SESSION_BUS_ADDRESS is unset, and ${why.join('; ')}), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it` };
+  return { problem: `the D-Bus session bus that DBUS_SESSION_BUS_ADDRESS names is not there (${why.join('; ') || 'it names no address'}), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it` };
 }
 
 // ---------------------------------------------------------------- what a lane binds

@@ -67,6 +67,27 @@ export const LANE_KEYRING_SHELL = 'f=$1; p=$2; s=$3; b=$4; shift 4; rm -f "$s"; 
   + 'if [ ! -S "$s" ]; then kill $k 2>/dev/null; echo "callboard: the keyring proxy ($p) did not start (it exited, or made no socket within 10s), so the harness cannot read its login; the lane did not start" >&2; exit 1; fi; '
   + 'env -i TERM="${TERM:-xterm-256color}" "$0" --args 3 -- "$@" 3<"$f"; r=$?; kill $k 2>/dev/null; exit $r';
 
+/**
+ * The addresses a D-Bus address names, in the order a client tries them
+ * (a list is separated by ;), each with the socket it reaches: a unix:
+ * path= or abstract= value, its %-escapes decoded (an abstract name with
+ * the NUL Linux gives it), or null for a transport Callboard cannot try.
+ */
+export function busAddresses(address: string): { address: string; socket: string | null }[] {
+  const out: { address: string; socket: string | null }[] = [];
+  for (const one of address.split(';')) {
+    if (!one) continue;
+    const colon = one.indexOf(':');
+    const transport = colon < 0 ? '' : one.slice(0, colon);
+    const keys = new Map(one.slice(colon + 1).split(',').map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)] as const));
+    const decode = (v: string) => Buffer.from(v.replace(/%([0-9a-fA-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))), 'latin1').toString('utf8');
+    const path = keys.get('path');
+    const abstract = keys.get('abstract');
+    out.push({ address: one, socket: transport !== 'unix' ? null : path !== undefined ? decode(path) : abstract !== undefined ? `\0${decode(abstract)}` : null });
+  }
+  return out;
+}
+
 /** Where a lane's keyring proxy socket is inside it: in its own /tmp, so it needs no bind of its own. */
 export const KEYRING_SOCKET = '/tmp/callboard-keyring.bus';
 
