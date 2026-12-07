@@ -237,12 +237,11 @@ test("a task's switches reach the launch: Claude's flag settings turn each skill
   assert.ok(!buildLaunch({ ...spec, harness: 'codex', profile: '/p/codex' }).argv.some((a) => a.startsWith('skills.config')));
 });
 
-test("a Codex launch with a skill off disables it on each skills server its profile defines, keeping what the profile disables", (t) => {
-  const profile = tempDir(t);
-  writeFileSync(join(profile, 'config.toml'), '[mcp_servers.skills]\ncommand = "/bin/skills-mcp"\ndisabled_tools = ["profile-off"]\n');
+test("a Codex launch with a skill off disables it on each skills server Codex reported, keeping the tools Codex already disables there", () => {
   const cmd = buildLaunch({
-    launchId: 16, participantId: 't.1.reviewer', taskId: 't.1', harness: 'codex', model: '', permissionMode: '', worktree: '/w', repoRoot: '/r', profile, sessionId: null,
+    launchId: 16, participantId: 't.1.reviewer', taskId: 't.1', harness: 'codex', model: '', permissionMode: '', worktree: '/w', repoRoot: '/r', profile: '/p/codex', sessionId: null,
     briefing: 'brief', briefingFile: null, callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t', switches: { skills: ['technical-prose'], plugins: [] },
+    codexServers: [{ name: 'skills', disabled: ['profile-off'] }],
   });
   assert.ok(cmd.argv.includes('mcp_servers.skills.disabled_tools=["profile-off","technical-prose"]'), cmd.argv.join(' '));
 });

@@ -102,9 +102,15 @@ scratch directories, with every switch on the command line
   permissions, so criterion 5 holds. Existing allow rules stay beside it.
 - A kebab-case skill name is also turned off as a skills server's tool:
   for Claude a `mcp__*__<skill>` deny rule; for Codex, `disabled_tools` on
-  each `[mcp_servers.<name>]` whose name says skill in the profile's
-  `config.toml`, merged with the profile's own list so no tool it disables
-  comes back on. A server only a quoted name reaches is not covered.
+  each MCP server whose name says skill, merged with the list Codex
+  already applies there, so no tool it disables comes back on. Callboard
+  asks Codex for that list (`mcp list`/`mcp get --json`, under the
+  session's profile, in its worktree, with the repository trusted as the
+  launch trusts it) rather than parsing TOML: review round 3 found the
+  first parser dropped a single-quoted list, missed a trusted project's
+  layer, and skipped a quoted `[mcp_servers."skills"]` header. A server
+  whose name `-c` cannot address, or no answer from Codex, refuses the
+  launch, and `plan` shows it blocked.
 - The switches are read, and checked against the harness, in the
   transaction that records the launch, and `task skills-off|plugins-off`
   checks and writes in one transaction too. Review round 1 (finding 1)

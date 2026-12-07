@@ -1,14 +1,15 @@
 // How each harness is launched under a profile and how Callboard confirms,
 // from evidence the harness itself produced, which session and profile it is.
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LaunchCommand, Pace } from './types.ts';
 import { TEST_CLOCK, testClock } from '../clock.ts';
 import { briefingFilePrompt } from '../core/prompts.ts';
-import { type Switches, claudeSwitchSettings, codexSkillServers, codexSwitchArgs } from '../core/switches.ts';
+import { type CodexSkillServer, type Switches, claudeSwitchSettings, codexSwitchArgs } from '../core/switches.ts';
 import { inside } from '../paths.ts';
+import { execFileSync } from '../spawn.ts';
 import { TMUX_SERVER_ENV } from './tmux.ts';
 
 export type HarnessName = 'claude' | 'codex' | 'fake';
@@ -68,6 +69,8 @@ export interface LaunchSpec {
   readableDirs?: string[];
   /** The skills and plugins the task turns off for its sessions (src/core/switches.ts); none when absent. */
   switches?: Switches;
+  /** Codex's skills servers, as askCodexSkillServers reported them, where a skill off is one a server serves. */
+  codexServers?: CodexSkillServer[];
 }
 
 /** Environment variables that must never leak from the launching shell. */
@@ -202,7 +205,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
       '-c', `notify=${JSON.stringify(hook('codex'))}`,
       '--add-dir', spool,
       ...(spec.writableDirs ?? []).flatMap((d) => ['--add-dir', resolve(d)]),
-      ...(spec.switches?.skills.length ? codexSwitchArgs(spec.switches, codexSkillServers(profileConfig(spec.profile))) : []),
+      ...(spec.switches ? codexSwitchArgs(spec.switches, spec.codexServers ?? []) : []),
     ];
     if (spec.model) argv.push('-m', spec.model);
     if (spec.lane) argv.push(...codexInLane(spec.permissionMode));
@@ -221,12 +224,27 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
   return { argv, env, unset, cwd: spec.worktree, pace: FAKE_PACE };
 }
 
-/** A Codex profile's config.toml, or '' when it has none to read. */
-function profileConfig(profile: string): string {
+/**
+ * Codex's skills servers for a session, and the tools it already disables on
+ * each, as Codex itself reads them: under the session's profile, from its
+ * working directory, with the repository trusted as the launch trusts it, so
+ * a trusted project's config.toml counts too. A server counts when its name
+ * says skill, as the usage attribution counts it (skillOfMcp). A
+ * { problem } when Codex did not answer.
+ */
+export function askCodexSkillServers(profile: string, repoRoot: string, cwd: string): CodexSkillServer[] | { problem: string } {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of SCRUB) delete env[k];
+  Object.assign(env, profileSelection('codex', profile).env);
+  const codex = (args: string[]): unknown => JSON.parse(execFileSync('codex', ['-c', `projects={${JSON.stringify(repoRoot)}={trust_level="trusted"}}`, 'mcp', ...args, '--json'], {
+    cwd: existsSync(cwd) ? cwd : repoRoot, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000,
+  }) as string);
   try {
-    return readFileSync(join(profile, 'config.toml'), 'utf8');
-  } catch {
-    return '';
+    const names = (codex(['list']) as { name: string }[]).map((x) => x.name).filter((n) => /skill/i.test(n));
+    return names.map((name) => ({ name, disabled: (codex(['get', name]) as { disabled_tools?: string[] | null }).disabled_tools ?? [] }));
+  } catch (e) {
+    const err = e as { stderr?: string; message: string };
+    return { problem: (err.stderr?.trim() || err.message).split('\n')[0]! };
   }
 }
 

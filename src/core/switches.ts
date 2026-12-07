@@ -57,38 +57,42 @@ function serverTool(skill: string): boolean {
   return skillOfMcp('skill', skill) !== null;
 }
 
-/** A skills server in a Codex profile, and the tools its config.toml already disables. */
+/** A Codex skills server, and the tools Codex already disables on it for the session, as Codex reports them across its config layers. */
 export interface CodexSkillServer {
   name: string;
   disabled: string[];
 }
 
+/** Whether a Codex launch must ask Codex for its skills servers: a skill off is one a server would serve. */
+export function needsCodexServers(s: Switches): boolean {
+  return s.skills.some(serverTool);
+}
+
+/** Whether Codex's -c can name an MCP server: a TOML bare key (a quoted one fails to load, codex-cli 0.173.0). */
+function bareKey(name: string): boolean {
+  return /^[A-Za-z0-9_-]+$/.test(name);
+}
+
 /**
- * The skills servers a Codex profile's config.toml defines: an
- * [mcp_servers.<name>] table whose name says skill, as Callboard counts a
- * server's tools as skills (skillOfMcp). Only a bare name: codex-cli 0.173.0
- * cannot address a quoted one with -c.
+ * Why a Codex session cannot start with the skills off on its skills
+ * servers, or null: a skills server whose name -c cannot name, or no
+ * answer from Codex. Either would leave a skill reported off callable.
  */
-export function codexSkillServers(toml: string): CodexSkillServer[] {
-  const out: CodexSkillServer[] = [];
-  const lines = toml.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const m = /^\s*\[mcp_servers\.([A-Za-z0-9_-]+)\]\s*(?:#.*)?$/.exec(lines[i]!);
-    if (!m || !/skill/i.test(m[1]!)) continue;
-    let end = i + 1;
-    while (end < lines.length && !/^\s*\[/.test(lines[end]!)) end++;
-    const body = lines.slice(i + 1, end).join('\n');
-    const list = /^\s*disabled_tools\s*=\s*\[([^\]]*)\]/m.exec(body)?.[1] ?? '';
-    out.push({ name: m[1]!, disabled: [...list.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]!) });
-  }
-  return out;
+export function codexServersProblem(s: Switches, servers: CodexSkillServer[] | { problem: string }): string | null {
+  const tools = s.skills.filter(serverTool);
+  if (!tools.length) return null;
+  if ('problem' in servers) return `Callboard could not ask Codex which MCP servers serve skills, so ${tools.join(', ')} could stay on: ${servers.problem}`;
+  const odd = servers.filter((v) => !bareKey(v.name));
+  if (!odd.length) return null;
+  return `Codex serves skills from MCP server ${odd.map((v) => v.name).join(', ')}, whose name a -c flag cannot name, so ${tools.join(', ')} would stay on there. Rename the server in its config.toml to letters, digits, - and _ only`;
 }
 
 /**
  * Codex's flags for the switches: each skill disabled by name in
  * skills.config, and, for a name a skills server serves as a tool, in each
- * of the profile's skills servers' disabled_tools (codex-cli 0.173.0). A -c
- * list replaces the profile's, so the tools the profile disables are kept.
+ * skills server's disabled_tools (codex-cli 0.173.0). A -c list replaces
+ * the list every config layer gave, so the tools Codex reported disabled
+ * are kept.
  */
 export function codexSwitchArgs(s: Switches, servers: CodexSkillServer[]): string[] {
   if (!s.skills.length) return [];

@@ -3,7 +3,7 @@
 // given, and what a harness that cannot take a switch refuses.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { claudeSwitchSettings, codexSkillServers, codexSwitchArgs, harnessSwitchProblem, parseSwitches, pluginKeyProblem, skillNameProblem, switchesText } from '../src/core/switches.ts';
+import { claudeSwitchSettings, codexServersProblem, codexSwitchArgs, harnessSwitchProblem, needsCodexServers, parseSwitches, pluginKeyProblem, skillNameProblem, switchesText } from '../src/core/switches.ts';
 
 test('a skill is named as the harness lists it, a plugin as name@marketplace; anything else is refused with what was wrong', () => {
   for (const ok of ['systematic-debugging', 'superpowers:systematic-debugging', 'my_skill', 'a.b']) assert.equal(skillNameProblem(ok), null, ok);
@@ -35,25 +35,16 @@ test('Codex gets each skill as a skills.config entry, disabled by name; no switc
   assert.deepEqual(codexSwitchArgs({ skills: ['probe', 'b:c'], plugins: [] }, []), ['-c', 'skills.config=[{name="probe",enabled=false},{name="b:c",enabled=false}]']);
 });
 
-test("Codex's skills servers are read from the profile's config.toml, each with the tools it already disables", () => {
-  const toml = [
-    'model = "x"',
-    '[mcp_servers.skills]',
-    'command = "/bin/skills-mcp"',
-    'disabled_tools = ["profile-off", "other"]',
-    '',
-    '[mcp_servers.github]',
-    'command = "gh-mcp"',
-    '[mcp_servers.more-skills]',
-    'command = "x"',
-    'disabled_tools = [',
-    '  "a",',
-    ']',
-    '[mcp_servers.skills.env]',
-    'X = "1"',
-  ].join('\n');
-  assert.deepEqual(codexSkillServers(toml), [{ name: 'skills', disabled: ['profile-off', 'other'] }, { name: 'more-skills', disabled: ['a'] }]);
-  assert.deepEqual(codexSkillServers(''), []);
+test("Codex's skills servers are asked for only when a skill off is one a server serves; one -c cannot name, or that could not be read, refuses the launch", () => {
+  assert.equal(needsCodexServers({ skills: ['superpowers:x'], plugins: [] }), false, 'a plugin-qualified skill is no server tool');
+  assert.equal(needsCodexServers({ skills: ['technical-prose'], plugins: [] }), true);
+  const off = { skills: ['technical-prose'], plugins: [] };
+  assert.equal(codexServersProblem(off, [{ name: 'skills', disabled: [] }]), null);
+  assert.equal(codexServersProblem({ skills: ['superpowers:x'], plugins: [] }, [{ name: 'odd.skills', disabled: [] }]), null);
+  assert.match(codexServersProblem(off, [{ name: 'skills', disabled: [] }, { name: 'odd.skills', disabled: [] }]) ?? '',
+    /^Codex serves skills from MCP server odd\.skills, whose name a -c flag cannot name, so technical-prose would stay on there/);
+  assert.match(codexServersProblem(off, { problem: 'codex: not found' }) ?? '',
+    /^Callboard could not ask Codex which MCP servers serve skills, so technical-prose could stay on: codex: not found/);
 });
 
 test("Codex disables a skill on each skills server too, keeping the tools the profile disables, since -c replaces that list", () => {

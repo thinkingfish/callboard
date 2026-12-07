@@ -16,7 +16,7 @@ const SKILL = 'superpowers:systematic-debugging';
 const PLUGIN = 'extra@market';
 
 /** A workspace bound to Claude and Codex profiles, a template per harness, and a tmux that logs each argument on a line and fails the respawn. */
-function harnesses(e: Env): { log: string } {
+function harnesses(e: Env): { log: string; bin: string } {
   for (const h of ['claude', 'codex']) {
     const dir = join(e.dir, `${h}-profile`);
     mkdirSync(dir);
@@ -38,7 +38,31 @@ function harnesses(e: Env): { log: string } {
     '',
   ].join('\n'), { mode: 0o755 });
   e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
-  return { log };
+  return { log, bin };
+}
+
+/**
+ * A stand-in codex that answers mcp list and mcp get from servers.json in the
+ * test's directory ({ name: disabled tools }), logging its directory,
+ * CODEX_HOME, and arguments; anything else fails.
+ */
+function fakeCodex(e: Env, bin: string, servers: Record<string, string[]>): { codexLog: string; setServers: (s: Record<string, string[]>) => void } {
+  const file = join(e.dir, 'servers.json');
+  const codexLog = join(e.dir, 'codex.log');
+  const setServers = (v: Record<string, string[]>) => writeFileSync(file, JSON.stringify(v));
+  setServers(servers);
+  writeFileSync(join(bin, 'codex'), [
+    '#!/usr/bin/env node',
+    "const fs = require('node:fs');",
+    `fs.appendFileSync(${JSON.stringify(codexLog)}, JSON.stringify({ cwd: process.cwd(), home: process.env.CODEX_HOME, args: process.argv.slice(2) }) + '\\n');`,
+    `const servers = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8'));`,
+    'const a = process.argv.slice(2).filter((x, i, all) => x !== \'-c\' && all[i - 1] !== \'-c\');',
+    "if (a[0] === 'mcp' && a[1] === 'list') console.log(JSON.stringify(Object.keys(servers).map((name) => ({ name, enabled: true }))));",
+    "else if (a[0] === 'mcp' && a[1] === 'get' && servers[a[2]]) console.log(JSON.stringify({ name: a[2], enabled: true, disabled_tools: servers[a[2]].length ? servers[a[2]] : null }));",
+    "else { console.error('stand-in codex: ' + a.join(' ')); process.exit(1); }",
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return { codexLog, setServers };
 }
 
 /** The Claude flag settings of each launch the stand-in tmux was asked to run, in order. */
@@ -157,4 +181,34 @@ test('a change that lands while a start prepares its worktree reaches that launc
   // Either the change landed first and the launch carries it, or the launch was reserved first and the change was refused; never a change reported and missed.
   if (/sessions start with skills probe off/.test(said)) assert.deepEqual(launched[0]!.skillOverrides, { probe: 'off' }, said);
   else assert.match(said, /switches can no longer change/);
+});
+
+test("a Codex start with a server's skill off asks Codex, in the session's profile and project, which servers serve skills, and keeps what Codex already disables there; a server -c cannot name refuses it", (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  const { log, bin } = harnesses(e);
+  // Whatever layer disabled them (a single-quoted list, a trusted project's config.toml), Codex reports them.
+  const { codexLog, setServers } = fakeCodex(e, bin, { skills: ['profile-off', 'project-off'], github: [] });
+  e.cb('task', 'skills-off', task, 'technical-prose');
+  e.cb('plan', task, '--template', 'codexpair');
+  assert.match(e.cb('plan', 'show', task), /mcp_servers\.skills\.disabled_tools=\["profile-off","project-off","technical-prose"\]/);
+
+  assert.match(e.cbRaw({}, 'start', task, '--role', 'author', '--force').out, /author: failed: .*stand-in/);
+  const sent = readFileSync(log, 'utf8');
+  assert.match(sent, /^mcp_servers\.skills\.disabled_tools=\["profile-off","project-off","technical-prose"\]$/m);
+  assert.doesNotMatch(sent, /mcp_servers\.github/, 'a server whose name says nothing of skills is left alone');
+  const asked = readFileSync(codexLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { cwd: string; home: string; args: string[] });
+  const atStart = asked.filter((x) => x.cwd.endsWith('-author'));
+  assert.ok(atStart.length >= 2, readFileSync(codexLog, 'utf8'));
+  for (const x of atStart) {
+    assert.equal(x.home, join(e.dir, 'codex-profile'));
+    assert.ok(x.args.some((a) => a.startsWith('projects={')), 'the project trusted, as the launch trusts it');
+  }
+  assert.ok(!asked.some((x) => x.args.includes('get') && x.args.includes('github')));
+
+  setServers({ skills: [], 'odd.skills': [] });
+  const refused = e.cbRaw({}, 'retry', `${task}.author`, '--force').out;
+  assert.match(refused, /author: blocked: Codex serves skills from MCP server odd\.skills, whose name a -c flag cannot name, so technical-prose would stay on there/);
+  assert.match(e.cb('plan', 'show', task), /turned off +BLOCKED: Codex serves skills from MCP server odd\.skills/);
+  assert.equal(readFileSync(log, 'utf8').split('respawn-pane').length - 1, 1, 'no second launch was sent');
 });
