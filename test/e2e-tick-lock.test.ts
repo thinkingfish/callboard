@@ -28,6 +28,20 @@ function holdOlder(e: Env, pid: number, since: number): void {
   utimesSync(lock, new Date(since), new Date(since));
 }
 
+/**
+ * Moves Callboard's clock past the next local midnight when it is within
+ * half an hour of it. These tests advance the clock by minutes and match
+ * when the lock was taken as a bare HH:MM, which Callboard dates once the
+ * clock has crossed midnight since (clock in src/view.ts). A running clock,
+ * not a frozen one: the watcher's waits must not move it.
+ */
+function clearOfMidnight(e: Env): void {
+  const now = clockNow(e);
+  const midnight = new Date(now);
+  midnight.setHours(24, 0, 0, 0);
+  if (midnight.getTime() - now < 30 * 60_000) advance(e, midnight.getTime() - now + 60_000);
+}
+
 function soloTask(e: Env, prof: string): string {
   const repo = join(e.dir, 'plain');
   mkdirSync(repo);
@@ -93,6 +107,7 @@ test('callboard say goes through while a watcher runs, and a second watcher stil
 
 test('no pass runs while another process holds the tick lock; a holder kept past the pass threshold is reported', async (t) => {
   const e = setup(t);
+  clearOfMidnight(e);
   basicInitiative(e, { profileDir: e.profile('acme') });
   // A say that has the lock, standing in for one typing into a session.
   const holder = await tickLockHolder(e, 'callboard say', clockNow(e));
@@ -130,6 +145,7 @@ test('no pass runs while another process holds the tick lock; a holder kept past
 
 test('a watcher from before per-pass locks, which holds the tick lock for its life, keeps a new watcher from starting, and is reported only once its passes stop', async (t) => {
   const e = setup(t);
+  clearOfMidnight(e);
   basicInitiative(e, { profileDir: e.profile('acme') });
   // An older watcher: the tick lock holds its pid alone, and there is no watcher lock. It has just run a pass.
   e.cb('tick');
