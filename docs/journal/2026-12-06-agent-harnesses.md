@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-06
 updated: 2026-12-06
+prs: [118]
+beta_skills: [pr-guide]
 ---
 
 # Record what Callboard needs to know about each agent harness
@@ -95,6 +97,13 @@ one table per question with a row per harness, and the agy decision.
 
 ## Outcome
 
+Shipped on branch `agent-harnesses`, PR #118, which merges it:
+`docs/agent-harnesses.md`, this entry, and a line in `AGENTS.md`. Review
+converged in round 3 at 1737ab0; `npm run check:quick` passed there
+(typecheck, 77 unit and 22 CLI files; the docs-only scope needs no
+end-to-end file). The reviewer spot-checked every `src/` citation and did
+not rerun the agy or Codex experiments.
+
 Against the criteria: (1) met; the unchecked answers are marked. (2) agy
 passes (a) through (d) in the TUI: paste, `SessionStart` and
 `PreInvocation` evidence, spinner, idle prompt, and status line state,
@@ -130,6 +139,17 @@ Not checked: agy's exit with background work running, its subagents'
 transcripts, skills seen in its hooks, ACP prompting, and agy inside a
 lane.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Report validation at its actual strength" kept three
+  claims apart in the body of PR #118: the author's agy and Codex runs, the
+  reviewer's spot check of the `src/` citations, and the recorded quick
+  check. The body says the reviewer did not rerun the experiments, instead
+  of implying it.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the body of PR #118.
