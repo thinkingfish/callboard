@@ -214,3 +214,25 @@ test("an advisor's case directory: Codex may write it with --add-dir, and Claude
   assert.deepEqual(settings.permissions?.allow, ['Read(//h/cases/demo.1/**)', 'Edit(//h/cases/demo.1/**)']);
   assert.ok(!claude.argv.includes('--add-dir'));
 });
+
+test("a task's switches reach the launch: Claude's flag settings turn each skill and plugin off, Codex disables each skill, and none leaves the command as it was", () => {
+  const spec = {
+    launchId: 15, participantId: 't.1.author', taskId: 't.1', model: '', permissionMode: '', worktree: '/w', repoRoot: '/r', sessionId: 's',
+    briefing: 'brief', briefingFile: '/h/briefings/L15.md', callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t',
+  };
+  const switches = { skills: ['superpowers:systematic-debugging'], plugins: ['extra@market'] };
+  const claude = buildLaunch({ ...spec, harness: 'claude', profile: '/p/claude', switches });
+  const settings = JSON.parse(claude.argv[claude.argv.indexOf('--settings') + 1]!) as { skillOverrides?: unknown; enabledPlugins?: unknown; permissions?: { allow?: string[]; deny?: string[] } };
+  assert.deepEqual(settings.skillOverrides, { 'superpowers:systematic-debugging': 'off' });
+  assert.deepEqual(settings.enabledPlugins, { 'extra@market': false });
+  assert.deepEqual(settings.permissions?.deny, ['Skill(superpowers:systematic-debugging)']);
+  assert.deepEqual(settings.permissions?.allow, ['Read(//h/briefings/L15.md)'], 'the allow rules are kept beside the deny');
+  const codex = buildLaunch({ ...spec, harness: 'codex', profile: '/p/codex', switches: { skills: switches.skills, plugins: [] } });
+  assert.ok(codex.argv.includes('skills.config=[{name="superpowers:systematic-debugging",enabled=false}]'), codex.argv.join(' '));
+  assert.equal(codex.argv.at(-1), claude.argv.at(-1), 'the first prompt stays last');
+
+  const plain = JSON.parse(buildLaunch({ ...spec, harness: 'claude', profile: '/p/claude' }).argv[2]!) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(plain).sort(), ['hooks', 'permissions', 'statusLine']);
+  assert.ok(!(plain['permissions'] as Record<string, unknown>)['deny'], 'no deny rules without switches');
+  assert.ok(!buildLaunch({ ...spec, harness: 'codex', profile: '/p/codex' }).argv.some((a) => a.startsWith('skills.config')));
+});

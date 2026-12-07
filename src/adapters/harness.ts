@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import type { LaunchCommand, Pace } from './types.ts';
 import { TEST_CLOCK, testClock } from '../clock.ts';
 import { briefingFilePrompt } from '../core/prompts.ts';
+import { type Switches, claudeSwitchSettings, codexSwitchArgs } from '../core/switches.ts';
 import { inside } from '../paths.ts';
 import { TMUX_SERVER_ENV } from './tmux.ts';
 
@@ -65,6 +66,8 @@ export interface LaunchSpec {
    * rules for them; Codex reads outside its workspace already.
    */
   readableDirs?: string[];
+  /** The skills and plugins the task turns off for its sessions (src/core/switches.ts); none when absent. */
+  switches?: Switches;
 }
 
 /** Environment variables that must never leak from the launching shell. */
@@ -177,10 +180,12 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
       ...(spec.writableDirs ?? []).flatMap((d) => [`Read(/${resolve(d)}/**)`, `Edit(/${resolve(d)}/**)`]),
       ...(spec.readableDirs ?? []).map((d) => `Read(/${resolve(d)}/**)`),
     ];
-    const permissions = allow.length ? { permissions: { allow } } : {};
+    // The task's switches: each skill off and refused as a Skill call, each plugin off.
+    const { deny, ...off } = spec.switches ? claudeSwitchSettings(spec.switches) : { deny: [] };
+    const permissions = allow.length || deny.length ? { permissions: { ...(allow.length ? { allow } : {}), ...(deny.length ? { deny } : {}) } } : {};
     // In a lane, Claude Code's sandbox is off whatever the profile says: flag settings win over the profile's.
     const sandbox = spec.lane ? { sandbox: { enabled: false } } : {};
-    const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine, ...permissions, ...sandbox })];
+    const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine, ...permissions, ...sandbox, ...off })];
     if (spec.sessionId) argv.push('--session-id', spec.sessionId);
     if (spec.model) argv.push('--model', spec.model);
     if (spec.permissionMode) argv.push('--permission-mode', spec.permissionMode);
@@ -197,6 +202,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
       '-c', `notify=${JSON.stringify(hook('codex'))}`,
       '--add-dir', spool,
       ...(spec.writableDirs ?? []).flatMap((d) => ['--add-dir', resolve(d)]),
+      ...(spec.switches ? codexSwitchArgs(spec.switches) : []),
     ];
     if (spec.model) argv.push('-m', spec.model);
     if (spec.lane) argv.push(...codexInLane(spec.permissionMode));

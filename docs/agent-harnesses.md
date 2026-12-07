@@ -25,7 +25,7 @@ Unverified answers say so.
 
 | Harness | Answer | Evidence |
 | --- | --- | --- |
-| Claude Code | `claude --settings <json> [--session-id <uuid>] [--model M] [--permission-mode P] <briefing>`. The JSON carries hooks, the status line, `Read`/`Edit` allow rules for added directories (not `--add-dir`, which asks for trust), and `sandbox.enabled=false` in a lane. Effort comes from the profile (`effortLevel`). Profile: `CLAUDE_CONFIG_DIR`, left unset for `~/.claude`. | `src/adapters/harness.ts:158-189`; `:100` (default profile); `src/agents.ts:614` |
+| Claude Code | `claude --settings <json> [--session-id <uuid>] [--model M] [--permission-mode P] <briefing>`. The JSON carries hooks, the status line, `Read`/`Edit` allow rules for added directories (not `--add-dir`, which asks for trust), `sandbox.enabled=false` in a lane, and the task's skills and plugins turned off (section 8). Effort comes from the profile (`effortLevel`). Profile: `CLAUDE_CONFIG_DIR`, left unset for `~/.claude`. | `src/adapters/harness.ts:158-189`; `:100` (default profile); `src/agents.ts:614` |
 | Codex | `codex -c projects={<repo>={trust_level="trusted"}} -c notify=[…] --add-dir <spool> [--add-dir D]… [-m M] [-s S -a A] <briefing>`. In a lane, `-s danger-full-access`. Effort comes from the profile (`model_reasoning_effort`). Profile: `CODEX_HOME`. | `src/adapters/harness.ts:191-235`; `src/agents.ts:614` |
 | agy | Would be `agy --settings <json> --model <id> [--effort E] [--mode auto] [--add-dir D]… -i <briefing>`. `-i` starts the TUI with a first prompt. `--model` takes a variant id such as `gemini-4-carbon-low` (`agy models`); the run's hooks reported `"modelName":"gemini-4-carbon-low"`. `--settings` takes settings.json keys for this session only: `trustedWorkspaces` skipped the trust dialog, `permissions.allow` and `statusLine` worked; `hooks` is refused (`Error: --settings: unknown setting "hooks"`). Profile: always `$HOME/.gemini`. The TUI has no flag or variable for another directory (`agy --gemini-dir …` → `flags provided but not defined`); only `agy acp` takes `--gemini-dir` and `--app-data-dir` (`agy help acp`). | runs in the scratch repo |
 
@@ -84,6 +84,18 @@ Unverified answers say so.
 | Claude Code | Configured in the profile (settings, plugins, MCP servers). Use is seen through the `PostToolUse` hook: the `Skill` tool or an `mcp__skills-mcp__*` tool gives the skill's name. | `src/cli.ts:890`; `src/core/docs.ts:121` |
 | Codex | Configured in `config.toml` (`codex mcp`, `codex plugin`). Use is seen in the rollout: an `McpToolCall` of a skills server. | `src/agents.ts:13-14`, `:416` |
 | agy | MCP servers in `~/.gemini/config/mcp_config.json` (`agy mcp add\|list\|…`); plugins with `agy plugin`, which can import Claude Code plugins; skills from `~/.gemini`, `~/.agents/skills`, and a workspace's `.agents/skills.json` (changelog 1.5.16, 1.5.2). Use could be seen in the `PostToolUse` hook (`toolCall.name`, `call_mcp_tool`) or the transcript's `tool_calls`; not checked for a skill. | `agy help mcp`; `agy help plugin`; changelog |
+
+### Turning a skill or plugin off for one session
+
+Checked 2026-12-07 for `task add --skills-off`/`--plugins-off`
+(`src/core/switches.ts`), with Claude Code 2.1.337 and codex-cli 0.173.0,
+in scratch directories under the session's temp directory. No settings
+file was written: every switch went on the command line.
+
+| Harness | Answer | Evidence |
+| --- | --- | --- |
+| Claude Code | `--settings '{"enabledPlugins":{"<name>@<marketplace>":false}}'` drops the plugin: its skills, commands, and entry in the session's plugin list are gone. `skillOverrides: {"<skill>": "off"}` hides a project's or the user's skill from the session's skill listing, but a marketplace plugin's skill stays listed whatever key is used (`superpowers:systematic-debugging` or `systematic-debugging`): in the binary's minified source, a plugin's skill seems to be looked up in `skillOverrides` only when the plugin follows synced skill state (read, not tested further). `permissions.deny: ["Skill(<plugin>:<skill>)"]` refuses the call (`Skill execution blocked by permission rules`) while the skill stays listed; a refused call fires no `PostToolUse`, so the usage pivot counts no use. Callboard sets both for each skill. | `claude -p --output-format stream-json --verbose` runs: the init message's `skills` and `plugins`, and the transcript's `skill_listing` attachment `names` (a probe skill in `.claude/skills/` listed, then absent with the override; `superpowers:systematic-debugging` listed in both); one run asked to call the denied skill |
+| Codex | `-c 'skills.config=[{name="<skill>",enabled=false}]'` removes the skill from the session's skill listing. The table also takes a `path` selector. Given with `-c`, it replaces any `skills.config` in the profile's `config.toml` for that session. No Codex plugin was installed to check a plugin switch, so Callboard refuses `--plugins-off` for a Codex session. | `codex exec` in a scratch git repository with a probe skill in `.agents/skills/`: the rollout named the probe twice without the flag, and not at all with it; `skills.config` strings in the binary |
 
 ## 9. Sandbox and protected paths
 

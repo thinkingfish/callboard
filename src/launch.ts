@@ -12,6 +12,7 @@ import type { TmuxAdapter } from './adapters/tmux.ts';
 import type { LaunchCommand } from './adapters/types.ts';
 import { briefing, INLINE_BRIEFING_MAX } from './core/prompts.ts';
 import { renderPrefs } from './core/prefs.ts';
+import { harnessSwitchProblem, parseSwitches, switchesText } from './core/switches.ts';
 import { checkSkills, DOCS_CHARTER, DOCS_SKILLS, type SkillEntry } from './core/docs.ts';
 import { docsPreview, missingReaders, pinTracked, prepareTracked } from './docs.ts';
 import { partCtx, taskCtx } from './engine.ts';
@@ -250,6 +251,14 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
     throw new Error(`${task.id} already has ${started.map((p) => `${p.id} (${p.status})`).join(', ')}, which a ${shape} template has no role for; ` +
       `a task keeps its shape once a session has started. Plan it with a ${shape === 'solo' ? 'pair' : 'solo'} template, or close it and add a new task`);
   }
+  // A role planned with a harness that cannot start with the task's switches is refused, before anything changes.
+  const switches = parseSwitches(task);
+  for (const role of o.roles ?? shapeRoles) {
+    const existing = q.participant(db, `${task.id}.${role}`);
+    if (existing && !['planned', 'failed'].includes(existing.status)) continue;
+    const problem = harnessSwitchProblem(o.harness?.[role] ?? roles[role]!.harness, switches);
+    if (problem) throw new Error(`${problem}: plan the ${role} with Claude (--${role}-harness claude), or clear the task's plugins: callboard task plugins-off ${task.id} --clear`);
+  }
   const slug = task.branch.replaceAll('/', '-');
   const root = repoRoot(task.repo);
   // Tracked repositories are pinned once, at the first plan: every session reads the same commit.
@@ -329,6 +338,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
     `  agent name       ${p.agent_name}  (--as ${p.agent_name})`,
     `  workspace profile   ${chk.ok ? chk.describe : `BLOCKED: ${chk.problem}`}`,
     `  context          ${(JSON.parse(p.context_json) as string[]).join(', ') || '(none beyond the task brief)'}`,
+    ...switchesPreview(p.harness, parseSwitches(task)),
     ...docsPreview(db, task, p),
   ];
   if (chk.ok) {
@@ -341,6 +351,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
       writableDirs: [checksDirFor(repoRoot(task.repo), { make: false })].filter((d): d is string => d !== null),
       // The harness's flags as the launch sets them: in a lane, its own sandbox is off.
       lane: laneOn(db, q.initiative(db, task.initiative_id)!.client),
+      switches: parseSwitches(task),
     });
     const shown = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? `'${settingsShown(a)}'` : a.includes('[callboard launch') ? "'<briefing>'" : /\s|"/.test(a) ? `'${a}'` : a));
     lines.push(`  command          ${Object.entries(cmd.env).filter(([k]) => k === 'CLAUDE_CONFIG_DIR' || k === 'CODEX_HOME' || k === 'FAKE_PROFILE').map(([k, v]) => `${k}=${v} `).join('')}${shown.join(' ')}`);
@@ -349,9 +360,19 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
   return lines;
 }
 
-/** Claude Code's flag settings as plan shows them: elided, except that its sandbox is off in a lane. */
+/** Claude Code's flag settings as plan shows them: elided, except that its sandbox is off in a lane, and that skills or plugins are off. */
 function settingsShown(json: string): string {
-  return (JSON.parse(json) as { sandbox?: { enabled?: boolean } }).sandbox?.enabled === false ? '<hook settings; sandbox off>' : '<hook settings>';
+  const s = JSON.parse(json) as { sandbox?: { enabled?: boolean }; skillOverrides?: unknown; enabledPlugins?: unknown };
+  const notes = [s.sandbox?.enabled === false ? 'sandbox off' : '', s.skillOverrides || s.enabledPlugins ? 'skills and plugins off' : ''].filter(Boolean);
+  return `<hook settings${notes.map((n) => `; ${n}`).join('')}>`;
+}
+
+/** plan's line for the task's switches: what the session starts with turned off, or why its harness cannot. None without switches. */
+function switchesPreview(harness: HarnessName, sw: ReturnType<typeof parseSwitches>): string[] {
+  const text = switchesText(sw);
+  if (!text) return [];
+  const problem = harnessSwitchProblem(harness, sw);
+  return [`  turned off       ${problem ? `BLOCKED: ${problem}` : `${text} (this task's sessions only)`}`];
 }
 
 /** Why a launch cannot start for want of bubblewrap, and what the developer can do. */
@@ -537,6 +558,13 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     return { participant: p.id, launch: null, outcome: `blocked: ${chk.problem}` };
   }
   const task = q.task(db, p.task_id)!;
+  const switches = parseSwitches(task);
+  const unswitchable = harnessSwitchProblem(p.harness, switches);
+  if (unswitchable) {
+    const why = `${unswitchable}. Plan the ${p.role} with Claude: callboard plan ${p.task_id} --role ${p.role} --${p.role}-harness claude`;
+    logEvent(db, 'launch-blocked', `${p.role}: ${why}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, launch: null, outcome: `blocked: ${why}` };
+  }
   const pending = waitOf(db, p.id);
   const by: Requester = o.by ?? (pending && requesterOf(pending)) ?? { by: 'developer' };
   if (!o.force) {
@@ -626,7 +654,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
           launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
           worktree: p.worktree, repoRoot: root, profile: p.profile, sessionId,
           briefing: text, briefingFile: f, callboardBin: callboardBin(), callboardHome: callboardHome(), homeId: homeId(db), tmpDir: tmp, lane: laned, writableDirs, readableDirs,
-          ...(advisor || writer ? {} : { checkBase: task.base }),
+          ...(advisor || writer ? {} : { checkBase: task.base }), switches,
         });
         return laned ? inLane(laneFor(db, client, { briefingFile: f, ...extra }), c, bwrap) : c;
       };
@@ -646,7 +674,9 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       if (writer) noteWriterLaunch(db, p, r.lastId);
       const how = file ? `; briefing (${Buffer.byteLength(text)} bytes) in ${file}` : '';
       const where = laned ? ` in workspace ${client}'s lane` : '';
-      logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile}${where} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
+      const off = switchesText(switches);
+      const offText = off ? ` with ${off} off` : '';
+      logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile}${where}${offText} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
       if (resume) markResumed(db, p, r.lastId, resume);
       else if (owed.length) requeueOwed(db, p, r.lastId, owed);
       return { launchId: r.lastId, cmd, file, scratch };

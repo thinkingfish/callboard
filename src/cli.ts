@@ -60,7 +60,7 @@ import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, parseUntil, UNTIL_USAGE, checkDelegated, claimTyping, delegationsText,
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
-import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setTitle, validBranch } from './tasks.ts';
+import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
 import { addSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
 import { CATCH_UPS, PR_POLICIES, parseCadence, type CatchUp, type PrPolicy } from './core/schedule.ts';
@@ -105,6 +105,7 @@ Setup
                                         and you paste its prompts, callboard relay show)
   task add <initiative> [--repo PATH] [--branch B] [--base main] [--name N] [--title T] [--origin O] [--brief TEXT | --brief-file F] [--after TASK]...
            [--hold] [--template T] [--track REPO[@REV][:PATHS]]... [--reader TEXT]... [--idea I<n>]
+           [--skills-off SKILL]... [--plugins-off NAME@MARKETPLACE]...
                                         a new task is queued, and [ready] at once: you, or a delegate with
                                         ready, plan and start it; Callboard never starts it by itself. --repo: the
                                         initiative's repository when left out. --name: a few words shown
@@ -120,7 +121,11 @@ Setup
                                         when first planned; PATHS (comma-separated) are what the docs describe.
                                         --reader: one reader and their goal; a docs task needs at least one.
                                         --idea: the task is queued from that idea (see Ideas): its title and
-                                        brief are the defaults, and idea show lists the task
+                                        brief are the defaults, and idea show lists the task.
+                                        --skills-off, --plugins-off: its sessions start with that skill
+                                        (as the session lists it, such as superpowers:systematic-debugging)
+                                        or Claude Code plugin turned off, to compare a skill on and off
+                                        (see task skills-off)
   task after <task> <other>             make a task wait for another
   task after <task> --clear [<other>]   stop it waiting for <other>, or for every task
   task hold <task>                      hold back a task that has not started: it is not [ready], and no
@@ -129,6 +134,14 @@ Setup
   task brief <task> --brief-file F | --brief TEXT
                                         replace a task's brief until a session of it starts (- reads stdin);
                                         callboard log <task> keeps the old text
+  task skills-off <task> <skill>... | --clear
+  task plugins-off <task> <name@marketplace>... | --clear
+                                        replace the skills, or Claude Code plugins, the task's sessions start
+                                        with turned off, until a session of it starts; every start, retry,
+                                        and resume keeps them. Claude Code hides and refuses each skill (a
+                                        plugin's skill stays listed, and is refused when called) and drops
+                                        each plugin; Codex disables each skill, and cannot turn a plugin off,
+                                        so a task with plugins off is not planned with Codex
   task title <task> "<text>"            a one-sentence tagline of what the task does; any time
   task name <task> "<words>" | --clear  two to four words, at most 32 characters (such as "advisor console"),
                                         shown beside the task's ID in every view, header, and push; any time,
@@ -1693,8 +1706,15 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   const a = args(argv, {
     repo: { type: 'string' }, branch: { type: 'string' }, base: { type: 'string' }, title: { type: 'string' }, name: { type: 'string' }, origin: { type: 'string' }, brief: { type: 'string' }, 'brief-file': { type: 'string' },
     after: { type: 'string', multiple: true }, hold: { type: 'boolean' }, template: { type: 'string' }, track: { type: 'string', multiple: true }, reader: { type: 'string', multiple: true },
-    idea: { type: 'string' },
+    idea: { type: 'string' }, 'skills-off': { type: 'string', multiple: true }, 'plugins-off': { type: 'string', multiple: true },
   });
+  // The skills and plugins its sessions start with turned off: names only, checked before anything is added.
+  const skillsOff = [...new Set(a.values['skills-off'] ?? [])];
+  const pluginsOff = [...new Set(a.values['plugins-off'] ?? [])];
+  for (const [flag, kind, names] of [['--skills-off', 'skills', skillsOff], ['--plugins-off', 'plugins', pluginsOff]] as const) {
+    const problem = switchNamesProblem(kind, names);
+    if (problem) die(`${flag}: ${problem}`);
+  }
   // Queued from an idea: its title and brief are the defaults, and the task links to it.
   const idea = a.values.idea === undefined ? null : ideaForTask(db, a.values.idea, ini);
   // Left out, the repository is the initiative's own.
@@ -1767,8 +1787,9 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   }
   tx(db, () => {
     const at = now();
-    run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, name, origin, brief, created_at, template, idea, held_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, ini, repo, branch!, a.values.base ?? 'main', title, name, a.values.origin ?? '', brief, at, template ?? null, idea?.id ?? null, a.values.hold ? at : null);
+    run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, name, origin, brief, created_at, template, idea, held_at, skills_off, plugins_off) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, ini, repo, branch!, a.values.base ?? 'main', title, name, a.values.origin ?? '', brief, at, template ?? null, idea?.id ?? null, a.values.hold ? at : null,
+      JSON.stringify(skillsOff), JSON.stringify(pluginsOff));
     if (a.values.hold) logEvent(db, 'task-hold', `${id} held back by the developer`, { task: id });
     if (idea) logEvent(db, 'idea', `${id} queued from ${ideaId(idea.id)}`, { task: id });
     run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', ini, repo);
@@ -1782,6 +1803,7 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   say(`task ${id} added in ${repo} (branch ${branch}${named}; review bridge ${v ? `v${v}` : 'not installed, so plan it with a solo template, or install the bridge for a template with a reviewer'}${v && v < 3 ? '; reviewer rounds will lack verdicts and be held' : ''})`);
   say(`${id} shows as "${taskName({ name, title, branch: branch! })}" beside its ID${name ? '' : `; to name it: callboard task name ${id} "<two to four words>"`}`);
   if (idea) say(`${id} is linked to idea ${ideaId(idea.id)}: callboard idea show ${ideaId(idea.id)} lists its tasks`);
+  if (skillsOff.length || pluginsOff.length) say(`${id}: ${switchesSaid({ skills: skillsOff, plugins: pluginsOff })}, on every start, retry, and resume`);
   if (tpl) say(`${id} is planned from template ${template}${docsIdea ? ` (its idea is labeled ${DOCS_LABEL}; --template names another)` : ''} when you run callboard plan ${id}`);
   for (const t of tracks) say(`${id} tracks ${t.repo}${t.rev ? ` at ${t.rev}` : ' at its default branch'}${t.paths.length ? ` (${t.paths.join(', ')})` : ''}, read-only; pinned when you plan it`);
   if (tpl?.docs && !readers.length) say(`${id} is a docs task and names no readers, so it cannot start yet. Add each reader and goal: callboard docs readers ${id} --reader "<reader and goal>"`);
@@ -2627,6 +2649,19 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         return;
       }
+      if (sub === 'skills-off' || sub === 'plugins-off') {
+        const a = args(rest.slice(1), { clear: { type: 'boolean' } });
+        const [id, ...names] = a.positionals;
+        const what = sub === 'skills-off' ? '<skill>' : '<name@marketplace>';
+        if (!id || (a.values.clear ? names.length : !names.length)) die(`usage: task ${sub} <task> ${what}... | task ${sub} <task> --clear`);
+        if (!q.task(db, id)) die(`no task ${id}`);
+        try {
+          say(setSwitches(db, id, sub === 'skills-off' ? 'skills' : 'plugins', a.values.clear ? [] : names));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       if (sub === 'discard') {
         const [id, ...extra] = rest.slice(1);
         if (!id || extra.length) die('usage: task discard <task>');
@@ -2638,7 +2673,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         return;
       }
-      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|hold|unhold|brief|title|name|discard <task> ... (see callboard help)');
+      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|hold|unhold|brief|title|name|skills-off|plugins-off|discard <task> ... (see callboard help)');
       taskAdd(db, ini, rest.slice(2), say);
       return;
     }
