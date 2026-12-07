@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-06
 updated: 2026-12-06
+prs: [113]
+beta_skills: [pr-guide]
 ---
 
 # Stamp a reviewer round with the commit it reviewed
@@ -127,11 +129,30 @@ the fix:
 
 ## Outcome
 
-Open: under review.
+Shipped on branch `review-stamp`, PR #113, which merges it. Resolves
+I202. The review converged at round 3 on bd8366c. Round 1's one finding
+(`AGENTS.md` told every reviewer to pass `--commit`, which the installed
+format 3 bridge refuses) was fixed in bd8366c. A full `callboard check`
+passed on a clean tree at bd8366c (5m 41s), and at 4a56f7c (16m 35s).
+The decision criteria:
+
+1. Met. `git review-note --commit` stamps the named commit whatever the
+   tip (`test/thread.test.ts`).
+2. Met. A converged round behind its tip gets a catch-up of the diff to
+   the tip (`test/predict.test.ts`, `test/cli-restart.test.ts`, and the
+   simulator's `converged-stays`).
+3. Met. Every review request carries the moved-branch line, with format 4
+   and format 3 (`test/review-stamp.test.ts`).
+4. Met. A round without `tip:` goes through `handedCommit` as before, and
+   the existing prediction and simulator tests pass unchanged.
+
+Not yet observed: no review has run with format 4 installed in a live
+repository. The first one comes after the lead reruns
+`bridge/install.sh` here (see Deferred).
 
 ## Derived Documents
 
-- `AGENTS.md`: format 4, and reviewers pass `--commit`.
+- `AGENTS.md`: format 4, and reviewers pass `--commit` when the request gives it.
 - `docs/design-m1.md` and `docs/design.html`: format 4.
 
 ## Deferred or Reopen Items
@@ -149,8 +170,22 @@ Open: under review.
   reviewer to pass it (review round 1), so a format 3 bridge never sees
   it.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: pinning the code references to the reviewed commit
+  held for PR #113. Its two references, `src/core/predict.ts:183-193` and
+  `src/engine.ts:1394` at bd8366c, still land on `reviewedCommit` with
+  `acceptedConvergence` and on `handoffCommit`, and the PR opened on
+  that commit.
+
+The author's session was compacted after the PR body was drafted, so
+this section records only what can still be checked.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: each new test was seen failing
   first.
 - `engineering-journal`: this entry.
+- `pr-guide` (beta): the PR body.
