@@ -44,7 +44,7 @@ const realHome = join(scratch, 'real-home');
 process.env['CALLBOARD_HOME'] = realHome;
 
 const { claimHolder, claimTag, defaultSessions, defaultSocket, killSessions, ownSharedSessions, realHomeTags, releaseTag, serverRunning, sessionsOn, sweepRun, tagOf, takenTags, testServer } = await import('./tmux-server.ts');
-const { freeHomeDir, setup, tempDir } = await import('./helpers.ts');
+const { busyFactor, freeHomeDir, setup, sleep, tempDir } = await import('./helpers.ts');
 const { homeTagOf } = await import('../src/gate.ts');
 const { defaultHome } = await import('../src/paths.ts');
 
@@ -53,6 +53,28 @@ function startDefault(t: { after: (fn: () => void) => void }, name: string, cwd:
   const id = execFileSync('tmux', ['-S', socket, 'new-session', '-d', '-P', '-F', '#{session_id}', '-s', name, '-c', cwd, 'sleep', '300'], { encoding: 'utf8' }).trim();
   t.after(() => spawnSync('tmux', ['-S', socket, 'kill-session', '-t', id], { stdio: 'ignore' }));
   return id;
+}
+
+/**
+ * Waits for a process to exit; throws if it is still there after 10 s,
+ * stretched on a busy machine. One that has exited counts though nothing
+ * has reaped it yet (a zombie, state Z): a daemon that exits under a
+ * subreaper that does not reap it, as some container inits do, stays one.
+ */
+function waitGone(pid: number): void {
+  const end = Date.now() + 10_000 * busyFactor();
+  for (;;) {
+    let stat: string;
+    try {
+      stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    } catch {
+      return;
+    }
+    // The state follows the command, which is in parentheses and may hold any character.
+    if (stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z')) return;
+    if (Date.now() > end) throw new Error(`process ${pid} still runs`);
+    sleep(5);
+  }
 }
 
 const onDefault = () => defaultSessions().map((s) => s.name).sort();
@@ -222,7 +244,11 @@ test('a kill listed on one server never reaches a session of a server started si
   const listed = ownSharedSessions(sock, tag, dir);
   assert.deepEqual(listed.map((s) => s.name), [name]);
   // The test's session exits, its server with it, and a real session starts a new server on the socket.
+  // kill-server returns before the server has exited: a client that connects meanwhile reaches the
+  // dying server, which exits under it ("server exited unexpectedly"). So the new one starts once it is gone.
+  const old = Number(on('display-message', '-p', '#{pid}'));
   on('kill-server');
+  waitGone(old);
   const real = on('new-session', '-d', '-P', '-F', '#{session_id}', '-s', name, '-c', tempDir(t), 'sleep', '300');
   assert.equal(real, listed[0]!.id, 'the new server gave the real session the listed id');
   killSessions(sock, listed);

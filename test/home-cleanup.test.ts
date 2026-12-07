@@ -1,0 +1,83 @@
+// How a test home's cleanup removes its directory (removeHomeDir in
+// test/helpers.ts) when a process its scans cannot see writes into the home
+// as it goes: a late hook writing its spool entry, which twice left a test
+// directory holding only home/spool/<entry> in a full check. Node's rmSync
+// stops, with ENOTEMPTY, at the first directory it already emptied that is
+// no longer empty when it removes it; the cleanup then stopped too.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { removeHomeDir, tempDir } from './helpers.ts';
+
+/** A test's directory as setup leaves it, in short: a repository and a home with its spool. */
+function testDir(root: string): { dir: string; home: string } {
+  const dir = join(root, 'cb-e2e-x');
+  mkdirSync(join(dir, 'repo', '.git'), { recursive: true });
+  writeFileSync(join(dir, 'repo', 'README.md'), 'x');
+  const home = join(dir, 'home');
+  mkdirSync(join(home, 'spool'), { recursive: true });
+  writeFileSync(join(home, 'callboard.db'), '');
+  return { dir, home };
+}
+
+/** What a hook writes, as writeSpool does: the spool made with its parents, a temp file, a rename. */
+function hookWrites(home: string): void {
+  const spool = join(home, 'spool');
+  mkdirSync(spool, { recursive: true });
+  writeFileSync(join(spool, '.001-hook-x.json.tmp'), '{"kind":"hook"}');
+  renameSync(join(spool, '.001-hook-x.json.tmp'), join(spool, '001-hook-x.json'));
+}
+
+/** ENOTEMPTY as rmSync throws it. */
+const notEmpty = (dir: string) => Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${dir}'`), { code: 'ENOTEMPTY' });
+
+test('a write into the home while its directory goes stops rmSync partway; the cleanup removes it again', (t) => {
+  const { dir, home } = testDir(tempDir(t));
+  let calls = 0;
+  removeHomeDir(dir, home, {
+    remove: (d) => {
+      calls++;
+      rmSync(d, { recursive: true, force: true });
+      if (calls > 1) return;
+      // The hook's write landed after rmSync had emptied the home: it leaves what rmSync had not reached yet.
+      hookWrites(home);
+      throw notEmpty(d);
+    },
+  });
+  assert.equal(existsSync(dir), false, 'the directory is gone');
+  assert.equal(calls, 2);
+});
+
+test('a write that brings the directory back once it has gone is removed too', (t) => {
+  const { dir, home } = testDir(tempDir(t));
+  let calls = 0;
+  removeHomeDir(dir, home, {
+    remove: (d) => {
+      calls++;
+      rmSync(d, { recursive: true, force: true });
+      if (calls === 1) hookWrites(home);
+    },
+  });
+  assert.equal(existsSync(dir), false);
+  assert.equal(calls, 2);
+});
+
+test('a directory that keeps coming back fails the cleanup at its deadline, with what stopped it', (t) => {
+  const { dir, home } = testDir(tempDir(t));
+  assert.throws(() => removeHomeDir(dir, home, {
+    budgetMs: 300,
+    remove: (d) => {
+      rmSync(d, { recursive: true, force: true });
+      hookWrites(home);
+      throw notEmpty(d);
+    },
+  }), { code: 'ENOTEMPTY' });
+  assert.throws(() => removeHomeDir(dir, home, {
+    budgetMs: 300,
+    remove: (d) => {
+      rmSync(d, { recursive: true, force: true });
+      hookWrites(home);
+    },
+  }), /came back after its removal until the deadline/);
+});
