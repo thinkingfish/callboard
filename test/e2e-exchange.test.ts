@@ -36,7 +36,7 @@ test('exchange runs to convergence without a relay, forwarding only explicit con
   }
   assert.deepEqual(rows<{ kind: string }>(e, 'SELECT kind FROM handoffs WHERE id > ? ORDER BY id', hs[2]!.id).map((h) => h.kind), ['pr-body']);
   const status = e.cb('status');
-  assert.match(status, /demo\.1 {2}Task of demo {2}\(repo, branch feat\/demo, template fakepair, bridge v3\)/);
+  assert.match(status, /demo\.1 {2}Task of demo {2}\(repo, branch feat\/demo, template fakepair, bridge v4\)/);
   assert.match(status, /review converged at round 3/);
   assert.match(status, /Goal of demo/);
   // The finished task is news until acknowledged.

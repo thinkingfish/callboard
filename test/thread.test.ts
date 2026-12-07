@@ -133,7 +133,7 @@ test('a thread is read again only when a round file changes, and never through g
   assert.notEqual(after.hash, text.hash);
 
   // A format Callboard does not read directly goes through the bridge's command.
-  writeFileSync(join(repo, '.git', 'review-feedback', 'VERSION'), '4\n');
+  writeFileSync(join(repo, '.git', 'review-feedback', 'VERSION'), '5\n');
   reads.reset();
   assert.equal(readThread(repo, 'feat/x').length, 3);
   assert.equal(reads.git(), 1);
@@ -173,7 +173,7 @@ test('within one pass a thread too fresh to keep is read once, and so is one rea
     assert.equal(readThread(repo, 'feat/x').length, 3);
   });
 
-  writeFileSync(join(repo, '.git', 'review-feedback', 'VERSION'), '4\n');
+  writeFileSync(join(repo, '.git', 'review-feedback', 'VERSION'), '5\n');
   reads.reset();
   threadPass(() => {
     assert.ok(threadSignature(repo, 'feat/x'));
