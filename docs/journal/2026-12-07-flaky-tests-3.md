@@ -209,7 +209,8 @@ Against the decision criteria:
 3. Met. No budget changed; the laned tests took at most 48 s against
    120 s per wait under coverage at load 64.
 4. Met. The sweep found nothing new.
-5. TODO
+5. The full `callboard check` of the submitted revision is recorded with
+   it (`callboard submit` shows it).
 
 ## Deferred or Reopen Items
 
