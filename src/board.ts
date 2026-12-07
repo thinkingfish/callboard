@@ -1176,16 +1176,17 @@ function build(c: Ctx, o: BoardOpts): Board {
     counts: {
       decisions: items.filter((i) => i.kind === 'decision').length,
       attention: items.filter((i) => !i.idle && isYours(i)).length,
-      delegated: items.filter((i) => !isYours(i)).length,
+      // A delegated task's session waiting on its own work is the delegate's to follow: counted here, not as waiting.
+      delegated: items.filter((i) => !isYours(i)).length + waiting.filter((w) => w.delegates.length).length,
       nearStale: items.filter((i) => isHeld(i) && i.delegated!.near).length,
       idle: items.filter((i) => i.idle).length,
-      waiting: waiting.length,
+      waiting: waiting.filter((w) => !w.delegates.length).length,
       typed: sessions.filter((s) => s.typed).length,
       live: sessions.filter((s) => s.status === 'running').length,
       // Proposed ideas: :ideas says how many there are, and how to accept or drop one.
       proposed: ideas.filter((i) => i.status === 'proposed').length,
     },
-    delegatedSummary: delegatedSummary(items.filter((i) => !i.idle)),
+    delegatedSummary: delegatedSummary(items.filter((i) => !i.idle), waiting),
     waiting,
     templates: listTemplates(c.db).map((x) => ({
       name: x.name, shape: shapeOf(x.template), roles: describeTemplate(x.template),

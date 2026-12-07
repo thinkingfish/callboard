@@ -67,12 +67,14 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   // Idle on its turn while that work runs: waiting, not listed for the developer.
   // A run that crosses midnight since the session went idle shows the time with its date.
   const waiting = e.cb('attention');
-  assert.match(waiting, /\nWaiting on work they started \(1\)\n- {2}Initiative demo · demo\.1 .*fake-author, idle on its turn since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d\n {3}waiting on background work: while \[ ! -e /);
-  assert.match(e.cb('status'), /\n {4}Waiting fake-author, idle on its turn since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d, is waiting on background work: while \[ ! -e /);
-  // A sleep loop uses next to no CPU time: past idle-after with no progress the watcher saw, it may be hung, and is listed.
+  // Attention gives it one line; status lists it, and says the sleep loop only polls.
+  assert.match(waiting, /\n1 session waits on its own work: see callboard status/);
+  assert.doesNotMatch(waiting, /while \[ ! -e /);
+  assert.match(e.cb('status'), /\n {4}Waiting fake-author, idle on its turn since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d, is waiting on background work: while \[ ! -e .* \(polling\), /);
+  // A sleep loop only polls, which is no progress: past idle-after, it may wait for what never comes, and is listed.
   advance(e, 31 * 60_000);
   const att = e.cb('attention');
-  assert.doesNotMatch(att, /Waiting on work they started/);
+  assert.doesNotMatch(att, /waits on its own work/);
   assert.match(att, /\[stopped\] Initiative demo · demo\.1/);
 
   // The work ends: plain idle again.

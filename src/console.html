@@ -289,7 +289,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <table>
       <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
       <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
-      <tr><td>} {</td><td>In attention, go to the first item of the next or previous section. Attention lists what needs you under headings for what it asks of you: PR bodies to approve, questions for you, finished work to read, something that looks wrong, and housekeeping, each with its count. Last and dimmed, under waiting on work they started, are sessions idle on their turn whose work still makes progress, such as a test run in the queue: they need nothing from you yet, and move to something looks wrong, as idle turns, once that work ends or stops making progress, or they have waited longer than waiting-after (callboard config set waiting-after &lt;minutes&gt;).</td></tr>
+      <tr><td>} {</td><td>In attention, go to the first item of the next or previous section. Attention lists what needs you under headings for what it asks of you: PR bodies to approve, questions for you, finished work to read, something that looks wrong, and housekeeping, each with its count. Last and dimmed, under waiting on work they started, one pane holds the sessions idle on their turn whose work still makes progress, such as a test run in the queue (a delegated task's count in the delegated banner instead): they need nothing from you yet, and move to something looks wrong, as idle turns, once that work ends or stops making progress, or they have waited longer than waiting-after (callboard config set waiting-after &lt;minutes&gt;).</td></tr>
       <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
       <tr><td>- Backspace Esc</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list. It also closes by itself once the question is answered and you have released the session (or never typed into it), unless you are typing in it. Esc first closes what is open on top, one per press: a text box, then a dialog, then search, the command line, or this help.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
@@ -329,7 +329,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
-      <tr><td><span class="vk" data-view="delegated">:6</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none, or what it waits on when that is something no delegate does, such as a parked task's resume or your merge, which never comes back to you for want of a status (also :del). The tab's title counts them, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
+      <tr><td><span class="vk" data-view="delegated">:6</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none, or what it waits on when that is something no delegate does, such as a parked task's resume or your merge, which never comes back to you for want of a status (also :del). The tab's title counts them, and the waiting sessions below, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
       <tr><td><span class="vk" data-view="health">:7</span> :health</td><td>The console itself: since when it runs and which Callboard, and whether this page came from it (after the console restarts with another, a banner says to reload); the actions you did here, newest first, each with when the console received it, when its command started and ended, how it ended, and what it waited on (an action sent before it on the same item, or the tick lock and who holds it); the requests it serves and the times something held it up so it answered nothing; and the watcher's last pass and the tick lock's holder. It reads again every 2 s while open.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
@@ -913,6 +913,21 @@ function heldItems() {
     .sort((a, b) => a.delegated.agent.localeCompare(b.delegated.agent) || (a.at || '').localeCompare(b.at || ''));
 }
 
+/**
+ * What :delegated says: the items delegates hold, which a and :take act on,
+ * and apart from them the delegated tasks' sessions waiting on work they
+ * started, which the delegate follows and nobody takes back.
+ */
+function delegatedLine() {
+  const items = heldItems().length;
+  const sessions = B ? (B.waiting || []).filter((w) => w.delegates.length).length : 0;
+  const waits = !sessions ? ''
+    : sessions === 1 ? '1 session of a delegated task waits on work it started, which its delegate follows'
+      : `${sessions} sessions of delegated tasks wait on work they started, which their delegates follow`;
+  if (!items) return waits || 'Nothing is delegated right now.';
+  return `${plural(items, 'item')} your delegates hold${B.counts.nearStale ? `, ${B.counts.nearStale} coming back to you soon` : ''}${waits ? `; ${waits}` : ''}: a shows an item's notes, :take takes it back`;
+}
+
 function openDelegated() {
   S.mode = 'delegated'; S.level = 0; S.focus = 0; S.only = false;
 }
@@ -984,10 +999,10 @@ function heldPane(i) {
 
 /**
  * A session idle on its turn that waits on work it started, still making
- * progress: dimmed, under attention's last heading, and in the delegated view
- * when its task is delegated. It needs nothing from you yet; it becomes an
- * idle turn once that work ends or stops making progress, or it has waited
- * longer than waiting-after.
+ * progress, as the delegated view shows it when its task is delegated
+ * (attention folds the others into waitFoldPane). It needs nothing from you
+ * yet; it becomes an idle turn once that work ends or stops making progress,
+ * or it has waited longer than waiting-after.
  */
 function waitingPane(w) {
   const t = task(w.task);
@@ -1007,6 +1022,32 @@ function waitingPane(w) {
     ],
     enter: t ? () => openTask(w.task, 'streams') : null,
     act: () => (look ? show(`look at the session without taking over: ${look}`, look) : say(`${w.who} has no session to look at`, 'dim')),
+  };
+}
+
+/**
+ * The sessions of undelegated tasks that wait on work they started, in one
+ * dimmed pane under attention's last heading: they need nothing from you
+ * yet, so they take no pane each. callboard status lists each in full.
+ */
+function waitFoldPane(ws) {
+  const n = ws.length;
+  const look = (w) => w.read || w.attach;
+  const looks = ws.filter(look);
+  const one = n === 1 ? task(ws[0].task) : null;
+  return {
+    key: 'wait:fold', kind: 'item', count: n, title: `${plural(n, 'session')} ${n === 1 ? 'waits' : 'wait'} on ${n === 1 ? 'its' : 'their'} own work`, tag: 'nothing to do yet',
+    tone: 'dim',
+    body: () => [
+      ws.map((w) => row(w.task, [`${w.who}: ${w.text}, idle on its turn since ${w.ago}`, look(w) ? h('div', { class: 'dim' }, `look: ${look(w)}`) : ''], 'dim', 'dim')),
+      sep(),
+      h('div', { class: 'dim' }, `Each is an idle turn once its work ends and the session does not go on, once the work makes no progress for ${B.idleAfter} min, or once it has waited ${B.waitingAfter} min (callboard config set waiting-after <minutes>). Each task shows as waiting (◔) in :streams, and callboard status lists each.`),
+      looks.length ? h('div', { class: 'dim' }, `a shows how to look at ${n === 1 ? 'the session' : 'each session'} without taking over${one ? `; ⏎ opens ${ws[0].task}` : ''}`) : '',
+    ],
+    enter: one ? () => openTask(ws[0].task, 'streams') : null,
+    act: () => (!looks.length ? say(n === 1 ? `${ws[0].who} has no session to look at` : 'none of these waiting agents has a session to look at', 'dim')
+      : n === 1 ? show(`look at the session without taking over: ${look(ws[0])}`, look(ws[0]))
+        : show(`look at the sessions without taking over: ${looks.map((w) => `${w.task}: ${look(w)}`).join('; ')}`, looks.map(look).join('\n'))),
   };
 }
 
@@ -2561,8 +2602,10 @@ function panesNow() {
       return Object.assign(c ? convoPane(c) : attentionPane(i), { group: i.section });
     }).sort(bySection);
     for (const c of convos) if (!B.attention.some((i) => i.key === c.key)) ps.splice(Math.min(c.at, ps.length), 0, Object.assign(convoPane(c), { group: c.section }));
-    // Sessions waiting on work they started: last, dimmed, under a heading of their own.
-    for (const w of B.waiting || []) ps.push(Object.assign(waitingPane(w), { group: 'waiting' }));
+    // Sessions waiting on work they started: last, dimmed, one pane for them all under a heading of its own;
+    // a delegated task's are in the delegated count instead.
+    const mine = (B.waiting || []).filter((w) => !w.delegates.length);
+    if (mine.length) ps.push(Object.assign(waitFoldPane(mine), { group: 'waiting' }));
     return ps.sort(bySection);
   }
   if (S.level === 2) {
@@ -2801,7 +2844,9 @@ function renderPanes() {
     // A section's heading, with its count, before the first of its panes.
     if (heads.has(c.row) && !headEls.has(c.row)) {
       const sec = ATTENTION_SECTIONS.find((x) => x.key === p.group);
-      const el = h('div', { class: 'section-head', role: 'heading', 'aria-level': '2' }, sec ? sec.heading : String(p.group), h('span', { class: 'n' }, `(${ps.filter((x) => x.group === p.group).length})`));
+      // A pane that folds several (the waiting sessions) counts as each of them.
+      const n = ps.filter((x) => x.group === p.group).reduce((sum, x) => sum + (x.count || 1), 0);
+      const el = h('div', { class: 'section-head', role: 'heading', 'aria-level': '2' }, sec ? sec.heading : String(p.group), h('span', { class: 'n' }, `(${n})`));
       el.style.gridRow = String(gridRowOf(heads, c.row) - 1);
       root.append(el);
       headEls.set(c.row, el);
@@ -4898,7 +4943,7 @@ function runCommand(line) {
       return ideaCommand(cmd, args);
     case 'delegated': case 'del':
       openDelegated();
-      return say(B && B.counts.delegated ? `${plural(B.counts.delegated, 'item')} your delegates hold${B.counts.nearStale ? `, ${B.counts.nearStale} coming back to you soon` : ''}: a shows an item's notes, :take takes it back` : 'Nothing is delegated right now.');
+      return say(delegatedLine());
     case 'e': case 'edit': {
       if (!rest) return say('E32: no name: :e <workstream|task|repository|idea>', 'bad');
       if (/^I\d+$/i.test(rest)) return ideaCommand('edit', [rest]);
