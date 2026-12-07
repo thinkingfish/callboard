@@ -350,13 +350,16 @@ A bug fix or a change in behavior starts with a test that fails.
   test. A behavior change starts with a test of the new behavior that
   fails before the change. Where the harness offers the
   `superpowers:test-driven-development` skill, use it.
-- The author's round shows the failure from before the fix (the command
-  and its failing line) and the same test passing after it.
+- The author shows the failure from before the fix (the command and its
+  failing line) and the same test passing after it. A first submission
+  has no author round yet, so it carries this in `callboard submit
+  --note` or in a file named with `--input`; a later revision carries it
+  in the author's round.
 - Where a failing test first is impractical, as for a flake that only a
-  stress run shows, a change to the test runner itself, or docs, the round
-  says why and what stands in for the test.
+  stress run shows, a change to the test runner itself, or docs, the
+  author says why, in the same place, and what stands in for the test.
 - The reviewer treats a missing failing-first test as a finding, unless
-  the round gives that reason.
+  the author gives that reason.
 
 ## Engineering journal
 
@@ -382,8 +385,9 @@ convention.
   (here `npm run check`) in your checkout and records the result for the
   commit, with who ran it. The author or the reviewer runs it; `submit`
   and the review request show what is recorded for the commit.
-- `callboard submit --task <task> --revision <rev> [--input <path>]...`:
-  the author submits a revision for review with the named inputs.
+- `callboard submit --task <task> --revision <rev> [--input <path>]... [--note <text>]`:
+  the author submits a revision for review with the named inputs and a
+  note the reviewer reads with them.
 - `callboard ask --task <task> --kind pr-body --title "<title>" --file <body> "<question>"`:
   the author asks the developer to approve a PR's title and body. On
   approval Callboard pushes the branch and opens the PR with them, and
