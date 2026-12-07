@@ -997,6 +997,9 @@ test('sessions waiting on work they started fold into one dimmed pane, last in a
   // :delegated counts a waiting session as a session the delegate follows, not an item to take back.
   p.run("runCommand(':delegated');");
   assert.equal(p.run('S.msg'), '1 session of a delegated task waits on work it started, which its delegate follows');
+  p.run("B.waiting = [B.waiting[0], " + JSON.stringify(wait('demo.5', ['claude-lead'])) + ", ...B.waiting.slice(1)]; runCommand(':delegated');");
+  assert.equal(p.run('S.msg'), '2 sessions of delegated tasks wait on work they started, which their delegates follow');
+  p.run("B.waiting = B.waiting.filter((w) => w.task !== 'demo.5');");
   // With only a delegated one waiting, attention has no waiting pane at all.
   p.run("B.waiting = B.waiting.slice(0, 1); runCommand(':attention'); render();");
   assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['att:stopped:demo.2.author:3']);
@@ -1004,6 +1007,11 @@ test('sessions waiting on work they started fold into one dimmed pane, last in a
   p.run("B.waiting = [B.waiting[0], " + JSON.stringify(wait('demo.3', [])) + "]; render(); S.focus = 1; key('a');");
   assert.match(String(p.run('S.msg')), /^look at the session without taking over: tmux capture-pane -p -J -S -80 -t '=ref-demo\.3:'/);
   assert.equal(typeof (p.run('panesNow()[1].enter') as unknown), 'function');
+  // With no session to look at, a says whose.
+  p.run("B.waiting[1].read = null; B.waiting[1].attach = null; render(); S.focus = 1; key('a');");
+  assert.equal(p.run('S.msg'), 'fake-author has no session to look at');
+  p.run("B.waiting.push(Object.assign({}, B.waiting[1], { task: 'demo.4', key: 'waiting:demo.4:demo.4.author' })); render(); S.focus = 1; key('a');");
+  assert.equal(p.run('S.msg'), 'none of these waiting agents has a session to look at');
 });
 
 test('a long list of attention items scrolls, keeping the focused pane, and its section\'s heading, in view as j and k move', (t) => {

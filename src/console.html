@@ -921,7 +921,9 @@ function heldItems() {
 function delegatedLine() {
   const items = heldItems().length;
   const sessions = B ? (B.waiting || []).filter((w) => w.delegates.length).length : 0;
-  const waits = sessions ? `${plural(sessions, 'session')} of a delegated task ${sessions === 1 ? 'waits' : 'wait'} on work it started, which its delegate follows` : '';
+  const waits = !sessions ? ''
+    : sessions === 1 ? '1 session of a delegated task waits on work it started, which its delegate follows'
+      : `${sessions} sessions of delegated tasks wait on work they started, which their delegates follow`;
   if (!items) return waits || 'Nothing is delegated right now.';
   return `${plural(items, 'item')} your delegates hold${B.counts.nearStale ? `, ${B.counts.nearStale} coming back to you soon` : ''}${waits ? `; ${waits}` : ''}: a shows an item's notes, :take takes it back`;
 }
@@ -1041,7 +1043,7 @@ function waitFoldPane(ws) {
       looks.length ? h('div', { class: 'dim' }, `a shows how to look at ${n === 1 ? 'the session' : 'each session'} without taking over${one ? `; ⏎ opens ${ws[0].task}` : ''}`) : '',
     ],
     enter: one ? () => openTask(ws[0].task, 'streams') : null,
-    act: () => (!looks.length ? say(`${n === 1 ? 'the session has' : 'these sessions have'} no session to look at`, 'dim')
+    act: () => (!looks.length ? say(n === 1 ? `${ws[0].who} has no session to look at` : 'none of these waiting agents has a session to look at', 'dim')
       : n === 1 ? show(`look at the session without taking over: ${look(ws[0])}`, look(ws[0]))
         : show(`look at the sessions without taking over: ${looks.map((w) => `${w.task}: ${look(w)}`).join('; ')}`, looks.map(look).join('\n'))),
   };
