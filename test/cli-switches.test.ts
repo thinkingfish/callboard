@@ -139,15 +139,14 @@ test('a change that lands while a start prepares its worktree reaches that launc
   const { log } = harnesses(e);
   e.cb('plan', task, '--template', 'claudepair');
   // git runs post-checkout when the start makes the author's worktree, after the start has checked the task and before it records the launch.
-  const envFile = join(e.dir, 'hook-env.json');
   const out = join(e.dir, 'hook.out');
-  writeFileSync(envFile, JSON.stringify(e.env));
+  const sq = (v: string) => `'${v.replaceAll("'", `'\\''`)}'`;
   writeFileSync(join(e.repo, '.git', 'hooks', 'post-checkout'), [
-    '#!/usr/bin/env node',
-    "const { spawnSync } = require('node:child_process');",
-    "const fs = require('node:fs');",
-    `const r = spawnSync(${JSON.stringify(resolve(import.meta.dirname, '..', 'bin', 'callboard'))}, ['task', 'skills-off', ${JSON.stringify(task)}, 'probe'], { env: JSON.parse(fs.readFileSync(${JSON.stringify(envFile)}, 'utf8')), encoding: 'utf8' });`,
-    `fs.appendFileSync(${JSON.stringify(out)}, r.stdout + r.stderr);`,
+    '#!/bin/sh',
+    // The test's environment, whole: its home, its tmux server, its clock.
+    'unset $(env | sed -n "s/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p")',
+    ...Object.entries(e.env).filter(([k, v]) => v !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)).map(([k, v]) => `export ${k}=${sq(v!)}`),
+    `${sq(resolve(import.meta.dirname, '..', 'bin', 'callboard'))} task skills-off ${sq(task)} probe >> ${sq(out)} 2>&1 < /dev/null`,
     '',
   ].join('\n'), { mode: 0o755 });
 
