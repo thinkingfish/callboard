@@ -155,8 +155,10 @@ function track(fn: () => void): () => void {
     pending.delete(once);
     try {
       fn();
-    } catch {
-      /* best effort: the exit hook and the run's leftover check catch the rest */
+    } catch (err) {
+      // Best effort: the run's leftover check catches what is left. Said, so
+      // that what it reports can be traced to the cleanup that stopped.
+      process.stderr.write(`# a test's cleanup stopped: ${(err as Error).message ?? String(err)}\n`);
     }
   };
   pending.add(once);
@@ -391,13 +393,7 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
       }
     }
     killOwn();
-    endProcessesOf(home);
-    rmSync(dir, { recursive: true, force: true });
-    // A process the scans missed that wrote the directory back: end it, and remove the directory again.
-    if (existsSync(dir) || processesOf(home).length > 0) {
-      endProcessesOf(home);
-      rmSync(dir, { recursive: true, force: true });
-    }
+    removeHomeDir(dir, home);
     // A session started while the directory was going: end it too.
     killOwn();
     // Only now, with its server gone, may another home take the tag.
@@ -855,6 +851,32 @@ export function processesOf(home: string): { pid: number; cmd: string }[] {
     }
   }
   return found;
+}
+
+/**
+ * Removes a test's directory once its home's processes have ended, and again
+ * while it is still there: a process the scans missed (a hook in its exec)
+ * may write into the home as the directory goes, and rmSync then stops
+ * partway, with ENOTEMPTY, at the first directory it already emptied; or it
+ * may write the directory back once it has gone. Each try ends the home's
+ * processes first, which also gives one the scans cannot see time to finish.
+ * Throws if the directory still comes back after budgetMs, stretched on a
+ * busy machine. `remove` stands in for rmSync in its test.
+ */
+export function removeHomeDir(dir: string, home: string, o: { remove?: (dir: string) => void; budgetMs?: number } = {}): void {
+  const remove = o.remove ?? ((d: string) => rmSync(d, { recursive: true, force: true }));
+  const deadline = Date.now() + (o.budgetMs ?? 5000) * busyFactor();
+  for (;;) {
+    endProcessesOf(home);
+    let failed: unknown = null;
+    try {
+      remove(dir);
+    } catch (err) {
+      failed = err;
+    }
+    if (!failed && !existsSync(dir) && processesOf(home).length === 0) return;
+    if (Date.now() > deadline) throw failed ?? new Error(`${dir} came back after its removal until the deadline`);
+  }
 }
 
 /**
