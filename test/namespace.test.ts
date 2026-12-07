@@ -4,11 +4,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  type Bind, bwrapArgs, bwrapOptions, checkLaneEnv, laneArgsText, checkScratchRoot, checkLanePaths, laneArgv, laneDirName, laneRefusal, maskLaneEnv, normalizeBinds, parseLanePaths, within,
+  type Bind, bwrapArgs, bwrapOptions, checkLaneEnv, KEYRING_SOCKET, laneArgsText, checkScratchRoot, checkLanePaths, laneArgv, laneDirName, laneRefusal, maskLaneEnv, normalizeBinds, parseLanePaths, within,
 } from '../src/core/lanes.ts';
 import { maskedValue, ONLY_ON, prefKey, resolvePrefs, valueOf } from '../src/core/prefs.ts';
 import { buildLaunch, type LaunchSpec } from '../src/adapters/harness.ts';
 import { briefing } from '../src/core/prompts.ts';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from '../src/spawn.ts';
+import { tempDir } from './helpers.ts';
 
 test('within: a path is within itself and its parents, never a sibling with a longer name', () => {
   assert.ok(within('/a/b', '/a/b'));
@@ -170,4 +174,31 @@ test('a briefing in a lane says what the lane allows; outside one it says nothin
   const inLane = briefing({ ...t, lane: { client: 'customer' } }, p);
   assert.match(inLane, /Your lane:\n- This session runs in workspace customer's lane/);
   assert.match(inLane, /ask the developer with callboard ask --task c\.1/);
+});
+
+test("a lane that needs the keyring starts a D-Bus proxy that passes only the secret service, waits for its socket, and ends it with the session", (t) => {
+  const keyring = { proxy: '/usr/bin/xdg-dbus-proxy', socket: '/var/tmp/s/tmp/callboard-keyring.bus', bus: 'unix:path=/run/user/1000/bus' };
+  const argv = laneArgv('/usr/bin/bwrap', '/var/tmp/s/bwrap.args', ['agy', '-i', 'x'], keyring);
+  assert.deepEqual(argv.slice(0, 2), ['sh', '-c']);
+  assert.deepEqual(argv.slice(3), ['/usr/bin/bwrap', '/var/tmp/s/bwrap.args', '/usr/bin/xdg-dbus-proxy', '/var/tmp/s/tmp/callboard-keyring.bus', 'unix:path=/run/user/1000/bus', 'agy', '-i', 'x']);
+  assert.equal(KEYRING_SOCKET, '/tmp/callboard-keyring.bus', 'the socket is in the lane\'s own /tmp');
+  // Run the shell with stand-ins: a proxy that makes its socket and logs its arguments, and a bwrap that logs what it runs.
+  const dir = tempDir(t);
+  const log = join(dir, 'log');
+  const proxy = join(dir, 'proxy');
+  writeFileSync(proxy, `#!/bin/sh\necho "proxy $*" >> ${log}\nexec node -e "require('net').createServer().listen(process.argv[1]); setTimeout(() => {}, 30000)" "$2"\n`, { mode: 0o755 });
+  const bwrap = join(dir, 'bwrap');
+  writeFileSync(bwrap, `#!/bin/sh\n[ -S ${join(dir, 'bus')} ] && echo "socket ready" >> ${log}\necho "bwrap $*" >> ${log}\nexit 7\n`, { mode: 0o755 });
+  writeFileSync(join(dir, 'args'), '');
+  const r = spawnSync(argv[0]!, [argv[1]!, argv[2]!, bwrap, join(dir, 'args'), proxy, join(dir, 'bus'), 'unix:path=/nowhere', 'agy', '-i', 'x'], { encoding: 'utf8', timeout: 20_000 });
+  assert.equal(r.status, 7, 'the pane ends with the harness\'s status');
+  const lines = readFileSync(log, 'utf8').trim().split('\n');
+  assert.deepEqual(lines, [`proxy unix:path=/nowhere ${join(dir, 'bus')} --filter --talk=org.freedesktop.secrets`, 'socket ready', 'bwrap --args 3 -- agy -i x']);
+  assert.equal(spawnSync('pgrep', ['-f', join(dir, 'bus')]).status, 1, 'the proxy is gone with the session');
+  // A proxy that never makes its socket: the session does not start, and the pane says why.
+  writeFileSync(proxy, '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+  const r2 = spawnSync(argv[0]!, [argv[1]!, argv[2]!, bwrap, join(dir, 'args'), proxy, join(dir, 'bus2'), 'unix:path=/nowhere', 'agy'], { encoding: 'utf8', timeout: 20_000 });
+  assert.notEqual(r2.status, 0);
+  assert.match(r2.stderr, /the keyring proxy .* did not start/);
+  assert.equal(spawnSync('pgrep', ['-f', join(dir, 'bus2')]).status, 1);
 });

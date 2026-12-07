@@ -1,0 +1,196 @@
+---
+status: open
+opened: 2026-12-07
+updated: 2026-12-07
+---
+
+# Run the workspace advisor on agy, in a lane of its own
+
+`callboard pref set --workspace <w> advisor.harness agy` makes agy, the
+Antigravity CLI, the harness of a workspace's advisor sessions and its
+memory-maker. agy always starts in a lane of its own, whether or not
+`lanes.enabled` is on, and in that lane it runs with
+`--dangerously-skip-permissions`. Outside a lane it never starts. Callboard
+task `callboard.138`, on the branch `agy-advisor`. Single-PR lifecycle.
+
+## Goal
+
+Build items 1–8 of "agy as a Callboard harness" in
+`docs/agent-harnesses.md` (as of 1737ab07fb), with the developer's
+decision of 2026-12-07 in place of its mode discussion: agy runs only in
+a lane, with its permission checks off, and the lane is its only
+boundary. The advisor role only; authors and reviewers stay on Claude and
+Codex.
+
+## Decision Criteria
+
+Written at the start of the task, from its brief:
+
+1. With `advisor.harness agy`, the workspace's advisors start on agy in a
+   lane; they take briefings and consults, report idle, and close as the
+   Codex and Claude advisors do.
+2. Where the lane cannot start (no bubblewrap, or something a bind needs
+   is missing), the launch is refused with a message that says what to do;
+   it never falls back to running without one.
+3. Nothing in the developer's `~/.gemini` is edited; if the hooks need
+   a change there, Callboard ships a command that makes it, and the
+   developer runs it.
+4. No test starts the real agy.
+
+## Scope
+
+In: the harness, its launch and lane, `callboard hook agy`, agy's screens
+in the tmux adapter, the fake-agent's agy mode, `callboard lanes show`,
+and the refusals. Out: authors and reviewers on agy, and item 5 (usage
+and quota), proposed as an idea (see Deferred).
+
+## Evidence
+
+Measured with agy 1.5.25 in a scratch repository under the session's temp
+directory, with one-line prompts, inside a bubblewrap lane built like
+Callboard's (system read-only, scratch home and `/tmp`, `~/.local/bin`
+read-only, `~/.gemini` read-write, the repository read-write). The
+credential files were bound by their directory and never opened.
+
+- **The login needs the keyring, over D-Bus.** In a lane with no session
+  bus, `agy usage` answered "Please sign in". With the session bus socket
+  bound, it worked. Binding `~/.gemini` alone is not enough: agy keeps its
+  token in the desktop keyring (the secret service).
+- **A filtered proxy is enough.** Through `xdg-dbus-proxy <bus> <socket>
+  --filter --talk=org.freedesktop.secrets` (0.1.7, `/usr/bin`), the login
+  worked. Through the same proxy, a call to `org.freedesktop.systemd1`
+  answered `ServiceUnknown`, so the lane cannot ask the user's systemd to
+  run a command outside it (`systemd-run --user`), which a bound bus would
+  allow. The proxy starts and makes its socket even when the upstream bus
+  is unreachable, since it connects lazily.
+- **Where agy reads hooks.** From `<cwd>/.agents/hooks.json` (even when
+  cwd is not a git repository) and from each `--add-dir` directory's
+  `.agents/hooks.json`. Not from `~/.agents/hooks.json`.
+- **agy's cwd is the first workspace by name.** agy sorts its workspace
+  paths, and its commands run in the first. An `--add-dir` of
+  `/home/<user>/.cbhooks` moved the shell's `pwd` there, away from the
+  checkout; the same directory bound at `/~callboard`, which sorts after
+  any home path, left it on the checkout.
+- **Skip-permissions in a lane.** With `--dangerously-skip-permissions`,
+  the file tool wrote outside every workspace without asking, and shell
+  commands ran; the lane's binds were the only limit.
+- **Hook events.** `SessionStart` fires with the first prompt, not when
+  the TUI starts. Its payload has `conversationId`, `transcriptPath`
+  (under `~/.gemini/antigravity-cli/brain/<id>/`), `cwd`,
+  `workspacePaths`, `lastUserInput`, and `modelName`. `PreInvocation` with
+  `invocationNum` 0 fires for each new prompt, with `lastUserInput` that
+  prompt, including a second pasted prompt. `Stop` fires per turn
+  (`terminationReason` `NO_TOOL_CALL`, `fullyIdle` true). The hook's
+  environment inherits `CALLBOARD_LAUNCH`. agy has no end-of-session hook.
+- **Screens.** The submitted prompt echoes as `> text`; the input box is a
+  `>` between two `─` rules, with a grey (256-color 246) mode hint when
+  empty; the spinner is a braille glyph and `Generating...` or `Running
+  command...`; prompts typed while busy are queued. `/exit` exits 0 and
+  prints how to resume.
+- `--settings '{"trustedWorkspaces": [...]}'` avoids the trust question.
+
+## Design and Implementation
+
+**The lane: narrower than the workspace's.** An advisor on agy gets
+`agyLaneFor` (`src/lanes.ts`), the workspace's lane with three changes:
+
+- read-only, as the writer's is: the workspace's repositories and
+  worktrees and their git metadata cannot be written; the advisor's own
+  checkout or directory and its cases are bound read-write;
+- agy's profile alone: the workspace's Claude, Codex, and fake profiles
+  are left out, and besides `~/.local/bin`, `~/.cargo/bin`, and git's
+  configuration, the only programs' directories bound are node's, git's,
+  and agy's;
+- the hooks file and the keyring proxy (below).
+
+Why narrower: with its checks off, agy runs any command and writes any
+path the lane binds, so the lane is all that stands between it and the
+developer's other work. The advisor never commits, never records a review
+round, and needs no other harness's login, so none of that is bound.
+A program installed as a plain file in `~/.local/bin` or `~/.cargo/bin`
+now binds that directory alone, not all of `~/.local`, whose `share/`
+holds `keyrings/` and other programs' data. That applies to every lane.
+
+**Hooks without touching `~/.gemini`.** The lane carries the hooks file.
+The launch writes `.agents/hooks.json` into the session's scratch
+(`provided/`), binds it read-only at `/~callboard`, passes that as
+`--add-dir`, and trusts it. The hooks run `callboard hook agy --launch N`
+on `SessionStart`, `PreInvocation`, `PostToolUse`, and `Stop`. Nothing is
+installed in the profile, so the developer runs nothing for hooks. The
+writable directories are not passed as `--add-dir`: that could move agy's
+cwd, and with its checks off it writes there anyway.
+
+**The keyring.** The lane's shell starts `xdg-dbus-proxy` beside bwrap,
+with its socket in the session's scratch `/tmp` and only
+`org.freedesktop.secrets` passed, waits up to 10s for the socket, and
+stops the proxy when bwrap exits (`LANE_KEYRING_SHELL`,
+`src/core/lanes.ts`); inside, `DBUS_SESSION_BUS_ADDRESS` names it.
+Residual risk: agy, through the proxy, can read every secret in the
+developer's unlocked keyring, not only its own token. `callboard lanes
+show` says so.
+
+**Refusals.** No bubblewrap, no `xdg-dbus-proxy`, or no session bus:
+the launch is refused with "agy runs only in a lane of its own, with its
+permission checks off, but <problem>. Fix that, or run the advisor on
+another harness: callboard pref set --workspace <w> advisor.harness
+codex". `buildLaunch` itself refuses agy without a lane.
+
+**The rest.**
+
+- `callboard hook agy` reads the camelCase payloads; `PreInvocation`
+  with `invocationNum` 0 is recorded as `UserPromptSubmit` (receipt, by
+  the prompt's nonce); it answers agy with `{}`.
+- Startup is confirmed as Claude's is, by `SessionStart` naming a
+  transcript under the profile; agy names its own session, so Callboard
+  gives none.
+- The tmux adapter reads the braille spinner as busy, agy's command and
+  trust questions as dialogs, and its input box.
+- No advisor session on agy is kept on standby: a lane is fixed when its
+  session starts, so a standby session would not bind the checkout of the
+  work it took later. The first e2e run caught two standby sessions
+  started on agy.
+- agy is advisor-only: `writer.harness` and template roles refuse it.
+- agy's transcript is not read for usage, and its profile's settings are
+  not read for a model; the agents view says its quota is not read.
+- The CI runner installs `xdg-dbus-proxy`, so `test/e2e-agy.test.ts` runs
+  there instead of skipping.
+
+Not done from the doc's list: `PreInvocation` does not map to a state of
+its own, as only the first of a turn matters and it already reads as
+working. Close kills an advisor's session, as on every harness
+(`endAdvisorSession`), and the test checks the keyring proxy ends with it.
+
+## Outcome
+
+Open until review converges. `test/e2e-agy.test.ts` (the fake harness in
+agy mode, a real bwrap and `xdg-dbus-proxy`): an advisor on agy with
+lanes off starts in its lane, briefs, its memory-maker writes the
+advisor's proposal, it answers a consult in the same session, reports
+idle, and closes, and its proxy ends; without bubblewrap, and without the
+proxy, nothing starts and the refusal says what to do.
+
+**What the developer runs once.** Nothing for hooks. `bubblewrap` and
+`xdg-dbus-proxy` must be installed (both are on this machine), and agy
+signed in once outside Callboard, which it is. The watcher must see the
+desktop session's bus (`DBUS_SESSION_BUS_ADDRESS` or
+`$XDG_RUNTIME_DIR/bus`).
+
+## Derived Documents
+
+`AGENTS.md` (Layout). `docs/agent-harnesses.md` belongs to
+`callboard.137` until it merges, so this entry, not that doc, records the
+lane decision and the measurements.
+
+## Deferred or Reopen Items
+
+- Usage and quota for agy (the doc's item 5): read its transcript for
+  token use and its status line for quota. Proposed as an idea.
+- agy updates often; its screens, hook payloads, and hook locations are
+  not a stable interface. A changed version is the first suspect when an
+  advisor on agy stops confirming or reporting idle.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development` — each new test shown failing
+  before the code.
+- `engineering-journal` — this entry.

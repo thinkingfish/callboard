@@ -19,7 +19,7 @@ import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
-import { judgePrompts, judgeThread, type HarnessName, HARNESSES } from './adapters/harness.ts';
+import { judgePrompts, judgeThread, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
@@ -872,11 +872,27 @@ function hookCommand(argv: string[]): void {
     }
     let event: string, session: unknown;
     let prompts: string[] = [];
+    let agyEvent: string | null = null;
+    let transcript: unknown = payload['transcript_path'];
     if (harness === 'codex') {
       event = String(payload['type'] ?? '');
       session = payload['thread-id'];
       const msgs = payload['input-messages'];
       prompts = Array.isArray(msgs) ? msgs.map((m) => String(m)) : [];
+    } else if (harness === 'agy') {
+      // agy's payloads are camelCase, and it has no prompt hook: the first
+      // model call of a turn (PreInvocation, invocationNum 0) carries the
+      // prompt that started it in lastUserInput, which every later event of
+      // the turn repeats (measured with 1.5.25). That call is the prompt's
+      // receipt, under Claude Code's name for it.
+      agyEvent = String(payload['hookEventName'] ?? '');
+      session = payload['conversationId'];
+      transcript = payload['transcriptPath'];
+      const first = agyEvent === 'PreInvocation' && Number(payload['invocationNum']) === 0;
+      event = first ? 'UserPromptSubmit' : agyEvent;
+      if (first && payload['lastUserInput'] != null) prompts = [String(payload['lastUserInput'])];
+      // agy reads a hook's output as JSON; an empty object changes nothing.
+      process.stdout.write('{}\n');
     } else {
       event = String(payload['hook_event_name'] ?? '');
       session = payload['session_id'];
@@ -889,7 +905,8 @@ function hookCommand(argv: string[]): void {
       session_launch: process.env['CALLBOARD_LAUNCH'] ?? null,
       event,
       session_id: session ?? null,
-      transcript_path: payload['transcript_path'] ?? null,
+      transcript_path: transcript ?? null,
+      ...(agyEvent ? { agy_event: agyEvent } : {}),
       notification_type: payload['notification_type'] ?? null,
       // A skills-mcp tool or the Skill tool: only the skill's name leaves the hook.
       skill: event === 'PostToolUse' ? skillOfTool(String(payload['tool_name'] ?? ''), payload['tool_input']) : null,
@@ -2665,7 +2682,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       const soloFlags = Object.keys(v).filter((k) => k.startsWith('worker'));
       if (pairFlags.length && soloFlags.length) die(`a template has either a worker or an author and a reviewer: --${soloFlags[0]} does not go with --${pairFlags[0]}`);
       if (soloFlags.length && !v.worker) die('a solo template needs --worker <harness>');
-      for (const h of [v.author, v.reviewer, v.worker]) if (h && !HARNESSES.includes(h as HarnessName)) die(`unknown harness ${h}`);
+      for (const h of [v.author, v.reviewer, v.worker]) if (h && roleHarnessProblem(h)) die(roleHarnessProblem(h)!);
       const t: Template = soloFlags.length
         ? { worker: { harness: v.worker as HarnessName, model: v['worker-model'] ?? '', permission: v['worker-permission'] ?? '' } }
         : {
@@ -2917,7 +2934,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         'author-worktree': { type: 'string' }, role: { type: 'string' },
       });
       const v = a.values;
-      for (const h of [v['author-harness'], v['reviewer-harness'], v['worker-harness']]) if (h && !HARNESSES.includes(h as HarnessName)) die(`unknown harness ${h}`);
+      for (const h of [v['author-harness'], v['reviewer-harness'], v['worker-harness']]) if (h && roleHarnessProblem(h)) die(roleHarnessProblem(h)!);
       const roles = roleOpt(v.role);
       let parts;
       try {

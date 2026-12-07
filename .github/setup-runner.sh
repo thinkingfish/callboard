@@ -1,8 +1,9 @@
 #!/bin/sh
 # Prepares a GitHub-hosted Ubuntu runner for `npm run check`
 # (.github/workflows/check.yml). The suite never starts Claude or Codex; it
-# needs tmux, bubblewrap for the lane tests, make for the check-command
-# tests, and git, which the runner has.
+# needs tmux, bubblewrap for the lane tests, xdg-dbus-proxy for an agy
+# advisor's lane (test/e2e-agy.test.ts, which skips without it), make for
+# the check-command tests, and git, which the runner has.
 #
 # - A UTF-8 locale, which the workflow sets (LANG): without one, tmux writes
 #   a tab in a format's output as "_", and Callboard's tmux adapter, which
@@ -27,7 +28,7 @@ esac
 
 sudo apt-get update -q
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
-  bubblewrap make build-essential bison pkg-config libevent-dev libncurses-dev curl ca-certificates
+  bubblewrap xdg-dbus-proxy make build-essential bison pkg-config libevent-dev libncurses-dev curl ca-certificates
 
 prefix="$HOME/.local/tmux-$TMUX_VERSION"
 if ! [ -x "$prefix/bin/tmux" ]; then
@@ -45,6 +46,7 @@ fi
 
 "$prefix/bin/tmux" -V
 bwrap --version
+command -v xdg-dbus-proxy >/dev/null || { echo 'setup-runner: xdg-dbus-proxy is not on PATH; the agy lane tests would skip' >&2; exit 1; }
 NODE_NO_WARNINGS=1 node --input-type=module -e "
   const { bwrapStatus } = await import('./src/lanes.ts');
   const r = bwrapStatus();

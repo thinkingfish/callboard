@@ -214,3 +214,67 @@ test("an advisor's case directory: Codex may write it with --add-dir, and Claude
   assert.deepEqual(settings.permissions?.allow, ['Read(//h/cases/demo.1/**)', 'Edit(//h/cases/demo.1/**)']);
   assert.ok(!claude.argv.includes('--add-dir'));
 });
+
+const agySpec = {
+  launchId: 21, participantId: 'advisor-acme.advisor', taskId: 'advisor-acme', harness: 'agy' as const, model: 'gemini-4-carbon-low', permissionMode: '',
+  worktree: '/r/.callboard-worktrees/x-advisor', repoRoot: '/r', profile: '/home/u/.gemini', sessionId: null, briefing: 'brief', briefingFile: null,
+  callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t', writableDirs: ['/h/advisor/acme'], lane: true,
+};
+
+test('agy starts in a lane with its permission checks off, its hooks in a directory the lane provides, and no added directory that would move its working directory', () => {
+  const cmd = buildLaunch(agySpec);
+  assert.equal(cmd.argv[0], 'agy');
+  assert.ok(cmd.argv.includes('--dangerously-skip-permissions'));
+  assert.equal(cmd.argv[cmd.argv.indexOf('--model') + 1], 'gemini-4-carbon-low');
+  assert.deepEqual(cmd.argv.slice(-2), ['-i', '[callboard launch L21]\nbrief']);
+  // agy runs its commands in the first of its workspaces as sorted (measured, 1.5.25): the hooks' directory sorts after any checkout.
+  assert.deepEqual(cmd.argv.filter((a, i) => cmd.argv[i - 1] === '--add-dir'), ['/~callboard']);
+  const settings = JSON.parse(cmd.argv[cmd.argv.indexOf('--settings') + 1]!) as { trustedWorkspaces: string[] };
+  assert.deepEqual(settings.trustedWorkspaces, ['/r/.callboard-worktrees/x-advisor', '/~callboard']);
+  assert.equal(cmd.env['CALLBOARD_AGY_PROFILE'], '/home/u/.gemini');
+  assert.equal(cmd.keyring, true, 'agy reads its login from the keyring');
+  assert.equal(cmd.provides?.at, '/~callboard');
+  const hooks = JSON.parse(cmd.provides!.files['.agents/hooks.json']!) as Record<string, Record<string, unknown[]>>;
+  const hook = '/cb/bin/callboard hook agy --launch 21';
+  const flat = [{ type: 'command', command: hook, timeout: 30 }];
+  assert.deepEqual(hooks, { callboard: { SessionStart: flat, PreInvocation: flat, PostToolUse: [{ matcher: '*', hooks: flat }], Stop: flat } });
+  assert.equal(sessionTempDir('agy', '/t', '/w', 'abc'), null, 'agy keeps its sessions under its profile');
+});
+
+test('agy never starts outside a lane', () => {
+  assert.throws(() => buildLaunch({ ...agySpec, lane: false }), /agy runs only in a lane/);
+});
+
+test("agy's startup is confirmed by SessionStart's conversation and a transcript under ~/.gemini", () => {
+  const ev = [{ event: 'SessionStart', sessionId: 'c1', transcriptPath: '/home/u/.gemini/antigravity-cli/brain/c1/.system_generated/logs/transcript_full.jsonl', nonces: [] }];
+  const ok = confirmStartup('agy', '/home/u/.gemini', 21, null, ev);
+  assert.ok(ok && 'sessionId' in ok && ok.sessionId === 'c1');
+  const r = confirmStartup('agy', '/home/u/.gemini', 21, null, [{ ...ev[0]!, transcriptPath: '/elsewhere/t.jsonl' }]);
+  assert.ok(r && 'mismatch' in r);
+});
+
+test("agy's input box: the grey mode hint is empty, typed text is a draft, a submitted prompt above is neither (captured from agy 1.5.25)", async () => {
+  const { composerDraft } = await import('../src/adapters/tmux.ts');
+  const E = '\x1b';
+  const rule = `${E}[38;5;23m${'─'.repeat(40)}`;
+  const sent = `${E}[1m${E}[38;5;32m> [callboard launch L4242]${E}[0m\n${E}[1m${E}[38;5;32m  Run the shell command pwd.${E}[0m\n  /w`;
+  const hint = `${sent}\n${rule}\n${E}[38;5;32m>${E}[39m ${E}[38;5;246mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)${E}[39m\n${rule}\n${E}[39mcb-status`;
+  const empty = `${sent}\n${rule}\n${E}[38;5;32m>${E}[39m\n${rule}\n? for shortcuts`;
+  const draft = `${sent}\n${rule}\n${E}[38;5;32m>${E}[39m abc draft\n${rule}\n? for shortcuts`;
+  assert.equal(composerDraft(hint), '');
+  assert.equal(composerDraft(empty), '');
+  assert.equal(composerDraft(draft), 'abc draft');
+  // A quoted line in a reply is not an input box: only a > line right below a rule is.
+  assert.equal(composerDraft('> a quoted line\nmore text'), null);
+});
+
+test("agy's screens: its spinner is busy, its command and trust questions are dialogs", () => {
+  const adapter = new TmuxAdapter();
+  const look = (screen: string) => adapter.screenLooksIdle({ tag: 't', launchId: 1, alive: true, exitStatus: null, screen, rawScreen: screen });
+  const box = `${'─'.repeat(20)}\n>\n${'─'.repeat(20)}`;
+  assert.equal(look(box).idle, true);
+  assert.deepEqual(look(`> [callboard launch L1]\n⣯  Generating...\n${box}`), { idle: false, why: 'harness shows it is working' });
+  assert.deepEqual(look(`● Ran (pwd)\n⡿  Running command...\n${box}`), { idle: false, why: 'harness shows it is working' });
+  assert.equal(look(`echo hi\nRun this command?\n${box}`).idle, false);
+  assert.equal(look(`Do you trust the contents of this project?\n${box}`).idle, false);
+});

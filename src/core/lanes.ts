@@ -14,7 +14,7 @@ export type BindMode = 'ro' | 'rw';
 /** Why a path is in the lane, as callboard lanes show names it. */
 export type BindSource =
   | 'system' | 'tool' | 'callboard' | 'repository' | 'worktree' | 'tracked' | 'profile'
-  | 'shared' | 'client' | 'spool' | 'status' | 'cache' | 'briefing' | 'clock' | 'coverage' | 'git';
+  | 'shared' | 'client' | 'spool' | 'status' | 'cache' | 'briefing' | 'clock' | 'coverage' | 'git' | 'hooks';
 
 export interface Bind {
   /** The path outside. */
@@ -48,6 +48,32 @@ export const LANE_ENV = 'CALLBOARD_LANE';
  * the rest the command the lane runs.
  */
 export const LANE_SHELL = 'f=$1; shift; exec env -i TERM="${TERM:-xterm-256color}" "$0" --args 3 -- "$@" 3<"$f"';
+
+/**
+ * The shell for a lane whose harness reads its login from the keyring (agy):
+ * as LANE_SHELL, but it first starts a D-Bus proxy that passes the secret
+ * service and nothing else, with its socket in the lane's own /tmp, and waits
+ * for it. The whole session bus would let a session ask systemd to start a
+ * process outside the lane; through the proxy, systemd is unknown (measured).
+ * The shell stays, outside the lane, and ends the proxy when the harness
+ * exits, with the harness's status; when tmux ends the session, the hangup
+ * ends both. $0 is bwrap, $1 the arguments file, $2 the proxy, $3 its socket
+ * outside the lane, $4 the session bus, and the rest the command.
+ */
+export const LANE_KEYRING_SHELL = 'f=$1; p=$2; s=$3; b=$4; shift 4; rm -f "$s"; "$p" "$b" "$s" --filter --talk=org.freedesktop.secrets & k=$!; i=0; '
+  + 'while [ ! -S "$s" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; '
+  + 'if [ ! -S "$s" ]; then kill $k 2>/dev/null; echo "callboard: the keyring proxy ($p) did not start within 10s, so the harness cannot read its login; the lane did not start" >&2; exit 1; fi; '
+  + 'env -i TERM="${TERM:-xterm-256color}" "$0" --args 3 -- "$@" 3<"$f"; r=$?; kill $k 2>/dev/null; exit $r';
+
+/** Where a lane's keyring proxy socket is inside it: in its own /tmp, so it needs no bind of its own. */
+export const KEYRING_SOCKET = '/tmp/callboard-keyring.bus';
+
+/** The keyring proxy a lane starts: the program, its socket outside the lane, and the session bus it passes to. */
+export interface KeyringProxy {
+  proxy: string;
+  socket: string;
+  bus: string;
+}
 
 /** The lane's arguments file, in the session's scratch directory, which no lane binds. */
 export const LANE_ARGS_FILE = 'bwrap.args';
@@ -100,7 +126,8 @@ export function laneArgsText(options: readonly string[]): string {
  * its options from the arguments file. Its length does not grow with what
  * the lane binds.
  */
-export function laneArgv(bwrap: string, argsFile: string, argv: readonly string[]): string[] {
+export function laneArgv(bwrap: string, argsFile: string, argv: readonly string[], keyring?: KeyringProxy): string[] {
+  if (keyring) return ['sh', '-c', LANE_KEYRING_SHELL, bwrap, argsFile, keyring.proxy, keyring.socket, keyring.bus, ...argv];
   return ['sh', '-c', LANE_SHELL, bwrap, argsFile, ...argv];
 }
 

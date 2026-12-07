@@ -11,6 +11,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import type { DB } from './db.ts';
 import type { LaunchCommand } from './adapters/types.ts';
 import { TMUX_SERVER_ENV } from './adapters/tmux.ts';
+import { AGY_HOOKS_AT, agyProfile, type HarnessName } from './adapters/harness.ts';
 import { all, q } from './store.ts';
 import { prefsFor } from './prefs.ts';
 import { CHECKS_DIR } from './check.ts';
@@ -18,7 +19,7 @@ import { valueOf } from './core/prefs.ts';
 import { callboardBin, callboardHome, expandHome } from './paths.ts';
 import { insideTestRoot, testClock } from './clock.ts';
 import {
-  type Bind, type BindMode, type BindSource, bwrapArgs, bwrapOptions, credentialsNote, LANE_ARGS_FILE, LANE_ENV, laneArgsText, laneArgv, laneDirName, laneRefusal,
+  type Bind, type BindMode, type BindSource, bwrapArgs, bwrapOptions, credentialsNote, KEYRING_SOCKET, type KeyringProxy, LANE_ARGS_FILE, LANE_ENV, laneArgsText, laneArgv, laneDirName, laneRefusal,
   normalizeBinds, parseLaneEnv, parseLanePaths, SCRATCH_DIRS, within,
 } from './core/lanes.ts';
 
@@ -40,6 +41,11 @@ export function laneCacheDir(client: string, home = callboardHome()): string {
 /** True when the workspace's sessions start in a lane. */
 export function laneOn(db: DB, client: string): boolean {
   return valueOf(prefsFor(db, { client }), 'lanes.enabled') === 'on';
+}
+
+/** Whether a session on this harness starts in a lane: agy always does, as its permission checks are off; the others when the workspace's lane is on. */
+export function harnessLaned(db: DB, client: string, harness: HarnessName): boolean {
+  return harness === 'agy' || laneOn(db, client);
 }
 
 // ---------------------------------------------------------------- scratch
@@ -108,7 +114,18 @@ export function makeScratch(lane: LaneCommand): void {
   mkdirSync(dir, { mode: 0o700 });
   for (const d of Object.values(SCRATCH_DIRS)) mkdirSync(join(dir, d), { mode: 0o700 });
   writeFileSync(lane.argsFile, lane.argsText, { mode: 0o600, flag: 'wx' });
+  if (lane.provided) {
+    for (const [name, text] of Object.entries(lane.provided.files)) {
+      const f = join(lane.provided.dir, name);
+      if (!within(f, lane.provided.dir)) throw new Error(`a file the lane provides, ${name}, lies outside its directory`);
+      mkdirSync(dirname(f), { recursive: true, mode: 0o700 });
+      writeFileSync(f, text, { mode: 0o600, flag: 'wx' });
+    }
+  }
 }
+
+/** The directory of a session's scratch that holds what its lane provides (LaunchCommand.provides). */
+export const PROVIDED_DIR = 'provided';
 
 /**
  * True when the path has the shape of a session's scratch under some root
@@ -191,6 +208,27 @@ export function bwrapStatus(): { path: string } | { problem: string } {
   return r;
 }
 
+/**
+ * What a lane needs to reach the keyring (a harness whose login is there,
+ * agy): xdg-dbus-proxy, found at run time (CALLBOARD_DBUS_PROXY names
+ * another), and the session bus, from DBUS_SESSION_BUS_ADDRESS or
+ * $XDG_RUNTIME_DIR/bus. The proxy reaches the bus only when the harness
+ * first asks it, so the bus is not tried here.
+ */
+export function keyringStatus(): { proxy: string; bus: string } | { problem: string } {
+  const named = process.env['CALLBOARD_DBUS_PROXY'];
+  const proxy = named || onPath('xdg-dbus-proxy');
+  if (!proxy || !existsSync(proxy)) {
+    return { problem: `xdg-dbus-proxy is not installed${named ? ` (CALLBOARD_DBUS_PROXY names ${named}, which does not exist)` : ' (none on PATH)'}, and agy reaches its login in your keyring only through it; install it (on Ubuntu: sudo apt install xdg-dbus-proxy)` };
+  }
+  const given = process.env['DBUS_SESSION_BUS_ADDRESS'];
+  if (given) return { proxy, bus: given };
+  const runtime = process.env['XDG_RUNTIME_DIR'] || `/run/user/${process.getuid?.() ?? 0}`;
+  const socket = join(runtime, 'bus');
+  if (existsSync(socket)) return { proxy, bus: `unix:path=${socket}` };
+  return { problem: `no D-Bus session bus was found (DBUS_SESSION_BUS_ADDRESS is unset and ${socket} does not exist), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it` };
+}
+
 // ---------------------------------------------------------------- what a lane binds
 
 export interface Lane {
@@ -228,6 +266,9 @@ function systemBinds(): Bind[] {
 
 const isSystem = (p: string) => SYSTEM.some((s) => within(p, s));
 
+/** The bin directories under the home directory every lane binds read-only. */
+const HOME_BINS = ['.local/bin', '.cargo/bin'];
+
 /**
  * Where a tool on PATH is installed, when that is outside the system
  * directories: Claude Code's ~/.local/bin/claude is a symlink into
@@ -241,6 +282,9 @@ function toolDirs(name: string): string[] {
   const out = isSystem(found) ? [] : [dirname(found)];
   try {
     const real = realpathSync(found);
+    // A program that is a file of its own in a bin directory every lane binds (agy in ~/.local/bin) needs nothing more: that
+    // directory's parent would be all of ~/.local, whose share/ holds other programs' data, the keyring's files among it.
+    if (HOME_BINS.some((b) => dirname(real) === join(homedir(), b))) return out;
     if (!isSystem(real)) out.push(basename(dirname(real)) === 'bin' ? dirname(dirname(real)) : dirname(real));
   } catch {
     /* a dangling link: nothing more to bind */
@@ -480,6 +524,7 @@ function defaultProfiles(home: string): { path: string; harness: string }[] {
   return [
     { path: join(home, '.claude'), harness: 'claude' },
     { path: process.env['CODEX_HOME'] ? resolve(process.env['CODEX_HOME']) : join(home, '.codex'), harness: 'codex' },
+    { path: join(home, '.gemini'), harness: 'agy' },
   ];
 }
 
@@ -500,6 +545,11 @@ export interface LaneExtra {
   readOnly?: boolean;
   /** The session, by its tmux session's name, whose scratch the lane's /tmp and home are. */
   session?: string;
+  /**
+   * The harness, when the lane is for one alone: agy's lane binds agy's
+   * profile, its tools, and no other harness's profile or tools.
+   */
+  harness?: HarnessName;
 }
 
 /** Everything workspace C's lane binds and sets, whether or not lanes.enabled is on. */
@@ -511,9 +561,11 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   const binds: Bind[] = systemBinds();
   const add = (path: string, mode: BindMode, source: BindSource, o: Partial<Bind> = {}) => binds.push({ path, mode, source, optional: true, ...o });
 
+  // A lane for agy binds its profile alone: the workspace's bindings are for its other harnesses' sessions.
+  const profiles = extra.harness === 'agy' ? [{ path: agyProfile(), harness: 'agy' }] : mine.profiles;
   // Tools: the developer's bin directories and git configuration, and where the harnesses and node really live.
-  for (const p of ['.local/bin', '.cargo/bin', '.gitconfig', '.config/git']) add(join(home, p), 'ro', 'tool');
-  const harnesses = mine.profiles.map((p) => p.harness).filter((h) => h !== 'fake');
+  for (const p of [...HOME_BINS, '.gitconfig', '.config/git']) add(join(home, p), 'ro', 'tool');
+  const harnesses = profiles.map((p) => p.harness).filter((h) => h !== 'fake');
   for (const name of ['node', 'git', ...harnesses]) for (const d of toolDirs(name)) add(d, 'ro', 'tool');
   binds.push(...callboardBinds(mine.profiles.some((p) => p.harness === 'fake')));
 
@@ -538,13 +590,14 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   for (const d of extra.writable ?? []) add(resolve(d), 'rw', 'worktree');
   for (const t of mine.tracked) add(t, 'ro', 'tracked');
   const outside = defaultProfiles(home);
-  for (const p of mine.profiles) {
+  for (const p of profiles) {
     add(p.path, 'rw', 'profile');
     // Claude Code's default profile keeps its settings beside the directory, in ~/.claude.json.
     if (p.harness === 'claude' && p.path === join(home, '.claude')) add(join(home, '.claude.json'), 'rw', 'profile');
     if (outside.some((o) => o.harness === p.harness && realPath(o.path) === realPath(p.path))) {
       warnings.push(`profile ${p.path} is the default ${p.harness} profile, which your own sessions outside lanes use too: this lane can read the transcripts and memory of every project in it, other workspaces' included, `
-        + `and can write its settings, hooks, and MCP servers${p.harness === 'claude' ? ' (and ~/.claude.json)' : ' (config.toml, its notify command among them)'}, which your sessions outside the lane then run. Bind this workspace a profile of its own instead: callboard workspace set ${client} --${p.harness} <dir>`);
+        + `and can write its settings, hooks, and MCP servers${p.harness === 'claude' ? ' (and ~/.claude.json)' : p.harness === 'agy' ? ' (under config/)' : ' (config.toml, its notify command among them)'}, which your sessions outside the lane then run. `
+        + (p.harness === 'agy' ? 'agy has no other profile: it always reads ~/.gemini' : `Bind this workspace a profile of its own instead: callboard workspace set ${client} --${p.harness} <dir>`));
     }
   }
 
@@ -603,7 +656,7 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   for (const c of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
     const other = workspacePaths(db, c.name);
     for (const r of mine.repos) if (other.repos.some((o) => within(r, o) || within(o, r))) warnings.push(`repository ${r} also holds workspace ${c.name}'s work: this lane sees its worktrees there`);
-    for (const p of mine.profiles) {
+    for (const p of profiles) {
       if (!other.profiles.some((o) => o.path === p.path)) continue;
       warnings.push(`profile ${p.path} is also workspace ${c.name}'s: this lane sees its transcripts and logins`
         + `${laneOn(db, c.name) ? '' : `, and can write its settings and hooks, which workspace ${c.name}'s sessions, outside any lane, then run`}`);
@@ -633,10 +686,22 @@ function prepareLane(lane: Lane): void {
   }
 }
 
-/** A launch command run in a lane, with the arguments file makeScratch writes for it. */
+/** A launch command run in a lane, with the arguments file makeScratch writes for it, and the files its lane provides. */
 export interface LaneCommand extends LaunchCommand {
   argsFile: string;
   argsText: string;
+  provided?: { dir: string; files: Record<string, string> };
+}
+
+/**
+ * The binds and variables a launch command asks of its lane beyond the
+ * workspace's: the directory it provides (agy's hooks), read-only where the
+ * harness looks for it, from the session's scratch; and the keyring proxy's
+ * socket, in the lane's own /tmp, named as the session bus.
+ */
+function commandNeeds(lane: Lane, cmd: LaunchCommand): { binds: Bind[]; env: Record<string, string> } {
+  const binds: Bind[] = cmd.provides ? [{ path: join(lane.scratch, PROVIDED_DIR), at: cmd.provides.at, mode: 'ro', source: 'hooks' }] : [];
+  return { binds, env: cmd.keyring ? { DBUS_SESSION_BUS_ADDRESS: `unix:path=${KEYRING_SOCKET}` } : {} };
 }
 
 /**
@@ -647,16 +712,23 @@ export interface LaneCommand extends LaunchCommand {
  * in the session's scratch, so the pane's command stays as short as the
  * harness's own however many paths the lane binds.
  */
-export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaneCommand {
+export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string, keyring?: { proxy: string; bus: string }): LaneCommand {
+  if (cmd.keyring && !keyring) throw new Error('the harness reads its login from the keyring, and its lane was given no proxy to reach it');
   prepareLane(lane);
-  const env: Record<string, string> = { ...lane.env };
+  const needs = commandNeeds(lane, cmd);
+  const env: Record<string, string> = { ...lane.env, ...needs.env };
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
   const coverage = testCoverage(env['CALLBOARD_HOME'] ?? '');
-  const binds = coverage ? [...lane.binds, { path: coverage.dir, mode: 'rw' as BindMode, source: 'coverage' as BindSource }, { path: coverage.preload, mode: 'ro' as BindMode, source: 'coverage' as BindSource }] : lane.binds;
+  const binds = [...lane.binds, ...needs.binds,
+    ...(coverage ? [{ path: coverage.dir, mode: 'rw' as BindMode, source: 'coverage' as BindSource }, { path: coverage.preload, mode: 'ro' as BindMode, source: 'coverage' as BindSource }] : [])];
   if (coverage) Object.assign(env, coverage.env);
   const argsFile = join(lane.scratch, LANE_ARGS_FILE);
   const argsText = laneArgsText(bwrapOptions(binds, lane.home, lane.scratch, env, cmd.cwd));
-  return { argv: laneArgv(bwrap, argsFile, cmd.argv), env: {}, unset: [], cwd: cmd.cwd, ...(cmd.pace ? { pace: cmd.pace } : {}), argsFile, argsText };
+  const proxy: KeyringProxy | undefined = cmd.keyring && keyring ? { ...keyring, socket: join(lane.scratch, SCRATCH_DIRS.tmp, basename(KEYRING_SOCKET)) } : undefined;
+  return {
+    argv: laneArgv(bwrap, argsFile, cmd.argv, proxy), env: {}, unset: [], cwd: cmd.cwd, ...(cmd.pace ? { pace: cmd.pace } : {}), argsFile, argsText,
+    ...(cmd.provides ? { provided: { dir: join(lane.scratch, PROVIDED_DIR), files: cmd.provides.files } } : {}),
+  };
 }
 
 /**
@@ -665,10 +737,11 @@ export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string): LaneComma
  * as in every view but the developer's own pref show --workspace.
  */
 export function shownCommand(lane: Lane, cmd: LaunchCommand, bwrap: string): string {
-  const env: Record<string, string> = { ...lane.env };
+  const needs = commandNeeds(lane, cmd);
+  const env: Record<string, string> = { ...lane.env, ...needs.env };
   for (const k of lane.workspaceEnv) env[k] = '<from lanes.env>';
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
-  const args = bwrapArgs(lane.binds, lane.home, lane.scratch, env, cmd.cwd, cmd.argv);
+  const args = bwrapArgs([...lane.binds, ...needs.binds], lane.home, lane.scratch, env, cmd.cwd, cmd.argv);
   return [bwrap, ...args].map(shq).join(' ');
 }
 
@@ -681,7 +754,7 @@ function shq(s: string): string {
 const SOURCE_WORDS: Record<BindSource, string> = {
   system: 'system', tool: 'tool', callboard: 'Callboard', repository: 'repository', worktree: 'worktree', tracked: 'tracked repository',
   profile: 'profile', shared: 'shared', client: 'workspace path', spool: 'spool', status: 'status line', cache: 'toolchain cache',
-  briefing: 'briefing', clock: 'test clock', coverage: 'test coverage', git: 'git metadata',
+  briefing: 'briefing', clock: 'test clock', coverage: 'test coverage', git: 'git metadata', hooks: "agy's hooks for the session",
 };
 
 /** The paths a lane binds that are its workspace's own or shared, as counted in status. */
@@ -714,17 +787,7 @@ export function lanesShowText(db: DB, client?: string): string {
       : `Workspace ${c}: lane off. Its sessions run as you and can read every file you can. To start them in this lane: callboard pref set --workspace ${c} lanes.enabled on`);
     if (lane.enabled && 'problem' in bw) out.push(`  BLOCKED: ${bw.problem}. No session of ${c} can start until it is fixed, or the lane is turned off: callboard pref unset --workspace ${c} lanes.enabled`);
     out.push('  Binds (mode, source):');
-    const binds = [...lane.binds.filter((b) => b.source === 'system'), ...normalizeBinds(lane.binds.filter((b) => b.source !== 'system'))];
-    const width = Math.max(...binds.map((b) => (b.at ?? b.path).length));
-    for (const b of binds) {
-      const at = b.at ?? b.path;
-      const what = b.link !== undefined ? `link -> ${b.link}` : `${b.mode}  ${SOURCE_WORDS[b.source]}`;
-      const from = b.at && b.at !== b.path ? ` (from ${b.path})` : '';
-      const missing = b.link === undefined && b.optional && !existsSync(b.path) ? ' (missing: not bound)' : '';
-      out.push(`    ${at.padEnd(width)}  ${what}${from}${missing}`);
-    }
-    out.push(`    ${'/tmp'.padEnd(width)}  rw  the session's own, empty at start (from ${join(lane.scratch, 'tmp')})`);
-    out.push(`    ${lane.home.padEnd(width)}  rw  the session's own, empty at start except for the binds above (from ${join(lane.scratch, 'home')})`);
+    out.push(...bindLines(lane, lane.binds));
     out.push(`  Scratch: each session's /tmp and home are a directory of its own on disk, mode 0700, under ${dirname(dirname(lane.scratch))}; no other lane sees it, and Callboard removes it when the session ends. To put it elsewhere: callboard pref set lanes.scratch <dir>`);
     out.push('  Read-only: each repository outside the workspace\'s worktrees, and git\'s hooks, config, and the pointers it follows, so nothing a session writes runs outside the lane.');
     out.push('  Absent: Callboard\'s database and the rest of its home, the rest of your home directory, other workspaces\' repositories, worktrees, and profiles, and the tmux socket.');
@@ -735,6 +798,48 @@ export function lanesShowText(db: DB, client?: string): string {
     out.push('  Inside: callboard submit, ask, done, derive, pr, handoff-note, idea propose, and the harness hooks work; status and the other views do not, nor private-check, nor a delegated action.');
     for (const s of lane.skipped) out.push(`  Skipped ${s.path}: ${s.why}`);
     for (const w of lane.warnings) out.push(`  Warning: ${w}`);
+    if (valueOf(prefsFor(db, { client: c }), 'advisor.harness') === 'agy') out.push(...agyLaneText(db, c, bw));
   }
   return out.join('\n');
+}
+
+/** Each bind of a lane on a line of its own, at the path the lane sees, then its /tmp and home. */
+function bindLines(lane: Lane, given: readonly Bind[]): string[] {
+  const out: string[] = [];
+  const binds = [...given.filter((b) => b.source === 'system'), ...normalizeBinds(given.filter((b) => b.source !== 'system'))];
+  const width = Math.max(...binds.map((b) => (b.at ?? b.path).length));
+  for (const b of binds) {
+    const at = b.at ?? b.path;
+    const what = b.link !== undefined ? `link -> ${b.link}` : `${b.mode}  ${SOURCE_WORDS[b.source]}`;
+    const from = b.at && b.at !== b.path ? ` (from ${b.path})` : '';
+    const missing = b.link === undefined && b.optional && !existsSync(b.path) ? ' (missing: not bound)' : '';
+    out.push(`    ${at.padEnd(width)}  ${what}${from}${missing}`);
+  }
+  out.push(`    ${'/tmp'.padEnd(width)}  rw  the session's own, empty at start (from ${join(lane.scratch, 'tmp')})`);
+  out.push(`    ${lane.home.padEnd(width)}  rw  the session's own, empty at start except for the binds above (from ${join(lane.scratch, 'home')})`);
+  return out;
+}
+
+/**
+ * The lane an advisor on agy starts in, whatever lanes.enabled says: the
+ * workspace's lane read-only, as the writer's is, with agy's profile and no
+ * other, agy's hooks, and the keyring through the proxy (src/launch.ts).
+ */
+export function agyLaneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
+  return laneFor(db, client, { ...extra, harness: 'agy', readOnly: true });
+}
+
+function agyLaneText(db: DB, client: string, bw: { path: string } | { problem: string }): string[] {
+  const lane = agyLaneFor(db, client);
+  const hooks: Bind = { path: join(lane.scratch, PROVIDED_DIR), at: AGY_HOOKS_AT, mode: 'ro', source: 'hooks' };
+  const out = ['  Its advisor runs on agy (advisor.harness agy), which always starts in a lane of its own, whether or not lanes.enabled is on, with its permission checks off: the lane is its only boundary. That lane binds (mode, source):'];
+  if ('problem' in bw) out.push(`  BLOCKED: ${bw.problem}. No advisor of ${client} on agy can start until it is fixed, or the advisor runs on another harness: callboard pref set --workspace ${client} advisor.harness codex`);
+  const kr = keyringStatus();
+  if ('problem' in kr) out.push(`  BLOCKED: ${kr.problem}.`);
+  out.push(...bindLines(lane, [...lane.binds, hooks]));
+  out.push('  Besides: the checkout or directory each advisor session works in, and its cases, read-write.');
+  out.push('  Read-only: the workspace\'s repositories and worktrees, and their git metadata; it writes only its own checkout or directory and its cases.');
+  out.push(`  Keyring: agy reads its login from your keyring over D-Bus. The lane reaches it through xdg-dbus-proxy, which passes the secret service (org.freedesktop.secrets) and nothing else; through it, agy can read every secret in your unlocked keyring.`);
+  for (const w of lane.warnings) out.push(`  Warning: ${w}`);
+  return out;
 }

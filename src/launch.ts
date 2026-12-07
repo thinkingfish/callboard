@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSy
 import { dirname, join, resolve } from 'node:path';
 import { type DB, getSetting, homeId, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type Requester, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
-import { buildLaunch, profileSelection, type HarnessName, HARNESSES } from './adapters/harness.ts';
+import { agyProfile, buildLaunch, profileSelection, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import type { LaunchCommand } from './adapters/types.ts';
 import { briefing, INLINE_BRIEFING_MAX } from './core/prompts.ts';
@@ -21,7 +21,7 @@ import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
 import { dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
-import { bwrapStatus, inLane, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
+import { agyLaneFor, bwrapStatus, harnessLaned, inLane, keyringStatus, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
 import { advisorDirs, advisorLaunchText, advisorRoot } from './advisor.ts';
@@ -134,7 +134,8 @@ export function saveTemplate(db: DB, name: string, given: Template): void {
   for (const r of roles) {
     const spec = t[r];
     if (!spec) throw new Error(`a ${shape} template needs a ${r}`);
-    if (!HARNESSES.includes(spec.harness)) throw new Error(`unknown harness ${spec.harness}`);
+    const problem = roleHarnessProblem(spec.harness);
+    if (problem) throw new Error(problem);
   }
   if (builtin && shapeOf(builtin) !== shape) {
     throw new Error(`template ${name} is built in as a ${shapeOf(builtin)} template; give a ${shape} template another name`);
@@ -194,6 +195,12 @@ export interface ProfileCheck {
 export function resolveProfile(db: DB, client: string, harness: HarnessName): ProfileCheck {
   const c = q.client(db, client);
   if (!c) return { profile: '', ok: false, problem: `workspace ${client} is not configured`, describe: '' };
+  // agy has no profile to bind: it always reads ~/.gemini.
+  if (harness === 'agy') {
+    const profile = agyProfile();
+    if (!existsSync(profile)) return { profile, ok: false, problem: `agy's profile ${profile} does not exist; install agy and sign in by running it once: agy`, describe: profile };
+    return { profile, ok: true, problem: null, describe: `${profile} (agy's only profile)` };
+  }
   const raw = harness === 'claude' ? c.claude_profile : harness === 'codex' ? c.codex_profile : c.fake_profile;
   if (!raw) return { profile: '', ok: false, problem: `workspace ${client} has no ${harness} profile binding`, describe: '' };
   const profile = resolve(expandHome(raw));
@@ -340,7 +347,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
       // The check records it may write, as the launch names them.
       writableDirs: [checksDirFor(repoRoot(task.repo), { make: false })].filter((d): d is string => d !== null),
       // The harness's flags as the launch sets them: in a lane, its own sandbox is off.
-      lane: laneOn(db, q.initiative(db, task.initiative_id)!.client),
+      lane: harnessLaned(db, q.initiative(db, task.initiative_id)!.client, p.harness),
     });
     const shown = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? `'${settingsShown(a)}'` : a.includes('[callboard launch') ? "'<briefing>'" : /\s|"/.test(a) ? `'${a}'` : a));
     lines.push(`  command          ${Object.entries(cmd.env).filter(([k]) => k === 'CLAUDE_CONFIG_DIR' || k === 'CODEX_HOME' || k === 'FAKE_PROFILE').map(([k, v]) => `${k}=${v} `).join('')}${shown.join(' ')}`);
@@ -354,8 +361,9 @@ function settingsShown(json: string): string {
   return (JSON.parse(json) as { sandbox?: { enabled?: boolean } }).sandbox?.enabled === false ? '<hook settings; sandbox off>' : '<hook settings>';
 }
 
-/** Why a launch cannot start for want of bubblewrap, and what the developer can do. */
-function laneBlocked(client: string, problem: string): string {
+/** Why a launch cannot start for want of bubblewrap (or, for agy, its keyring proxy), and what the developer can do. */
+function laneBlocked(client: string, problem: string, harness?: HarnessName): string {
+  if (harness === 'agy') return `agy runs only in a lane of its own, with its permission checks off, but ${problem}. Fix that, or run the advisor on another harness: callboard pref set --workspace ${client} advisor.harness codex`;
   return `workspace ${client}'s sessions start in a lane (lanes.enabled on), but ${problem}. Fix that, or turn the lane off: callboard pref unset --workspace ${client} lanes.enabled`;
 }
 
@@ -365,10 +373,13 @@ function laneBlocked(client: string, problem: string): string {
  */
 function lanePreview(db: DB, task: TaskRow, cmd: LaunchCommand): string[] {
   const client = q.initiative(db, task.initiative_id)!.client;
-  if (!laneOn(db, client)) return [];
+  const agy = cmd.keyring === true;
+  if (!agy && !laneOn(db, client)) return [];
   const bw = bwrapStatus();
-  if ('problem' in bw) return [`  lane             BLOCKED: ${laneBlocked(client, bw.problem)}`];
-  const lane = laneFor(db, client, { repos: [repoRoot(task.repo)] });
+  if ('problem' in bw) return [`  lane             BLOCKED: ${laneBlocked(client, bw.problem, agy ? 'agy' : undefined)}`];
+  const kr = agy ? keyringStatus() : null;
+  if (kr && 'problem' in kr) return [`  lane             BLOCKED: ${laneBlocked(client, kr.problem, 'agy')}`];
+  const lane = agy ? agyLaneFor(db, client, { repos: [repoRoot(task.repo)] }) : laneFor(db, client, { repos: [repoRoot(task.repo)] });
   const harness = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? settingsShown(a) : a.includes('[callboard launch') ? '<briefing>' : a));
   const lines = [
     `  lane             workspace ${client}'s bubblewrap lane; every path it binds: callboard lanes show ${client}`,
@@ -562,16 +573,22 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     return { participant: p.id, launch: null, outcome: `blocked: ${readers}` };
   }
   const client = q.initiative(db, task.initiative_id)!.client;
-  const laned = laneOn(db, client);
+  const laned = harnessLaned(db, client, p.harness);
+  const agy = p.harness === 'agy';
   let bwrap = '';
+  let keyring: { proxy: string; bus: string } | undefined;
   if (laned) {
     const bw = bwrapStatus();
-    if ('problem' in bw) {
-      const why = laneBlocked(client, bw.problem);
+    // agy reads its login from the keyring, which its lane reaches only through a proxy.
+    const kr = agy ? keyringStatus() : null;
+    const problem = 'problem' in bw ? bw.problem : kr && 'problem' in kr ? kr.problem : null;
+    if (problem) {
+      const why = laneBlocked(client, problem, p.harness);
       logEvent(db, 'launch-blocked', `${p.role}: ${why}`, { task: p.task_id, participant: p.id });
       return { participant: p.id, launch: null, outcome: `blocked: ${why}` };
     }
-    bwrap = bw.path;
+    if ('path' in bw) bwrap = bw.path;
+    if (kr && 'proxy' in kr) keyring = kr;
     const why = scratchProblem(db, client);
     if (why) {
       logEvent(db, 'launch-blocked', `${p.role}: ${why}`, { task: p.task_id, participant: p.id });
@@ -592,7 +609,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   } catch (e) {
     return { participant: p.id, launch: null, outcome: `blocked: tracked repository: ${(e as Error).message.split('\n')[0]}` };
   }
-  const sessionId = p.harness === 'codex' ? null : randomUUID();
+  // Codex and agy name their own sessions.
+  const sessionId = p.harness === 'codex' || agy ? null : randomUUID();
   const tctx = taskCtx(db, task);
   const tmp = tmpdir();
   const text = advisor ? advisorLaunchText(db, p) : writer ? writerLaunchText(db, p) : briefing({ ...tctx, lane: laned ? { client } : null }, partCtx(p), resume?.ctx);
@@ -628,7 +646,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
           briefing: text, briefingFile: f, callboardBin: callboardBin(), callboardHome: callboardHome(), homeId: homeId(db), tmpDir: tmp, lane: laned, writableDirs, readableDirs,
           ...(advisor || writer ? {} : { checkBase: task.base }),
         });
-        return laned ? inLane(laneFor(db, client, { briefingFile: f, ...extra }), c, bwrap) : c;
+        if (!laned) return c;
+        return inLane((agy ? agyLaneFor : laneFor)(db, client, { briefingFile: f, ...extra }), c, bwrap, keyring);
       };
       let file = inline ? null : briefingFile(r.lastId);
       let cmd = build(file);

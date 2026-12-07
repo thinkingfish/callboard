@@ -1056,6 +1056,22 @@ function ciCheck(run: number, j: FakeCiRun['jobs'][number]): Record<string, unkn
 }
 
 /**
+ * A fake agy first on Callboard's PATH: the fake agent in agy's form (its
+ * flags, its hooks file, its screens; see test/fake-agent.ts), reading its
+ * scripts from `profile`, which stands for ~/.gemini (CALLBOARD_AGY_PROFILE).
+ * The session bus it is given does not exist: the keyring proxy reaches it
+ * only when asked, and the fake never asks.
+ */
+export function fakeAgy(e: Env, profile: string): void {
+  const bin = join(e.dir, 'agy-bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'agy'), `#!/bin/sh\nexec node --disable-warning=ExperimentalWarning ${JSON.stringify(join(ROOT, 'test', 'fake-agent.ts'))} --harness agy "$@"\n`, { mode: 0o755 });
+  e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
+  e.env['CALLBOARD_AGY_PROFILE'] = profile;
+  e.env['DBUS_SESSION_BUS_ADDRESS'] = `unix:path=${join(e.dir, 'no-session-bus')}`;
+}
+
+/**
  * A fake gh first on Callboard's PATH, and an origin on github.com for the
  * test's repository, so Callboard treats it as a GitHub repository. A push
  * to origin goes to a bare repository in the test's directory
