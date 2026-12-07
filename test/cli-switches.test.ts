@@ -46,19 +46,21 @@ function harnesses(e: Env): { log: string; bin: string } {
  * test's directory ({ name: disabled tools }), logging its directory,
  * CODEX_HOME, and arguments; anything else fails.
  */
-function fakeCodex(e: Env, bin: string, servers: Record<string, string[]>): { codexLog: string; setServers: (s: Record<string, string[]>) => void } {
+type Served = Record<string, string[] | { disabled: string[]; enabled: boolean }>;
+
+function fakeCodex(e: Env, bin: string, servers: Served): { codexLog: string; setServers: (s: Served) => void } {
   const file = join(e.dir, 'servers.json');
   const codexLog = join(e.dir, 'codex.log');
-  const setServers = (v: Record<string, string[]>) => writeFileSync(file, JSON.stringify(v));
+  const setServers = (v: Served) => writeFileSync(file, JSON.stringify(v));
   setServers(servers);
   writeFileSync(join(bin, 'codex'), [
     '#!/usr/bin/env node',
     "const fs = require('node:fs');",
     `fs.appendFileSync(${JSON.stringify(codexLog)}, JSON.stringify({ cwd: process.cwd(), home: process.env.CODEX_HOME, args: process.argv.slice(2) }) + '\\n');`,
-    `const servers = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8'));`,
+    `const servers = Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8'))).map(([k, v]) => [k, Array.isArray(v) ? { disabled: v, enabled: true } : v]));`,
     'const a = process.argv.slice(2).filter((x, i, all) => x !== \'-c\' && all[i - 1] !== \'-c\');',
-    "if (a[0] === 'mcp' && a[1] === 'list') console.log(JSON.stringify(Object.keys(servers).map((name) => ({ name, enabled: true }))));",
-    "else if (a[0] === 'mcp' && a[1] === 'get' && servers[a[2]]) console.log(JSON.stringify({ name: a[2], enabled: true, disabled_tools: servers[a[2]].length ? servers[a[2]] : null }));",
+    "if (a[0] === 'mcp' && a[1] === 'list') console.log(JSON.stringify(Object.entries(servers).map(([name, v]) => ({ name, enabled: v.enabled }))));",
+    "else if (a[0] === 'mcp' && a[1] === 'get' && servers[a[2]]) console.log(JSON.stringify({ name: a[2], enabled: servers[a[2]].enabled, disabled_tools: servers[a[2]].disabled.length ? servers[a[2]].disabled : null }));",
     "else { console.error('stand-in codex: ' + a.join(' ')); process.exit(1); }",
     '',
   ].join('\n'), { mode: 0o755 });
@@ -206,9 +208,15 @@ test("a Codex start with a server's skill off asks Codex, in the session's profi
   }
   assert.ok(!asked.some((x) => x.args.includes('get') && x.args.includes('github')));
 
+  // A server Codex reports disabled serves no tools, so its name blocks nothing, and it is not asked about.
+  setServers({ skills: [], 'odd.skills': { disabled: [], enabled: false } });
+  assert.match(e.cbRaw({}, 'retry', `${task}.author`, '--force').out, /author: failed: .*stand-in/);
+  assert.ok(!readFileSync(codexLog, 'utf8').includes('"get","odd.skills"'), 'a disabled server is not asked for its tools');
+  assert.equal(readFileSync(log, 'utf8').split('respawn-pane').length - 1, 2);
+
   setServers({ skills: [], 'odd.skills': [] });
   const refused = e.cbRaw({}, 'retry', `${task}.author`, '--force').out;
   assert.match(refused, /author: blocked: Codex serves skills from MCP server odd\.skills, whose name a -c flag cannot name, so technical-prose would stay on there/);
   assert.match(e.cb('plan', 'show', task), /turned off +BLOCKED: Codex serves skills from MCP server odd\.skills/);
-  assert.equal(readFileSync(log, 'utf8').split('respawn-pane').length - 1, 1, 'no second launch was sent');
+  assert.equal(readFileSync(log, 'utf8').split('respawn-pane').length - 1, 2, 'no third launch was sent');
 });

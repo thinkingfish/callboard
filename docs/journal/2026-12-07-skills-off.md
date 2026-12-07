@@ -110,7 +110,9 @@ scratch directories, with every switch on the command line
   first parser dropped a single-quoted list, missed a trusted project's
   layer, and skipped a quoted `[mcp_servers."skills"]` header. A server
   whose name `-c` cannot address, or no answer from Codex, refuses the
-  launch, and `plan` shows it blocked.
+  launch, and `plan` shows it blocked. A server Codex reports disabled is
+  left out (review round 5: a disabled dotted server had refused a valid
+  launch).
 - The switches are read, and checked against the harness, in the
   transaction that records the launch, and `task skills-off|plugins-off`
   checks and writes in one transaction too. Review round 1 (finding 1)

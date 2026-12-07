@@ -228,8 +228,9 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
  * Codex's skills servers for a session, and the tools it already disables on
  * each, as Codex itself reads them: under the session's profile, from its
  * working directory, with the repository trusted as the launch trusts it, so
- * a trusted project's config.toml counts too. A server counts when its name
- * says skill, as the usage attribution counts it (skillOfMcp). A
+ * a trusted project's config.toml counts too. A server counts when Codex
+ * reports it enabled and its name says skill, as the usage attribution
+ * counts it (skillOfMcp). A
  * { problem } when Codex did not answer.
  */
 export function askCodexSkillServers(profile: string, repoRoot: string, cwd: string): CodexSkillServer[] | { problem: string } {
@@ -240,7 +241,8 @@ export function askCodexSkillServers(profile: string, repoRoot: string, cwd: str
     cwd: existsSync(cwd) ? cwd : repoRoot, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000,
   }) as string);
   try {
-    const names = (codex(['list']) as { name: string }[]).map((x) => x.name).filter((n) => /skill/i.test(n));
+    // A server Codex reports disabled serves no tools: nothing to turn off there.
+    const names = (codex(['list']) as { name: string; enabled?: boolean }[]).filter((x) => x.enabled !== false).map((x) => x.name).filter((n) => /skill/i.test(n));
     return names.map((name) => ({ name, disabled: (codex(['get', name]) as { disabled_tools?: string[] | null }).disabled_tools ?? [] }));
   } catch (e) {
     const err = e as { stderr?: string; message: string };
