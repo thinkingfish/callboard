@@ -203,7 +203,11 @@ rounds, load 12 → 16), so that run does not reproduce it either way.
   Review round 1 found that the first version read a small file through
   a link, so a link in a left directory showed a file outside the run;
   the recursive `readdirSync` the check had used before also listed what
-  a linked directory held. `test/leftovers.test.ts` covers both.
+  a linked directory held. Review round 3 found the same for a left
+  entry that is itself a link to a directory: the walk listed its
+  target. `leftIn` now looks at the entry with `lstat` first and
+  reports a link as `(a link, not followed)`. `test/leftovers.test.ts`
+  covers all three.
 
 ## Outcome
 
