@@ -7,7 +7,9 @@ import { join, resolve } from 'node:path';
 import type { LaunchCommand, Pace } from './types.ts';
 import { TEST_CLOCK, testClock } from '../clock.ts';
 import { briefingFilePrompt } from '../core/prompts.ts';
+import { type CodexSkillServer, type Switches, claudeSwitchSettings, codexSwitchArgs } from '../core/switches.ts';
 import { inside } from '../paths.ts';
+import { execFileSync } from '../spawn.ts';
 import { TMUX_SERVER_ENV } from './tmux.ts';
 
 export type HarnessName = 'claude' | 'codex' | 'fake';
@@ -65,6 +67,10 @@ export interface LaunchSpec {
    * rules for them; Codex reads outside its workspace already.
    */
   readableDirs?: string[];
+  /** The skills and plugins the task turns off for its sessions (src/core/switches.ts); none when absent. */
+  switches?: Switches;
+  /** Codex's skills servers, as askCodexSkillServers reported them, where a skill off is one a server serves. */
+  codexServers?: CodexSkillServer[];
 }
 
 /** Environment variables that must never leak from the launching shell. */
@@ -177,10 +183,12 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
       ...(spec.writableDirs ?? []).flatMap((d) => [`Read(/${resolve(d)}/**)`, `Edit(/${resolve(d)}/**)`]),
       ...(spec.readableDirs ?? []).map((d) => `Read(/${resolve(d)}/**)`),
     ];
-    const permissions = allow.length ? { permissions: { allow } } : {};
+    // The task's switches: each skill off and refused as a Skill call, each plugin off.
+    const { deny, ...off } = spec.switches ? claudeSwitchSettings(spec.switches) : { deny: [] };
+    const permissions = allow.length || deny.length ? { permissions: { ...(allow.length ? { allow } : {}), ...(deny.length ? { deny } : {}) } } : {};
     // In a lane, Claude Code's sandbox is off whatever the profile says: flag settings win over the profile's.
     const sandbox = spec.lane ? { sandbox: { enabled: false } } : {};
-    const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine, ...permissions, ...sandbox })];
+    const argv = ['claude', '--settings', JSON.stringify({ hooks, statusLine, ...permissions, ...sandbox, ...off })];
     if (spec.sessionId) argv.push('--session-id', spec.sessionId);
     if (spec.model) argv.push('--model', spec.model);
     if (spec.permissionMode) argv.push('--permission-mode', spec.permissionMode);
@@ -197,6 +205,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
       '-c', `notify=${JSON.stringify(hook('codex'))}`,
       '--add-dir', spool,
       ...(spec.writableDirs ?? []).flatMap((d) => ['--add-dir', resolve(d)]),
+      ...(spec.switches ? codexSwitchArgs(spec.switches, spec.codexServers ?? []) : []),
     ];
     if (spec.model) argv.push('-m', spec.model);
     if (spec.lane) argv.push(...codexInLane(spec.permissionMode));
@@ -213,6 +222,32 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
   if (spec.sessionId) argv.push('--session-id', spec.sessionId);
   argv.push(briefing);
   return { argv, env, unset, cwd: spec.worktree, pace: FAKE_PACE };
+}
+
+/**
+ * Codex's skills servers for a session, and the tools it already disables on
+ * each, as Codex itself reads them: under the session's profile, from its
+ * working directory, with the repository trusted as the launch trusts it, so
+ * a trusted project's config.toml counts too. A server counts when Codex
+ * reports it enabled and its name says skill, as the usage attribution
+ * counts it (skillOfMcp). A
+ * { problem } when Codex did not answer.
+ */
+export function askCodexSkillServers(profile: string, repoRoot: string, cwd: string): CodexSkillServer[] | { problem: string } {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of SCRUB) delete env[k];
+  Object.assign(env, profileSelection('codex', profile).env);
+  const codex = (args: string[]): unknown => JSON.parse(execFileSync('codex', ['-c', `projects={${JSON.stringify(repoRoot)}={trust_level="trusted"}}`, 'mcp', ...args, '--json'], {
+    cwd: existsSync(cwd) ? cwd : repoRoot, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000,
+  }) as string);
+  try {
+    // A server Codex reports disabled serves no tools: nothing to turn off there.
+    const names = (codex(['list']) as { name: string; enabled?: boolean }[]).filter((x) => x.enabled !== false).map((x) => x.name).filter((n) => /skill/i.test(n));
+    return names.map((name) => ({ name, disabled: (codex(['get', name]) as { disabled_tools?: string[] | null }).disabled_tools ?? [] }));
+  } catch (e) {
+    const err = e as { stderr?: string; message: string };
+    return { problem: (err.stderr?.trim() || err.message).split('\n')[0]! };
+  }
 }
 
 function codexPermission(mode: string): string[] {

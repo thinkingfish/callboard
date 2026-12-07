@@ -1,4 +1,5 @@
 // The status overview and the attention list.
+import { parseSwitches, switchesText } from './core/switches.ts';
 import { laneStatusLine } from './lanes.ts';
 import { type DB } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
@@ -187,6 +188,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
         if (!opts.all) continue;
         out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
         if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
+        if (switchesText(parseSwitches(t))) out.push(`    Off     ${switchesText(parseSwitches(t))} (this task's sessions only)`);
         out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}${closeInProgress(c.db, t) ? '; its sessions are being ended' : ''}`);
         if (trackedOf(c.db, t.id).some((x) => x.pinned)) out.push(`    Checked against ${checkedAgainst(c.db, t, one<{ r: number | null }>(c.db, 'SELECT MAX(round) AS r FROM docs_checked WHERE task_id = ?', t.id)?.r ?? null)}`);
         const last = lastDelegatedAction(c.db, t.id);
@@ -211,6 +213,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       const shape = `${t.template ? `, template ${t.template}` : snap.solo ? ', solo' : ''}${snap.solo ? '' : snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}`;
       out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
       if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
+      // What an A/B arm runs without: the skills and plugins its sessions start with turned off.
+      const off = switchesText(parseSwitches(t));
+      if (off) out.push(`    Off     ${off} (this task's sessions only)`);
       const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
       out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
