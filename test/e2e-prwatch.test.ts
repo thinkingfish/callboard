@@ -112,6 +112,10 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   const merged = sent(e, one, 'pr-merged')[0]!.prompt;
   assert.match(merged, new RegExp(`PR #1 \\(https://github\\.com/acme/demo/pull/1\\) merged as ${e.git('rev-parse', 'main')}\\. Your work on task demo\\.1 is done: stop here\\.`));
   assert.match(merged, /Callboard closes the task once the developer has acknowledged it, which ends this session and removes its worktree\./);
+  // Once the author's turn on the merge prompt ended: until then the item names that session as well.
+  const prof = rows<{ profile: string }>(e, 'SELECT profile FROM participants WHERE id = ?', `${one}.author`)[0]!.profile;
+  await e.tickUntil("demo.1's author idle after the merge prompt", () => agentDid(prof, 'turn-end', { role: 'author', detail: 'merged as' }) > 0
+    && rows(e, "SELECT 1 FROM participants WHERE id = ? AND state = 'idle'", `${one}.author`).length === 1);
   const att = e.cb('attention', '--workspace', 'acme');
   assert.match(att, /\[merged\] Initiative demo · demo\.1[^\n]*\n {3}PR #1 \(https:\/\/github\.com\/acme\/demo\/pull\/1\) merged as [0-9a-f]{10}\. Its author was told the work is done\. Callboard closes demo\.1 once nothing waits on its close: it waits on your acknowledgment of round 1 \(callboard ack demo\.1\)\.\n {3}→ callboard ack demo\.1; Callboard then closes it, or close it now: callboard close demo\.1/);
   assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /merged/);
