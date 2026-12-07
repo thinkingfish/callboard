@@ -6,7 +6,7 @@
 // The parts that start no session are in test/cli-agy.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { bwrapStatus, keyringStatus } from '../src/lanes.ts';
@@ -64,7 +64,7 @@ test('an advisor on agy starts in a lane of its own with lanes off and its permi
   const prof = profile(e);
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('pref', 'set', 'lanes.scratch', join(e.dir, 'scratch'));
-  fakeAgy(e, prof);
+  await fakeAgy(t, e, prof);
   e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'agy');
   seededConverged(e, { task }).start('author');
 
@@ -81,6 +81,12 @@ test('an advisor on agy starts in a lane of its own with lanes off and its permi
   assert.ok(args, 'the fake agy recorded its arguments');
   assert.equal(args!.detail, `skip-permissions add-dir=/~callboard trusted=${b!.checkout},/~callboard lane=acme bus=unix:path=/tmp/callboard-keyring.bus cwd=${b!.checkout} hooks=/~callboard`);
   assert.equal(rows<{ state: string }>(e, "SELECT state FROM participants WHERE id = 'advisor-acme.advisor'")[0]!.state, 'idle', 'its Stop hook reported idle');
+  // Its lane writes, under the task's repository, its checkout alone: not the repository's git metadata (objects, refs, review threads, check records), not the checkout's own git directory, not the PR bodies beside it.
+  const [lt] = rows<{ temp_dir: string }>(e, "SELECT temp_dir FROM launches WHERE participant_id = 'advisor-acme.advisor'");
+  const options = readFileSync(join(lt!.temp_dir, 'bwrap.args'), 'utf8').split('\0');
+  const writable = options.flatMap((o, i) => (/^--bind(-try)?$/.test(o) ? [options[i + 1]!] : []));
+  const repo = realpathSync(e.repo);
+  assert.deepEqual(writable.filter((x) => x === repo || x.startsWith(`${repo}/`)), [realpathSync(b!.checkout)]);
   // No session is kept on standby: its lane, fixed when it starts, would not bind the checkout of the work it took.
   assert.deepEqual(rows<{ participant_id: string }>(e, "SELECT participant_id FROM launches WHERE participant_id LIKE 'advisor-acme%' AND participant_id != 'advisor-acme-memory.advisor'").map((x) => x.participant_id), ['advisor-acme.advisor']);
   assert.match(e.cb('advisor', 'status', '--workspace', 'acme'), /none kept on standby in its lane/);
@@ -111,12 +117,12 @@ test('an advisor on agy starts in a lane of its own with lanes off and its permi
 });
 
 /** A workspace whose advisor runs on agy, with what its lane needs changed by env, and a converged task to brief. */
-function refusedSetup(t: Parameters<typeof setup>[0], env: Record<string, string>): Env {
+async function refusedSetup(t: Parameters<typeof setup>[0], env: Record<string, string>): Promise<Env> {
   const e = setup(t);
   const prof = profile(e);
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('pref', 'set', 'lanes.scratch', join(e.dir, 'scratch'));
-  fakeAgy(e, prof);
+  await fakeAgy(t, e, prof);
   e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'agy');
   for (const [k, v] of Object.entries(env)) e.env[k] = v.replace('{dir}', e.dir);
   seededConverged(e, { task });
@@ -124,15 +130,22 @@ function refusedSetup(t: Parameters<typeof setup>[0], env: Record<string, string
 }
 
 test('without bubblewrap, an advisor on agy never starts: the launch is refused, saying what to do', { skip: cannot }, async (t) => {
-  const e = refusedSetup(t, { CALLBOARD_BWRAP: '{dir}/no-bwrap' });
+  const e = await refusedSetup(t, { CALLBOARD_BWRAP: '{dir}/no-bwrap' });
   await e.tickUntil('the advisor refused', () => events(e, 'launch-blocked').length > 0);
   assert.match(events(e, 'launch-blocked')[0]!, /^advisor: agy runs only in a lane of its own, with its permission checks off, but bubblewrap is not installed \(CALLBOARD_BWRAP names .*no-bwrap, which does not exist\); install it \(on Ubuntu: sudo apt install bubblewrap\)\. Fix that, or run the advisor on another harness: callboard pref set --workspace acme advisor.harness codex$/);
   assert.deepEqual(advisorLaunches(e), [], 'nothing was started');
 });
 
 test('without the keyring proxy, an advisor on agy never starts: the launch is refused, saying what to do', { skip: cannot }, async (t) => {
-  const e = refusedSetup(t, { CALLBOARD_DBUS_PROXY: '{dir}/no-proxy' });
+  const e = await refusedSetup(t, { CALLBOARD_DBUS_PROXY: '{dir}/no-proxy' });
   await e.tickUntil('the advisor refused', () => events(e, 'launch-blocked').length > 0);
   assert.match(events(e, 'launch-blocked')[0]!, /^advisor: agy runs only in a lane of its own, with its permission checks off, but xdg-dbus-proxy is not installed \(CALLBOARD_DBUS_PROXY names .*no-proxy, which does not exist\), and agy reaches its login in your keyring only through it; install it \(on Ubuntu: sudo apt install xdg-dbus-proxy\)\. Fix that, or run the advisor on another harness: callboard pref set --workspace acme advisor.harness codex$/);
+  assert.deepEqual(advisorLaunches(e), [], 'nothing was started');
+});
+
+test('with a session bus address whose socket is gone, an advisor on agy never starts: the launch is refused, saying what to do', { skip: cannot }, async (t) => {
+  const e = await refusedSetup(t, { DBUS_SESSION_BUS_ADDRESS: 'unix:path={dir}/stale-bus' });
+  await e.tickUntil('the advisor refused', () => events(e, 'launch-blocked').length > 0);
+  assert.match(events(e, 'launch-blocked')[0]!, /^advisor: agy runs only in a lane of its own, with its permission checks off, but the D-Bus session bus that DBUS_SESSION_BUS_ADDRESS names is not there \(no socket at .*\/stale-bus\), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it\. Fix that, or run the advisor on another harness: callboard pref set --workspace acme advisor\.harness codex$/);
   assert.deepEqual(advisorLaunches(e), [], 'nothing was started');
 });

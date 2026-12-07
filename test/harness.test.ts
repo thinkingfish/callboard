@@ -271,10 +271,17 @@ test("agy's input box: the grey mode hint is empty, typed text is a draft, a sub
 test("agy's screens: its spinner is busy, its command and trust questions are dialogs", () => {
   const adapter = new TmuxAdapter();
   const look = (screen: string) => adapter.screenLooksIdle({ tag: 't', launchId: 1, alive: true, exitStatus: null, screen, rawScreen: screen });
+  const E = '\x1b';
   const box = `${'─'.repeat(20)}\n>\n${'─'.repeat(20)}`;
   assert.equal(look(box).idle, true);
   assert.deepEqual(look(`> [callboard launch L1]\n⣯  Generating...\n${box}`), { idle: false, why: 'harness shows it is working' });
   assert.deepEqual(look(`● Ran (pwd)\n⡿  Running command...\n${box}`), { idle: false, why: 'harness shows it is working' });
-  assert.equal(look(`echo hi\nRun this command?\n${box}`).idle, false);
-  assert.equal(look(`Do you trust the contents of this project?\n${box}`).idle, false);
+  // Each question with its options below it, as agy draws them, the cursor on any option.
+  const options = (first: string) => `${first}\n  2. Yes, and always allow\n  4. No, cancel\n↑/↓ Navigate · tab Amend`;
+  assert.equal(look(`echo hi\nRun this command?\n> 1. Yes, run command\n${options('')}`).idle, false);
+  assert.equal(look(`echo hi\nRun this command?\n  1. Yes, run command\n${options('').replace('  2.', '> 2.')}`).idle, false);
+  assert.equal(look(`Do you trust the contents of this project?\n> 1. Yes, trust\n  2. No, exit`).idle, false);
+  // The same words in a reply, any harness's, above an empty input box, are not a dialog.
+  assert.equal(look(`● agy asks "Run this command?" before a command, and "Do you trust the contents of this project?" in a new folder.\n${box}`).idle, true);
+  assert.equal(look(`● agy asks "Run this command?" before a command.\n────\n${E}[39m❯ \n────`).idle, true);
 });

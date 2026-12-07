@@ -312,10 +312,12 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
                                         end this one (its participant ID) so the waiting work starts in its slot; what
                                         it was doing waits for the next free session. A session on standby is free already
   Settings: callboard pref set [--workspace W | --initiative I] advisor on|off (default on);
-            callboard pref set [--workspace W] advisor.harness codex|claude|fake (default codex), advisor.model M,
+            callboard pref set [--workspace W] advisor.harness codex|claude|fake|agy (default codex), advisor.model M,
             advisor.max-sessions N (default 3), counted apart from resources.max-sessions; a launch still waits
             for memory; advisor.standby N (default 2) of them kept started and idle, ended first when memory runs
             short. The memory-maker runs while proposals wait, beside the pool. All run under the workspace's profile.
+            On agy, they run under ~/.gemini, agy's only profile, each in a lane of its own with agy's permission
+            checks off, and none is kept on standby: callboard lanes show W says what that lane binds.
             callboard pref set [--workspace W | --initiative I] briefing.depth short|normal|deep (default normal): how
             deep briefings go by default; the advisor sets each one's depth from what you already know of the change
   When a task closes, its briefing is deleted. Before that, the advisor's note for the docs is proposed to you as an

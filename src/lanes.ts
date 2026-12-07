@@ -5,7 +5,7 @@
 // from the database and the filesystem; src/core/lanes.ts turns them into
 // the bwrap command.
 import { spawnSync } from './spawn.ts';
-import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { DB } from './db.ts';
@@ -208,13 +208,24 @@ export function bwrapStatus(): { path: string } | { problem: string } {
   return r;
 }
 
+function isSocket(p: string): boolean {
+  try {
+    return statSync(p).isSocket();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * What a lane needs to reach the keyring (a harness whose login is there,
  * agy): xdg-dbus-proxy, found at run time (CALLBOARD_DBUS_PROXY names
  * another), and the session bus, from DBUS_SESSION_BUS_ADDRESS or
- * $XDG_RUNTIME_DIR/bus. The proxy reaches the bus only when the harness
- * first asks it, so the bus is not tried here.
+ * $XDG_RUNTIME_DIR/bus, whose socket must be there: the proxy makes its own
+ * socket before it reaches the bus, which it does only when the harness
+ * first asks, so a missing bus would otherwise show only inside the
+ * session, as a login agy cannot find.
  */
+
 export function keyringStatus(): { proxy: string; bus: string } | { problem: string } {
   const named = process.env['CALLBOARD_DBUS_PROXY'];
   const proxy = named || onPath('xdg-dbus-proxy');
@@ -222,10 +233,17 @@ export function keyringStatus(): { proxy: string; bus: string } | { problem: str
     return { problem: `xdg-dbus-proxy is not installed${named ? ` (CALLBOARD_DBUS_PROXY names ${named}, which does not exist)` : ' (none on PATH)'}, and agy reaches its login in your keyring only through it; install it (on Ubuntu: sudo apt install xdg-dbus-proxy)` };
   }
   const given = process.env['DBUS_SESSION_BUS_ADDRESS'];
-  if (given) return { proxy, bus: given };
+  if (given) {
+    // A bus on a socket path is checked: the proxy makes its own socket before it connects, so a stale address would let the lane start with no login. An abstract socket cannot be checked here.
+    const path = /(?:^|;)unix:(?:[^;]*,)?path=([^,;]+)/.exec(given)?.[1];
+    if (path && !isSocket(path)) {
+      return { problem: `the D-Bus session bus that DBUS_SESSION_BUS_ADDRESS names is not there (no socket at ${path}), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it` };
+    }
+    return { proxy, bus: given };
+  }
   const runtime = process.env['XDG_RUNTIME_DIR'] || `/run/user/${process.getuid?.() ?? 0}`;
   const socket = join(runtime, 'bus');
-  if (existsSync(socket)) return { proxy, bus: `unix:path=${socket}` };
+  if (isSocket(socket)) return { proxy, bus: `unix:path=${socket}` };
   return { problem: `no D-Bus session bus was found (DBUS_SESSION_BUS_ADDRESS is unset and ${socket} does not exist), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it` };
 }
 
@@ -519,6 +537,16 @@ function worktreeGitBinds(worktree: string, warnings: string[]): Bind[] {
   return out;
 }
 
+/** A checkout's git metadata for a session that only reads it: its git directory, its common directory, and the pointer to them, all read-only. */
+function readOnlyGitBinds(worktree: string): Bind[] {
+  const d = gitDirs(worktree);
+  if (!d) return [];
+  const out: Bind[] = [{ path: d.common, mode: 'ro', source: 'git', optional: true }];
+  if (!within(d.gitDir, d.common)) out.push({ path: d.gitDir, mode: 'ro', source: 'git', optional: true });
+  out.push({ path: join(worktree, '.git'), mode: 'ro', source: 'git', optional: true });
+  return out;
+}
+
 /** The profiles the developer's own sessions use outside any lane: each harness's default. */
 function defaultProfiles(home: string): { path: string; harness: string }[] {
   return [
@@ -582,6 +610,11 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   if (extra.readOnly) for (const w of mine.worktrees) if (!ownDirs.has(w)) add(w, 'ro', 'worktree');
   for (const w of new Set([...(extra.readOnly ? [] : mine.worktrees), ...ownDirs])) {
     add(w, 'rw', 'worktree');
+    // A read-only session reads its checkout's history and commits nothing: its git metadata, wherever it lives, is read-only, and it writes no PR body.
+    if (extra.readOnly) {
+      binds.push(...readOnlyGitBinds(w));
+      continue;
+    }
     binds.push(...worktreeGitBinds(w, warnings));
     // An author writes its PR body beside its worktree, in pr-bodies/ (followup.ts's prBodyPath).
     const bodies = join(dirname(w), 'pr-bodies');

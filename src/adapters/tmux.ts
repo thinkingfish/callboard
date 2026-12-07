@@ -62,14 +62,18 @@ function sleepMs(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** agy's question with its numbered options below it, as agy draws a dialog: the words alone, quoted in a reply, are not one. */
+const agyQuestion = (q: string) => new RegExp(`^[ \\t]*${q}[ \\t]*\\n(?:[^\\n]*\\n){0,2}?[ \\t]*(?:[❯›>][ \\t]*)?1\\.[ \\t]`, 'm');
+
 // Markers observed in Claude Code 2.1.332 and Codex 0.164.0 (see
 // docs/adapter-evaluation.md), and agy 1.5.25 (its spinner, a braille
 // character and a phase such as "Generating..." or "Running command...", and
-// its questions). A screen with any of these is not idle.
+// its questions, each a line of its own above its options). A screen with
+// any of these is not idle.
 const BUSY = [/esc to interrupt/i, /^\s*[\u2800-\u28ff]\s+\S.*(?:\.\.\.|…)\s*$/m];
 const DIALOG = [
-  /Run this command\?/,
-  /Do you trust the contents of this project\?/,
+  agyQuestion('Run this command\\?'),
+  agyQuestion('Do you trust the contents of this project\\?'),
   /^\s*[❯›>]\s*1\.\s/m, // numbered selection menu: permission, trust, theme
   /Do you want to proceed\?/,
   /Would you like to run the following command\?/,

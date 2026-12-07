@@ -96,7 +96,14 @@ credential files were bound by their directory and never opened.
 
 - read-only, as the writer's is: the workspace's repositories and
   worktrees and their git metadata cannot be written; the advisor's own
-  checkout or directory and its cases are bound read-write;
+  checkout or directory and its cases are bound read-write, and the
+  checkout's git metadata (its git directory, the common directory, the
+  pointer to them) read-only wherever it lives, with no PR-body directory.
+  Review round 1 found the lane plan still listed the git write binds a
+  pair session gets; a final pass demoted them for repositories of the
+  workspace, but not for a repository whose git directory is kept apart
+  (`git init --separate-git-dir`), which `test/cli-agy.test.ts` now
+  covers;
 - agy's profile alone: the workspace's Claude, Codex, and fake profiles
   are left out, and besides `~/.local/bin`, `~/.cargo/bin`, and git's
   configuration, the only programs' directories bound are node's, git's,
@@ -134,7 +141,11 @@ Residual risk: agy, through the proxy, can read every secret in the
 developer's unlocked keyring, not only its own token. `callboard lanes
 show` says so.
 
-**Refusals.** No bubblewrap, no `xdg-dbus-proxy`, or no session bus:
+**Refusals.** No bubblewrap, no `xdg-dbus-proxy`, or no session bus
+(an address whose socket path is not a socket counts as none, since the
+proxy makes its own socket before it ever reaches the bus; an abstract
+socket address cannot be checked, and a socket file no daemon listens on
+passes):
 the launch is refused with "agy runs only in a lane of its own, with its
 permission checks off, but <problem>. Fix that, or run the advisor on
 another harness: callboard pref set --workspace <w> advisor.harness
@@ -149,7 +160,9 @@ codex". `buildLaunch` itself refuses agy without a lane.
   transcript under the profile; agy names its own session, so Callboard
   gives none.
 - The tmux adapter reads the braille spinner as busy, agy's command and
-  trust questions as dialogs, and its input box.
+  trust questions as dialogs, and its input box. A question counts only
+  as agy draws it, a line of its own with numbered options below it, so
+  a reply quoting the words is not a dialog (review round 1).
 - No advisor session on agy is kept on standby: a lane is fixed when its
   session starts, so a standby session would not bind the checkout of the
   work it took later. The first e2e run caught two standby sessions

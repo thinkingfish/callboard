@@ -6,6 +6,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { type ClientRequest, type IncomingMessage, type RequestOptions, request } from 'node:http';
 import { after, beforeEach } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -1062,13 +1063,18 @@ function ciCheck(run: number, j: FakeCiRun['jobs'][number]): Record<string, unkn
  * The session bus it is given does not exist: the keyring proxy reaches it
  * only when asked, and the fake never asks.
  */
-export function fakeAgy(e: Env, profile: string): void {
+export async function fakeAgy(t: Cleanup, e: Env, profile: string): Promise<void> {
   const bin = join(e.dir, 'agy-bin');
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, 'agy'), `#!/bin/sh\nexec node --disable-warning=ExperimentalWarning ${JSON.stringify(join(ROOT, 'test', 'fake-agent.ts'))} --harness agy "$@"\n`, { mode: 0o755 });
   e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
   e.env['CALLBOARD_AGY_PROFILE'] = profile;
-  e.env['DBUS_SESSION_BUS_ADDRESS'] = `unix:path=${join(e.dir, 'no-session-bus')}`;
+  // A session bus of the test's own that the keyring proxy may reach: a socket that listens and answers nothing, as the fake agy never asks.
+  const bus = join(e.dir, 'session-bus');
+  const server = createServer((c) => c.destroy());
+  await new Promise<void>((done) => server.listen(bus, done));
+  t.after(() => server.close());
+  e.env['DBUS_SESSION_BUS_ADDRESS'] = `unix:path=${bus}`;
 }
 
 /**
