@@ -341,6 +341,23 @@ say what the scope is, why, and whether a recorded run covers it.
 - Anyone may run the full check (`callboard check --task <task>`) at any
   time.
 
+## Tests first
+
+A bug fix or a change in behavior starts with a test that fails.
+
+- A bug fix starts with a test that fails on the code before the fix, for
+  the reason the bug names, not for a missing import or a typo in the
+  test. A behavior change starts with a test of the new behavior that
+  fails before the change. Where the harness offers the
+  `superpowers:test-driven-development` skill, use it.
+- The author's round shows the failure from before the fix (the command
+  and its failing line) and the same test passing after it.
+- Where a failing test first is impractical, as for a flake that only a
+  stress run shows, a change to the test runner itself, or docs, the round
+  says why and what stands in for the test.
+- The reviewer treats a missing failing-first test as a finding, unless
+  the round gives that reason.
+
 ## Engineering journal
 
 `docs/journal/` keeps one entry per non-trivial effort, written with the
