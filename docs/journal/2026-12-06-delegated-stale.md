@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-06
 updated: 2026-12-06
+prs: [116]
 ---
 
 # Delegated items stop going stale when the delegate has nothing to do
@@ -119,7 +120,8 @@ window passed without a note.
 
 ## Outcome
 
-Open until the PR merges. Six new CLI tests in
+Shipped on branch `delegated-stale`, PR #116, which merges it. Criteria
+1 to 4 hold, each shown by a new CLI test. Six new CLI tests in
 `test/cli-delegation.test.ts`: one per criterion, one for a horizon that
 predates its item, and one for the pr-body wait (review round 1). Each
 failed before its fix: the I194 test on the base (`452ace6`) read `no
@@ -129,7 +131,9 @@ with the item stale the moment the answer landed.
 
 Revision `494386420f9e`: `npm run check:quick` passed (893 tests), and
 the full check (`callboard check`) passed on a clean tree in 19m 23s
-(76 unit, 22 CLI, and 38 end-to-end files).
+(76 unit, 22 CLI, and 38 end-to-end files). Revision `291a404`: `npm run
+check:quick` passed in 159s, and the full check passed on a clean tree in
+12m 05s (the same files). The review converged at round 3 on `291a404`.
 
 ## Derived Documents
 
@@ -144,9 +148,22 @@ the full check (`callboard check`) passed on a clean tree in 19m 23s
   follow-up (PR body, journal close), and it can go stale meanwhile. That
   wait is the author's, not the developer's, so this change leaves it
   alone.
+- Who owns the merge. `mergeWait` (`src/view.ts`) shows a ready PR as
+  waiting on the developer's merge, so the item never goes stale. But
+  the converged delegation's own description (`KIND_HELP.converged`,
+  `src/delegate.ts`) includes "the merge under your merge policy", and
+  Callboard records no such policy. Where the delegate owns the merge,
+  nothing reminds anyone of a ready PR. The advisor raised it (A17) after
+  the review converged; PR #116's body puts it to the developer, with two
+  alternatives: drop the merge wait for delegated items, or record who
+  merges and have `mergeWait` read it. The developer approved the body
+  without choosing. No test covers a delegate-owned merge. Reopen when
+  the developer chooses, or when a ready PR under a delegation sits
+  unmerged.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development` — failing tests first for each
   idea.
-- `engineering-journal` — this entry.
+- `engineering-journal` — this entry, opened and closed.
+- `pr-guide` — PR #116's body.
