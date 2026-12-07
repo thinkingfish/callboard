@@ -1,15 +1,17 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-06
 updated: 2026-12-06
+prs: [115]
+beta_skills: [pr-guide]
 ---
 
 # Quiet the waiting sessions in attention
 
 Callboard task `callboard.133`, the developer's ideas I211 and I205. Both
 come from sessions idle on their turn that wait on their own background
-work. Single-PR lifecycle: the branch `waiting-noise` carries the change
-and this entry.
+work. Single-PR lifecycle: the branch `waiting-noise` merges the change
+and this entry, as PR #115.
 
 ## Goal
 
@@ -109,7 +111,18 @@ views read.
 
 ## Outcome
 
-Open until the review converges.
+Shipped on the branch `waiting-noise`, as PR #115. All four decision
+criteria hold, and each is checked by a test listed below.
+claude-reviewer converged on `527a235` after three review rounds:
+
+- Round 1 found that the console's fold pane had dropped each session's
+  look command, and that `:delegated` called waiting sessions items that
+  `:take` could take back. Both were fixed in `59e5f37`.
+- Round 3 found two wording nits, fixed in `527a235`.
+
+The full check (`callboard check --task callboard.133`, which runs
+`npm run check`) passed on a clean tree of `740297f`, `59e5f37`, and
+`527a235`.
 
 These new tests fail on the branch's base, `452ace6`:
 
@@ -137,7 +150,21 @@ shows as `(polling)` in status, and that attention gives it one line.
   other than the loop's own shell. Reopen this if a real poll loop that
   waits for work outside the session's tree is raised too early.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: the PR body kept three kinds of evidence apart: what
+  was checked (the full check at `527a235`), what failed before the fix
+  (the new tests on `452ace6`), and the review (claude-reviewer converged).
+  The body made no wider claim than these.
+- **Confirmation**: putting the problem and the resulting behavior first
+  worked with the advisor's suggested opening. The operator's next step,
+  `callboard status` or `callboard delegated`, fit in the opening
+  paragraph.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: the failing tests came first.
 - `engineering-journal`: this entry.
+- `pr-guide` (beta): the body of PR #115.
