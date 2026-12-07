@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { advance, basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { advance, basicInitiative, clockNow, rows, setup, type Env } from './helpers.ts';
 
 /** Adds a task on a new branch with an external reviewer, converged at round 1 unless `converge` is false. */
 function addTask(e: Env, ini: string, branch: string, converge = true, commit = false): string {
@@ -98,8 +98,10 @@ test('an author\'s pr-body question is the developer\'s, even when the converged
   const att = e.cb('attention');
   assert.match(yours(att), /^PR bodies to approve \(1\)\n1\. \[decision\] Initiative demo · demo\.2 [^·\n]+ · [^\n]*\n {3}Q1 from claude-author, [^\n]*Approve this PR body\? \(the body to approve: /);
   assert.doesNotMatch(yours(att).split('\n')[0]!, /delegated/);
-  // The question is never delegated, whatever else of the task is.
-  assert.doesNotMatch(e.cb('delegated'), /decision|Q1/);
+  // The question is never delegated, whatever else of the task is: the delegate's converged item only waits on it.
+  const held = e.cb('delegated');
+  assert.doesNotMatch(held, /\[decision\]/);
+  assert.match(held, /\[converged\] [^\n]*\n[^\n]*\n {3}waits on your approval of the PR body \(Q1\), so it stays with claude-lead without a status\n/);
   // Never answered under a delegation.
   const r = e.cbRaw({}, 'answer', 'Q1', '--approve', '--as', 'claude-lead');
   assert.equal(r.status, 2);
@@ -257,4 +259,144 @@ test('a tests delegate moves a covered task\'s next test run to the head of the 
   assert.doesNotMatch(own.out, /other\.1/, "another workspace's task is not named");
   assert.notEqual(e.cbRaw(env, 'tests', '--workspace', 'beta').status, 0);
   assert.notEqual(e.cbRaw(env, 'tests', 'first', mine).status, 0, "moving a run is the developer's, or a delegate's");
+});
+
+// I194: a convergence attention reads before the watcher's pass records its
+// round is the delegate's from the convergence on, not from when the
+// delegation was set, however long ago that was.
+test('a task delegated days ago that converges now is the delegate\'s for the full delegate-stale window, though no pass has recorded its round yet', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'hold', 'demo.1');
+  const task = addTask(e, 'demo', 'feat/two', false);
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--initiative', 'demo');
+  e.cb('tick');
+  advance(e, 5 * 24 * 60 * 60_000);
+  e.git('review-note', '--as', 'rev-demo', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/two', '-m', 'Nothing actionable.');
+  // No tick between the convergence and this read: the round is not recorded yet.
+  assert.equal(rows(e, 'SELECT 1 FROM rounds WHERE task_id = ?', task).length, 0);
+  const att = e.cb('attention');
+  assert.doesNotMatch(yours(att), /\[converged\]/, 'not the developer\'s as stale');
+  assert.match(att, /1 delegated to claude-lead: see callboard delegated/);
+  assert.match(e.cb('delegated'), /\[converged\] Initiative demo · demo\.2 [^\n]*\n {3}claude-lead has posted no status yet\n {3}comes back to you in 30 min unless claude-lead posts a status\n/);
+  // The pass that records the round keeps the window where it was.
+  e.cb('tick');
+  advance(e, 20 * 60_000);
+  assert.match(e.cb('delegated'), /comes back to you in 10 min unless claude-lead posts a status/);
+});
+
+// I115: an item whose next step is no delegate's does not go stale; what it waits on is shown instead.
+test('a parked delegated task stays the delegate\'s past delegate-stale with no status, until a PR review needs its author', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'hold', 'demo.1');
+  const task = addTask(e, 'demo', 'feat/two', false);
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'park', '--initiative', 'demo');
+  // Parked by the developer, its sessions ended (a CLI test starts none, so the park is recorded as it would be).
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  const parkedAt = new Date(clockNow(e)).toISOString();
+  db.prepare("UPDATE tasks SET parked_at = ?, parked_how = 'park', park_reason = 'waits on the schema change', park_by = 'developer' WHERE id = ?").run(parkedAt, task);
+  e.cb('tick');
+  assert.match(e.cb('delegated'), /\[parked\] Initiative demo · demo\.2 /);
+  advance(e, 3 * 60 * 60_000);
+  const att = e.cb('attention');
+  assert.doesNotMatch(yours(att), /\[parked\]/, 'a parked task waits on a resume, not on its delegate');
+  assert.match(att, /1 delegated to claude-lead: see callboard delegated/);
+  assert.match(e.cb('delegated'), /\[parked\] Initiative demo · demo\.2 [^\n]*\n {3}claude-lead has posted no status yet\n {3}waits on a resume \(callboard resume demo\.2\), so it stays with claude-lead without a status\n/);
+
+  // A person reviews the parked task's PR: that is work for its author, which the delegate resumes.
+  const at = new Date(clockNow(e)).toISOString();
+  db.prepare("INSERT INTO prs (task_id, url, repo, number, recorded_at, state, state_at, review_decision, review_at) VALUES (?, 'https://github.com/acme/demo/pull/7', 'acme/demo', 7, ?, 'OPEN', ?, 'CHANGES_REQUESTED', ?)").run(task, at, at, at);
+  db.close();
+  assert.match(e.cb('delegated'), /\[parked\] [^\n]*\n {3}claude-lead has posted no status yet\n {3}comes back to you in 30 min unless claude-lead posts a status\n/);
+  advance(e, 31 * 60_000);
+  assert.match(yours(e.cb('attention')), /\[parked\] Initiative demo · demo\.2 [^\n]* · delegated to claude-lead, no update for 31 min/);
+});
+
+test('a converged task whose PR waits on the developer\'s merge stays the delegate\'s past delegate-stale, until its checks fail', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'hold', 'demo.1');
+  const task = addTask(e, 'demo', 'feat/two', true, true);
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--initiative', 'demo');
+  e.cb('tick');
+  const head = rows<{ commit_sha: string }>(e, 'SELECT commit_sha FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', task)[0]!.commit_sha;
+  // Its PR is open at the converged commit, its checks pass, and nothing conflicts: only the merge is left. No poll comes due in this test.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  const at = new Date(clockNow(e)).toISOString();
+  const later = new Date(clockNow(e) + 30 * 24 * 60 * 60_000).toISOString();
+  db.prepare("INSERT INTO prs (task_id, url, repo, number, recorded_at, state, state_at, head_oid, mergeable, checks, polled_at, due_at) VALUES (?, 'https://github.com/acme/demo/pull/7', 'acme/demo', 7, ?, 'OPEN', ?, ?, 'MERGEABLE', 'passing', ?, ?)").run(task, at, at, head, at, later);
+  advance(e, 2 * 60 * 60_000);
+  assert.doesNotMatch(yours(e.cb('attention')), /\[converged\]/);
+  assert.match(e.cb('delegated'), /\[converged\] Initiative demo · demo\.2 [^\n]*\n {3}claude-lead has posted no status yet\n {3}waits on your merge of PR #7, so it stays with claude-lead without a status\n/);
+
+  // A failing check is the delegate's to follow up: the item counts quiet time again, and it is long past delegate-stale.
+  db.prepare("UPDATE prs SET checks = 'failing' WHERE task_id = ?").run(task);
+  assert.match(yours(e.cb('attention')), /\[converged\] Initiative demo · demo\.2 [^\n]* · delegated to claude-lead, no update for 120 min/);
+  // So is a PR whose head is not the converged commit: the push has not happened yet.
+  db.prepare("UPDATE prs SET checks = 'passing', head_oid = 'abc' WHERE task_id = ?").run(task);
+  assert.match(yours(e.cb('attention')), /\[converged\] Initiative demo · demo\.2 [^\n]* · delegated to claude-lead, no update for 120 min/);
+  db.close();
+});
+
+test('a converged task whose PR body waits on the developer\'s approval stays the delegate\'s past delegate-stale', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'hold', 'demo.1');
+  const task = addTask(e, 'demo', 'feat/two', true, true);
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--initiative', 'demo');
+  const body = join(e.dir, 'pr-body.md');
+  writeFileSync(body, '# Two\n\nThe body.\n');
+  e.cb('ask', '--task', task, '--kind', 'pr-body', '--title', 'Two', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
+  e.cb('tick');
+  advance(e, 45 * 60_000);
+  const att = e.cb('attention');
+  assert.match(yours(att), /\[decision\] Initiative demo · demo\.2/, 'the question is the developer\'s');
+  assert.doesNotMatch(yours(att), /\[converged\]/, 'one item for one decision of theirs');
+  assert.match(e.cb('delegated'), /\[converged\] Initiative demo · demo\.2 [^\n]*\n {3}claude-lead has posted no status yet\n {3}waits on your approval of the PR body \(Q1\), so it stays with claude-lead without a status\n/);
+  // Once answered, the follow-up is the delegate's again, with the full window from the answer.
+  e.cb('answer', 'Q1', '--approve');
+  e.cb('tick');
+  assert.match(e.cb('delegated'), /\[converged\] Initiative demo · demo\.2 [^\n]*\n {3}claude-lead has posted no status yet\n {3}comes back to you in 30 min unless claude-lead posts a status\n/);
+  advance(e, 31 * 60_000);
+  assert.match(yours(e.cb('attention')), /\[converged\] Initiative demo · demo\.2 [^\n]* · delegated to claude-lead, no update for 31 min/);
+});
+
+test('a delegate\'s status with --until holds its items past delegate-stale until that time, and stale counts from then', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'hold', 'demo.1');
+  const task = addTask(e, 'demo', 'feat/two');
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--initiative', 'demo');
+  e.cb('tick');
+  assert.match(e.cb('note', task, 'waiting on the upstream release', '--until', '2h', '--as', 'claude-lead'), /demo\.2: status from claude-lead recorded, good until (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; attention shows it on the items delegated to claude-lead/);
+  advance(e, 2 * 60 * 60_000);
+  assert.doesNotMatch(yours(e.cb('attention')), /\[converged\]/, 'within its horizon');
+  assert.match(e.cb('delegated'), /\n {3}claude-lead: "waiting on the upstream release" \(2h ago\), good until (?:\d{4}-\d\d-\d\d )?\d\d:\d\d\n {3}comes back to you in 30 min unless claude-lead posts a status\n/);
+  // Quiet time is still counted from the status itself.
+  advance(e, 31 * 60_000);
+  assert.match(yours(e.cb('attention')), /\[converged\] Initiative demo · demo\.2 [^\n]* · delegated to claude-lead, no update for 151 min\n {3}claude-lead: "waiting on the upstream release"/);
+
+  // A horizon is a time ahead: the past, or nonsense, is refused, and nothing is recorded.
+  for (const bad of ['2026-01-01T00:00', 'resumed', '0m']) {
+    const r = e.cbRaw({}, 'note', task, 'again', '--until', bad, '--as', 'claude-lead');
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /--until takes a time ahead: how long from now \(90m, 4h, 2d\) or a date and time \(2026-12-07T09:00\)/);
+  }
+  assert.equal(rows(e, "SELECT 1 FROM delegate_notes WHERE text = 'again'").length, 0);
+});
+
+test('a status\'s horizon does not hold an item raised after it was posted', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'hold', 'demo.1');
+  const task = addTask(e, 'demo', 'feat/two', false);
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--initiative', 'demo');
+  e.cb('note', task, 'nothing to do until it converges', '--until', '1d', '--as', 'claude-lead');
+  advance(e, 60 * 60_000);
+  e.git('review-note', '--as', 'rev-demo', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/two', '-m', 'Nothing actionable.');
+  e.cb('tick');
+  assert.match(e.cb('delegated'), /\[converged\] [^\n]*\n {3}claude-lead: "nothing to do until it converges" \(60m ago\)\n {3}comes back to you in 30 min unless claude-lead posts a status\n/);
+  advance(e, 31 * 60_000);
+  assert.match(yours(e.cb('attention')), /\[converged\] Initiative demo · demo\.2 [^\n]* · delegated to claude-lead, no update for 31 min/);
 });

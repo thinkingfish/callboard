@@ -627,13 +627,15 @@ CREATE TABLE IF NOT EXISTS delegations (
 
 -- A delegate's status line for a task (callboard note), shown on its
 -- delegated attention items. An item with none for delegate-stale minutes
--- is the developer's again.
+-- is the developer's again; good_until (note --until) holds the items the
+-- note was posted on until then, and delegate-stale counts from it.
 CREATE TABLE IF NOT EXISTS delegate_notes (
-  id      INTEGER PRIMARY KEY AUTOINCREMENT,
-  task_id TEXT NOT NULL REFERENCES tasks(id),
-  agent   TEXT NOT NULL,
-  text    TEXT NOT NULL,
-  at      TEXT NOT NULL
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id    TEXT NOT NULL REFERENCES tasks(id),
+  agent      TEXT NOT NULL,
+  text       TEXT NOT NULL,
+  at         TEXT NOT NULL,
+  good_until TEXT
 );
 
 -- The developer took a delegated attention item back (callboard delegated
@@ -1216,6 +1218,8 @@ function setUp(db: DB): void {
   addColumn(db, 'briefings', 'docs_idea', 'INTEGER');
   // The PR's base as polled, for status's Check line (src/check.ts).
   addColumn(db, 'prs', 'base_oid', 'TEXT');
+  // A delegate's status may hold its items until a time (note --until).
+  addColumn(db, 'delegate_notes', 'good_until', 'TEXT');
   // Briefings read before reads were counted were read once.
   if (!(db.prepare('PRAGMA table_info(briefings)').all() as { name: string }[]).some((c) => c.name === 'reads')) {
     addColumn(db, 'briefings', 'reads', 'INTEGER NOT NULL DEFAULT 0');

@@ -1,7 +1,7 @@
 // The status overview and the attention list.
 import { laneStatusLine } from './lanes.ts';
 import { type DB } from './db.ts';
-import { nowMs } from './clock.ts';
+import { nowIso, nowMs } from './clock.ts';
 import {
   type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow,
   all, one, q, requesterOf, requesterText,
@@ -316,6 +316,15 @@ export interface AttentionItem {
   noPush?: boolean;
   /** Shown only in the developer's unscoped view, never pushed: the private names behind a [private-name] item. */
   secret?: string;
+  /**
+   * What the item waits on when its next step is no delegate's, in words
+   * ("a resume (callboard resume demo.2)", "your merge of PR #7"): a
+   * delegated item that waits never goes stale. A change that needs the
+   * delegate raises an item without it.
+   */
+  waitsOn?: string;
+  /** When the item last stopped waiting on the developer (a question answered): delegate-stale counts from it, as from a note. */
+  waitEnded?: string;
   /** Set when a delegation covers the item: it is the delegate's, not the developer's, until it goes stale. */
   delegated?: Delegated;
   /** Set when the developer took the item back from its delegate: theirs until the delegate posts again. */
@@ -481,7 +490,9 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const verdicts = one<{ n: number }>(c.db, 'SELECT COUNT(*) AS n FROM verdict_overrides WHERE task_id = ? AND n >= ? AND n <= ?', t.id, first.n, round.n)!.n;
   const input = [questions && plural(questions, 'question'), verdicts && plural(verdicts, 'verdict'), relays && plural(relays, 'relay')].filter(Boolean);
   const yours = input.length ? `your input: ${input.join(', ')}` : t.delivery ? 'no input from you' : 'no recorded input from you, though delivery is off, so you relayed its prompts';
-  const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', t.id, round.n)?.seen_at ?? null;
+  // When Callboard first saw the convergence. A read before the watcher's pass records the round sees it now:
+  // a delegate's window on it, and its age, start at the convergence, never at some older time.
+  const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', t.id, round.n)?.seen_at ?? nowIso();
   // A docs task: what its docs were checked against, and the question only the developer can answer.
   const against = trackedOf(c.db, t.id).some((x) => x.pinned) ? ` Checked against ${checkedAgainst(c.db, t, round.n)}.` : '';
   const docs = isDocsTask(c.db, t);
@@ -492,10 +503,43 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
   const read = b?.status === 'written' && !b.read_at ? `read your briefing: callboard briefing show ${t.id}; then ` : '';
   return {
-    key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen,
+    key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, round.commit, seen),
     text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.${against}${ask}${briefed}`,
     action: docs ? `${read}record your read: callboard docs helped ${t.id} yes|partly|no [--note TEXT]; then callboard ack ${t.id}` : `${read}callboard ack ${t.id}`,
   };
+}
+
+/**
+ * What a converged task waits on when its next step is the developer's: an
+ * answer to an open question (most often the author's PR body to approve),
+ * or else its PR's merge (mergeWait). When the next step is the
+ * delegate's, the latest answer since the convergence, if any, is when its
+ * wait ended.
+ */
+function developerWait(db: DB, taskId: string, commit: string, seen: string): { waitsOn?: string; waitEnded?: string } {
+  const open = q.openQuestions(db, taskId);
+  if (open.length) {
+    return { waitsOn: open.map((x) => (x.kind === 'pr-body' ? `your approval of the PR body (Q${x.id})` : `your answer to Q${x.id}`)).join(' and ') };
+  }
+  const merge = mergeWait(db, taskId, commit);
+  if (merge) return { waitsOn: merge };
+  const answered = one<{ at: string | null }>(db, 'SELECT MAX(answered_at) AS at FROM questions WHERE task_id = ? AND answered_at > ?', taskId, seen)?.at;
+  return answered ? { waitEnded: answered } : {};
+}
+
+/**
+ * What a converged task waits on when only the developer's merge is left:
+ * its PR is open at the converged commit, nothing conflicts, no check
+ * fails, and no review came since the developer last looked. Undefined
+ * otherwise: a push still to come, a failure, or a review is the
+ * delegate's to follow up.
+ */
+export function mergeWait(db: DB, taskId: string, commit: string): string | undefined {
+  const pr = q.pr(db, taskId);
+  if (!pr || pr.state !== 'OPEN' || pr.head_oid !== commit) return undefined;
+  if (pr.mergeable === 'CONFLICTING' || pr.checks === 'failing' || pr.error) return undefined;
+  if (pr.review_at && pr.review_at > (pr.seen_at ?? '')) return undefined;
+  return pr.checks === 'pending' ? `its checks, then your merge of PR #${pr.number}` : `your merge of PR #${pr.number}`;
 }
 
 /** Who acknowledged a report or a convergence, from how it was recorded. */
@@ -1090,7 +1134,8 @@ export function waitingHelp(db: DB): string {
 
 /** A delegate's latest status on an item, with its age. */
 function statusOf(d: Delegated): string {
-  return d.note ? `${d.agent}: "${d.note}" (${ago(d.noteAt)})` : `${d.agent} has posted no status yet`;
+  const until = d.until ? `, good until ${clock(d.until)}` : '';
+  return d.note ? `${d.agent}: "${d.note}" (${ago(d.noteAt)})${until}` : `${d.agent} has posted no status yet`;
 }
 
 /**
@@ -1118,7 +1163,8 @@ export function delegatedText(c: Ctx, listed: AttentionItem[], waiting: WaitingT
       const d = i.delegated!;
       out.push(`- [${i.kind}] ${i.initiative} · ${itemTask(i)}${i.at ? ` · ${ago(i.at)}` : ''}`);
       out.push(`   ${statusOf(d)}`);
-      out.push(`   comes back to you in ${d.leftMin} min unless ${agent} posts a status${d.near ? ' (soon)' : ''}`);
+      out.push(d.waits ? `   waits on ${d.waits}, so it stays with ${agent} without a status`
+        : `   comes back to you in ${d.leftMin} min unless ${agent} posts a status${d.near ? ' (soon)' : ''}`);
       out.push(`   ${i.text}`);
       out.push(`   ${agent} would run: ${d.command}`);
       out.push(`   → to take it back: callboard delegated take ${takeRef(i, held)}`);
@@ -1126,7 +1172,7 @@ export function delegatedText(c: Ctx, listed: AttentionItem[], waiting: WaitingT
     // The delegated tasks' sessions that wait on work they started: nothing to do, but what the delegate follows.
     for (const w of watched(agent)) out.push(`- [waiting] ${w.initiative} · ${w.task}${w.name ? ` ${w.name}` : ''} · ${w.who}, idle on its turn since ${clock(w.since)}\n   ${w.text}`);
   }
-  if (held.length) out.push('', `An item comes back to you after ${limit} min with no status from its delegate (callboard config set delegate-stale <minutes>).`);
+  if (held.length) out.push('', `An item comes back to you after ${limit} min with no status from its delegate (callboard config set delegate-stale <minutes>), unless it waits on something else, such as a resume or your merge.`);
   if (waiting.some((w) => w.delegates.length)) out.push('', waitingHelp(c.db));
   return out.join('\n');
 }
