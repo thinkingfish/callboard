@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from '../src/spawn.ts';
+import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { bridgeVersion, commonDir, parseThreadList, readPosition, readThread, readThreadCommand, readThreadCounts, threadPass, threadSignature } from '../src/core/thread.ts';
@@ -25,7 +25,7 @@ export function makeRepo(t: Cleanup): string {
 
 test('reads rounds with verdicts and keeps read positions', (t) => {
   const repo = makeRepo(t);
-  assert.equal(bridgeVersion(repo), 3);
+  assert.equal(bridgeVersion(repo), 4);
   const note = (...a: string[]) => execFileSync('git', ['review-note', ...a], { cwd: repo, stdio: 'pipe' });
   note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'Findings\n\n1. a.txt:1 bad\n\n--- 009-fake-abcd ---\nnot a marker');
   note('--as', 'claude-author', '--role', 'author', '--replies-to', '1', '-m', 'fixed');
@@ -275,7 +275,7 @@ test('a VERSION that is there but cannot be read fails the read instead of hidin
   const repo = makeRepo(t);
   execFileSync('git', ['review-note', '--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '-m', 'one'], { cwd: repo, stdio: 'pipe' });
   const version = join(repo, '.git', 'review-feedback', 'VERSION');
-  assert.equal(bridgeVersion(repo), 3);
+  assert.equal(bridgeVersion(repo), 4);
   chmodSync(version, 0o000);
   assert.throws(() => bridgeVersion(repo), /EACCES/);
   assert.throws(() => readThread(repo, 'feat/x'), /EACCES/);
@@ -294,7 +294,7 @@ test('a bare repository\'s bridge is found, and a directory in no repository cos
   execFileSync('bash', [INSTALL], { cwd: bare, stdio: 'pipe' });
   const reads = countReads(t);
   assert.equal(commonDir(bare), realpathSync(bare));
-  assert.equal(bridgeVersion(bare), 3);
+  assert.equal(bridgeVersion(bare), 4);
   assert.equal(reads.git(), 1);
   const plain = join(top, 'plain');
   execFileSync('mkdir', [plain]);
@@ -423,4 +423,39 @@ test('a thread that cannot be read counts as unknown, and every other thread kee
     chmodSync(threads, 0o755);
   }
   assert.deepEqual({ ...readThreadCounts(repo) }, { 'feat-x': 2, main: 1 });
+});
+
+test('a reviewer round names the commit it reviewed: stamped with it, the branch tip beside it, and a notice when the branch moved', (t) => {
+  const repo = makeRepo(t);
+  assert.equal(bridgeVersion(repo), 4);
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim();
+  g('commit', '-q', '--allow-empty', '-m', 'reviewed');
+  const reviewed = g('rev-parse', 'HEAD');
+  g('commit', '-q', '--allow-empty', '-m', 'pushed during the review');
+  const tip = g('rev-parse', 'HEAD');
+  const note = (...a: string[]) => spawnSync('git', ['review-note', ...a], { cwd: repo, encoding: 'utf8' });
+
+  const moved = note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--commit', reviewed.slice(0, 7), '-m', 'ok');
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.match(moved.stderr, new RegExp(`feat/x is at ${tip.slice(0, 7)}, past ${reviewed.slice(0, 7)}, the commit this round reviewed: the round is stamped with ${reviewed.slice(0, 7)}, and the commits after it still need review`));
+  assert.match(moved.stdout.trim(), new RegExp(`/001-codex-reviewer-${reviewed.slice(0, 7)}\\.md$`));
+  const [r1] = readThread(repo, 'feat/x');
+  assert.equal(r1!.commit, reviewed);
+  assert.equal(r1!.tip, tip);
+
+  // Named at the tip: stamped the same, and nothing to say.
+  const atTip = note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--commit', 'HEAD', '-m', 'ok');
+  assert.equal(atTip.stderr, '');
+  const r2 = readThread(repo, 'feat/x')[1]!;
+  assert.deepEqual([r2.commit, r2.tip], [tip, tip]);
+
+  // Not named: the tip, as in format 3, with no tip line.
+  assert.equal(note('--as', 'claude-author', '--role', 'author', '-m', 'reply').status, 0);
+  const r3 = readThread(repo, 'feat/x')[2]!;
+  assert.deepEqual([r3.commit, r3.tip], [tip, undefined]);
+
+  // Only a reviewer names a commit, and only one that resolves.
+  assert.match(note('--as', 'claude-author', '--role', 'author', '--commit', 'HEAD', '-m', 'x').stderr, /--commit is only valid with --role reviewer/);
+  assert.match(note('--as', 'codex-reviewer', '--role', 'reviewer', '--verdict', 'findings', '--commit', 'nope', '-m', 'x').stderr, /cannot resolve commit: nope/);
+  assert.equal(readThread(repo, 'feat/x').length, 3);
 });

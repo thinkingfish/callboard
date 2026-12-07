@@ -29,8 +29,13 @@ export type Ev =
   | { kind: 'rebase' }
   /** git review-note --role author, signed at the branch tip. */
   | { kind: 'author-round' }
-  /** git review-note --role reviewer, with --verdict converged or findings, or none. */
-  | { kind: 'review'; verdict: Verdict | null }
+  /**
+   * git review-note --role reviewer, with --verdict converged or findings, or
+   * none. named: with --commit naming the latest submission's commit (the
+   * branch tip when none), the commit its request named, while the tip may
+   * have moved past it (callboard.114).
+   */
+  | { kind: 'review'; verdict: Verdict | null; named?: true }
   /** callboard verdict: the developer sets the verdict of the latest round, which carries none. */
   | { kind: 'verdict'; verdict: Verdict }
   /** callboard ask from a session. */
@@ -55,6 +60,7 @@ export const ALPHABET: readonly Ev[] = [
   { kind: 'review', verdict: 'converged' },
   { kind: 'review', verdict: 'findings' },
   { kind: 'review', verdict: null },
+  { kind: 'review', verdict: 'converged', named: true },
   { kind: 'verdict', verdict: 'converged' },
   { kind: 'verdict', verdict: 'findings' },
   { kind: 'ask' },
@@ -71,7 +77,7 @@ export const ALPHABET: readonly Ev[] = [
 export function evName(e: Ev): string {
   switch (e.kind) {
     case 'submit': return e.inputs ? 'submit+inputs' : 'submit';
-    case 'review': return `review:${e.verdict ?? 'none'}`;
+    case 'review': return `review:${e.verdict ?? 'none'}${e.named ? '@named' : ''}`;
     case 'verdict': return `verdict:${e.verdict}`;
     case 'typed':
     case 'release': return `${e.kind}:${e.role}`;
@@ -197,9 +203,10 @@ export function allowed(w: World, e: Ev): SkipRule | null {
   }
 }
 
-function round(w: World, role: RoleName, verdict: Verdict | null): Round {
+function round(w: World, role: RoleName, verdict: Verdict | null, named = false): Round {
   const n = w.rounds.length + 1;
   const prev = [...w.rounds].reverse().find((r) => r.role !== role);
+  const tip = sha(w.head);
   return Object.freeze({
     n,
     agent: role === 'author' ? AUTHOR.agentName : REVIEWER.agentName,
@@ -207,7 +214,8 @@ function round(w: World, role: RoleName, verdict: Verdict | null): Round {
     verdict,
     branch: 'feat/sim',
     base: 'main',
-    commit: sha(w.head),
+    commit: named ? (w.submissions.at(-1)?.commit ?? tip) : tip,
+    ...(named ? { tip } : {}),
     mergeBase: sha(0),
     repliesTo: prev ? prev.n : null,
     written: `2026-11-29T00:00:${String(n).padStart(2, '0')}-0800`,
@@ -230,7 +238,7 @@ export function apply(w: World, e: Ev): World {
     case 'submit': return submit(w, e.inputs, null);
     case 'rebase': return submit({ ...w, head: w.head + 1 }, true, sha(w.head));
     case 'author-round': return { ...w, rounds: [...w.rounds, round(w, 'author', null)] };
-    case 'review': return { ...w, rounds: [...w.rounds, round(w, 'reviewer', e.verdict)] };
+    case 'review': return { ...w, rounds: [...w.rounds, round(w, 'reviewer', e.verdict, !!e.named)] };
     case 'verdict': return { ...w, overrides: { ...w.overrides, [w.rounds.at(-1)!.n]: e.verdict } };
     case 'ask': {
       const id = w.questions.length + 1;
@@ -287,6 +295,7 @@ export function feedbackText(rounds: readonly Round[]): string {
     out.push(`branch:      ${r.branch}`);
     out.push(`base:        ${r.base}`);
     out.push(`commit:      ${r.commit}`);
+    if (r.tip !== undefined) out.push(`tip:         ${r.tip}`);
     out.push(`merge_base:  ${r.mergeBase}`);
     if (r.repliesTo !== null) out.push(`replies_to:  ${r.repliesTo}`);
     out.push(`written:     ${r.written}`);

@@ -261,14 +261,16 @@ text. Change it here, not in a harness-specific copy.
   through `viewKey`; `src/core/markdown.ts` reads the Markdown subset
   for both the console page (which takes `parseMarkdown`'s source) and
   the terminal (`report show`).
-- `bridge/install.sh` installs review-exchange bridge format 3.
+- `bridge/install.sh` installs review-exchange bridge format 4: format 3
+  plus a reviewer's `--commit`, which stamps a round with the commit it
+  reviewed.
 - `docs/` holds the kickoff letter, the requirements, the design notes,
   and the reports. `docs/journal/` holds the engineering journal.
 
 ## Review exchange
 
 Every Callboard change is reviewed through the review-exchange bridge
-(format 3, installed by `bridge/install.sh`) before it reaches a PR. The
+(format 4, installed by `bridge/install.sh`) before it reaches a PR. The
 agent that authors a change does not review it.
 
 - Agent names are assigned by Callboard. Use the `--as` name in your
@@ -277,6 +279,10 @@ agent that authors a change does not review it.
   questions) or `--verdict findings` (at least one of either) on every
   reviewer round. Callboard holds a reviewer round that has no verdict and
   asks the developer instead of reading the prose.
+- Reviewers pass `--commit <commit>`, naming the commit their review
+  request named, so the round is stamped with what they reviewed. If the
+  branch moved during the review, Callboard sends the newer commits for
+  review as a catch-up: there is nothing to ask the developer.
 - Reviewers work in their own worktree with a detached HEAD, so they pass
   `--branch <name>` on every bridge command.
 - Read threads with `--peek` whenever you are not the participant whose
