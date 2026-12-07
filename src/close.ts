@@ -98,12 +98,16 @@ export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   return out;
 }
 
-/** The task's live sessions that a close would not type /exit into, each with why: the ones that refuse a close without --force. */
-function notReadyToExit(c: Ctx, task: TaskRow): { l: Launched; why: string }[] {
+/**
+ * The task's live sessions that a close would not type /exit into, each with
+ * why: the ones that refuse a close without --force. With `settle: false`,
+ * by the checks that do not wait for a screen to settle (deliverable).
+ */
+function notReadyToExit(c: Ctx, task: TaskRow, settle = true): { l: Launched; why: string }[] {
   const out: { l: Launched; why: string }[] = [];
   for (const l of launchedParticipants(c.db, task)) {
     if (sessionState(c, l.launch) !== 'live') continue;
-    const d = deliverable(c, l.p);
+    const d = deliverable(c, l.p, { settle });
     if (!d.ok) out.push({ l, why: d.why });
   }
   return out;
@@ -119,7 +123,7 @@ export interface CloseWait {
  * What the watcher's close of a task whose PR merged still waits on, in the
  * order the developer meets them: its ending acknowledged (callboard ack),
  * a docs task's read given (callboard docs helped), no park under way, and
- * each session ready to take /exit. Empty when nothing waits, and the
+ * each session ready to take /exit, by the checks that do not sleep. Empty when nothing waits, and the
  * watcher closes it (closeMerged). Null for a task the watcher does not
  * close: one closed already, outside an active initiative, whose PR has not
  * merged, a scheduled run (its schedule closes it), or one in an initiative
@@ -149,7 +153,8 @@ export function mergedCloseWaits(c: Ctx, task: TaskRow): CloseWait[] | { off: st
     waits.push({ what: `your read of the docs converged at round ${end.round.n}`, command: `callboard docs helped ${task.id} yes|partly|no` });
   }
   if (parkState(task)?.kind === 'parking') waits.push({ what: 'its park, which is collecting the sessions\' notes', command: null });
-  for (const { l, why } of notReadyToExit(c, task)) waits.push({ what: `${l.p.id} (${l.p.agent_name}) to be ready for /exit: ${why}`, command: null });
+  // Without waiting for a screen to settle: attention and every pass read this. closeTask settles each session before it types /exit.
+  for (const { l, why } of notReadyToExit(c, task, false)) waits.push({ what: `${l.p.id} (${l.p.agent_name}) to be ready for /exit: ${why}`, command: null });
   return waits;
 }
 

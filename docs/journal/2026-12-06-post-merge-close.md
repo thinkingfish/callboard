@@ -110,7 +110,18 @@ there is one. The waits, in the order the developer meets them:
 - the review converged, or a solo task's worker done;
 - a docs task's read of that round (`callboard docs helped`);
 - no park collecting notes;
-- each live session ready to take `/exit`, by the same test `close` uses.
+- each live session ready to take `/exit`.
+
+The session check here leaves out the last step of `deliverable`, which
+reads the screen twice, the session's settle time apart (800 ms for
+Claude Code and Codex). `deliverable(c, p, { settle: false })` stops
+after the session's status, typed hold, hook state, and launch. Attention
+and every pass read the waits. With the settle in, each idle session of
+each merged task that waited on an acknowledgment cost every attention
+call and every pass that time, inside the tick lock in the pass's case.
+Review round 1 found this. `closeTask` still settles each session before
+it types `/exit`, so a session that only looked idle refuses the close,
+which is tried again on the next pass.
 
 It returns null for a task the watcher leaves alone: closed, outside an
 active initiative, with no merged PR, or a scheduled run, which its
@@ -126,6 +137,10 @@ it waits on …", and its action gives the first wait's command.
 
 The close types `/exit` and waits up to close-grace for each session,
 inside the watcher's pass, as a scheduled run's close already does.
+
+The prompt the author gets when its PR merges said "The developer closes
+the task". It now says Callboard closes the task once the developer has
+acknowledged it.
 
 ## Outcome
 
@@ -145,8 +160,12 @@ Tests, each failing on the base (452ace6), with the fix's file copied in
   and its item names only that wait.
 - `test/e2e-prwatch.test.ts`: an acknowledged merged task waits while its
   author works on the merge prompt, its item naming only that session,
-  and closes with `/exit` once the author's turn ends. The existing merge
-  test's expected item text now names the acknowledgment.
+  and closes with `/exit` once the author's turn ends. A merged task that
+  waits on the acknowledgment never settles its idle session: with a
+  60-second settle time set on that session, attention and a pass each
+  finish within 30 seconds. Before the round-1 fix, attention took 60.05
+  seconds (measured). The existing merge test's expected item text now
+  names the acknowledgment, and it pins the merge prompt's new sentence.
 
 ## Deferred or Reopen Items
 
