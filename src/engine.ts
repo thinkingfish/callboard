@@ -30,7 +30,7 @@ import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
-import { baseRefOf, blocks, checkCommit, githubSlug, hitsOf } from './privacy.ts';
+import { baseRefFor, blocks, checkCommit, forkPoint, githubSlug, hitsOf } from './privacy.ts';
 import { placesOf, redact } from './core/privacy.ts';
 import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
@@ -522,8 +522,8 @@ function checkSubmittedCommit(task: TaskRow, d: Record<string, unknown>): { comm
   const short = (sha: string) => sha.slice(0, 7);
   const ancestor = (a: string, b: string) => gitOut(task.repo, ['merge-base', '--is-ancestor', a, b]) !== null;
   const tip = gitOut(task.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}^{commit}`]);
-  // The base a task's branch starts from: origin's, where the local base is behind it (baseRefOf).
-  const baseRef = baseRefOf(task.repo, task.base);
+  // The base the branch forked from: origin's, where it started there (baseRefFor), whatever the local base did since.
+  const baseRef = baseRefFor(task.repo, task.base, tip ?? commit);
   const base = gitOut(task.repo, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`]);
   if (base && ancestor(commit, base)) {
     // A commit already in the base holds none of the branch's changes, unless
@@ -1117,7 +1117,7 @@ function assigned(p: ParticipantRow | undefined, parts: ParticipantRow[]): Assig
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, baseRef: baseRefOf(t.repo, t.base), brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), scheduled: scheduledCtx(db, t.id), bridge: bridgeVersion(t.repo) };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, baseRef: baseRefFor(t.repo, t.base, t.branch), brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), scheduled: scheduledCtx(db, t.id), bridge: bridgeVersion(t.repo) };
 }
 
 /**
@@ -1374,7 +1374,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
  * against its merge base with the task's base.
  */
 function atCommit(t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCtx {
-  return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, task.base) };
+  return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, task.base), baseRef: baseRefFor(task.repo, task.base, commit) };
 }
 
 /** A submission made with --rebase-of: the old head, and how the reviewer compares the two. */
@@ -1548,7 +1548,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     const key = `converged:${round.n}:private`;
     current.add(key);
     createFollowUp(c, task, key, 'private', author, n, round.commit, (id) => P.convergedPrompt(t, {
-      ...base, id, stage: 'private', places: placesOf(hitsOf(check!)), remote: check!.remote ? redact(check!.remote, hitsOf(check!).map((h) => h.name)) : undefined,
+      ...base, id, stage: 'private', fork: forkPoint(task.repo, task.base, round.commit) ?? undefined, places: placesOf(hitsOf(check!)), remote: check!.remote ? redact(check!.remote, hitsOf(check!).map((h) => h.name)) : undefined,
       publicity: check!.visibility === 'public' ? 'public' : 'possibly public',
     }));
     return current;

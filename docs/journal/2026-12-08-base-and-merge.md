@@ -103,9 +103,9 @@ Anything gh cannot read counts as no requirement: merging is the default.
    It now passes `--refmap=`, so only `refs/remotes/origin/<base>` is
    written.
 2. The review steps and the bridge's rounds still measured from the local
-   base, which may be stale or missing. `baseRefOf` (`src/privacy.ts`) gives
-   the ref the branch started from, by the same rule as `branchStart`.
-   `TaskCtx.baseRef` carries it, the review request names it, and every
+   base, which may be stale or missing. `baseRefOf` (`src/privacy.ts`) gave
+   the ref the branch started from, by the same rule as `branchStart`
+   (round 3 replaced it with `baseRefFor`, below). `TaskCtx.baseRef` carries it, the review request names it, and every
    reviewer and author round passes it to the bridge as `--base`.
 3. Submit checked a commit only against the local base, so it accepted a
    commit of origin's base as the task's work. It now checks against
@@ -115,6 +115,20 @@ Anything gh cannot read counts as no requirement: merging is the default.
    linear-history rule again when the base changes while the PR still
    conflicts, and the follow-up's key carries the base when it differs from
    the task's.
+
+**Review round 3.** Two findings, both fixed with a test that failed first:
+
+1. The private-name prompt said `git reset --soft origin/main`. Once
+   another launch refreshed `origin/main` past the branch's fork, that
+   reset kept the branch's old index on the newer base, so committing again
+   would revert what origin merged since. The prompt now names the fork
+   commit itself (`forkPoint` at the converged commit).
+2. `baseRefOf` compared the two base tips without the revision, so a local
+   base that gained a commit of its own after launch switched review and
+   submit back to it. `baseRefFor(repo, base, revision)` replaces it: of
+   the base and `origin/<base>`, the one the revision forked from latest,
+   the base as named on a tie. Review prompts pass the commit under review,
+   and submit passes the branch tip.
 
 ## Outcome
 

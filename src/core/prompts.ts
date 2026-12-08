@@ -33,10 +33,10 @@ export interface TaskCtx {
   /** The review bridge's format in the task's repository; from 4 a reviewer round names the commit it reviewed (--commit). Absent, taken for an older one. */
   bridge?: number;
   /**
-   * The ref the task's change is measured from: origin/<base> where the local
-   * base is behind origin's or missing, as the branch started (src/privacy.ts
-   * baseRefOf). The review steps name it, and every review round passes it to
-   * the bridge (--base). Absent: the base as named, and no --base.
+   * The ref the task's change is measured from: the base or origin/<base>,
+   * whichever the revision forked from latest (src/privacy.ts baseRefFor).
+   * The review steps name it, and every review round passes it to the bridge
+   * (--base). Absent: the base as named, and no --base.
    */
   baseRef?: string;
 }
@@ -527,6 +527,8 @@ export interface ConvergedArgs {
   pr?: { number: number; url: string };
   /** private: where a private name is, never the name. */
   places?: string[];
+  /** private: the commit the branch forked from, which an older commit's rewrite resets to (a base ref may have moved on since). */
+  fork?: string;
   /** private: the origin, and whether it is public or Callboard cannot tell. */
   remote?: string;
   publicity?: 'public' | 'possibly public';
@@ -568,7 +570,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
       `The name is in (it is not shown here):\n${(a.places ?? []).map((p) => `  - ${p}`).join('\n')}\n` +
       `\nNext:\n` +
       `1. Remove it from those commits, not only from the latest files: a push publishes every commit. Rewrite those commits and reword those messages ` +
-      `(git commit --amend for the latest commit; for older ones, git reset --soft ${t.baseRef ?? t.base} and commit again, or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, ` +
+      `(git commit --amend for the latest commit; for older ones, ${a.fork ? `git reset --soft ${a.fork} (where the branch forked)` : `git reset --soft to the commit where ${t.branch} forked from ${t.base}`} and commit again, or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, ` +
       `since an interactive editor will not work here).\n` +
       `2. Run ${PRIVATE_CHECK(t)} until it finds nothing.\n` +
       `3. Submit the result for review: callboard submit --task ${t.taskId} --revision HEAD\n` +

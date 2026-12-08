@@ -71,18 +71,22 @@ function git(repo: string, args: string[]): string | null {
 }
 
 /**
- * The ref a task's change is measured from, as a branch from its base starts
- * (src/launch.ts branchStart): origin/<base> when origin has the base and the
- * local base is behind it, the same, or missing; else the base as named. The
- * review request and the bridge's rounds name it, and submit checks a commit
- * against it.
+ * The ref a revision's change is measured from: of the base and origin/<base>,
+ * the one the revision forked from latest (as forkPoint picks), so a branch
+ * that started from origin's base (src/launch.ts branchStart) is measured
+ * from there even after the local base moves on by itself. Where both give
+ * the same fork point, the base as named. The review request and the
+ * bridge's rounds name it, and submit checks a commit against it. A revision
+ * that does not resolve is measured from the base as named.
  */
-export function baseRefOf(repo: string, base: string): string {
-  const sha = (ref: string) => git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])?.trim() || null;
-  const remote = sha(`refs/remotes/origin/${base}`);
+export function baseRefFor(repo: string, base: string, revision: string): string {
+  const onOrigin = `refs/remotes/origin/${base}`;
+  const fork = (ref: string) => git(repo, ['merge-base', ref, revision])?.trim() || null;
+  const remote = fork(onOrigin);
   if (!remote) return base;
-  const local = sha(`refs/heads/${base}`);
-  return !local || local === remote || git(repo, ['merge-base', '--is-ancestor', local, remote]) !== null ? `origin/${base}` : base;
+  const local = fork(base);
+  if (!local) return `origin/${base}`;
+  return local !== remote && git(repo, ['merge-base', '--is-ancestor', local, remote]) !== null ? `origin/${base}` : base;
 }
 
 /**

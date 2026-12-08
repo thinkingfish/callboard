@@ -123,6 +123,13 @@ test('each prompt names the next command, and none asks the author to push or op
   assert.match(checksPrompt(t, { id: 3, number: 3, url: 'u', repo: 'o/r', head: 'h', failing: [] }), /When the review converges, Callboard pushes it to the PR\./);
 });
 
+test('the private-name prompt rewrites from the commit where the branch forked, never from a base ref that may have moved on (review round 3, finding 1)', () => {
+  const fork = 'f'.repeat(40);
+  const text = convergedPrompt({ ...t, baseRef: 'origin/main' }, { id: 9, round: 4, commit: 'c0ffee', reviewer: 'r', stage: 'private', places: ['a commit message'], fork });
+  assert.match(text, new RegExp(`for older ones, git reset --soft ${fork} \\(where the branch forked\\) and commit again`));
+  assert.doesNotMatch(text, /reset --soft (origin\/)?main/);
+});
+
 test('a conflicting PR is fixed by merging its base, pushed by Callboard as any revision; only a repository that keeps its history linear is rebased (I106)', () => {
   const merge = conflictPrompt(t, { id: 4, number: 3, url: 'u', old: 'abc', linear: null });
   assert.match(merge, /^\[callboard handoff H4\]\nPR #3 \(u\) now conflicts with main: changes merged into main after your last push\. The PR's head is abc\.\n/);

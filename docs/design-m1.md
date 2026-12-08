@@ -556,7 +556,9 @@ a lane is still the namespace a workspace's sessions run in.
   its merge bases with the base and with origin's base, as the privacy
   scan does, so what origin merged since is not the branch's change. The
   review request, the bridge's rounds (`--base`), and submit's base-commit
-  refusal use the same ref the branch started from (`baseRefOf`).
+  refusal use the ref the revision forked from latest, of the base and
+  origin's base (`baseRefFor`), and the private-name prompt's rewrite
+  resets to the fork commit itself.
 - **Reviewer worktree.** The reviewer gets a detached worktree at
   `<repo>/.callboard-worktrees/<branch>-reviewer`. Prompts tell it to
   check out the revision under review and to pass `--branch`.
