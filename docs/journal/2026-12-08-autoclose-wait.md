@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-08
 updated: 2026-12-08
-prs: []
+prs: [126]
+beta_skills: [pr-guide]
 ---
 
 # Auto-close waits for an idle author, and finishes a close it left
@@ -127,9 +128,58 @@ A `[close-left]` session that exited stayed until someone ran
   `test/e2e-close-race.test.ts` (a left session that exits is cleaned up by
   the next pass).
 
+## Outcome
+
+Shipped on the branch `autoclose-wait`, which merges it in PR #126. All
+three decision criteria held, each shown by a test that failed on the code
+before its fix:
+
+1. An author made busy between the readiness check and the /exit (the
+   `close-checked` pause point) keeps the task open, with nothing left
+   running, and a later pass closes it once the author is idle
+   (`test/e2e-prwatch.test.ts`).
+2. A session a close left running that exits is cleaned up by the next
+   pass (`test/e2e-close-race.test.ts`); so is one tmux confirms gone
+   (`test/close-left.test.ts`).
+3. A session whose state tmux cannot give, including one whose server's
+   socket was moved away for a pass, is never ended, and its worktree is
+   kept (`test/close-left.test.ts`, `test/e2e-close-race.test.ts`); a
+   checkout made since at an ended participant's old path is not looked
+   at.
+
+`callboard check` passed on a clean tree at d6fc184 (unit 81, CLI 24,
+end-to-end 38), and the review by codex-reviewer converged at round 9 on
+that commit, after findings in rounds 1, 3, 5, and 7.
+
+Limitation: the socket check reads Linux's `/proc/net/unix`, and assumes
+the watcher and the tmux server share a network namespace. Without the
+listing nothing is taken for gone; across namespaces a moved socket would
+read as no server.
+
 ## Unresolved
 
 - The scheduled-run close (`src/schedule.ts`) is also the watcher's and
   has the same window; it already retries a refused close, so passing
   `waitReady` there would fix it, with a test of its own. Proposed as an
   idea.
+- A test-run flake seen once in the full check (`test/cli-notify.test.ts`,
+  `database is locked` at `src/db.ts`, which sets `journal_mode` before
+  `busy_timeout`) is outside this change; proposed as an idea.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "A material limitation belongs in the opening when
+  omitting it would make the promised result misleading; explain it fully
+  once where it is useful": the PR #126 body states the `/proc/net/unix`
+  limitation once, under Validation, since the opening's promise (safe
+  cleanup) holds on Linux in one namespace and degrades to doing nothing
+  without the listing.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development` — each fix began with a failing test.
+- `review-exchange` — answering review rounds 1, 3, 5, and 7.
+- `pr-guide` (beta) — the PR #126 body.
+- `engineering-journal` — closing this entry.
