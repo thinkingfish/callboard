@@ -8,6 +8,7 @@ import { type DB, logEvent, now, tx } from './db.ts';
 import { all, one, q, run } from './store.ts';
 import { isTaskHeld, names, waited } from './queue.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
+import { type Switches, harnessSwitchProblem, parseSwitches, pluginKeyProblem, skillNameProblem, switchesText } from './core/switches.ts';
 
 // Never wait for a password or a host key: a remote that asks is treated as unreachable.
 const gitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env['GIT_SSH_COMMAND'] ?? 'ssh -o BatchMode=yes' });
@@ -227,6 +228,51 @@ export function setHeld(db: DB, taskId: string, hold: boolean): string {
   if (hold) return `${taskId} is held: it is not [ready], and a delegate does not start it, until you release it with callboard task unhold ${taskId}`;
   const open = waited(db, taskId).filter((w) => !w.done);
   return open.length ? `${taskId} is released; it still waits for ${names(open)} to close or merge, then it is [ready]` : `${taskId} is released and [ready]`;
+}
+
+/** Why the names cannot be switched off, as the flag that gave them: the first that is not a skill's or a plugin's name. */
+export function switchNamesProblem(kind: 'skills' | 'plugins', names: string[]): string | null {
+  for (const n of names) {
+    const problem = kind === 'skills' ? skillNameProblem(n) : pluginKeyProblem(n);
+    if (problem) return problem;
+  }
+  return null;
+}
+
+/** What a task's sessions start with, for the developer: "its sessions start with skills a off". */
+export function switchesSaid(s: Switches): string {
+  const text = switchesText(s);
+  return text ? `its sessions start with ${text} off` : 'its sessions start with every skill and plugin their profile has';
+}
+
+/**
+ * Replaces the skills or the plugins a task's sessions start with turned
+ * off, until a session of it starts: an arm of an A/B test keeps the
+ * switches it started with, through retry, park, and resume. Refused for a
+ * plugin while a role is planned with Codex, which cannot turn one off.
+ */
+export function setSwitches(db: DB, taskId: string, kind: 'skills' | 'plugins', names: string[]): string {
+  const t = q.task(db, taskId);
+  if (!t) throw new Error(`no task ${taskId}`);
+  if (t.closed_at) throw new Error(`${taskId} is closed (${t.outcome})`);
+  const problem = switchNamesProblem(kind, names);
+  if (problem) throw new Error(problem);
+  // Checked and changed in one transaction, which a launch records itself in too: a change either reaches
+  // the first launch or is refused once it is recorded (launchParticipant).
+  return tx(db, () => {
+    const why = startedReason(db, taskId);
+    if (why) throw new Error(`${taskId}'s switches can no longer change: ${why}: its sessions keep the switches they started with. To run with others, add a task`);
+    const was = parseSwitches(q.task(db, taskId)!);
+    const next: Switches = { ...was, [kind]: [...new Set(names)] };
+    for (const p of q.participantsOf(db, taskId)) {
+      const refusal = harnessSwitchProblem(p.harness, next);
+      if (refusal) throw new Error(`${refusal}: ${p.id} is planned with Codex. Plan it with Claude first: callboard plan ${taskId} --role ${p.role} --${p.role}-harness claude`);
+    }
+    if (next[kind].join('\n') === was[kind].join('\n')) return `${taskId}'s ${kind} off are unchanged: ${switchesSaid(next)}`;
+    run(db, `UPDATE tasks SET ${kind === 'skills' ? 'skills_off' : 'plugins_off'} = ? WHERE id = ?`, JSON.stringify(next[kind]), taskId);
+    logEvent(db, 'switches', `${kind} off set to ${next[kind].join(', ') || '(none)'} (was ${was[kind].join(', ') || 'none'})`, { task: taskId });
+    return `${taskId}'s ${switchesSaid(next).replace(/^its /, '')}`;
+  });
 }
 
 /** Replaces a task's title, at any time: it is only shown. The event keeps both texts. */

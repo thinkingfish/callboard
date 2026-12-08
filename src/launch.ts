@@ -7,11 +7,12 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSy
 import { dirname, join, resolve } from 'node:path';
 import { type DB, getSetting, homeId, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type Requester, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
-import { agyProfile, buildLaunch, profileSelection, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
+import { agyProfile, askCodexSkillServers, buildLaunch, profileSelection, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import type { LaunchCommand } from './adapters/types.ts';
 import { briefing, INLINE_BRIEFING_MAX } from './core/prompts.ts';
 import { renderPrefs } from './core/prefs.ts';
+import { type CodexSkillServer, codexServersProblem, harnessSwitchProblem, needsCodexServers, parseSwitches, switchesText } from './core/switches.ts';
 import { checkSkills, DOCS_CHARTER, DOCS_SKILLS, type SkillEntry } from './core/docs.ts';
 import { docsPreview, missingReaders, pinTracked, prepareTracked } from './docs.ts';
 import { partCtx, taskCtx } from './engine.ts';
@@ -257,6 +258,14 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
     throw new Error(`${task.id} already has ${started.map((p) => `${p.id} (${p.status})`).join(', ')}, which a ${shape} template has no role for; ` +
       `a task keeps its shape once a session has started. Plan it with a ${shape === 'solo' ? 'pair' : 'solo'} template, or close it and add a new task`);
   }
+  // A role planned with a harness that cannot start with the task's switches is refused, before anything changes.
+  const switches = parseSwitches(task);
+  for (const role of o.roles ?? shapeRoles) {
+    const existing = q.participant(db, `${task.id}.${role}`);
+    if (existing && !['planned', 'failed'].includes(existing.status)) continue;
+    const problem = harnessSwitchProblem(o.harness?.[role] ?? roles[role]!.harness, switches);
+    if (problem) throw new Error(`${problem}: plan the ${role} with Claude (--${role}-harness claude), or clear the task's plugins: callboard task plugins-off ${task.id} --clear`);
+  }
   const slug = task.branch.replaceAll('/', '-');
   const root = repoRoot(task.repo);
   // Tracked repositories are pinned once, at the first plan: every session reads the same commit.
@@ -326,6 +335,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
   }
   const chk = checkProfile(db, p);
   const task = q.task(db, p.task_id)!;
+  const servers = chk.ok ? codexServersFor(p, parseSwitches(task), repoRoot(task.repo)) : null;
   const label = roleLabel(task.template ? templateOrNull(db, task.template) : null, p.role);
   const lines = [
     `${label === p.role ? p.role.toUpperCase() : `${label.toUpperCase()} (${p.role})`}  ${p.id}  [${p.status}]`,
@@ -336,6 +346,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
     `  agent name       ${p.agent_name}  (--as ${p.agent_name})`,
     `  workspace profile   ${chk.ok ? chk.describe : `BLOCKED: ${chk.problem}`}`,
     `  context          ${(JSON.parse(p.context_json) as string[]).join(', ') || '(none beyond the task brief)'}`,
+    ...switchesPreview(p, parseSwitches(task), servers),
     ...docsPreview(db, task, p),
   ];
   if (chk.ok) {
@@ -348,6 +359,7 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
       writableDirs: [checksDirFor(repoRoot(task.repo), { make: false })].filter((d): d is string => d !== null),
       // The harness's flags as the launch sets them: in a lane, its own sandbox is off.
       lane: harnessLaned(db, q.initiative(db, task.initiative_id)!.client, p.harness),
+      switches: parseSwitches(task), codexServers: Array.isArray(servers) ? servers : [],
     });
     const shown = cmd.argv.map((a) => (a.startsWith('{"hooks"') ? `'${settingsShown(a)}'` : a.includes('[callboard launch') ? "'<briefing>'" : /\s|"/.test(a) ? `'${a}'` : a));
     lines.push(`  command          ${Object.entries(cmd.env).filter(([k]) => k === 'CLAUDE_CONFIG_DIR' || k === 'CODEX_HOME' || k === 'FAKE_PROFILE').map(([k, v]) => `${k}=${v} `).join('')}${shown.join(' ')}`);
@@ -356,9 +368,19 @@ export function previewParticipant(db: DB, p: ParticipantRow): string[] {
   return lines;
 }
 
-/** Claude Code's flag settings as plan shows them: elided, except that its sandbox is off in a lane. */
+/** Claude Code's flag settings as plan shows them: elided, except that its sandbox is off in a lane, and that skills or plugins are off. */
 function settingsShown(json: string): string {
-  return (JSON.parse(json) as { sandbox?: { enabled?: boolean } }).sandbox?.enabled === false ? '<hook settings; sandbox off>' : '<hook settings>';
+  const s = JSON.parse(json) as { sandbox?: { enabled?: boolean }; skillOverrides?: unknown; enabledPlugins?: unknown };
+  const notes = [s.sandbox?.enabled === false ? 'sandbox off' : '', s.skillOverrides || s.enabledPlugins ? 'skills and plugins off' : ''].filter(Boolean);
+  return `<hook settings${notes.map((n) => `; ${n}`).join('')}>`;
+}
+
+/** plan's line for the task's switches: what the session starts with turned off, or why its harness cannot. None without switches. */
+function switchesPreview(p: ParticipantRow, sw: ReturnType<typeof parseSwitches>, servers: CodexServers): string[] {
+  const text = switchesText(sw);
+  if (!text) return [];
+  const problem = harnessSwitchProblem(p.harness, sw) ?? (servers ? codexServersProblem(sw, servers) : null);
+  return [`  turned off       ${problem ? `BLOCKED: ${problem}` : `${text} (this task's sessions only)`}`];
 }
 
 /** Why a launch cannot start for want of bubblewrap (or, for agy, its keyring proxy), and what the developer can do. */
@@ -484,6 +506,26 @@ export interface LaunchOpts {
 
 /** A launch refused before it started anything; nothing it did is kept. */
 class Refused extends Error {}
+/** A launch its task's switches refuse (switchRefusal). */
+class SwitchRefused extends Error {}
+
+/** Why a participant's harness cannot start with the task's switches, with what to do; null when it can. */
+function switchRefusal(p: ParticipantRow, switches: ReturnType<typeof parseSwitches>, servers: CodexServers | 'not asked yet'): string | null {
+  const problem = harnessSwitchProblem(p.harness, switches);
+  if (problem) return `${problem}. Plan the ${p.role} with Claude: callboard plan ${p.task_id} --role ${p.role} --${p.role}-harness claude`;
+  if (servers === 'not asked yet' || p.harness !== 'codex' || !needsCodexServers(switches)) return null;
+  // The skills off changed between asking Codex and recording the launch: ask again.
+  if (!servers) return `${p.task_id}'s skills off changed as the ${p.role} started; start it again: ${p.status === 'planned' ? `callboard start ${p.task_id} --role ${p.role}` : `callboard retry ${p.id}`}`;
+  return codexServersProblem(switches, servers);
+}
+
+/** What Codex reported of its skills servers for a session (askCodexSkillServers), or null when it was not asked. */
+type CodexServers = CodexSkillServer[] | { problem: string } | null;
+
+/** Codex's skills servers for a participant's session, asked only when a skill off is one a server would serve. */
+function codexServersFor(p: ParticipantRow, switches: ReturnType<typeof parseSwitches>, root: string): CodexServers {
+  return p.harness === 'codex' && needsCodexServers(switches) ? askCodexSkillServers(p.profile, root, p.worktree) : null;
+}
 
 /**
  * The explicit Start: launches every planned role of the task, author first,
@@ -548,6 +590,12 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     return { participant: p.id, launch: null, outcome: `blocked: ${chk.problem}` };
   }
   const task = q.task(db, p.task_id)!;
+  // Refused before the worktree is made; checked again, on the switches the launch takes, as it is recorded.
+  const unswitchable = switchRefusal(p, parseSwitches(task), 'not asked yet');
+  if (unswitchable) {
+    logEvent(db, 'launch-blocked', `${p.role}: ${unswitchable}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, launch: null, outcome: `blocked: ${unswitchable}` };
+  }
   const pending = waitOf(db, p.id);
   const by: Requester = o.by ?? (pending && requesterOf(pending)) ?? { by: 'developer' };
   if (!o.force) {
@@ -615,6 +663,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const tmp = tmpdir();
   const text = advisor ? advisorLaunchText(db, p) : writer ? writerLaunchText(db, p) : briefing({ ...tctx, lane: laned ? { client } : null }, partCtx(p), resume?.ctx);
   const root = advisor || writer ? advisorRoot(p) : repoRoot(task.repo);
+  // Asked before the transaction that records the launch, which then judges the switches it reads against the answer.
+  const servers = codexServersFor(p, parseSwitches(task), root);
   // A briefing too long for the command line goes in a file the first prompt names.
   const inline = Buffer.byteLength(text) <= INLINE_BRIEFING_MAX;
   // Record intent before asking the adapter, so a restart can reconcile. A
@@ -622,6 +672,11 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   let made: { launchId: number; cmd: LaunchCommand; file: string | null; scratch: string | null };
   try {
     made = tx(db, () => {
+      // The switches are read in the transaction that records the launch, so a change either lands before it
+      // and reaches this launch, or finds the launch recorded and is refused (setSwitches).
+      const switches = parseSwitches(q.task(db, p.task_id)!);
+      const refusal = switchRefusal(p, switches, servers);
+      if (refusal) throw new SwitchRefused(refusal);
       const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at)
                          VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?)`,
         // A lane's temp files are in its scratch, recorded below once the session has its name.
@@ -644,7 +699,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
           launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
           worktree: p.worktree, repoRoot: root, profile: p.profile, sessionId,
           briefing: text, briefingFile: f, callboardBin: callboardBin(), callboardHome: callboardHome(), homeId: homeId(db), tmpDir: tmp, lane: laned, writableDirs, readableDirs,
-          ...(advisor || writer ? {} : { checkBase: task.base }),
+          ...(advisor || writer ? {} : { checkBase: task.base }), switches, codexServers: Array.isArray(servers) ? servers : [],
         });
         if (!laned) return c;
         return inLane((agy ? agyLaneFor : laneFor)(db, client, { briefingFile: f, ...extra }), c, bwrap, keyring);
@@ -665,12 +720,18 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       if (writer) noteWriterLaunch(db, p, r.lastId);
       const how = file ? `; briefing (${Buffer.byteLength(text)} bytes) in ${file}` : '';
       const where = laned ? ` in workspace ${client}'s lane` : '';
-      logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile}${where} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
+      const off = switchesText(switches);
+      const offText = off ? ` with ${off} off` : '';
+      logEvent(db, 'launch-requested', `L${r.lastId} ${p.role} ${p.harness} under ${p.profile}${where}${offText} as ${ref}, requested by ${requesterText(by)}${how}`, { task: p.task_id, participant: p.id });
       if (resume) markResumed(db, p, r.lastId, resume);
       else if (owed.length) requeueOwed(db, p, r.lastId, owed);
       return { launchId: r.lastId, cmd, file, scratch };
     });
   } catch (e) {
+    if (e instanceof SwitchRefused) {
+      logEvent(db, 'launch-blocked', `${p.role}: ${e.message}`, { task: p.task_id, participant: p.id });
+      return { participant: p.id, launch: null, outcome: `blocked: ${e.message}` };
+    }
     if (!(e instanceof Refused)) throw e;
     const again = p.status === 'planned' ? `callboard start ${p.task_id} --role ${p.role}` : `callboard retry ${p.id}`;
     logEvent(db, 'launch-blocked', `${p.role}: ${e.message}`, { task: p.task_id, participant: p.id });

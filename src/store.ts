@@ -52,6 +52,9 @@ export interface TaskRow {
   park_reason: string | null;
   park_by: string | null;
   resumed_at: string | null;
+  /** The skills and plugins its sessions start with turned off, as JSON lists (parseSwitches in src/core/switches.ts). */
+  skills_off: string;
+  plugins_off: string;
 }
 
 export interface DerivationRow {

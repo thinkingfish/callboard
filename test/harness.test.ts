@@ -285,3 +285,34 @@ test("agy's screens: its spinner is busy, its command and trust questions are di
   assert.equal(look(`● agy asks "Run this command?" before a command, and "Do you trust the contents of this project?" in a new folder.\n${box}`).idle, true);
   assert.equal(look(`● agy asks "Run this command?" before a command.\n────\n${E}[39m❯ \n────`).idle, true);
 });
+
+test("a task's switches reach the launch: Claude's flag settings turn each skill and plugin off, Codex disables each skill, and none leaves the command as it was", () => {
+  const spec = {
+    launchId: 15, participantId: 't.1.author', taskId: 't.1', model: '', permissionMode: '', worktree: '/w', repoRoot: '/r', sessionId: 's',
+    briefing: 'brief', briefingFile: '/h/briefings/L15.md', callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t',
+  };
+  const switches = { skills: ['superpowers:systematic-debugging'], plugins: ['extra@market'] };
+  const claude = buildLaunch({ ...spec, harness: 'claude', profile: '/p/claude', switches });
+  const settings = JSON.parse(claude.argv[claude.argv.indexOf('--settings') + 1]!) as { skillOverrides?: unknown; enabledPlugins?: unknown; permissions?: { allow?: string[]; deny?: string[] } };
+  assert.deepEqual(settings.skillOverrides, { 'superpowers:systematic-debugging': 'off' });
+  assert.deepEqual(settings.enabledPlugins, { 'extra@market': false });
+  assert.deepEqual(settings.permissions?.deny, ['Skill(superpowers:systematic-debugging)']);
+  assert.deepEqual(settings.permissions?.allow, ['Read(//h/briefings/L15.md)'], 'the allow rules are kept beside the deny');
+  const codex = buildLaunch({ ...spec, harness: 'codex', profile: '/p/codex', switches: { skills: switches.skills, plugins: [] } });
+  assert.ok(codex.argv.includes('skills.config=[{name="superpowers:systematic-debugging",enabled=false}]'), codex.argv.join(' '));
+  assert.equal(codex.argv.at(-1), claude.argv.at(-1), 'the first prompt stays last');
+
+  const plain = JSON.parse(buildLaunch({ ...spec, harness: 'claude', profile: '/p/claude' }).argv[2]!) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(plain).sort(), ['hooks', 'permissions', 'statusLine']);
+  assert.ok(!(plain['permissions'] as Record<string, unknown>)['deny'], 'no deny rules without switches');
+  assert.ok(!buildLaunch({ ...spec, harness: 'codex', profile: '/p/codex' }).argv.some((a) => a.startsWith('skills.config')));
+});
+
+test("a Codex launch with a skill off disables it on each skills server Codex reported, keeping the tools Codex already disables there", () => {
+  const cmd = buildLaunch({
+    launchId: 16, participantId: 't.1.reviewer', taskId: 't.1', harness: 'codex', model: '', permissionMode: '', worktree: '/w', repoRoot: '/r', profile: '/p/codex', sessionId: null,
+    briefing: 'brief', briefingFile: null, callboardBin: '/cb/bin/callboard', callboardHome: '/h', tmpDir: '/t', switches: { skills: ['technical-prose'], plugins: [] },
+    codexServers: [{ name: 'skills', disabled: ['profile-off'] }],
+  });
+  assert.ok(cmd.argv.includes('mcp_servers.skills.disabled_tools=["profile-off","technical-prose"]'), cmd.argv.join(' '));
+});

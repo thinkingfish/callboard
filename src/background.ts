@@ -27,18 +27,29 @@
 // background_cpu. A command the watcher has not read yet counts as making
 // progress.
 //
+// Polling. A command whose tree is only shells and the short commands a
+// loop polls with (sleep, pgrep, test) waits on something else: the CPU
+// time its forks and reaped children add is not progress. Such a command is
+// said to be polling, and its CPU time never counts, so a loop that waits
+// for what never comes (a pgrep that matches the loop's own shell) is stale
+// after idle-after, like any work that has stopped. Work under the same
+// session that does make progress still holds it back.
+//
 // The test queue. A command whose tree holds a ticket in the test runner's
 // queue (src/testqueue.ts) waits for a test run: it is said so, with the
 // runs ahead of it.
 import { basename } from 'node:path';
 import { type DB, getSetting } from './db.ts';
 import { nowIso } from './clock.ts';
-import { type ProcTable, cmdline, processAgeS, processTable, processTimes, stdinOf, treeCpu } from './resources.ts';
+import { type ProcTable, cmdline, processAgeS, processTable, processTimes, stdinOf, treeCpu, treeOf } from './resources.ts';
 import { type ParticipantRow, all, one, run } from './store.ts';
 import { oneLine, pendingWork, secondsSince, workLabel } from './inharness.ts';
 import { queuePlace } from './testqueue.ts';
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'ash', 'busybox']);
+
+/** The short commands a poll loop runs between its sleeps: none of them is the work it waits for. */
+const POLLS = new Set(['sleep', 'pgrep', 'pidof', 'ps', 'test', '[', 'true', 'false', 'kill', 'stat', 'date']);
 
 export interface Background {
   /** What the session waits on, shortened for one line: the command the agent ran, as it wrote it, or in-harness work ("subagent: reader trial"). */
@@ -53,6 +64,8 @@ export interface Background {
   quietS?: number | null;
   /** The command waits for a test run in the test runner's queue: the runs still waiting ahead of it, and seconds since it joined. */
   queue?: { ahead: number; waitedS: number | null };
+  /** It is a poll loop: only shells and the commands they poll with, which make no progress of their own. */
+  polling?: boolean;
 }
 
 /** Minutes a turn may sit without a new round before it is listed as idle; also how long background work may go without progress. */
@@ -102,6 +115,23 @@ export interface Command {
   pid: number;
   /** Its start time in clock ticks, which with the pid names it; null when unknown. */
   started: number | null;
+  /** Its tree is only shells and the commands they poll with (isPolling). */
+  polling: boolean;
+}
+
+/**
+ * Whether a command's tree is only shells and the short commands a loop
+ * polls with: a poll loop, whose CPU time is not progress. A process that
+ * exited since the snapshot is left out; the command's own must be there.
+ */
+export function isPolling(t: ProcTable, pid: number): boolean {
+  if (!cmdline(t, pid)) return false;
+  return treeOf(t, pid).every((p) => {
+    const args = cmdline(t, p);
+    if (!args) return true;
+    const name = basename(args[0] ?? '');
+    return SHELLS.has(name) || POLLS.has(name);
+  });
 }
 
 /** The background commands under a harness process. */
@@ -116,7 +146,7 @@ export function commandsOf(t: ProcTable, harnessPid: number): Command[] {
     if (script === null && talks) continue; // an MCP server or a helper of the harness
     const command = script !== null ? commandOf(script) : args.join(' ');
     if (OWN.test(command)) continue;
-    found.push({ command, ageS: processAgeS(t, child), pid: child, started: processTimes(t, child)?.start ?? null });
+    found.push({ command, ageS: processAgeS(t, child), pid: child, started: processTimes(t, child)?.start ?? null, polling: isPolling(t, child) });
   }
   return found;
 }
@@ -132,17 +162,19 @@ interface Piece {
   stale: boolean;
   quietS: number | null;
   queue?: Background['queue'];
+  polling?: boolean;
 }
 
-/** One summary of the pieces: work still moving first, then a test run in the queue, then the longest-running. */
+/** One summary of the pieces: work still moving first, then a test run in the queue, then work that is not polling, then the longest-running. */
 function summarize(found: Piece[]): Background | null {
   if (!found.length) return null;
-  found.sort((a, b) => Number(a.stale) - Number(b.stale) || Number(!a.queue) - Number(!b.queue) || (b.ageS ?? -1) - (a.ageS ?? -1));
+  found.sort((a, b) => Number(a.stale) - Number(b.stale) || Number(!a.queue) - Number(!b.queue) || Number(!!a.polling) - Number(!!b.polling) || (b.ageS ?? -1) - (a.ageS ?? -1));
   const top = found[0]!;
   return {
     command: shorten(top.command), ageS: top.ageS, more: found.length - 1,
     ...(top.stale ? { stale: true, quietS: top.quietS } : {}),
     ...(top.queue ? { queue: top.queue } : {}),
+    ...(top.polling ? { polling: true } : {}),
   };
 }
 
@@ -158,7 +190,9 @@ export function duration(s: number | null): string {
 /**
  * "waiting on background work: npm run check, 3m 10s (and 1 more)";
  * "waiting on background work: subagent: reader trial, 52m 10s, no progress
- * for 45m 00s"; "waiting for a test run: 3 runs ahead, 42m 05s so far".
+ * for 45m 00s"; "waiting for a test run: 3 runs ahead, 42m 05s so far";
+ * "waiting on background work: until ! pgrep -f run.sh; do sleep 30; done
+ * (polling), 2h 05m, nothing but polling for 31m 00s".
  */
 export function backgroundText(b: Background): string {
   const more = b.more ? ` (and ${b.more} more)` : '';
@@ -166,8 +200,8 @@ export function backgroundText(b: Background): string {
     const ahead = b.queue.ahead ? `${b.queue.ahead} run${b.queue.ahead === 1 ? '' : 's'} ahead` : 'next in line';
     return `waiting for a test run: ${ahead}, ${duration(b.queue.waitedS)} so far${more}`;
   }
-  const quiet = b.stale ? `, no progress for ${duration(b.quietS ?? null)}` : '';
-  return `waiting on background work: ${b.command}, ${duration(b.ageS)}${quiet}${more}`;
+  const quiet = !b.stale ? '' : b.polling ? `, nothing but polling for ${duration(b.quietS ?? null)}` : `, no progress for ${duration(b.quietS ?? null)}`;
+  return `waiting on background work: ${b.command}${b.polling ? ' (polling)' : ''}, ${duration(b.ageS)}${quiet}${more}`;
 }
 
 /**
@@ -216,7 +250,7 @@ export function idleBackground(procs: () => Procs, part: ParticipantRow): Backgr
       ? one<{ changed_at: string }>(p.db, 'SELECT changed_at FROM background_cpu WHERE participant_id = ? AND pid = ? AND started = ?', part.id, c.pid, c.started)
       : undefined;
     const quietS = cpu ? secondsSince(cpu.changed_at) : null;
-    return { command: c.command, ageS: c.ageS, stale: staleS !== null && quietS !== null && quietS > staleS, quietS, ...queue };
+    return { command: c.command, ageS: c.ageS, stale: staleS !== null && quietS !== null && quietS > staleS, quietS, ...queue, ...(c.polling ? { polling: true } : {}) };
   });
   if (p.db) {
     for (const w of pendingWork(p.db, part)) {
@@ -241,7 +275,8 @@ export function idleBackground(procs: () => Procs, part: ParticipantRow): Backgr
 /**
  * The watcher's pass over idle sessions' background commands: each one's
  * CPU time, with when it last moved, so a view can tell a command that
- * makes progress from one that has stopped. A command that ended, or whose
+ * makes progress from one that has stopped. A poll loop's CPU time is kept
+ * but never counts as moving (isPolling). A command that ended, or whose
  * session is no longer idle, is forgotten.
  */
 export function trackBackground(c: { db: DB; adapter: { sessions: () => Map<string, { pid: number | null }> } }, procDir?: string): void {
@@ -265,6 +300,7 @@ export function trackBackground(c: { db: DB; adapter: { sessions: () => Map<stri
       if (cpu === null) continue;
       const was = one<{ cpu: number }>(c.db, 'SELECT cpu FROM background_cpu WHERE participant_id = ? AND pid = ? AND started = ?', part.id, cmd.pid, cmd.started);
       if (!was) run(c.db, 'INSERT INTO background_cpu (participant_id, pid, started, cpu, changed_at) VALUES (?, ?, ?, ?, ?)', part.id, cmd.pid, cmd.started, cpu, at);
+      else if (was.cpu !== cpu && cmd.polling) run(c.db, 'UPDATE background_cpu SET cpu = ? WHERE participant_id = ? AND pid = ? AND started = ?', cpu, part.id, cmd.pid, cmd.started);
       else if (was.cpu !== cpu) run(c.db, 'UPDATE background_cpu SET cpu = ?, changed_at = ? WHERE participant_id = ? AND pid = ? AND started = ?', cpu, at, part.id, cmd.pid, cmd.started);
       kept.add(`${part.id}:${cmd.pid}:${cmd.started}`);
     }

@@ -84,6 +84,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   park_reason   TEXT,
   park_by       TEXT,               -- developer, or the delegate's agent name
   resumed_at    TEXT,
+  -- The skills and plugins its sessions start with turned off (task add
+  -- --skills-off/--plugins-off), as JSON lists; read at every launch.
+  skills_off    TEXT NOT NULL DEFAULT '[]',
+  plugins_off   TEXT NOT NULL DEFAULT '[]',
   UNIQUE (repo, branch)
 );
 
@@ -1161,6 +1165,7 @@ function setUp(db: DB): void {
   addColumn(db, 'tasks', 'held_at', 'TEXT');
   for (const col of ['park_requested_at', 'parked_at', 'parked_how', 'park_reason', 'park_by', 'resumed_at']) addColumn(db, 'tasks', col, 'TEXT');
   addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
+  for (const col of ['skills_off', 'plugins_off']) addColumn(db, 'tasks', col, "TEXT NOT NULL DEFAULT '[]'");
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');

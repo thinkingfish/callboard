@@ -1,4 +1,5 @@
 // The status overview and the attention list.
+import { parseSwitches, switchesText } from './core/switches.ts';
 import { laneStatusLine } from './lanes.ts';
 import { type DB } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
@@ -187,6 +188,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
         if (!opts.all) continue;
         out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
         if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
+        if (switchesText(parseSwitches(t))) out.push(`    Off     ${switchesText(parseSwitches(t))} (this task's sessions only)`);
         out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}${closeInProgress(c.db, t) ? '; its sessions are being ended' : ''}`);
         if (trackedOf(c.db, t.id).some((x) => x.pinned)) out.push(`    Checked against ${checkedAgainst(c.db, t, one<{ r: number | null }>(c.db, 'SELECT MAX(round) AS r FROM docs_checked WHERE task_id = ?', t.id)?.r ?? null)}`);
         const last = lastDelegatedAction(c.db, t.id);
@@ -211,6 +213,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       const shape = `${t.template ? `, template ${t.template}` : snap.solo ? ', solo' : ''}${snap.solo ? '' : snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}`;
       out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
       if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
+      // What an A/B arm runs without: the skills and plugins its sessions start with turned off.
+      const off = switchesText(parseSwitches(t));
+      if (off) out.push(`    Off     ${off} (this task's sessions only)`);
       const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
       out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
@@ -1099,8 +1104,9 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
 
 /**
  * callboard attention: the developer's items and idle turns, then one line
- * for the items delegates hold, which callboard delegated (or attention
- * --delegated) lists in full.
+ * for the sessions waiting on work they started, which callboard status
+ * lists, and one for the items delegates hold, which callboard delegated
+ * (or attention --delegated) lists in full.
  */
 export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean } = {}): string {
   const listed = attention(c, client);
@@ -1127,13 +1133,11 @@ export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean 
     for (const i of these) out.push(fmt(i, `${++n}.`));
     if (these.some((i) => i.kind === 'idle')) out.push(`   Idle turns: no new round or signal for more than ${idleAfterMinutes(c.db)} min (callboard config set idle-after <minutes> changes it).`);
   }
-  // Sessions waiting on work they started: shown, not numbered, as they need nothing from you yet.
-  if (waiting.length) {
-    out.push('', `${ATTENTION_SECTIONS.find((x) => x.key === 'waiting')!.heading} (${waiting.length})`);
-    for (const w of waiting) out.push(`-  ${w.initiative} · ${w.task}${w.name ? ` ${w.name}` : ''} · ${w.who}, idle on its turn since ${clock(w.since)}\n   ${w.text}`);
-    out.push(`   ${waitingHelp(c.db)}`);
-  }
-  const summary = delegatedSummary(listed);
+  // Sessions waiting on work they started need nothing from you yet: a delegated task's count with the
+  // delegate's items, and the rest are one line; status lists each.
+  const mine = waiting.filter((w) => !w.delegates.length);
+  if (mine.length) out.push('', `${plural(mine.length, 'session')} ${mine.length === 1 ? 'waits' : 'wait'} on ${mine.length === 1 ? 'its' : 'their'} own work: see callboard status`);
+  const summary = delegatedSummary(listed, waiting);
   if (summary) out.push(`\n${summary}: see callboard delegated`);
   return out.join('\n');
 }
