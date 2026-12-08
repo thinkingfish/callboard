@@ -34,7 +34,8 @@
 // gh api repos/<o>/<r>/check-runs/<id>/annotations answers annotations-<id>.json,
 // or [] when there is none, as for a job that wrote no annotation.
 // gh api repos/<o>/<r>/git/ref/heads/<branch> answers the branch's head in the
-// repository standing in for GitHub: the path in the file github, when present,
+// repository standing in for GitHub (a PR's base branch's tip, as the PR poll reads it); as gh
+// does, a # or ? ends the path, and the path is percent-decoded: the path in the file github, when present,
 // else where FAKE_GH_REPO's origin pushes (its first push URL).
 // Every call is appended to calls.log.
 import { execFileSync } from '../src/spawn.ts';
@@ -69,7 +70,8 @@ if (a === 'repo' && b === 'view') {
   process.stdout.write('{"login":"dev"}\n');
 } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//.test(b ?? '')) {
   failIf('fail-ref');
-  const head = onGithub(b!.replace(/^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//, ''));
+  // As gh does, a # or ? ends the path (a fragment or a query), and the rest is percent-decoded.
+  const head = onGithub(decodeURIComponent(b!.replace(/^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//, '').replace(/[#?].*$/, '')));
   if (!head) {
     process.stderr.write('gh: Not Found (HTTP 404)\n');
     process.exit(1);
