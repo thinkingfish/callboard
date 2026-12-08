@@ -56,3 +56,23 @@ test('a conflicting PR\'s rule for fixing it is read again when the PR is retarg
   e.cb('tick');
   assert.deepEqual({ ...linear() }, { linear_history: 'its rules for release require linear history', base_ref: 'release' });
 });
+
+test('a conflicting PR into a branch whose name holds # gets that branch\'s rule, not the branch its name starts with (review round 10)', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  // Only release#1 keeps its history linear, by its ruleset; then by its classic protection.
+  gh.mergeSettings({ linear: 'rules', branch: 'release#1' });
+  gh.pr(5, { head: e.git('rev-parse', 'main'), mergeable: 'CONFLICTING', baseRef: 'release#1' });
+  e.cb('tick');
+  const linear = () => rows<{ linear_history: string | null }>(e, 'SELECT linear_history FROM prs WHERE task_id = ?', task)[0]!.linear_history;
+  assert.equal(linear(), 'its rules for release#1 require linear history');
+  gh.mergeSettings({ linear: 'protection', branch: 'release#1' });
+  gh.pr(5, { head: e.git('rev-parse', 'main'), mergeable: 'MERGEABLE', baseRef: 'release#1' });
+  e.cb('tick');
+  gh.pr(5, { head: e.git('rev-parse', 'main'), mergeable: 'CONFLICTING', baseRef: 'release#1' });
+  e.cb('tick');
+  assert.equal(linear(), 'its branch protection for release#1 requires linear history');
+});

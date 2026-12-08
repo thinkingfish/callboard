@@ -1022,9 +1022,9 @@ export interface FakeGh {
    * How the repository merges pull requests, as gh api answers: the merge
    * methods it allows (each allowed when left out), and where it requires
    * linear history on its base branch (a ruleset, or classic branch
-   * protection), if anywhere.
+   * protection), if anywhere: on every branch, or only on branch.
    */
-  mergeSettings: (o: { squash?: boolean; merge?: boolean; rebase?: boolean; linear?: 'rules' | 'protection' }) => void;
+  mergeSettings: (o: { squash?: boolean; merge?: boolean; rebase?: boolean; linear?: 'rules' | 'protection'; branch?: string }) => void;
 }
 
 /** An open pull request as gh pr list finds it; the developer is dev. */
@@ -1132,6 +1132,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
       writeFileSync(join(dir, 'repo.json'), JSON.stringify({ allow_squash_merge: o.squash ?? true, allow_merge_commit: o.merge ?? true, allow_rebase_merge: o.rebase ?? true }));
       writeFileSync(join(dir, 'rules.json'), JSON.stringify(o.linear === 'rules' ? [{ type: 'required_linear_history', ruleset_id: 1 }] : []));
       toggle('protection.json', o.linear === 'protection' ? JSON.stringify({ required_linear_history: { enabled: true } }) : null);
+      toggle('linear-branch', o.branch ?? null);
     },
     editBody(n, body) {
       writeFileSync(prFile(n), JSON.stringify({ ...read(n), body }));

@@ -132,6 +132,12 @@ Anything gh cannot read counts as no requirement: merging is the default.
    the base as named on a tie. Review prompts pass the commit under review,
    and submit passes the branch tip.
 
+**Review round 10** (after merging main with PR #124): the linear-history
+reads put the base's raw name in the rules and protection paths, so a `#`
+in it (`release#1`) ended the path and read another branch's policy. Both
+paths now encode each part of the name, as PR #124's `githubRefPath` does
+for the tip.
+
 ## Outcome
 
 Shipped on branch `base-and-merge`, which merges it in PR #125. All three

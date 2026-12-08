@@ -194,9 +194,11 @@ export function linearHistory(repo: string, base: string): string | null {
       return null;
     }
   };
-  const rules = read(`repos/${repo}/rules/branches/${base}`);
+  // Each part of the name encoded, as for its tip (githubRefPath): a raw # would end the path and name another branch.
+  const branch = base.split('/').map(encodeURIComponent).join('/');
+  const rules = read(`repos/${repo}/rules/branches/${branch}`);
   if (Array.isArray(rules) && rules.some((r) => (r as { type?: unknown })?.type === 'required_linear_history')) return `its rules for ${base} require linear history`;
-  const protection = read(`repos/${repo}/branches/${base}/protection`) as { required_linear_history?: { enabled?: unknown } } | null;
+  const protection = read(`repos/${repo}/branches/${branch}/protection`) as { required_linear_history?: { enabled?: unknown } } | null;
   if (protection?.required_linear_history?.enabled === true) return `its branch protection for ${base} requires linear history`;
   const s = read(`repos/${repo}`) as { allow_squash_merge?: unknown; allow_merge_commit?: unknown; allow_rebase_merge?: unknown } | null;
   if (s && s.allow_rebase_merge === true && s.allow_squash_merge === false && s.allow_merge_commit === false) return 'it merges pull requests only by rebase';
