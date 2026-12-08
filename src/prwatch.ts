@@ -1,11 +1,11 @@
 // Watches each open task's pull request with gh, read-only: its state, the
-// checks on its head, its base branch's tip, whether it conflicts with its base, and review
-// activity by humans, and its body, and what the repository's CI check said
-// it checked (ciOf). The watcher stores what it saw in the prs table; the
-// engine decides from that what to tell the author, and the views what to
-// show the developer. A poll runs at most once per interval per PR, plus
-// once right after the task's own push; a failing gh is reported once and
-// backs off.
+// checks on its head, its base branch's tip, whether it conflicts with its
+// base, and review activity by humans, and its body, and what the
+// repository's CI check said it checked (ciOf). The watcher stores what it
+// saw in the prs table; the engine decides from that what to tell the
+// author, and the views what to show the developer. A poll runs at most once
+// per interval per PR, plus once right after the task's own push; a failing
+// gh is reported once and backs off.
 import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
@@ -222,6 +222,8 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
   let step = 'gh pr view';
   try {
     polled = readPoll(gh(['pr', 'view', row.url, '--json', FIELDS]), viewerLogin(c.db));
+    // The base a merge would take is its branch's tip now: gh's baseRefOid stays where it was when the branch moves. A read gh
+    // refuses fails the poll as a whole, so the stale commit is never taken for it.
     if (polled.state === 'OPEN' && polled.baseRef) {
       step = `gh api's read of ${polled.baseRef}'s tip`;
       polled.base = githubHead(row.repo, polled.baseRef, row.task_repo);
