@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { atPrompt, agentDid, basicInitiative, cbAsync, clockNow, closePastGrace, openGate, rows, setup, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
 
@@ -152,6 +152,11 @@ test('a session a close left running that exits later is cleaned up by the next 
 
 test("a left session whose tmux socket was moved away for a pass is not taken for gone: it and its worktree stay, and a pass that reaches tmux again leaves it running", async (t) => {
   const e = setup(t);
+  // Moving a socket cuts off every client of its server: only a server of the test's own, never the shared default one (CALLBOARD_TEST_SHARED_TMUX=1).
+  if (!e.server) {
+    t.skip('moves its tmux server\'s socket, so it needs a server of its own, not the shared one');
+    return;
+  }
   const { task, prof } = await convergedTask(e, { ignoreExit: true });
   e.cb('config', 'set', 'close-grace', String(GRACE));
   const author = part(e, `${task}.author`);
@@ -161,6 +166,7 @@ test("a left session whose tmux socket was moved away for a pass is not taken fo
 
   // The server and its panes keep running; only the socket's path is gone, so tmux cannot be asked.
   const socket = e.tmux('display-message', '-p', '#{socket_path}').trim();
+  assert.equal(basename(socket), e.server, 'the socket is the test\'s own server\'s');
   renameSync(socket, `${socket}.moved`);
   let out: string;
   try {
