@@ -488,12 +488,16 @@ export function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | n
 }
 
 function cbAsyncWith(e: Env, extra: Record<string, string>, ...args: string[]): Promise<{ status: number | null; out: string }> {
+  return spawnCb(e, extra, args).done;
+}
+
+function spawnCb(e: Env, extra: Record<string, string>, args: string[]): { child: ChildProcess; done: Promise<{ status: number | null; out: string }> } {
   addTime(`n:async:${args[0] ?? ''}`, 1);
   const child = spawn(BIN, args, { cwd: e.repo, env: { ...e.env, ...extra } });
   let out = '';
   child.stdout.on('data', (d) => (out += d));
   child.stderr.on('data', (d) => (out += d));
-  return new Promise((r) => child.on('close', (status) => r({ status, out })));
+  return { child, done: new Promise((r) => child.on('close', (status) => r({ status, out }))) };
 }
 
 /**
@@ -506,7 +510,11 @@ export function cbPaused(e: Env, point: 'close-checked', ...args: string[]): {
 } {
   const dir = join(e.dir, `pause-${point}-${Date.now()}`);
   mkdirSync(dir);
-  const done = cbAsyncWith(e, { CALLBOARD_PAUSE_AT: point, CALLBOARD_PAUSE_DIR: dir }, ...args);
+  const { child, done } = spawnCb(e, { CALLBOARD_PAUSE_AT: point, CALLBOARD_PAUSE_DIR: dir }, args);
+  // A test that fails before it opens the point would leave the command waiting for good: teardown ends it first.
+  e.stopFirst(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
   let ended: { status: number | null; out: string } | null = null;
   void done.then((r) => (ended = r));
   return {

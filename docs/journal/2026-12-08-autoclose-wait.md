@@ -31,8 +31,9 @@ Goal: the watcher closes a merged task only with every session taking
    /exit when its turn comes leaves the task open, and a later pass closes
    it once the session is idle.
 2. A close that left sessions running is finished by the next pass once
-   one has exited and none still runs: the dead tmux session is killed and
-   a worktree removed when that loses nothing.
+   one has exited or is gone and none still runs: the dead tmux session is
+   killed and a worktree removed when that loses nothing. Only those
+   sessions' shutdowns are finished.
 3. Nothing new removes a dirty worktree or ends a working session: both go
    through the checks the developer's close already makes.
 
@@ -55,7 +56,9 @@ A `[close-left]` session that exited stayed until someone ran
   `closeMerged` passes it), the close ends each session before it records
   the task closed. A session not ready for /exit at its own check stops
   the close with nothing typed, no `session-left` event, and the task
-  open; a `close-waits` event says why. Sessions ended before it stay
+  open; a `close-waits` event says why, once per reason in a row. An
+  adapter that refuses the /exit itself (tmux could not take it) counts as
+  not ready too: nothing reached the session. Sessions ended before it stay
   ended, so the next pass has fewer to wait on. A developer's close keeps
   recording first, so one that dies part way is still recorded. A second
   check before recording would only narrow the window; moving the record
@@ -64,11 +67,17 @@ A `[close-left]` session that exited stayed until someone ran
   close.** That is a harness ignoring /exit, not a busy session: the
   developer gets the `[close-left]` item as before, and criterion 2
   finishes it once it exits.
-- **Finish only once no left session runs.** `finishLeftCloses` runs the
-  developer's close on the closed task (its refusal checks and worktree
-  verdicts unchanged) only when at least one left session is dead and none
-  is live, so the watcher never types /exit into a session the developer
-  was asked to deal with. The `[close-left]` item for an exited session
+- **Finish only once no left session runs, and only the left sessions.**
+  `finishLeftCloses` runs the developer's close on the closed task (its
+  refusal checks and worktree verdicts unchanged) only when at least one
+  left session is dead or gone and none is live, so the watcher never types
+  /exit into a session the developer was asked to deal with. A gone session
+  counts: once tmux loses it (a server restart), nothing else would ever
+  finish it, and attention stops listing it. The close is limited
+  (`CloseOpts.only`) to the participants it left: a participant the first
+  close ended had its worktree judged then, and its path may since hold
+  another checkout, which a second verdict, read against the old
+  participant's records, could remove (review round 1). The `[close-left]` item for an exited session
   now says Callboard finishes the close on its next pass, or once the
   named sessions exit too.
 - **A pause point to reproduce the window.** The race is inside one
@@ -85,12 +94,14 @@ A `[close-left]` session that exited stayed until someone ran
 - `src/close.ts`: `CloseOpts.waitReady`; `recordClose` split from
   `shutDown`, which calls it after the session loop under `waitReady`;
   `endSession`'s `notReady` outcome; `closeMerged` passes `waitReady` and
-  says what the close waits on; `finishLeftCloses`.
+  says what the close waits on; `finishLeftCloses`; `CloseOpts.only`.
 - `src/engine.ts`: the pass runs `finishLeftCloses` after `closeMerged`.
 - `src/view.ts`: the `[close-left]` text and action for an exited session,
   and the action for a running one.
 - `src/faults.ts`: `pausePoint`.
-- Tests: `test/e2e-prwatch.test.ts` (an author turning busy after the
+- Tests: `test/close-left.test.ts` (unit: only the left sessions'
+  shutdowns, a gone session, a refused /exit),
+  `test/e2e-prwatch.test.ts` (an author turning busy after the
   check stays open until idle, then closes) and
   `test/e2e-close-race.test.ts` (a left session that exits is cleaned up by
   the next pass).

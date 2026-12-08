@@ -43,6 +43,12 @@ export interface CloseOpts {
    * session running, with nothing left over.
    */
   waitReady?: boolean;
+  /**
+   * Only these participants' shutdowns: the watcher finishing a close that
+   * left them running. Every other participant, and its worktree, was dealt
+   * with by the close that left them, and is not looked at again.
+   */
+  only?: string[];
 }
 
 /** A participant Callboard launched, with the session its latest launch names. */
@@ -199,11 +205,12 @@ export function closeMerged(c: Ctx): void {
 
 /**
  * Finishes each close that left sessions running, once one of them has
- * exited and none still runs: as callboard close on the closed task would,
- * it kills each dead tmux session and removes each worktree whose removal
- * loses nothing. A close still under way, a live session (which only the
- * developer ends, or --force), and a session that carries another launch
- * are left alone. Run by the watcher.
+ * exited or is gone and none still runs: as callboard close on the closed
+ * task would, for those sessions only, it kills each dead tmux session and
+ * removes each of their worktrees whose removal loses nothing. A close
+ * still under way, a live session (which only the developer ends, or
+ * --force), and a session that carries another launch are left alone.
+ * Run by the watcher.
  */
 export function finishLeftCloses(c: Ctx): void {
   const tasks = all<TaskRow>(c.db,
@@ -212,18 +219,19 @@ export function finishLeftCloses(c: Ctx): void {
      ORDER BY t.closed_at, t.id`);
   for (const task of tasks) {
     if (closeInProgress(c.db, task)) continue;
-    const states = launchedParticipants(c.db, task).filter((l) => l.p.status !== 'ended').map((l) => sessionState(c, l.launch));
-    if (!states.includes('dead') || states.includes('live')) continue;
+    const left = launchedParticipants(c.db, task).filter((l) => l.p.status !== 'ended');
+    const states = left.map((l) => sessionState(c, l.launch));
+    if (!states.some((s) => s === 'dead' || s === 'gone') || states.includes('live')) continue;
     let res: CloseResult;
     try {
-      res = closeTask(c, task, {});
+      res = closeTask(c, task, { only: left.map((l) => l.p.id) });
     } catch (e) {
       // closeTask logged close-failed; the other tasks' closes still finish.
       c.out(`${task.id}: finishing its close failed: ${(e as Error).message.split('\n')[0]}`);
       continue;
     }
     if (res.refused.length) continue;
-    c.out(`${task.id}: finished its close, now that its left session(s) exited${res.leftRunning.length ? `; ${res.leftRunning.length} still not ended` : ''}`);
+    c.out(`${task.id}: finished its close, now that the session(s) it left have exited${res.leftRunning.length ? `; ${res.leftRunning.length} still not ended` : ''}`);
   }
 }
 
@@ -345,6 +353,8 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
       c.adapter.kill(ref);
       return ended(`/exit could not be typed (${res.detail}); killed with --force`);
     }
+    // Nothing reached the session: the close that waits for it tries again.
+    if (o.waitReady) return { participant: p.id, ended: false, line: `${who}: /exit could not be typed (${res.detail})`, notReady: `/exit could not be typed (${res.detail})` };
     const how = `/exit could not be typed (${res.detail}); left running`;
     logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, ended: false, line: `${who}: ${how}` };
@@ -629,7 +639,9 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
   const grace = closeGrace(c.db);
   const leftRunning: string[] = [];
   const endedIds = new Set<string>();
+  const mine = (id: string) => !o.only || o.only.includes(id);
   for (const l of launchedParticipants(c.db, task)) {
+    if (!mine(l.p.id)) continue;
     if (l.p.status === 'ended') {
       endedIds.add(l.p.id);
       continue;
@@ -639,7 +651,10 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
     if (r.notReady !== undefined) {
       // Sessions ended before this one stay ended: nothing of theirs is waited on again.
       const why = `${l.p.id} (${l.p.agent_name}) is not ready for /exit: ${r.notReady}`;
-      logEvent(c.db, 'close-waits', `the close waits for a later pass: ${why}`, { task: task.id, participant: l.p.id });
+      // Once per reason in a row: a close that waits on the same thing pass after pass says so once.
+      const detail = `the close waits for a later pass: ${why}`;
+      const last = one<{ kind: string; detail: string }>(c.db, 'SELECT kind, detail FROM events WHERE task_id = ? ORDER BY id DESC LIMIT 1', task.id);
+      if (last?.kind !== 'close-waits' || last.detail !== detail) logEvent(c.db, 'close-waits', detail, { task: task.id, participant: l.p.id });
       lines.push(r.line);
       return { refused: [why], lines, leftRunning: [] };
     }
@@ -658,7 +673,7 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
   for (const id of endedIds) removeTempDirs(c, task, q.participant(c.db, id)!, lines);
   const pub = publishedOf(c.db, task);
   for (const p of q.participantsOf(c.db, task.id)) {
-    if (p.status === 'external' || !q.latestLaunch(c.db, p.id)) continue;
+    if (p.status === 'external' || !q.latestLaunch(c.db, p.id) || !mine(p.id)) continue;
     if (!endedIds.has(p.id)) {
       lines.push(`worktree ${p.worktree}: kept; ${p.id}'s session was not ended`);
       continue;
