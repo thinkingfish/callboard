@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { agentDid, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, type Env, type Seeded } from './helpers.ts';
+import { agentDid, basicInitiative, cbPaused, fakeGh, openGate, rows, seededConverged, setup, waitFor, type Env, type Seeded } from './helpers.ts';
 
 const FOLLOW_UPS = "('journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged')";
 
@@ -142,12 +142,13 @@ test('a merge tells its author to stop and asks the developer to close; the othe
  * demo.1 converged, its PR body approved, and PR #7 opened by Callboard, with
  * only its author's session running: its turn on the merge prompt does `onMerge`.
  */
-async function authorOnPr(e: Env, onMerge: unknown[]): Promise<{ gh: ReturnType<typeof fakeGh>; task: string; author: { worktree: string; profile: string; adapter_ref: string } }> {
+async function authorOnPr(e: Env, onMerge: unknown[], more: unknown[] = []): Promise<{ gh: ReturnType<typeof fakeGh>; task: string; author: { worktree: string; profile: string; adapter_ref: string } }> {
   const gh = fakeGh(e);
   const prof = e.profile('acme', {
     author: [
       { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
       { match: 'merged as', do: onMerge },
+      ...more,
     ],
   });
   const task = basicInitiative(e, { profileDir: prof });
@@ -183,6 +184,41 @@ test('an acknowledged task whose PR merged waits for its author to finish its tu
   assert.match(e.cb('log', task), /worktree-kept[^\n]*it existed before Callboard launched the session/);
   assert.ok(existsSync(author.worktree));
   assert.equal(e.sessions().length, 0);
+});
+
+test('a merged task whose author turns busy after the close checked it stays open until the author is idle, then Callboard closes it', async (t) => {
+  const e = setup(t);
+  // Its harness starts a turn of its own once the author is idle again, as Claude Code does when a background command finishes.
+  const { gh, task, author } = await authorOnPr(e, [{ say: 'stopping' }], [{ match: 'task-notification', do: [{ gate: 'writing' }, { say: 'written' }] }]);
+  gh.pr(7, { state: 'MERGED', head: '@refs/remotes/origin/feat/demo', mergeCommit: 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5' });
+  await e.tickUntil('the author idle after the merge prompt', () => agentDid(author.profile, 'turn-end', { role: 'author', detail: 'merged as' }) > 0
+    && rows(e, "SELECT 1 FROM participants WHERE id = ? AND state = 'idle'", `${task}.author`).length === 1);
+  e.cb('ack', task);
+
+  // The pass's close finds the author ready for /exit; before it types /exit, the author's harness starts that turn.
+  const pass = cbPaused(e, 'close-checked', 'tick');
+  await pass.reached('the close to find every session ready for /exit');
+  e.tmux('set-buffer', '-b', 'notification', '<task-notification>a background command finished</task-notification>');
+  e.tmux('paste-buffer', '-p', '-d', '-b', 'notification', '-t', `=${author.adapter_ref}:`);
+  e.tmux('send-keys', '-t', `=${author.adapter_ref}:`, 'Enter');
+  await waitFor('the author working on the notification', () => agentDid(author.profile, 'waiting', { role: 'author', detail: 'writing' }) > 0, { env: e });
+  pass.open();
+  const r = await pass.done;
+  assert.equal(r.status, 0, r.out);
+  const closed = () => rows<{ closed_at: string | null }>(e, 'SELECT closed_at FROM tasks WHERE id = ?', task)[0]!.closed_at;
+  assert.equal(closed(), null, `not closed while its author works:\n${r.out}`);
+  assert.ok(e.sessions().includes(author.adapter_ref), 'the working author is left alone');
+  assert.doesNotMatch(e.cb('log', task), /session-left/, 'nothing is left running');
+  e.cb('tick');
+  assert.equal(closed(), null, 'still not closed while its author works');
+  assert.doesNotMatch(e.cb('attention'), /close-left/);
+  assert.match(e.cb('attention').replace(/\n\s+/g, ' '), /it waits on demo\.1\.author \(fake-author\) to be ready for \/exit/);
+
+  openGate(author.profile, 'writing');
+  await e.tickUntil('the task closed', () => closed() !== null);
+  assert.match(e.cb('log', task), /session-ended[^\n]*\/exit typed/);
+  assert.equal(e.sessions().length, 0);
+  assert.doesNotMatch(e.cb('attention'), /close-left/);
 });
 
 test('a merged task that waits on the acknowledgment never waits for its idle session to settle, in attention or in a pass', async (t) => {

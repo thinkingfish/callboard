@@ -336,7 +336,7 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
   const tmux = (...args: string[]) => timed('tmux', () => execFileSync('tmux', onServer(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
   // A session Callboard launched (an author running these tests) exports its
   // own identity; the sessions under test must not inherit it.
-  for (const k of ['CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', ...IDENTITY]) delete env[k];
+  for (const k of ['CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'CALLBOARD_PAUSE_AT', 'CALLBOARD_PAUSE_DIR', ...IDENTITY]) delete env[k];
   const cbRaw = (extra: Record<string, string>, ...args: string[]) => cbIn(undefined, extra, ...args);
   // Run from the primary checkout, as the developer would, unless told
   // otherwise; a signal resolves its revision in the directory it is run from.
@@ -484,12 +484,40 @@ export function frozenClock(t: Cleanup, dir: string): { advance: (ms: number) =>
 
 /** Runs the CLI without blocking, so the test can act while the command waits: always spawned, as a process the test can watch and signal. */
 export function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | null; out: string }> {
+  return cbAsyncWith(e, {}, ...args);
+}
+
+function cbAsyncWith(e: Env, extra: Record<string, string>, ...args: string[]): Promise<{ status: number | null; out: string }> {
   addTime(`n:async:${args[0] ?? ''}`, 1);
-  const child = spawn(BIN, args, { cwd: e.repo, env: e.env });
+  const child = spawn(BIN, args, { cwd: e.repo, env: { ...e.env, ...extra } });
   let out = '';
   child.stdout.on('data', (d) => (out += d));
   child.stderr.on('data', (d) => (out += d));
   return new Promise((r) => child.on('close', (status) => r({ status, out })));
+}
+
+/**
+ * A spawned Callboard command that stops at a pause point (src/faults.ts):
+ * `reached` waits until it is there, and `open` lets it go on. The test acts
+ * in between, inside what is otherwise one command's uninterrupted run.
+ */
+export function cbPaused(e: Env, point: 'close-checked', ...args: string[]): {
+  done: Promise<{ status: number | null; out: string }>; reached: (what: string) => Promise<void>; open: () => void;
+} {
+  const dir = join(e.dir, `pause-${point}-${Date.now()}`);
+  mkdirSync(dir);
+  const done = cbAsyncWith(e, { CALLBOARD_PAUSE_AT: point, CALLBOARD_PAUSE_DIR: dir }, ...args);
+  let ended: { status: number | null; out: string } | null = null;
+  void done.then((r) => (ended = r));
+  return {
+    done,
+    reached: (what) => waitFor(what, () => {
+      if (existsSync(join(dir, `${point}.waiting`))) return true;
+      if (ended) throw new Error(`callboard ${args.join(' ')} ended (status ${ended.status}) before it reached ${point}:\n${ended.out}`);
+      return false;
+    }, { env: e }).then(() => undefined),
+    open: () => writeFileSync(join(dir, `${point}.open`), ''),
+  };
 }
 
 type Falsy = false | 0 | '' | null | undefined;

@@ -7,10 +7,10 @@
 // covers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { atPrompt, agentDid, basicInitiative, cbAsync, clockNow, closePastGrace, openGate, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
+import { atPrompt, agentDid, basicInitiative, cbAsync, clockNow, closePastGrace, openGate, rows, setup, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null }
@@ -118,4 +118,34 @@ test('close --all that leaves a session running raises [close-left] once it fini
   assert.equal(forced.status, 0, forced.out);
   assert.equal(e.sessions().length, 0);
   assert.match(e.cb('attention'), /Nothing needs your attention/);
+});
+
+test('a session a close left running that exits later is cleaned up by the next pass: its tmux session and clean worktree go', async (t) => {
+  const e = setup(t);
+  const { task, prof } = await convergedTask(e, { ignoreExit: true });
+  e.cb('config', 'set', 'close-grace', String(GRACE));
+  const author = part(e, `${task}.author`);
+  const worktree = rows<{ worktree: string }>(e, 'SELECT worktree FROM participants WHERE id = ?', author.id)[0]!.worktree;
+  const r = await closePastGrace(e, { profile: prof, role: 'author', graceS: GRACE }, ['close', task]);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /\/exit typed; no exit within 300s; left running/);
+  assert.match(r.out, /worktree [^\n]*: kept; demo\.1\.author's session was not ended/);
+
+  // The developer exits the author later, as with /exit typed in its pane.
+  rmSync(join(prof, 'author.ignore-exit'));
+  typeInto(e, author.adapter_ref!, '/exit');
+  await waitFor('the author to exit', () => agentDid(prof, 'exited', { role: 'author' }) > 0, { env: e });
+  await waitFor('tmux to show the pane dead', () => /has since exited/.test(e.cb('attention')), { env: e });
+  const att = e.cb('attention').replace(/\n\s+/g, ' ');
+  assert.match(att, /demo\.1 is closed; fake-author has since exited\. Callboard finishes the close on its next pass: it removes the tmux session, and the worktree when that loses nothing\. → nothing; or finish the close now: callboard close demo\.1/);
+
+  e.cb('tick');
+  assert.equal(part(e, author.id).status, 'ended');
+  assert.ok(!e.sessions().includes(author.adapter_ref!), 'the dead tmux session is killed');
+  assert.ok(!existsSync(worktree), 'the clean worktree, at its base commit, is removed');
+  assert.match(e.cb('log', task), /session-ended[^\n]*the harness had already exited; tmux session killed/);
+  assert.match(e.cb('log', task), /worktree-removed/);
+  assert.doesNotMatch(e.cb('attention'), /close-left/);
+  e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE task_id = ? AND kind = 'session-ended'", task).length, 1, 'finished once');
 });

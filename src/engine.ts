@@ -44,7 +44,7 @@ import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
-import { closeMerged } from './close.ts';
+import { closeMerged, finishLeftCloses } from './close.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
@@ -1905,7 +1905,8 @@ function pass(c: Ctx): void {
       }
     }
   }
-  // Merged tasks: one whose PR merged closes once nothing waits on it.
+  // Merged tasks: one whose PR merged closes once nothing waits on it. Left
+  // closes: a close that left sessions running finishes once they have exited.
   // Schedules: a due time queues its run's task, and an auto-merge run's PR
   // merges once it may. Memory: a launch that waits starts once memory is available; a laned
   // session's scratch goes once it has ended; the sweep lists what Callboard
@@ -1913,7 +1914,7 @@ function pass(c: Ctx): void {
   // to their transcripts, for the agents view; background work reads the CPU
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
-  for (const [what, step] of [['merged tasks', () => closeMerged(c)], ['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
+  for (const [what, step] of [['merged tasks', () => closeMerged(c)], ['left closes', () => finishLeftCloses(c)], ['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
     try {
       step();
     } catch (e) {
