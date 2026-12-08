@@ -130,6 +130,12 @@ test('the private-name prompt rewrites from the commit where the branch forked, 
   assert.doesNotMatch(text, /reset --soft (origin\/)?main/);
 });
 
+test('the approved PR body\'s answer says a conflict is reported, not that a rebase is needed (I106)', () => {
+  const approved = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it', body: '/h/documents/Q5/v1-agent.md', approved: true, pr: { number: 3, url: 'u' } });
+  assert.match(approved, /tells you if the PR's checks fail, if it conflicts with main, or when it merges/);
+  assert.doesNotMatch(approved, /needs a rebase/);
+});
+
 test('a conflicting PR is fixed by merging its base, pushed by Callboard as any revision; only a repository that keeps its history linear is rebased (I106)', () => {
   const merge = conflictPrompt(t, { id: 4, number: 3, url: 'u', old: 'abc', linear: null });
   assert.match(merge, /^\[callboard handoff H4\]\nPR #3 \(u\) now conflicts with main: changes merged into main after your last push\. The PR's head is abc\.\n/);
