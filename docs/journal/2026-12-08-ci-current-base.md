@@ -1,17 +1,20 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-08
 updated: 2026-12-08
+prs: [124]
+beta_skills: [pr-guide]
 ---
 
 # Judge a PR's check on its base branch's tip, not on baseRefOid
 
-The PR poll now reads the tip of a PR's base branch from GitHub on each
-poll of an open PR, and stores that as the PR's base, in place of `gh`'s
+The PR poll now reads the tip of the branch a PR targets from GitHub on
+each poll of an open PR, and stores that as the PR's base, in place of `gh`'s
 `baseRefOid`. So `callboard status`'s `Check` line accepts a CI pass on
 the PR's head merged with the base branch as it is now, and the commands
 the line gives the lead confirm that same tip. Callboard task
-`callboard.146`, idea I226. Single-PR lifecycle: branch `ci-current-base`.
+`callboard.146`, idea I226. Single-PR lifecycle: branch `ci-current-base`,
+PR #124, which merges this entry.
 
 ## Goal
 
@@ -101,13 +104,52 @@ already checks the PR merged with its base at the time of the run).
 
 ## Outcome
 
-Open: under review.
+Shipped in PR #124 (branch `ci-current-base`). Against the decision
+criteria:
+
+- A PR whose `baseRefOid` is stale but whose CI ran merged with the base
+  branch's current tip is accepted. A run on an older tip, including the
+  one `baseRefOid` names, is refused. Both are in `test/cli-ci.test.ts`,
+  and the first failed before the fix with the line I226 reported ("not
+  on its base as polled, main at <the stale commit>").
+- The confirm command reads the same tip the poll read, and it checks
+  `baseRefName` as well as the head.
+- The other readers of the polled base (recorded-run reuse and the quick
+  scope's base) moved to the tip. Conflicts read GitHub's `mergeable`, so
+  they did not need to move.
+
+Review by codex-reviewer found three defects, each fixed with a test
+that failed first:
+- Status named the task's base rather than the branch the PR targets
+  (round 1).
+- A `$` in a branch name was unquoted in the printed command (round 1).
+- A `#` in a branch name truncated the REST path to another branch's
+  (round 3; `githubRefPath`, which publish's head read now uses too).
+
+The review converged on 5b62be3 in round 5.
+
+Verification:
+- `callboard check --task callboard.146` passed on a clean tree of
+  5b62be3 (exit 0, 9m 04s): 80 unit, 24 CLI, and 38 end-to-end files.
+- Not verified against live GitHub. The tip read ran only against the
+  fake gh. The reviewer checked gh's `#` handling with the installed gh's
+  debug output against a loopback proxy.
 
 ## Deferred or Reopen Items
 
 None.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: "Open with the concrete change" fit the advisor's
+  suggested opening as given. The decisions-first order then survived
+  trimming the body from 503 words to 416, toward the developer's ~400
+  target: only validation detail was cut.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`
 - `engineering-journal`
+- `pr-guide` (beta): the PR body.
