@@ -23,6 +23,16 @@ export function gh(args: string[], cwd?: string): string {
   }
 }
 
+/** The commit GitHub has at the head of a branch, or null when it has no such branch (tipCommand in src/core/check.ts says it for a person to run). Throws when gh fails otherwise. */
+export function githubHead(slug: string, branch: string, cwd?: string): string | null {
+  try {
+    return gh(['api', `repos/${slug}/git/ref/heads/${branch}`, '--jq', '.object.sha'], cwd).trim() || null;
+  } catch (e) {
+    if (/\b404\b|Not Found/i.test((e as Error).message)) return null;
+    throw e;
+  }
+}
+
 /** owner/name for a github.com remote (as normalizeRemote gives it), or null. */
 export function githubSlug(remote: string | null): string | null {
   const m = remote ? /^github\.com\/([^/]+\/[^/]+)$/.exec(remote) : null;

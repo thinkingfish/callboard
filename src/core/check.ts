@@ -196,7 +196,9 @@ export type MergeTarget =
   | {
     kind: 'pr';
     number: number;
-    /** The PR's head and its base's commit as the last poll saw them; null until a poll reports them. */
+    /** owner/name of the repository the PR is in, for the command that reads its base branch's tip. */
+    repo: string;
+    /** The PR's head, and its base branch's tip on GitHub, as the last poll saw them; null until a poll reports them. */
     head: string | null;
     base: string | null;
     baseRef: string;
@@ -204,6 +206,16 @@ export type MergeTarget =
     /** Whether the head contains the base; null when the base commit is not in the repository. */
     contained: boolean | null;
   };
+
+/**
+ * The command that prints the tip of a PR's base branch on GitHub, as the PR
+ * poll reads it (githubHead in src/privacy.ts): what the lead runs to confirm
+ * the base a line judged on still holds. Not gh pr view's baseRefOid, which
+ * GitHub leaves where it was when the branch moves.
+ */
+export function tipCommand(repo: string, baseRef: string): string {
+  return `gh api repos/${repo}/git/ref/heads/${baseRef} --jq .object.sha`;
+}
 
 /**
  * status's Check line: the recorded check of the head a merge would take,
@@ -233,10 +245,10 @@ export function mergeCheckLine(target: MergeTarget, s: CheckStanding, nv: NeedVi
   // A quick scope was measured from this base: another base can need more, so it must be this one.
   if (nv?.need.kind === 'quick') {
     return `${h}: ${what}${standing}. It contains ${base}, so the check before merging may reuse this run if both still hold when you merge: ` +
-      `gh pr view ${target.number} --json headRefOid,baseRefOid must show headRefOid ${target.head} and baseRefOid ${target.base}. If the base moved, wait for the next poll, which measures what the change needs from the new base.`;
+      `gh pr view ${target.number} --json headRefOid must show ${target.head}, and ${tipCommand(target.repo, target.baseRef)} must show ${target.base}. If the base moved, wait for the next poll, which measures what the change needs from the new base.`;
   }
   return `${h}: ${what}${standing}. It contains ${base}, so the check before merging may reuse this run if both still hold when you merge: ` +
-    `gh pr view ${target.number} --json headRefOid,baseRefOid must show headRefOid ${target.head}, and git merge-base --is-ancestor <its baseRefOid> ${target.head.slice(0, 12)} must succeed.`;
+    `gh pr view ${target.number} --json headRefOid must show ${target.head}, and git merge-base --is-ancestor <the commit ${tipCommand(target.repo, target.baseRef)} shows> ${target.head.slice(0, 12)} must succeed.`;
 }
 
 /**

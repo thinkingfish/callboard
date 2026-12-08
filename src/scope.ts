@@ -183,9 +183,11 @@ export function standingWith(repo: string, commit: string, nv: NeedView | null):
   return common ? standingFor(readChecks(common, commit), nv.need) : { kind: 'none' };
 }
 
-/** The PR status reads for its Check line: its number, and its head and base's commit as last polled. */
+/** The PR status reads for its Check line: its number, and its head and its base branch's tip as last polled. */
 export interface PolledPr {
   number: number;
+  /** owner/name of the repository the PR is in. */
+  repo: string;
   head: string | null;
   base: string | null;
   polledAt: string | null;
@@ -214,8 +216,8 @@ export function mergeCheck(repo: string, branch: string, base: string, pr: Polle
     const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
     if (head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
     const contained = head && at && known ? ok(['merge-base', '--is-ancestor', at, head]) : null;
-    const line = mergeCheckLine({ kind: 'pr', number: pr.number, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
-    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, head, base: at, baseRef: base }) : null;
+    const line = mergeCheckLine({ kind: 'pr', number: pr.number, repo: pr.repo, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
+    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }) : null;
     return ci ? `${line} ${ci}` : line;
   }
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();

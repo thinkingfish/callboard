@@ -208,14 +208,14 @@ test('the review request asks for what the change needs before converging, and s
 });
 
 test('status\'s Check line says what the PR\'s change needs, and reuses only a run that covers it', () => {
-  const pr = { kind: 'pr' as const, number: 4, head: C, base: 'd'.repeat(40), baseRef: 'main', polledAt: '2026-12-04T12:00:00Z', contained: true };
+  const pr = { kind: 'pr' as const, number: 4, repo: 'acme/demo', head: C, base: 'd'.repeat(40), baseRef: 'main', polledAt: '2026-12-04T12:00:00Z', contained: true };
   const reused = mergeCheckLine(pr, standingFor([quickRun(['test/e2e-say.test.ts'])], nvQuick.need), nvQuick);
   assert.match(reused, /^a{12} \(PR #4's head as polled at 2026-12-04T12:00:00Z\): its change against main needs the quick check with 1 end-to-end file .*\. `npm run check:quick -- test\/e2e-say\.test\.ts` passed on a clean tree .*so the check before merging may reuse this run if both still hold when you merge/);
   const notCovered = mergeCheckLine(pr, standingFor([quickRun([])], nvFull.need), nvFull);
   assert.match(notCovered, /needs the full check .*no recorded check covers it\. The check before merging runs the full check \(callboard check --task <task>\)\.$/);
   assert.match(mergeCheckLine({ ...pr, contained: false }, standingFor([run({})], nvQuick.need), nvQuick), /so the check before merging runs the quick check with 1 end-to-end file on the merged tree\.$/);
   // A quick scope was measured from the polled base, so reusing the run needs that same base; a full run covers any base that the head contains.
-  assert.match(reused, /must show headRefOid a{40} and baseRefOid d{40}\. If the base moved, wait for the next poll, which measures what the change needs from the new base\.$/);
-  assert.match(mergeCheckLine(pr, standingFor([run({})], nvFull.need), nvFull), /must show headRefOid a{40}, and git merge-base --is-ancestor <its baseRefOid> a{12} must succeed\.$/);
+  assert.match(reused, /gh pr view 4 --json headRefOid must show a{40}, and gh api repos\/acme\/demo\/git\/ref\/heads\/main --jq \.object\.sha must show d{40}\. If the base moved, wait for the next poll, which measures what the change needs from the new base\.$/);
+  assert.match(mergeCheckLine(pr, standingFor([run({})], nvFull.need), nvFull), /gh pr view 4 --json headRefOid must show a{40}, and git merge-base --is-ancestor <the commit gh api repos\/acme\/demo\/git\/ref\/heads\/main --jq \.object\.sha shows> a{12} must succeed\.$/);
   assert.match(mergeCheckLine(pr, standingFor([run({})], nvQuick.need), { ...nvQuick, at: 'd'.repeat(40) }), /its change against main at d{12} needs/);
 });
