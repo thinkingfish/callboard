@@ -80,3 +80,13 @@ test("a person whose login an App's comments also carry is still a person: each 
   await e.tickUntil('the first poll', () => rows(e, 'SELECT 1 FROM prs WHERE polled_at IS NOT NULL').length === 1);
   assert.equal(rows<{ review_at: string | null }>(e, 'SELECT review_at FROM prs')[0]!.review_at, '2026-11-29T13:00:00Z', "the person's comment, not the App's");
 });
+
+test('a person and an App sharing a login, commenting in the same second: the person still raises [pr-review]', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  gh.pr(5, { head: e.git('rev-parse', 'main'), comments: [{ login: 'deploy', type: 'Bot', at: '2026-11-29T12:00:00Z' }, { login: 'deploy', type: 'User', at: '2026-11-29T12:00:00Z' }] });
+  await e.tickUntil('the first poll', () => rows(e, 'SELECT 1 FROM prs WHERE polled_at IS NOT NULL').length === 1);
+  assert.equal(rows<{ review_at: string | null }>(e, 'SELECT review_at FROM prs')[0]!.review_at, '2026-11-29T12:00:00Z', "the person's comment, though the App's has its login and time");
+});
