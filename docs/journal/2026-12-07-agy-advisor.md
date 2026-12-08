@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-07
-updated: 2026-12-07
+updated: 2026-12-08
+prs: [123]
+beta_skills: [pr-guide]
 ---
 
 # Run the workspace advisor on agy, in a lane of its own
@@ -266,12 +268,30 @@ working. Close kills an advisor's session, as on every harness
 
 ## Outcome
 
-Open until review converges. `test/e2e-agy.test.ts` (the fake harness in
-agy mode, a real bwrap and `xdg-dbus-proxy`): an advisor on agy with
-lanes off starts in its lane, briefs, its memory-maker writes the
-advisor's proposal, it answers a consult in the same session, reports
-idle, and closes, and its proxy ends; without bubblewrap, and without the
-proxy, nothing starts and the refusal says what to do.
+Shipped: the branch `agy-advisor` merges it, in PR #123. The review
+converged at round 9, on 4d87599, after four rounds of findings: the
+read-only git binds (round 1), the dialog layout and the help (round 1),
+and the session bus check (rounds 1, 3, 5, and 7). The full check passed
+on 4d87599 on a clean tree.
+
+The criteria, as tested:
+
+1. Met in simulation. `test/e2e-agy.test.ts` runs the fake harness in
+   agy mode under a real bwrap and `xdg-dbus-proxy`. An advisor on agy,
+   with lanes off, starts in its lane, briefs, and answers a consult in
+   the same session. Its memory-maker writes the advisor's proposal. It
+   reports idle, closes, and its proxy ends. Real agy has not yet run
+   under Callboard's own launch. What it was measured to do by hand is
+   under Evidence. The first real briefing is the first end-to-end run.
+2. Met. Without bubblewrap, without `xdg-dbus-proxy`, or with no session
+   bus that answers, nothing starts, and the refusal says what to do.
+3. Met. The hooks file comes with the lane, and nothing in `~/.gemini` is
+   written by Callboard.
+4. Met. No test starts the real agy.
+
+The keyring risk stands as built: the proxy passes the whole Secret
+Service. Whether to narrow it is the developer's decision (see "Can the
+keyring be narrowed?").
 
 **What the developer runs once.** Nothing for hooks. `bubblewrap` and
 `xdg-dbus-proxy` must be installed (both are on this machine), and agy
@@ -297,8 +317,22 @@ lane decision and the measurements.
   not a stable interface. A changed version is the first suspect when an
   advisor on agy stops confirming or reporting idle.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Report validation at its actual strength" kept the
+  hand measurement of real agy apart from the simulated end-to-end run in
+  the body. It also brought out that real agy has never run under
+  Callboard's launch, which the advisor had suggested stating too.
+- **Friction** — The developer's PR bodies have a target under about 400
+  words. The draft ran to about 460, mostly the commit-pinned links the
+  skill asks for in "Where to look". I tightened the prose rather than
+  drop the links.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development` — each new test shown failing
   before the code.
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the PR body.
