@@ -638,7 +638,7 @@ export function prBodyAnswerPrompt(
       head +
       `\nThe developer approved it. ${what}; you do nothing for it. Do not push, and do not edit the PR or its body on GitHub.\n` +
       (t.journal && (!a.pr || a.pr.opened) ? `Once the PR is open, Callboard tells you to close the journal entry with its number.\n` : '') +
-      `Then stop. Callboard pushes each later revision whose review converges, and tells you if the PR's checks fail, if it conflicts with ${t.base}, or when it merges. ` +
+      `Then stop. Callboard pushes each later revision whose review converges, and tells you if the PR's checks fail, if it conflicts with its base, or when it merges. ` +
       `If the body should change later, ask again the same way: on approval, Callboard sets the new one on the PR.`
     );
   }
