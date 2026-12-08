@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-08
 updated: 2026-12-08
+prs: [125]
+beta_skills: [pr-guide]
 ---
 
 # Start task branches from the remote base, and fix conflicts by merging it
@@ -132,14 +134,43 @@ Anything gh cannot read counts as no requirement: merging is the default.
 
 ## Outcome
 
-Open: under review.
+Shipped on branch `base-and-merge`, which merges it in PR #125. All three
+decision criteria are met, each by a test that failed on the code before
+its fix:
+
+1. A local base behind origin: the new branch is origin's tip, and the
+   local base is unmoved (`test/cli-launch.test.ts`), also under an origin
+   fetch mapping that targets the local branch.
+2. A conflicting PR gets the merge prompt, and Callboard pushes the merge
+   commit without force (`test/e2e-prwatch.test.ts`, "a PR that conflicts
+   with main is fixed by merging main in").
+3. A repository whose ruleset requires linear history still gets the
+   rebase prompt (`test/e2e-prwatch.test.ts`, with the fake `gh`).
+
+codex-reviewer converged at round 5 on e672670 after findings in rounds 1
+and 3. `callboard check --task callboard.145` (`npm run check`) passed on
+e672670 on a clean tree in 10m 06s.
 
 ## Deferred or Reopen Items
 
-None yet.
+- The rebase path is checked against the fake `gh` only, not against a
+  real repository with linear history. Reopen if a real one gets the merge
+  prompt, or its rule is misread.
+- Classic branch protection can be read only by the repository's admins;
+  for anyone else a linear-history requirement there reads as none, and the
+  author merges. Reopen if that case comes up.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Report validation at its actual strength" put the one
+  material gap (the rebase path checked against the fake `gh` only) in the
+  body beside the passing checks, rather than leaving it to this entry.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development` — each fix started from a test that
   failed for the reason the bug names.
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the PR body of #125.
