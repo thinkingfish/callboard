@@ -150,7 +150,7 @@ test('a close that cannot read a session at all leaves it, and its worktree, for
   assert.ok(existsSync(f.authorWorktree), out);
 });
 
-test('tmux says a session is absent only when its server answers without it, or no server runs; a server it cannot reach is not proof', (t) => {
+test('tmux says a session is absent only when its server answers without it, or no process listens on its socket any longer; a server it cannot reach is not proof', (t) => {
   // tmux keeps its sockets under TMUX_TMPDIR/tmux-<uid>; this test's own, so no real server is touched.
   const dir = tempDir(t);
   const was = process.env['TMUX_TMPDIR'];
@@ -161,7 +161,24 @@ test('tmux says a session is absent only when its server answers without it, or 
   });
   const sockets = join(dir, `tmux-${process.getuid?.() ?? 0}`);
   mkdirSync(sockets, { mode: 0o700 });
+  // Which sockets a process listens on, as /proc/net/unix lists them, each under the path it was bound to.
+  const listening = join(dir, 'net-unix');
+  const wasProc = process.env['CALLBOARD_PROC_NET_UNIX'];
+  process.env['CALLBOARD_PROC_NET_UNIX'] = listening;
+  t.after(() => {
+    if (wasProc === undefined) delete process.env['CALLBOARD_PROC_NET_UNIX'];
+    else process.env['CALLBOARD_PROC_NET_UNIX'] = wasProc;
+  });
+  const header = 'Num       RefCount Protocol Flags    Type St Inode Path\n';
+  writeFileSync(listening, header);
   assert.equal(new TmuxAdapter('cb-absent-none').absent('demo-1-author'), true, 'no server runs');
+  // The socket's file was moved or removed while its server, and the session, still run: tmux cannot connect, but that is not proof.
+  writeFileSync(listening, `${header}0000000000000000: 00000002 00000000 00010000 0001 01 1532826917 ${join(sockets, 'cb-absent-none')}\n`);
+  assert.equal(new TmuxAdapter('cb-absent-none').absent('demo-1-author'), false, 'a server still listens on the path');
+  // No /proc to look in: nothing proves the server gone.
+  process.env['CALLBOARD_PROC_NET_UNIX'] = join(dir, 'no-such-file');
+  assert.equal(new TmuxAdapter('cb-absent-none').absent('demo-1-author'), false, 'no way to tell');
+  process.env['CALLBOARD_PROC_NET_UNIX'] = listening;
   // A socket tmux cannot open: permission denied, as for a socket of another user's.
   writeFileSync(join(sockets, 'cb-absent-denied'), '');
   chmodSync(join(sockets, 'cb-absent-denied'), 0);

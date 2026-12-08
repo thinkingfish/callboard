@@ -86,8 +86,13 @@ A `[close-left]` session that exited stayed until someone ran
   gone: it ended the participant and removed the worktree of a session
   that still ran (review round 3; the developer's close had the same
   exposure). `absent(ref)` now asks tmux whether the session is missing:
-  its server answers without it, or no server runs. Any other failure
-  leaves the session `unknown`. Then close leaves it and its worktree, the
+  its server answers without it, or no server runs any longer. tmux cannot
+  tell the second from a server whose socket file was moved or removed
+  (both are "No such file or directory", and the server and its panes run
+  on), so a failed connection proves no server only when no process still
+  listens on the socket's path, as `/proc/net/unix` lists it under the path
+  it was bound to (review round 5). Any other failure, or no
+  `/proc/net/unix` to read, leaves the session `unknown`. Then close leaves it and its worktree, the
   watcher's close waits for a later pass, `finishLeftCloses` does nothing,
   and a look after /exit that gets no answer is no news, so the close goes
   on watching until close-grace runs out.
@@ -107,7 +112,8 @@ A `[close-left]` session that exited stayed until someone ran
   `endSession`'s `notReady` outcome; `closeMerged` passes `waitReady` and
   says what the close waits on; `finishLeftCloses`; `CloseOpts.only`; the
   `unknown` session state.
-- `src/adapters/tmux.ts`: `absent`; the simulator's runtime answers it
+- `src/adapters/tmux.ts`: `absent` and `socketListening`
+  (`CALLBOARD_PROC_NET_UNIX` in tests); the simulator's runtime answers it
   from its own sessions.
 - `src/engine.ts`: the pass runs `finishLeftCloses` after `closeMerged`.
 - `src/view.ts`: the `[close-left]` text and action for an exited session,

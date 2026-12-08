@@ -7,7 +7,7 @@
 // covers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { atPrompt, agentDid, basicInitiative, cbAsync, clockNow, closePastGrace, openGate, rows, setup, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
@@ -148,4 +148,32 @@ test('a session a close left running that exits later is cleaned up by the next 
   assert.doesNotMatch(e.cb('attention'), /close-left/);
   e.cb('tick');
   assert.equal(rows(e, "SELECT 1 FROM events WHERE task_id = ? AND kind = 'session-ended'", task).length, 1, 'finished once');
+});
+
+test("a left session whose tmux socket was moved away for a pass is not taken for gone: it and its worktree stay, and a pass that reaches tmux again leaves it running", async (t) => {
+  const e = setup(t);
+  const { task, prof } = await convergedTask(e, { ignoreExit: true });
+  e.cb('config', 'set', 'close-grace', String(GRACE));
+  const author = part(e, `${task}.author`);
+  const worktree = rows<{ worktree: string }>(e, 'SELECT worktree FROM participants WHERE id = ?', author.id)[0]!.worktree;
+  const r = await closePastGrace(e, { profile: prof, role: 'author', graceS: GRACE }, ['close', task]);
+  assert.match(r.out, /\/exit typed; no exit within 300s; left running/);
+
+  // The server and its panes keep running; only the socket's path is gone, so tmux cannot be asked.
+  const socket = e.tmux('display-message', '-p', '#{socket_path}').trim();
+  renameSync(socket, `${socket}.moved`);
+  let out: string;
+  try {
+    out = e.cb('tick');
+  } finally {
+    renameSync(`${socket}.moved`, socket);
+  }
+  assert.ok(e.sessions().includes(author.adapter_ref!), 'the author still runs');
+  assert.equal(e.tmux('display-message', '-p', '-t', `=${author.adapter_ref}:`, '#{pane_dead}').trim(), '0');
+  assert.notEqual(part(e, author.id).status, 'ended', out);
+  assert.ok(existsSync(worktree), `its worktree stays:\n${out}`);
+  assert.doesNotMatch(e.cb('log', task), /session-ended/);
+  e.cb('tick');
+  assert.ok(existsSync(worktree));
+  assert.match(e.cb('attention'), /\[close-left\][^\n]*demo\.1/);
 });
