@@ -3,26 +3,29 @@
 // orderings the end-to-end tests cannot pause at: a pair whose reviewer
 // ended (its worktree removed, its path taken again) while the author was
 // left running, an author whose tmux session is gone rather than dead, and
-// an adapter that refuses the /exit. No tmux: the rows written directly, a
-// real git repository for the worktree checks, an adapter that answers from
-// a script, and a frozen clock.
+// an adapter that refuses the /exit, and a tmux that cannot be asked (a
+// session whose state is unknown is never taken for gone). No tmux: the
+// rows written directly, a real git repository for the worktree checks, an
+// adapter that answers from a script, and a frozen clock. Which tmux
+// failures read as no session is checked against tmux itself at the end.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { openDb, type DB } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import { closeTask, finishLeftCloses } from '../src/close.ts';
+import { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { frozenClock, tempDir } from './helpers.ts';
 
 const AT = '2026-12-01T10:00:00.000Z';
 
-/** What tmux says of the author's session: live, a dead pane, or no session. */
-type Look = 'live' | 'dead' | 'gone';
+/** What tmux says of the author's session: live, a dead pane, no session, or nothing (it could not be asked). */
+type Look = 'live' | 'dead' | 'gone' | 'unreachable';
 
-interface Fake { ctx: Ctx; db: DB; killed: string[]; reviewerWorktree: string; out: string[] }
+interface Fake { ctx: Ctx; db: DB; killed: string[]; authorWorktree: string; reviewerWorktree: string; out: string[] }
 
 /**
  * demo.1 on feat/x in a real repository, with a launched author (L1, ref
@@ -31,7 +34,7 @@ interface Fake { ctx: Ctx; db: DB; killed: string[]; reviewerWorktree: string; o
  * the reviewer's worktree path holds a clean checkout of main made since,
  * which is not the reviewer's. Otherwise the task is open and both run.
  */
-function pair(t: { after: (fn: () => void) => void }, o: { closed: boolean; author: Look; deliver?: boolean }): Fake {
+function pair(t: { after: (fn: () => void) => void }, o: { closed: boolean; author: Look; afterExit?: Look; deliver?: boolean }): Fake {
   const dir = tempDir(t);
   frozenClock(t, dir);
   const was = process.env['CALLBOARD_HOME'];
@@ -50,10 +53,10 @@ function pair(t: { after: (fn: () => void) => void }, o: { closed: boolean; auth
   writeFileSync(join(repo, 'README'), 'demo\n');
   git('add', 'README');
   git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'init');
-  const authorWorktree = join(dir, 'author');
-  mkdirSync(authorWorktree);
+  // The author's worktree is Callboard's, clean, and merged: a close that ends the author removes it.
+  const authorWorktree = join(repo, '.callboard-worktrees', 'feat-x-author');
+  git('worktree', 'add', '-q', '--detach', authorWorktree, 'main');
   const reviewerWorktree = join(repo, '.callboard-worktrees', 'feat-x-reviewer');
-  mkdirSync(join(repo, '.callboard-worktrees'));
   if (o.closed) git('worktree', 'add', '-q', '--detach', reviewerWorktree, 'main');
 
   run(db, "INSERT INTO clients (name) VALUES ('acme')");
@@ -71,19 +74,27 @@ function pair(t: { after: (fn: () => void) => void }, o: { closed: boolean; auth
   }
 
   const out: string[] = [];
-  const f: Fake = { ctx: undefined as never, db, killed: [], reviewerWorktree, out };
+  const f: Fake = { ctx: undefined as never, db, killed: [], authorWorktree, reviewerWorktree, out };
+  let exited = false;
+  const author = (): Look => (exited && o.afterExit ? o.afterExit : o.author);
   const look = (ref: string): object | null => {
     const base = { tag: 't', screen: '❯', rawScreen: '❯ ' };
     if (ref === 'r2') return o.closed ? null : { ...base, launchId: 2, alive: true, exitStatus: null };
-    if (o.author === 'gone') return null;
-    return { ...base, launchId: 1, alive: o.author === 'live', exitStatus: o.author === 'live' ? null : 0 };
+    const a = author();
+    if (a === 'gone' || a === 'unreachable') return null;
+    return { ...base, launchId: 1, alive: a === 'live', exitStatus: a === 'live' ? null : 0 };
   };
   const adapter = {
     inspect: look,
     status: look,
+    absent: (ref: string) => (ref === 'r2' ? o.closed : author() === 'gone'),
     settledIdle: (ref: string) => ({ idle: true, why: 'idle at input', info: look(ref) }),
     kill: (ref: string) => void f.killed.push(ref),
-    deliver: () => (o.deliver === false ? { accepted: false, detail: "tmux load-buffer: can't connect" } : { accepted: true, detail: '' }),
+    deliver: (_ref: string, text: string) => {
+      if (o.deliver === false) return { accepted: false, detail: "tmux load-buffer: can't connect" };
+      if (text === '/exit') exited = true;
+      return { accepted: true, detail: '' };
+    },
     attachCommand: (ref: string) => `tmux attach -t '=${ref}'`,
   };
   f.ctx = { db, adapter: adapter as unknown as Ctx['adapter'], out: (s: string) => void out.push(s) };
@@ -107,8 +118,54 @@ test('a session a close left running that is gone altogether, not a dead pane, i
   assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'ended', f.out.join('\n'));
   assert.match(events(f, 'session-ended').map((e) => e.detail).join('\n'), /L1 author claude r1: no session left to end/);
   assert.deepEqual(f.killed, []);
+  assert.ok(!existsSync(f.authorWorktree), 'its clean, merged worktree is removed');
   finishLeftCloses(f.ctx);
   assert.equal(events(f, 'session-ended').length, 1, 'finished once');
+});
+
+test('a left session whose state tmux cannot give is not taken for gone: the close stays unfinished and its worktree stays', (t) => {
+  const f = pair(t, { closed: true, author: 'unreachable' });
+  finishLeftCloses(f.ctx);
+  assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'offline', f.out.join('\n'));
+  assert.ok(existsSync(f.authorWorktree));
+  assert.deepEqual(events(f, 'session-ended'), []);
+});
+
+test('a close that cannot read the session after /exit never takes it for gone: the session is left, and its worktree stays', (t) => {
+  const f = pair(t, { closed: false, author: 'live', afterExit: 'unreachable' });
+  const r = closeTask(f.ctx, q.task(f.db, 'demo.1')!, { abandon: true, reason: 'test' });
+  const out = r.lines.join('\n');
+  assert.match(out, /demo\.1\.author \([^)]*\): \/exit typed; no exit within 15s; left running/);
+  assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
+  assert.ok(existsSync(f.authorWorktree), out);
+  assert.ok(r.leftRunning.includes('demo.1.author'), r.leftRunning.join(', '));
+});
+
+test('a close that cannot read a session at all leaves it, and its worktree, for a close that can', (t) => {
+  const f = pair(t, { closed: false, author: 'unreachable' });
+  const r = closeTask(f.ctx, q.task(f.db, 'demo.1')!, { abandon: true, reason: 'test' });
+  const out = r.lines.join('\n');
+  assert.match(out, /demo\.1\.author \([^)]*\): Callboard could not read its tmux session; left as it is/);
+  assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
+  assert.ok(existsSync(f.authorWorktree), out);
+});
+
+test('tmux says a session is absent only when its server answers without it, or no server runs; a server it cannot reach is not proof', (t) => {
+  // tmux keeps its sockets under TMUX_TMPDIR/tmux-<uid>; this test's own, so no real server is touched.
+  const dir = tempDir(t);
+  const was = process.env['TMUX_TMPDIR'];
+  process.env['TMUX_TMPDIR'] = dir;
+  t.after(() => {
+    if (was === undefined) delete process.env['TMUX_TMPDIR'];
+    else process.env['TMUX_TMPDIR'] = was;
+  });
+  const sockets = join(dir, `tmux-${process.getuid?.() ?? 0}`);
+  mkdirSync(sockets, { mode: 0o700 });
+  assert.equal(new TmuxAdapter('cb-absent-none').absent('demo-1-author'), true, 'no server runs');
+  // A socket tmux cannot open: permission denied, as for a socket of another user's.
+  writeFileSync(join(sockets, 'cb-absent-denied'), '');
+  chmodSync(join(sockets, 'cb-absent-denied'), 0);
+  assert.equal(new TmuxAdapter('cb-absent-denied').absent('demo-1-author'), false, 'a server that cannot be reached');
 });
 
 test('a left session still running keeps the close unfinished', (t) => {

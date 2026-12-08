@@ -80,6 +80,17 @@ A `[close-left]` session that exited stayed until someone ran
   participant's records, could remove (review round 1). The `[close-left]` item for an exited session
   now says Callboard finishes the close on its next pass, or once the
   named sessions exit too.
+- **A session tmux cannot be asked about is unknown, never gone.**
+  `TmuxAdapter.status` and `inspect` return null for any tmux error (a
+  socket it may not open as well as no session), and close read null as
+  gone: it ended the participant and removed the worktree of a session
+  that still ran (review round 3; the developer's close had the same
+  exposure). `absent(ref)` now asks tmux whether the session is missing:
+  its server answers without it, or no server runs. Any other failure
+  leaves the session `unknown`. Then close leaves it and its worktree, the
+  watcher's close waits for a later pass, `finishLeftCloses` does nothing,
+  and a look after /exit that gets no answer is no news, so the close goes
+  on watching until close-grace runs out.
 - **A pause point to reproduce the window.** The race is inside one
   pass, between two checks a few hundred milliseconds apart.
   `CALLBOARD_PAUSE_AT=close-checked` (`src/faults.ts`, beside the crash
@@ -94,13 +105,17 @@ A `[close-left]` session that exited stayed until someone ran
 - `src/close.ts`: `CloseOpts.waitReady`; `recordClose` split from
   `shutDown`, which calls it after the session loop under `waitReady`;
   `endSession`'s `notReady` outcome; `closeMerged` passes `waitReady` and
-  says what the close waits on; `finishLeftCloses`; `CloseOpts.only`.
+  says what the close waits on; `finishLeftCloses`; `CloseOpts.only`; the
+  `unknown` session state.
+- `src/adapters/tmux.ts`: `absent`; the simulator's runtime answers it
+  from its own sessions.
 - `src/engine.ts`: the pass runs `finishLeftCloses` after `closeMerged`.
 - `src/view.ts`: the `[close-left]` text and action for an exited session,
   and the action for a running one.
 - `src/faults.ts`: `pausePoint`.
 - Tests: `test/close-left.test.ts` (unit: only the left sessions'
-  shutdowns, a gone session, a refused /exit),
+  shutdowns, a gone session, a refused /exit, a tmux that cannot be
+  asked, and `absent` against tmux itself),
   `test/e2e-prwatch.test.ts` (an author turning busy after the
   check stays open until idle, then closes) and
   `test/e2e-close-race.test.ts` (a left session that exits is cleaned up by

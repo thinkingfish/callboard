@@ -400,6 +400,20 @@ export class TmuxAdapter implements RuntimeAdapter {
   }
 
   /**
+   * Whether tmux confirms there is no session named ref: its server answers
+   * and lists none by that name, or no server runs. False when tmux could
+   * not be asked (a socket it may not open, a server that does not answer),
+   * so a failed query, which status and inspect also read as null, is never
+   * taken for a session that has gone.
+   */
+  absent(ref: string): boolean {
+    const r = this.spawn(['list-sessions', '-F', '#{session_name}']);
+    if (r.status === 0) return !String(r.stdout ?? '').split('\n').includes(ref);
+    // tmux 3.6 says "error connecting to <socket> (No such file or directory)"; older ones "no server running on <socket>".
+    return /^(no server running on |error connecting to .* \(No such file or directory\)$)/m.test(String(r.stderr ?? ''));
+  }
+
+  /**
    * Every tmux session on the server: the process ID of its first pane, and
    * its working directory. Empty when no server runs.
    */
