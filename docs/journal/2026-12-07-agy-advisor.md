@@ -216,8 +216,8 @@ This revision keeps `--talk=org.freedesktop.secrets` and does not build
 the narrowing. Whether to build it, to accept the risk as it stands, or
 to take the keyring step above is the developer's decision.
 
-**Refusals.** No bubblewrap, no `xdg-dbus-proxy`, or no session bus
-that answers. The proxy makes its own socket before it ever reaches the
+**Refusals.** No bubblewrap, no `xdg-dbus-proxy`, or a session bus
+address whose every endpoint is a Unix socket that does not answer. The proxy makes its own socket before it ever reaches the
 bus, so a dead bus would otherwise show only inside the session, as a
 login agy cannot find. Callboard reads `DBUS_SESSION_BUS_ADDRESS` as D-Bus
 does: a `;` list tried in order, its values `%`-escaped, `unix:path=` and
@@ -287,8 +287,12 @@ The criteria, as tested:
    reports idle, closes, and its proxy ends. Real agy has not yet run
    under Callboard's own launch. What it was measured to do by hand is
    under Evidence. The first real briefing is the first end-to-end run.
-2. Met. Without bubblewrap, without `xdg-dbus-proxy`, or with no session
-   bus that answers, nothing starts, and the refusal says what to do.
+2. Met. Without bubblewrap, without `xdg-dbus-proxy`, or with a session
+   bus address whose every endpoint is a Unix socket that does not
+   answer, nothing starts, and the refusal says what to do. An address
+   with an endpoint of another transport (`tcp:`), which Callboard
+   cannot probe, goes to the proxy untried; if that bus is down, it
+   shows only after launch, as a login agy cannot find.
 3. Met. The hooks file comes with the lane, and nothing in `~/.gemini` is
    written by Callboard.
 4. Met. No test starts the real agy.
