@@ -2175,6 +2175,7 @@ const USAGE = {
   rows: [usageRow(['implementation'], 0.019, 0.13), usageRow(['implementation', 'author'], 0.019, 0.13),
     usageRow(['follow-up'], 0, null, { unpriced: 30400 }), usageRow(['follow-up', 'reviewer'], 0, null, { unpriced: 30400 })],
   values: { role: ['author', 'reviewer'], phase: ['implementation', 'follow-up'] }, noPrice: ['gpt-6-astra-mini'], prices: [],
+  profiles: [usageRow(['~/.claude'], 0.12, 0.8, { calls: 4 }), usageRow(['~/.codex'], 0.03, 0.2, { calls: 2, unpriced: 30400 })],
 };
 /** The same use by role, with token class across. */
 const cell = (calls: number, cost: number) => usageRow([], cost, null, { calls, tokens: calls * 1000 });
@@ -2195,7 +2196,13 @@ test('the agents view\'s usage pane: estimated cost and share by what :usage cho
   p.run('render();');
   const pane = p.panes()[1]!;
   assert.match(pane.text, /usage and estimated costestimated cost by task · last 7d/);
-  assert.match(pane.text, /total 100%~\$0\.15631k/, 'share, estimated cost, calls, tokens');
+  // The grand total is the pane's heading, the measure first, each profile's share under it, then a rule, then the table.
+  const kids = pane.querySelector('.pane-body')!.children;
+  const place = (c: string) => kids.findIndex((e) => e.className.split(' ').includes(c));
+  assert.deepEqual([place('crumb'), place('use-total'), place('use-profiles'), place('sep'), kids.findIndex((e) => e.tagName === 'TABLE')], [0, 1, 2, 3, 4]);
+  assert.equal(kids[1]!.text, 'est. cost ~$0.15 · 6 calls · 31k tokens');
+  assert.equal(kids[2]!.text, 'by profile: ~/.claude ~$0.12 (80%) · ~/.codex ~$0.03 (20%)');
+  assert.doesNotMatch(kids[4]!.text, /total/, 'no row named total in the table');
   assert.match(pane.text, /implementation 13%~\$0\.019231kcache write 1h 42% · cache read 32% · output 26%/);
   assert.match(pane.text, /reviewer —no price231k/, 'no price: no share and no cost, its tokens shown');
   assert.match(pane.text, /Costs are estimates from list prices per token class, not a bill/);
@@ -2240,6 +2247,10 @@ test('the usage pane as a pivot: a column across, Enter zooms in, the cursor dri
   await settle();
   p.run('render();');
   assert.match(p.panes()[1]!.text, /inputoutputtotal/, 'the column values, then the total');
+  // Across a column, the heading leads with the measure, and the table keeps its total row, set apart: bold, with a rule under it.
+  assert.equal(p.panes()[1]!.querySelector('.use-total')!.text, 'est. cost ~$0.15 · 6 calls · 31k tokens');
+  const trs = p.panes()[1]!.all().filter((e) => e.tagName === 'TR');
+  assert.deepEqual(trs.map((e) => e.className), ['', 'use total', 'use', 'use'], 'the header, the total row, then the rows');
   assert.match(p.panes()[1]!.text, /author~\$0\.03~\$0\.07~\$0\.1/);
   assert.match(p.panes()[1]!.text, /Enter zooms in to drill down/);
 
@@ -2294,6 +2305,32 @@ test('the usage pane as a pivot: a column across, Enter zooms in, the cursor dri
   p.run("runCommand(':usage clear');");
   assert.equal(p.run('S.use.steps.length'), 0);
   assert.equal(p.sent.length, 0);
+});
+
+test('the usage pane\'s total is its heading, the zoomed cursor\'s first row, and a task named total is a row like any other', async () => {
+  const asked: string[] = [];
+  const BY_TASK = { ...USAGE, by: ['task'], rows: [usageRow(['total'], 0.1, 0.66, { calls: 4 }), usageRow(['b.2'], 0.05, 0.33)] };
+  const p = loadPage({ fetch: (url) => { asked.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, usage: BY_TASK }) }); } });
+  p.run(`B = ${JSON.stringify(BOARD)}; B.agents = ${JSON.stringify(AGENTS)};`);
+  p.run("runCommand(':usage'); render();");
+  await settle();
+  p.run('render();');
+  const table = () => p.panes().find((e) => e.dataset['key'] === 'agents:usage')!.all().find((e) => e.tagName === 'TABLE')!;
+  assert.match(table().text, /^share.*total 66%~\$0\.1431k/, 'the task named total, a row of the table under the heading');
+  keydown(p, 'Enter');
+  const heading = () => p.panes()[0]!.querySelector('.use-total')!;
+  const picked = () => p.panes()[0]!.all().filter((e) => /\bpick\b/.test(e.className)).map((e) => e.text);
+  assert.match(heading().className, /\bcur\b/, 'the cursor starts on the heading');
+  assert.deepEqual(picked(), ['est. cost ~$0.15']);
+  keydown(p, 'k');
+  assert.match(String(p.run('S.msg')), /this is the first row/);
+  keydown(p, 'Enter');
+  assert.match(String(p.run('S.msg')), /the total is the whole slice already/, 'drilling into the heading, as into the total row before');
+  keydown(p, 'j');
+  assert.doesNotMatch(heading().className, /\bcur\b/);
+  assert.deepEqual(picked(), ['~$0.1'], 'j moves to the task named total');
+  keydown(p, 'Enter');
+  assert.equal(asked.at(-1), '/api/usage?rows=task&measure=cost&since=7d&where=task%3Dtotal', 'which drills like any task');
 });
 
 test('a drill never widens the slice: a cell under an "other" row, or in an "other" column, is several values and is not drilled into', () => {

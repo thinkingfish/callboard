@@ -265,6 +265,11 @@ export interface UsageReport {
   colKeys: string[];
   total: UsageRow;
   rows: UsageRow[];
+  /**
+   * The total by profile, largest first: one row per profile in the slice,
+   * each with its share of the measure, for the line under the title.
+   */
+  profiles: UsageRow[];
   /** The values each dimension has in the slice, for completing a filter. */
   values: Partial<Record<Dimension, string[]>>;
   /** The skill dimension groups an additive measure: a turn's calls count under each skill invoked in it. */
@@ -313,6 +318,10 @@ export function usageReport(db: DB, o: UsageQuery): UsageReport {
     };
   };
   const toRow = (r: PivotRow): UsageRow => ({ keys: r.keys, ...toCell(r.total), cells: r.cells.map(toCell) });
+  // The same slice by profile alone. Coverage across skills keeps them as columns, so a profile's
+  // total is, as the grand total's is, the share of its turns that invoked any of them.
+  const anySkill = spec.measure === 'coverage' && [...spec.rows, spec.cols].includes('skill');
+  const byProfile = pivot(calls, turns, table, { ...spec, rows: ['profile'], cols: anySkill ? 'skill' : null, top: null });
   const models = [...new Set(calls.map((c) => c.attrs.model))].sort();
   const used = models.map((m) => {
     const e = priceFor(table, m);
@@ -322,6 +331,7 @@ export function usageReport(db: DB, o: UsageQuery): UsageReport {
     estimate: true, by: spec.rows, cols: spec.cols, measure: spec.measure, top: spec.top, where: spec.where, skill: spec.skill,
     since: iso(o.since), until: iso(o.until), workspace: o.client ?? null,
     colKeys: pv.cols, total: toRow(pv.total), rows: pv.rows.map(toRow), values: pv.values,
+    profiles: byProfile.rows.map((r) => ({ ...toRow(r), cells: [] })),
     perSkill: spec.measure !== 'coverage' && [...spec.rows, spec.cols].includes('skill'),
     noPrice: spec.measure === 'coverage' ? [] : used.filter((x) => !x.entry).map((x) => x.model),
     prices: used, pricesAsOf: PRICES_AS_OF,
@@ -369,6 +379,19 @@ function valueLabel(d: Dimension | undefined, v: string): string {
   return d === 'week' && v !== OTHER ? `week of ${v}` : v;
 }
 
+/** The total as its title reads, the measure first: "est. cost ~$1.20 · 6 calls · 42k tokens". */
+export function totalText(c: UsageCell, m: Measure): string {
+  if (m === 'coverage') return `skill coverage ${pct(c.coverage)} (${c.hits} of ${c.turns} turns)`;
+  const parts = { cost: `est. cost ${costText(c)}`, calls: `${c.calls} calls`, tokens: `${tokens(c.tokens)} tokens` };
+  const order: (keyof typeof parts)[] = m === 'cost' ? ['cost', 'calls', 'tokens'] : m === 'tokens' ? ['tokens', 'calls', 'cost'] : ['calls', 'tokens', 'cost'];
+  return order.map((k) => parts[k]).join(' · ');
+}
+
+/** Each profile's part of the measure, and its share: "~/.claude ~$0.12 (80%) · ~/.codex ~$0.03 (20%)". */
+export function profilesText(rows: UsageRow[], m: Measure): string {
+  return rows.map((p) => `${p.keys[0]} ${cellText(p, m)}${p.share === null ? '' : ` (${pct(p.share)})`}`).join(' · ');
+}
+
 /** callboard usage. */
 export function usageText(r: UsageReport): string {
   const out: string[] = [];
@@ -388,16 +411,22 @@ export function usageText(r: UsageReport): string {
     return out.join('\n');
   }
   const label = (row: UsageRow) => valueLabel(r.by[row.keys.length - 1], row.keys.at(-1)!);
-  const lines = [{ name: 'total', row: r.total, depth: 0 }, ...r.rows.map((row) => ({ name: label(row), row, depth: row.keys.length }))];
+  // The grand total is the title, above the table; across a column, the table keeps a total row of the column totals, set apart by a rule.
+  const rows = r.rows.map((row) => ({ name: label(row), row, depth: row.keys.length }));
+  const lines = r.cols ? [{ name: 'total', row: r.total, depth: 0 }, ...rows] : rows;
   const nameW = Math.max(...lines.map((l) => l.name.length + 2 * Math.max(0, l.depth - 1)));
   const name = (l: (typeof lines)[number]) => `${'  '.repeat(Math.max(0, l.depth - 1))}${l.name}`.padEnd(nameW);
-  out.push('');
+  const title = [`Total: ${totalText(r.total, m)}`, `By profile: ${profilesText(r.profiles, m)}`];
+  out.push('', ...title, '─'.repeat(Math.max(...title.map((t) => t.length))));
   if (r.cols) {
     const heads = [...r.colKeys.map((k) => valueLabel(r.cols!, k)), 'total'];
     const cells = lines.map((l) => [...l.row.cells.map((c) => cellText(c, m)), cellText(l.row, m)]);
     const w = heads.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i]!.length)));
     out.push(`  ${''.padEnd(nameW)}  ${heads.map((h, i) => h.padStart(w[i]!)).join('  ')}`);
-    lines.forEach((l, i) => out.push(`  ${name(l)}  ${cells[i]!.map((c, j) => c.padStart(w[j]!)).join('  ')}`.trimEnd()));
+    lines.forEach((l, i) => {
+      out.push(`  ${name(l)}  ${cells[i]!.map((c, j) => c.padStart(w[j]!)).join('  ')}`.trimEnd());
+      if (i === 0) out.push(`  ${'─'.repeat(nameW + w.reduce((s, x) => s + 2 + x, 0))}`);
+    });
   } else if (m === 'coverage') {
     const cols = lines.map((l) => [pct(l.row.coverage), `${l.row.hits} of ${l.row.turns}`]);
     const w = [0, 1].map((i) => Math.max(...cols.map((c) => c[i]!.length), ['coverage', 'turns'][i]!.length));
