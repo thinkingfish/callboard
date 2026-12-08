@@ -64,10 +64,13 @@ settles it without a lookup.
 - `unsureAuthors(json, viewer)` lists the logins of a poll's reviews
   and comments that may be people: neither the developer's own nor
   ending in `[bot]`.
-- When it lists any, `pollOne` makes one more call, `gh api graphql`,
-  for the PR's last 100 comments' and latest reviews' authors with their
-  `__typename`. `readBotAuthors` keeps the logins whose type is `Bot`,
-  and `readPoll` skips them, as it skips the developer's own.
+- When it lists any, `pollOne` runs `gh api graphql --paginate --slurp`
+  for the PR's comments' and latest reviews' authors, with each one's
+  `__typename` and time. The query reads what gh pr view reads in gh
+  2.98: every comment, a hundred a page (`preloadPrComments`), and
+  `latestReviews(first: 100)`. `readBotItems` keeps each item whose
+  author's type is `Bot`, by its login and time, and `readPoll` skips
+  those items, as it skips the developer's own.
 - The name list (`github-actions`, `dependabot`) is gone: gh gives both
   without `[bot]` too, and the type now settles them.
 - A failed lookup fails the poll, which backs off and reports once, as a
@@ -79,19 +82,28 @@ settles it without a lookup.
   would rewrite `readPoll`'s input for the checks rollup too. Querying
   the types on every poll would double the calls for PRs with no
   comments, which are most of them.
-- Limits. The lookup reads the last 100 comments: an App comment older
-  than that still reads as a person's. An App and a person with the
-  same login (an App's slug can equal a user's login) on one PR would
-  both read as the bot.
+- Review round 1 (codex-reviewer) found two faults in the first
+  revision, a72daeb. Both are fixed:
+  - Its query read the last 100 comments. An App's comment followed by
+    100 more stayed outside the lookup and read as a person's.
+  - It marked a login, not an item, as a bot's. An App's slug can equal
+    a user's login, so one App comment hid that person's later comments.
+  Each now has a CLI test that failed on a72daeb. The fake gh answers
+  the query in the window it names, a page at a time.
+- What is left: a Bot and a User with the same login, commenting in
+  the same second, still read as one bot's item.
 - The fake gh keeps an author's `__typename` in `pr-<n>.json`, strips
   it from `gh pr view`'s answer as gh does, and answers the GraphQL
-  query with it (`User` when the file gives none).
+  query with it (`User` when the file gives none), in the query's window
+  and pages.
 
 ## Outcome
 
 Open. Criteria 1 and 2: `test/cli-prwatch.test.ts` ("a GitHub App's
 comment ..."), which failed before the fix with `review_at` set to the
-App's comment time. Criterion 3: the closed-PR test in the same file,
+App's comment time. The same file's tests of an App comment 101st from
+the end, and of an App and a person sharing a login, cover the review's
+two findings. Criterion 3: the closed-PR test in the same file,
 whose comments are only the developer's own and a `[bot]` login, asserts
 no `api graphql` call.
 

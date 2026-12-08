@@ -37,7 +37,10 @@
 // gh api repos/<o>/<r>/check-runs/<id>/annotations answers annotations-<id>.json,
 // or [] when there is none, as for a job that wrote no annotation.
 // gh api graphql -f query=... -f owner=<o> -f name=<r> -F number=<n> answers the
-// pull request's comment and review authors with their type, from pr-<n>.json.
+// pull request's comment and review authors with their type and time, from
+// pr-<n>.json, in the window the query asks (comments(first: n) or (last: n));
+// comments(first: n) comes in pages of n, all of them with --paginate, and
+// --slurp gives the pages as one array.
 // gh api repos/<o>/<r>/git/ref/heads/<branch> answers the branch's head in the
 // repository standing in for GitHub: the path in the file github, when present,
 // else where FAKE_GH_REPO's origin pushes (its first push URL).
@@ -86,14 +89,33 @@ if (a === 'repo' && b === 'view') {
   process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '[]\n');
 } else if (a === 'api' && b === 'graphql') {
   const field = (k: string) => args.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
+  const query = field('query') ?? '';
   const file = join(dir, `pr-${field('number')}.json`);
   if (!existsSync(file)) {
     process.stderr.write('gh: Could not resolve to a PullRequest\n');
     process.exit(1);
   }
   const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-  const nodes = (k: string) => ({ nodes: ((pr[k] ?? []) as { author?: { login: string; __typename?: string } }[]).map((x) => ({ author: x.author ? { __typename: x.author.__typename ?? 'User', login: x.author.login } : null })) });
-  process.stdout.write(`${JSON.stringify({ data: { repository: { pullRequest: { comments: nodes('comments'), latestReviews: nodes('latestReviews') } } } })}\n`);
+  type Item = { author?: { login: string; __typename?: string }; createdAt?: string; submittedAt?: string };
+  const node = (x: Item) => ({ author: x.author ? { __typename: x.author.__typename ?? 'User', login: x.author.login } : null, createdAt: x.createdAt, submittedAt: x.submittedAt });
+  /** A connection's window, as the query asks it: its first or last <n>, or all of it when the query names no window. */
+  const windowOf = (k: string, items: Item[]): { items: Item[]; first: number | null } => {
+    const m = new RegExp(`${k}\\((first|last):\\s*(\\d+)`).exec(query);
+    if (!m) return { items, first: null };
+    return m[1] === 'last' ? { items: items.slice(-Number(m[2])), first: null } : { items, first: Number(m[2]) };
+  };
+  const reviews = windowOf('latestReviews', (pr['latestReviews'] ?? []) as Item[]);
+  const comments = windowOf('comments', (pr['comments'] ?? []) as Item[]);
+  // comments(first: <n>) is paged, n at a time: gh --paginate reads every page, and --slurp gives them as an array.
+  const pages: Item[][] = [];
+  if (comments.first === null) pages.push(comments.items);
+  else for (let i = 0; i === 0 || i < comments.items.length; i += comments.first) pages.push(comments.items.slice(i, i + comments.first));
+  const answer = (page: Item[], i: number) => ({ data: { repository: { pullRequest: {
+    comments: { nodes: page.map(node), pageInfo: { hasNextPage: i < pages.length - 1, endCursor: `c${i}` } },
+    latestReviews: { nodes: reviews.items.slice(0, reviews.first ?? undefined).map(node) },
+  } } } });
+  const out = args.includes('--paginate') ? pages.map(answer) : [answer(pages[0]!, 0)];
+  process.stdout.write(args.includes('--slurp') ? `${JSON.stringify(out)}\n` : out.map((x) => `${JSON.stringify(x)}\n`).join(''));
 } else if (a === 'pr' && b === 'view') {
   const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
   const file = join(dir, `pr-${n}.json`);

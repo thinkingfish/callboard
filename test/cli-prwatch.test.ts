@@ -58,3 +58,25 @@ test("a GitHub App's comment, its login without [bot], is a bot's and raises no 
   await e.tickUntil('the [pr-review] item', () => /\[pr-review\]/.test(e.cb('attention', '--workspace', 'acme')));
   assert.equal(rows<{ review_at: string | null }>(e, 'SELECT review_at FROM prs')[0]!.review_at, '2026-11-29T13:00:00Z', "the person's comment, not the App's");
 });
+
+test("an App's comment followed by a hundred more is still a bot's: the type lookup reads every comment gh pr view gives", async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  const mine = Array.from({ length: 100 }, (_, i) => ({ login: 'dev', at: `2026-11-29T13:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z` }));
+  gh.pr(5, { head: e.git('rev-parse', 'main'), comments: [{ login: 'cloudflare-workers-and-pages', type: 'Bot', at: '2026-11-29T12:00:00Z' }, ...mine] });
+  await e.tickUntil('the first poll', () => rows(e, 'SELECT 1 FROM prs WHERE polled_at IS NOT NULL').length === 1);
+  assert.equal(rows<{ review_at: string | null }>(e, 'SELECT review_at FROM prs')[0]!.review_at, null, "the App's comment, 101st from the end, is no review activity");
+});
+
+test("a person whose login an App's comments also carry is still a person: each comment's own author type decides", async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  // An App's slug and a user's login can be the same; GraphQL gives both without [bot].
+  gh.pr(5, { head: e.git('rev-parse', 'main'), comments: [{ login: 'deploy', type: 'Bot', at: '2026-11-29T12:00:00Z' }, { login: 'deploy', type: 'User', at: '2026-11-29T13:00:00Z' }] });
+  await e.tickUntil('the first poll', () => rows(e, 'SELECT 1 FROM prs WHERE polled_at IS NOT NULL').length === 1);
+  assert.equal(rows<{ review_at: string | null }>(e, 'SELECT review_at FROM prs')[0]!.review_at, '2026-11-29T13:00:00Z', "the person's comment, not the App's");
+});

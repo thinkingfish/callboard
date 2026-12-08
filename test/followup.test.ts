@@ -9,7 +9,7 @@ import { execFileSync } from '../src/spawn.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
-import { parsePrUrl, prSummary, readBotAuthors, readPoll, unsureAuthors } from '../src/prwatch.ts';
+import { parsePrUrl, prSummary, readBotItems, readPoll, unsureAuthors } from '../src/prwatch.ts';
 import { maskedValue, prefKey, privateNames, renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
 import { entryPrs, entryStatus } from '../src/followup.ts';
 import { checksPrompt, convergedPrompt, prBodyAnswerPrompt, prBodyQuestion, rebasePrompt, type TaskCtx } from '../src/core/prompts.ts';
@@ -70,15 +70,19 @@ test("a GitHub App's comment is a bot's by its type, which gh pr view leaves out
     ],
   });
   assert.deepEqual(unsureAuthors(poll, 'me'), ['maint', 'cloudflare-workers-and-pages'], "neither the developer's own nor spelled [bot]: only their type tells");
-  const bots = readBotAuthors(JSON.stringify({ data: { repository: { pullRequest: {
-    comments: { nodes: [{ author: { __typename: 'Bot', login: 'cloudflare-workers-and-pages' } }, { author: null }] },
-    latestReviews: { nodes: [{ author: { __typename: 'User', login: 'maint' } }] },
-  } } } }));
-  assert.deepEqual([...bots], ['cloudflare-workers-and-pages'], 'a deleted account (author null) and a User are no bots');
+  // gh api graphql --paginate --slurp: one answer per page of comments, as gh gave it for PR #7.
+  const page = (comments: unknown[], reviews: unknown[] = []) => ({ data: { repository: { pullRequest: { comments: { nodes: comments }, latestReviews: { nodes: reviews } } } } });
+  const bots = readBotItems(JSON.stringify([
+    page([{ createdAt: '2026-12-07T09:06:18Z', author: { __typename: 'Bot', login: 'cloudflare-workers-and-pages' } }, { createdAt: '2026-12-07T09:07:00Z', author: null }],
+      [{ submittedAt: '2026-12-07T08:00:00Z', author: { __typename: 'User', login: 'maint' } }]),
+    page([{ createdAt: '2026-12-07T09:30:00Z', author: { __typename: 'Bot', login: 'maint' } }]),
+  ]));
+  assert.deepEqual([...bots], ['cloudflare-workers-and-pages\n2026-12-07T09:06:18Z', 'maint\n2026-12-07T09:30:00Z'],
+    "every page's Bot items, each by its own author and time: a deleted account (author null) and a User are no bots, though a Bot shares the User's login");
   assert.equal(readPoll(poll, 'me', bots).humanAt, '2026-12-07T08:00:00Z', "the person's review, not the App's later comment");
   assert.equal(readPoll(poll, 'me').humanAt, '2026-12-07T09:06:18Z', 'without the types, the App reads as a person');
   assert.deepEqual(unsureAuthors(JSON.stringify({ comments: [{ author: { login: 'me' } }, { author: { login: 'ci[bot]' } }] }), 'me'), [], 'nothing to look up');
-  assert.throws(() => readBotAuthors('{"data":{"repository":null}}'), /no pull request/);
+  assert.throws(() => readBotItems('[{"data":{"repository":null}}]'), /no pull request/);
 });
 
 test('a gh poll reads as state, head and the branch and repository it is in, failing checks with their runs, conflicts, and human review activity', () => {
