@@ -223,7 +223,7 @@ test('a reviewer records the check from its own worktree, and status judges reus
   e.cb('tick');
   const main = e.git('rev-parse', 'main');
   assert.match(line(), new RegExp(`^${tip.slice(0, 12)} \\(PR #4's head as polled at [^)]+\\): .* It contains its base, main at ${main.slice(0, 12)}, so the check before merging may reuse this run if both still hold when you merge: ` +
-    `gh pr view 4 --json headRefOid must show ${tip}, and git merge-base --is-ancestor <the commit gh api repos/acme/demo/git/ref/heads/main --jq \\.object\\.sha shows> ${tip.slice(0, 12)} must succeed\\.$`));
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${tip} and baseRefName main, and git merge-base --is-ancestor <the commit gh api repos/acme/demo/git/ref/heads/main --jq \\.object\\.sha shows> ${tip.slice(0, 12)} must succeed\\.$`));
 
   // The base moves on GitHub: the next poll says the head does not contain it. Local main is not consulted.
   const moved = e.git('commit-tree', '-p', 'main', '-m', 'main moves on', 'main^{tree}');

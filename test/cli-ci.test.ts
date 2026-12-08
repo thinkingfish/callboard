@@ -44,7 +44,7 @@ test('status shows CI\'s run on the polled head beside the recorded check, and C
   const line = checkLine(e);
   assert.match(line, new RegExp(`^${head.slice(0, 12)} \\(PR #4's head as polled at [^)]+\\): no check is recorded for it\\. The check before merging runs in full\\. `), 'the recorded check is shown as before');
   assert.ok(line.endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9001: unit and CLI passed in 6m 00s, end-to-end passed in 14m 00s), so it stands in for the check before merging if both still hold when you merge: ` +
-    `gh pr view 4 --json headRefOid must show ${head}, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${main}.`), line);
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName main, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${main}.`), line);
   // The fixture's own lint and test jobs are not the CI check's: only CI's jobs are read.
   assert.deepEqual(annotationReads(gh).sort(), ['31', '32'].map((id) => `api repos/acme/demo/check-runs/${id}/annotations`));
 
@@ -66,13 +66,26 @@ test('CI stands in when it ran on the base branch\'s tip as polled, though gh\'s
   gh.pr(4, { head, base: main, ci: { run: 9007, checked: { head, base: moved }, jobs: jobs(91) } });
   e.cb('tick');
   assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${moved.slice(0, 12)} (run 9007: unit and CLI passed in 6m 00s, end-to-end passed in 14m 00s), so it stands in for the check before merging if both still hold when you merge: ` +
-    `gh pr view 4 --json headRefOid must show ${head}, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${moved}.`), checkLine(e));
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName main, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${moved}.`), checkLine(e));
 
   // A run on the tip the PR opened on, which baseRefOid still names, was not on main as it is now.
   gh.pr(4, { head, base: main, ci: { run: 9008, checked: { head, base: main }, jobs: jobs(93) } });
   e.cb('tick');
   assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9008: unit and CLI passed in 6m 00s, end-to-end passed in 14m 00s), not on its base as polled, main at ${moved.slice(0, 12)}, ` +
     'so it does not stand in for the check before merging; CI runs again on the PR\'s next push, merged with its base then.'), checkLine(e));
+});
+
+test('a PR into another branch than the task\'s base is judged on that branch\'s tip, and the lead confirms the PR still targets it', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  // The PR targets release, which moves alone on GitHub; the task's base, main, stays.
+  const release = e.git('commit-tree', '-p', 'main', '-m', 'release moves on', 'main^{tree}');
+  e.git('push', '-q', 'origin', `${release}:refs/heads/release`);
+  const jobs = [{ id: 97, name: 'unit and CLI', result: 'passed' as const, minutes: 6 }, { id: 98, name: 'end-to-end', result: 'passed' as const, minutes: 14 }];
+  gh.pr(4, { head, base: main, baseRef: 'release', ci: { run: 9010, checked: { head, base: release }, jobs } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with release at ${release.slice(0, 12)} (run 9010: unit and CLI passed in 6m 00s, end-to-end passed in 14m 00s), so it stands in for the check before merging if both still hold when you merge: ` +
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName release, and gh api repos/acme/demo/git/ref/heads/release --jq .object.sha must show ${release}.`), checkLine(e));
 });
 
 test('a poll that cannot read the base branch\'s tip fails as a whole, once, and never falls back on baseRefOid', (t) => {

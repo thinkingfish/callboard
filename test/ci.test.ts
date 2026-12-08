@@ -56,8 +56,10 @@ test('CI stands in only when every job of the check passed, each naming the poll
   assert.equal(ciSentence([], t), null);
   assert.equal(ciSentence([job({ workflow: 'release' })], t), null, 'another workflow\'s job');
   assert.match(ciSentence(both({}, {}), t)!, /^CI passed on it merged with main at b{12} \(run 10: unit and CLI passed, end-to-end passed\), so it stands in/);
+  // A branch name is quoted where a shell would read it as something else.
+  assert.match(ciSentence(both({}, {}), { ...t, baseRef: 'release-$series' })!, / and baseRefName release-\$series, and gh api 'repos\/acme\/demo\/git\/ref\/heads\/release-\$series' --jq \.object\.sha must show b{40}\.$/);
   // The lead confirms the head with the PR, and the base with the branch's tip on GitHub, which is what the poll read: not baseRefOid, which GitHub does not move.
-  assert.match(ciSentence(both({}, {}), t)!, / if both still hold when you merge: gh pr view 4 --json headRefOid must show a{40}, and gh api repos\/acme\/demo\/git\/ref\/heads\/main --jq \.object\.sha must show b{40}\.$/);
+  assert.match(ciSentence(both({}, {}), t)!, / if both still hold when you merge: gh pr view 4 --json headRefOid,baseRefName must show headRefOid a{40} and baseRefName main, and gh api repos\/acme\/demo\/git\/ref\/heads\/main --jq \.object\.sha must show b{40}\.$/);
   assert.match(ciSentence(both({}, { result: 'skipped' }), t)!, /^CI did not pass on it merged with main at b{12} \(run 10: unit and CLI passed, end-to-end skipped\), so it does not stand in/);
   assert.match(ciSentence(both({}, { result: 'neutral', checked: null }), t)!, /^CI did not pass .*end-to-end neutral\), so it does not stand in/);
   assert.match(ciSentence([job({})], t)!, /^CI's run 10 on it merged with main at b{12} has no end-to-end job \(run 10: unit and CLI passed\), so it does not stand in/);

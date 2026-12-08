@@ -78,12 +78,20 @@ already checks the PR merged with its base at the time of the run).
   line says nothing is reusable.
 - **The base moving is news.** The tip is part of what the poll
   fingerprints, so a poll after main moves records the new tip.
+- **The branch the PR targets, not the task's base.** The poll reads the
+  tip of the branch the PR targets (`baseRefName`), and status now names
+  that branch too (`PolledPr.baseRef`); before, it named the task's
+  configured base, so a PR into release told the lead to read main's tip
+  (review round 1).
 - **Confirm commands.** The line now tells the lead to confirm the head
-  with `gh pr view <n> --json headRefOid` and the base with `gh api
+  and the branch the PR targets with `gh pr view <n> --json
+  headRefOid,baseRefName` (`confirmPr`), since a PR retargeted after the
+  poll keeps its head, and the base with `gh api
   repos/<repo>/git/ref/heads/<base> --jq .object.sha` (`tipCommand` in
-  `src/core/check.ts`): the same read the poll made. For a full-scope
-  reuse it asks for `git merge-base --is-ancestor` with the commit that
-  command shows.
+  `src/core/check.ts`): the same read the poll made. The endpoint is
+  shell-quoted where a branch name holds `$`, a space, or a quote (review
+  round 1). For a full-scope reuse it asks for `git merge-base
+  --is-ancestor` with the commit that command shows.
 - **Conflicts need nothing.** Conflict follow-ups read GitHub's
   `mergeable`, which GitHub computes against the current base, keyed by
   the head; they never read `base_oid`.

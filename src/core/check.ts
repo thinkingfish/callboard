@@ -214,7 +214,21 @@ export type MergeTarget =
  * GitHub leaves where it was when the branch moves.
  */
 export function tipCommand(repo: string, baseRef: string): string {
-  return `gh api repos/${repo}/git/ref/heads/${baseRef} --jq .object.sha`;
+  return `gh api ${shq(`repos/${repo}/git/ref/heads/${baseRef}`)} --jq .object.sha`;
+}
+
+/**
+ * What the lead confirms of the PR itself at merge: its head, and the branch
+ * it targets, whose tip tipCommand then reads. A PR retargeted since the
+ * poll keeps its head, so the head alone would not show it.
+ */
+export function confirmPr(number: number, head: string, baseRef: string): string {
+  return `gh pr view ${number} --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName ${baseRef}`;
+}
+
+/** A word as a shell reads it: a branch may hold $, a space, or a quote, which would make a pasted command read another. */
+function shq(s: string): string {
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
 }
 
 /**
@@ -245,10 +259,10 @@ export function mergeCheckLine(target: MergeTarget, s: CheckStanding, nv: NeedVi
   // A quick scope was measured from this base: another base can need more, so it must be this one.
   if (nv?.need.kind === 'quick') {
     return `${h}: ${what}${standing}. It contains ${base}, so the check before merging may reuse this run if both still hold when you merge: ` +
-      `gh pr view ${target.number} --json headRefOid must show ${target.head}, and ${tipCommand(target.repo, target.baseRef)} must show ${target.base}. If the base moved, wait for the next poll, which measures what the change needs from the new base.`;
+      `${confirmPr(target.number, target.head, target.baseRef)}, and ${tipCommand(target.repo, target.baseRef)} must show ${target.base}. If the base moved, wait for the next poll, which measures what the change needs from the new base.`;
   }
   return `${h}: ${what}${standing}. It contains ${base}, so the check before merging may reuse this run if both still hold when you merge: ` +
-    `gh pr view ${target.number} --json headRefOid must show ${target.head}, and git merge-base --is-ancestor <the commit ${tipCommand(target.repo, target.baseRef)} shows> ${target.head.slice(0, 12)} must succeed.`;
+    `${confirmPr(target.number, target.head, target.baseRef)}, and git merge-base --is-ancestor <the commit ${tipCommand(target.repo, target.baseRef)} shows> ${target.head.slice(0, 12)} must succeed.`;
 }
 
 /**
