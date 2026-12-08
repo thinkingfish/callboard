@@ -256,6 +256,10 @@ codex". `buildLaunch` itself refuses agy without a lane.
   work it took later. The first e2e run caught two standby sessions
   started on agy.
 - agy is advisor-only: `writer.harness` and template roles refuse it.
+- A task's switches (#122, `task skills-off`, merged from main after this
+  branch was cut) are refused on agy, as Codex refuses a plugin: agy has
+  no way to turn a skill or plugin off for one session, so it would have
+  started with them on.
 - agy's transcript is not read for usage, and its profile's settings are
   not read for a model; the agents view says its quota is not read.
 - The CI runner installs `xdg-dbus-proxy`, so `test/e2e-agy.test.ts` runs
