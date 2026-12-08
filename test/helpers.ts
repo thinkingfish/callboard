@@ -1054,6 +1054,8 @@ export interface PrState {
   baseRef?: string;
   /** A run of the CI check on the head, its jobs among the head's checks: what each job's notice says it checked, and how each ended. */
   ci?: FakeCiRun;
+  /** Comments besides the developer's own and a [bot]-suffixed bot's: each author's login, its type as GitHub's GraphQL gives it (User when left out), and when it commented. */
+  comments?: { login: string; type?: 'User' | 'Bot'; at: string }[];
 }
 
 /** A GitHub Actions run of the CI check, as fake gh gives it: its jobs, and their notice (src/core/ci.ts). */
@@ -1150,7 +1152,10 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
         ...(s.headRef ? { headRefName: s.headRef } : {}),
         ...(s.baseRef ? { baseRefName: s.baseRef } : {}),
         ...(s.headRepo ? { headRepositoryOwner: { login: s.headRepo.split('/')[0] }, headRepository: { name: s.headRepo.split('/')[1] } } : {}),
-        comments: [{ author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' }],
+        comments: [
+          { author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' },
+          ...(s.comments ?? []).map((c) => ({ author: { login: c.login, ...(c.type ? { __typename: c.type } : {}) }, body: 'a comment', createdAt: c.at })),
+        ],
       }));
     },
     fail(msg) {

@@ -73,12 +73,56 @@ export interface UnsettledCheck {
   result: string;
 }
 
-function isBot(login: string): boolean {
-  return /\[bot\]$/i.test(login) || login === 'github-actions' || login === 'dependabot';
+/**
+ * The authors of a poll's reviews and comments, with when each wrote. gh pr
+ * view gives each author's login only, and gives a GitHub App's as GraphQL
+ * does, without the [bot] suffix REST adds (cloudflare-workers-and-pages),
+ * so only the author's type says it is a bot (botAuthors).
+ */
+function authorsOf(r: Record<string, unknown>): { login: string; at: string }[] {
+  const items = [...(Array.isArray(r['latestReviews']) ? r['latestReviews'] : []), ...(Array.isArray(r['comments']) ? r['comments'] : [])] as Record<string, unknown>[];
+  return items.map((p) => ({ login: String((p['author'] as { login?: string } | undefined)?.login ?? ''), at: String(p['submittedAt'] ?? p['createdAt'] ?? '') }));
 }
 
-/** What a gh pr view --json poll says, in the terms Callboard acts on. */
-export function readPoll(json: string, viewer: string | null): Polled {
+/** A login whose spelling says it is a bot's: REST's [bot] suffix, which no person's login can carry. */
+const botByName = (login: string) => /\[bot\]$/i.test(login);
+
+/**
+ * The logins of a poll's review and comment authors that may be people:
+ * neither the developer's own nor spelled as a bot's. Their type, which gh
+ * pr view does not give, decides (botAuthors); none means no lookup.
+ */
+export function unsureAuthors(json: string, viewer: string | null): string[] {
+  const r = JSON.parse(json) as Record<string, unknown>;
+  return [...new Set(authorsOf(r).map((a) => a.login).filter((l) => l && l !== viewer && !botByName(l)))];
+}
+
+const AUTHOR_TYPES = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){'
+  + 'comments(last:100){nodes{author{__typename login}}} latestReviews(last:100){nodes{author{__typename login}}}}}}';
+
+/** The logins a gh api graphql answer for AUTHOR_TYPES gives as a Bot's (a GitHub App's), its comments' and reviews' alike. */
+export function readBotAuthors(json: string): Set<string> {
+  const pr = (JSON.parse(json) as { data?: { repository?: { pullRequest?: Record<string, { nodes?: { author?: { __typename?: string; login?: string } | null }[] } | undefined> } } }).data?.repository?.pullRequest;
+  if (!pr) throw new Error('gh api graphql gave no pull request for its authors');
+  const bots = new Set<string>();
+  for (const list of [pr['comments'], pr['latestReviews']]) {
+    for (const n of list?.nodes ?? []) if (n.author?.__typename === 'Bot' && n.author.login) bots.add(n.author.login);
+  }
+  return bots;
+}
+
+/** Which of a PR's comment and review authors are bots, by their type: a second gh call, made only when a poll has an author that may be a person. */
+function botAuthors(repo: string, number: number): Set<string> {
+  const [owner, name] = repo.split('/');
+  try {
+    return readBotAuthors(gh(['api', 'graphql', '-f', `query=${AUTHOR_TYPES}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`]));
+  } catch (e) {
+    throw new Error(`reading its comment authors' types: ${(e as Error).message}`);
+  }
+}
+
+/** What a gh pr view --json poll says, in the terms Callboard acts on; bots are the logins botAuthors found a bot's. */
+export function readPoll(json: string, viewer: string | null, bots: ReadonlySet<string> = new Set()): Polled {
   const r = JSON.parse(json) as Record<string, unknown>;
   const rollup = Array.isArray(r['statusCheckRollup']) ? (r['statusCheckRollup'] as Record<string, unknown>[]) : [];
   const failing: FailingCheck[] = [];
@@ -113,12 +157,9 @@ export function readPoll(json: string, viewer: string | null): Polled {
       jobs.push({ id: job[2]!, run: job[1]!, name, workflow, result, startedAt: (x['startedAt'] as string | null) || null, completedAt: result === 'running' ? null : (x['completedAt'] as string | null) || null });
     }
   }
-  const people = [...(Array.isArray(r['latestReviews']) ? r['latestReviews'] : []), ...(Array.isArray(r['comments']) ? r['comments'] : [])] as Record<string, unknown>[];
   let humanAt: string | null = null;
-  for (const p of people) {
-    const login = String((p['author'] as { login?: string } | undefined)?.login ?? '');
-    if (!login || isBot(login) || login === viewer) continue;
-    const at = String(p['submittedAt'] ?? p['createdAt'] ?? '');
+  for (const { login, at } of authorsOf(r)) {
+    if (!login || botByName(login) || bots.has(login) || login === viewer) continue;
     if (at && (!humanAt || at > humanAt)) humanAt = at;
   }
   const mc = r['mergeCommit'] as { oid?: string } | null | undefined;
@@ -215,14 +256,16 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
   const interval = prInterval(c.db);
   let polled: Polled;
   try {
-    polled = readPoll(gh(['pr', 'view', row.url, '--json', FIELDS]), viewerLogin(c.db));
+    const json = gh(['pr', 'view', row.url, '--json', FIELDS]);
+    const viewer = viewerLogin(c.db);
+    polled = readPoll(json, viewer, unsureAuthors(json, viewer).length ? botAuthors(row.repo, row.number) : new Set());
   } catch (e) {
     const msg = (e as Error).message;
     const failures = row.failures + 1;
     const backoff = Math.min(Math.max(interval, 1) * 2 ** (failures - 1), MAX_BACKOFF_S);
     // Reported once: a repeat of the same failure only pushes the next poll back.
     if (row.error !== msg) {
-      logEvent(c.db, 'pr-watch-failed', `PR #${row.number}: gh pr view failed: ${msg}; trying again in ${Math.round(backoff)}s, then less often`, { task: row.task_id });
+      logEvent(c.db, 'pr-watch-failed', `PR #${row.number}: gh failed: ${msg}; trying again in ${Math.round(backoff)}s, then less often`, { task: row.task_id });
       c.out(`PR #${row.number} of ${row.task_id}: gh failed: ${msg}`);
     }
     run(c.db, 'UPDATE prs SET failures = ?, error = ?, error_at = CASE WHEN error IS ? THEN error_at ELSE ? END, due_at = ?, pushed_oid = ? WHERE task_id = ?',

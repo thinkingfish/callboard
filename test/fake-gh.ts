@@ -3,6 +3,9 @@
 //   visibility       PUBLIC (default), PRIVATE, or INTERNAL, for gh repo view;
 //                    visibility-<owner>-<repo>, when present, for that repository
 //   pr-<n>.json      the answer to gh pr view <url ending in /pull/<n>>; a
+//                    comment's or review's author may carry __typename (User, or Bot for a
+//                    GitHub App), which gh pr view leaves out, as gh does, and gh api graphql
+//                    gives (User when the file says none); a
 //                    headRefOid (or baseRefOid) starting with @ is resolved with git rev-parse
 //                    in FAKE_GH_REPO, so it can name a branch ("@refs/remotes/origin/feat/x");
 //                    _failingOn, if set, makes failing checks fail on that head only;
@@ -33,6 +36,8 @@
 // text to stderr), or <sha> is not the PR's head, as GitHub refuses it.
 // gh api repos/<o>/<r>/check-runs/<id>/annotations answers annotations-<id>.json,
 // or [] when there is none, as for a job that wrote no annotation.
+// gh api graphql -f query=... -f owner=<o> -f name=<r> -F number=<n> answers the
+// pull request's comment and review authors with their type, from pr-<n>.json.
 // gh api repos/<o>/<r>/git/ref/heads/<branch> answers the branch's head in the
 // repository standing in for GitHub: the path in the file github, when present,
 // else where FAKE_GH_REPO's origin pushes (its first push URL).
@@ -79,6 +84,16 @@ if (a === 'repo' && b === 'view') {
   failIf('fail-annotations');
   const file = join(dir, `annotations-${/check-runs\/(\d+)\//.exec(b!)![1]}.json`);
   process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '[]\n');
+} else if (a === 'api' && b === 'graphql') {
+  const field = (k: string) => args.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
+  const file = join(dir, `pr-${field('number')}.json`);
+  if (!existsSync(file)) {
+    process.stderr.write('gh: Could not resolve to a PullRequest\n');
+    process.exit(1);
+  }
+  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  const nodes = (k: string) => ({ nodes: ((pr[k] ?? []) as { author?: { login: string; __typename?: string } }[]).map((x) => ({ author: x.author ? { __typename: x.author.__typename ?? 'User', login: x.author.login } : null })) });
+  process.stdout.write(`${JSON.stringify({ data: { repository: { pullRequest: { comments: nodes('comments'), latestReviews: nodes('latestReviews') } } } })}\n`);
 } else if (a === 'pr' && b === 'view') {
   const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
   const file = join(dir, `pr-${n}.json`);
@@ -107,6 +122,10 @@ if (a === 'repo' && b === 'view') {
   delete pr['_failingOn'];
   if (typeof on === 'string' && on !== pr['headRefOid'] && Array.isArray(pr['statusCheckRollup'])) {
     for (const c of pr['statusCheckRollup'] as Record<string, unknown>[]) if (c['conclusion'] === 'FAILURE') c['conclusion'] = 'SUCCESS';
+  }
+  // gh gives each comment's and review's author by login only.
+  for (const k of ['comments', 'latestReviews']) {
+    for (const x of (pr[k] ?? []) as { author?: Record<string, unknown> }[]) if (x.author) delete x.author['__typename'];
   }
   process.stdout.write(`${JSON.stringify(pr)}\n`);
 } else if (a === 'pr' && b === 'list') {

@@ -1,0 +1,101 @@
+---
+status: open
+opened: 2026-12-08
+updated: 2026-12-08
+---
+
+# Treat a GitHub App's PR comment as a bot's
+
+The PR watch now decides whether a comment's or review's author is a bot
+from the author's type, which it reads with a GraphQL query, and no
+longer from the spelling of its login. A GitHub App's comment, such as a
+deploy preview's, no longer raises a `[pr-review]` item. Callboard task
+`callboard.147`, the developer's idea I239. Single-PR lifecycle on the
+branch `app-comment-bot`.
+
+## Goal
+
+On 2026-12-07, the only comment on callboard.cc PR #7 (task
+callboard.141) was Cloudflare's deploy App. Attention still raised
+"PR #7: a person reviewed or commented". `isBot` in `src/prwatch.ts`
+counted a login as a bot only when it ended in `[bot]` or was
+`github-actions` or `dependabot`. `gh pr view --json comments` gives an
+App's login without the suffix.
+
+Goal: an App's comment or review is no review activity. A person's
+comment still is.
+
+## Decision Criteria
+
+Written after the cause was known, before the fix:
+
+1. A poll whose only comment is an App's, with its login as gh gives it,
+   sets no `review_at` and raises no `[pr-review]` item.
+2. A person's comment on the same PR still raises one, dated by that
+   comment.
+3. A poll with no author that may be a person makes no extra gh call.
+
+## Scope
+
+- `src/prwatch.ts`: which authors to look up, the GraphQL query, and
+  `readPoll`'s skip.
+- `test/fake-gh.ts` and `test/helpers.ts`: authors with a type, and the
+  GraphQL answer.
+- Out of scope: the PR's own author, and `gh pr list`'s author
+  searches, which never decide review activity.
+
+## Evidence
+
+What gh 2.98.0 gives for callboard.cc PR #7 (measured 2026-12-08):
+
+- `gh pr view 7 --json comments,latestReviews,reviews` gives the
+  comment's author as `{"login": "cloudflare-workers-and-pages"}`, with
+  no type and no `[bot]`. `authorAssociation` is `NONE`, which a person
+  outside the repository also has, so it does not decide.
+- `gh api graphql` with `comments { nodes { author { __typename login } } }`
+  gives `{"__typename": "Bot", "login": "cloudflare-workers-and-pages"}`.
+
+So the type exists only through GraphQL (or REST's `user.type`). A
+person's login cannot contain `[` or `]`, so a `[bot]` suffix still
+settles it without a lookup.
+
+## Design and Implementation
+
+- `unsureAuthors(json, viewer)` lists the logins of a poll's reviews
+  and comments that may be people: neither the developer's own nor
+  ending in `[bot]`.
+- When it lists any, `pollOne` makes one more call, `gh api graphql`,
+  for the PR's last 100 comments' and latest reviews' authors with their
+  `__typename`. `readBotAuthors` keeps the logins whose type is `Bot`,
+  and `readPoll` skips them, as it skips the developer's own.
+- The name list (`github-actions`, `dependabot`) is gone: gh gives both
+  without `[bot]` too, and the type now settles them.
+- A failed lookup fails the poll, which backs off and reports once, as a
+  failed `gh pr view` does. The log line now says `gh failed`, not
+  `gh pr view failed`, since either call can fail. The alternative,
+  counting unknown authors as people, would raise an item that stays
+  until the developer marks it seen.
+- Alternatives not taken. Moving the whole poll to one GraphQL query
+  would rewrite `readPoll`'s input for the checks rollup too. Querying
+  the types on every poll would double the calls for PRs with no
+  comments, which are most of them.
+- Limits. The lookup reads the last 100 comments: an App comment older
+  than that still reads as a person's. An App and a person with the
+  same login (an App's slug can equal a user's login) on one PR would
+  both read as the bot.
+- The fake gh keeps an author's `__typename` in `pr-<n>.json`, strips
+  it from `gh pr view`'s answer as gh does, and answers the GraphQL
+  query with it (`User` when the file gives none).
+
+## Outcome
+
+Open. Criteria 1 and 2: `test/cli-prwatch.test.ts` ("a GitHub App's
+comment ..."), which failed before the fix with `review_at` set to the
+App's comment time. Criterion 3: the closed-PR test in the same file,
+whose comments are only the developer's own and a `[bot]` login, asserts
+no `api graphql` call.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development` — the failing CLI test first.
+- `engineering-journal` — this entry.

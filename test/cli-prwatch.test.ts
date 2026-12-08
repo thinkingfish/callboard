@@ -35,6 +35,26 @@ test('a PR closed without merging goes to the developer only; a failing gh is sh
   assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /pr-closed/);
   assert.equal(rows(e, `SELECT 1 FROM handoffs WHERE kind IN ${FOLLOW_UPS}`).length, 0, 'the author is told nothing');
   assert.match(e.cb('status'), /PR\s+PR #5 closed without merging/);
+  assert.ok(!gh.calls().some((c) => c.startsWith('api graphql')), "the developer's own comment and a [bot] login need no lookup of their type");
   e.cb('pr', 'seen', task);
   assert.doesNotMatch(e.cb('attention'), /pr-closed/);
+});
+
+test("a GitHub App's comment, its login without [bot], is a bot's and raises no [pr-review]; a person's comment still raises one", async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'pr-poll', '60');
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  // gh pr view gives an App's login as GraphQL does, without the [bot] REST adds: only its type says it is a bot.
+  const app = { login: 'cloudflare-workers-and-pages', type: 'Bot' as const, at: '2026-11-29T12:00:00Z' };
+  gh.pr(5, { head: e.git('rev-parse', 'main'), comments: [app] });
+  await e.tickUntil('the first poll', () => rows(e, 'SELECT 1 FROM prs WHERE polled_at IS NOT NULL').length === 1);
+  assert.equal(rows<{ review_at: string | null }>(e, 'SELECT review_at FROM prs')[0]!.review_at, null, "an App's comment is no review activity");
+  assert.doesNotMatch(e.cb('attention', '--workspace', 'acme'), /pr-review/);
+
+  gh.pr(5, { head: e.git('rev-parse', 'main'), comments: [app, { login: 'maint', at: '2026-11-29T13:00:00Z' }] });
+  advance(e, 61_000);
+  await e.tickUntil('the [pr-review] item', () => /\[pr-review\]/.test(e.cb('attention', '--workspace', 'acme')));
+  assert.equal(rows<{ review_at: string | null }>(e, 'SELECT review_at FROM prs')[0]!.review_at, '2026-11-29T13:00:00Z', "the person's comment, not the App's");
 });
