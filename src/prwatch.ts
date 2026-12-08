@@ -270,9 +270,9 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
   }
   const at = now();
   const ci = ciOf(row.repo, polled.jobs, known);
-  // How its author fixes a conflict, read once each time the PR begins to conflict: the settings rarely change.
+  // How its author fixes a conflict, read once each time the PR begins to conflict, or is retargeted while it conflicts: the settings rarely change.
   const conflicting = polled.mergeable === 'CONFLICTING';
-  const linear = conflicting && row.mergeable !== 'CONFLICTING' ? linearHistory(row.repo, polled.baseRef ?? 'main') : row.linear_history;
+  const linear = conflicting && (row.mergeable !== 'CONFLICTING' || polled.baseRef !== row.base_ref) ? linearHistory(row.repo, polled.baseRef ?? 'main') : row.linear_history;
   const stateAt = polled.state !== row.state ? at : row.state_at;
   // Changes requested counts from when Callboard first saw it, unless a human's review is dated later.
   const requestedAt = polled.reviewDecision === 'CHANGES_REQUESTED' && row.review_decision !== 'CHANGES_REQUESTED' ? at : null;

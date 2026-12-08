@@ -30,7 +30,7 @@ import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
-import { blocks, checkCommit, githubSlug, hitsOf } from './privacy.ts';
+import { baseRefOf, blocks, checkCommit, githubSlug, hitsOf } from './privacy.ts';
 import { placesOf, redact } from './core/privacy.ts';
 import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
@@ -522,18 +522,20 @@ function checkSubmittedCommit(task: TaskRow, d: Record<string, unknown>): { comm
   const short = (sha: string) => sha.slice(0, 7);
   const ancestor = (a: string, b: string) => gitOut(task.repo, ['merge-base', '--is-ancestor', a, b]) !== null;
   const tip = gitOut(task.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}^{commit}`]);
-  const base = gitOut(task.repo, ['rev-parse', '--verify', '--quiet', `${task.base}^{commit}`]);
+  // The base a task's branch starts from: origin's, where the local base is behind it (baseRefOf).
+  const baseRef = baseRefOf(task.repo, task.base);
+  const base = gitOut(task.repo, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`]);
   if (base && ancestor(commit, base)) {
     // A commit already in the base holds none of the branch's changes, unless
     // the branch has none of its own: it is merged, or nothing is committed yet.
     if (tip && !ancestor(tip, base)) {
       const fork = gitOut(task.repo, ['merge-base', base, tip]);
-      const what = commit === fork ? `is the base of ${task.branch}` : `is on ${task.base} and holds none of ${task.branch}'s changes`;
+      const what = commit === fork ? `is the base of ${task.branch}` : `is on ${baseRef} and holds none of ${task.branch}'s changes`;
       throw new Error(`submit for ${task.id}: ${short(commit)}${commit.startsWith(revision) ? '' : ` ("${revision}")`} ${what}; did you mean the branch tip ${short(tip)}?`);
     }
   }
   if (!tip) return { commit, warning: `${short(commit)} was submitted, but branch ${task.branch} does not exist in ${task.repo}` };
-  if (base && ancestor(commit, base)) return { commit, warning: `${short(commit)} is already on ${task.base}; ${task.branch} has no commits beyond ${task.base}` };
+  if (base && ancestor(commit, base)) return { commit, warning: `${short(commit)} is already on ${baseRef}; ${task.branch} has no commits beyond ${baseRef}` };
   if (!ancestor(commit, tip)) return { commit, warning: `${short(commit)} is not on ${task.branch} (tip ${short(tip)})` };
   return { commit, warning: null };
 }
@@ -1115,7 +1117,7 @@ function assigned(p: ParticipantRow | undefined, parts: ParticipantRow[]): Assig
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), scheduled: scheduledCtx(db, t.id), bridge: bridgeVersion(t.repo) };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, baseRef: baseRefOf(t.repo, t.base), brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), scheduled: scheduledCtx(db, t.id), bridge: bridgeVersion(t.repo) };
 }
 
 /**
@@ -1572,10 +1574,12 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
         createFollowUp(c, task, k, 'checks', author, n, pr.head_oid, (id) => P.checksPrompt(t, { id, number: pr.number, url: pr.url, repo: pr.repo, head: pr.head_oid!, failing }));
       }
       if (pr.mergeable === 'CONFLICTING') {
-        const k = `rebase:${pr.head_oid}`;
+        // The PR's base as polled: it may have been retargeted from the task's. A retarget is told again, at the same head.
+        const base = pr.base_ref ?? task.base;
+        const k = `rebase:${pr.head_oid}${base === task.base ? '' : `:${base}`}`;
         current.add(k);
         // Kind rebase, as before merging the base in became the fix: the key and the kind stay, so a conflict already told is not told again.
-        createFollowUp(c, task, k, 'rebase', author, n, pr.head_oid, (id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history }));
+        createFollowUp(c, task, k, 'rebase', author, n, pr.head_oid, (id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history, base }));
       }
     }
     return current;

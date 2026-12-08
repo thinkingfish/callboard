@@ -549,11 +549,14 @@ a lane is still the namespace a workspace's sessions run in.
   commits origin lacks, or origin has no such branch) from the local base.
   A failed fetch is said, and origin's base as last fetched stands in. The
   local base branch is never moved, and the branch is made from the commit,
-  so it tracks nothing. `callboard plan` says where the branch would start,
+  so it tracks nothing. The fetch passes `--refmap=`, so origin's fetch
+  mapping cannot write a local branch. `callboard plan` says where the branch would start,
   as origin was last fetched, and the start line where it started. Scope
   and the docs behavior-change check measure a change from the newer of
   its merge bases with the base and with origin's base, as the privacy
-  scan does, so what origin merged since is not the branch's change.
+  scan does, so what origin merged since is not the branch's change. The
+  review request, the bridge's rounds (`--base`), and submit's base-commit
+  refusal use the same ref the branch started from (`baseRefOf`).
 - **Reviewer worktree.** The reviewer gets a detached worktree at
   `<repo>/.callboard-worktrees/<branch>-reviewer`. Prompts tell it to
   check out the revision under review and to pass `--branch`.
@@ -2331,7 +2334,8 @@ polled; a closed one is polled every 10 minutes.
   to `callboard close <task>`. Callboard does not close by itself. Every
   other open task PR in the repository is polled at once.
 - **Conflicts.** When the PR reports `CONFLICTING` and its head is the
-  converged commit, the author is told to merge `origin/<base>` into the
+  converged commit, the author is told to merge `origin/<base>` (the PR's
+  base as polled, which a retarget may have changed) into the
   branch in one merge commit, rerun the checks, and submit it as a normal
   revision, with a note that points the reviewer at
   `git show --remerge-diff HEAD` (`rebase:<head>`, a key from before

@@ -32,7 +32,17 @@ export interface TaskCtx {
   scheduled?: ScheduledCtx | null;
   /** The review bridge's format in the task's repository; from 4 a reviewer round names the commit it reviewed (--commit). Absent, taken for an older one. */
   bridge?: number;
+  /**
+   * The ref the task's change is measured from: origin/<base> where the local
+   * base is behind origin's or missing, as the branch started (src/privacy.ts
+   * baseRefOf). The review steps name it, and every review round passes it to
+   * the bridge (--base). Absent: the base as named, and no --base.
+   */
+  baseRef?: string;
 }
+
+/** The bridge's --base for a review round, before its -F, where the task measures from a ref of its own. */
+const bridgeBase = (t: TaskCtx) => (t.baseRef ? ` --base ${t.baseRef}` : '');
 
 /** The scheduled run's section, with the blank line before it, or ''. */
 const scheduledPart = (t: TaskCtx) => (t.scheduled ? `\n${scheduledSection(t.scheduled, t.taskId)}\n` : '');
@@ -357,7 +367,7 @@ function reviewerSteps(t: TaskCtx, p: PartCtx, commit: string): string {
   return (
     REVIEWER_CHECK +
     `Write exactly one round:\n` +
-    `  git review-note --as ${p.agentName} --role reviewer --branch ${t.branch}${named} --verdict converged|findings -F <file>\n` +
+    `  git review-note --as ${p.agentName} --role reviewer --branch ${t.branch}${named} --verdict converged|findings${bridgeBase(t)} -F <file>\n` +
     `Use --verdict converged only when the round has no findings and no open questions; otherwise use --verdict findings.\n` +
     `If the branch moves while you review, sign your round as usual: Callboard then sends you the newer commits to review, so there is nothing to ask the developer.\n` +
     `Questions for the author go in the round under Open questions. ` +
@@ -377,7 +387,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
     reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
-    `2. Review the changes since the merge base with ${t.base}, following the review-exchange skill.\n` +
+    `2. Review the changes since the merge base with ${t.baseRef ?? t.base}, following the review-exchange skill.\n` +
     `3. ${reviewerSteps(t, p, a.commit)}`
   );
 }
@@ -434,7 +444,7 @@ export function findingsPrompt(
     `1. Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
     `2. Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.\n` +
     `3. Commit your fixes, run the check your repository asks of an author round, then sign one round:\n` +
-    `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round} -F <file>\n` +
+    `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round}${bridgeBase(t)} -F <file>\n` +
     `Signing the round returns the work to the same reviewer.\n` +
     SIGNALS(t)
   );
@@ -558,7 +568,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
       `The name is in (it is not shown here):\n${(a.places ?? []).map((p) => `  - ${p}`).join('\n')}\n` +
       `\nNext:\n` +
       `1. Remove it from those commits, not only from the latest files: a push publishes every commit. Rewrite those commits and reword those messages ` +
-      `(git commit --amend for the latest commit; for older ones, git reset --soft ${t.base} and commit again, or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, ` +
+      `(git commit --amend for the latest commit; for older ones, git reset --soft ${t.baseRef ?? t.base} and commit again, or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, ` +
       `since an interactive editor will not work here).\n` +
       `2. Run ${PRIVATE_CHECK(t)} until it finds nothing.\n` +
       `3. Submit the result for review: callboard submit --task ${t.taskId} --revision HEAD\n` +
@@ -696,25 +706,27 @@ export function checksPrompt(
  * the rebased branch then needs a force push that Callboard leaves to the
  * developer.
  */
-export function conflictPrompt(t: TaskCtx, a: { id: number; number: number; url: string; old: string; linear: string | null }): string {
+export function conflictPrompt(t: TaskCtx, a: { id: number; number: number; url: string; old: string; linear: string | null; base?: string }): string {
+  // The PR's base as polled, which a retarget may have moved off the task's.
+  const base = a.base ?? t.base;
   const head =
     `${handoffNonce(a.id)}\n` +
-    `PR #${a.number} (${a.url}) now conflicts with ${t.base}: changes merged into ${t.base} after your last push. The PR's head is ${a.old}.\n`;
+    `PR #${a.number} (${a.url}) now conflicts with ${base}: changes merged into ${base} after your last push. The PR's head is ${a.old}.\n`;
   if (!a.linear) {
     return (
       head +
       `\nNext:\n` +
-      `1. git fetch origin, then git merge origin/${t.base}, and resolve the conflicts in that one merge commit. Do not rebase: the branch is pushed, and Callboard never force-pushes.\n` +
+      `1. git fetch origin, then git merge origin/${base}, and resolve the conflicts in that one merge commit. Do not rebase: the branch is pushed, and Callboard never force-pushes.\n` +
       `2. Rerun the repository's checks.\n` +
-      `3. Submit the merged branch for review: callboard submit --task ${t.taskId} --revision HEAD --note "Merges origin/${t.base} to resolve PR #${a.number}'s conflicts; the resolution: git show --remerge-diff HEAD"\n` +
+      `3. Submit the merged branch for review: callboard submit --task ${t.taskId} --revision HEAD --note "Merges origin/${base} to resolve PR #${a.number}'s conflicts; the resolution: git show --remerge-diff HEAD"\n` +
       `Then stop. When the review converges, Callboard pushes it to the PR, as it does every converged revision. Do not push it yourself.`
     );
   }
   return (
     head +
-    `Rebase rather than merge: the repository keeps ${t.base}'s history linear (${a.linear}), so a merge commit could not land.\n` +
+    `Rebase rather than merge: the repository keeps ${base}'s history linear (${a.linear}), so a merge commit could not land.\n` +
     `\nNext:\n` +
-    `1. git fetch origin, then git rebase origin/${t.base}, and resolve the conflicts.\n` +
+    `1. git fetch origin, then git rebase origin/${base}, and resolve the conflicts.\n` +
     `2. Rerun the repository's checks.\n` +
     `3. Submit the rebased branch with its old head, so the reviewer can compare the two: callboard submit --task ${t.taskId} --revision HEAD --rebase-of ${a.old}\n` +
     `Then stop. When the review converges, the rebased branch needs a force push, which Callboard never makes: it asks the developer to push it. Do not push it yourself.`

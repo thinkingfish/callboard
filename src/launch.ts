@@ -205,7 +205,8 @@ export function branchStart(repo: string, base: string, o: { fetch: boolean }): 
   let fetchNote = '';
   if (o.fetch && origin && isRefName(repo, base)) {
     try {
-      execFileSync('git', ['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], {
+      // --refmap= keeps origin's configured fetch mapping out: only the ref named here is written, never a local branch it maps to.
+      execFileSync('git', ['fetch', '--quiet', '--no-tags', '--refmap=', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], {
         cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: FETCH_TIMEOUT_MS,
         // Never a prompt for credentials: a start may run in the watcher, with nobody to answer it.
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },

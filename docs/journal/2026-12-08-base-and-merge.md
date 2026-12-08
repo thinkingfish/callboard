@@ -96,6 +96,26 @@ the reason in `prs.linear_history`:
 
 Anything gh cannot read counts as no requirement: merging is the default.
 
+**Review round 1.** Four findings, all fixed with a test that failed first:
+
+1. The start's fetch also applied origin's configured fetch mapping, so a
+   mapping such as `+refs/heads/main:refs/heads/main` moved the local base.
+   It now passes `--refmap=`, so only `refs/remotes/origin/<base>` is
+   written.
+2. The review steps and the bridge's rounds still measured from the local
+   base, which may be stale or missing. `baseRefOf` (`src/privacy.ts`) gives
+   the ref the branch started from, by the same rule as `branchStart`.
+   `TaskCtx.baseRef` carries it, the review request names it, and every
+   reviewer and author round passes it to the bridge as `--base`.
+3. Submit checked a commit only against the local base, so it accepted a
+   commit of origin's base as the task's work. It now checks against
+   `baseRefOf`.
+4. The conflict prompt named the task's base even after the PR was
+   retargeted. It now names the PR's base as polled. The watcher reads the
+   linear-history rule again when the base changes while the PR still
+   conflicts, and the follow-up's key carries the base when it differs from
+   the task's.
+
 ## Outcome
 
 Open: under review.

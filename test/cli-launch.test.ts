@@ -115,3 +115,25 @@ test('a new branch starts from the local base when origin cannot be fetched, or 
   assert.match(out, new RegExp(`branch feat/demo started from main at ${localMain.slice(0, 10)}; Callboard could not fetch origin \\([^)]*\\); main has commits origin/main lacks, so the branch starts from main`));
   assert.equal(e.git('rev-parse', 'feat/demo'), localMain);
 });
+
+test('the start\'s fetch writes origin\'s ref only, whatever fetch mapping origin has: a local base mapped from origin is not moved (review round 1, finding 1)', (t) => {
+  const e = setup(t);
+  failingTmux(e);
+  const origin = join(e.dir, 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', e.repo, origin], { stdio: 'ignore' });
+  e.git('remote', 'add', 'origin', origin);
+  // origin's main moves on; the local main has a commit of its own; and origin's fetch mapping would force it onto the local main.
+  const other = join(e.dir, 'other');
+  execFileSync('git', ['clone', '-q', origin, other], { stdio: 'ignore' });
+  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'merged'], { cwd: other, stdio: 'ignore' });
+  execFileSync('git', ['push', '-q', 'origin', 'HEAD:main'], { cwd: other, stdio: 'ignore' });
+  e.git('commit', '-q', '--allow-empty', '-m', 'local only');
+  const localMain = e.git('rev-parse', 'main');
+  e.git('checkout', '-q', '--detach');
+  e.git('config', '--add', 'remote.origin.fetch', '+refs/heads/main:refs/heads/main');
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
+  e.cbRaw({}, 'start', task, '--force');
+  assert.equal(e.git('rev-parse', 'main'), localMain, 'the local main keeps its own commit');
+  assert.equal(e.git('rev-parse', 'origin/main'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: other, encoding: 'utf8' }).trim(), 'origin/main was fetched');
+});

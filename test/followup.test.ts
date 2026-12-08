@@ -130,6 +130,11 @@ test('a conflicting PR is fixed by merging its base, pushed by Callboard as any 
   assert.match(merge, /3\. Submit the merged branch for review: callboard submit --task cb\.27 --revision HEAD --note "Merges origin\/main to resolve PR #3's conflicts; the resolution: git show --remerge-diff HEAD"\n/);
   assert.match(merge, /When the review converges, Callboard pushes it to the PR, as it does every converged revision\. Do not push it yourself\./);
   assert.doesNotMatch(merge, /rebase-of|force push/);
+  // A PR retargeted to another branch than the task's base: the instructions name the PR's base as polled.
+  const retargeted = conflictPrompt(t, { id: 4, number: 3, url: 'u', old: 'abc', linear: null, base: 'release' });
+  assert.match(retargeted, /now conflicts with release: changes merged into release after your last push/);
+  assert.match(retargeted, /git merge origin\/release/);
+  assert.doesNotMatch(retargeted, /origin\/main/);
   const rebase = conflictPrompt(t, { id: 4, number: 3, url: 'u', old: 'abc', linear: 'its rules for main require linear history' });
   assert.match(rebase, /Rebase rather than merge: the repository keeps main's history linear \(its rules for main require linear history\), so a merge commit could not land\./);
   assert.match(rebase, /git rebase origin\/main/);

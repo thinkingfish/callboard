@@ -207,3 +207,38 @@ test('a branch named like an Object.prototype member gets its own round count', 
   assert.deepEqual(rejected(e), []);
   assert.deepEqual(before(), [['demo.2', 0], ['demo.3', 2]]);
 });
+
+test('with the local base behind origin\'s, a commit of origin\'s base is refused as the base, and a branch merged on origin keeps its note (review round 1, finding 3)', (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', {});
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('assign', task, '--role', 'author', '--agent', 'claude-author', '--harness', 'fake', '--profile', prof);
+  // origin's main is a commit ahead of the local main, which stays behind; the branch starts from origin's, as a start makes it.
+  const origin = join(e.dir, 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', e.repo, origin], { stdio: 'ignore' });
+  e.git('remote', 'add', 'origin', origin);
+  e.git('commit', '-q', '--allow-empty', '-m', 'merged on origin');
+  e.git('push', '-q', 'origin', 'main');
+  e.git('fetch', '-q', 'origin');
+  e.git('reset', '-q', '--hard', 'HEAD~1');
+  const fork = e.git('rev-parse', 'origin/main');
+  e.git('checkout', '-qb', 'feat/demo', 'origin/main');
+  e.git('commit', '-q', '--allow-empty', '-m', 'work');
+  const tip = e.git('rev-parse', 'HEAD');
+  e.git('checkout', '-q', 'main');
+  e.cb('submit', '--task', task, '--revision', fork, '--as', 'claude-author');
+  e.cb('tick');
+  assert.deepEqual(rejected(e), [`submit for ${task}: ${fork.slice(0, 7)} is the base of feat/demo; did you mean the branch tip ${tip.slice(0, 7)}?`]);
+  assert.equal(subs(e).length, 0);
+
+  // The branch merged on origin, which the local main has not seen: submitted, with the note.
+  const merged = join(e.dir, 'merged');
+  execFileSync('git', ['clone', '-q', origin, merged], { stdio: 'ignore' });
+  execFileSync('git', ['fetch', '-q', e.repo, 'feat/demo'], { cwd: merged, stdio: 'ignore' });
+  execFileSync('git', ['merge', '-q', '--ff-only', 'FETCH_HEAD'], { cwd: merged, stdio: 'ignore' });
+  execFileSync('git', ['push', '-q', 'origin', 'main'], { cwd: merged, stdio: 'ignore' });
+  e.git('fetch', '-q', 'origin');
+  e.cb('submit', '--task', task, '--revision', 'feat/demo', '--as', 'claude-author');
+  e.cb('tick');
+  assert.deepEqual(subs(e), [{ revision: 'feat/demo', commit_sha: tip, warning: `${tip.slice(0, 7)} is already on origin/main; feat/demo has no commits beyond origin/main` }]);
+});

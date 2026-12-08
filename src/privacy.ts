@@ -71,6 +71,21 @@ function git(repo: string, args: string[]): string | null {
 }
 
 /**
+ * The ref a task's change is measured from, as a branch from its base starts
+ * (src/launch.ts branchStart): origin/<base> when origin has the base and the
+ * local base is behind it, the same, or missing; else the base as named. The
+ * review request and the bridge's rounds name it, and submit checks a commit
+ * against it.
+ */
+export function baseRefOf(repo: string, base: string): string {
+  const sha = (ref: string) => git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])?.trim() || null;
+  const remote = sha(`refs/remotes/origin/${base}`);
+  if (!remote) return base;
+  const local = sha(`refs/heads/${base}`);
+  return !local || local === remote || git(repo, ['merge-base', '--is-ancestor', local, remote]) !== null ? `origin/${base}` : base;
+}
+
+/**
  * Where the branch at `commit` forked from its base: the newer of its merge
  * bases with origin/<base> and <base>, so a stale local base adds nothing.
  */
