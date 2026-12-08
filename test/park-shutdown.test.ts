@@ -49,6 +49,8 @@ function pair(t: { after: (fn: () => void) => void }, sessions: Record<string, '
       return s ? { launchId: Number(ref.slice(1)), alive: s !== 'dead', exitStatus: s === 'dead' ? 0 : null, screen: '', rawScreen: '', tag: 't' } : null;
     },
     status: (ref: string) => adapter.inspect(ref),
+    // This tmux always answers: a session it does not list is absent.
+    absent: (ref: string) => !sessions[ref],
     settledIdle: (ref: string) => {
       const info = adapter.inspect(ref);
       // A draft's reason is the real adapter's, which quotes the start of it.
