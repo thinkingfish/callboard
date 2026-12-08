@@ -70,9 +70,9 @@ test('task add without --branch names a new branch from the title, or the task I
   e.cb('task', 'add', 'demo', '--branch', 'adds-the-form', '--title', 'Continues the form');
   e.cb('template', 'set', 'fakepair', '--author', 'fake', '--reviewer', 'fake');
   assert.match(e.cb('plan', 'demo.9', '--template', 'fakepair'), /Branch adds-the-form in .*: exists here, so the session continues it/);
-  assert.match(e.cb('plan', 'demo.1', '--template', 'fakepair'), /Branch mentions-journal-entries in .*: new, made from main when the session starts/);
+  assert.match(e.cb('plan', 'demo.1', '--template', 'fakepair'), /Branch mentions-journal-entries in .*: new: starts from origin\/main at [0-9a-f]{10}, as origin was last fetched\. Callboard fetches origin first when it starts\n/);
   e.cb('task', 'add', 'demo', '--branch', 'fixes-the-gate', '--title', 'Continues the gate');
-  assert.match(e.cb('plan', 'demo.10', '--template', 'fakepair'), /Branch fixes-the-gate in .*: exists on origin only\. The session would start a new branch from main; to continue origin's, first run: git -C .* fetch origin fixes-the-gate:fixes-the-gate/);
+  assert.match(e.cb('plan', 'demo.10', '--template', 'fakepair'), /Branch fixes-the-gate in .*: exists on origin only\. The session would start a new branch from origin\/main at [0-9a-f]{10}, as origin was last fetched \(Callboard fetches origin first\); to continue origin's, first run: git -C .* fetch origin fixes-the-gate:fixes-the-gate/);
 });
 
 test('a missing initiative or task is named, with the active initiatives, rather than folded into the usage line', (t) => {

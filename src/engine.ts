@@ -1574,7 +1574,8 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
       if (pr.mergeable === 'CONFLICTING') {
         const k = `rebase:${pr.head_oid}`;
         current.add(k);
-        createFollowUp(c, task, k, 'rebase', author, n, pr.head_oid, (id) => P.rebasePrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid! }));
+        // Kind rebase, as before merging the base in became the fix: the key and the kind stay, so a conflict already told is not told again.
+        createFollowUp(c, task, k, 'rebase', author, n, pr.head_oid, (id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history }));
       }
     }
     return current;

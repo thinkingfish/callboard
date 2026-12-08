@@ -1,0 +1,111 @@
+---
+status: open
+opened: 2026-12-08
+updated: 2026-12-08
+---
+
+# Start task branches from the remote base, and fix conflicts by merging it
+
+## Goal
+
+Two bugs cost a merge round and a catch-up review on most PRs opened after
+main moved (ideas I238 and I106):
+
+- **I238.** `src/launch.ts` made a new task branch with
+  `git worktree add -b <branch> <path> <task.base>`, so the branch started
+  from the local base, which may be far behind origin. Seen on
+  callboard.141 (callboard.cc's local main three merged PRs behind
+  `origin/main`, so PR #7 opened conflicting) and on callboard.138 (PR #123
+  conflicted with two PRs merged since it started).
+- **I106.** When a task's open PR conflicted with its base, Callboard told
+  the author to rebase and submit with `--rebase-of`; the rebased branch
+  then needed a force push that Callboard never makes, so it fell to the
+  developer. Merging the base in resolves the same conflict without
+  rewriting history, and the callboard repository squash-merges, so the
+  merge commit leaves no trace.
+
+## Decision Criteria
+
+Written at the start, from the brief:
+
+1. A repository whose local base is behind origin, started as a task: the
+   new branch contains origin's tip, and the local base has not moved.
+2. A conflicting PR's prompt says merge, and the merged branch is pushed
+   by Callboard without force.
+3. A repository that requires linear history still gets the rebase prompt.
+
+## Scope
+
+In: where a new branch starts, what the plan and the start line say about
+it, the conflict prompt and how Callboard picks merge or rebase. Also the
+two places that measured a change from the local base alone (scope, and
+the docs behavior-change check), since a branch that starts ahead of a
+stale local base would otherwise count origin's merged commits as its own.
+
+Out: the follow-up's kind and key stay `rebase` / `rebase:<head>`, so a
+conflict already told before this change is not told again.
+
+## Evidence
+
+- `src/launch.ts` (before): `git(task.repo, ['worktree', 'add', '-b', task.branch, p.worktree, task.base])`.
+- `src/core/prompts.ts` (before): `rebasePrompt` said
+  `git rebase origin/<base>` and `--rebase-of`, whatever the repository.
+- The callboard repository on GitHub, read with `gh api` on 2026-12-08: no
+  ruleset on main (`[]`), main unprotected, and only squash merges allowed.
+  It gets the merge prompt.
+
+## Design and Implementation
+
+**Where a branch starts** (`branchStart` in `src/launch.ts`). Before it
+makes a new branch, the start fetches
+`+refs/heads/<base>:refs/remotes/origin/<base>` from origin, with
+`GIT_TERMINAL_PROMPT=0` and a 60-second limit. The branch starts from
+origin's tip when the local base is behind it, the same, or missing;
+otherwise (the local base has commits origin lacks, or origin has no such
+branch) from the local base. A failed fetch is said in the start line, and
+origin's base as last fetched stands in. The branch is made from the
+commit, not from `origin/<base>`, so git sets up no tracking. Nothing
+writes `refs/heads/<base>`, and no checkout is touched.
+
+`callboard plan` says where the branch would start, as origin was last
+fetched, with how far behind the local base is; the start line (and the
+event log, `branch-started`) says where it started. A reviewer that starts
+before the branch exists is detached at the same commit.
+
+**Measuring from the right base.** `forkPoint` in `src/privacy.ts` already
+took the newer of the merge bases with `<base>` and `origin/<base>`, so the
+privacy scan, the journal follow-ups, and `hasCommits` were right.
+`scopeFor` (`src/scope.ts`) now passes both refs to `git merge-base`, and
+the docs behavior-change check (`forkPoint` in `src/docs.ts`) calls the
+privacy one. A PR's scope measured from its polled base commit is unchanged.
+
+**The conflict prompt** (`conflictPrompt` in `src/core/prompts.ts`). By
+default the author merges `origin/<base>` in one merge commit, reruns the
+checks, and submits a normal revision with a note pointing the reviewer at
+`git show --remerge-diff HEAD`; the push that follows convergence is the
+ordinary one, which `src/publish.ts` already makes for a commit that
+descends from the PR's head. Rebase stays for a repository that keeps the
+base's history linear. The watcher (`linearHistory` in `src/prwatch.ts`)
+reads that with `gh api` once each time a PR begins to conflict, and keeps
+the reason in `prs.linear_history`:
+
+- a ruleset on the base requires linear history (`rules/branches/<base>`);
+- the base's classic protection does (`branches/<base>/protection`,
+  readable by the repository's admins only; a failure reads as no);
+- the repository merges pull requests only by rebase.
+
+Anything gh cannot read counts as no requirement: merging is the default.
+
+## Outcome
+
+Open: under review.
+
+## Deferred or Reopen Items
+
+None yet.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development` — each fix started from a test that
+  failed for the reason the bug names.
+- `engineering-journal` — this entry.

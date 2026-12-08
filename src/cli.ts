@@ -23,7 +23,7 @@ import { judgePrompts, judgeThread, type HarnessName, HARNESSES } from './adapte
 import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
-  abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot,
+  abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot, branchStart, hasOrigin,
   type Role, type Template, type TemplateRole,
 } from './launch.ts';
 import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
@@ -2972,9 +2972,15 @@ export function main(argv: string[], given: CliIo = {}): void {
       say(`Launch plan for ${task} (no sessions started; run: callboard start ${task})\n`);
       const t = q.task(db, task)!;
       const use = branchUse(t.repo, t.branch);
+      // Where a new branch would start, as origin was last fetched: the start fetches it again (branchStart).
+      const from = (fetched: string) => {
+        const at = branchStart(t.repo, t.base, { fetch: false });
+        if (!at) return `${t.base}, which names no commit here yet`;
+        return `${at.text}${hasOrigin(t.repo) ? fetched : ''}`;
+      };
       say(`Branch ${t.branch} in ${t.repo}: ${use.local ? 'exists here, so the session continues it'
-        : use.remote ? `exists on origin only. The session would start a new branch from ${t.base}; to continue origin's, first run: git -C ${t.repo} fetch origin ${t.branch}:${t.branch}`
-        : `new, made from ${t.base} when the session starts`}\n`);
+        : use.remote ? `exists on origin only. The session would start a new branch from ${from(' (Callboard fetches origin first)')}; to continue origin's, first run: git -C ${t.repo} fetch origin ${t.branch}:${t.branch}`
+        : `new: starts from ${from('. Callboard fetches origin first when it starts')}`}\n`);
       if (parts.some((p) => p.role === 'reviewer') && !bridgeVersion(t.repo)) {
         say(`warning: ${t.repo} has no review bridge, and this plan has a reviewer. Install it (bridge/install.sh), or plan the task with a solo template.\n`);
       }

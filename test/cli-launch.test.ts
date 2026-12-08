@@ -4,7 +4,8 @@
 // e2e-launch.test.ts and e2e-long-briefs.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from '../src/spawn.ts';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { basicInitiative, rows, setup } from './helpers.ts';
 
@@ -43,4 +44,74 @@ test('a launch tmux fails partway is recorded failed with its cause, its half-ma
   assert.match(e.cb('log', task), new RegExp(`briefing \\(\\d+ bytes\\) in ${file.replaceAll('.', '\\.')}`));
   assert.ok(!existsSync(file));
   assert.match(e.cb('log', task), new RegExp(`L${l!.id} author: .*create window failed`));
+});
+
+/** A tmux on PATH that takes new-session and fails the respawn that would start the harness: the worktree is made, no session starts. */
+function failingTmux(e: ReturnType<typeof setup>): void {
+  const bin = join(e.dir, 'tmux-bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'tmux'), [
+    '#!/bin/sh',
+    'case "$*" in',
+    '  *new-session*) exit 0 ;;',
+    '  *respawn-pane*) echo "create window failed" >&2; exit 1 ;;',
+    '  *) echo "no server running" >&2; exit 1 ;;',
+    'esac',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
+}
+
+test('a new branch starts from the base\'s tip on origin, fetched at start, when the local base is behind it; the local base is left as it is (I238)', (t) => {
+  const e = setup(t);
+  failingTmux(e);
+  // origin is a repository on this machine; another clone of it moves its main on, as merged PRs do.
+  const origin = join(e.dir, 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', e.repo, origin], { stdio: 'ignore' });
+  e.git('remote', 'add', 'origin', origin);
+  e.git('fetch', '-q', 'origin');
+  const other = join(e.dir, 'other');
+  execFileSync('git', ['clone', '-q', origin, other], { stdio: 'ignore' });
+  const merged = (file: string) => {
+    writeFileSync(join(other, file), `${file}\n`);
+    for (const a of [['add', file], ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-qm', `Merge ${file}`], ['push', '-q', 'origin', 'HEAD:main']]) {
+      execFileSync('git', a, { cwd: other, stdio: 'ignore' });
+    }
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: other, encoding: 'utf8' }).trim();
+  };
+  const localMain = e.git('rev-parse', 'main');
+  const first = merged('one.md');
+  e.git('fetch', '-q', 'origin');
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  const plan = e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
+
+  // Merged after the plan: the start fetches it.
+  const second = merged('two.md');
+  const out = e.cbRaw({}, 'start', task, '--force').out;
+  assert.equal(e.git('rev-parse', 'feat/demo'), second, 'the branch holds every PR merged on origin');
+  assert.equal(e.git('rev-parse', 'main'), localMain, 'the local base is not moved');
+  assert.match(plan, new RegExp(`Branch feat/demo in .*: new: starts from origin/main at ${first.slice(0, 10)}, as origin was last fetched; local main is 1 commit behind it\\. Callboard fetches origin first when it starts\\n`));
+  assert.match(out, new RegExp(`demo\\.1\\.author: failed: .*; branch feat/demo started from origin/main at ${second.slice(0, 10)}; local main is 2 commits behind it and was left as it is`));
+  assert.doesNotMatch(e.git('config', '--list'), /^branch\.feat\/demo\./m, 'the branch does not track origin/main');
+  assert.match(e.cb('log', task), new RegExp(`feat/demo started from origin/main at ${second.slice(0, 10)}`));
+});
+
+test('a new branch starts from the local base when origin cannot be fetched, or when the local base has commits origin lacks (I238)', (t) => {
+  const e = setup(t);
+  failingTmux(e);
+  const origin = join(e.dir, 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', e.repo, origin], { stdio: 'ignore' });
+  e.git('remote', 'add', 'origin', origin);
+  e.git('fetch', '-q', 'origin');
+  writeFileSync(join(e.repo, 'local.md'), 'local\n');
+  e.git('add', 'local.md');
+  e.git('commit', '-qm', 'Local only');
+  const localMain = e.git('rev-parse', 'main');
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
+  // origin is gone: the start says so, and uses what it has.
+  rmSync(origin, { recursive: true, force: true });
+  const out = e.cbRaw({}, 'start', task, '--force').out;
+  assert.match(out, new RegExp(`branch feat/demo started from main at ${localMain.slice(0, 10)}; Callboard could not fetch origin \\([^)]*\\); main has commits origin/main lacks, so the branch starts from main`));
+  assert.equal(e.git('rev-parse', 'feat/demo'), localMain);
 });

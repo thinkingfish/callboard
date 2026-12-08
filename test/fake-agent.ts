@@ -132,6 +132,8 @@ type Action =
   | { pr: string }
   | { push: true }
   | { rebaseOnto: string }
+  /** Merges the ref into the branch, in one merge commit. */
+  | { mergeFrom: string }
   | { resetSoft: string }
   | { done: string; outcome?: string }
   | { checkout: string }
@@ -395,6 +397,9 @@ async function act(rule: Rule, prompt: string): Promise<void> {
     } else if ('rebaseOnto' in x) {
       await sh('git', ['rebase', '-q', x.rebaseOnto]);
       log.push(`$ git rebase ${x.rebaseOnto} → ${await sh('git', ['rev-parse', '--short', 'HEAD'])}`);
+    } else if ('mergeFrom' in x) {
+      await sh('git', ['merge', '-q', '--no-ff', '--no-edit', x.mergeFrom]);
+      log.push(`$ git merge ${x.mergeFrom} → ${await sh('git', ['rev-parse', '--short', 'HEAD'])}`);
     } else if ('done' in x) {
       const file = join(profile!, `report-${process.pid}.md`);
       writeFileSync(file, sub(x.done, replyRound));

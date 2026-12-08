@@ -36,6 +36,11 @@
 // gh api repos/<o>/<r>/git/ref/heads/<branch> answers the branch's head in the
 // repository standing in for GitHub: the path in the file github, when present,
 // else where FAKE_GH_REPO's origin pushes (its first push URL).
+// gh api repos/<o>/<r> answers repo.json (the merge methods it allows; each
+// allowed when there is no file); gh api repos/<o>/<r>/rules/branches/<b>
+// answers rules.json, or [] (no ruleset); and gh api
+// repos/<o>/<r>/branches/<b>/protection answers protection.json, or 404 as
+// for a branch with no protection.
 // Every call is appended to calls.log.
 import { execFileSync } from '../src/spawn.ts';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -75,6 +80,19 @@ if (a === 'repo' && b === 'view') {
     process.exit(1);
   }
   process.stdout.write(`${head}\n`);
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+$/.test(b ?? '')) {
+  const file = join(dir, 'repo.json');
+  process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '{"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}\n');
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/rules\/branches\/./.test(b ?? '')) {
+  const file = join(dir, 'rules.json');
+  process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '[]\n');
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/branches\/.+\/protection$/.test(b ?? '')) {
+  const file = join(dir, 'protection.json');
+  if (!existsSync(file)) {
+    process.stderr.write('gh: Branch not protected (HTTP 404)\n');
+    process.exit(1);
+  }
+  process.stdout.write(readFileSync(file, 'utf8'));
 } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/check-runs\/\d+\/annotations$/.test(b ?? '')) {
   failIf('fail-annotations');
   const file = join(dir, `annotations-${/check-runs\/(\d+)\//.exec(b!)![1]}.json`);

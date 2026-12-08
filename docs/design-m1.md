@@ -543,6 +543,17 @@ a lane is still the namespace a workspace's sessions run in.
   unique within a task.
 - **Author worktree.** The author uses the worktree that already has the
   branch checked out, or a new one at `<repo>/.callboard-worktrees/<branch>-author`.
+- **Where a new branch starts.** Callboard fetches the base from origin
+  first, and starts a new branch from origin's tip of it when the local
+  base is behind it, the same, or missing; otherwise (the local base has
+  commits origin lacks, or origin has no such branch) from the local base.
+  A failed fetch is said, and origin's base as last fetched stands in. The
+  local base branch is never moved, and the branch is made from the commit,
+  so it tracks nothing. `callboard plan` says where the branch would start,
+  as origin was last fetched, and the start line where it started. Scope
+  and the docs behavior-change check measure a change from the newer of
+  its merge bases with the base and with origin's base, as the privacy
+  scan does, so what origin merged since is not the branch's change.
 - **Reviewer worktree.** The reviewer gets a detached worktree at
   `<repo>/.callboard-worktrees/<branch>-reviewer`. Prompts tell it to
   check out the revision under review and to pass `--branch`.
@@ -2320,10 +2331,19 @@ polled; a closed one is polled every 10 minutes.
   to `callboard close <task>`. Callboard does not close by itself. Every
   other open task PR in the repository is polled at once.
 - **Conflicts.** When the PR reports `CONFLICTING` and its head is the
-  converged commit, the author is told to rebase, rerun the checks, and
-  `callboard submit … --rebase-of <old head>` (`rebase:<head>`). That
-  submission's review prompt says it is a rebase and gives
-  `git range-diff <fork>..<old> <base>..<new>`. Its convergence needs a
+  converged commit, the author is told to merge `origin/<base>` into the
+  branch in one merge commit, rerun the checks, and submit it as a normal
+  revision, with a note that points the reviewer at
+  `git show --remerge-diff HEAD` (`rebase:<head>`, a key from before
+  merging was the fix). Its convergence is pushed like any other: no
+  history is rewritten, and with squash merges the merge commit leaves no
+  trace. Only where the repository keeps the base's history linear (a
+  ruleset or the branch's protection requires it, or it merges pull
+  requests only by rebase, as `gh api` reads once each time the PR begins
+  to conflict; `prs.linear_history`) is the author told to rebase and
+  `callboard submit … --rebase-of <old head>`. That submission's review
+  prompt says it is a rebase and gives
+  `git range-diff <fork>..<old> <base>..<new>`, and its convergence needs a
   force push, which Callboard leaves to the developer (`[publish]`).
 - **Failing checks.** When a check on the head (the converged commit)
   concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the

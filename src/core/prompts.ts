@@ -688,10 +688,31 @@ export function checksPrompt(
   );
 }
 
-export function rebasePrompt(t: TaskCtx, a: { id: number; number: number; url: string; old: string }): string {
-  return (
+/**
+ * A task's open PR conflicts with its base: the author merges the base into
+ * the branch, which Callboard then pushes as any converged revision, with no
+ * history rewritten. Only where the repository keeps the base's history
+ * linear (linear: why, as src/prwatch.ts read it) does the author rebase, and
+ * the rebased branch then needs a force push that Callboard leaves to the
+ * developer.
+ */
+export function conflictPrompt(t: TaskCtx, a: { id: number; number: number; url: string; old: string; linear: string | null }): string {
+  const head =
     `${handoffNonce(a.id)}\n` +
-    `PR #${a.number} (${a.url}) now conflicts with ${t.base}: changes merged into ${t.base} after your last push. The PR's head is ${a.old}.\n` +
+    `PR #${a.number} (${a.url}) now conflicts with ${t.base}: changes merged into ${t.base} after your last push. The PR's head is ${a.old}.\n`;
+  if (!a.linear) {
+    return (
+      head +
+      `\nNext:\n` +
+      `1. git fetch origin, then git merge origin/${t.base}, and resolve the conflicts in that one merge commit. Do not rebase: the branch is pushed, and Callboard never force-pushes.\n` +
+      `2. Rerun the repository's checks.\n` +
+      `3. Submit the merged branch for review: callboard submit --task ${t.taskId} --revision HEAD --note "Merges origin/${t.base} to resolve PR #${a.number}'s conflicts; the resolution: git show --remerge-diff HEAD"\n` +
+      `Then stop. When the review converges, Callboard pushes it to the PR, as it does every converged revision. Do not push it yourself.`
+    );
+  }
+  return (
+    head +
+    `Rebase rather than merge: the repository keeps ${t.base}'s history linear (${a.linear}), so a merge commit could not land.\n` +
     `\nNext:\n` +
     `1. git fetch origin, then git rebase origin/${t.base}, and resolve the conflicts.\n` +
     `2. Rerun the repository's checks.\n` +
