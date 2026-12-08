@@ -1043,7 +1043,10 @@ export interface PrState {
   state?: 'OPEN' | 'MERGED' | 'CLOSED';
   /** A commit, or @<ref> resolved in the test's repository when gh is called. */
   head: string;
-  /** The base branch's commit (baseRefOid): a commit, or @<ref> resolved like head. Left out, gh reports none. */
+  /**
+   * gh's baseRefOid: a commit, or @<ref> resolved like head. Left out, gh reports none. Callboard does not read it, as GitHub
+   * does not move it when the base branch moves: it reads the branch's tip where GitHub stands in (push to the fake's remote).
+   */
   base?: string;
   /** cancelled: the test check ended CANCELLED, neither failing nor passing. */
   checks?: 'passing' | 'failing' | 'pending' | 'cancelled';

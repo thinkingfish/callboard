@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
 import { remoteOf } from './derive.ts';
+import { githubRefPath } from './core/check.ts';
 import { placesOf, redact, scanDiff, scanMessages, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
 
@@ -20,6 +21,16 @@ export function gh(args: string[], cwd?: string): string {
     if (err.code === 'ENOENT') throw new Error('gh is not installed or not on PATH');
     const first = (err.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean);
     throw new Error(first ?? err.message.split('\n')[0] ?? 'gh failed');
+  }
+}
+
+/** The commit GitHub has at the head of a branch, or null when it has no such branch (tipCommand in src/core/check.ts says it for a person to run). Throws when gh fails otherwise. */
+export function githubHead(slug: string, branch: string, cwd?: string): string | null {
+  try {
+    return gh(['api', githubRefPath(slug, branch), '--jq', '.object.sha'], cwd).trim() || null;
+  } catch (e) {
+    if (/\b404\b|Not Found/i.test((e as Error).message)) return null;
+    throw e;
   }
 }
 

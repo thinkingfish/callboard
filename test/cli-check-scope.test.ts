@@ -173,12 +173,12 @@ test('the scope is measured against the task\'s base, and a PR\'s against its ba
   // A PR into main whose base, as polled, is behind the local main that the release branch came from: measured from the polled
   // base, the engine change is part of the PR's change, so the quick run does not count.
   git(e.repo, 'branch', '-f', 'main', 'release');
-  const line = mergeCheck(e.repo, 'feat/docs', 'main', { number: 7, head: tip, base: polled, polledAt: null })!;
+  const line = mergeCheck(e.repo, 'feat/docs', 'main', { number: 7, repo: 'acme/demo', head: tip, base: polled, polledAt: null })!;
   assert.match(line, new RegExp(`its change against main at ${polled.slice(0, 12)} needs the full check \\(.*engine \\(always the full check\\): src/engine\\.ts`));
   assert.match(line, /no recorded check covers it\. The check before merging runs the full check/);
   // Measured from the local main instead, it would have been docs only.
   assert.equal(needView(e.repo, tip, 'main')!.need.kind, 'quick');
-  const gone = mergeCheck(e.repo, 'feat/docs', 'main', { number: 7, head: tip, base: 'f'.repeat(40), polledAt: null })!;
+  const gone = mergeCheck(e.repo, 'feat/docs', 'main', { number: 7, repo: 'acme/demo', head: tip, base: 'f'.repeat(40), polledAt: null })!;
   assert.match(gone, /needs the full check \(cannot tell what it needs: main at f{12}, the PR's base as polled, is not in this repository \(git fetch\)\)/);
 });
 
@@ -219,7 +219,7 @@ test('the Check line\'s command for a PR measures what the line does: from the b
   git(e.repo, 'checkout', '-qb', 'feat/docs');
   commit(e.repo, { 'docs/notes.md': 'notes\n' }, 'docs');
   const tip = git(e.repo, 'rev-parse', 'HEAD');
-  const line = mergeCheck(e.repo, 'feat/docs', 'main', { number: 8, head: tip, base: polled, polledAt: null })!;
+  const line = mergeCheck(e.repo, 'feat/docs', 'main', { number: 8, repo: 'acme/demo', head: tip, base: polled, polledAt: null })!;
   assert.match(line, new RegExp(`its change against main at ${polled.slice(0, 12)} needs the quick check with 1 end-to-end file`));
   const command = /\(callboard check --task <task> (--quick --base \S+)\)/.exec(line)?.[1];
   assert.equal(command, `--quick --base ${polled}`, line);

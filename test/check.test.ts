@@ -90,11 +90,11 @@ test('the author is told to run its full check through callboard check, when the
 
 test('status says the check before merging may reuse a run only on the PR\'s polled head, containing its polled base, and to confirm both at merge', () => {
   const D = 'd'.repeat(40);
-  const pr = { kind: 'pr' as const, number: 4, head: C, base: D, baseRef: 'main', polledAt: '2026-12-03T12:00:00Z', contained: true };
+  const pr = { kind: 'pr' as const, number: 4, repo: 'acme/demo', head: C, base: D, baseRef: 'main', polledAt: '2026-12-03T12:00:00Z', contained: true };
   const passed = checkStanding([run({ by: 'demo.1.reviewer' })]);
   assert.equal(mergeCheckLine(pr, passed),
     "aaaaaaaaaaaa (PR #4's head as polled at 2026-12-03T12:00:00Z): `npm run check` passed on a clean tree (exit 0, 9m 12s, finished 2026-12-03T10:09:12.000Z, run by demo.1.reviewer); log: /r/.git/callboard-checks/a/1.log. " +
-    `It contains its base, main at dddddddddddd, so the check before merging may reuse this run if both still hold when you merge: gh pr view 4 --json headRefOid,baseRefOid must show headRefOid ${C}, and git merge-base --is-ancestor <its baseRefOid> aaaaaaaaaaaa must succeed.`);
+    `It contains its base, main at dddddddddddd, so the check before merging may reuse this run if both still hold when you merge: gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${C} and baseRefName main, and git merge-base --is-ancestor <the commit gh api repos/acme/demo/git/ref/heads/main --jq .object.sha shows> aaaaaaaaaaaa must succeed.`);
   assert.match(mergeCheckLine({ ...pr, contained: false }, passed), /It does not contain its base, main at d{12}, so the check before merging runs on the merged tree\.$/);
   assert.match(mergeCheckLine({ ...pr, contained: null }, passed), /Its base, main at d{12}, is not in this repository \(git fetch\), so the check before merging runs in full\.$/);
   // Not polled yet: nothing is reusable, whatever is recorded.
