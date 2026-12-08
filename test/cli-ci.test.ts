@@ -88,6 +88,21 @@ test('a PR into another branch than the task\'s base is judged on that branch\'s
     `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName release, and gh api repos/acme/demo/git/ref/heads/release --jq .object.sha must show ${release}.`), checkLine(e));
 });
 
+test('a branch whose name holds # is read and confirmed as itself, not as the branch its name starts with', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  // release and release#1 both start at main; only release#1 moves, and CI ran on it there.
+  e.git('push', '-q', 'origin', 'main:refs/heads/release');
+  const moved = e.git('commit-tree', '-p', 'main', '-m', 'release#1 moves on', 'main^{tree}');
+  e.git('push', '-q', 'origin', `${moved}:refs/heads/release#1`);
+  const jobs = [{ id: 99, name: 'unit and CLI', result: 'passed' as const, minutes: 6 }, { id: 100, name: 'end-to-end', result: 'passed' as const, minutes: 14 }];
+  gh.pr(4, { head, base: main, baseRef: 'release#1', ci: { run: 9011, checked: { head, base: moved }, jobs } });
+  e.cb('tick');
+  assert.ok(gh.calls().includes('api repos/acme/demo/git/ref/heads/release%231 --jq .object.sha'), gh.calls().filter((c) => c.includes('git/ref')).join('\n'));
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with release#1 at ${moved.slice(0, 12)} (run 9011: unit and CLI passed in 6m 00s, end-to-end passed in 14m 00s), so it stands in for the check before merging if both still hold when you merge: ` +
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName release#1, and gh api repos/acme/demo/git/ref/heads/release%231 --jq .object.sha must show ${moved}.`), checkLine(e));
+});
+
 test('a poll that cannot read the base branch\'s tip fails as a whole, once, and never falls back on baseRefOid', (t) => {
   const e = setup(t);
   const { gh, head, main } = prTask(e);

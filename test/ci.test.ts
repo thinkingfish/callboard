@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { githubRefPath, tipCommand } from '../src/core/check.ts';
 import { CI_JOBS, CI_WORKFLOW, type CiJob, ciSentence, readCheckedNotice } from '../src/core/ci.ts';
 import { readPoll } from '../src/prwatch.ts';
 
@@ -56,8 +57,13 @@ test('CI stands in only when every job of the check passed, each naming the poll
   assert.equal(ciSentence([], t), null);
   assert.equal(ciSentence([job({ workflow: 'release' })], t), null, 'another workflow\'s job');
   assert.match(ciSentence(both({}, {}), t)!, /^CI passed on it merged with main at b{12} \(run 10: unit and CLI passed, end-to-end passed\), so it stands in/);
-  // A branch name is quoted where a shell would read it as something else.
-  assert.match(ciSentence(both({}, {}), { ...t, baseRef: 'release-$series' })!, / and baseRefName release-\$series, and gh api 'repos\/acme\/demo\/git\/ref\/heads\/release-\$series' --jq \.object\.sha must show b{40}\.$/);
+  // A branch name is percent-encoded in the path, where gh would read # as a fragment and ? as a query, and quoted where a shell
+  // would read what encoding leaves as something else.
+  assert.match(ciSentence(both({}, {}), { ...t, baseRef: 'release-$series' })!, / and baseRefName release-\$series, and gh api repos\/acme\/demo\/git\/ref\/heads\/release-%24series --jq \.object\.sha must show b{40}\.$/);
+  assert.equal(tipCommand('acme/demo', 'release#1'), 'gh api repos/acme/demo/git/ref/heads/release%231 --jq .object.sha');
+  assert.equal(tipCommand('acme/demo', 'feat/a?b c'), 'gh api repos/acme/demo/git/ref/heads/feat/a%3Fb%20c --jq .object.sha', 'a slash still separates');
+  assert.equal(tipCommand('acme/demo', "it's(1)"), `gh api 'repos/acme/demo/git/ref/heads/it'\\''s(1)' --jq .object.sha`);
+  assert.equal(githubRefPath('acme/demo', 'release#1'), 'repos/acme/demo/git/ref/heads/release%231', 'the poll asks for the same path');
   // The lead confirms the head with the PR, and the base with the branch's tip on GitHub, which is what the poll read: not baseRefOid, which GitHub does not move.
   assert.match(ciSentence(both({}, {}), t)!, / if both still hold when you merge: gh pr view 4 --json headRefOid,baseRefName must show headRefOid a{40} and baseRefName main, and gh api repos\/acme\/demo\/git\/ref\/heads\/main --jq \.object\.sha must show b{40}\.$/);
   assert.match(ciSentence(both({}, { result: 'skipped' }), t)!, /^CI did not pass on it merged with main at b{12} \(run 10: unit and CLI passed, end-to-end skipped\), so it does not stand in/);

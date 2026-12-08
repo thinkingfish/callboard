@@ -88,9 +88,12 @@ already checks the PR merged with its base at the time of the run).
   headRefOid,baseRefName` (`confirmPr`), since a PR retargeted after the
   poll keeps its head, and the base with `gh api
   repos/<repo>/git/ref/heads/<base> --jq .object.sha` (`tipCommand` in
-  `src/core/check.ts`): the same read the poll made. The endpoint is
-  shell-quoted where a branch name holds `$`, a space, or a quote (review
-  round 1). For a full-scope reuse it asks for `git merge-base
+  `src/core/check.ts`): the same read the poll made. The branch name is
+  percent-encoded a segment at a time in that path (`githubRefPath`, which
+  the poll and publish's head read use too): gh reads a `#` as a fragment,
+  so `release#1` was asked for as `release` (review round 3). What the
+  encoding leaves that a shell would read (a quote, a parenthesis, `*`) is
+  shell-quoted in the printed command (review round 1). For a full-scope reuse it asks for `git merge-base
   --is-ancestor` with the commit that command shows.
 - **Conflicts need nothing.** Conflict follow-ups read GitHub's
   `mergeable`, which GitHub computes against the current base, keyed by

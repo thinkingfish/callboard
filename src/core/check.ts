@@ -214,7 +214,16 @@ export type MergeTarget =
  * GitHub leaves where it was when the branch moves.
  */
 export function tipCommand(repo: string, baseRef: string): string {
-  return `gh api ${shq(`repos/${repo}/git/ref/heads/${baseRef}`)} --jq .object.sha`;
+  return `gh api ${shq(githubRefPath(repo, baseRef))} --jq .object.sha`;
+}
+
+/**
+ * The REST path of a branch's ref on GitHub, its name percent-encoded a
+ * segment at a time: gh would read a # in it as a fragment and a ? as a
+ * query, and ask for another branch (release#1 as release).
+ */
+export function githubRefPath(repo: string, branch: string): string {
+  return `repos/${repo}/git/ref/heads/${branch.split('/').map(encodeURIComponent).join('/')}`;
 }
 
 /**
@@ -226,7 +235,7 @@ export function confirmPr(number: number, head: string, baseRef: string): string
   return `gh pr view ${number} --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName ${baseRef}`;
 }
 
-/** A word as a shell reads it: a branch may hold $, a space, or a quote, which would make a pasted command read another. */
+/** A word as a shell reads it: what githubRefPath leaves unencoded may still hold a quote, a parenthesis, or a *. */
 function shq(s: string): string {
   return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
 }
