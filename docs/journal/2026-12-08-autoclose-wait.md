@@ -179,7 +179,10 @@ read as no server.
 
 ## Appendix: Skills Invoked
 
-- `superpowers:test-driven-development` — each fix began with a failing test.
+- `superpowers:test-driven-development` — each behavior fix began with a
+  test that failed before it; the two test-only fixes (teardown of a paused
+  command, and skipping the socket test on a shared server) had stand-ins
+  instead, as review rounds 2 and 8 record.
 - `review-exchange` — answering review rounds 1, 3, 5, and 7.
 - `pr-guide` (beta) — the PR #126 body.
 - `engineering-journal` — closing this entry.
