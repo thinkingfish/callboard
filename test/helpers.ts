@@ -1007,6 +1007,8 @@ export interface FakeGh {
   failMerge: (msg: string | null) => void;
   /** Make gh api's read of a branch head fail with this message (not a 404), or work again with null. */
   failRef: (msg: string | null) => void;
+  /** Make gh api graphql (the lookup of comment and review authors' types) fail with this message, or work again with null. */
+  failGraphql: (msg: string | null) => void;
   /** gh api's read of a check run's annotations fails with this text; null: it answers again. */
   failAnnotations: (msg: string | null) => void;
   /** Make gh pr create succeed but print this text, with no PR URL and no PR opened; null: as GitHub's. */
@@ -1058,6 +1060,8 @@ export interface PrState {
   baseRef?: string;
   /** A run of the CI check on the head, its jobs among the head's checks: what each job's notice says it checked, and how each ended. */
   ci?: FakeCiRun;
+  /** Comments besides the developer's own and a [bot]-suffixed bot's: each author's login, its type as GitHub's GraphQL gives it (User when left out), and when it commented. */
+  comments?: { login: string; type?: 'User' | 'Bot'; at: string }[];
 }
 
 /** A GitHub Actions run of the CI check, as fake gh gives it: its jobs, and their notice (src/core/ci.ts). */
@@ -1140,6 +1144,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     failMerge: (msg) => toggle('fail-merge', msg),
     failEdit: (msg) => toggle('fail-edit', msg),
     failRef: (msg) => toggle('fail-ref', msg),
+    failGraphql: (msg) => toggle('fail-graphql', msg),
     failAnnotations: (msg) => toggle('fail-annotations', msg),
     createPrints: (text) => toggle('create-prints', text),
     view: read,
@@ -1175,7 +1180,10 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
         ...(s.headRef ? { headRefName: s.headRef } : {}),
         ...(s.baseRef ? { baseRefName: s.baseRef } : {}),
         ...(s.headRepo ? { headRepositoryOwner: { login: s.headRepo.split('/')[0] }, headRepository: { name: s.headRepo.split('/')[1] } } : {}),
-        comments: [{ author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' }],
+        comments: [
+          { author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' },
+          ...(s.comments ?? []).map((c) => ({ author: { login: c.login, ...(c.type ? { __typename: c.type } : {}) }, body: 'a comment', createdAt: c.at })),
+        ],
       }));
     },
     fail(msg) {
