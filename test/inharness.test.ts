@@ -237,6 +237,15 @@ test('a transcript or rollout reached through a link out of the profile is not r
   assert.deepEqual(pendingWork(w.db, q.participant(w.db, 'a.1.author')!), []);
 });
 
+test("agy's transcript is not read for usage: its format is agy's own, which Callboard does not read yet", (t) => {
+  const w = world(t);
+  // The same session and transcript, but on agy, whose hook names its transcript too.
+  run(w.db, "UPDATE participants SET harness = 'agy' WHERE id = 'a.1.author'");
+  collectUsage(w.c);
+  assert.deepEqual(sessionFiles(w.db, q.latestLaunch(w.db, 'a.1.author')!, q.participant(w.db, 'a.1.author')!), []);
+  assert.equal(one(w.db, 'SELECT 1 FROM session_usage WHERE launch_id = 1'), undefined);
+});
+
 test('in-harness work with no progress for longer than idle-after is stale: shown with how long it has been quiet', (t) => {
   const w = world(t);
   collectUsage(w.c);

@@ -206,7 +206,7 @@ CREATE TABLE IF NOT EXISTS participants (
   id              TEXT PRIMARY KEY,
   task_id         TEXT NOT NULL REFERENCES tasks(id),
   role            TEXT NOT NULL,                 -- author | reviewer | worker
-  harness         TEXT NOT NULL,                 -- claude | codex | fake
+  harness         TEXT NOT NULL,                 -- claude | codex | fake | agy (an advisor only)
   model           TEXT NOT NULL DEFAULT '',
   permission_mode TEXT NOT NULL DEFAULT '',
   worktree        TEXT NOT NULL,
@@ -353,7 +353,7 @@ CREATE TABLE IF NOT EXISTS prs (
   merged_at       TEXT,
   merge_commit    TEXT,
   head_oid        TEXT,
-  base_oid        TEXT,              -- the base branch's commit as last polled (baseRefOid)
+  base_oid        TEXT,              -- the base branch's tip on GitHub as last polled (not baseRefOid)
   mergeable       TEXT,              -- MERGEABLE | CONFLICTING | UNKNOWN
   checks          TEXT,              -- passing | failing | pending | none, for head_oid
   failing_json    TEXT,              -- [{name, run}] of the failing checks on head_oid

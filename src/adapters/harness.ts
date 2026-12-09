@@ -12,8 +12,37 @@ import { inside } from '../paths.ts';
 import { execFileSync } from '../spawn.ts';
 import { TMUX_SERVER_ENV } from './tmux.ts';
 
-export type HarnessName = 'claude' | 'codex' | 'fake';
+export type HarnessName = 'claude' | 'codex' | 'fake' | 'agy';
+/** The harnesses a template's roles run on. agy (the Antigravity CLI) serves only as a workspace's advisor (advisor.harness). */
 export const HARNESSES: HarnessName[] = ['claude', 'codex', 'fake'];
+
+/** Why a harness cannot run a template's role, or null when it can. */
+export function roleHarnessProblem(h: string): string | null {
+  if ((HARNESSES as string[]).includes(h)) return null;
+  if (h === 'agy') return "agy serves only as a workspace's advisor (advisor.harness agy); a template's roles run on claude, codex, or fake";
+  return `unknown harness ${h}`;
+}
+
+/**
+ * agy's profile. agy always reads ~/.gemini, and its login is in the OS
+ * keyring, so one user has one agy profile and one account: no workspace
+ * binds another. CALLBOARD_AGY_PROFILE names another directory for the
+ * tests' stand-in, which reads it; agy itself ignores the variable.
+ */
+export const AGY_PROFILE_ENV = 'CALLBOARD_AGY_PROFILE';
+export function agyProfile(): string {
+  return resolve(process.env[AGY_PROFILE_ENV] || join(homedir(), '.gemini'));
+}
+
+/**
+ * Where agy's lane provides the directory that holds Callboard's hooks for
+ * the session (.agents/hooks.json), which agy loads from each of its
+ * workspaces (measured with 1.5.25; --settings refuses hooks). agy runs its
+ * commands in the first of its workspaces as it sorts them, so the directory
+ * sits at a path that sorts after any checkout: its working directory stays
+ * the checkout it started in.
+ */
+export const AGY_HOOKS_AT = '/~callboard';
 
 export interface LaunchSpec {
   launchId: number;
@@ -94,7 +123,7 @@ export const FAKE_PACE: Pace = { settleMs: 100, pasteMs: 50 };
 const defaultClaude = () => join(homedir(), '.claude');
 
 export function profileEnvVar(h: HarnessName): string {
-  return h === 'claude' ? 'CLAUDE_CONFIG_DIR' : h === 'codex' ? 'CODEX_HOME' : 'FAKE_PROFILE';
+  return h === 'claude' ? 'CLAUDE_CONFIG_DIR' : h === 'codex' ? 'CODEX_HOME' : h === 'agy' ? AGY_PROFILE_ENV : 'FAKE_PROFILE';
 }
 
 /**
@@ -124,7 +153,7 @@ export function pathSlug(path: string): string {
  * harness mirrors Claude's layout under fake-<uid>, so tests can see close remove it.
  */
 export function sessionTempDir(h: HarnessName, tmpDir: string, worktree: string, sessionId: string | null): string | null {
-  if (!sessionId || h === 'codex') return null;
+  if (!sessionId || h === 'codex' || h === 'agy') return null;
   const uid = process.getuid?.() ?? 0;
   return join(tmpDir, `${h === 'claude' ? 'claude' : 'fake'}-${uid}`, pathSlug(worktree), sessionId);
 }
@@ -214,6 +243,8 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     return { argv, env, unset, cwd: spec.worktree };
   }
 
+  if (spec.harness === 'agy') return agyLaunch(spec, briefing, env, unset, hook('agy'));
+
   // Fake harness for tests: a scripted TUI stand-in. It draws each screen
   // whole and reads a paste and its Enter in order, so it needs none of the
   // real harnesses' settle and paste waits.
@@ -222,6 +253,33 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
   if (spec.sessionId) argv.push('--session-id', spec.sessionId);
   argv.push(briefing);
   return { argv, env, unset, cwd: spec.worktree, pace: FAKE_PACE };
+}
+
+/**
+ * agy's launch. agy runs only in a lane, with its permission checks off: its
+ * own sandbox needs a user namespace, which AppArmor refuses here and which
+ * cannot nest in a lane's, so the lane is its boundary, as it is for Claude
+ * Code (its sandbox off) and Codex (danger-full-access) in one. Its file
+ * tools then write outside its workspaces without asking (measured with
+ * 1.5.25), so the advisor's case directories need no --add-dir, which would
+ * also move its working directory (AGY_HOOKS_AT). Its hooks come from a
+ * directory the lane provides; its login, from the keyring, which the lane
+ * reaches through a D-Bus proxy (keyring).
+ */
+function agyLaunch(spec: LaunchSpec, briefing: string, env: Record<string, string>, unset: string[], hook: string[]): LaunchCommand {
+  if (!spec.lane) throw new Error('agy runs only in a lane, with its permission checks off; it never starts outside one');
+  const handler = [{ type: 'command', command: hook.map(shq).join(' '), timeout: 30 }];
+  // The events Callboard reads: no PreToolUse hook, which denies every tool unless it answers with a decision (measured).
+  const hooks = { callboard: { SessionStart: handler, PreInvocation: handler, PostToolUse: [{ matcher: '*', hooks: handler }], Stop: handler } };
+  const settings = { trustedWorkspaces: [spec.worktree, AGY_HOOKS_AT] };
+  const argv = ['agy', '--dangerously-skip-permissions', '--settings', JSON.stringify(settings), '--add-dir', AGY_HOOKS_AT];
+  if (spec.model) argv.push('--model', spec.model);
+  argv.push('-i', briefing);
+  return {
+    argv, env, unset, cwd: spec.worktree,
+    provides: { at: AGY_HOOKS_AT, files: { '.agents/hooks.json': `${JSON.stringify(hooks, null, 2)}\n` } },
+    keyring: true,
+  };
 }
 
 /**
@@ -292,7 +350,7 @@ export function confirmStartup(
   events: HookEvidence[],
 ): { sessionId: string; how: string } | { mismatch: string } | null {
   const p = resolve(profile);
-  if (harness === 'claude' || harness === 'fake') {
+  if (harness === 'claude' || harness === 'fake' || harness === 'agy') {
     const start = events.find((e) => e.event === 'SessionStart' && e.sessionId);
     if (!start) return null;
     if (expectedSession && start.sessionId !== expectedSession) {

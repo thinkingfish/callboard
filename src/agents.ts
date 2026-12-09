@@ -319,8 +319,11 @@ export function subagentFiles(transcript: string): string[] {
  * The files a launch's usage is read from: its transcripts and their
  * subagents' (Claude, fake) or its rollout (Codex), each inside its profile
  * as the filesystem resolves it, so a link out of the profile is not read.
+ * None for agy, whose transcript is in a format of its own that Callboard
+ * does not read yet.
  */
 export function sessionFiles(db: DB, l: LaunchRow, p: ParticipantRow): SessionFile[] {
+  if (p.harness === 'agy') return [];
   const profile = resolve(p.profile);
   const under = (f: string) => f.endsWith('.jsonl') && inside(f, profile);
   if (p.harness === 'codex') {
@@ -610,8 +613,9 @@ export function readStatus(db: DB, launchId: number): StatusRecord | null {
 
 // ---------------------------------------------------------------- profile settings
 
-/** The model and effort a profile's own settings name, read from settings.json (Claude) or config.toml (Codex). */
+/** The model and effort a profile's own settings name, read from settings.json (Claude) or config.toml (Codex); none for agy, whose settings Callboard does not read. */
 export function profileDefaults(harness: string, profile: string): { model: string | null; effort: string | null } {
+  if (harness === 'agy') return { model: null, effort: null };
   if (harness === 'codex') {
     let text = '';
     try {
@@ -925,6 +929,8 @@ export function profileViews(c: Ctx, client?: string | null, rows?: AgentRow[]):
       const ws = [...latest.values()];
       report = ws.length ? { at: ws.map((x) => x.at).sort().at(-1)!, windows: ws.flatMap((x) => x.windows) } : null;
       source = report ? 'reported by Codex in its session logs' : 'Codex has not reported its limits in a session log on this profile yet';
+    } else if (e.harness === 'agy') {
+      source = "not read: Callboard reads neither agy's quota nor its sessions' use yet";
     } else {
       const records = mine.map((l) => readStatus(c.db, l.id)).filter((r): r is StatusRecord => !!r?.limits).sort((a, b) => a.at.localeCompare(b.at));
       report = records.at(-1)?.limits ?? null;

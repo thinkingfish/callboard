@@ -224,7 +224,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
       const pr = q.pr(c.db, t.id);
       if (pr) out.push(`    PR      ${prSummary(pr)} (${pr.url})`);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
-      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, head: pr.head_oid, base: pr.base_oid, polledAt: pr.polled_at, ci: ciJobs(pr) } : null;
+      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr) } : null;
       const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open);
       if (checked) out.push(`    Check   ${checked}`);
       const parked = parkLine(c, t, clock);

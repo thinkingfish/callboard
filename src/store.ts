@@ -80,7 +80,7 @@ export interface ParticipantRow {
   task_id: string;
   /** advisor: the workspace's standing advisor (src/advisor.ts); writer: its standing docs writer (src/writer.ts); each in a task of its own. */
   role: 'author' | 'reviewer' | 'worker' | 'advisor' | 'writer';
-  harness: 'claude' | 'codex' | 'fake';
+  harness: 'claude' | 'codex' | 'fake' | 'agy';
   model: string;
   permission_mode: string;
   worktree: string;
@@ -255,7 +255,7 @@ export interface PrRow {
   merged_at: string | null;
   merge_commit: string | null;
   head_oid: string | null;
-  /** The commit the PR's base branch was at when last polled (gh's baseRefOid); null until a poll reports it. */
+  /** The commit at the tip of the PR's base branch on GitHub when last polled (not gh's baseRefOid, which GitHub does not move); null until a poll reads it, and for a closed PR. */
   base_oid: string | null;
   /** owner/name of the repository the PR's head branch is in, and that branch, as gh last reported them; null until then. */
   head_repo: string | null;

@@ -63,10 +63,18 @@ function sleepMs(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** agy's question with its numbered options below it, as agy draws a dialog: the words alone, quoted in a reply, are not one. */
+const agyQuestion = (q: string) => new RegExp(`^[ \\t]*${q}[ \\t]*\\n(?:[^\\n]*\\n){0,2}?[ \\t]*(?:[❯›>][ \\t]*)?1\\.[ \\t]`, 'm');
+
 // Markers observed in Claude Code 2.1.332 and Codex 0.164.0 (see
-// docs/adapter-evaluation.md). A screen with any of these is not idle.
-const BUSY = [/esc to interrupt/i];
+// docs/adapter-evaluation.md), and agy 1.5.25 (its spinner, a braille
+// character and a phase such as "Generating..." or "Running command...", and
+// its questions, each a line of its own above its options). A screen with
+// any of these is not idle.
+const BUSY = [/esc to interrupt/i, /^\s*[\u2800-\u28ff]\s+\S.*(?:\.\.\.|…)\s*$/m];
 const DIALOG = [
+  agyQuestion('Run this command\\?'),
+  agyQuestion('Do you trust the contents of this project\\?'),
   /^\s*[❯›>]\s*1\.\s/m, // numbered selection menu: permission, trust, theme
   /Do you want to proceed\?/,
   /Would you like to run the following command\?/,
@@ -83,22 +91,29 @@ export function stripSgr(s: string): string {
   return s.replace(SGR, '');
 }
 
+/** A horizontal rule, as the harnesses draw one above and below their input box. */
+const RULE = /^\s*─{3,}\s*$/;
+
 /**
  * Text in the harness's input box, or null when no input box is visible.
  * The input box is the last line that starts with ❯ (Claude Code) or ›
- * (Codex); earlier such lines are submitted messages. Dim text is a
- * placeholder, not a draft (observed in Codex 0.164.0).
+ * (Codex), or with > right below a rule (agy, whose submitted prompts above
+ * start with > too, and whose replies may quote with one); earlier such
+ * lines are submitted messages. Dim text is a placeholder, not a draft
+ * (observed in Codex 0.164.0), and so is agy's grey mode hint ("Auto mode:
+ * … (shift+tab to cycle)", colour 246, observed in agy 1.5.25).
  */
 export function composerDraft(raw: string): string | null {
   const lines = raw.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
     const plain = stripSgr(line);
-    const m = /^\s*[❯›]/.exec(plain);
+    const m = /^\s*[❯›]/.exec(plain) ?? (/^\s*>/.test(plain) && i > 0 && RULE.test(stripSgr(lines[i - 1]!)) ? /^\s*>/.exec(plain) : null);
     if (!m) continue;
-    // Drop dim spans (SGR 2 ... reset), then the marker, then remaining codes.
-    const undimmed = line.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '');
-    const text = stripSgr(undimmed).replace(/^\s*[❯›]/, '').replace(/[\s\u00a0]+/g, ' ').trim();
+    // Drop dim spans (SGR 2 ... reset) and agy's grey hint, then the marker, then remaining codes.
+    const undimmed = line.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
+      .replace(/\x1b\[38;5;246m[\s\S]*?(?=\x1b\[(?:0|39)?m|$)/g, '');
+    const text = stripSgr(undimmed).replace(/^\s*[❯›>]/, '').replace(/[\s\u00a0]+/g, ' ').trim();
     return text;
   }
   return null;

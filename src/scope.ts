@@ -183,11 +183,15 @@ export function standingWith(repo: string, commit: string, nv: NeedView | null):
   return common ? standingFor(readChecks(common, commit), nv.need) : { kind: 'none' };
 }
 
-/** The PR status reads for its Check line: its number, and its head and base's commit as last polled. */
+/** The PR status reads for its Check line: its number, and its head and its base branch's tip as last polled. */
 export interface PolledPr {
   number: number;
+  /** owner/name of the repository the PR is in. */
+  repo: string;
   head: string | null;
   base: string | null;
+  /** The branch the PR targets, as polled (baseRefName), whose tip base is; null until a poll reports it, when the task's base stands in. */
+  baseRef?: string | null;
   polledAt: string | null;
   /** The head's Actions jobs as polled, for the line's CI part (ciSentence); none when left out. */
   ci?: CiJob[];
@@ -202,8 +206,10 @@ const COMMIT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  * tip before there is a PR. Null when there is no head, or it declares no
  * check command and has no record.
  */
-export function mergeCheck(repo: string, branch: string, base: string, pr: PolledPr | null): string | null {
+export function mergeCheck(repo: string, branch: string, taskBase: string, pr: PolledPr | null): string | null {
   const ok = (args: string[]) => git(repo, args) !== null;
+  // A PR may target another branch than the task's base: its base is the branch it targets, as polled.
+  const base = pr?.baseRef || taskBase;
   if (pr) {
     const head = pr.head && COMMIT_NAME.test(pr.head) ? pr.head : null;
     const at = pr.base && COMMIT_NAME.test(pr.base) ? pr.base : null;
@@ -214,8 +220,8 @@ export function mergeCheck(repo: string, branch: string, base: string, pr: Polle
     const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
     if (head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
     const contained = head && at && known ? ok(['merge-base', '--is-ancestor', at, head]) : null;
-    const line = mergeCheckLine({ kind: 'pr', number: pr.number, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
-    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, head, base: at, baseRef: base }) : null;
+    const line = mergeCheckLine({ kind: 'pr', number: pr.number, repo: pr.repo, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
+    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }) : null;
     return ci ? `${line} ${ci}` : line;
   }
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();

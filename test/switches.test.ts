@@ -56,12 +56,15 @@ test("Codex disables a skill on each skills server too, keeping the tools the pr
   assert.deepEqual(codexSwitchArgs({ skills: ['superpowers:x'], plugins: [] }, servers).length, 2, 'a plugin-qualified skill is no server tool');
 });
 
-test('only Codex refuses a switch: a plugin, which it cannot turn off for one session', () => {
+test('Codex refuses a plugin, which it cannot turn off for one session, and agy any switch', () => {
   const both = { skills: ['probe'], plugins: ['superpowers@superpowers-marketplace'] };
   assert.equal(harnessSwitchProblem('claude', both), null);
   assert.equal(harnessSwitchProblem('fake', both), null);
   assert.equal(harnessSwitchProblem('codex', { skills: ['probe'], plugins: [] }), null);
   assert.match(harnessSwitchProblem('codex', both) ?? '', /^Codex cannot turn a plugin off for one session, so it would run with superpowers@superpowers-marketplace on/);
+  // agy (an advisor's harness) turns nothing off for one session: any switch would be ignored, so it is refused, naming each.
+  assert.equal(harnessSwitchProblem('agy', { skills: [], plugins: [] }), null);
+  assert.equal(harnessSwitchProblem('agy', { skills: ['probe'], plugins: ['superpowers@superpowers-marketplace'] }), 'agy cannot turn a skill or plugin off for one session, so it would run with probe, superpowers@superpowers-marketplace on');
 });
 
 test('switches read as one line, or none', () => {
