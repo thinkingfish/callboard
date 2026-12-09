@@ -215,25 +215,27 @@ test('a reviewer records the check from its own worktree, and status judges reus
   e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/4', '--as', 'claude-author');
   gh.pr(4, { head: tip });
   e.cb('tick');
-  assert.equal(line(), 'PR #4: its head and base are not polled yet, so nothing is reusable; the check before merging runs in full.', 'gh reported no base');
+  assert.equal(line(), 'PR #4: its head and base are not polled yet, so nothing is reusable; the check before merging runs in full.', 'GitHub has no main yet');
 
-  // Polled head and base, the head containing the base: reusable, if both still hold at merge.
-  gh.pr(4, { head: tip, base: '@main' });
+  // Polled head and base (main's tip on GitHub), the head containing the base: reusable, if both still hold at merge.
+  e.git('push', '-q', 'origin', 'main');
+  gh.pr(4, { head: tip });
   e.cb('tick');
   const main = e.git('rev-parse', 'main');
   assert.match(line(), new RegExp(`^${tip.slice(0, 12)} \\(PR #4's head as polled at [^)]+\\): .* It contains its base, main at ${main.slice(0, 12)}, so the check before merging may reuse this run if both still hold when you merge: ` +
-    `gh pr view 4 --json headRefOid,baseRefOid must show headRefOid ${tip}, and git merge-base --is-ancestor <its baseRefOid> ${tip.slice(0, 12)} must succeed\\.$`));
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${tip} and baseRefName main, and git merge-base --is-ancestor <the commit gh api repos/acme/demo/git/ref/heads/main --jq \\.object\\.sha shows> ${tip.slice(0, 12)} must succeed\\.$`));
 
   // The base moves on GitHub: the next poll says the head does not contain it. Local main is not consulted.
   const moved = e.git('commit-tree', '-p', 'main', '-m', 'main moves on', 'main^{tree}');
-  gh.pr(4, { head: tip, base: moved });
+  e.git('push', '-q', 'origin', `${moved}:refs/heads/main`);
+  gh.pr(4, { head: tip, base: main });
   e.cb('tick');
   assert.equal(e.git('rev-parse', 'main'), main);
   assert.match(line(), new RegExp(`It does not contain its base, main at ${moved.slice(0, 12)}, so the check before merging runs on the merged tree\\.$`));
 
   // A head with no record of its own: nothing to reuse.
   e.git('commit', '-q', '--allow-empty', '-m', 'more');
-  gh.pr(4, { head: '@HEAD', base: '@main' });
+  gh.pr(4, { head: '@HEAD' });
   e.cb('tick');
   assert.match(line(), /\(PR #4's head as polled at [^)]+\): no check is recorded for it\. The check before merging runs in full\.$/);
   e.git('worktree', 'remove', '--force', wt);

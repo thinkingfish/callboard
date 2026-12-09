@@ -353,7 +353,7 @@ CREATE TABLE IF NOT EXISTS prs (
   merged_at       TEXT,
   merge_commit    TEXT,
   head_oid        TEXT,
-  base_oid        TEXT,              -- the base branch's commit as last polled (baseRefOid)
+  base_oid        TEXT,              -- the base branch's tip on GitHub as last polled (not baseRefOid)
   mergeable       TEXT,              -- MERGEABLE | CONFLICTING | UNKNOWN
   checks          TEXT,              -- passing | failing | pending | none, for head_oid
   failing_json    TEXT,              -- [{name, run}] of the failing checks on head_oid

@@ -1,20 +1,20 @@
 // Watches each open task's pull request with gh, read-only: its state, the
-// checks on its head, whether it conflicts with its base, and review
-// activity by humans, and its body, and what the repository's CI check said
-// it checked (ciOf). The watcher stores what it saw in the prs table; the
-// engine decides from that what to tell the author, and the views what to
-// show the developer. A poll runs at most once per interval per PR, plus
-// once right after the task's own push; a failing gh is reported once and
-// backs off.
+// checks on its head, its base branch's tip, whether it conflicts with its
+// base, and review activity by humans, and its body, and what the
+// repository's CI check said it checked (ciOf). The watcher stores what it
+// saw in the prs table; the engine decides from that what to tell the
+// author, and the views what to show the developer. A poll runs at most once
+// per interval per PR, plus once right after the task's own push; a failing
+// gh is reported once and backs off.
 import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
-import { gh } from './privacy.ts';
+import { gh, githubHead } from './privacy.ts';
 import { all, run, type PrRow } from './store.ts';
 import { type ActionsJob, type CiJob, isCiJob, readCheckedNotice } from './core/ci.ts';
 
-const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body';
+const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body';
 /** Polls while mergeable is UNKNOWN: GitHub computes it shortly after the base moves. */
 const UNKNOWN_RETRY_S = 15;
 /** A closed PR may be reopened, but rarely is. */
@@ -42,7 +42,12 @@ export interface Polled {
   mergedAt: string | null;
   mergeCommit: string | null;
   head: string | null;
-  /** The commit its base branch was at, as gh reported it (baseRefOid). */
+  /**
+   * The commit at the tip of its base branch on GitHub, read beside the PR on
+   * each poll of an open PR (null for a closed one, or a branch GitHub does
+   * not have): what a merge would take. Not gh's baseRefOid, which GitHub
+   * leaves where it was when the base branch moves.
+   */
   base: string | null;
   /** The repository (owner/name) and branch the PR's head is in: a fork's for a PR from one. */
   headRepo: string | null;
@@ -196,7 +201,7 @@ export function readPoll(json: string, viewer: string | null): Polled {
     mergedAt: (r['mergedAt'] as string | null) || null,
     mergeCommit: mc?.oid ?? null,
     head: (r['headRefOid'] as string | null) ?? null,
-    base: (r['baseRefOid'] as string | null) ?? null,
+    base: null,
     headRepo: owner && name ? `${owner}/${name}` : null,
     headRef: (r['headRefName'] as string | null) || null,
     baseRef: (r['baseRefName'] as string | null) || null,
@@ -281,18 +286,28 @@ export function watchPrs(c: { db: DB; out: (s: string) => void }): void {
 function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: string | null): void {
   const interval = prInterval(c.db);
   let polled: Polled;
+  let step = 'gh pr view';
   try {
     const json = gh(['pr', 'view', row.url, '--json', FIELDS]);
     const viewer = viewerLogin(c.db);
     polled = readPoll(json, viewer);
-    if (unsureAuthors(json, viewer).length) polled.humanAt = typedHumanAt(row.repo, row.number, viewer);
+    if (unsureAuthors(json, viewer).length) {
+      step = "gh api graphql's read of its authors' types";
+      polled.humanAt = typedHumanAt(row.repo, row.number, viewer);
+    }
+    // The base a merge would take is its branch's tip now: gh's baseRefOid stays where it was when the branch moves. A read gh
+    // refuses fails the poll as a whole, so the stale commit is never taken for it.
+    if (polled.state === 'OPEN' && polled.baseRef) {
+      step = `gh api's read of ${polled.baseRef}'s tip`;
+      polled.base = githubHead(row.repo, polled.baseRef, row.task_repo);
+    }
   } catch (e) {
     const msg = (e as Error).message;
     const failures = row.failures + 1;
     const backoff = Math.min(Math.max(interval, 1) * 2 ** (failures - 1), MAX_BACKOFF_S);
     // Reported once: a repeat of the same failure only pushes the next poll back.
     if (row.error !== msg) {
-      logEvent(c.db, 'pr-watch-failed', `PR #${row.number}: gh failed: ${msg}; trying again in ${Math.round(backoff)}s, then less often`, { task: row.task_id });
+      logEvent(c.db, 'pr-watch-failed', `PR #${row.number}: ${step} failed: ${msg}; trying again in ${Math.round(backoff)}s, then less often`, { task: row.task_id });
       c.out(`PR #${row.number} of ${row.task_id}: gh failed: ${msg}`);
     }
     run(c.db, 'UPDATE prs SET failures = ?, error = ?, error_at = CASE WHEN error IS ? THEN error_at ELSE ? END, due_at = ?, pushed_oid = ? WHERE task_id = ?',

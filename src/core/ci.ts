@@ -10,9 +10,9 @@
 //   ::notice title=callboard check::head <sha> merged with base <sha>
 //
 // So the line can say which base CI's pass was on, and whether that is the
-// PR's base as polled, which is what decides whether CI's pass stands in for
+// PR's base as polled (its base branch's tip on GitHub), which is what decides whether CI's pass stands in for
 // the lead's check before merging.
-import { duration } from './check.ts';
+import { confirmPr, duration, tipCommand } from './check.ts';
 
 /** The title of the notice a CI check's job writes, naming what it checked. */
 export const CHECKED_TITLE = 'callboard check';
@@ -76,7 +76,10 @@ export function readCheckedNotice(annotations: unknown): Checked | null {
 /** The PR the line is about, as last polled. */
 export interface CiTarget {
   number: number;
+  /** owner/name of the repository the PR is in. */
+  repo: string;
   head: string;
+  /** Its base branch's tip on GitHub as polled, which is what a merge takes: not gh's baseRefOid, which GitHub does not move with the branch. */
   base: string;
   baseRef: string;
 }
@@ -125,5 +128,5 @@ export function ciSentence(jobs: CiJob[], t: CiTarget): string | null {
       'CI runs again on the PR\'s next push, merged with its base then.';
   }
   return `CI passed on ${on} (${what}), so it stands in for the check before merging if both still hold when you merge: ` +
-    `gh pr view ${t.number} --json headRefOid,baseRefOid must show headRefOid ${t.head} and baseRefOid ${t.base}.`;
+    `${confirmPr(t.number, t.head, t.baseRef)}, and ${tipCommand(t.repo, t.baseRef)} must show ${t.base}.`;
 }
