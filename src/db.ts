@@ -206,7 +206,7 @@ CREATE TABLE IF NOT EXISTS participants (
   id              TEXT PRIMARY KEY,
   task_id         TEXT NOT NULL REFERENCES tasks(id),
   role            TEXT NOT NULL,                 -- author | reviewer | worker
-  harness         TEXT NOT NULL,                 -- claude | codex | fake
+  harness         TEXT NOT NULL,                 -- claude | codex | fake | agy (an advisor only)
   model           TEXT NOT NULL DEFAULT '',
   permission_mode TEXT NOT NULL DEFAULT '',
   worktree        TEXT NOT NULL,

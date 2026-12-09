@@ -9,7 +9,7 @@ import { execFileSync } from '../src/spawn.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
-import { parsePrUrl, prSummary, readPoll } from '../src/prwatch.ts';
+import { parsePrUrl, prSummary, readHumanAt, readPoll, unsureAuthors } from '../src/prwatch.ts';
 import { maskedValue, prefKey, privateNames, renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
 import { entryPrs, entryStatus } from '../src/followup.ts';
 import { checksPrompt, convergedPrompt, conflictPrompt, prBodyAnswerPrompt, prBodyQuestion, type TaskCtx } from '../src/core/prompts.ts';
@@ -56,6 +56,35 @@ test('privacy.names takes a comma or line separated list, belongs to the global 
   const section = renderPrefs(eff, { journal: true });
   assert.match(section, /Before every push, run callboard private-check --task <this task>/);
   assert.doesNotMatch(section, /Zanzibar/);
+});
+
+test("a GitHub App's comment is a bot's by its type, which gh pr view leaves out and GraphQL gives", () => {
+  // As gh 2.98 gave them for a PR whose only comment was Cloudflare's deploy App: its login has no [bot].
+  const poll = JSON.stringify({
+    state: 'OPEN', statusCheckRollup: [],
+    latestReviews: [{ author: { login: 'maint' }, submittedAt: '2026-12-07T08:00:00Z' }],
+    comments: [
+      { author: { login: 'cloudflare-workers-and-pages' }, authorAssociation: 'NONE', createdAt: '2026-12-07T09:06:18Z' },
+      { author: { login: 'renovate[bot]' }, createdAt: '2026-12-07T09:10:00Z' },
+      { author: { login: 'me' }, createdAt: '2026-12-07T09:20:00Z' },
+    ],
+  });
+  assert.deepEqual(unsureAuthors(poll, 'me'), ['maint', 'cloudflare-workers-and-pages'], "neither the developer's own nor spelled [bot]: only their type tells");
+  assert.equal(readPoll(poll, 'me').humanAt, '2026-12-07T09:06:18Z', 'without the types, the App reads as a person');
+  // gh api graphql --paginate --slurp: one answer per page of comments, as gh gave it for PR #7.
+  const page = (comments: unknown[], reviews: unknown[] = []) => ({ data: { repository: { pullRequest: { comments: { nodes: comments }, latestReviews: { nodes: reviews } } } } });
+  const typed = (pages: unknown[]) => readHumanAt(JSON.stringify(pages), 'me');
+  const app = { createdAt: '2026-12-07T09:06:18Z', author: { __typename: 'Bot', login: 'cloudflare-workers-and-pages' } };
+  const maint = { submittedAt: '2026-12-07T08:00:00Z', author: { __typename: 'User', login: 'maint' } };
+  assert.equal(typed([page([app, { createdAt: '2026-12-07T09:07:00Z', author: null }], [maint])]), '2026-12-07T08:00:00Z',
+    "the person's review, not the App's later comment, nor a deleted account's (author null)");
+  assert.equal(typed([page([app]), page([{ createdAt: '2026-12-07T09:30:00Z', author: { __typename: 'User', login: 'cloudflare-workers-and-pages' } }])]), '2026-12-07T09:30:00Z',
+    'every page; a User whose login an App also has is a person');
+  assert.equal(typed([page([app, { createdAt: app.createdAt, author: { __typename: 'User', login: app.author.login } }])]), app.createdAt,
+    'a User and a Bot sharing a login and a second: the User is still a person');
+  assert.equal(typed([page([app, { createdAt: '2026-12-07T10:00:00Z', author: { __typename: 'User', login: 'me' } }])]), null, "neither the App nor the developer's own");
+  assert.deepEqual(unsureAuthors(JSON.stringify({ comments: [{ author: { login: 'me' } }, { author: { login: 'ci[bot]' } }] }), 'me'), [], 'nothing to look up');
+  assert.throws(() => readHumanAt('[{"data":{"repository":null}}]', 'me'), /no pull request/);
 });
 
 test('a gh poll reads as state, head and the branch and repository it is in, failing checks with their runs, conflicts, and human review activity', () => {

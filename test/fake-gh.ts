@@ -3,6 +3,9 @@
 //   visibility       PUBLIC (default), PRIVATE, or INTERNAL, for gh repo view;
 //                    visibility-<owner>-<repo>, when present, for that repository
 //   pr-<n>.json      the answer to gh pr view <url ending in /pull/<n>>; a
+//                    comment's or review's author may carry __typename (User, or Bot for a
+//                    GitHub App), which gh pr view leaves out, as gh does, and gh api graphql
+//                    gives (User when the file says none); a
 //                    headRefOid (or baseRefOid) starting with @ is resolved with git rev-parse
 //                    in FAKE_GH_REPO, so it can name a branch ("@refs/remotes/origin/feat/x");
 //                    _failingOn, if set, makes failing checks fail on that head only;
@@ -22,6 +25,7 @@
 //   fail-annotations if present, gh api's read of a check run's annotations fails with its text
 //   fail-ref         if present, gh api's read of a branch head fails with its text
 //                    (an error other than 404, so not "no such branch")
+//   fail-graphql     if present, gh api graphql fails with its text
 //   create-prints    if present, gh pr create succeeds but prints its text, and
 //                    opens no PR
 //   create-number    the number gh pr create gives the PR it opens (default 7).
@@ -33,6 +37,11 @@
 // text to stderr), or <sha> is not the PR's head, as GitHub refuses it.
 // gh api repos/<o>/<r>/check-runs/<id>/annotations answers annotations-<id>.json,
 // or [] when there is none, as for a job that wrote no annotation.
+// gh api graphql -f query=... -f owner=<o> -f name=<r> -F number=<n> answers the
+// pull request's comment and review authors with their type and time, from
+// pr-<n>.json, in the window the query asks (comments(first: n) or (last: n));
+// comments(first: n) comes in pages of n, all of them with --paginate, and
+// --slurp gives the pages as one array.
 // gh api repos/<o>/<r>/git/ref/heads/<branch> answers the branch's head in the
 // repository standing in for GitHub (a PR's base branch's tip, as the PR poll reads it); as gh
 // does, a # or ? ends the path, and the path is percent-decoded: the path in the file github, when present,
@@ -103,6 +112,36 @@ if (a === 'repo' && b === 'view') {
   failIf('fail-annotations');
   const file = join(dir, `annotations-${/check-runs\/(\d+)\//.exec(b!)![1]}.json`);
   process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '[]\n');
+} else if (a === 'api' && b === 'graphql') {
+  failIf('fail-graphql');
+  const field = (k: string) => args.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
+  const query = field('query') ?? '';
+  const file = join(dir, `pr-${field('number')}.json`);
+  if (!existsSync(file)) {
+    process.stderr.write('gh: Could not resolve to a PullRequest\n');
+    process.exit(1);
+  }
+  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  type Item = { author?: { login: string; __typename?: string }; createdAt?: string; submittedAt?: string };
+  const node = (x: Item) => ({ author: x.author ? { __typename: x.author.__typename ?? 'User', login: x.author.login } : null, createdAt: x.createdAt, submittedAt: x.submittedAt });
+  /** A connection's window, as the query asks it: its first or last <n>, or all of it when the query names no window. */
+  const windowOf = (k: string, items: Item[]): { items: Item[]; first: number | null } => {
+    const m = new RegExp(`${k}\\((first|last):\\s*(\\d+)`).exec(query);
+    if (!m) return { items, first: null };
+    return m[1] === 'last' ? { items: items.slice(-Number(m[2])), first: null } : { items, first: Number(m[2]) };
+  };
+  const reviews = windowOf('latestReviews', (pr['latestReviews'] ?? []) as Item[]);
+  const comments = windowOf('comments', (pr['comments'] ?? []) as Item[]);
+  // comments(first: <n>) is paged, n at a time: gh --paginate reads every page, and --slurp gives them as an array.
+  const pages: Item[][] = [];
+  if (comments.first === null) pages.push(comments.items);
+  else for (let i = 0; i === 0 || i < comments.items.length; i += comments.first) pages.push(comments.items.slice(i, i + comments.first));
+  const answer = (page: Item[], i: number) => ({ data: { repository: { pullRequest: {
+    comments: { nodes: page.map(node), pageInfo: { hasNextPage: i < pages.length - 1, endCursor: `c${i}` } },
+    latestReviews: { nodes: reviews.items.slice(0, reviews.first ?? undefined).map(node) },
+  } } } });
+  const out = args.includes('--paginate') ? pages.map(answer) : [answer(pages[0]!, 0)];
+  process.stdout.write(args.includes('--slurp') ? `${JSON.stringify(out)}\n` : out.map((x) => `${JSON.stringify(x)}\n`).join(''));
 } else if (a === 'pr' && b === 'view') {
   const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
   const file = join(dir, `pr-${n}.json`);
@@ -131,6 +170,10 @@ if (a === 'repo' && b === 'view') {
   delete pr['_failingOn'];
   if (typeof on === 'string' && on !== pr['headRefOid'] && Array.isArray(pr['statusCheckRollup'])) {
     for (const c of pr['statusCheckRollup'] as Record<string, unknown>[]) if (c['conclusion'] === 'FAILURE') c['conclusion'] = 'SUCCESS';
+  }
+  // gh gives each comment's and review's author by login only.
+  for (const k of ['comments', 'latestReviews']) {
+    for (const x of (pr[k] ?? []) as { author?: Record<string, unknown> }[]) if (x.author) delete x.author['__typename'];
   }
   process.stdout.write(`${JSON.stringify(pr)}\n`);
 } else if (a === 'pr' && b === 'list') {
