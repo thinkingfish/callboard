@@ -53,6 +53,15 @@ and the run's place in the test queue was never freed.
   directory no longer exists. Status 3 is no status a test waits for, so a
   test that wanted the wait to end fails rather than passes. Either half
   alone ends the reproduction's file in about a second.
+- **A wait on a fixture's output fails once that output ends.** The ready
+  wait (`started()`, `work()`) and `readLines` fail when the fixture's
+  stdout ends without the line they wait for, and the new test has a
+  deadline of its own (`WAIT_BUDGET_MS`) for a fixture alive but silent; a
+  timed-out test still runs its `after` hooks. Review round 1: a fixture
+  that exited before saying "working" left that test, and its three
+  siblings, waiting forever (reproduced by exiting `hold` right after its
+  gate: no result in 90 s; with the change, a failure naming the fixture
+  in 1 s, nothing left running).
 - **The removal retries.** The test's `rmSync` passes `maxRetries: 10`,
   which Node retries on ENOTEMPTY. This race shows only under load, so it
   has no failing-first test; the two changes above make it a plain test

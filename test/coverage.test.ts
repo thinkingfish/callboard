@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ROOT, tempDir, waitFor } from './helpers.ts';
+import { ROOT, tempDir, WAIT_BUDGET_MS, waitFor } from './helpers.ts';
 import { markTeardown, mergeCoverage, teardownName } from './coverage.ts';
 import { withStdio } from '../src/stdio.ts';
 import { bwrapStatus } from '../src/lanes.ts';
@@ -37,6 +37,15 @@ function killedAtEnd(t: TestContext, child: ChildProcess): ChildProcess {
 }
 
 /**
+ * Resolves once the fixture writes its first output, its ready line; fails
+ * if its output ends first, as when it exited, rather than waiting forever.
+ */
+async function ready(child: ChildProcess): Promise<void> {
+  const said = await Promise.race([once(child.stdout!, 'data').then(() => true), once(child.stdout!, 'end').then(() => false)]);
+  if (!said) throw new Error(`the fixture (${child.spawnargs.slice(3).join(' ')}) ended its output before it said it was ready`);
+}
+
+/**
  * Runs the fixture under the preload for a test file, ended as given (idle:
  * signalled once its marker is gone; busy: signalled as it works), and
  * resolves with how it ended.
@@ -50,7 +59,7 @@ async function work(t: TestContext, dir: string, file: string | null, end: 'exit
   const child = killedAtEnd(t, spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, WORK), ...(end === 'exit' ? [] : [end])], { env, stdio: ['ignore', 'pipe', 'inherit'] }));
   const exited = once(child, 'exit') as Promise<[number | null, string | null]>;
   if (end !== 'exit') {
-    await once(child.stdout!, 'data');
+    await ready(child);
     if (end === 'idle') await waitFor('the process to write all it ran', () => markerOf(dir, child.pid!) === null);
     child.kill('SIGTERM');
   }
@@ -128,7 +137,7 @@ async function started(t: TestContext, dir: string, file: string, home: string, 
   const env: NodeJS.ProcessEnv = withStdio({ ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}`, CALLBOARD_TEST_COVERAGE_FILE: file, CALLBOARD_HOME: home });
   delete env['NODE_TEST_CONTEXT'];
   const child = killedAtEnd(t, spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, WORK), ...args], { env, stdio: ['ignore', 'pipe', 'inherit'] }));
-  await once(child.stdout!, 'data');
+  await ready(child);
   return child;
 }
 
@@ -182,7 +191,8 @@ test('processes with the same pid in two pid namespaces, as in two lanes, each k
   assert.deepEqual(dumps.map((n) => (JSON.parse(readFileSync(join(dir, n), 'utf8')) as { done: boolean }).done), [true, true], 'both dumps are there, each written at exit');
 });
 
-test('the fixture exits by itself once the directory of the file it waits for is gone, at its gate or at work toward go', async (t) => {
+// A deadline of its own: a fixture alive but silent would otherwise hold its waits, and its siblings, forever.
+test('the fixture exits by itself once the directory of the file it waits for is gone, at its gate or at work toward go', { timeout: WAIT_BUDGET_MS }, async (t) => {
   const tmp = tempDir(t);
   const dir = join(tmp, 'coverage');
   mkdirSync(dir);
@@ -200,7 +210,7 @@ test('the fixture exits by itself once the directory of the file it waits for is
   writeFileSync(join(tmp, 'open'), '');
   await out('working');
   for (const d of ['a', 'b', 'c', 'd']) rmSync(join(tmp, d), { recursive: true });
-  for (const p of [...at, working]) assert.deepEqual(await exited(p), [3, null], `${p.spawnargs.slice(2).join(' ')}: it exits 3, not as a fixture whose wait ended`);
+  for (const p of [...at, working]) assert.deepEqual(await exited(p), [3, null], `${p.spawnargs.slice(3).join(' ')}: it exits 3, not as a fixture whose wait ended`);
 });
 
 test('a process whose coverage directory is gone stops recording, and exits once its work is done', async (t) => {
@@ -293,10 +303,14 @@ test('a write that fails keeps the marker as it was: work begun in the body stil
   assert.deepEqual(mergeCoverage(dir, [file]).incomplete, [file]);
 });
 
-/** Resolves, each time it is called, once the process has printed that line since the last. */
+/**
+ * Resolves, each time it is called, once the process has printed that line
+ * since the last; fails once its output ends without it.
+ */
 function readLines(p: ChildProcess): (line: string) => Promise<void> {
   const seen: string[] = [];
   let rest = '';
+  let ended = false;
   let waiter: (() => void) | null = null;
   p.stdout!.on('data', (chunk: Buffer) => {
     const lines = (rest + chunk.toString()).split('\n');
@@ -304,10 +318,20 @@ function readLines(p: ChildProcess): (line: string) => Promise<void> {
     seen.push(...lines);
     waiter?.();
   });
-  return (line) => new Promise((resolve) => {
+  p.stdout!.on('end', () => {
+    ended = true;
+    waiter?.();
+  });
+  return (line) => new Promise((resolve, reject) => {
     const look = () => {
       const i = seen.indexOf(line);
-      if (i < 0) return;
+      if (i < 0) {
+        if (ended) {
+          waiter = null;
+          reject(new Error(`the fixture (${p.spawnargs.slice(3).join(' ')}) ended its output without saying "${line}"`));
+        }
+        return;
+      }
       seen.splice(0, i + 1);
       waiter = null;
       resolve();
