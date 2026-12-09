@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-08
 updated: 2026-12-08
+prs: [128]
 ---
 
 # Show the usage total as a title, with each profile's part under it
@@ -87,7 +88,14 @@ missing `profiles` field and the missing `.use-total` heading):
 
 ## Outcome
 
-Open: under review.
+Shipped in PR #128 from the branch `usage-total-title`. Both the console's
+usage pane and `callboard usage` now open with the total as a title, then
+each profile's part, then a rule above the table. The table keeps a total
+row only across a column. Commits: 3e45ec4 (the feature), f829bcc (the
+title says `no price` and `1 call`), and 23a4772 (the title keeps the
+unpriced-token count, from review round 1). The review converged in
+round 3 on 23a4772. `npm run check` passed on a clean tree of that commit
+(`callboard check --task callboard.149`, 5m 11s, as round 3 reports).
 
 ## Deferred or Reopen Items
 
@@ -97,3 +105,6 @@ None.
 
 - `superpowers:test-driven-development` — tests first for both renderings.
 - `engineering-journal` — this entry.
+
+The author's session was restarted after a handoff before the close. This
+roster covers the first session as it recorded it, plus the close.
