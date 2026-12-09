@@ -80,7 +80,7 @@ export interface ParticipantRow {
   task_id: string;
   /** advisor: the workspace's standing advisor (src/advisor.ts); writer: its standing docs writer (src/writer.ts); each in a task of its own. */
   role: 'author' | 'reviewer' | 'worker' | 'advisor' | 'writer';
-  harness: 'claude' | 'codex' | 'fake';
+  harness: 'claude' | 'codex' | 'fake' | 'agy';
   model: string;
   permission_mode: string;
   worktree: string;

@@ -45,6 +45,14 @@
 //                       Code shows a confirmation while background work runs.
 //                       Typing 1, or Enter, then exits; any other key is
 //                       logged on the screen and changes nothing
+// With --harness agy it stands in for agy (the Antigravity CLI), as
+// test/helpers.ts's fakeAgy runs it: it takes agy's flags, reads its profile
+// from CALLBOARD_AGY_PROFILE, runs the hooks in each of its workspaces'
+// .agents/hooks.json with agy's camelCase payloads (the prompt's receipt is
+// PreInvocation, invocationNum 0, as agy has no prompt hook), works in the
+// first of its workspaces as sorted, as agy does, draws agy's screens, and
+// sends no SessionEnd. Its agy-args marker says what it was given and where
+// it runs.
 // /exit or /quit, as callboard close types it, emits SessionEnd and exits 0,
 // as Claude Code does; like a real slash command it is not a prompt, so it
 // emits no UserPromptSubmit.
@@ -56,6 +64,7 @@
 // <task-notification> when a background command finishes: it emits
 // UserPromptSubmit with that text and matches no rule.
 import { type ChildProcess, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { spawnSync } from '../src/spawn.ts';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -64,10 +73,22 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { briefingFileOf } from '../src/core/prompts.ts';
 
-const a = parseArgs({ options: { launch: { type: 'string' }, 'session-id': { type: 'string' } }, allowPositionals: true });
-const launch = a.values.launch ?? '';
-const sessionId = a.values['session-id'] ?? `fake-${process.pid}`;
-const initial = a.positionals.join(' ');
+const a = parseArgs({
+  options: {
+    launch: { type: 'string' }, 'session-id': { type: 'string' }, harness: { type: 'string' },
+    // agy's own flags.
+    'dangerously-skip-permissions': { type: 'boolean' }, settings: { type: 'string' }, 'add-dir': { type: 'string', multiple: true },
+    model: { type: 'string' }, 'prompt-interactive': { type: 'string', short: 'i' },
+  },
+  allowPositionals: true,
+});
+const agy = a.values.harness === 'agy';
+const launch = a.values.launch ?? process.env['CALLBOARD_LAUNCH'] ?? '';
+const sessionId = a.values['session-id'] ?? (agy ? randomUUID() : `fake-${process.pid}`);
+const initial = agy ? a.values['prompt-interactive'] ?? '' : a.positionals.join(' ');
+// agy's workspaces: where it started and each directory added, sorted; it works in the first.
+const workspaces = agy ? [...new Set([process.cwd(), ...(a.values['add-dir'] ?? [])])].sort() : [];
+if (agy) process.chdir(workspaces[0]!);
 // A briefing too long for the command line is in a file the first prompt
 // names; like a real agent, the fake reads it and works from it. The prompt
 // it submits (and its hook) is still the one it was given.
@@ -99,7 +120,7 @@ function exitIfHungUp(): void {
 }
 if (!process.env['CALLBOARD_LANE']) process.on('SIGHUP', () => process.exit(0));
 
-const profile = process.env['FAKE_PROFILE'];
+const profile = agy ? process.env['CALLBOARD_AGY_PROFILE'] : process.env['FAKE_PROFILE'];
 if (!profile || !existsSync(profile)) {
   process.stderr.write(`fake-agent: profile ${profile ?? '(unset)'} does not exist\n`);
   process.exit(1);
@@ -111,7 +132,9 @@ if (existsSync(roleFile('fail'))) {
   process.exit(1);
 }
 const drop = new Set((existsSync(roleFile('drop')) ? readFileSync(roleFile('drop'), 'utf8') : '').trim().split(',').filter(Boolean));
-const transcript = join(profile, 'projects', process.cwd().replaceAll('/', '-'), `${sessionId}.jsonl`);
+const transcript = agy
+  ? join(profile, 'antigravity-cli', 'brain', sessionId, '.system_generated', 'logs', 'transcript_full.jsonl')
+  : join(profile, 'projects', process.cwd().replaceAll('/', '-'), `${sessionId}.jsonl`);
 mkdirSync(join(transcript, '..'), { recursive: true });
 
 interface Rule {
@@ -212,8 +235,14 @@ async function holdingInput<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+/** A hook command to run: Callboard's for the fake harness, or one from agy's hooks file, run where that file is. */
+interface HookRun {
+  input: string;
+  via?: { command: string; cwd: string };
+}
+
 /** Hook events waiting for <role>.hooks-held to go, oldest first. */
-const heldHooks: string[] = [];
+const heldHooks: HookRun[] = [];
 /** Polls for <role>.hooks-held to go, only while hook events wait for it: an idle agent runs no timer it does not need. */
 let heldPoll: NodeJS.Timeout | null = null;
 /** The last hook event sent: the next one starts once its process has exited, so they reach Callboard in order. */
@@ -233,14 +262,16 @@ let lastHook: Promise<void> = Promise.resolve();
  * incomplete, and the agent used to be killed in the middle of a hook,
  * blocked in spawnSync, with the hook in its start-up.
  */
-function sendHook(input: string): Promise<void> {
+function sendHook(h: HookRun): Promise<void> {
   const send = () => new Promise<void>((done) => {
     exitIfHungUp();
-    const child = spawn(bin, ['hook', 'fake', '--launch', launch], { stdio: ['pipe', 'ignore', 'ignore'], detached: true });
+    const child = h.via
+      ? spawn('sh', ['-c', h.via.command], { cwd: h.via.cwd, stdio: ['pipe', 'ignore', 'ignore'], detached: true })
+      : spawn(bin, ['hook', 'fake', '--launch', launch], { stdio: ['pipe', 'ignore', 'ignore'], detached: true });
     child.on('error', () => done());
     child.on('close', () => done());
     child.stdin!.on('error', () => { /* the hook exited without reading it */ });
-    child.stdin!.end(input);
+    child.stdin!.end(h.input);
   });
   lastHook = lastHook.then(send);
   return lastHook;
@@ -254,20 +285,83 @@ function flushHooks(): void {
   }
 }
 
+/** The prompt agy's payloads carry as lastUserInput: the last one submitted. */
+let lastUserInput = initial;
+
+/** agy's event for each of Claude Code's the agent sends; agy has no permission or end event. */
+const AGY_EVENT: Record<string, string> = { SessionStart: 'SessionStart', UserPromptSubmit: 'PreInvocation', PostToolUse: 'PostToolUse', Stop: 'Stop' };
+
+/** The handlers agy's hooks files in its workspaces name for an event, each with the directory its file is in, where agy runs it. */
+function agyHandlers(event: string): { command: string; cwd: string }[] {
+  const out: { command: string; cwd: string }[] = [];
+  for (const w of workspaces) {
+    const dir = join(w, '.agents');
+    let specs: Record<string, Record<string, unknown>>;
+    try {
+      specs = JSON.parse(readFileSync(join(dir, 'hooks.json'), 'utf8')) as typeof specs;
+    } catch {
+      continue;
+    }
+    for (const spec of Object.values(specs)) {
+      if (spec['enabled'] === false) continue;
+      const entries = (spec[event] ?? []) as { command?: string; hooks?: { command: string }[] }[];
+      for (const x of entries) for (const h of x.hooks ?? [x as { command: string }]) out.push({ command: h.command, cwd: dir });
+    }
+  }
+  return out;
+}
+
+/** An event as agy's hooks get it: camelCase, with the fields agy 1.5.25 sends. */
+function agyPayload(event: string, extra: Record<string, unknown>): Record<string, unknown> {
+  if (event === 'PreInvocation') lastUserInput = String(extra['prompt'] ?? lastUserInput);
+  const common = {
+    conversationId: sessionId, rootConversationId: sessionId, transcriptPath: transcript, cwd: workspaces[0], workspacePaths: workspaces,
+    modelName: a.values.model ?? 'auto', lastUserInput, hookEventName: event,
+  };
+  if (event === 'PreInvocation') return { ...common, invocationNum: 0, initialNumSteps: 1 };
+  if (event === 'Stop') return { ...common, executionNum: 0, terminationReason: 'NO_TOOL_CALL', fullyIdle: true, continuationActive: false };
+  if (event === 'PostToolUse') return { ...common, toolCall: { name: String(extra['tool_name'] ?? 'run_command'), args: {} }, stepIdx: 1 };
+  return common;
+}
+
 /**
  * Sends a hook event, unless <role>.drop names it. Resolves once it has been
  * sent; a held one resolves at once, and goes when the hold does.
  */
 function hook(event: string, extra: Record<string, unknown> = {}): Promise<void> {
   if (drop.has(event)) return Promise.resolve();
-  const input = JSON.stringify({ hook_event_name: event, session_id: sessionId, transcript_path: transcript, ...extra });
+  let runs: HookRun[];
+  if (agy) {
+    const name = AGY_EVENT[event];
+    if (!name) return Promise.resolve();
+    const input = JSON.stringify(agyPayload(name, extra));
+    runs = agyHandlers(name).map((via) => ({ input, via }));
+  } else {
+    runs = [{ input: JSON.stringify({ hook_event_name: event, session_id: sessionId, transcript_path: transcript, ...extra }) }];
+  }
   if (heldHooks.length || existsSync(roleFile('hooks-held'))) {
-    heldHooks.push(input);
+    heldHooks.push(...runs);
     heldPoll ??= setInterval(flushHooks, 100);
     heldPoll.unref();
     return Promise.resolve();
   }
-  return sendHook(input);
+  let last: Promise<void> = Promise.resolve();
+  for (const r of runs) last = sendHook(r);
+  return last;
+}
+
+const RULE = '─'.repeat(40);
+
+/** The input box, empty: Claude Code's ❯, or agy's > between two rules, with its grey mode hint after a turn, as agy 1.5.25 draws it. */
+function idleBox(hint = false): string {
+  if (!agy) return '❯ ';
+  const box = hint ? '\x1b[38;5;32m>\x1b[39m \x1b[38;5;246mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[39m' : '\x1b[38;5;32m>\x1b[39m';
+  return `${RULE}\n${box}\n${RULE}\n? for shortcuts`;
+}
+
+/** Busy, with an input box below: Claude Code's working line, or agy's spinner and phase. */
+function busyScreen(): string {
+  return agy ? `⣾  Generating...\n${idleBox(true)}` : '✻ Working… (esc to interrupt)\n\n❯ ';
 }
 
 function draw(status: string): void {
@@ -415,7 +509,7 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       const { answered } = await holdingInput(async () => {
         await hook('PermissionRequest');
         await hook('Notification', { notification_type: 'permission_prompt' });
-        draw(' Do you want to proceed?\n ❯ 1. Yes\n   2. No');
+        draw(agy ? `echo hi\nRun this command?\n\x1b[38;5;32m>\x1b[39m 1. Yes, run command\n  4. No, cancel` : ' Do you want to proceed?\n ❯ 1. Yes\n   2. No');
         return { answered: new Promise<void>((r) => (waitingPermission = r)) };
       });
       await answered;
@@ -498,7 +592,7 @@ function onExit(cmd: string): void {
   }
   if (existsSync(roleFile('ignore-exit'))) {
     log.push(`(${cmd} ignored)`);
-    draw('❯ ');
+    draw(idleBox());
     mark('exit-ignored', cmd);
     return;
   }
@@ -506,7 +600,7 @@ function onExit(cmd: string): void {
   const bye = () => {
     void hook('SessionEnd', { reason: 'prompt_input_exit' }).then(() => {
       mark('exited', '0');
-      process.stdout.write('\nbye\n');
+      process.stdout.write(agy ? `\nResume with -c (or command below):\nagy --conversation=${sessionId}\n` : '\nbye\n');
       process.exit(0);
     });
   };
@@ -546,7 +640,7 @@ async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise
   busy = true;
   mark('prompt', promptKind(prompt, typed));
   if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt }) + '\n');
-  log.push(`❯ ${prompt.split('\n')[0]}${prompt.includes('\n') ? ` [+${prompt.split('\n').length - 1} lines]` : ''}`);
+  log.push(`${agy ? '\x1b[1m\x1b[38;5;32m>' : '❯'} ${prompt.split('\n')[0]}${prompt.includes('\n') ? ` [+${prompt.split('\n').length - 1} lines]` : ''}${agy ? '\x1b[0m' : ''}`);
   agentName ||= /(?:review-exchange|Callboard) name is ([\w.-]+)\./.exec(reads)?.[1] ?? '';
   branch ||= /Branch: (\S+) \(base/.exec(reads)?.[1] ?? '';
   taskId ||= /Callboard task (\S+) /.exec(reads)?.[1] ?? '';
@@ -557,7 +651,7 @@ async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise
   // otherwise the last ❯ line on the screen is the submitted prompt echoed
   // above, which reads as a draft still in the input box when Callboard
   // looks before this turn ends (a slow turn on a loaded machine).
-  draw('✻ Working… (esc to interrupt)\n\n❯ ');
+  draw(busyScreen());
   await hook('UserPromptSubmit', { prompt });
   const rule = rules.find((r) => !r.used && new RegExp(r.match).test(reads));
   try {
@@ -575,7 +669,7 @@ async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise
   await holdingInput(async () => {
     busy = false;
     await hook('Stop');
-    draw('❯ ');
+    draw(idleBox(true));
     mark('turn-end', rule ? rule.match : 'no rule');
   });
 }
@@ -630,10 +724,12 @@ function onData(chunk: string): void {
   }
 }
 
-// Temp files, as Claude Code keeps them per session.
-const temp = join(tmpdir(), `fake-${process.getuid?.() ?? 0}`, process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), sessionId);
-mkdirSync(temp, { recursive: true });
-writeFileSync(join(temp, 'scratch.bin'), Buffer.alloc(64 * 1024));
+// Temp files, as Claude Code keeps them per session (agy keeps none).
+if (!agy) {
+  const temp = join(tmpdir(), `fake-${process.getuid?.() ?? 0}`, process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), sessionId);
+  mkdirSync(temp, { recursive: true });
+  writeFileSync(join(temp, 'scratch.bin'), Buffer.alloc(64 * 1024));
+}
 
 // Never outlive the test that started it: end the whole tmux session (a
 // dead pane would stay, as Callboard keeps one) when the test's directory
@@ -648,8 +744,14 @@ setInterval(() => {
 }, 1000).unref();
 
 writeFileSync(transcript, '');
+if (agy) {
+  const trusted = ((JSON.parse(a.values.settings ?? '{}') as { trustedWorkspaces?: string[] }).trustedWorkspaces ?? []).join(',');
+  const hooked = workspaces.filter((w) => existsSync(join(w, '.agents', 'hooks.json'))).join(',');
+  mark('agy-args', `${a.values['dangerously-skip-permissions'] ? 'skip-permissions' : 'checks-on'} add-dir=${(a.values['add-dir'] ?? []).join(',')} trusted=${trusted} `
+    + `lane=${process.env['CALLBOARD_LANE'] ?? ''} bus=${process.env['DBUS_SESSION_BUS_ADDRESS'] ?? ''} cwd=${process.cwd()} hooks=${hooked}`);
+}
 void hook('SessionStart').then(() => {
-  draw('❯ ');
+  draw(idleBox());
   mark('started', launch);
   if (briefingPath) mark('briefing-file', briefingPath);
   if (initial) void onPrompt(initial, false, briefing);

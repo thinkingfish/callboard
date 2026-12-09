@@ -21,6 +21,14 @@ export interface LaunchCommand {
   cwd: string;
   /** The harness's own pace, when it differs from the adapter's default (DEFAULT_PACE in tmux.ts). */
   pace?: Pace;
+  /**
+   * A directory the session's lane provides, read-only at `at`, holding these
+   * files (path within it, text): agy's hooks, which the lane carries so no
+   * profile of the developer's changes.
+   */
+  provides?: { at: string; files: Record<string, string> };
+  /** The harness reads its login from the keyring over D-Bus: its lane reaches the secret service through a proxy that passes nothing else. */
+  keyring?: boolean;
 }
 
 export interface SessionInfo {

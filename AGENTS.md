@@ -110,7 +110,9 @@ text. Change it here, not in a harness-specific copy.
   and prompt text. It does no I/O beyond reading the thread, and it never
   imports an adapter.
 - `src/adapters/` holds the runtime adapter (tmux) and the harness
-  definitions (Claude, Codex, and the fake harness used by tests).
+  definitions (Claude, Codex, the fake harness used by tests, and agy, the
+  Antigravity CLI, which serves only as a workspace's advisor, always in a
+  lane of its own, with its permission checks off).
   Workflow state in SQLite refers to sessions only by adapter ref and tag,
   so replacing the adapter does not invalidate it.
 - `src/engine.ts` is one reconciliation pass (`callboard tick`).
@@ -123,7 +125,9 @@ text. Change it here, not in a harness-specific copy.
   action and what it waited on, its requests, and the times its event loop
   was held up), which the console health view shows.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
-  run in tmux; it writes a progress marker for each step it takes.
+  run in tmux; it writes a progress marker for each step it takes. With
+  `--harness agy` (`fakeAgy` in `test/helpers.ts`) it draws agy's screens
+  and runs the hooks file an agy lane provides.
   `test/inprocess.ts` runs a Callboard command through the CLI's `main()`
   in the test's process, for the end-to-end tests and the simulator.
   `test/run.ts` is the runner behind `npm test` and
@@ -188,9 +192,12 @@ text. Change it here, not in a harness-specific copy.
   declaration there, and the map recorded for that code), and
   `src/core/scope.ts` holds the rule.
 - `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
-  (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it;
-  `src/core/lanes.ts` builds the bwrap command and checks the `lanes.*`
-  preferences.
+  (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it, and
+  the narrower lane an advisor on agy always starts in (`agyLaneFor`): agy's
+  profile alone, the workspace read-only, the hooks file the lane provides,
+  and the keyring reached through `xdg-dbus-proxy` (`keyringStatus`);
+  `src/core/lanes.ts` builds the bwrap command, and the shell that starts
+  the keyring proxy beside it, and checks the `lanes.*` preferences.
 - `src/ideas.ts` keeps the developer's ideas (`callboard idea`): work
   discussed but not yet scheduled, the tasks queued from each, the
   developer's answers to those that need them, and an agent's proposals;
@@ -222,7 +229,8 @@ text. Change it here, not in a harness-specific copy.
   sessions per workspace, each slot a participant in a task of its own in the
   workspace's advisor initiative (lifecycle `advisor`), `advisor.standby` of
   them kept started and idle with no case, all reading the workspace's one
-  memory. It briefs the developer on each converged pair task before
+  memory (none on standby in a lane, which is fixed when its session
+  starts, nor on agy, which always runs in one). It briefs the developer on each converged pair task before
   the PR body is drafted, answers the developer's questions about what they
   read in the console (`advisor consult`, items named `kind:id`), and checks
   a PR body the developer edited before the approval goes. Each briefing's

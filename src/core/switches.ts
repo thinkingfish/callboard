@@ -103,8 +103,10 @@ export function codexSwitchArgs(s: Switches, servers: CodexSkillServer[]): strin
   ];
 }
 
-/** Why a harness's session cannot run with the switches, or null: Codex has no per-session switch for a plugin. */
+/** Why a harness's session cannot run with the switches, or null: Codex has no per-session switch for a plugin, and agy none at all. */
 export function harnessSwitchProblem(h: string, s: Switches): string | null {
+  // agy (an advisor's harness) has no way to turn a skill or plugin off for one session.
+  if (h === 'agy' && (s.skills.length || s.plugins.length)) return `agy cannot turn a skill or plugin off for one session, so it would run with ${[...s.skills, ...s.plugins].join(', ')} on`;
   if (h !== 'codex' || !s.plugins.length) return null;
   return `Codex cannot turn a plugin off for one session, so it would run with ${s.plugins.join(', ')} on`;
 }
