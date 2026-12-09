@@ -26,13 +26,17 @@ const sent = (e: Env, task: string, kind: string) => followUps(e, task).filter((
  * after; no reviewer's session does, and the test signs the reviewer's
  * rounds (s.review).
  */
-async function twoOpenPrs(e: Env): Promise<{ gh: ReturnType<typeof fakeGh>; one: string; two: string; s1: Seeded; s2: Seeded }> {
+async function twoOpenPrs(e: Env, onConflict: 'merge' | 'rebase' = 'merge'): Promise<{ gh: ReturnType<typeof fakeGh>; one: string; two: string; s1: Seeded; s2: Seeded }> {
   const gh = fakeGh(e);
+  // An author does what the conflict prompt says: merge main in and submit, or rebase and submit with the old head.
+  const conflict = onConflict === 'merge'
+    ? [{ mergeFrom: 'main' }, { submit: { inputs: [] } }]
+    : [{ rebaseOnto: 'main' }, { submit: { inputs: [], rebaseOf: '{rebase-of}' } }];
   const prof = e.profile('acme', {
     author: [
       { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
       { match: 'Checks failed on PR', do: [{ commit: { file: 'draft-{taskn}.md', text: 'draft {taskn}, fixed\n', message: 'Fix the test' } }, { submit: { inputs: [] } }] },
-      { match: 'now conflicts with main', do: [{ rebaseOnto: 'main' }, { submit: { inputs: [], rebaseOf: '{rebase-of}' } }] },
+      { match: 'now conflicts with main', do: conflict },
       { match: 'merged as', do: [{ say: 'stopping' }] },
     ],
   });
@@ -99,9 +103,10 @@ test('failing checks prompt once per head; review activity goes to the developer
   assert.doesNotMatch(e.cb('attention'), /pr-review/);
 });
 
-test('a merge tells its author to stop and asks the developer to close; the other PR that now conflicts is rebased and compared', async (t) => {
+test('a merge tells its author to stop and asks the developer to close; the other PR that now conflicts, in a repository that keeps its history linear, is rebased and compared', async (t) => {
   const e = setup(t);
-  const { gh, one, two, s2 } = await twoOpenPrs(e);
+  const { gh, one, two, s2 } = await twoOpenPrs(e, 'rebase');
+  gh.mergeSettings({ linear: 'rules' });
   const old = e.git('rev-parse', 'refs/remotes/origin/feat/two');
   e.git('merge', '-q', '--no-ff', '-m', 'Merge feat/demo', 'feat/demo');
   gh.pr(1, { state: 'MERGED', head: '@refs/remotes/origin/feat/demo', mergeCommit: e.git('rev-parse', 'main') });
@@ -123,6 +128,7 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   assert.equal(rows(e, 'SELECT closed_at FROM tasks WHERE id = ?', one)[0]!['closed_at' as never], null, 'Callboard does not close it before the developer acknowledges it');
   const rebase = sent(e, two, 'rebase')[0]!.prompt;
   assert.match(rebase, new RegExp(`PR #2 \\(https://github\\.com/acme/demo/pull/2\\) now conflicts with main: .* The PR's head is ${old}\\.`));
+  assert.match(rebase, /Rebase rather than merge: the repository keeps main's history linear \(its rules for main require linear history\), so a merge commit could not land\./);
   assert.match(rebase, new RegExp(`callboard submit --task demo\\.2 --revision HEAD --rebase-of ${old}`));
 
   // The rebased branch is reviewed as a rebase; it would need a force push, so Callboard gives the developer the command.
@@ -244,4 +250,27 @@ test('a merged task that waits on the acknowledgment never waits for its idle se
   e.tmux('set-option', '-t', `${author.adapter_ref}:`, '@callboard_settle_ms', '100');
   e.cb('ack', task);
   await e.tickUntil('the task closed', () => rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NOT NULL', task).length === 1);
+});
+
+test('a PR that conflicts with main is fixed by merging main in, and Callboard pushes the merge without force (I106)', async (t) => {
+  const e = setup(t);
+  const { gh, one, two, s2 } = await twoOpenPrs(e);
+  const old = e.git('rev-parse', 'refs/remotes/origin/feat/two');
+  e.git('merge', '-q', '--no-ff', '-m', 'Merge feat/demo', 'feat/demo');
+  gh.pr(1, { state: 'MERGED', head: '@refs/remotes/origin/feat/demo', mergeCommit: e.git('rev-parse', 'main') });
+  gh.pr(2, { head: '@refs/remotes/origin/feat/two', mergeable: 'CONFLICTING' });
+  await e.tickUntil('the conflict prompt sent', () => sent(e, one, 'pr-merged').length === 1 && sent(e, two, 'rebase').length === 1);
+  const prompt = sent(e, two, 'rebase')[0]!.prompt;
+  assert.match(prompt, /1\. git fetch origin, then git merge origin\/main, and resolve the conflicts in that one merge commit\. Do not rebase/);
+  assert.doesNotMatch(prompt, /rebase-of|force push/);
+  // The author merges main in and submits; GitHub reports the conflict until the merge is pushed.
+  gh.pr(2, { head: '@refs/remotes/origin/feat/two' });
+  await reviewSubmission(e, s2, 2, 'the merge submitted');
+  const merged = rows<{ commit_sha: string; rebase_of: string | null }>(e, 'SELECT commit_sha, rebase_of FROM submissions WHERE task_id = ? ORDER BY id DESC', two)[0]!;
+  assert.equal(merged.rebase_of, null, 'a merge is a normal revision');
+  assert.equal(e.git('rev-list', '--parents', '-n', '1', merged.commit_sha).split(' ').length, 3, 'one merge commit, with the old head and main as parents');
+  await e.tickUntil('the merge pushed', () => e.git('-C', gh.remote, 'rev-parse', 'refs/heads/feat/two') === merged.commit_sha);
+  assert.equal(e.git('merge-base', '--is-ancestor', old, merged.commit_sha), '', 'the old head is kept: nothing was forced');
+  assert.doesNotMatch(e.cb('attention'), /\[publish\][^\n]*demo\.2/, 'nothing is left for the developer to push');
+  assert.equal(rows(e, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'failed'", two).length, 0);
 });

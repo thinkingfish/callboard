@@ -11,6 +11,7 @@ import { type DB, logEvent, now } from './db.ts';
 import { type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { ensureExclude, repoRoot, roleLabel, templateOrNull, type Role, type Template } from './launch.ts';
 import { keepsJournal } from './followup.ts';
+import { forkPoint as baseForkPoint } from './privacy.ts';
 import { prefsForTask } from './prefs.ts';
 import { findCodexRollout } from './adapters/harness.ts';
 import { ALWAYS, codexSkillCall, describeWhen, parseDeclared, resolveSkills, sameSkill, short, type DocsCtx, type Skill } from './core/docs.ts';
@@ -423,9 +424,13 @@ function changes(repo: string, from: string, to: string): Change[] {
 
 const show = (repo: string, rev: string, path: string) => gitOr(repo, ['show', `${rev}:${path}`]) ?? '';
 
-/** The commit a task's diff starts from: the merge base of the base branch and the commit. */
+/**
+ * The commit a task's diff starts from: its merge base with the base branch,
+ * or with origin's tip of it when that is newer, as where a task's branch
+ * starts (src/launch.ts branchStart), so a stale local base adds nothing.
+ */
 export function forkPoint(task: TaskRow, commit: string): string | null {
-  return gitOr(task.repo, ['merge-base', task.base, commit]);
+  return baseForkPoint(task.repo, task.base, commit);
 }
 
 /**

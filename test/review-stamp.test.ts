@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolvePrefs } from '../src/core/prefs.ts';
-import { catchUpPrompt, firstReviewPrompt, reReviewPrompt, type PartCtx, type TaskCtx } from '../src/core/prompts.ts';
+import { catchUpPrompt, findingsPrompt, firstReviewPrompt, reReviewPrompt, type PartCtx, type TaskCtx } from '../src/core/prompts.ts';
 
 const t: TaskCtx = { taskId: 'demo.1', title: 'T', initiative: 'I', goal: '', branch: 'feat/x', base: 'main', brief: 'Do it.', prefs: resolvePrefs([]), journal: false };
 const p: PartCtx = { role: 'reviewer', agentName: 'codex-reviewer', worktree: '/w', context: [] };
@@ -44,4 +44,19 @@ test('a catch-up says what the round covered: the commit it named, or the tip th
   assert.match(named, new RegExp(`git diff ${A} ${B}`));
   const stamped = catchUpPrompt({ ...t, bridge: 3 }, p, { id: 3, round: 4, reviewed: A, tip: B });
   assert.match(stamped, new RegExp(`Your round 4 on feat/x has verdict converged for commit ${A}, but the branch was at ${B} when you signed it, so the bridge recorded ${B}\\. The commits in between have not been reviewed\\.\n`));
+});
+
+test('where the task measures from origin\'s base (the local base is behind it, or missing), the review and every round name it as the bridge\'s base (review round 1, finding 2)', () => {
+  const at = { ...t, bridge: 4, baseRef: 'origin/main' };
+  const first = firstReviewPrompt(at, p, { id: 1, revision: A, commit: A, inputs: [], note: '' });
+  assert.match(first, /2\. Review the changes since the merge base with origin\/main, following the review-exchange skill\./);
+  for (const [name, text] of Object.entries({
+    first,
+    again: reReviewPrompt(at, p, { id: 2, round: 3, repliesTo: 2, commit: A, priorRounds: [2], author: 'a', inputs: [] }),
+    'catch-up': catchUpPrompt(at, p, { id: 3, round: 4, reviewed: A, tip: B, named: true }),
+  })) {
+    assert.match(text, / --verdict converged\|findings --base origin\/main -F <file>\n/, name);
+  }
+  const reply = findingsPrompt(at, { ...p, role: 'author', agentName: 'claude-author' }, { id: 4, round: 1, commit: A, reviewer: 'codex-reviewer' });
+  assert.match(reply, /git review-note --as claude-author --role author --branch feat\/x --replies-to 1 --base origin\/main -F <file>\n/);
 });

@@ -144,11 +144,18 @@ export type ScopeResult =
 
 /**
  * The scope of a commit (or the working tree, for head null) in repo,
- * against its merge base with baseRef.
+ * against its merge base with baseRef. A base branch's tip on origin counts
+ * as the base too, so a branch that started from origin's base (a task's
+ * does, src/launch.ts branchStart), or merged it, ahead of a stale local
+ * base, is measured from there: what origin merged since is not its change.
  */
 export function scopeFor(repo: string, head: string | null, baseRef: string): ScopeResult {
   const tip = head ?? 'HEAD';
-  const base = git(repo, ['merge-base', tip, baseRef])?.trim();
+  const has = (ref: string) => git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) !== null;
+  const onOrigin = `refs/remotes/origin/${baseRef}`;
+  const refs = has(onOrigin) ? [baseRef, onOrigin].filter(has) : [baseRef];
+  // With two refs, git takes the merge base with their union: the newer fork point when one contains the other.
+  const base = git(repo, ['merge-base', tip, ...refs])?.trim();
   if (!base) {
     // Without a merge base there is no declaration to read either: one at the tip says the repository has one.
     const decl = scopeDeclAt(repo, tip);

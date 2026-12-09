@@ -247,3 +247,24 @@ test('a node_modules symlink is no change: a worktree that links it and changes 
   assert.deepEqual(r.scope.reasons.map((x) => x.path), ['docs/notes.md']);
   assert.deepEqual(r.scope.need, { kind: 'quick', e2e: [] });
 });
+
+test('a branch started from origin\'s base, ahead of a stale local base, is measured from where it started: what origin merged since is not its change (I238)', (t) => {
+  const proj = project(t);
+  git(proj, 'checkout', '-q', 'main');
+  // origin's main has an engine change, merged by another PR; the local main is behind it.
+  const origin = join(tempDir(t), 'origin.git');
+  git(proj, 'clone', '-q', '--bare', proj, origin);
+  git(proj, 'remote', 'add', 'origin', origin);
+  commit(proj, { 'src/engine.ts': 'export const x = 1;\n' }, 'engine');
+  git(proj, 'push', '-q', 'origin', 'main');
+  git(proj, 'fetch', '-q', 'origin');
+  git(proj, 'reset', '-q', '--hard', 'HEAD~1');
+  // The task's branch starts from origin's tip, as a start makes it, and changes only docs.
+  git(proj, 'checkout', '-q', '-B', 'feat', 'origin/main');
+  commit(proj, { 'docs/notes.md': 'notes\n' }, 'docs');
+  const tip = git(proj, 'rev-parse', 'HEAD');
+  assert.notEqual(git(proj, 'rev-parse', 'main'), git(proj, 'rev-parse', 'origin/main'), 'the local main is behind');
+  const nv = needView(proj, tip, 'main')!;
+  assert.equal(nv.need.kind, 'quick', nv.why.join('\n'));
+  assert.equal(nv.base, git(proj, 'rev-parse', 'origin/main'), 'measured from origin\'s main, where the branch started');
+});

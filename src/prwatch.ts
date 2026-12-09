@@ -241,6 +241,34 @@ export function ciJobs(p: PrRow): CiJob[] {
   return p.ci_json ? (JSON.parse(p.ci_json) as CiJob[]) : [];
 }
 
+/**
+ * Why a repository keeps a base branch's history linear, so that a PR into
+ * it that conflicts is fixed by rebasing rather than by merging the base in:
+ * a ruleset on the branch, or its classic protection, requires linear
+ * history, or the repository merges pull requests only by rebase. Null when
+ * none of those holds, or gh cannot say (the protection is readable by the
+ * repository's admins only): merging the base in, which needs no force
+ * push, is the default.
+ */
+export function linearHistory(repo: string, base: string): string | null {
+  const read = (path: string): unknown => {
+    try {
+      return JSON.parse(gh(['api', path]));
+    } catch {
+      return null;
+    }
+  };
+  // Each part of the name encoded, as for its tip (githubRefPath): a raw # would end the path and name another branch.
+  const branch = base.split('/').map(encodeURIComponent).join('/');
+  const rules = read(`repos/${repo}/rules/branches/${branch}`);
+  if (Array.isArray(rules) && rules.some((r) => (r as { type?: unknown })?.type === 'required_linear_history')) return `its rules for ${base} require linear history`;
+  const protection = read(`repos/${repo}/branches/${branch}/protection`) as { required_linear_history?: { enabled?: unknown } } | null;
+  if (protection?.required_linear_history?.enabled === true) return `its branch protection for ${base} requires linear history`;
+  const s = read(`repos/${repo}`) as { allow_squash_merge?: unknown; allow_merge_commit?: unknown; allow_rebase_merge?: unknown } | null;
+  if (s && s.allow_rebase_merge === true && s.allow_squash_merge === false && s.allow_merge_commit === false) return 'it merges pull requests only by rebase';
+  return null;
+}
+
 /** The developer's own gh login, so their comments are not news to them; null when gh cannot say. Cached for a day. */
 function viewerLogin(db: DB): string | null {
   const [login, at] = getSetting(db, 'gh_login', '').split(' ');
@@ -326,16 +354,19 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
   }
   const at = now();
   const ci = ciOf(row.repo, polled.jobs, known);
+  // How its author fixes a conflict, read once each time the PR begins to conflict, or is retargeted while it conflicts: the settings rarely change.
+  const conflicting = polled.mergeable === 'CONFLICTING';
+  const linear = conflicting && (row.mergeable !== 'CONFLICTING' || polled.baseRef !== row.base_ref) ? linearHistory(row.repo, polled.baseRef ?? 'main') : row.linear_history;
   const stateAt = polled.state !== row.state ? at : row.state_at;
   // Changes requested counts from when Callboard first saw it, unless a human's review is dated later.
   const requestedAt = polled.reviewDecision === 'CHANGES_REQUESTED' && row.review_decision !== 'CHANGES_REQUESTED' ? at : null;
   const reviewAt = [row.review_at, polled.humanAt, requestedAt].filter((x): x is string => !!x).sort().pop() ?? null;
   run(c.db,
     `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, base_oid = ?, head_repo = ?, head_ref = ?, base_ref = ?, mergeable = ?, checks = ?, failing_json = ?, unsettled_json = ?,
-       review_decision = ?, review_at = ?, fingerprint = ?, pushed_oid = ?, polled_at = ?, due_at = ?, failures = 0, error = NULL, error_at = NULL, body = ?, ci_json = ?
+       review_decision = ?, review_at = ?, fingerprint = ?, pushed_oid = ?, polled_at = ?, due_at = ?, failures = 0, error = NULL, error_at = NULL, body = ?, ci_json = ?, linear_history = ?
      WHERE task_id = ?`,
     polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.base, polled.headRepo, polled.headRef, polled.baseRef, polled.mergeable, polled.checks, JSON.stringify(polled.failing), JSON.stringify(polled.unsettled),
-    polled.reviewDecision, reviewAt, fingerprint, pushed, at, due, polled.body, JSON.stringify(ci), row.task_id);
+    polled.reviewDecision, reviewAt, fingerprint, pushed, at, due, polled.body, JSON.stringify(ci), linear, row.task_id);
   if (polled.state !== row.state) {
     const what = polled.state === 'MERGED' ? `merged as ${polled.mergeCommit?.slice(0, 10) ?? 'an unknown commit'}` : polled.state === 'CLOSED' ? 'closed without merging' : polled.state.toLowerCase();
     logEvent(c.db, 'pr-state', `PR #${row.number} ${what}`, { task: row.task_id });
@@ -348,7 +379,9 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
   if (polled.checks !== row.checks || polled.head !== row.head_oid) {
     if (polled.checks === 'failing') logEvent(c.db, 'pr-checks', `PR #${row.number} checks failing on ${polled.head?.slice(0, 10)}: ${polled.failing.map((f) => f.name).join(', ')}`, { task: row.task_id });
   }
-  if (polled.mergeable === 'CONFLICTING' && row.mergeable !== 'CONFLICTING') logEvent(c.db, 'pr-conflict', `PR #${row.number} conflicts with its base`, { task: row.task_id });
+  if (conflicting && row.mergeable !== 'CONFLICTING') {
+    logEvent(c.db, 'pr-conflict', `PR #${row.number} conflicts with its base; its author ${linear ? `rebases, since ${linear}` : 'merges the base in'}`, { task: row.task_id });
+  }
 }
 
 /** The PR on one line, for status and the console: "PR #98 open · checks failing · changes requested". */

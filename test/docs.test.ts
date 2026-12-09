@@ -401,3 +401,21 @@ test('a target with no source file is not a code repository, so the check does n
   const c = w.commit({ 'site.json': '{}\n', 'index.html': '<p>hi</p>\n' });
   assert.equal(checkTextOnly(w.db, task, c).ok, 1);
 });
+
+test('a docs branch started from origin\'s base, ahead of a stale local base, is checked from where it started: code origin merged since is not its change (I238)', (t) => {
+  const w = world(t);
+  // origin's main has a code change merged by another PR; the local main is behind it.
+  const origin = join(tempDir(t), 'origin.git');
+  w.git('checkout', '-q', 'main');
+  execFileSync('git', ['clone', '-q', '--bare', w.repo, origin], { stdio: 'ignore' });
+  w.git('remote', 'add', 'origin', origin);
+  w.commit({ 'src/b.py': 'x = 2  # one\n' });
+  w.git('push', '-q', 'origin', 'main');
+  w.git('fetch', '-q', 'origin');
+  w.git('reset', '-q', '--hard', 'HEAD~1');
+  // The docs branch starts from origin's tip, as a start makes it, and changes only documentation.
+  w.git('checkout', '-q', '-B', 'docs/x', 'origin/main');
+  const docs = w.commit({ 'README.md': '# R\n\nMore.\n' });
+  const r = checkTextOnly(w.db, q.task(w.db, 'd.1')!, docs);
+  assert.equal(r.ok, 1, r.detail);
+});

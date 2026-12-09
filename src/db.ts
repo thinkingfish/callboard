@@ -287,7 +287,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   task_id        TEXT NOT NULL REFERENCES tasks(id),
   trigger_key    TEXT NOT NULL,
   kind           TEXT NOT NULL,     -- first-review | findings | re-review | catch-up | answer, or a follow-up to the author:
-                                    -- journal | pr-body | push | private | rebase | checks | pr-merged
+                                    -- journal | pr-body | push | private | rebase (a conflicting PR: merge or rebase) | checks | pr-merged
                                     -- park-note: the request for a handoff note before callboard park ends the session
   to_participant TEXT NOT NULL REFERENCES participants(id),
   branch         TEXT NOT NULL,
@@ -366,7 +366,8 @@ CREATE TABLE IF NOT EXISTS prs (
   due_at          TEXT,              -- no poll before this
   failures        INTEGER NOT NULL DEFAULT 0,
   error           TEXT,              -- the last gh failure, until a poll succeeds
-  error_at        TEXT
+  error_at        TEXT,
+  linear_history  TEXT               -- why the repository keeps the base's history linear, read when the PR began to conflict: its author rebases; NULL: merges the base in
 );
 
 -- What Callboard itself published for a task once the developer approved its
@@ -1223,6 +1224,8 @@ function setUp(db: DB): void {
   addColumn(db, 'briefings', 'docs_idea', 'INTEGER');
   // The PR's base as polled, for status's Check line (src/check.ts).
   addColumn(db, 'prs', 'base_oid', 'TEXT');
+  // Why a conflicting PR's repository keeps its base's history linear, so its author rebases instead of merging the base in.
+  addColumn(db, 'prs', 'linear_history', 'TEXT');
   // A delegate's status may hold its items until a time (note --until).
   addColumn(db, 'delegate_notes', 'good_until', 'TEXT');
   // Briefings read before reads were counted were read once.
