@@ -77,7 +77,7 @@ function world(t: { after: (fn: () => void) => void }): World {
   run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.1', 'demo', ?, 'feat/x', 'main', 'First', ?)", app, AT);
   const said: string[] = [];
   // No tmux here: a launch the writer's start asks for stops at the adapter's first check, refused.
-  const adapter = { commandProblem: () => 'no tmux in this test', inspect: () => null, status: () => null, kill: () => {}, attachCommand: (r: string) => `attach ${r}` } as unknown as Ctx['adapter'];
+  const adapter = { commandProblem: () => 'no tmux in this test', inspect: () => null, status: () => null, absent: () => true, kill: () => {}, attachCommand: (r: string) => `attach ${r}` } as unknown as Ctx['adapter'];
   return { db, c: { db, adapter, out: (s: string) => void said.push(s) }, dir, app, said };
 }
 

@@ -23,6 +23,7 @@ import { isScratchPath } from './lanes.ts';
 import { ADVISOR_LIFECYCLE, briefingsOnClose } from './advisor.ts';
 import { WRITER_LIFECYCLE } from './writer.ts';
 import { parkState } from './park.ts';
+import { pausePoint } from './faults.ts';
 
 export const CLOSE_GRACE_SETTING = 'close_grace_s';
 
@@ -34,6 +35,20 @@ export interface CloseOpts {
   abandon?: boolean;
   reason?: string;
   force?: boolean;
+  /**
+   * The watcher's close of a task whose PR merged: it records the close only
+   * once every session it ends took /exit. A session no longer ready for
+   * /exit when its turn comes (it turned busy after the readiness check)
+   * stops the close, which leaves the task open for a later pass, and the
+   * session running, with nothing left over.
+   */
+  waitReady?: boolean;
+  /**
+   * Only these participants' shutdowns: the watcher finishing a close that
+   * left them running. Every other participant, and its worktree, was dealt
+   * with by the close that left them, and is not looked at again.
+   */
+  only?: string[];
 }
 
 /** A participant Callboard launched, with the session its latest launch names. */
@@ -52,11 +67,15 @@ function launchedParticipants(db: DB, task: TaskRow): Launched[] {
   return out;
 }
 
-/** What the session named by a launch is now: gone, someone else's, exited, or live. */
-function sessionState(c: Ctx, launch: LaunchRow): 'gone' | 'foreign' | 'dead' | 'live' {
+/**
+ * What the session named by a launch is now: gone, someone else's, exited,
+ * live, or unknown, when tmux could not be asked: gone only when tmux
+ * confirms there is no such session (absent).
+ */
+function sessionState(c: Ctx, launch: LaunchRow): 'gone' | 'foreign' | 'dead' | 'live' | 'unknown' {
   if (!launch.adapter_ref) return 'gone';
   const info = c.adapter.status(launch.adapter_ref);
-  if (!info) return 'gone';
+  if (!info) return c.adapter.absent(launch.adapter_ref) ? 'gone' : 'unknown';
   if (info.launchId !== launch.id) return 'foreign';
   return info.alive ? 'live' : 'dead';
 }
@@ -173,15 +192,52 @@ export function closeMerged(c: Ctx): void {
     const pr = q.pr(c.db, task.id)!;
     let res: CloseResult;
     try {
-      res = closeTask(c, task, { reason: `closed by Callboard: PR #${pr.number} merged, and nothing else waited on the close` });
+      res = closeTask(c, task, { reason: `closed by Callboard: PR #${pr.number} merged, and nothing else waited on the close`, waitReady: true });
     } catch (e) {
       // closeTask logged close-failed; the other merged tasks still close.
       c.out(`${task.id}: the close after PR #${pr.number} merged failed: ${(e as Error).message.split('\n')[0]}`);
       continue;
     }
     // A session that turned busy since: tried again on the next pass, and the [merged] item says what it waits on.
-    if (res.refused.length) continue;
+    if (res.refused.length) {
+      c.out(`${task.id}: the close after PR #${pr.number} merged waits: ${res.refused.join('; ')}`);
+      continue;
+    }
     c.out(`${task.id}: closed; PR #${pr.number} merged${res.leftRunning.length ? `; ${res.leftRunning.length} session(s) left running` : ''}`);
+  }
+}
+
+/**
+ * Finishes each close that left sessions running, once one of them has
+ * exited or is gone and none still runs or is unknown (tmux could not be
+ * asked): as callboard close on the closed
+ * task would, for those sessions only, it kills each dead tmux session and
+ * removes each of their worktrees whose removal loses nothing. A close
+ * still under way, a live session (which only the developer ends, or
+ * --force), and a session that carries another launch are left alone.
+ * Run by the watcher.
+ */
+export function finishLeftCloses(c: Ctx): void {
+  const tasks = all<TaskRow>(c.db,
+    `SELECT t.* FROM tasks t WHERE t.closed_at IS NOT NULL
+       AND EXISTS (SELECT 1 FROM participants p WHERE p.task_id = t.id AND p.status NOT IN ('ended', 'external'))
+     ORDER BY t.closed_at, t.id`);
+  for (const task of tasks) {
+    if (closeInProgress(c.db, task)) continue;
+    const left = launchedParticipants(c.db, task).filter((l) => l.p.status !== 'ended');
+    const states = left.map((l) => sessionState(c, l.launch));
+    // A session tmux could not be asked about may still run: nothing is finished until tmux says.
+    if (!states.some((s) => s === 'dead' || s === 'gone') || states.includes('live') || states.includes('unknown')) continue;
+    let res: CloseResult;
+    try {
+      res = closeTask(c, task, { only: left.map((l) => l.p.id) });
+    } catch (e) {
+      // closeTask logged close-failed; the other tasks' closes still finish.
+      c.out(`${task.id}: finishing its close failed: ${(e as Error).message.split('\n')[0]}`);
+      continue;
+    }
+    if (res.refused.length) continue;
+    c.out(`${task.id}: finished its close, now that the session(s) it left have exited${res.leftRunning.length ? `; ${res.leftRunning.length} still not ended` : ''}`);
   }
 }
 
@@ -202,6 +258,8 @@ export interface SessionOutcome {
   participant: string;
   ended: boolean;
   line: string;
+  /** Under waitReady: why the session was not ready for /exit, which it was not sent. */
+  notReady?: string;
 }
 
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
@@ -231,6 +289,8 @@ function awaitExitStatus(c: Ctx, ref: string, launchId: number): { end: SessionE
   while (nowMs() < until) {
     sleepSync(50);
     const s = c.adapter.status(ref);
+    // No answer from tmux is no news: only a confirmed absence ends the wait as gone.
+    if (!s && !c.adapter.absent(ref)) continue;
     const end = endOf(s, launchId);
     if (end !== 'dead') return { end, status: null };
     if (s!.exitStatus !== null) return { end, status: s!.exitStatus };
@@ -268,6 +328,13 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   };
 
   if (state === 'gone') return ended('no session left to end');
+  if (state === 'unknown') {
+    // It may still run: never ended, and its worktree kept, on a failed look.
+    const how = 'Callboard could not read its tmux session; left as it is';
+    if (o.waitReady) return { participant: p.id, ended: false, line: `${who}: ${how}`, notReady: 'Callboard could not read its tmux session' };
+    logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, ended: false, line: `${who}: ${how}; close again once tmux answers` };
+  }
   if (state === 'foreign') {
     // A session by that name carries another launch: never touch it.
     const how = `the session named ${ref} carries another launch; left alone`;
@@ -286,6 +353,8 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
       c.adapter.kill(ref);
       return ended(`killed with --force without /exit (${d.why})`);
     }
+    // Nothing typed and nothing left over: the close that waits for it tries again.
+    if (o.waitReady) return { participant: p.id, ended: false, line: `${who}: not ready for /exit: ${d.why}`, notReady: d.why };
     const how = `not ended: ${d.why}; left running`;
     logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, ended: false, line: `${who}: ${how}` };
@@ -299,6 +368,8 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
       c.adapter.kill(ref);
       return ended(`/exit could not be typed (${res.detail}); killed with --force`);
     }
+    // Nothing reached the session: the close that waits for it tries again.
+    if (o.waitReady) return { participant: p.id, ended: false, line: `${who}: /exit could not be typed (${res.detail})`, notReady: `/exit could not be typed (${res.detail})` };
     const how = `/exit could not be typed (${res.detail}); left running`;
     logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, ended: false, line: `${who}: ${how}` };
@@ -313,7 +384,9 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   const deadline = t0 + grace * 1000;
   for (;;) {
     const info = c.adapter.inspect(ref);
-    if (!info || info.launchId !== launch.id || !info.alive) {
+    // No answer from tmux is no news, not a session gone: look again until the grace runs out.
+    const unread = !info && !c.adapter.absent(ref);
+    if (!unread && (!info || info.launchId !== launch.id || !info.alive)) {
       deadAt = nowMs();
       end = endOf(info, launch.id);
       exitStatus = info?.exitStatus ?? null;
@@ -321,7 +394,7 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
       break;
     }
     // Answered once, and only when the screen is exactly that dialog.
-    const ask: { stopping: string[] } | null = confirmed === null ? exitConfirmation(info.screen) : null;
+    const ask: { stopping: string[] } | null = confirmed === null && info ? exitConfirmation(info.screen) : null;
     if (ask) {
       const r = c.adapter.press(ref, EXIT_CONFIRM_KEY);
       const stopping: string = `stopping ${ask.stopping.map((s) => `"${s}"`).join(', ')}`;
@@ -522,6 +595,7 @@ export interface CloseResult {
 export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
   const refused = closeRefusals(c, task, o);
   if (refused.length) return { refused, lines: [], leftRunning: [] };
+  pausePoint('close-checked');
   const lines: string[] = [];
   // Until it finishes, the sessions this close is ending are not left over.
   const started = now();
@@ -539,8 +613,8 @@ export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
   }
 }
 
-/** The close after its refusal check: records it, ends the sessions, and removes worktrees. */
-function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseResult {
+/** Records the close: its outcome, the acknowledgment it implies, and the handoffs it cancels. A closed task's is recorded already. */
+function recordClose(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): void {
   if (!task.closed_at) {
     let pred: Prediction | null = null;
     try {
@@ -569,23 +643,46 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
   } else {
     lines.push(`${task.id} was closed as ${task.outcome} at ${task.closed_at}; finishing its shutdown`);
   }
+}
 
+/** The close after its refusal check: records it, ends the sessions, and removes worktrees. */
+function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseResult {
+  // Under waitReady, recorded once every session took /exit; otherwise first, so a close that dies part way is still recorded.
+  const later = !!o.waitReady && !task.closed_at;
+  if (!later) recordClose(c, task, o, lines);
   for (const p of q.participantsOf(c.db, task.id)) {
     if (p.status === 'external') lines.push(`${p.id} (${p.agent_name}, ${p.harness}): external session recorded with callboard assign; it is yours to close, and its worktree is left alone`);
   }
   const grace = closeGrace(c.db);
   const leftRunning: string[] = [];
   const endedIds = new Set<string>();
+  const mine = (id: string) => !o.only || o.only.includes(id);
   for (const l of launchedParticipants(c.db, task)) {
+    if (!mine(l.p.id)) continue;
     if (l.p.status === 'ended') {
       endedIds.add(l.p.id);
       continue;
     }
     run(c.db, 'UPDATE tasks SET close_progress_at = ? WHERE id = ?', now(), task.id);
     const r = endSession(c, l, o, grace);
+    if (r.notReady !== undefined) {
+      // Sessions ended before this one stay ended: nothing of theirs is waited on again.
+      const why = `${l.p.id} (${l.p.agent_name}) is not ready for /exit: ${r.notReady}`;
+      // Once per reason in a row: a close that waits on the same thing pass after pass says so once.
+      const detail = `the close waits for a later pass: ${why}`;
+      const last = one<{ kind: string; detail: string }>(c.db, 'SELECT kind, detail FROM events WHERE task_id = ? ORDER BY id DESC LIMIT 1', task.id);
+      if (last?.kind !== 'close-waits' || last.detail !== detail) logEvent(c.db, 'close-waits', detail, { task: task.id, participant: l.p.id });
+      lines.push(r.line);
+      return { refused: [why], lines, leftRunning: [] };
+    }
     lines.push(r.line);
     if (r.ended) endedIds.add(r.participant);
     else leftRunning.push(r.participant);
+  }
+  if (later) {
+    const sessions = lines.splice(0);
+    recordClose(c, task, o, lines);
+    lines.push(...sessions);
   }
   run(c.db, 'UPDATE tasks SET close_progress_at = ? WHERE id = ?', now(), task.id);
   // A launch that waited for memory never starts now.
@@ -593,7 +690,7 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
   for (const id of endedIds) removeTempDirs(c, task, q.participant(c.db, id)!, lines);
   const pub = publishedOf(c.db, task);
   for (const p of q.participantsOf(c.db, task.id)) {
-    if (p.status === 'external' || !q.latestLaunch(c.db, p.id)) continue;
+    if (p.status === 'external' || !q.latestLaunch(c.db, p.id) || !mine(p.id)) continue;
     if (!endedIds.has(p.id)) {
       lines.push(`worktree ${p.worktree}: kept; ${p.id}'s session was not ended`);
       continue;
@@ -701,7 +798,9 @@ export function closePreview(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
     } else {
       how = state === 'dead' ? 'the harness has exited; its tmux session is killed'
         : state === 'foreign' ? `the session named ${l.launch.adapter_ref} carries another launch; left alone`
+        : state === 'unknown' ? 'Callboard could not read its tmux session; left as it is'
         : 'no session left to end';
+      if (state === 'unknown') ends = false;
     }
     lines.push(`${who}: ${how}`);
     if (state === 'foreign') continue;

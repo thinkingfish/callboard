@@ -4,6 +4,15 @@
 // CALLBOARD_CRASH_AT=after-send     exits right after the adapter accepts a
 //                                   prompt, before Callboard records it.
 // CALLBOARD_CRASH_ROLE=<role>       limits the crash to one role.
+// And pause points, for reproducing a race inside one command:
+// CALLBOARD_PAUSE_AT=close-checked  with CALLBOARD_PAUSE_DIR=<dir>: a close
+//                                   that found every session ready for
+//                                   /exit writes <dir>/close-checked.waiting
+//                                   and waits, before it ends any session,
+//                                   until <dir>/close-checked.open exists.
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 export type CrashPoint = 'after-launch' | 'after-send';
 
 export function crashPoint(point: CrashPoint, role?: string): void {
@@ -12,4 +21,15 @@ export function crashPoint(point: CrashPoint, role?: string): void {
   if (onlyRole && role && onlyRole !== role) return;
   process.stderr.write(`callboard: simulated interruption at ${point}${role ? ` (${role})` : ''}\n`);
   process.exit(70);
+}
+
+export type PausePoint = 'close-checked';
+
+/** Waits at `point`, in wall time, while CALLBOARD_PAUSE_AT names it, until the test opens it. */
+export function pausePoint(point: PausePoint): void {
+  const dir = process.env['CALLBOARD_PAUSE_DIR'];
+  if (process.env['CALLBOARD_PAUSE_AT'] !== point || !dir) return;
+  writeFileSync(join(dir, `${point}.waiting`), '');
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  while (!existsSync(join(dir, `${point}.open`))) Atomics.wait(cell, 0, 0, 50);
 }

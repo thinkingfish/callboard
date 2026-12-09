@@ -4,6 +4,7 @@
 import { execFile } from 'node:child_process';
 import { execFileSync, spawnSync } from '../spawn.ts';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { DeliveryResult, LaunchCommand, Pace, RuntimeAdapter, SessionInfo } from './types.ts';
 
 /**
@@ -213,6 +214,22 @@ function sessionInfo(head: InspectHead, raw: string): SessionInfo {
   };
 }
 
+/**
+ * Whether a process still listens on the Unix socket bound at path, as
+ * /proc/net/unix lists it (CALLBOARD_PROC_NET_UNIX in tests): under the path
+ * it was bound to, even once that file is moved or removed. True when the
+ * list cannot be read, so nothing is taken for gone without it.
+ */
+export function socketListening(path: string): boolean {
+  let text: string;
+  try {
+    text = readFileSync(process.env['CALLBOARD_PROC_NET_UNIX'] || '/proc/net/unix', 'utf8');
+  } catch {
+    return true;
+  }
+  return text.split('\n').some((line) => line.trimEnd().endsWith(` ${path}`));
+}
+
 export class TmuxAdapter implements RuntimeAdapter {
   readonly name = 'tmux';
   /** The tmux server (-L name) this adapter runs sessions on; '' for the user's default server. */
@@ -412,6 +429,23 @@ export class TmuxAdapter implements RuntimeAdapter {
 
   kill(ref: string): void {
     this.spawn(['kill-session', '-t', `=${ref}`]);
+  }
+
+  /**
+   * Whether tmux confirms there is no session named ref: its server answers
+   * and lists none by that name, or no server runs any longer. False when
+   * tmux could not be asked (a socket it may not open, a server that does
+   * not answer), so a failed query, which status and inspect also read as
+   * null, is never taken for a session that has gone.
+   */
+  absent(ref: string): boolean {
+    const r = this.spawn(['list-sessions', '-F', '#{session_name}']);
+    if (r.status === 0) return !String(r.stdout ?? '').split('\n').includes(ref);
+    // tmux 3.6 says "error connecting to <socket> (No such file or directory)", or "no server running on <socket>" for a socket no server holds.
+    const m = /^(?:no server running on (.+)|error connecting to (.+) \((?:No such file or directory|Connection refused)\))$/m.exec(String(r.stderr ?? ''));
+    if (!m) return false;
+    // A server whose socket file was moved or removed still runs, with its sessions, and tmux cannot reach it either: only a path no process listens on proves it gone.
+    return !socketListening((m[1] ?? m[2])!);
   }
 
   /**
