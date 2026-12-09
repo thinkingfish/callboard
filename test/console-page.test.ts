@@ -2201,6 +2201,7 @@ test('the agents view\'s usage pane: estimated cost and share by what :usage cho
   const place = (c: string) => kids.findIndex((e) => e.className.split(' ').includes(c));
   assert.deepEqual([place('crumb'), place('use-total'), place('use-profiles'), place('sep'), kids.findIndex((e) => e.tagName === 'TABLE')], [0, 1, 2, 3, 4]);
   assert.equal(kids[1]!.text, 'est. cost ~$0.15 · 6 calls · 31k tokens');
+  assert.equal(p.run("useTotalText({ calls: 1, tokens: 42000, cost: 0, unpriced: 42000 }, 'cost').join('')"), 'no price · 1 call · 42k tokens', 'as callboard usage\'s title');
   assert.equal(kids[2]!.text, 'by profile: ~/.claude ~$0.12 (80%) · ~/.codex ~$0.03 (20%)');
   assert.doesNotMatch(kids[4]!.text, /total/, 'no row named total in the table');
   assert.match(pane.text, /implementation 13%~\$0\.019231kcache write 1h 42% · cache read 32% · output 26%/);

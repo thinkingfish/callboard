@@ -19,7 +19,7 @@ import {
   type AttrDim, type Call, type Dimension, type Pivot, type PivotSpec, type Tokens, type Turn, type Where,
 } from '../src/core/usage.ts';
 import {
-  EXPORT_CALL_COLUMNS, EXPORT_TURN_COLUMNS, costText, missingReport, missingText, prices, setPrice, toCsv, unsetPrice, usageData, usageExport, usageReport, usageText,
+  EXPORT_CALL_COLUMNS, EXPORT_TURN_COLUMNS, costText, missingReport, missingText, prices, setPrice, toCsv, totalText, unsetPrice, usageData, usageExport, usageReport, usageText,
 } from '../src/usage.ts';
 import { recordObservedSkill } from '../src/docs.ts';
 import { tempDir } from './helpers.ts';
@@ -413,6 +413,9 @@ test('the report: by phase and role, by subagent, with estimated cost, share, no
   assert.match(title[2]!, /^─+$/, 'a rule between the total and the table');
   assert.match(title[3]!, /^ +share +est\. cost +calls +tokens +cost by token class$/, 'then the table');
   assert.doesNotMatch(text, /\n {2}total /, 'no row named total in the table');
+  const one = { ...r.total, calls: 1, tokens: 42000, cost: 0, unpriced: 42000 };
+  assert.equal(totalText(one, 'cost'), 'no price · 1 call · 42k tokens', 'one call; a total with no price says so, not "est. cost no price"');
+  assert.equal(totalText(one, 'tokens'), '42k tokens · 1 call · no price');
   assert.match(text, /\n {2}implementation +13% +~\$0\.019 +1 +31k +cache write 1h 42% · cache read 32% · output 26%/);
   assert.match(text, /\n {4}reviewer +— +no price +1 +30k\n/, 'nested under its phase; no price, its tokens shown');
   assert.match(text, /\n {2}follow-up +— +no price/);

@@ -2208,7 +2208,8 @@ const useLines = (R) => [{ row: R.total, name: 'total', depth: 0, total: true },
 /** The total as its heading reads, the measure first, split there: ['est. cost ~$1.20', ' · 6 calls · 42k tokens'], as callboard usage's title. */
 function useTotalText(c, m) {
   if (m === 'coverage') return [`skill coverage ${sharePct(c.coverage)}`, ` (${c.hits} of ${c.turns} turns)`];
-  const parts = { cost: `est. cost ${useCost(c)}`, calls: `${c.calls} calls`, tokens: `${fmtTokens(c.tokens)} tokens` };
+  const cost = c.cost === 0 && c.unpriced > 0 ? 'no price' : `est. cost ${useCost(c)}`;
+  const parts = { cost, calls: `${c.calls} call${c.calls === 1 ? '' : 's'}`, tokens: `${fmtTokens(c.tokens)} tokens` };
   const order = m === 'cost' ? ['cost', 'calls', 'tokens'] : m === 'tokens' ? ['tokens', 'calls', 'cost'] : ['calls', 'tokens', 'cost'];
   return [parts[order[0]], order.slice(1).map((k) => ` · ${parts[k]}`).join('')];
 }

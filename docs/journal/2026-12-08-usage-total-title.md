@@ -39,7 +39,8 @@ totals, the zoomed cursor over the total. Out: the pivot's rules
   share, since coverages do not add.
 - **The title** reads measure first: `est. cost ~$1.20 · 6 calls · 42k
   tokens`, `42k tokens · 6 calls · est. cost …`, `skill coverage 80% (4
-  of 5 turns)`. The profile line is `By profile: ~/.claude ~$0.12 (80%)
+  of 5 turns)`; a total with no price at all reads `no price · 1 call ·
+  42k tokens`. The profile line is `By profile: ~/.claude ~$0.12 (80%)
   · ~/.codex ~$0.03 (20%)`. Profiles are named by their directory, as
   the agents view names them; those name the harness already, so no
   separate per-harness line.
@@ -74,6 +75,12 @@ missing `profiles` field and the missing `.use-total` heading):
   on the heading, k stops there, Enter there says the total is the whole
   slice, j reaches the task named total, and Enter drills into it as
   `where=task=total`.
+- `test/e2e-agents.test.ts`: `callboard usage` on a real session's reply
+  prints the title, the profile line, and the rule above the rows. The
+  first full check (on 3e45ec4) failed there on the old total row; that
+  failure also showed the title's `est. cost no price` and `1 calls`,
+  which the next revision words as `no price` and `1 call`, test first
+  (`totalText` in `test/usage.test.ts`).
 
 ## Outcome
 

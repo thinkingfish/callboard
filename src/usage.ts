@@ -382,7 +382,8 @@ function valueLabel(d: Dimension | undefined, v: string): string {
 /** The total as its title reads, the measure first: "est. cost ~$1.20 · 6 calls · 42k tokens". */
 export function totalText(c: UsageCell, m: Measure): string {
   if (m === 'coverage') return `skill coverage ${pct(c.coverage)} (${c.hits} of ${c.turns} turns)`;
-  const parts = { cost: `est. cost ${costText(c)}`, calls: `${c.calls} calls`, tokens: `${tokens(c.tokens)} tokens` };
+  const cost = c.cost === 0 && c.unpriced > 0 ? 'no price' : `est. cost ${costText(c)}`;
+  const parts = { cost, calls: `${c.calls} call${c.calls === 1 ? '' : 's'}`, tokens: `${tokens(c.tokens)} tokens` };
   const order: (keyof typeof parts)[] = m === 'cost' ? ['cost', 'calls', 'tokens'] : m === 'tokens' ? ['tokens', 'calls', 'cost'] : ['calls', 'tokens', 'cost'];
   return order.map((k) => parts[k]).join(' · ');
 }
