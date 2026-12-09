@@ -170,6 +170,83 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
+const gitOk = (cwd: string, args: string[]): string | null => {
+  try {
+    return git(cwd, args) || null;
+  } catch {
+    return null;
+  }
+};
+
+/** How long a start waits for origin to answer a fetch before it uses what it has. */
+const FETCH_TIMEOUT_MS = 60_000;
+
+/** Whether the repository has a remote named origin. */
+export const hasOrigin = (repo: string) => gitOk(repo, ['remote', 'get-url', 'origin']) !== null;
+
+/** Where a new task branch starts, and the line that says so. */
+export interface BranchStart {
+  commit: string;
+  /** "origin/main at 0123456789; local main is 2 commits behind it": what the plan and the start line say after the branch's name. */
+  text: string;
+}
+
+/**
+ * Where a new branch from base starts: origin's tip of base when the local
+ * base is behind it, the same, or missing, so a branch never starts from code
+ * a stale checkout of the base still has; else the local base (it has
+ * commits origin lacks, or origin has no such branch). With fetch, origin's
+ * base is fetched first; a fetch that fails is said, and what origin was
+ * last fetched at stands in. The local base branch is never moved, and no
+ * checkout is touched: the fetch writes only refs/remotes/origin/<base>.
+ * Null when base names no commit at all.
+ */
+export function branchStart(repo: string, base: string, o: { fetch: boolean }): BranchStart | null {
+  const origin = hasOrigin(repo);
+  let fetchNote = '';
+  if (o.fetch && origin && isRefName(repo, base)) {
+    try {
+      // --refmap= keeps origin's configured fetch mapping out: only the ref named here is written, never a local branch it maps to.
+      execFileSync('git', ['fetch', '--quiet', '--no-tags', '--refmap=', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], {
+        cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: FETCH_TIMEOUT_MS,
+        // Never a prompt for credentials: a start may run in the watcher, with nobody to answer it.
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      });
+    } catch (e) {
+      const why = ((e as { stderr?: string }).stderr || (e as Error).message).split('\n').map((l) => l.trim()).find(Boolean) ?? 'no reason given';
+      fetchNote = `; Callboard could not fetch origin (${why.replace(/[()]/g, '')})`;
+    }
+  }
+  const sha = (ref: string) => gitOk(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+  const local = sha(`refs/heads/${base}`);
+  const remote = origin ? sha(`refs/remotes/origin/${base}`) : null;
+  const at = (c: string) => c.slice(0, 10);
+  const lastFetched = o.fetch ? '' : ', as origin was last fetched';
+  if (remote && (!local || local === remote || isAncestor(repo, local, remote))) {
+    const behind = local && local !== remote ? Number(gitOk(repo, ['rev-list', '--count', `${local}..${remote}`]) ?? 0) : 0;
+    const lag = behind ? `; local ${base} is ${behind} commit${behind === 1 ? '' : 's'} behind it${o.fetch ? ' and was left as it is' : ''}` : '';
+    return { commit: remote, text: `origin/${base} at ${at(remote)}${lastFetched}${lag}${fetchNote}` };
+  }
+  const own = local ?? sha(base);
+  if (!own) return null;
+  const why = local && remote ? `; ${base} has commits origin/${base} lacks, so the branch starts from ${base}` : '';
+  return { commit: own, text: `${base} at ${at(own)}${fetchNote}${why}` };
+}
+
+/** Whether a git command succeeds: for those that answer by exit status alone. */
+function gitSucceeds(repo: string, args: string[]): boolean {
+  try {
+    execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const isAncestor = (repo: string, a: string, b: string) => gitSucceeds(repo, ['merge-base', '--is-ancestor', a, b]);
+/** A base that can be a branch name: only then is origin's branch of that name fetched. */
+const isRefName = (repo: string, base: string) => gitSucceeds(repo, ['check-ref-format', `refs/heads/${base}`]);
+
 function worktreeForBranch(repo: string, branch: string): string | null {
   const out = git(repo, ['worktree', 'list', '--porcelain']);
   let path: string | null = null;
@@ -452,13 +529,13 @@ function checkWorkerWorktree(task: TaskRow, p: ParticipantRow): void {
  * Creates the participant's worktree if it is missing, and records whether
  * Callboard created it: callboard close removes only worktrees it created.
  */
-function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow): void {
+function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow): string | null {
   if (existsSync(p.worktree)) {
     // A worker works only in its own worktree: never in whatever else sits at its path.
     if (p.role === 'worker') checkWorkerWorktree(task, p);
     // Present before this launch. A record from an earlier launch stands.
     run(db, 'UPDATE participants SET worktree_created = COALESCE(worktree_created, 0) WHERE id = ?', p.id);
-    return;
+    return null;
   }
   const root = repoRoot(task.repo);
   if (p.worktree.startsWith(join(root, '.callboard-worktrees'))) ensureExclude(root);
@@ -470,13 +547,26 @@ function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow): void {
       return false;
     }
   })();
+  // A new branch starts from the base as origin has it, fetched now (branchStart); given as a commit, so it tracks nothing.
+  const start = () => {
+    const at = branchStart(task.repo, task.base, { fetch: true });
+    if (!at) throw new Error(`the base ${task.base} names no commit in ${task.repo}`);
+    return at;
+  };
+  let note: string | null = null;
   if (p.role !== 'reviewer') {
     if (hasBranch) git(task.repo, ['worktree', 'add', p.worktree, task.branch]);
-    else git(task.repo, ['worktree', 'add', '-b', task.branch, p.worktree, task.base]);
+    else {
+      const at = start();
+      git(task.repo, ['worktree', 'add', '-b', task.branch, p.worktree, at.commit]);
+      note = `branch ${task.branch} started from ${at.text}`;
+      logEvent(db, 'branch-started', `${task.branch} started from ${at.text}`, { task: task.id, participant: p.id });
+    }
   } else {
-    git(task.repo, ['worktree', 'add', '--detach', p.worktree, hasBranch ? task.branch : task.base]);
+    git(task.repo, ['worktree', 'add', '--detach', p.worktree, hasBranch ? task.branch : start().commit]);
   }
   run(db, 'UPDATE participants SET worktree_created = 1 WHERE id = ?', p.id);
+  return note;
 }
 
 /** Distinguishes session names from different Callboard homes (launch IDs restart per home). */
@@ -646,12 +736,27 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   // The advisor's directory is its own, or a checkout its briefing already made (src/advisor.ts); the writer's is its own (src/writer.ts).
   const advisor = p.role === 'advisor';
   const writer = p.role === 'writer';
+  // What the start line says of a branch this launch created: where it started.
+  let branchNote: string | null = null;
   try {
     if (advisor || writer) mkdirSync(p.worktree, { recursive: true });
-    else prepareWorktree(db, task, p);
+    else branchNote = prepareWorktree(db, task, p);
   } catch (e) {
     return { participant: p.id, launch: null, outcome: `blocked: worktree ${p.worktree}: ${(e as Error).message.split('\n')[0]}` };
   }
+  const r = launchIn(db, adapter, p, task, { laned, client, bwrap, keyring, by, resume, owed });
+  return branchNote ? { ...r, outcome: `${r.outcome}; ${branchNote}` } : r;
+}
+
+/** The rest of a launch, once its worktree is there: what launchParticipant returns after it made it. */
+function launchIn(
+  db: DB, adapter: TmuxAdapter, p: ParticipantRow, task: TaskRow,
+  o: { laned: boolean; client: string; bwrap: string; keyring: { proxy: string; bus: string } | undefined; by: Requester; resume: ReturnType<typeof resumeFor>; owed: ReturnType<typeof owedOnRelaunch> },
+): StartResult {
+  const { laned, client, bwrap, keyring, by, resume, owed } = o;
+  const agy = p.harness === 'agy';
+  const advisor = p.role === 'advisor';
+  const writer = p.role === 'writer';
   try {
     prepareTracked(db, task, p);
   } catch (e) {

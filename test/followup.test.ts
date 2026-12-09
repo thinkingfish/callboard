@@ -12,7 +12,7 @@ import { tempDir } from './helpers.ts';
 import { parsePrUrl, prSummary, readHumanAt, readPoll, unsureAuthors } from '../src/prwatch.ts';
 import { maskedValue, prefKey, privateNames, renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
 import { entryPrs, entryStatus } from '../src/followup.ts';
-import { checksPrompt, convergedPrompt, prBodyAnswerPrompt, prBodyQuestion, rebasePrompt, type TaskCtx } from '../src/core/prompts.ts';
+import { checksPrompt, convergedPrompt, conflictPrompt, prBodyAnswerPrompt, prBodyQuestion, type TaskCtx } from '../src/core/prompts.ts';
 import { openDb } from '../src/db.ts';
 import { setPref } from '../src/prefs.ts';
 import { all } from '../src/store.ts';
@@ -150,7 +150,36 @@ test('each prompt names the next command, and none asks the author to push or op
   assert.match(comment, /ask again the same way: callboard ask --task cb\.27 --kind pr-body --title "<the PR title>" --file <path>/);
   assert.match(checksPrompt(t, { id: 3, number: 3, url: 'u', repo: 'o/r', head: 'h', failing: [{ name: 'test', run: null }] }), /gh pr checks 3 --repo o\/r, then gh run view <run id> --repo o\/r --log-failed/);
   assert.match(checksPrompt(t, { id: 3, number: 3, url: 'u', repo: 'o/r', head: 'h', failing: [] }), /When the review converges, Callboard pushes it to the PR\./);
-  const rebase = rebasePrompt(t, { id: 4, number: 3, url: 'u', old: 'abc' });
+});
+
+test('the private-name prompt rewrites from the commit where the branch forked, never from a base ref that may have moved on (review round 3, finding 1)', () => {
+  const fork = 'f'.repeat(40);
+  const text = convergedPrompt({ ...t, baseRef: 'origin/main' }, { id: 9, round: 4, commit: 'c0ffee', reviewer: 'r', stage: 'private', places: ['a commit message'], fork });
+  assert.match(text, new RegExp(`for older ones, git reset --soft ${fork} \\(where the branch forked\\) and commit again`));
+  assert.doesNotMatch(text, /reset --soft (origin\/)?main/);
+});
+
+test('the approved PR body\'s answer says a conflict with the PR\'s base is reported, whatever base it is retargeted to, not that a rebase is needed (I106; review round 7)', () => {
+  const approved = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it', body: '/h/documents/Q5/v1-agent.md', approved: true, pr: { number: 3, url: 'u' } });
+  assert.match(approved, /tells you if the PR's checks fail, if it conflicts with its base, or when it merges/);
+  assert.doesNotMatch(approved, /needs a rebase|conflicts with main/);
+});
+
+test('a conflicting PR is fixed by merging its base, pushed by Callboard as any revision; only a repository that keeps its history linear is rebased (I106)', () => {
+  const merge = conflictPrompt(t, { id: 4, number: 3, url: 'u', old: 'abc', linear: null });
+  assert.match(merge, /^\[callboard handoff H4\]\nPR #3 \(u\) now conflicts with main: changes merged into main after your last push\. The PR's head is abc\.\n/);
+  assert.match(merge, /1\. git fetch origin, then git merge origin\/main, and resolve the conflicts in that one merge commit\. Do not rebase: the branch is pushed, and Callboard never force-pushes\.\n/);
+  assert.match(merge, /3\. Submit the merged branch for review: callboard submit --task cb\.27 --revision HEAD --note "Merges origin\/main to resolve PR #3's conflicts; the resolution: git show --remerge-diff HEAD"\n/);
+  assert.match(merge, /When the review converges, Callboard pushes it to the PR, as it does every converged revision\. Do not push it yourself\./);
+  assert.doesNotMatch(merge, /rebase-of|force push/);
+  // A PR retargeted to another branch than the task's base: the instructions name the PR's base as polled.
+  const retargeted = conflictPrompt(t, { id: 4, number: 3, url: 'u', old: 'abc', linear: null, base: 'release' });
+  assert.match(retargeted, /now conflicts with release: changes merged into release after your last push/);
+  assert.match(retargeted, /git merge origin\/release/);
+  assert.doesNotMatch(retargeted, /origin\/main/);
+  const rebase = conflictPrompt(t, { id: 4, number: 3, url: 'u', old: 'abc', linear: 'its rules for main require linear history' });
+  assert.match(rebase, /Rebase rather than merge: the repository keeps main's history linear \(its rules for main require linear history\), so a merge commit could not land\./);
+  assert.match(rebase, /git rebase origin\/main/);
   assert.match(rebase, /--rebase-of abc/);
   assert.match(rebase, /needs a force push, which Callboard never makes: it asks the developer to push it\. Do not push it yourself\./);
 });

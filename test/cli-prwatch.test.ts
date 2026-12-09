@@ -40,6 +40,44 @@ test('a PR closed without merging goes to the developer only; a failing gh is sh
   assert.doesNotMatch(e.cb('attention'), /pr-closed/);
 });
 
+test('a conflicting PR\'s rule for fixing it is read again when the PR is retargeted while it still conflicts (review round 1, finding 4)', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  const head = e.git('rev-parse', 'main');
+  gh.pr(5, { head, mergeable: 'CONFLICTING' });
+  e.cb('tick');
+  const linear = () => rows<{ linear_history: string | null; base_ref: string }>(e, 'SELECT linear_history, base_ref FROM prs WHERE task_id = ?', task)[0]!;
+  assert.deepEqual({ ...linear() }, { linear_history: null, base_ref: 'main' });
+  // Retargeted to release, whose ruleset requires linear history, and still conflicting.
+  gh.mergeSettings({ linear: 'rules' });
+  gh.pr(5, { head, mergeable: 'CONFLICTING', baseRef: 'release' });
+  e.cb('tick');
+  assert.deepEqual({ ...linear() }, { linear_history: 'its rules for release require linear history', base_ref: 'release' });
+});
+
+test('a conflicting PR into a branch whose name holds # gets that branch\'s rule, not the branch its name starts with (review round 10)', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  // Only release#1 keeps its history linear, by its ruleset; then by its classic protection.
+  gh.mergeSettings({ linear: 'rules', branch: 'release#1' });
+  gh.pr(5, { head: e.git('rev-parse', 'main'), mergeable: 'CONFLICTING', baseRef: 'release#1' });
+  e.cb('tick');
+  const linear = () => rows<{ linear_history: string | null }>(e, 'SELECT linear_history FROM prs WHERE task_id = ?', task)[0]!.linear_history;
+  assert.equal(linear(), 'its rules for release#1 require linear history');
+  gh.mergeSettings({ linear: 'protection', branch: 'release#1' });
+  gh.pr(5, { head: e.git('rev-parse', 'main'), mergeable: 'MERGEABLE', baseRef: 'release#1' });
+  e.cb('tick');
+  gh.pr(5, { head: e.git('rev-parse', 'main'), mergeable: 'CONFLICTING', baseRef: 'release#1' });
+  e.cb('tick');
+  assert.equal(linear(), 'its branch protection for release#1 requires linear history');
+});
+
 test("a GitHub App's comment, its login without [bot], is a bot's and raises no [pr-review]; a person's comment still raises one", async (t) => {
   const e = setup(t);
   const gh = fakeGh(e);

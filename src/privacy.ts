@@ -82,6 +82,25 @@ function git(repo: string, args: string[]): string | null {
 }
 
 /**
+ * The ref a revision's change is measured from: of the base and origin/<base>,
+ * the one the revision forked from latest (as forkPoint picks), so a branch
+ * that started from origin's base (src/launch.ts branchStart) is measured
+ * from there even after the local base moves on by itself. Where both give
+ * the same fork point, the base as named. The review request and the
+ * bridge's rounds name it, and submit checks a commit against it. A revision
+ * that does not resolve is measured from the base as named.
+ */
+export function baseRefFor(repo: string, base: string, revision: string): string {
+  const onOrigin = `refs/remotes/origin/${base}`;
+  const fork = (ref: string) => git(repo, ['merge-base', ref, revision])?.trim() || null;
+  const remote = fork(onOrigin);
+  if (!remote) return base;
+  const local = fork(base);
+  if (!local) return `origin/${base}`;
+  return local !== remote && git(repo, ['merge-base', '--is-ancestor', local, remote]) !== null ? `origin/${base}` : base;
+}
+
+/**
  * Where the branch at `commit` forked from its base: the newer of its merge
  * bases with origin/<base> and <base>, so a stale local base adds nothing.
  */

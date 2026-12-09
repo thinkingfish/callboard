@@ -46,6 +46,13 @@
 // repository standing in for GitHub (a PR's base branch's tip, as the PR poll reads it); as gh
 // does, a # or ? ends the path, and the path is percent-decoded: the path in the file github, when present,
 // else where FAKE_GH_REPO's origin pushes (its first push URL).
+// gh api repos/<o>/<r> answers repo.json (the merge methods it allows; each
+// allowed when there is no file); gh api repos/<o>/<r>/rules/branches/<b>
+// answers rules.json, or [] (no ruleset); and gh api
+// repos/<o>/<r>/branches/<b>/protection answers protection.json, or 404 as
+// for a branch with no protection. With the file linear-branch, those two
+// answer so for that branch only; the branch is read from the path as GitHub
+// reads a URL: percent-decoded, and cut at a #, which starts a fragment.
 // Every call is appended to calls.log.
 import { execFileSync } from '../src/spawn.ts';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -86,6 +93,21 @@ if (a === 'repo' && b === 'view') {
     process.exit(1);
   }
   process.stdout.write(`${head}\n`);
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+$/.test(b ?? '')) {
+  const file = join(dir, 'repo.json');
+  process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '{"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}\n');
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/rules\/branches\/./.test(b ?? '')) {
+  const file = join(dir, 'rules.json');
+  process.stdout.write(existsSync(file) && policyBranch(b!.replace(/^repos\/[^/]+\/[^/]+\/rules\/branches\//, '')) ? readFileSync(file, 'utf8') : '[]\n');
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/branches\/.+\/protection/.test(b ?? '')) {
+  const file = join(dir, 'protection.json');
+  // A # in the path starts a fragment: the request GitHub gets ends before it.
+  const path = b!.split('#')[0]!;
+  if (!existsSync(file) || !/\/protection$/.test(path) || !policyBranch(path.replace(/^repos\/[^/]+\/[^/]+\/branches\//, '').replace(/\/protection$/, ''))) {
+    process.stderr.write('gh: Branch not protected (HTTP 404)\n');
+    process.exit(1);
+  }
+  process.stdout.write(readFileSync(file, 'utf8'));
 } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/check-runs\/\d+\/annotations$/.test(b ?? '')) {
   failIf('fail-annotations');
   const file = join(dir, `annotations-${/check-runs\/(\d+)\//.exec(b!)![1]}.json`);
@@ -200,6 +222,13 @@ if (a === 'repo' && b === 'view') {
 } else {
   process.stderr.write(`fake gh: unsupported: ${args.join(' ')}\n`);
   process.exit(1);
+}
+
+/** Whether the branch a policy path names, read as GitHub reads the URL, is the one linear-branch names (any, without that file). */
+function policyBranch(raw: string): boolean {
+  const f = join(dir, 'linear-branch');
+  if (!existsSync(f)) return true;
+  return decodeURIComponent(raw.split('#')[0]!) === readFileSync(f, 'utf8').trim();
 }
 
 function opt(name: string): string | undefined {

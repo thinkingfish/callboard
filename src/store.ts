@@ -283,6 +283,8 @@ export interface PrRow {
   body: string | null;
   /** The approved PR-body question whose body Callboard last set on the PR. */
   body_question: number | null;
+  /** Why the repository keeps the base's history linear, as read when the PR began to conflict (linearHistory): its author rebases. Null: the author merges the base in. */
+  linear_history: string | null;
 }
 
 export interface PublishRow {
