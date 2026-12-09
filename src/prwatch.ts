@@ -141,11 +141,8 @@ export function readHumanAt(json: string, viewer: string | null): string | null 
 /** The latest review or comment by a person (readHumanAt): more gh calls, made only when a poll has an author that may be a person. */
 function typedHumanAt(repo: string, number: number, viewer: string | null): string | null {
   const [owner, name] = repo.split('/');
-  try {
-    return readHumanAt(gh(['api', 'graphql', '--paginate', '--slurp', '-f', `query=${AUTHOR_TYPES}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`]), viewer);
-  } catch (e) {
-    throw new Error(`reading its comment authors' types: ${(e as Error).message}`);
-  }
+  // A failure fails the poll; pollOne's log line names this read.
+  return readHumanAt(gh(['api', 'graphql', '--paginate', '--slurp', '-f', `query=${AUTHOR_TYPES}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`]), viewer);
 }
 
 /**

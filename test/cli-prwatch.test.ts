@@ -59,6 +59,21 @@ test("a GitHub App's comment, its login without [bot], is a bot's and raises no 
   assert.equal(rows<{ review_at: string | null }>(e, 'SELECT review_at FROM prs')[0]!.review_at, '2026-11-29T13:00:00Z', "the person's comment, not the App's");
 });
 
+test("a failed lookup of the authors' types fails the poll once, names the lookup, and counts no one as a person", async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'pr-poll', '60');
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  gh.pr(5, { head: e.git('rev-parse', 'main'), comments: [{ login: 'cloudflare-workers-and-pages', type: 'Bot', at: '2026-11-29T12:00:00Z' }] });
+  gh.failGraphql('HTTP 502: Bad Gateway');
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.deepEqual(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'pr-watch-failed'").map((r) => r.detail),
+    ["PR #5: gh api graphql's read of its authors' types failed: HTTP 502: Bad Gateway; trying again in 60s, then less often"], 'reported once, naming the lookup');
+  assert.equal(rows<{ review_at: string | null }>(e, 'SELECT review_at FROM prs')[0]!.review_at, null, 'an author whose type is unknown is not taken for a person');
+  assert.doesNotMatch(e.cb('attention', '--workspace', 'acme'), /pr-review/);
+});
+
 test("an App's comment followed by a hundred more is still a bot's: the type lookup reads every comment gh pr view gives", async (t) => {
   const e = setup(t);
   const gh = fakeGh(e);

@@ -25,6 +25,7 @@
 //   fail-annotations if present, gh api's read of a check run's annotations fails with its text
 //   fail-ref         if present, gh api's read of a branch head fails with its text
 //                    (an error other than 404, so not "no such branch")
+//   fail-graphql     if present, gh api graphql fails with its text
 //   create-prints    if present, gh pr create succeeds but prints its text, and
 //                    opens no PR
 //   create-number    the number gh pr create gives the PR it opens (default 7).
@@ -90,6 +91,7 @@ if (a === 'repo' && b === 'view') {
   const file = join(dir, `annotations-${/check-runs\/(\d+)\//.exec(b!)![1]}.json`);
   process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '[]\n');
 } else if (a === 'api' && b === 'graphql') {
+  failIf('fail-graphql');
   const field = (k: string) => args.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
   const query = field('query') ?? '';
   const file = join(dir, `pr-${field('number')}.json`);

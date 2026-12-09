@@ -1006,6 +1006,8 @@ export interface FakeGh {
   failMerge: (msg: string | null) => void;
   /** Make gh api's read of a branch head fail with this message (not a 404), or work again with null. */
   failRef: (msg: string | null) => void;
+  /** Make gh api graphql (the lookup of comment and review authors' types) fail with this message, or work again with null. */
+  failGraphql: (msg: string | null) => void;
   /** gh api's read of a check run's annotations fails with this text; null: it answers again. */
   failAnnotations: (msg: string | null) => void;
   /** Make gh pr create succeed but print this text, with no PR URL and no PR opened; null: as GitHub's. */
@@ -1120,6 +1122,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     failMerge: (msg) => toggle('fail-merge', msg),
     failEdit: (msg) => toggle('fail-edit', msg),
     failRef: (msg) => toggle('fail-ref', msg),
+    failGraphql: (msg) => toggle('fail-graphql', msg),
     failAnnotations: (msg) => toggle('fail-annotations', msg),
     createPrints: (text) => toggle('create-prints', text),
     view: read,
