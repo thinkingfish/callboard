@@ -277,3 +277,24 @@ test('the agents view: each session\'s type, state, context, and tokens; each pr
   collectUsage(c);
   assert.deepEqual(agentsView(c, { client: 'acme' }).profiles[1]!.windows.map((w) => [w.label, w.usedPct]), [['weekly', 33], ['GPT-6-Astra-Max weekly', 4]]);
 });
+
+test("an advisor on agy in the agents view: its profile says Callboard reads neither its quota nor its use, and its settings name no model Callboard reads", (t) => {
+  const dir = tempDir(t);
+  const gemini = join(dir, 'gemini');
+  mkdirSync(gemini);
+  // agy's settings are not Claude's: a model named there is not read as one.
+  writeFileSync(join(gemini, 'settings.json'), JSON.stringify({ model: 'not-read' }));
+  assert.deepEqual(profileDefaults('agy', gemini), { model: null, effort: null });
+  const db = openDb(':memory:');
+  const at = '2026-11-30T09:00:00.000Z';
+  run(db, 'INSERT INTO clients (name) VALUES (?)', 'acme');
+  run(db, 'INSERT INTO initiatives (id, name, client, created_at) VALUES (?, ?, ?, ?)', 'a', 'a', 'acme', at);
+  run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES (?, ?, ?, ?, ?)', 'a.1', 'a', '/r/a', 'b', at);
+  run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, state, state_at, adapter_ref)
+    VALUES ('a.1.advisor', 'a.1', 'advisor', 'agy', '/w', 'agy-advisor', ?, 'running', 'idle', ?, 'ref-1')`, gemini, at);
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (1, 'a.1.advisor', 'confirmed', 'ref-1', ?, ?)", at, at);
+  const adapter = { sessions: () => new Map(), attachCommand: (r: string) => `tmux attach -t '=${r}'` } as unknown as TmuxAdapter;
+  const v = agentsView({ db, adapter, out: () => {} }, { client: 'acme' });
+  assert.deepEqual(v.profiles.map((p) => [p.harness, p.path]), [['agy', gemini]]);
+  assert.equal(v.profiles[0]!.source, "not read: Callboard reads neither agy's quota nor its sessions' use yet");
+});

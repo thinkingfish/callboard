@@ -10,7 +10,7 @@ import { execFileSync } from './spawn.ts';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { hasCommits, isAncestor } from './followup.ts';
-import { blocks, checkCommit, gh, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
+import { blocks, checkCommit, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
 import { placesOf, redact, scanText } from './core/privacy.ts';
 import { parsePrUrl } from './prwatch.ts';
 import { storeVersion } from './documents.ts';
@@ -267,16 +267,6 @@ function privateFailure(c: Out, task: TaskRow, step: 'open' | 'body', a: { qn: Q
   record(c, task, { step, commit_sha: null, question_id: a.qn.id, status: 'failed', error, command: null });
   logEvent(c.db, 'publish-failed', `did not ${step === 'open' ? 'open the PR' : 'set the PR body'}: Q${a.qn.id}'s title or body holds a private name, at ${places.join(', ')}`, { task: task.id });
   c.out(`${task.id}: Q${a.qn.id} holds a private name; not published`);
-}
-
-/** The commit GitHub has at the head of a branch, or null when it has no such branch. Throws when gh fails otherwise. */
-function githubHead(slug: string, branch: string, cwd: string): string | null {
-  try {
-    return gh(['api', `repos/${slug}/git/ref/heads/${branch}`, '--jq', '.object.sha'], cwd).trim() || null;
-  } catch (e) {
-    if (/\b404\b|Not Found/i.test((e as Error).message)) return null;
-    throw e;
-  }
 }
 
 /**

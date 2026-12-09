@@ -58,8 +58,10 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
 /** delivery.default's values: an initiative added without --delivery starts delivered, or in shadow (Callboard predicts, you relay). */
 export const DELIVERY_DEFAULTS = ['on', 'shadow'] as const;
-/** The harnesses an advisor may run on; the workspace's binding for it gives the profile. */
-export const ADVISOR_HARNESSES = ['codex', 'claude', 'fake'] as const;
+/** The harnesses the writer may run on; the workspace's binding for it gives the profile. */
+export const WRITER_HARNESSES = ['codex', 'claude', 'fake'] as const;
+/** The harnesses an advisor may run on: the writer's, and agy, whose one profile is ~/.gemini and which always starts in a lane. */
+export const ADVISOR_HARNESSES = [...WRITER_HARNESSES, 'agy'] as const;
 
 /** briefing.depth's values; the advisor's core says what each means. */
 export const BRIEFING_DEPTHS = ['short', 'normal', 'deep'] as const;
@@ -215,7 +217,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'advisor.harness',
-    help: "the harness the workspace's advisor runs on, under the workspace's profile for it",
+    help: "the harness the workspace's advisor runs on, under the workspace's profile for it (agy: under ~/.gemini, always in a lane)",
     default: 'codex',
     check: (v) => {
       const s = v.trim();
@@ -265,7 +267,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
     default: 'codex',
     check: (v) => {
       const s = v.trim();
-      if (!(ADVISOR_HARNESSES as readonly string[]).includes(s)) throw new Error(`writer.harness is ${ADVISOR_HARNESSES.join(', ')}, not "${v}"`);
+      if (!(WRITER_HARNESSES as readonly string[]).includes(s)) throw new Error(`writer.harness is ${WRITER_HARNESSES.join(', ')}, not "${v}"`);
       return s;
     },
   },

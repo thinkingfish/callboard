@@ -186,7 +186,8 @@ and records it, so the reviewer of that commit does not run it again.
   before merging. The lead's check may reuse the reviewer's (or anyone's)
   recorded run when it passed on a clean tree, it is for the PR's head,
   and that head contains the PR's base, both as `gh` last reported them
-  (`headRefOid`, `baseRefOid`, which the PR watch stores), so the merge
+  (`headRefOid`, and the base branch's tip on GitHub, which the PR watch
+  stores; not `baseRefOid`, which GitHub does not move with the branch), so the merge
   adds nothing the run did not test. A poll can be stale, so `callboard
   status`'s `Check` line gives the lead the two commands that confirm both
   at merge time. Local refs are never taken for the PR's base. Before the
