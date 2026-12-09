@@ -5,7 +5,7 @@
 // one it ends mid-work, or before its first write, leaves its test file
 // incomplete, as does a test file whose own process wrote nothing.
 // Real processes, no session.
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -24,17 +24,30 @@ const WORK = 'test/fixtures/coverage/work.ts';
 const PRELOAD = pathToFileURL(join(ROOT, 'test', 'coverage-preload.ts')).href;
 
 /**
+ * Kills a fixture when its test ends, whatever happened: one left running
+ * holds its pipe to this process open, and node --test then waits for this
+ * file forever (as on 2026-12-08, when a throw before a test's own kill left
+ * one waiting at a gate whose directory was gone).
+ */
+function killedAtEnd(t: TestContext, child: ChildProcess): ChildProcess {
+  t.after(() => {
+    child.kill('SIGKILL');
+  });
+  return child;
+}
+
+/**
  * Runs the fixture under the preload for a test file, ended as given (idle:
  * signalled once its marker is gone; busy: signalled as it works), and
  * resolves with how it ended.
  */
-async function work(dir: string, file: string | null, end: 'exit' | 'idle' | 'busy'): Promise<{ code: number | null; signal: string | null }> {
+async function work(t: TestContext, dir: string, file: string | null, end: 'exit' | 'idle' | 'busy'): Promise<{ code: number | null; signal: string | null }> {
   // The coverage preload, with src/stdio.ts after it so the child's output reaches its pipe inside an agent's sandbox.
   const env: NodeJS.ProcessEnv = withStdio({ ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}` });
   delete env['NODE_TEST_CONTEXT'];
   delete env['CALLBOARD_TEST_COVERAGE_FILE'];
   if (file) env['CALLBOARD_TEST_COVERAGE_FILE'] = file;
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, WORK), ...(end === 'exit' ? [] : [end])], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = killedAtEnd(t, spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, WORK), ...(end === 'exit' ? [] : [end])], { env, stdio: ['ignore', 'pipe', 'inherit'] }));
   const exited = once(child, 'exit') as Promise<[number | null, string | null]>;
   if (end !== 'exit') {
     await once(child.stdout!, 'data');
@@ -68,10 +81,10 @@ function root(dir: string, file: string, n: number): void {
 test('each process writes the functions that ran for its test file; one a signal ends while idle counts with what it wrote, one it ends mid-work leaves its file incomplete', async (t) => {
   const dir = tempDir(t);
   const tests = ['test/e2e-a.test.ts', 'test/e2e-b.test.ts', 'test/e2e-c.test.ts'];
-  assert.deepEqual(await work(dir, tests[0]!, 'exit'), { code: 0, signal: null });
-  assert.deepEqual(await work(dir, tests[1]!, 'idle'), { code: null, signal: 'SIGTERM' }, 'the signal ends the process as it would without the preload');
-  assert.deepEqual(await work(dir, tests[2]!, 'busy'), { code: null, signal: 'SIGTERM' });
-  assert.deepEqual(await work(dir, null, 'exit'), { code: 0, signal: null });
+  assert.deepEqual(await work(t, dir, tests[0]!, 'exit'), { code: 0, signal: null });
+  assert.deepEqual(await work(t, dir, tests[1]!, 'idle'), { code: null, signal: 'SIGTERM' }, 'the signal ends the process as it would without the preload');
+  assert.deepEqual(await work(t, dir, tests[2]!, 'busy'), { code: null, signal: 'SIGTERM' });
+  assert.deepEqual(await work(t, dir, null, 'exit'), { code: 0, signal: null });
   const dumps = readdirSync(dir).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(readFileSync(join(dir, n), 'utf8')) as { file: string; done: boolean });
   assert.deepEqual(dumps.map((d) => [d.file, d.done]).sort(), [[tests[0], true], [tests[1], false], [tests[2], false]], 'a process for no test file writes nothing');
   assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.dirty') && unwritten(join(dir, n))).length, 1, 'only the process ended mid-work left its marker saying so');
@@ -110,11 +123,11 @@ test('a test file is incomplete when a process of it wrote nothing but its start
   assert.deepEqual(mergeCoverage(dir, tests).incomplete, tests);
 });
 
-/** Starts the fixture in a mode under the preload, for a test file and a Callboard home, once it says it is ready. */
-async function started(dir: string, file: string, home: string, args: string[]): Promise<ChildProcess> {
+/** Starts the fixture in a mode under the preload, for a test file and a Callboard home, once it says it is ready; it is killed when the test ends. */
+async function started(t: TestContext, dir: string, file: string, home: string, args: string[]): Promise<ChildProcess> {
   const env: NodeJS.ProcessEnv = withStdio({ ...process.env, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}`, CALLBOARD_TEST_COVERAGE_FILE: file, CALLBOARD_HOME: home });
   delete env['NODE_TEST_CONTEXT'];
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, WORK), ...args], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = killedAtEnd(t, spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, WORK), ...args], { env, stdio: ['ignore', 'pipe', 'inherit'] }));
   await once(child.stdout!, 'data');
   return child;
 }
@@ -130,7 +143,7 @@ test('the teardown mark waits for work its home began in the body; work begun af
     else process.env['CALLBOARD_TEST_COVERAGE'] = saved;
   });
   // A process working since the body: the mark waits for it, up to its budget, and not for one that died.
-  const busy = await started(dir, tests[0]!, '/h/one', ['busy']);
+  const busy = await started(t, dir, tests[0]!, '/h/one', ['busy']);
   let began = Date.now();
   markTeardown('/h/one', 400);
   assert.ok(Date.now() - began >= 350, 'it waited out its budget for the working process');
@@ -142,7 +155,7 @@ test('the teardown mark waits for work its home began in the body; work begun af
 
   // A process idle at the mark that begins work after it, and dies in it.
   const gate = join(dir, 'go');
-  const late = await started(dir, tests[1]!, '/h/two', ['late', gate]);
+  const late = await started(t, dir, tests[1]!, '/h/two', ['late', gate]);
   markTeardown('/h/two', 5000);
   writeFileSync(gate, '');
   await once(late.stdout!, 'data');
@@ -160,7 +173,7 @@ test('processes with the same pid in two pid namespaces, as in two lanes, each k
   delete env['NODE_TEST_CONTEXT'];
   // Each its own pid namespace, so each process has the same pid, 2.
   const run = () => {
-    const p = spawn((bw as { path: string }).path, ['--unshare-pid', '--dev-bind', '/', '/', process.execPath, '--disable-warning=ExperimentalWarning', join(ROOT, WORK)], { env, stdio: 'ignore' });
+    const p = killedAtEnd(t, spawn((bw as { path: string }).path, ['--unshare-pid', '--dev-bind', '/', '/', process.execPath, '--disable-warning=ExperimentalWarning', join(ROOT, WORK)], { env, stdio: 'ignore' }));
     return once(p, 'exit') as Promise<[number | null, string | null]>;
   };
   assert.deepEqual(await Promise.all([run(), run()]), [[0, null], [0, null]]);
@@ -169,19 +182,41 @@ test('processes with the same pid in two pid namespaces, as in two lanes, each k
   assert.deepEqual(dumps.map((n) => (JSON.parse(readFileSync(join(dir, n), 'utf8')) as { done: boolean }).done), [true, true], 'both dumps are there, each written at exit');
 });
 
+test('the fixture exits by itself once the directory of the file it waits for is gone, at its gate or at work toward go', async (t) => {
+  const tmp = tempDir(t);
+  const dir = join(tmp, 'coverage');
+  mkdirSync(dir);
+  const gone = (name: string) => {
+    mkdirSync(join(tmp, name));
+    return join(tmp, name, 'file');
+  };
+  const exited = (p: ChildProcess) => waitFor('the fixture to exit', () => (p.exitCode !== null || p.signalCode !== null) && [p.exitCode, p.signalCode], { budget: 20_000 });
+  // Each waits at a gate in a directory of its own, removed as a test's temp directory is.
+  const at = await Promise.all([['after', gone('a')], ['late', gone('b')], ['hold', gone('c'), join(tmp, 'go')]].map((args) => started(t, dir, 'test/e2e-a.test.ts', '/h/one', args)));
+  // One past its gate, working until go, whose directory goes.
+  const go = gone('d');
+  const working = await started(t, dir, 'test/e2e-a.test.ts', '/h/one', ['hold', join(tmp, 'open'), go]);
+  const out = readLines(working);
+  writeFileSync(join(tmp, 'open'), '');
+  await out('working');
+  for (const d of ['a', 'b', 'c', 'd']) rmSync(join(tmp, d), { recursive: true });
+  for (const p of [...at, working]) assert.deepEqual(await exited(p), [3, null], `${p.spawnargs.slice(2).join(' ')}: it exits 3, not as a fixture whose wait ended`);
+});
+
 test('a process whose coverage directory is gone stops recording, and exits once its work is done', async (t) => {
   const dir = join(tempDir(t), 'coverage');
   mkdirSync(dir);
   const gate = join(dir, '..', 'go');
-  const p = await started(dir, 'test/e2e-a.test.ts', '/h/one', ['after', gate]);
+  const p = await started(t, dir, 'test/e2e-a.test.ts', '/h/one', ['after', gate]);
   const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
-  rmSync(dir, { recursive: true });
+  // The preload may be writing its dump in it: a file it adds as the removal empties the directory fails the removal
+  // (ENOTEMPTY), likelier on a busy machine, so it retries.
+  rmSync(dir, { recursive: true, maxRetries: 10 });
   writeFileSync(gate, '');
   // It used to schedule its write again after each one that failed, so it never ran out of work and never exited.
   let timer: NodeJS.Timeout | undefined;
   const ended = await Promise.race([exited, new Promise<null>((r) => (timer = setTimeout(() => r(null), 15_000)))]);
   clearTimeout(timer);
-  if (ended === null) p.kill('SIGKILL');
   assert.deepEqual(ended, [0, null]);
 });
 
@@ -193,9 +228,8 @@ test('a process whose write fails writes no more until exit, then writes all it 
   const gate = join(dir, '..', 'go');
   /** Starts the fixture, makes its dump's writes fail until a write of new work has failed, and lets them work again. */
   const failOnce = async (file: string, step: string) => {
-    const p = await started(dir, file, '/h/one', ['after', gate, step]);
+    const p = await started(t, dir, file, '/h/one', ['after', gate, step]);
     const out = readLines(p);
-    t.after(() => p.kill('SIGKILL'));
     const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
     // From a clean dump: its marker says idle, so the next callback has to mark while writes fail.
     await waitFor('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
@@ -241,8 +275,7 @@ test('a write that fails keeps the marker as it was: work begun in the body stil
   root(dir, file, 900);
   const gate = join(dir, 'gate');
   const go = join(dir, 'go');
-  const p = await started(dir, file, '/h/one', ['hold', gate, go]);
-  t.after(() => p.kill('SIGKILL'));
+  const p = await started(t, dir, file, '/h/one', ['hold', gate, go]);
   await waitFor('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
   const out = readLines(p);
   writeFileSync(gate, '');
