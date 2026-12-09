@@ -174,6 +174,12 @@ table.pivot td.pick { background: var(--sel); box-shadow: inset 0 -2px 0 var(--f
 table.pivot td.cur { box-shadow: inset 2px 0 0 var(--focus); }
 table.pivot td:not(:first-child) { cursor: pointer; }
 table.pivot td.tot { font-weight: bold; }
+/* The usage pane's grand total heads it, set apart from the rows under a rule; across a column, the table's total row is too. */
+.use-total { font-weight: bold; font-size: 15px; padding-left: 2px; }
+.use-total.cur { box-shadow: inset 2px 0 0 var(--focus); cursor: pointer; }
+.use-total .pick { background: var(--sel); box-shadow: inset 0 -2px 0 var(--focus); }
+.sep.rule { border-top-style: solid; }
+table.pivot tr.total td { font-weight: bold; border-bottom: 1px solid var(--line); }
 .crumb { margin-bottom: 4px; }
 .label { border: 1px solid var(--line); padding: 0 4px; margin-right: 3px; font-size: 11px; white-space: nowrap; }
 .meter { display: inline-block; width: 10ch; height: 0.7em; background: var(--line); vertical-align: middle; margin-right: 6px; }
@@ -2193,8 +2199,23 @@ function useCell(c, m) {
 }
 const useLabel = (d, v) => (d === 'week' && v !== 'other' ? `week of ${v}` : d === 'task' && v !== 'other' ? tidText(v) : v);
 
-/** The report's lines, total first, as the pane draws them and the cursor moves over them. */
-const useLines = (R) => [{ row: R.total, name: 'total', depth: 0 }, ...R.rows.map((r) => ({ row: r, name: useLabel(R.by[r.keys.length - 1], r.keys[r.keys.length - 1]), depth: r.keys.length }))];
+/**
+ * The report's lines, as the cursor moves over them: the total first, then
+ * the rows. The pane draws the total as its heading, above the table, or,
+ * across a column, as the table's total row of the column totals.
+ */
+const useLines = (R) => [{ row: R.total, name: 'total', depth: 0, total: true }, ...R.rows.map((r) => ({ row: r, name: useLabel(R.by[r.keys.length - 1], r.keys[r.keys.length - 1]), depth: r.keys.length }))];
+/** The total as its heading reads, the measure first, split there: ['est. cost ~$1.20', ' · 6 calls · 42k tokens'], and what a partly priced estimate leaves out, as callboard usage's title. */
+function useTotalText(c, m) {
+  if (m === 'coverage') return [`skill coverage ${sharePct(c.coverage)}`, ` (${c.hits} of ${c.turns} turns)`];
+  const cost = c.cost === 0 && c.unpriced > 0 ? 'no price' : `est. cost ${useCost(c)}`;
+  const parts = { cost, calls: `${c.calls} call${c.calls === 1 ? '' : 's'}`, tokens: `${fmtTokens(c.tokens)} tokens` };
+  const order = m === 'cost' ? ['cost', 'calls', 'tokens'] : m === 'tokens' ? ['tokens', 'calls', 'cost'] : ['calls', 'tokens', 'cost'];
+  const left = c.cost > 0 && c.unpriced > 0 ? ` (no price for ${fmtTokens(c.unpriced)} tokens)` : '';
+  return [parts[order[0]], `${order.slice(1).map((k) => ` · ${parts[k]}`).join('')}${left}`];
+}
+/** Each profile's part of the measure and its share, as callboard usage's line under the title. */
+const useProfilesText = (R, m) => (R.profiles || []).map((p) => `${p.keys[0]} ${useCell(p, m)}${p.share === null ? '' : ` (${sharePct(p.share)})`}`).join(' · ');
 
 /**
  * The filters a cell adds: its row's values, and its column's unless it is
@@ -2259,13 +2280,21 @@ function usagePane() {
       h('td', null, fmtTokens(r.tokens)),
       h('td', { class: 'wrap dim' }, r.classes));
   };
-  const across = (l, i) => h('tr', { class: 'use' }, name(l, i),
+  const across = (l, i) => h('tr', { class: l.total ? 'use total' : 'use' }, name(l, i),
     ...l.row.cells.map((c, j) => td(i, j, {}, useCell(c, m))),
     td(i, ncol, { class: 'tot' }, useCell(l.row, m)));
   const heads = !R ? [] : R.cols ? ['', ...R.colKeys.map((k) => useLabel(R.cols, k)), 'total']
     : m === 'coverage' ? ['', 'coverage', 'turns'] : ['', 'share', 'est. cost', 'calls', 'tokens', 'cost by token class'];
   const where = useWhere();
   const empty = R && (m === 'coverage' ? !R.total.turns : !R.total.calls);
+  // The grand total heads the pane; on its own, it is the cursor's first row, which drills as the total row did.
+  const [figure, rest] = R && !empty ? useTotalText(R.total, m) : ['', ''];
+  const title = () => [
+    h('div', { class: `use-total${zoomed && !R.cols && S.use.cur.r === 0 ? ' cur' : ''}`, onclick: (e) => { e.stopPropagation(); if (selecting()) return; usageDrill(0, ncol); render(); } },
+      h('span', { class: zoomed && !R.cols && at(0, 0) ? 'pick' : '', title: m === 'coverage' ? null : R.total.unpriced ? `${fmtTokens(R.total.unpriced)} tokens with no price are left out of this estimate` : 'an estimate from list prices, not a bill' }, figure), rest),
+    R.profiles && R.profiles.length ? h('div', { class: 'use-profiles dim' }, `by profile: ${useProfilesText(R, m)}`) : '',
+    h('hr', { class: 'sep rule' }),
+  ];
   return {
     key: 'agents:usage', kind: 'thread', minCol: 110, title: m === 'coverage' ? 'skill coverage' : 'usage and estimated cost',
     tag: useChoiceText(),
@@ -2274,7 +2303,8 @@ function usagePane() {
         S.use.steps.length ? h('span', { class: 'dim' }, '  (Esc or - backs out)') : ''),
       !R ? h('div', { class: USE && USE.error ? 'bad' : 'dim' }, USE && USE.key === useKey() && USE.error ? `Cannot read the usage: ${USE.error}` : 'Reading the usage…')
         : empty ? h('div', { class: 'dim' }, m === 'coverage' ? 'No turns in this slice.' : R.readAt ? `No calls recorded ${Object.keys(where).length ? 'in this slice' : S.use.since === 'all' ? 'yet' : `in the last ${S.use.since}`}.` : 'No calls recorded yet: they show once callboard watch has read the sessions\' transcripts and rollouts.')
-          : h('table', { class: 'agents pivot' }, h('tr', null, ...heads.map((x) => h('th', null, x))), ...lines.map((l, i) => (R.cols ? across(l, i) : flat(l, i)))),
+          : [...title(), h('table', { class: 'agents pivot' }, h('tr', null, ...heads.map((x) => h('th', null, x))),
+            ...lines.map((l, i) => (R.cols ? across(l, i) : l.total ? '' : flat(l, i))))],
       sep(),
       m === 'coverage'
         ? h('div', { class: 'hold' }, 'Of the turns in each group, the share that invoked the skill. A turn runs from the prompt that started it (a launch or a handoff) until the next; a turn with no call and no skill is left out. callboard usage --list-missing <skill> lists where it was skipped.')

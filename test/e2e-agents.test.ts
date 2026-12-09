@@ -53,7 +53,7 @@ test('agents lists a session with its type, state, context, and memory; backgrou
   // usage: the reply's tokens, read from the session's transcript, attributed to the task, role, and phase, and costed once priced.
   // The pivot, the export, and coverage are usage.test.ts's; the command's refusals, cli-usage.test.ts's.
   const use = e.cb('usage', '--by', 'phase', '--by', 'role');
-  assert.match(use, /\n {2}total +— +no price +1 +42k\n {2}implementation +— +no price +1 +42k\n {4}author +— +no price +1 +42k\n/);
+  assert.match(use, /\nTotal: no price · 1 call · 42k tokens\nBy profile: \S+profile-acme no price\n─+\n +share .*\n {2}implementation +— +no price +1 +42k\n {4}author +— +no price +1 +42k\n/);
   assert.match(e.cb('config', 'set', 'price', 'fake-opus', 'input=4', 'cache-read=0.2', 'cache-write-1h=8', 'output=20'),
     /callboard usage estimates fake-opus at input \$4 · cache read \$0\.2 · cache write 1h \$8 · output \$20 per million tokens/);
   // The reply: 2 input, 40000 cache read, 2000 cache writes (1-hour in a session), 300 output.
