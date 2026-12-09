@@ -78,11 +78,78 @@ export interface UnsettledCheck {
   result: string;
 }
 
-function isBot(login: string): boolean {
-  return /\[bot\]$/i.test(login) || login === 'github-actions' || login === 'dependabot';
+/**
+ * The authors of a poll's reviews and comments, with when each wrote. gh pr
+ * view gives each author's login only, and gives a GitHub App's as GraphQL
+ * does, without the [bot] suffix REST adds (cloudflare-workers-and-pages),
+ * so only the author's type says it is a bot (typedHumanAt).
+ */
+function authorsOf(r: Record<string, unknown>): { login: string; at: string }[] {
+  const items = [...(Array.isArray(r['latestReviews']) ? r['latestReviews'] : []), ...(Array.isArray(r['comments']) ? r['comments'] : [])] as Record<string, unknown>[];
+  return items.map((p) => ({ login: String((p['author'] as { login?: string } | undefined)?.login ?? ''), at: String(p['submittedAt'] ?? p['createdAt'] ?? '') }));
 }
 
-/** What a gh pr view --json poll says, in the terms Callboard acts on. */
+/** A login whose spelling says it is a bot's: REST's [bot] suffix, which no person's login can carry. */
+const botByName = (login: string) => /\[bot\]$/i.test(login);
+
+/**
+ * The logins of a poll's review and comment authors that may be people:
+ * neither the developer's own nor spelled as a bot's. Their type, which gh
+ * pr view does not give, decides (typedHumanAt); none means no lookup.
+ */
+export function unsureAuthors(json: string, viewer: string | null): string[] {
+  const r = JSON.parse(json) as Record<string, unknown>;
+  return [...new Set(authorsOf(r).map((a) => a.login).filter((l) => l && l !== viewer && !botByName(l)))];
+}
+
+/**
+ * The PR's comment and review authors, with their type and time, read as gh
+ * pr view reads them: every comment, a hundred a page, and the first hundred
+ * latest reviews (gh 2.98's preloadPrComments and prLatestReviews).
+ */
+const AUTHOR_TYPES = 'query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){'
+  + 'comments(first:100,after:$endCursor){nodes{createdAt author{__typename login}} pageInfo{hasNextPage endCursor}} '
+  + 'latestReviews(first:100){nodes{submittedAt author{__typename login}}}}}}';
+
+type AuthorNode = { createdAt?: string; submittedAt?: string; author?: { __typename?: string; login?: string } | null };
+
+/**
+ * The latest review or comment by a person other than the viewer, read from a
+ * gh api graphql --paginate --slurp answer for AUTHOR_TYPES: each item with
+ * its own author's type, so an App's item is never a person's, even where an
+ * App and a person share a login and a second.
+ */
+export function readHumanAt(json: string, viewer: string | null): string | null {
+  const parsed = JSON.parse(json) as unknown;
+  const pages = (Array.isArray(parsed) ? parsed : [parsed]) as { data?: { repository?: { pullRequest?: Record<string, { nodes?: AuthorNode[] } | undefined> } } }[];
+  let humanAt: string | null = null;
+  for (const page of pages) {
+    const pr = page?.data?.repository?.pullRequest;
+    if (!pr) throw new Error('gh api graphql gave no pull request for its authors');
+    for (const list of [pr['comments'], pr['latestReviews']]) {
+      for (const n of list?.nodes ?? []) {
+        const login = n.author?.login;
+        const at = n.createdAt ?? n.submittedAt;
+        if (!login || !at || n.author?.__typename === 'Bot' || botByName(login) || login === viewer) continue;
+        if (!humanAt || at > humanAt) humanAt = at;
+      }
+    }
+  }
+  return humanAt;
+}
+
+/** The latest review or comment by a person (readHumanAt): more gh calls, made only when a poll has an author that may be a person. */
+function typedHumanAt(repo: string, number: number, viewer: string | null): string | null {
+  const [owner, name] = repo.split('/');
+  // A failure fails the poll; pollOne's log line names this read.
+  return readHumanAt(gh(['api', 'graphql', '--paginate', '--slurp', '-f', `query=${AUTHOR_TYPES}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`]), viewer);
+}
+
+/**
+ * What a gh pr view --json poll says, in the terms Callboard acts on. Its
+ * humanAt counts every author not spelled as a bot's: where unsureAuthors
+ * names any, pollOne takes it from their types instead (typedHumanAt).
+ */
 export function readPoll(json: string, viewer: string | null): Polled {
   const r = JSON.parse(json) as Record<string, unknown>;
   const rollup = Array.isArray(r['statusCheckRollup']) ? (r['statusCheckRollup'] as Record<string, unknown>[]) : [];
@@ -118,12 +185,9 @@ export function readPoll(json: string, viewer: string | null): Polled {
       jobs.push({ id: job[2]!, run: job[1]!, name, workflow, result, startedAt: (x['startedAt'] as string | null) || null, completedAt: result === 'running' ? null : (x['completedAt'] as string | null) || null });
     }
   }
-  const people = [...(Array.isArray(r['latestReviews']) ? r['latestReviews'] : []), ...(Array.isArray(r['comments']) ? r['comments'] : [])] as Record<string, unknown>[];
   let humanAt: string | null = null;
-  for (const p of people) {
-    const login = String((p['author'] as { login?: string } | undefined)?.login ?? '');
-    if (!login || isBot(login) || login === viewer) continue;
-    const at = String(p['submittedAt'] ?? p['createdAt'] ?? '');
+  for (const { login, at } of authorsOf(r)) {
+    if (!login || botByName(login) || login === viewer) continue;
     if (at && (!humanAt || at > humanAt)) humanAt = at;
   }
   const mc = r['mergeCommit'] as { oid?: string } | null | undefined;
@@ -221,7 +285,13 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
   let polled: Polled;
   let step = 'gh pr view';
   try {
-    polled = readPoll(gh(['pr', 'view', row.url, '--json', FIELDS]), viewerLogin(c.db));
+    const json = gh(['pr', 'view', row.url, '--json', FIELDS]);
+    const viewer = viewerLogin(c.db);
+    polled = readPoll(json, viewer);
+    if (unsureAuthors(json, viewer).length) {
+      step = "gh api graphql's read of its authors' types";
+      polled.humanAt = typedHumanAt(row.repo, row.number, viewer);
+    }
     // The base a merge would take is its branch's tip now: gh's baseRefOid stays where it was when the branch moves. A read gh
     // refuses fails the poll as a whole, so the stale commit is never taken for it.
     if (polled.state === 'OPEN' && polled.baseRef) {
