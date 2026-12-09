@@ -2205,13 +2205,14 @@ const useLabel = (d, v) => (d === 'week' && v !== 'other' ? `week of ${v}` : d =
  * across a column, as the table's total row of the column totals.
  */
 const useLines = (R) => [{ row: R.total, name: 'total', depth: 0, total: true }, ...R.rows.map((r) => ({ row: r, name: useLabel(R.by[r.keys.length - 1], r.keys[r.keys.length - 1]), depth: r.keys.length }))];
-/** The total as its heading reads, the measure first, split there: ['est. cost ~$1.20', ' · 6 calls · 42k tokens'], as callboard usage's title. */
+/** The total as its heading reads, the measure first, split there: ['est. cost ~$1.20', ' · 6 calls · 42k tokens'], and what a partly priced estimate leaves out, as callboard usage's title. */
 function useTotalText(c, m) {
   if (m === 'coverage') return [`skill coverage ${sharePct(c.coverage)}`, ` (${c.hits} of ${c.turns} turns)`];
   const cost = c.cost === 0 && c.unpriced > 0 ? 'no price' : `est. cost ${useCost(c)}`;
   const parts = { cost, calls: `${c.calls} call${c.calls === 1 ? '' : 's'}`, tokens: `${fmtTokens(c.tokens)} tokens` };
   const order = m === 'cost' ? ['cost', 'calls', 'tokens'] : m === 'tokens' ? ['tokens', 'calls', 'cost'] : ['calls', 'tokens', 'cost'];
-  return [parts[order[0]], order.slice(1).map((k) => ` · ${parts[k]}`).join('')];
+  const left = c.cost > 0 && c.unpriced > 0 ? ` (no price for ${fmtTokens(c.unpriced)} tokens)` : '';
+  return [parts[order[0]], `${order.slice(1).map((k) => ` · ${parts[k]}`).join('')}${left}`];
 }
 /** Each profile's part of the measure and its share, as callboard usage's line under the title. */
 const useProfilesText = (R, m) => (R.profiles || []).map((p) => `${p.keys[0]} ${useCell(p, m)}${p.share === null ? '' : ` (${sharePct(p.share)})`}`).join(' · ');
@@ -2290,7 +2291,7 @@ function usagePane() {
   const [figure, rest] = R && !empty ? useTotalText(R.total, m) : ['', ''];
   const title = () => [
     h('div', { class: `use-total${zoomed && !R.cols && S.use.cur.r === 0 ? ' cur' : ''}`, onclick: (e) => { e.stopPropagation(); if (selecting()) return; usageDrill(0, ncol); render(); } },
-      h('span', { class: zoomed && !R.cols && at(0, 0) ? 'pick' : '' }, figure), rest),
+      h('span', { class: zoomed && !R.cols && at(0, 0) ? 'pick' : '', title: m === 'coverage' ? null : R.total.unpriced ? `${fmtTokens(R.total.unpriced)} tokens with no price are left out of this estimate` : 'an estimate from list prices, not a bill' }, figure), rest),
     R.profiles && R.profiles.length ? h('div', { class: 'use-profiles dim' }, `by profile: ${useProfilesText(R, m)}`) : '',
     h('hr', { class: 'sep rule' }),
   ];

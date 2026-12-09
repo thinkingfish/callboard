@@ -408,7 +408,7 @@ test('the report: by phase and role, by subagent, with estimated cost, share, no
   assert.equal(r.profiles.reduce((s, x) => s + x.calls, 0), r.total.calls, 'and their calls');
   near(r.profiles.reduce((s, x) => s + x.share!, 0), 1, 'and their shares');
   const title = text.split('\n\n')[1]!.split('\n');
-  assert.match(title[0]!, /^Total: est\. cost ~\$0\.15 · 6 calls · \d+k tokens$/);
+  assert.match(title[0]!, /^Total: est\. cost ~\$0\.15 · 6 calls · \d+k tokens \(no price for 30k tokens\)$/);
   assert.equal(title[1], `By profile: ${r.profiles.map((x) => `${x.keys[0]} ${costText(x)} (${Math.round(x.share! * 100)}%)`).join(' · ')}`);
   assert.match(title[2]!, /^─+$/, 'a rule between the total and the table');
   assert.match(title[3]!, /^ +share +est\. cost +calls +tokens +cost by token class$/, 'then the table');
@@ -416,6 +416,9 @@ test('the report: by phase and role, by subagent, with estimated cost, share, no
   const one = { ...r.total, calls: 1, tokens: 42000, cost: 0, unpriced: 42000 };
   assert.equal(totalText(one, 'cost'), 'no price · 1 call · 42k tokens', 'one call; a total with no price says so, not "est. cost no price"');
   assert.equal(totalText(one, 'tokens'), '42k tokens · 1 call · no price');
+  const mixed = { ...r.total, calls: 2, tokens: 50000, cost: 1, unpriced: 40000 };
+  assert.equal(totalText(mixed, 'cost'), 'est. cost ~$1.00 · 2 calls · 50k tokens (no price for 40k tokens)', 'a partly priced total says what its estimate leaves out');
+  assert.equal(totalText(mixed, 'calls'), '2 calls · 50k tokens · est. cost ~$1.00 (no price for 40k tokens)');
   assert.match(text, /\n {2}implementation +13% +~\$0\.019 +1 +31k +cache write 1h 42% · cache read 32% · output 26%/);
   assert.match(text, /\n {4}reviewer +— +no price +1 +30k\n/, 'nested under its phase; no price, its tokens shown');
   assert.match(text, /\n {2}follow-up +— +no price/);
@@ -567,7 +570,7 @@ test('the report across a column: token class across, filters, each measure; and
   const text = usageText(r);
   assert.match(text, /^Use in tokens · everything recorded · workspace acme · by role · across class · where harness=codex\n\n/, 'no cost, so no word on estimates');
   // Across a column, the title leads with the measure, and the table keeps its total row, the column totals, set apart by a rule.
-  assert.match(text, /\nTotal: 51k tokens · 2 calls · est\. cost ~\$0\.\d+\nBy profile: \S+codex 51k \(100%\)\n─+\n/);
+  assert.match(text, /\nTotal: 51k tokens · 2 calls · est\. cost ~\$0\.\d+ \(no price for 30k tokens\)\nBy profile: \S+codex 51k \(100%\)\n─+\n/);
   assert.match(text, /\n {12}input +cache-read +output +reasoning +total\n {2}total +10k +40k +700 +300 +51k\n {2}─+\n {2}reviewer +10k +40k +700 +300 +51k/);
   assert.equal(usageReport(w.db, { rows: ['task'], measure: 'calls', client: 'acme' }).total.value, 6);
   near(usageReport(w.db, { rows: ['task'], client: 'acme' }).total.value!, usageReport(w.db, { rows: ['task'], client: 'acme' }).total.cost, 'cost is the default measure');

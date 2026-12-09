@@ -379,13 +379,17 @@ function valueLabel(d: Dimension | undefined, v: string): string {
   return d === 'week' && v !== OTHER ? `week of ${v}` : v;
 }
 
-/** The total as its title reads, the measure first: "est. cost ~$1.20 · 6 calls · 42k tokens". */
+/**
+ * The total as its title reads, the measure first: "est. cost ~$1.20 · 6
+ * calls · 42k tokens", and what a partly priced estimate leaves out.
+ */
 export function totalText(c: UsageCell, m: Measure): string {
   if (m === 'coverage') return `skill coverage ${pct(c.coverage)} (${c.hits} of ${c.turns} turns)`;
   const cost = c.cost === 0 && c.unpriced > 0 ? 'no price' : `est. cost ${costText(c)}`;
   const parts = { cost, calls: `${c.calls} call${c.calls === 1 ? '' : 's'}`, tokens: `${tokens(c.tokens)} tokens` };
   const order: (keyof typeof parts)[] = m === 'cost' ? ['cost', 'calls', 'tokens'] : m === 'tokens' ? ['tokens', 'calls', 'cost'] : ['calls', 'tokens', 'cost'];
-  return order.map((k) => parts[k]).join(' · ');
+  const left = c.cost > 0 && c.unpriced > 0 ? ` (no price for ${tokens(c.unpriced)} tokens)` : '';
+  return `${order.map((k) => parts[k]).join(' · ')}${left}`;
 }
 
 /** Each profile's part of the measure, and its share: "~/.claude ~$0.12 (80%) · ~/.codex ~$0.03 (20%)". */

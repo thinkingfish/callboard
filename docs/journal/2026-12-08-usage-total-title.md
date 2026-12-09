@@ -40,7 +40,10 @@ totals, the zoomed cursor over the total. Out: the pivot's rules
 - **The title** reads measure first: `est. cost ~$1.20 · 6 calls · 42k
   tokens`, `42k tokens · 6 calls · est. cost …`, `skill coverage 80% (4
   of 5 turns)`; a total with no price at all reads `no price · 1 call ·
-  42k tokens`. The profile line is `By profile: ~/.claude ~$0.12 (80%)
+  42k tokens`; a partly priced total says what its estimate leaves out,
+  `est. cost ~$1.00 · 2 calls · 50k tokens (no price for 40k tokens)`,
+  as the table's total row did (review round 1), and in the console its
+  figure keeps the cost cell's tooltip. The profile line is `By profile: ~/.claude ~$0.12 (80%)
   · ~/.codex ~$0.03 (20%)`. Profiles are named by their directory, as
   the agents view names them; those name the harness already, so no
   separate per-harness line.
