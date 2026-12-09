@@ -879,16 +879,19 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     }
   }
   // A closed task is hidden, except for a session its close left running, in any initiative.
-  for (const { task: t, p: part, launch: l, exited } of leftoverSessions(c)) {
+  const leftover = leftoverSessions(c);
+  for (const { task: t, p: part, launch: l, exited } of leftover) {
     const ini = q.initiative(c.db, t.initiative_id)!;
     if (client && ini.client !== client) continue;
     const why = one<{ detail: string }>(c.db, "SELECT detail FROM events WHERE participant_id = ? AND kind = 'session-left' ORDER BY id DESC LIMIT 1", part.id)?.detail ?? 'not ended by callboard close';
+    // The watcher finishes the close once none of the task's sessions runs (finishLeftCloses).
+    const running = leftover.filter((x) => x.task.id === t.id && !x.exited).map((x) => sessionName(c.db, x.p));
     items.push({
       key: `close-left:${part.id}:L${l.id}`, kind: 'close-left', initiative: ini.name, task: t.id, at: t.closed_at, participant: part.id,
       text: exited
-        ? `${t.id} is closed; ${sessionName(c.db, part)} has since exited, and its tmux session and worktree wait for close to finish.`
+        ? `${t.id} is closed; ${sessionName(c.db, part)} has since exited. Callboard finishes the close ${running.length ? `once ${running.join(' and ')} exits too` : 'on its next pass'}: it removes the tmux session, and the worktree when that loses nothing.`
         : `${t.id} is closed, but ${sessionName(c.db, part)} is still running (${why}).`,
-      action: exited ? `callboard close ${t.id}` : `exit it in ${c.adapter.attachCommand(l.adapter_ref)}, then callboard close ${t.id}; or: callboard close ${t.id} --force`,
+      action: exited ? `nothing; or finish the close now: callboard close ${t.id}` : `exit it in ${c.adapter.attachCommand(l.adapter_ref)}; Callboard then finishes the close. Or: callboard close ${t.id} --force`,
     });
   }
   // A task being parked, or parked: nothing of its sessions is left to clean up, and nothing starts before the resume.

@@ -111,6 +111,11 @@ export class SimRuntime extends TmuxAdapter {
     this.live.delete(ref);
   }
 
+  /** The simulated server always answers: a session not listed is absent. */
+  override absent(ref: string): boolean {
+    return !this.live.has(ref);
+  }
+
   override sessions(): Map<string, { pid: number | null; path: string }> {
     return new Map([...this.live.values()].map((s) => [s.ref, { pid: null, path: s.actor.cwd }]));
   }

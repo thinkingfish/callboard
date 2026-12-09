@@ -59,6 +59,8 @@ function author(t: { after: (fn: () => void) => void }, looks: Look[]): Fake {
   const adapter = {
     inspect: look,
     status: look,
+    // The fixture's tmux always answers: no session is a confirmed absence.
+    absent: () => true,
     settledIdle: () => ({ idle: true, why: 'idle at input', info: look() }),
     kill: (ref: string) => void f.killed.push(ref),
     deliver: (_ref: string, text: string) => {
