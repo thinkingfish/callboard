@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-08
 updated: 2026-12-08
+prs: [127]
 ---
 
 # Treat a GitHub App's PR comment as a bot's
@@ -102,7 +103,11 @@ settles it without a lookup.
 
 ## Outcome
 
-Open. Criteria 1 and 2: `test/cli-prwatch.test.ts` ("a GitHub App's
+Shipped in PR #127, from the branch `app-comment-bot`, which merges
+it; the fix is a72daeb, 4b8edad, and 35f268e. All three criteria hold.
+codex-reviewer converged in round 5 on 35f268e, and the full check
+(`callboard check`, `npm run check`) passed on a clean tree of that
+commit. Criteria 1 and 2: `test/cli-prwatch.test.ts` ("a GitHub App's
 comment ..."), which failed before the fix with `review_at` set to the
 App's comment time. The same file's tests of an App comment 101st from
 the end, and of an App and a person sharing a login (an hour apart and
