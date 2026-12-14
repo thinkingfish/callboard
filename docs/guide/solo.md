@@ -1,7 +1,7 @@
 ---
 id: "solo"
 kind: "workflow"
-requires: ["templates"]
+requires: ["first-pair"]
 teaches: ["task add", "done", "report show", "ack", "close", "plan", "start"]
 for: ["operator"]
 ---

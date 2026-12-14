@@ -1,7 +1,7 @@
 ---
 id: "publication"
 kind: "troubleshooting"
-requires: ["first-pair"]
+requires: ["attention"]
 teaches: ["pr seen", "pr retry", "pr keep", "pr restore", "docs helped", "log", "ack", "close"]
 for: ["operator"]
 ---
