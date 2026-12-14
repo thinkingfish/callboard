@@ -2,8 +2,8 @@
 id: "install"
 kind: "core"
 requires: ["workspace"]
-teaches: ["help", "watch"]
-for: ["newcomer", "lead"]
+teaches: ["help"]
+for: ["newcomer"]
 ---
 
 # Install the local coordinator
@@ -25,4 +25,4 @@ for: ["newcomer", "lead"]
 3. Add the absolute bin directory to PATH in any other terminal you use. By default the database and spool live under `~/.local/share/callboard`. To use a separate home for your tutorial, export the same `CALLBOARD_HOME` in **every** terminal before running Callboard.
 4. In a local checkout of your own GitHub repository, use `git remote -v` to confirm that origin points to the repository where you want the PR. Run `bash "$CALLBOARD_ROOT/bridge/install.sh"`. It installs Git aliases and a review store in that repository’s common Git directory. Run `cat "$(git rev-parse --git-common-dir)/review-feedback/VERSION"` there. This installer prints format 4 into that file. Keep the checkout path for your first task.
 
-Source evidence · [callboard@17ba149:bin/callboard:1](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/bin/callboard#L1) · [callboard@17ba149:bridge/install.sh:26](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/bridge/install.sh#L26) · [callboard@17ba149:src/cli.ts:3004](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L3004)
+Source evidence · [callboard@17ba149:bin/callboard:3](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/bin/callboard#L3) · [callboard@17ba149:bridge/install.sh:32](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/bridge/install.sh#L32) · [callboard@17ba149:src/cli.ts:3004](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L3004)

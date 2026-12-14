@@ -13,9 +13,11 @@ Give a new user one path from login to a merged task. Give a future workspace le
 
 ## Evidence and decisions
 
-The [guide index](../guide/README.md) groups modules by the decision facing the reader. Each module cites the implementation at `17ba149`. The setup path uses an existing GitHub repository so that the reader can actually open and merge a PR. The account module verifies the binding twice, in the plan before launch and in the running session afterward.
+The [guide index](../guide/README.md) groups modules by the decision facing the reader. Each module cites the implementation at `17ba149`. The setup path uses an existing GitHub repository so that the reader can actually open and merge a PR. The first pair walkthrough verifies the binding twice, in the plan before launch and in the running session afterward.
 
 Operator decisions from the docs ideas sit with the task that raises them. A contributor reproducing M1 still has the live demo, fault injections and coverage table. The independent writer walkthrough now lives with the other operating instructions.
+
+The first reader trials exposed a circular setup path and missing decisions at review and close. The evaluator can now assess costs from the workspace module alone. The first pair introduces session inspection, and recovery steps start with the symptom.
 
 ## Outcome
 
@@ -31,5 +33,6 @@ The existing HTML page already supplies theme tokens and a stable section for po
 
 - `technical-prose` for a cold read from each named reader’s perspective.
 - `engineering-journal` for the single-PR record.
-- `dataflow-diagram` for the signed-round figure.
+- `dataflow-diagram` for the task, review and writer flows.
+- `review-exchange` for the responses to editorial findings.
 - `sharable-artifact` (beta) for the design page correction.

@@ -2,8 +2,8 @@
 id: "solo"
 kind: "workflow"
 requires: ["templates"]
-teaches: ["task add", "done", "report show", "ack", "close"]
-for: ["operator", "lead"]
+teaches: ["task add", "done", "report show", "ack", "close", "plan", "start"]
+for: ["operator"]
 ---
 
 # Run a chore with one worker

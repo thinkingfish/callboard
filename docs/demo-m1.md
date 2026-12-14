@@ -1,6 +1,6 @@
 # Reproducing the M1 demo
 
-Use [Install](guide/install.md) and [Accounts](guide/accounts.md) for the local tools, review bridge and harness logins. Run the live reproduction from the Callboard checkout. Its demo briefs live under `docs/demo/`.
+Use [Install](guide/install.md) and [Accounts](guide/accounts.md) for the local tools, review bridge and harness logins.
 
 There are two ways to run each demo:
 
@@ -15,7 +15,7 @@ There are two ways to run each demo:
   on in Demo 2, answer the decision in Demo 3, and give the advisor a correction
   in Demo 5.
 
-Use branches of this repo for the live demo. Claude Code asks you to trust
+Run the live demo on branches of this repository, where the briefs live under `docs/demo/`. Claude Code asks you to trust
 a worktree of a repo it has never trusted, and Callboard will not answer
 that dialog. Answer any trust dialog in the session after inspecting the path.
 

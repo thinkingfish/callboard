@@ -2,19 +2,27 @@
 id: "waiting"
 kind: "troubleshooting"
 requires: ["attention"]
-teaches: ["probe", "log", "tests", "tests first", "resources", "watch"]
-for: ["operator", "lead"]
+teaches: ["probe", "tests", "tests first", "resources", "watch", "attention"]
+for: ["operator"]
 ---
 
 # Diagnose a waiting session or watcher
 
 ## Steps
 
-1. Match the participant in status to its work in **Waiting on work they started**. Check the idle-since time. At the default 120-minute limit a progressing run can still be listed as waiting 125 minutes after it joined the queue if its session went idle ten minutes later. When the quiet turn exceeds the limit it returns to the idle list.
-2. If the session is polling for a job, open the session using its displayed inspection command. Identify the intended process and verify its PID, command and progress independently. A shell polling by name can match its own command long after the job exited. Prompt the agent if its wait has lost its subject.
-3. For a check, run `callboard tests` in the developer’s shell. When all end-to-end slots are occupied, even the first full run waits. A unit-only run behind it can still start. Estimates depend on timings from running and waiting checks. An older runner with missing data can leave the time unknown. A workspace-filtered view shows only the details in scope. Compare the queue on the next watcher pass if session status lags.
-4. To give a particular waiting run the next eligible place, use `callboard tests first 12345` with its PID. To prioritize a task’s waiting or next run, use `callboard tests first harvest.1`. Add `--undo` before admission to withdraw the request. Priority neither frees a slot nor changes an older runner that cannot honor the request. Quick checks run outside the queue. Their held-file count describes a CPU limit within the run. Overlapping file waits share wall time in the summary, and “at the busiest” gives the fewest files the run executed concurrently while the gate held another back.
-5. When consuming `callboard tests --json`, read a run’s `workspace` key if present (including null for unknown). Read `client` only for an older record lacking that key. Use `callboard resources --workspace orchard` to distinguish a task waiting to launch from a check waiting for admission.
-6. For a watcher refusing to start during an upgrade, inspect the reported PID with `ps -p PID -o pid,lstart,args`. Confirm the process, its home and whether you intended to replace it. Leave a working watcher in service or stop the confirmed old watcher and retry `callboard watch`. For a tick-lock alert spanning midnight, read the full date as well as the time. The lock file’s modification time marks acquisition. For an older watcher that made a pass during the hold, the latest pass advances the reported start of the stall.
+1. **If a session looks idle on its turn**, check **Waiting on work they started** in `callboard attention`. While its work makes progress, it can stay there for up to 120 minutes by default (`waiting-after`), measured from when the session went quiet. After that it moves to the idle list. If it went quiet ten minutes into a run, only 115 minutes count at minute 125.
+2. **If a session keeps polling**, use `callboard probe harvest.1.author` to attach. Verify the intended process’s PID, command and progress. A shell polling by name can match itself long after the job exited. Alert the agent if that happened.
+3. **If a task has yet to start**, check `callboard resources --workspace orchard` for launches waiting on available memory. For a queued Callboard test run use `callboard tests` instead.
+4. **If another watcher blocks startup**, inspect the reported PID with `ps -p PID -o pid,lstart,args`. Confirm the process and its home. Leave a working watcher running or stop the confirmed old watcher and retry `callboard watch`.
+5. **If a tick-lock alert spans midnight**, read the full date. This lock protects one watcher pass. Its file’s modification time marks acquisition. For an older watcher that made a pass during the hold, the latest pass advances the reported start of the stall.
 
-Source evidence · [callboard@17ba149:src/view.ts:250](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/view.ts#L250) · [callboard@17ba149:src/background.ts:67](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/background.ts#L67) · [callboard@17ba149:src/testqueue.ts:778](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/testqueue.ts#L778) · [callboard@17ba149:src/core/testqueue.ts:139](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/core/testqueue.ts#L139) · [callboard@17ba149:src/ticklock.ts:236](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/ticklock.ts#L236)
+### Only for tasks on Callboard itself
+
+Callboard’s own test runner reports runs to `callboard tests`. In other repositories look for the test process in the session.
+
+6. **If the first run in the queue waits**, check whether the maximum number of simultaneous end-to-end runs is already running. A unit-only run behind it can still start. Estimates use the median time of recent finished runs of the same size. Without such history or with an older runner active, the estimate can be unknown. A workspace filter limits details. Allow a watcher pass for session status to catch up.
+7. **If a run needs priority**, use `callboard tests first 12345` with its PID or `callboard tests first harvest.1` for a task’s waiting or next run. Add `--undo` before it starts to withdraw the request. Priority cannot increase capacity or change an older runner.
+8. **If a quick check reports held files**, it runs outside the queue. The CPU limit reduces how many files run at once. Overlapping waits share wall time in the summary. “At the busiest” gives the fewest files running concurrently while others waited.
+9. **If you read `callboard tests --json`**, a null `workspace` means the run maps to no task. Use `client` only for older records lacking the `workspace` key.
+
+Source evidence · [callboard@17ba149:src/view.ts:1066](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/view.ts#L1066) · [callboard@17ba149:src/background.ts:80](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/background.ts#L80) · [callboard@17ba149:src/gate.ts:773](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/gate.ts#L773) · [callboard@17ba149:src/testqueue.ts:778](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/testqueue.ts#L778) · [callboard@17ba149:src/core/testqueue.ts:211](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/core/testqueue.ts#L211) · [callboard@17ba149:src/testqueue.ts:868](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/testqueue.ts#L868) · [callboard@17ba149:src/ticklock.ts:236](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/ticklock.ts#L236)

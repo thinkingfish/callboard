@@ -2,8 +2,8 @@
 id: "advisor"
 kind: "extension"
 requires: ["first-pair"]
-teaches: ["pref set", "briefing show", "briefing skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings"]
-for: ["operator", "lead"]
+teaches: ["pref set", "briefing show", "briefing skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor item", "lanes show"]
+for: ["operator"]
 ---
 
 # Read a briefing and correct an advisor
@@ -11,7 +11,7 @@ for: ["operator", "lead"]
 ## Steps
 
 1. Read `callboard advisor status --workspace orchard`. The advisor briefs you after a pair converges. The default is on. Inspect `callboard pref show --workspace orchard` for the pool limit, standby target, harness and default briefing depth. If the briefing would hold up a release, `callboard briefing skip harvest.1` lets the author draft the PR body.
-2. While the task is open, read `callboard briefing show harvest.1`. Ask about its evidence with `callboard advisor consult briefing:harvest.1 "What would change for a first-time installer?"`. Read `callboard advisor consults briefing:harvest.1` for the answer. A follow-up goes to the advisor serving that case when available. A fresh case can take an idle standby or require a launch.
+2. While the task is open, read `callboard briefing show harvest.1`. Ask about its evidence with `callboard advisor consult briefing:harvest.1 "What would change for a first-time installer?"`. Read `callboard advisor consults briefing:harvest.1` for the answer. The item and the work to answer you form a case. A standby is a session already running without a case. A follow-up goes to the advisor serving that case when available. A fresh case can take an idle standby or require a launch.
 3. To correct what advisors remember, tell the serving advisor the exact correction. Look for its P number in `callboard advisor status --workspace orchard`. The memory-maker settles proposals. Run `callboard advisor memory --workspace orchard --log` and look for the applied N number, the proposal and your quoted words, or a decline reason. A waiting P number still needs the memory-maker. Check its session and any hold in Agents. A standby loads updated notes with its next case.
 4. Read `callboard advisor briefings --workspace orchard` for the actual depth and docs disposition. If the advisor supplied a docs note, ordinary close proposes a docs idea. Read the briefing before closing the task.
 
@@ -21,6 +21,14 @@ Use agy only if the workspace may share the desktop user’s single agy account.
 
 After the first consult, find the launch and handoff in advisor status and the task log. Find the consult in `callboard handoff list` and read its receipt with `callboard handoff show H1` using the printed ID. Confirm the return to idle in Agents, then ask another question on the same item and match the serving launch. If the preview names a missing proxy or stale bus, install the named prerequisite or start the watcher with the desktop session bus. To switch back, set `advisor.harness codex`.
 
-A task with a skill disabled before launch can show a refusal naming that skill on agy. Choose Claude or Codex to retain the skill restriction. A disabled Claude plugin needs Claude. With neither switch set, normal agy launch prerequisites apply.
+Skill and plugin settings on the task being briefed do not carry over to the advisor. Check the advisor’s own task, such as `advisor-orchard` for the first slot. If it has a skill or plugin disabled, agy refuses to start and names the restriction. For a disabled skill, use Claude or Codex. For a disabled plugin, use Claude.
 
-Source evidence · [callboard@17ba149:src/cli.ts:295](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L295) · [callboard@17ba149:src/adapters/harness.ts:26](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/adapters/harness.ts#L26) · [callboard@17ba149:src/lanes.ts:885](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/lanes.ts#L885)
+### Advisors in a lane
+
+With [lanes](lanes.md) on, the pool keeps no standby. Idle standby sessions end when safe, so one you typed into can remain. A new briefing starts a fresh session with access to that task’s checkout. Allow time for launch. A follow-up can go to the session already serving the item.
+
+If you are the advisor, read the item file your prompt names. If lanes were turned off after launch, the prompt can instead name a `callboard advisor item` command that the existing lane still blocks. If a read is blocked, describe what you lack in the answer file and send it with `callboard advisor reply C4 --file PATH`. Substitute the consult number and path from the prompt.
+
+As developer, use `callboard advisor restart --workspace orchard` if you need fresh sessions. This ends the entire pool and its memory-maker and restarts briefings in progress. Ask again if your consult already has a reply.
+
+Source evidence · [callboard@17ba149:src/advisor.ts:1081](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/advisor.ts#L1081) · [callboard@17ba149:src/cli.ts:297](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L297) · [callboard@17ba149:src/adapters/harness.ts:26](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/adapters/harness.ts#L26) · [callboard@17ba149:src/lanes.ts:885](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/lanes.ts#L885) · [callboard@17ba149:src/advisor.ts:193](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/advisor.ts#L193) · [callboard@17ba149:src/advisor.ts:958](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/advisor.ts#L958) · [callboard@17ba149:src/launch.ts:682](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/launch.ts#L682) · [callboard@17ba149:src/core/switches.ts:107](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/core/switches.ts#L107)

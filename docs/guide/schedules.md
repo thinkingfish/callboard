@@ -2,23 +2,26 @@
 id: "schedules"
 kind: "extension"
 requires: ["solo"]
-teaches: ["schedule add", "schedule list", "schedule show", "schedule pause", "schedule resume", "schedule rm"]
-for: ["operator", "lead"]
+teaches: ["schedule add", "schedule list", "schedule show", "schedule pause", "schedule resume", "schedule rm", "pr", "close", "start"]
+for: ["operator"]
 ---
 
-# Move a weekly report onto a schedule
+# Run a report on a schedule
 
 ## Steps
 
-1. In the initiative repository, write `weekly.md` with the old routine’s cutoff, the last published report and what counts as success. For example, “Summarize changes from {{since}} through {{until}}. Use {{previous}} for continuity. Return the summary as your report.” Choose the first window’s start date and disable the old trigger at cutover.
-2. Create the schedule with your actual dates and base. This example queues a solo task for manual start.
+1. In the initiative repository, write `weekly.md` with the work and what counts as success. For example, “Summarize changes from {{since}} through {{until}}. Use {{previous}} for continuity. Return the summary as your report.” If you are replacing an existing routine, include its last report, use its cutoff for the first window and disable the old trigger at cutover.
+2. Create the schedule with your actual dates and base. This queues a solo task for manual start on Mondays at 09:00 UTC. `--from` gives the past date where coverage begins. For a nightly run replace `--every week --on mon --after 09:00` with `--every day --after 23:00`. Add `--start` to authorize automatic starts.
 
    ```sh
-   callboard schedule add weekly --initiative harvest --every week --on mon --after 09:00 --tz UTC --from 2026-12-07 --base main --branch-prefix weekly --brief-file weekly.md
+   callboard schedule add weekly --initiative harvest --every week --on mon --after 09:00 --tz UTC --from 2026-12-07 --base main --brief-file weekly.md
    ```
 
-3. Read `callboard schedule show weekly --workspace orchard` and `callboard schedule list --workspace orchard`. After the due time, check that one task has the intended window, branch and base. Keep the watcher running. Add `--start` at creation to authorize automatic start. A due time while the last task remains open is skipped. The default catch-up takes the latest missed due time.
-4. If the routine opens a PR, choose who merges it. Keep `--pr review` (default) for human review. To permit an automatic merge after success and passing checks only when the run asked no questions, choose `--pr auto-merge-unless-asked` and turn off any separate merge in your script.
-5. To suspend new runs use `callboard schedule pause weekly --workspace orchard`. Resume with `schedule resume`; the window still begins at the last successful cutoff. Removing the schedule keeps its history and already queued run.
+3. Keep the watcher running. Inspect `callboard schedule list --workspace orchard` and `callboard schedule show weekly --workspace orchard`. Check the task’s window, branch and base after the due time. Use `callboard start TASK` with its printed ID. An open previous task skips the next due time. After watcher downtime the default queues the latest missed run.
+4. Choose how to handle PRs when creating the schedule. For author and reviewer work, add `--template pair` and write a brief asking for a committed change. You approve the PR body as in [First pair](first-pair.md). If a solo routine itself opens a PR from the task branch into the task base, the worker immediately records it with `callboard pr --task TASK --url URL` before reporting done.
+5. Under `--pr review` (default), review and merge any PR yourself and run `callboard close TASK`. For automatic merge and close, use `--pr auto-merge` and disable any separate merge script. Use `--pr auto-merge-unless-asked` to retain manual review if the run asked you an ordinary question. PR-body approval does not count.
 
-Source evidence · [callboard@17ba149:src/cli.ts:144](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L144) · [callboard@17ba149:src/schedule.ts:1](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/schedule.ts#L1)
+   **A run can merge without CI.** Callboard waits for successful work and passing checks, but if a fresh poll after ten minutes still finds no checks on that head, it can merge anyway. A successful solo report without a PR can close automatically under an automatic policy.
+6. Suspend new runs with `callboard schedule pause weekly --workspace orchard`. Run `callboard schedule resume weekly --workspace orchard` to resume. Paused due times queue nothing. The window still starts at the last successful cutoff. To stop permanently, use `callboard schedule rm weekly --workspace orchard`. History and queued work remain.
+
+Source evidence · [callboard@17ba149:src/cli.ts:151](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L151) · [callboard@17ba149:src/core/schedule.ts:259](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/core/schedule.ts#L259) · [callboard@17ba149:src/schedule.ts:345](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/schedule.ts#L345) · [callboard@17ba149:src/schedule.ts:377](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/schedule.ts#L377) · [callboard@17ba149:src/schedule.ts:709](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/schedule.ts#L709) · [callboard@17ba149:src/schedule.ts:731](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/schedule.ts#L731)

@@ -1,9 +1,9 @@
 ---
 id: "usage"
 kind: "extension"
-requires: ["accounts"]
-teaches: ["agents", "usage", "usage export", "task skills-off", "task plugins-off"]
-for: ["evaluator", "operator", "lead"]
+requires: ["first-pair"]
+teaches: ["agents", "usage", "usage export", "task skills-off", "task add"]
+for: ["operator"]
 ---
 
 # Read usage, quotas and skill comparisons
