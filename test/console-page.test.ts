@@ -3957,3 +3957,52 @@ test("a pane body's scrolled rows stop short of the pane's border, in every view
   }
   assert.ok(rules.some(([sel, body]) => sel === '.panes.spaced .pane-body' && /border-block-width: \d+px;/.test(body)), "attention's wider spacing is border too");
 });
+
+test("the delegated view shows each delegate's standing instructions in a pane after its items; a puts the revoke on the command line", () => {
+  const p = loadPage();
+  const pane = {
+    agent: 'claude-lead', client: 'acme', ended: 2, openNotes: 3, handoff: 'callboard delegate handoff claude-lead',
+    instructions: [{ ref: 'G4', kind: 'grant', topic: 'Merging', text: 'Merge once CI passes.', source: 'merge when green', sourceOn: '2026-12-04', end: 'for demo.2 only', uses: 'used 7 times, last 2026-12-12 on demo.2' }],
+  };
+  p.run(`B = ${JSON.stringify({ ...BOARD, attention: [], standing: [pane] })}; runCommand(':delegated'); render();`);
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['standing:acme:claude-lead']);
+  const shown = p.panes()[0]!.text;
+  assert.match(shown, /Standing instructions: claude-lead/);
+  assert.match(shown, /G4\[grant\] Merging: Merge once CI passes\./);
+  assert.match(shown, /From the developer, 2026-12-04: "merge when green" · for demo\.2 only · used 7 times, last 2026-12-12 on demo\.2/);
+  assert.match(shown, /2 no longer in force: callboard instruction list --agent claude-lead --all/);
+  assert.match(shown, /3 open working notes/);
+  assert.match(shown, /callboard delegate handoff claude-lead/);
+  p.run("S.focus = 0; key('a');");
+  assert.equal(p.run('S.cmd'), 'instruction end G4 ');
+  // With nothing held, the view's line says the delegate has instructions.
+  p.run("runCommand(':delegated');");
+  assert.equal(p.run('S.msg'), 'Nothing is delegated right now; claude-lead has 1 standing instruction in force, below');
+  // A delegate with none in force: its pane says so, and a says what to run.
+  p.run(`B.standing = [${JSON.stringify({ ...pane, instructions: [], ended: 0 })}]; render(); S.focus = 0; key('a');`);
+  assert.match(p.panes()[0]!.text, /No standing instructions in force/);
+  assert.match(String(p.run('S.msg')), /callboard instruction add --agent claude-lead/);
+});
+
+test("a delegate's question that names no task opens a dialog with its files rendered, and says the delegate reads the answer in its handoff", async () => {
+  const p = loadPage();
+  const q = {
+    ...item('decision', 'decision:Q9', '-', 'answer Q9 '), initiative: 'Delegate claude-lead of acme', text: 'Q9 from claude-lead, delegate in acme: Add the brief?',
+    question: { id: 9, kind: 'plain', text: 'Add the brief?', asker: null, doc: null, delegate: 'claude-lead',
+      files: [{ source: '/w/brief.md', path: '/home/cb/documents/Q9/files/1-brief.md', text: '# The brief\n\nAdd it.' }],
+      attach: { command: null, note: 'claude-lead is a delegate of workspace acme, not a session Callboard launched' } },
+  };
+  p.run(`B = ${JSON.stringify({ ...BOARD, attention: [q] })}; runCommand(':attention'); S.focus = 0; render(); key('a');`);
+  const text = dialog(p).all().map((e) => e.text).join('\n');
+  assert.match(text, /Q9 · answer claude-lead/);
+  assert.match(text, /\/w\/brief\.md/);
+  assert.ok(dialog(p).all().some((e) => e.tagName === 'H1' && e.text === 'The brief'), 'the file is rendered');
+  assert.match(text, /claude-lead reads your answer in its handoff \(callboard delegate handoff --as claude-lead\)/);
+  assert.doesNotMatch(text, /runs outside Callboard/);
+  type(areas(p)[0]!, 'Yes, add it.');
+  button(p, 'Send answer')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q9', '--comment=Yes, add it.'] });
+  await settle();
+  assert.match(String(p.run('S.msg')), /^Q9 answered\. claude-lead reads your answer in its handoff \(callboard delegate handoff --as claude-lead\)\.$/);
+});

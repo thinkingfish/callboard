@@ -408,7 +408,27 @@ names (`demo`, `claude-lead`).
 
 ## Outcome
 
-Open: the plan awaits review.
+Open. The plan converged at round 3 (b0574e7); the implementation follows
+it, and awaits review. Where it settled what the plan left open, or
+differs:
+
+- A first handoff lists no instructions as "ended since the last
+  handoff": with no handoff before it, there is nothing the delegate was
+  following from Callboard.
+- An instruction whose tasks are all done counts as stopped at the
+  latest of those tasks' close times, for the next handoff's ended list.
+- A change with `--because` makes the quote the instruction's source (and
+  `--on` its day); a developer's change without it keeps the source and is
+  logged as "changed by the developer".
+- `--until` must be ahead, as `note --until`'s: an instruction cannot be
+  added already expired.
+- `questionTask()` in `src/store.ts` gives the task of a question that
+  must have one (PR body, no-PR), and throws for a task-less one, instead
+  of a non-null assertion at each such read.
+- The page's pane function is `instructionsPane`: `standingPane` was
+  already the advisor standby's.
+- The console's `GET /api/diff` answers 404 "Q<n> carries no PR body" for
+  any question that is not a PR body, a task-less one included.
 
 ## Deferred or Reopen Items
 

@@ -25,6 +25,7 @@ import { proposeDerivation } from './derive.ts';
 import { startWaiting } from './launch.ts';
 import { recordPass, releaseScratch, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
+import { askAsDelegate } from './standing.ts';
 import { IDEA_NOTE_LIMIT, proposeIdea } from './ideas.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { latestConverged } from './core/codediff.ts';
@@ -651,6 +652,15 @@ export function reportSummary(text: string, max = 200): string {
 }
 
 function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
+  // A delegate's question that names no task: its workspace instead (callboard ask --as A).
+  if (d['task'] == null && typeof d['workspace'] === 'string') {
+    const files = Array.isArray(d['files']) ? (d['files'] as { path?: unknown; text?: unknown }[]) : [];
+    if (files.some((f) => typeof f.path !== 'string' || typeof f.text !== 'string')) throw new Error('a question\'s file needs its path and text');
+    if (files.some((f) => Buffer.byteLength(f.text as string) > DOC_LIMIT)) throw new Error(`a question's file is larger than ${DOC_LIMIT} bytes`);
+    const id = askAsDelegate(c.db, d['workspace'], String(d['as'] ?? ''), String(d['text'] ?? ''), files as { path: string; text: string }[], String(d['at'] ?? now()));
+    c.out(`question Q${id} opened in workspace ${d['workspace']}`);
+    return;
+  }
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`question names unknown task "${d['task']}"`);
   refuseClosed(task, 'question');

@@ -302,6 +302,8 @@ const DEVELOPER: string[][] = [
   ['advisor', 'restart', '--workspace', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],
   ['advisor', 'consult', 'idea:I999', 'x'], ['advisor', 'consults', 'idea:I999'], ['advisor', 'check', 'Q999'], ['briefing', 'read', 'iopwork.1'],
   ['writer', 'restart', '--workspace', 'nosuch'], ['tests', 'first', 'nosuch'], ['schedule', 'pause', 'nosuch'],
+  // A delegate's own record: the lists too, which a session that holds no delegation never reads.
+  ['instruction', 'list'], ['worknote', 'list'], ['delegate', 'handoff', 'nosuch'],
 ];
 
 test('each developer command is refused from a session and works from the developer\'s shell', (t) => {

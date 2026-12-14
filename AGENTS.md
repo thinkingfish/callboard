@@ -203,6 +203,14 @@ text. Change it here, not in a harness-specific copy.
   developer's answers to those that need them, and an agent's proposals;
   `src/core/ideas.ts` holds the pure rules for showing them (shown
   status, progress, blocker text, the list's order).
+- `src/standing.ts` holds a delegate's own record, per workspace: the
+  standing instructions the developer gave it (`callboard instruction`),
+  each use of one, and every change with who made it and why; its working
+  notes (`callboard worknote`); the handoff a fresh session of any harness
+  resumes from (`callboard delegate handoff`); and its questions to the
+  developer that name no task (`callboard ask --as A`);
+  `src/core/standing.ts` holds the kinds, limits, the in-force rule, and
+  the handoff's render.
 - `src/speakers.ts` holds who talks to a session: who gave its last
   prompt (Callboard, a delegate, or the developer), `callboard say`, and
   whether a session stopped on its turn without a signal (attention's

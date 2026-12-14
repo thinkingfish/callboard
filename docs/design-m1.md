@@ -1886,6 +1886,110 @@ stale; a click opens the delegated view. The banner is not a pane: focus,
 pane shows its delegates, and its thread shows each note and each
 delegated action.
 
+## Lead state: standing instructions, working notes, and the handoff
+
+Task callboard.152. A workspace's lead agent works by more than its
+delegations: grants and rules the developer gave it, and what it is
+following. Both lived outside Callboard, in the harness's private memory
+and a handoff file the lead wrote by hand. The developer could not see or
+revoke them there; another harness could not read them, and a session
+that died lost what it had not written down. They are now Callboard's,
+per workspace and per delegate, as CLI commands over the database, so
+nothing depends on one harness (`src/standing.ts`, `src/core/standing.ts`).
+
+**A delegate** is an agent name that holds a delegation in a workspace.
+Its record is per (workspace, agent). An agent with delegations in two
+workspaces has two records, and names the workspace with `--workspace`.
+
+**Standing instructions** (`G<n>`, table `standing`) record a kind
+(`grant`, `rule`, `preference`, or `setup`, a fact about the developer's
+setup), a topic, the text, the developer's words it came from with the
+day, and an optional end: an expiry (`--until`) or some tasks only
+(`--tasks`). One is in force while it is not ended, not expired, and, when
+it names tasks, while one of them is open; that is computed when read, so
+nothing sweeps it.
+
+```
+callboard instruction add --agent claude-lead --kind grant --topic "Merging" "Merge a PR once CI passes." --because "merge when CI is green"
+callboard instruction add --kind rule --topic "Names" "<text>" --because "<the developer's words>" --as claude-lead
+callboard instruction change G3 --text "<text>" [--until 2d | --tasks demo.4 | --no-end] [--because "<words>"]
+callboard instruction end G3 [--because "<why>"]
+callboard instruction use G3 --task demo.4 --note "merged PR #40" --as claude-lead
+callboard instruction list [--agent A] [--workspace W] [--all] [--log]
+```
+
+The developer adds, changes, and ends any instruction; without
+`--because`, the source is "set by the developer". A delegate records its
+own only with `--because` quoting the developer, and changes or ends only
+its own, quoting again; a change's quote becomes the source. Every change
+is a `standing_log` row (who, why, the instruction before and after) and
+a `standing` event, in one transaction, after the writer's memory log.
+
+**Use counts** are the staging ground for I175. A delegate records each
+time it acts under an instruction (`instruction use`, table
+`standing_uses`), on a task or none; one for some tasks is used on those
+only, and only while in force. `instruction list`, `delegate list`, and
+the console show each instruction's count and last use, so the grants
+that recur can become delegation kinds.
+
+**Working notes** (`F<n>`, table `worknotes`) are the delegate's short
+notes on what it follows and why: `waiting`, `promise`, `check`, or
+`note`, on a task or none. Only the delegate writes them (`worknote add`,
+`change`, `done`); the developer reads them with
+`worknote list --agent A`.
+
+**The handoff** (`callboard delegate handoff`) renders, as Markdown from
+the database alone, everything a fresh session of any harness resumes
+from: the delegate's delegations; its instructions in force, by kind,
+with source, end, and uses, then those that stopped since the last
+handoff; its open working notes, by kind, each with its task's state; the
+attention items it holds, and those gone stale or taken back, which are
+the developer's now; its open questions to the developer, and those
+answered since the last handoff; the tasks it follows (its notes', its
+items', and those it posted a status on in the last 7 days); and the
+commands that refresh each part. A delegate's run is recorded
+(`delegate_handoffs`) after it renders, unless `--peek`; the developer's
+`delegate handoff <agent>` never is. Waking the lead to refresh its notes
+is a later task.
+
+**A question that names no task.** A delegate asks the developer from
+the developer's shell, without `--task`:
+
+```
+callboard ask --as claude-lead [--workspace W] [--file draft-brief.md]... "Add this brief as a task?"
+```
+
+Up to 5 files, each read when asked and copied read-only under the
+question's documents directory (`question_files`). `questions.task_id` is
+nullable, and a new `client` column names the workspace of such a
+question; a CHECK keeps one of them set. An earlier database is rebuilt
+once to the new definition, keeping every id (`relaxQuestions` in
+`src/db.ts`). Attention lists the question as a `[decision]` under
+"questions for you", initiative "Delegate claude-lead of acme", task `-`;
+it is never delegated. The developer answers it with `callboard answer`,
+`answered`, or the console's dialog, which shows the files rendered. No
+session receives the answer: the delegate reads it in its next handoff.
+A session Callboard launched still asks on its own task.
+
+**Who runs what.** The commands of a delegate's record are in the
+developer lane, lists included, but no delegation kind covers them:
+`delegateSelf` in `src/cli.ts` lets an agent run them for itself, with
+`--as` from the developer's shell, or under its agent name from a session
+Callboard launched, in a workspace where it holds a delegation. A session
+whose agent holds none gets the developer lane's refusal. The developer
+runs `worknote list` and `delegate handoff <agent>`; `worknote add`,
+`change`, `done`, and `instruction use` are the delegate's alone.
+
+**The console.** The delegated view shows, after the items delegates
+hold, one pane per delegate of the workspace in view: its instructions in
+force, each with kind, topic, text, the developer's words and day, end,
+and uses; a count of those no longer in force; its open working notes;
+and the handoff command. `a` puts `:instruction end G<n>` on the command
+line, which revokes one. The console finds a question's workspace by its
+task or, with none, by its own `client`, and an instruction's by
+`standing.client`, so another workspace's console refuses both as
+unknown. Its PR-body diff refuses any question that is not a PR body.
+
 ## Pauses, caps, and signatures
 
 - **Open questions.** An open question holds the task's pending handoffs.

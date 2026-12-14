@@ -335,7 +335,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
-      <tr><td><span class="vk" data-view="delegated">:6</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none, or what it waits on when that is something no delegate does, such as a parked task's resume or your merge, which never comes back to you for want of a status (also :del). The tab's title counts them, and the waiting sessions below, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
+      <tr><td><span class="vk" data-view="delegated">:6</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none, or what it waits on when that is something no delegate does, such as a parked task's resume or your merge, which never comes back to you for want of a status (also :del). The tab's title counts them, and the waiting sessions below, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items comes a pane per delegate with its standing instructions in force (callboard instruction): each one's kind, topic, text, the words of yours it came from, its end, and how often the delegate acted under it, so you see which grants recur; a puts :instruction end on the command line to revoke one. After those, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
       <tr><td><span class="vk" data-view="health">:7</span> :health</td><td>The console itself: since when it runs and which Callboard, and whether this page came from it (after the console restarts with another, a banner says to reload); the actions you did here, newest first, each with when the console received it, when its command started and ended, how it ended, and what it waited on (an action sent before it on the same item, or the tick lock and who holds it); the requests it serves and the times something held it up so it answered nothing; and the watcher's last pass and the tick lock's holder. It reads again every 2 s while open.</td></tr>
       <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
@@ -361,6 +361,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:verdict [TASK] skills accept|return</td><td>A docs task's round that misses a skill its role always uses: let it pass, or send it back once the editor converges.</td></tr>
       <tr><td>:cap [TASK] N</td><td>Set this task's reviewer-round cap; it overrides review.max-rounds.</td></tr>
       <tr><td>:ack [TASK]</td><td>You have seen that the task converged, finished, or is a no-go; or you have read a round that changed after Callboard first read it ([round-changed]).</td></tr>
+      <tr><td>:instruction end G&lt;n&gt; [because]</td><td>Revoke a delegate's standing instruction (callboard instruction end): the delegate's next handoff tells it to stop following it, and the change is logged with your reason.</td></tr>
       <tr><td>:take [TASK|ITEM]</td><td>Take a delegated item back: it is yours, listed in attention, until its delegate posts a status on the task again (callboard delegated take).</td></tr>
       <tr><td>:release [PARTICIPANT]</td><td>Hand a session you typed into back to Callboard, so it can type into it again.</td></tr>
       <tr><td>:delivery on|off [WORKSTREAM]</td><td>Turn automatic delivery on or off. Asks first.</td></tr>
@@ -930,7 +931,13 @@ function delegatedLine() {
   const waits = !sessions ? ''
     : sessions === 1 ? '1 session of a delegated task waits on work it started, which its delegate follows'
       : `${sessions} sessions of delegated tasks wait on work they started, which their delegates follow`;
-  if (!items) return waits || 'Nothing is delegated right now.';
+  if (!items) {
+    // A delegate's standing instructions show here too, with nothing held.
+    const live = B ? (B.standing || []).filter((p) => p.instructions.length) : [];
+    const rules = live.length === 1 ? `${live[0].agent} has ${plural(live[0].instructions.length, 'standing instruction')} in force, below`
+      : live.length ? `${plural(live.length, 'delegate')} have standing instructions in force, below` : '';
+    return waits || (rules ? `Nothing is delegated right now; ${rules}` : 'Nothing is delegated right now.');
+  }
   return `${plural(items, 'item')} your delegates hold${B.counts.nearStale ? `, ${B.counts.nearStale} coming back to you soon` : ''}${waits ? `; ${waits}` : ''}: a shows an item's notes, :take takes it back`;
 }
 
@@ -1000,6 +1007,34 @@ function heldPane(i) {
     ],
     enter: t ? () => openTask(i.task, 'streams') : null,
     act: () => { say(`${d.agent} would run: ${d.command} · to take it back: :take ${i.takeRef}`, 'fx'); S.out = notesText(i); },
+  };
+}
+
+/**
+ * One delegate's standing instructions in force, after the items it holds:
+ * each one's kind, topic, and text, the developer's words it came from, its
+ * end, and how often the delegate acted under it, so you see which grants
+ * recur. a puts the revoke on the command line (:instruction end G<n>).
+ */
+function instructionsPane(p) {
+  const n = p.instructions.length;
+  return {
+    key: `standing:${p.client}:${p.agent}`, kind: 'standing', title: `Standing instructions: ${p.agent}`,
+    tag: `${B.client ? '' : `${p.client} · `}${n} in force${p.ended ? ` · ${p.ended} ended` : ''}`, tone: 'dim',
+    body: () => [
+      ...(n ? p.instructions.map((i) => row(i.ref, [
+        `[${i.kind}] ${i.topic}: ${i.text}`,
+        h('div', { class: 'dim' }, `From the developer, ${i.sourceOn}: "${i.source}"${i.end ? ` · ${i.end}` : ''} · ${i.uses}`),
+      ])) : [h('div', { class: 'dim' }, `No standing instructions in force for ${p.agent}.`)]),
+      p.ended ? row('ended', `${p.ended} no longer in force: callboard instruction list --agent ${p.agent} --all`, 'dim') : '',
+      row('notes', `${plural(p.openNotes, 'open working note')}: callboard worknote list --agent ${p.agent}`, 'dim'),
+      row('handoff', `what ${p.agent} resumes from: ${p.handoff}`, 'dim'),
+      sep(),
+      n ? row('act', `a → :instruction end ${p.instructions[0].ref} on the command line, to revoke one`, 'fx') : '',
+    ],
+    enter: null,
+    act: () => (n ? startCmd(`instruction end ${p.instructions[0].ref} `)
+      : show(`to give ${p.agent} one: callboard instruction add --agent ${p.agent} --kind grant|rule|preference|setup --topic "<a line>" "<text>"`)),
   };
 }
 
@@ -2619,7 +2654,7 @@ function panesNow() {
   if (!B || B.error) return [];
   if (S.mode === 'agents') return agentsPanes();
   if (S.mode === 'ideas') return ideasPanes();
-  if (S.mode === 'delegated') return [...heldItems().map(heldPane), ...(B.waiting || []).filter((w) => w.delegates.length).map(waitingPane)];
+  if (S.mode === 'delegated') return [...heldItems().map(heldPane), ...(B.standing || []).map(instructionsPane), ...(B.waiting || []).filter((w) => w.delegates.length).map(waitingPane)];
   if (S.mode === 'attention') {
     // Your items; delegated ones are in the banner below. A question you answered here shows
     // the asker's session in its place, and keeps that place once the item is gone.
@@ -3287,7 +3322,9 @@ function openDialog(item) {
   const doc = qn.kind === 'pr-body' && qn.doc ? qn.doc : null;
   const t = task(item.task);
   const asker = t && qn.asker ? t.sessions.find((s) => s.id === qn.asker) : null;
-  const who = asker ? asker.agent : 'the asker';
+  // A delegate's question that names no task: no session of Callboard's asked it.
+  const delegate = qn.delegate || null;
+  const who = asker ? asker.agent : delegate || 'the asker';
   const draft = loadDraft(qn.id) || {};
   const keep = () => saveDraft(qn.id, { body: body ? body.value() : null, comment: comment.value() });
   const body = doc ? Editor({ label: 'PR body', value: typeof draft.body === 'string' ? draft.body : doc.text, original: doc.text, rows: 18, onInput: keep,
@@ -3334,10 +3371,14 @@ function openDialog(item) {
   const main = [
     doc ? h('div', { class: 'detail' }, `You are editing Callboard's copy, ${doc.path}${doc.source ? `, made from ${doc.source} when ${who} asked` : ''}.`) : '',
     body ? body.el : '',
+    // The files a delegate's question carries, rendered, each as Callboard copied it when asked.
+    ...(qn.files || []).map((f) => h('details', { class: 'file', open: true },
+      h('summary', null, f.source, h('span', { class: 'dim' }, ` · Callboard's copy: ${f.path}`)), h('div', { class: 'report' }, MD.render(f.text)))),
     comment.el,
   ];
   const el = h('div', { class: panel ? 'dialog wide' : 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer Q${qn.id}`, tabindex: '-1' },
-    h('h2', null, doc ? `Q${qn.id} · approve the PR body for ${tidText(item.task, nameOf(item.task) || item.name || '')}` : `Q${qn.id} · answer ${who} on ${tidText(item.task, nameOf(item.task) || item.name || '')}`),
+    h('h2', null, doc ? `Q${qn.id} · approve the PR body for ${tidText(item.task, nameOf(item.task) || item.name || '')}`
+      : delegate ? `Q${qn.id} · answer ${who}, delegate in ${item.initiative.replace(/^Delegate \S+ of /, '')}` : `Q${qn.id} · answer ${who} on ${tidText(item.task, nameOf(item.task) || item.name || '')}`),
     attach,
     h('div', { class: 'v' }, qn.text),
     doc && qn.title ? h('div', { class: 'detail' }, `PR title: ${qn.title}`) : '',
@@ -3350,10 +3391,11 @@ function openDialog(item) {
       ? `Approve sends "open it": Callboard pushes the branch and opens the PR with this title and body, exactly as you leave the body (or sets them on the PR already open), and pushes each later revision whose review converges. If you changed the body, your version is the one used, and the advisor first checks each of its claims against what it learned: with nothing found, the approval goes at once; ` +
         `otherwise its findings show here, and you fix the body and Approve again, or Approve anyway. A comment you wrote goes with the approval as a note. ` +
         `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
-      : `Send answer types your answer into ${who}'s session.${panel ? ' Beside it is the advisor that has taken in this task: ask it there before you answer, and it answers beside your answer.' : ''}`,
+      : delegate ? `Send answer records your answer: ${who} reads your answer in its handoff (callboard delegate handoff --as ${who}).`
+        : `Send answer types your answer into ${who}'s session.${panel ? ' Beside it is the advisor that has taken in this task: ask it there before you answer, and it answers beside your answer.' : ''}`,
     ` While your answer goes, the line above the buttons says what it waits on, and Cancel cancels it. Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. ` +
       (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'In the dialog: i or c edits your answer.'),
-    asker ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
+    asker || delegate ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
   showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
     refreshAdvice: () => { if (check) check.draw(); if (panel) panel.refresh(); if (hold) hold.draw(); if (doc) drawBriefing(); }, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
@@ -4567,6 +4609,8 @@ const convos = [];
 
 function startConvo(item, at, did) {
   const qn = item.question;
+  // A delegate's question that names no task: no session to show, and the delegate reads the answer in its handoff.
+  if (qn.delegate) { say(`Q${qn.id} ${did}. ${qn.delegate} reads your answer in its handoff (callboard delegate handoff --as ${qn.delegate}).`, 'go'); return; }
   if (!qn.asker) { say(`Q${qn.id} ${did}. Reply in the asker's terminal too: it runs outside Callboard.`, 'go'); return; }
   const i = convos.findIndex((c) => c.qid === qn.id);
   if (i >= 0) convos.splice(i, 1);
@@ -4753,7 +4797,7 @@ function equalize() {
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'tests', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
-  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health'];
+  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health', 'instruction'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -5029,6 +5073,11 @@ function runCommand(line) {
       const ref = args[0] || (S.mode === 'delegated' && i && i.takeRef) || null;
       if (!ref) return askMore('take', `name the item, or focus one in the delegated view (${viewKey('delegated')}) (Tab completes)`);
       return runAction('take', [ref]);
+    }
+    case 'instruction': {
+      // The developer's revoke of a delegate's standing instruction; the rest of instruction is the CLI's.
+      if (args[0] !== 'end' || !/^G?\d+$/i.test(args[1] || '')) return say('E471: :instruction end G<n> [because]', 'bad');
+      return runAction('instruction', args);
     }
     case 'release': {
       const p = args[0] || focusedSession();

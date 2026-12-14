@@ -29,7 +29,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node
 import { join, resolve, sep } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
-import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
+import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run } from './store.ts';
 import { deliverable, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
 import { prefsFor, prefsForTask } from './prefs.ts';
@@ -2478,7 +2478,7 @@ export function itemOf(db: DB, ref: string): { item: Item; client: string; task:
     case 'pr-body': {
       const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', Number(item.id.slice(1)));
       if (!qn || qn.kind !== 'pr-body') throw new Error(`no PR-body question ${item.id}`);
-      const t = taskItem(qn.task_id);
+      const t = taskItem(questionTask(qn));
       const versions = q.documents(db, qn.id);
       const latest = versions.at(-1);
       if (!latest) throw new Error(`${item.id} carries no body`);
@@ -2611,7 +2611,7 @@ export function checkOf(db: DB, questionId: number): CheckRow | undefined {
 /** Whether an approval with this edited body is checked first: a PR body, on work the advisor is on for. */
 export function checksBody(db: DB, qn: QuestionRow): boolean {
   if (qn.kind !== 'pr-body') return false;
-  const task = q.task(db, qn.task_id);
+  const task = q.task(db, questionTask(qn));
   return !!task && !task.closed_at && advisorOn(db, task);
 }
 
@@ -2630,7 +2630,7 @@ export function requestCheck(db: DB, qn: QuestionRow, version: number, comment: 
     run(db, "UPDATE advisor_checks SET decision = 'revised', decided_at = ? WHERE id = ?", now(), k.id);
   }
   const r = run(db, "INSERT INTO advisor_checks (client, question_id, task_id, version, comment, status, requested_at) VALUES (?, ?, ?, ?, ?, 'waiting', ?)",
-    workspaceOfTask(db, qn.task_id), qn.id, qn.task_id, version, comment, now());
+    workspaceOfTask(db, questionTask(qn)), qn.id, qn.task_id, version, comment, now());
   logEvent(db, 'advisor-check', `K${r.lastId}: the advisor checks your body v${version} for Q${qn.id} before the approval goes`, { task: qn.task_id });
   return one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', r.lastId)!;
 }

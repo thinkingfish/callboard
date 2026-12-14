@@ -55,7 +55,7 @@ import { bridgeVersion } from './core/thread.ts';
 import { attention } from './view.ts';
 import { cleanupFinding } from './delegate.ts';
 import { waitingRunTask } from './testqueue.ts';
-import { type ParticipantRow, type QuestionRow, all, one, q } from './store.ts';
+import { type ParticipantRow, type QuestionRow, all, one, q, questionTask } from './store.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { latestConverged } from './core/codediff.ts';
 import { parseMarkdown } from './core/markdown.ts';
@@ -214,7 +214,7 @@ const REPORT_FLAG = /^--report=R\d+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --workspace.
  */
-type Target = { kind: 'question' | 'idea' | 'report'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'workspace' | 'test run'; id: string };
+type Target = { kind: 'question' | 'idea' | 'report' | 'standing'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'workspace' | 'test run'; id: string };
 /** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --workspace scope too. */
 type Planned = {
   argv: string[]; target: Target; input?: string; repos?: string[];
@@ -295,6 +295,14 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     return { argv: ['ack', task, ...(report ? [report] : [])], target: { kind: 'task', id: task } };
   },
   // Taking a delegated item back, by its task or, when the task has more than one, by the item's key.
+  // The developer's revoke of a delegate's standing instruction; the rest of instruction stays in the CLI.
+  instruction: (a) => {
+    const [sub, ref, ...why] = a;
+    const m = /^G?(\d+)$/i.exec(ref ?? '');
+    if (sub !== 'end' || !m) throw new HttpError(400, 'usage: :instruction end G<n> [because]');
+    const because = why.join(' ').trim();
+    return { argv: ['instruction', 'end', `G${m[1]}`, ...(because ? [`--because=${because}`] : [])], target: { kind: 'standing', id: Number(m[1]) } };
+  },
   take: (a) => {
     const [ref] = a;
     if (!ref || a.length !== 1 || !/^[\w.:/@+-]+$/.test(ref)) throw new HttpError(400, 'usage: :take <task>|<item>');
@@ -550,7 +558,7 @@ function spawnCli(argv: string[], input?: string): { child: ChildProcess; done: 
 
 /** What an action acts on, as the log names it: Q119, I3, R2, demo.1. */
 function targetText(t: Target): string {
-  return t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : String(t.id);
+  return t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.kind === 'standing' ? `G${t.id}` : String(t.id);
 }
 
 /** The command an action runs, as you would type it; text it reads on stdin shows as -. */
@@ -991,7 +999,10 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       : t.kind === 'report'
       ? one<{ client: string }>(db, 'SELECT i.client FROM reports r JOIN tasks t ON t.id = r.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE r.id = ?', t.id)
       : t.kind === 'question'
-      ? one<{ client: string }>(db, 'SELECT i.client FROM questions x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
+      // A delegate's question that names no task has its own workspace; a task's question, its task's.
+      ? one<{ client: string }>(db, 'SELECT COALESCE(i.client, x.client) AS client FROM questions x LEFT JOIN tasks t ON t.id = x.task_id LEFT JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
+      : t.kind === 'standing'
+      ? one<{ client: string }>(db, 'SELECT client FROM standing WHERE id = ?', t.id)
       : t.kind === 'task'
         ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t.id)
         : t.kind === 'participant'
@@ -1005,8 +1016,9 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const checkScope = (t: Target) => {
     const client = workspaceOf(t);
     if (client === null || (o.client && client !== o.client)) {
-      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.id;
-      throw new HttpError(404, `no ${t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind} ${name}${o.client ? ` for workspace ${o.client}` : ''}`);
+      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.kind === 'standing' ? `G${t.id}` : t.id;
+      const what = t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind === 'standing' ? 'instruction' : t.kind;
+      throw new HttpError(404, `no ${what} ${name}${o.client ? ` for workspace ${o.client}` : ''}`);
     }
   };
   /**
@@ -1231,7 +1243,9 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       const id = qid(u.searchParams.get('question') ?? undefined);
       checkScope({ kind: 'question', id });
       const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', id)!;
-      const task = q.task(db, qn.task_id)!;
+      // The change a PR body describes: any other question, a delegate's that names no task among them, has none.
+      if (qn.kind !== 'pr-body') throw new HttpError(404, `Q${id} carries no PR body, so it has no change to show`);
+      const task = q.task(db, questionTask(qn))!;
       let rounds: Round[] = [];
       try {
         rounds = taskSnapshot(c, task).rounds;
