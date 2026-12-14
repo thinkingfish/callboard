@@ -13,7 +13,7 @@ for: ["operator"]
 1. In the initiative repository, write `weekly.md` with the work and what counts as success. For example, “Summarize changes from {{since}} through {{until}}. Use {{previous}} for continuity. Return the summary as your report.” If you are replacing an existing routine, include its last report, use its cutoff for the first window and disable the old trigger at cutover.
 2. Decide what the run should produce. For a report alone, keep the default solo template. If the solo routine should open a PR, say so in the brief. The run’s prompt already tells the worker to open it from the task branch into the task base and record it immediately with `callboard pr --task TASK --url URL`.
 
-   For a worker in a lane, inspect `callboard lanes show orchard` first. To let the worker push and open a PR, [bind credentials for its workspace](lanes.md) with `lanes.paths` and check the account inside the lane. For Callboard to publish a reviewed change, add `--template pair` and ask for a committed change in the brief. You approve the PR body as in [First pair](first-pair.md).
+   For a worker in a lane, inspect `callboard lanes show orchard` first. To let the worker push and open a PR, [bind credentials for its workspace](lanes.md) with `lanes.paths` and check the account inside the lane. A solo worker’s own push bypasses Callboard’s automatic private-name checks. For Callboard to publish a reviewed change, add `--template pair` and ask for a committed change in the brief. You approve the PR body as in [First pair](first-pair.md).
 
 3. Choose a policy before creating the schedule. **If a run stays open, the watcher skips the next due time.** The automatic close after merge in [First pair](first-pair.md) excludes scheduled runs.
 
