@@ -17,7 +17,7 @@ for: ["operator"]
    callboard schedule add weekly --initiative harvest --every week --on mon --after 09:00 --tz UTC --from 2026-12-07 --base main --brief-file weekly.md
    ```
 
-3. Keep the watcher running. Inspect `callboard schedule list --workspace orchard` and `callboard schedule show weekly --workspace orchard`. Check the task’s window, branch and base after the due time. Use `callboard start TASK` with its printed ID. An open previous task skips the next due time. After watcher downtime the default queues the latest missed run.
+3. Keep the watcher running. Inspect `callboard schedule list --workspace orchard` and `callboard schedule show weekly --workspace orchard`. Check the task’s window, branch and base after the due time. For manual start, run `callboard start TASK` with its printed ID. The watcher skips a due time if the previous task is still open. After watcher downtime the default queues the latest missed run.
 4. Choose how to handle PRs when creating the schedule. For author and reviewer work, add `--template pair` and write a brief asking for a committed change. You approve the PR body as in [First pair](first-pair.md). If a solo routine itself opens a PR from the task branch into the task base, the worker immediately records it with `callboard pr --task TASK --url URL` before reporting done.
 5. Under `--pr review` (default), review and merge any PR yourself and run `callboard close TASK`. For automatic merge and close, use `--pr auto-merge` and disable any separate merge script. Use `--pr auto-merge-unless-asked` to retain manual review if the run asked you an ordinary question. PR-body approval does not count.
 
