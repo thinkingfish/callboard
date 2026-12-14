@@ -78,6 +78,32 @@ module-level `self: { agent, client } | null` that the command reads, the
 way `acting` is read today. This keeps `Acting.kind` a real kind and
 `byWhom` truthful.
 
+The commands `delegateSelf` serves (`SELF_COMMANDS`): every `instruction`
+sub, every `worknote` sub, `delegate handoff`, and `ask` without
+`--task`. All are in the developer lane, list included, so no caller
+reaches them through the read lane's `workspaceScope`, which would ignore
+`--as` and serve any launched session its workspace. The callers, and what
+each gets:
+
+- **The developer's shell, no `--as`**: the developer. `delegateGate`
+  returns before `delegateSelf`; `self` stays null and the command sees
+  every workspace, or those named.
+- **The developer's shell, `--as A`**: `delegateGate` strips `--as` and
+  calls `delegateSelf`, which refuses unless A holds a delegation in the
+  workspace (inferred, or named with `--workspace`; a workspace where A
+  holds none is refused in the words used for one that does not exist).
+  `self` is set, and the command reads only that workspace.
+- **A launched session whose agent holds a delegation**:
+  `agentDelegateGate` calls `delegateSelf` with the session's workspace;
+  `--workspace` naming another is refused.
+- **A launched session whose agent holds none**: the developer lane's
+  plain refusal, as today: raise it with `callboard ask`.
+
+`DELEGATE_ONLY` becomes a list of command words, not of first words:
+`note`, `say`, `typing`, `worknote add`, `worknote change`, and `worknote
+done`. So the developer's `worknote list --agent A` and `delegate handoff
+A` run, and the developer's `worknote add` is told it is the delegate's.
+
 ### Schema
 
 New tables in `src/db.ts` (`SCHEMA`; each `CREATE TABLE IF NOT EXISTS`):
@@ -200,11 +226,10 @@ kinds, limits, the in-force rule, and the handoff render, all pure.
 | `ask --as A [--workspace W] [--file F]... "<question>"` (no `--task`) | no | from the developer's shell only (see below) |
 | `answer Q<n> "<text>"`, `answered Q<n>` | yes, as for any question | no: `answer` and `answered` stay in `NEVER_DELEGATED` |
 
-Lanes: `instruction` is `{ subs: { list: READ }, other: DEV }`, `worknote`
-DEV, and `delegate handoff` a new sub of `delegate`, DEV. A launched
-session that holds no delegation gets the plain lane refusal for all of
-them, as today. `worknote` joins `DELEGATE_ONLY`, so the developer running
-it without `--as` is told it is the delegate's.
+Lanes: `instruction` and `worknote` are DEV, every sub included, and
+`delegate handoff` a new sub of `delegate`, DEV (see "Who is a delegate"
+for each caller). `test/cli-lanes.test.ts` checks only that each top-level
+command has a lane, so the tests below run each sub as each caller.
 
 Each change to an instruction writes a `standing_log` row and a
 `standing` event (task NULL) naming who and why, in one transaction. A
@@ -279,8 +304,32 @@ run record nothing.
   of the attach line says the delegate is not a session Callboard
   launched.
 
-`QuestionRow.task_id` becomes `string | null`; `tsc` then lists every read
-that assumes a task, and each is checked.
+- **Console scope**: the console refuses an action whose target is not in
+  its workspace (`checkScope`, `workspaceOf` in `src/console.ts`), and it
+  finds a question's workspace through an inner join to `tasks`, which
+  finds no row for a task-less question, so `:answer` and `:answered`
+  would be refused as unknown in every console. `workspaceOf` reads the
+  question with `LEFT JOIN`s and takes `COALESCE(i.client, x.client)`:
+  a task question resolves as before, a task-less one by its own
+  `client`.
+
+`QuestionRow.task_id` becomes `string | null`. `tsc` lists the TypeScript
+reads that assume a task, but not SQL that joins on it, so every `FROM
+questions` in `src/` at 17ba149 was read. The inner join above is the only
+one to `tasks`. The reads by id, and what each does with a task-less
+question:
+
+- `answer` and `answered` in `src/cli.ts`: unchanged, as said above.
+- `questionView` in `src/board.ts`: the asker is no participant, so it
+  shows the delegate and the attached files, as said above.
+- `GET /api/diff` in `src/console.ts`, the PR body dialog's diff: it
+  refuses a question that is not `pr-body` before reading its task.
+  A task-less question is never `pr-body`.
+- the advisor's `pr-body` item in `src/advisor.ts`: reached only for
+  `pr-body` questions.
+
+The rest read by `task_id = ?` or `raised_by = ?`, which a task-less
+question never matches unless it should.
 
 ### The console
 
@@ -293,7 +342,10 @@ delegate with instructions and no held items still gets its pane, and the
 view's "Nothing is delegated right now" line then says it has standing
 instructions. `a` on the pane puts `callboard instruction end G` on the
 command line; the console command table gains `:instruction end G<n>
-[because]` (the developer's revoke). The pane carries the open working
+[because]` (the developer's revoke). Its target is a new kind,
+`{ kind: 'standing', id: n }`, which `workspaceOf` resolves from
+`standing.client`, so `checkScope` refuses another workspace's
+instruction, and a missing one, with the same 404. The pane carries the open working
 notes count, and the handoff command, so the developer can read what the
 delegate would resume from.
 
@@ -317,7 +369,22 @@ Each behavior starts with a failing test:
 - `test/db.test.ts` or its neighbor: a database with the old `questions`
   definition and rows, with documents, migrates to the new one with ids
   and rows kept.
-- `test/lanes.test.ts` already fails until every new command has a lane.
+- `test/cli-standing.test.ts`, the callers of "Who is a delegate", each on
+  `instruction list`, `instruction add`, `worknote list`, `worknote add`,
+  and `delegate handoff`: the developer without `--as` (every workspace;
+  `worknote list --agent A` runs; `worknote add` is the delegate's); a
+  shell delegate with `--as` (its own workspace only, and `--workspace B`
+  refused as unknown when it holds no delegation in B); a launched session
+  whose agent holds a delegation (its workspace); and one whose agent holds
+  none (the developer lane's refusal).
+- `test/cli-console.test.ts`: `:answer Q<n>` and `:answered Q<n>` on a
+  task-less question run in its workspace's console and in an unfiltered
+  one, and are refused with the unknown question's 404 in another
+  workspace's console; likewise `:instruction end G<n>`; and `GET
+  /api/diff` on a task-less question is refused, not crashed.
+- `test/cli-lanes.test.ts:45` already fails until every new top-level
+  command has a lane. It checks no subcommand, hence the callers' tests
+  above.
 
 The schema change needs the full check (`callboard check --task
 callboard.152`).
