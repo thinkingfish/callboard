@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-09
-updated: 2026-12-09
-prs: []
+updated: 2026-12-14
+prs: [129]
 ---
 
 # Stop the coverage test's fixture from hanging a test run
@@ -82,3 +82,30 @@ and the run's place in the test queue was never freed.
   in 23 s, as the kills at the test's end reaped the four fixtures.
 - The reproduction (injected throw), with the fix: the file ends in 1 s,
   with the kill alone and with the fixture's exit alone.
+
+## Outcome
+
+Shipped in PR #129 (branch `coverage-fixture-hang`), from commits 41845c3
+and 28aa043. The review converged at round 3 on 28aa043, and the full check
+(`callboard check --task callboard.150`) passed on a clean tree of that
+commit. Against the brief:
+
+- Every fixture a coverage test spawns is killed when its test ends, whatever
+  happened (`killedAtEnd`, in `started()`, `work()`, and the lane test's
+  spawn).
+- The fixture exits with status 3 once the directory of the file it waits
+  for is gone (`there()` in `test/fixtures/coverage/work.ts`).
+- The runner's per-file budget, which the brief made optional, was not done.
+
+## Deferred or Reopen Items
+
+- A watchdog in `test/run.ts` that ends a test file outliving a generous
+  budget, and names it, so that no leftover handle can hang the queue.
+  Proposed to the developer as an idea.
+
+## Appendix: Skills Invoked
+
+The roster is incomplete: the session that did the work was ended at a
+handoff, and its list of skills did not carry over.
+
+- `engineering-journal`: closing this entry.
