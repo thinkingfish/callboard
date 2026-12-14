@@ -415,8 +415,18 @@ differs:
 - A first handoff lists no instructions as "ended since the last
   handoff": with no handoff before it, there is nothing the delegate was
   following from Callboard.
-- An instruction whose tasks are all done counts as stopped at the
-  latest of those tasks' close times, for the next handoff's ended list.
+- What a handoff lists as new is measured by what the last one saw, not
+  by time (round 4's finding 2): each record keeps the IDs of the
+  instructions not in force and the questions answered when it was
+  gathered. An answer or end in the same millisecond, or between gathering
+  and recording, is in the next handoff, and none is listed twice.
+- Every command the handoff, `ask --as`, `answer`, and the console print
+  names the workspace (round 4's finding 5).
+- A task-less ask found in a lane's spool directory is rejected
+  (`ownWorkspaceOnly`), as the CLI already refused one from a session
+  (round 4's finding 1).
+- `--tasks` with no ID, and a blank `--because` on `end`, are refused
+  (round 4's findings 3 and 4).
 - A change with `--because` makes the quote the instruction's source (and
   `--on` its day); a developer's change without it keeps the source and is
   logged as "changed by the developer".

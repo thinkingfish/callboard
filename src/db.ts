@@ -720,12 +720,15 @@ CREATE TABLE IF NOT EXISTS worknotes (
 );
 
 -- Each handoff a delegate took (callboard delegate handoff --as A, without
--- --peek): the next one lists what changed since.
+-- --peek), with what it saw: the instructions not in force and the questions
+-- answered, as JSON {"stopped": [ids], "answered": [ids]}. The next one lists
+-- those it did not see, whatever their times.
 CREATE TABLE IF NOT EXISTS delegate_handoffs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   client      TEXT NOT NULL,
   agent       TEXT NOT NULL,
-  at          TEXT NOT NULL
+  at          TEXT NOT NULL,
+  seen        TEXT NOT NULL
 );
 
 -- The files a question that names no task carries (callboard ask --as A

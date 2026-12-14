@@ -3988,7 +3988,7 @@ test("a delegate's question that names no task opens a dialog with its files ren
   const p = loadPage();
   const q = {
     ...item('decision', 'decision:Q9', '-', 'answer Q9 '), initiative: 'Delegate claude-lead of acme', text: 'Q9 from claude-lead, delegate in acme: Add the brief?',
-    question: { id: 9, kind: 'plain', text: 'Add the brief?', asker: null, doc: null, delegate: 'claude-lead',
+    question: { id: 9, kind: 'plain', text: 'Add the brief?', asker: null, doc: null, delegate: 'claude-lead', handoff: 'callboard delegate handoff --as claude-lead --workspace acme',
       files: [{ source: '/w/brief.md', path: '/home/cb/documents/Q9/files/1-brief.md', text: '# The brief\n\nAdd it.' }],
       attach: { command: null, note: 'claude-lead is a delegate of workspace acme, not a session Callboard launched' } },
   };
@@ -3997,12 +3997,12 @@ test("a delegate's question that names no task opens a dialog with its files ren
   assert.match(text, /Q9 · answer claude-lead/);
   assert.match(text, /\/w\/brief\.md/);
   assert.ok(dialog(p).all().some((e) => e.tagName === 'H1' && e.text === 'The brief'), 'the file is rendered');
-  assert.match(text, /claude-lead reads your answer in its handoff \(callboard delegate handoff --as claude-lead\)/);
+  assert.match(text, /claude-lead reads your answer in its handoff \(callboard delegate handoff --as claude-lead --workspace acme\)/);
   assert.doesNotMatch(text, /runs outside Callboard/);
   type(areas(p)[0]!, 'Yes, add it.');
   button(p, 'Send answer')!.fire('click');
   await settle();
   assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q9', '--comment=Yes, add it.'] });
   await settle();
-  assert.match(String(p.run('S.msg')), /^Q9 answered\. claude-lead reads your answer in its handoff \(callboard delegate handoff --as claude-lead\)\.$/);
+  assert.match(String(p.run('S.msg')), /^Q9 answered\. claude-lead reads your answer in its handoff \(callboard delegate handoff --as claude-lead --workspace acme\)\.$/);
 });

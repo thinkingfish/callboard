@@ -62,7 +62,7 @@ test('an instruction\'s end and its uses read as the developer sees them', () =>
 
 function handoff(o: Partial<HandoffData> = {}): HandoffData {
   return {
-    agent: 'claude-lead', client: 'demo', now: '2026-12-14T12:00:00.000Z', lastHandoff: '2026-12-13T18:00:00.000Z',
+    agent: 'claude-lead', client: 'demo', now: '2026-12-14T12:00:00.000Z', lastHandoff: '2026-12-13T18:00:00.000Z', seen: { stopped: [], answered: [] },
     delegations: [{ kind: 'converged', scope: 'workspace demo' }, { kind: 'ready', scope: 'initiative demo' }],
     instructions: [
       { ref: 'G1', kind: 'grant', topic: 'Merging', text: 'Merge a PR once CI passes.', source: 'you may merge once CI is green', sourceOn: '2026-12-04', end: null, uses: 'used 7 times, last 2026-12-12 on demo.2' },

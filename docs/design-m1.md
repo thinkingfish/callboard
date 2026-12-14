@@ -1928,9 +1928,10 @@ a `standing` event, in one transaction, after the writer's memory log.
 **Use counts** are the staging ground for I175. A delegate records each
 time it acts under an instruction (`instruction use`, table
 `standing_uses`), on a task or none; one for some tasks is used on those
-only, and only while in force. `instruction list`, `delegate list`, and
-the console show each instruction's count and last use, so the grants
-that recur can become delegation kinds.
+only, and only while in force. `instruction list` and the console show
+each instruction's count and last use, so the grants that recur can
+become delegation kinds; `delegate list` shows how many of each
+delegate's instructions are in force, and the command that lists them.
 
 **Working notes** (`F<n>`, table `worknotes`) are the delegate's short
 notes on what it follows and why: `waiting`, `promise`, `check`, or
@@ -1939,18 +1940,26 @@ notes on what it follows and why: `waiting`, `promise`, `check`, or
 `worknote list --agent A`.
 
 **The handoff** (`callboard delegate handoff`) renders, as Markdown from
-the database alone, everything a fresh session of any harness resumes
-from: the delegate's delegations; its instructions in force, by kind,
-with source, end, and uses, then those that stopped since the last
-handoff; its open working notes, by kind, each with its task's state; the
-attention items it holds, and those gone stale or taken back, which are
-the developer's now; its open questions to the developer, and those
-answered since the last handoff; the tasks it follows (its notes', its
-items', and those it posted a status on in the last 7 days); and the
-commands that refresh each part. A delegate's run is recorded
-(`delegate_handoffs`) after it renders, unless `--peek`; the developer's
-`delegate handoff <agent>` never is. Waking the lead to refresh its notes
-is a later task.
+Callboard's own records, everything a fresh session of any harness
+resumes from (the database, and, for a task's stage, the task's review
+thread, which status reads too): the delegate's delegations; its
+instructions in force, by kind, with source, end, and uses, then those
+that stopped since the last handoff; its open working notes, by kind,
+each with its task's state; the attention items it holds, and those gone
+stale or taken back, which are the developer's now; its open questions
+to the developer, and those answered since the last handoff; the tasks
+it follows (its notes', its items', and those it posted a status on in
+the last 7 days); and the commands that refresh each part, each naming
+the workspace, so a delegate of two workspaces can run them as printed.
+A delegate's run is recorded (`delegate_handoffs`) after it renders,
+unless `--peek`; the developer's `delegate handoff <agent>` never is.
+The record keeps what the handoff gathered, not only its time: the
+instructions not in force and the questions answered. The next handoff
+lists those it did not see, so a change in the same millisecond, or one
+made between gathering and recording, is in the next one, and no handoff
+repeats one. A first handoff lists every answer, and no instruction as
+ended: nothing was followed from Callboard before it. Waking the lead to
+refresh its notes is a later task.
 
 **A question that names no task.** A delegate asks the developer from
 the developer's shell, without `--task`:
@@ -1969,7 +1978,8 @@ once to the new definition, keeping every id (`relaxQuestions` in
 it is never delegated. The developer answers it with `callboard answer`,
 `answered`, or the console's dialog, which shows the files rendered. No
 session receives the answer: the delegate reads it in its next handoff.
-A session Callboard launched still asks on its own task.
+A session Callboard launched still asks on its own task, and the next
+pass rejects a task-less ask found in a lane's spool directory.
 
 **Who runs what.** The commands of a delegate's record are in the
 developer lane, lists included, but no delegation kind covers them:

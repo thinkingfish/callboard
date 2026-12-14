@@ -62,9 +62,9 @@ import {
 } from './delegate.ts';
 import {
   type Self, QUESTION_FILES, addStanding, addWorknote, changeStanding, changeWorknote, delegateWorkspace, delegateWorkspaces, doneWorknote, endStanding,
-  handoffText as delegateHandoffText, inForceCount, recordHandoff, standingOf, standingText, stateOf, taskIn, useStanding, worknoteOf, worknoteText,
+  handoffText as delegateHandoffText, inForceCount, standingOf, standingText, stateOf, taskIn, useStanding, worknoteOf, worknoteText,
 } from './standing.ts';
-import { LIMITS, isStandingKind, isWorknoteKind, parseRef, standingProblem, tasksOf } from './core/standing.ts';
+import { LIMITS, handoffCommand, isStandingKind, isWorknoteKind, parseRef, standingProblem, tasksOf } from './core/standing.ts';
 import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
 import { addSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
@@ -1550,7 +1550,8 @@ function today(): string {
 }
 
 /** An instruction's end from --until or --tasks: an expiry ahead, or tasks of its workspace. */
-function endOf(db: DB, client: string, until: string | undefined, tasks: string | undefined): { endsAt: string | null; tasks: string[] } {
+/** An instruction's end from --until or --tasks; `empty` says what to do instead of a --tasks list that names no task. */
+function endOf(db: DB, client: string, until: string | undefined, tasks: string | undefined, empty: string): { endsAt: string | null; tasks: string[] } {
   if (until !== undefined && tasks !== undefined) die('give --until or --tasks, not both');
   if (until !== undefined) {
     const at = parseUntil(until, nowMs());
@@ -1558,6 +1559,8 @@ function endOf(db: DB, client: string, until: string | undefined, tasks: string 
     return { endsAt: at, tasks: [] };
   }
   const ids = (tasks ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  // An explicit list with no ID (", ", or an empty shell expansion) would take the limit away: refused, never read as no limit.
+  if (tasks !== undefined && !ids.length) die(`--tasks names no task; ${empty}`);
   for (const id of ids) if (!taskIn(db, client, id)) die(`no task ${id} in workspace ${client}`);
   return { endsAt: null, tasks: [...new Set(ids)] };
 }
@@ -1613,7 +1616,7 @@ function instructionCmd(db: DB, rest: string[], say: (s: string) => void): void 
     const source = (a.values.because ?? 'set by the developer').trim();
     const problem = standingProblem({ topic: a.values.topic ?? '', text, source });
     if (problem) die(`instruction add: ${problem}. ${usage}`);
-    const end = endOf(db, client, a.values.until, a.values.tasks);
+    const end = endOf(db, client, a.values.until, a.values.tasks, 'name one or more (--tasks demo.1,demo.2), or leave --tasks out');
     const s = addStanding(db, client, agent, { kind, topic, text, source, sourceOn: on, endsAt: end.endsAt, tasks: end.tasks }, by);
     say(`G${s.id} recorded for ${agent} in workspace ${client}: [${s.kind}] ${s.topic}. Each change is logged; ${mine ? 'the developer sees it and can end it' : `${agent} reads it in its handoff`}: callboard instruction list --agent ${agent}`);
     return;
@@ -1634,7 +1637,7 @@ function instructionCmd(db: DB, rest: string[], say: (s: string) => void): void 
     if (a.values.on !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(a.values.on)) die('--on takes the day the developer said it: YYYY-MM-DD');
     const ending = a.values.until !== undefined || a.values.tasks !== undefined || !!a.values['no-end'];
     if (a.values['no-end'] && (a.values.until !== undefined || a.values.tasks !== undefined)) die('--no-end takes the end away: leave out --until and --tasks');
-    const end = ending ? endOf(db, s.client, a.values.until, a.values.tasks) : { endsAt: null, tasks: [] };
+    const end = ending ? endOf(db, s.client, a.values.until, a.values.tasks, 'to end its limit to tasks, use --no-end') : { endsAt: null, tasks: [] };
     const changed = changeStanding(db, s, {
       kind, topic: a.values.topic?.trim(), text: a.values.text?.trim(), sourceOn: a.values.on ?? today(), end: ending, endsAt: end.endsAt, tasks: end.tasks,
     }, by, because, a.values.because !== undefined);
@@ -1645,6 +1648,9 @@ function instructionCmd(db: DB, rest: string[], say: (s: string) => void): void 
     const a = args(more, { because: { type: 'string' }, workspace: { type: 'string' } });
     const s = ownStanding(db, a.positionals[0], 'instruction end G<n> [--because "<why>"]');
     if (mine && a.values.because === undefined) die(BECAUSE);
+    // A blank quote is refused as add and change refuse it, before anything ends or is logged.
+    const problem = a.values.because === undefined ? null : standingProblem({ source: a.values.because });
+    if (problem) die(`instruction end: ${problem}`);
     if (s.ended_at) die(`G${s.id} has already ended`);
     endStanding(db, s, by, (a.values.because ?? 'ended by the developer').trim());
     say(`G${s.id} ended${mine ? '' : `; ${s.agent}'s next handoff says to stop following it`}`);
@@ -1731,17 +1737,14 @@ function delegateHandoff(c: Ctx, argv: string[], say: (s: string) => void): void
   const named = a.positionals[0];
   if (self) {
     if (named !== undefined && named !== self.agent) die(`delegate handoff: a delegate reads its own handoff; the developer reads ${named}'s`);
-    const text = delegateHandoffText(c, self.client, self.agent);
-    // Recorded once rendered, so a failed render records nothing.
-    if (!a.values.peek) recordHandoff(c.db, self.client, self.agent);
-    process.stdout.write(text);
+    process.stdout.write(delegateHandoffText(c, self.client, self.agent, !a.values.peek));
     return;
   }
   if (named === undefined) die('delegate handoff names the delegate: callboard delegate handoff <agent> [--workspace W]');
   const r = delegateWorkspace(c.db, named, a.values.workspace);
   if ('refuse' in r) die(r.refuse);
   // The developer's read: what the delegate would resume from, never recorded as its handoff.
-  process.stdout.write(delegateHandoffText(c, r.client, named));
+  process.stdout.write(delegateHandoffText(c, r.client, named, false));
   void say;
 }
 
@@ -1781,7 +1784,7 @@ function askAsDelegateCli(v: { as?: string; kind?: string; file?: string[]; titl
   const docs = files.map(readAsked);
   writeSpool('ask', { task: null, workspace: r.client, text, as: v.as, files: docs });
   process.stdout.write(`question queued for the developer in workspace ${r.client}. ${docs.length ? `Callboard keeps a copy of ${docs.map((d) => d.path).join(', ')} as ${docs.length === 1 ? 'it is' : 'they are'} now. ` : ''}` +
-    `Attention lists it for the developer, who answers it there or in this conversation. Read the answer in: callboard delegate handoff --as ${v.as}\n`);
+    `Attention lists it for the developer, who answers it there or in this conversation. Read the answer in: ${handoffCommand(v.as, r.client)}\n`);
 }
 
 /** The kinds a --what list names. */
@@ -3727,7 +3730,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         // A delegate's question that names no task reaches no session: the delegate reads the answer in its handoff.
         say(qn.task_id === null && qn.raised_by
-          ? `Q${id} answered; ${qn.raised_by} reads it in callboard delegate handoff --as ${qn.raised_by}`
+          ? `Q${id} answered; ${qn.raised_by} reads it in ${handoffCommand(qn.raised_by, qn.client ?? '')}`
           : `Q${id} answered; Callboard delivers it to the asker when that session is idle`);
       } else {
         run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", note ?? TERMINAL_PLACEHOLDER, now(), id);

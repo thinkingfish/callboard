@@ -15,7 +15,7 @@ import { documentDir } from './documents.ts';
 import { attention, stage } from './view.ts';
 import { scopeLabel, type DelegationRow } from './delegate.ts';
 import {
-  type HandoffData, type StandingKind, type StandingRow, type StandingState, type WorknoteKind, type WorknoteRow,
+  type HandoffData, type HandoffSeen, type StandingKind, type StandingRow, type StandingState, type WorknoteKind, type WorknoteRow,
   endLabel, renderHandoff, standingState, tasksOf, usesLabel,
 } from './core/standing.ts';
 
@@ -308,12 +308,19 @@ export function openDelegateQuestions(db: DB, client?: string): QuestionRow[] {
 
 // ---------------------------------------------------------------- the handoff
 
-export function lastHandoff(db: DB, client: string, agent: string): string | null {
-  return one<{ at: string }>(db, 'SELECT at FROM delegate_handoffs WHERE client = ? AND agent = ? ORDER BY id DESC LIMIT 1', client, agent)?.at ?? null;
+/** A delegate's last recorded handoff: when, and what it saw. */
+export function lastHandoff(db: DB, client: string, agent: string): { at: string; seen: HandoffSeen } | null {
+  const r = one<{ at: string; seen: string }>(db, 'SELECT at, seen FROM delegate_handoffs WHERE client = ? AND agent = ? ORDER BY id DESC LIMIT 1', client, agent);
+  return r ? { at: r.at, seen: JSON.parse(r.seen) as HandoffSeen } : null;
 }
 
-export function recordHandoff(db: DB, client: string, agent: string): void {
-  run(db, 'INSERT INTO delegate_handoffs (client, agent, at) VALUES (?, ?, ?)', client, agent, now());
+/**
+ * Records a handoff the delegate took, with what it gathered, not a time: a
+ * change made in the same millisecond, or after the gathering, is one this
+ * handoff did not see, and the next one lists it.
+ */
+export function recordHandoff(db: DB, h: HandoffData): void {
+  run(db, 'INSERT INTO delegate_handoffs (client, agent, at, seen) VALUES (?, ?, ?, ?)', h.client, h.agent, h.now, JSON.stringify(h.seen));
 }
 
 /** A task's one-line state, as status shows where it stands. */
@@ -331,7 +338,7 @@ export function taskState(c: Ctx, t: TaskRow): string {
 /** How many days of a delegate's status notes make a task one it follows. */
 const NOTE_DAYS = 7;
 
-/** Everything one delegate's handoff renders, from the database alone. */
+/** Everything one delegate's handoff renders: from the database, and a task's stage from its review thread (taskSnapshot), as status reads it. */
 export function gatherHandoff(c: Ctx, client: string, agent: string): HandoffData {
   const db = c.db;
   const last = lastHandoff(db, client, agent);
@@ -343,14 +350,13 @@ export function gatherHandoff(c: Ctx, client: string, agent: string): HandoffDat
     const u = usesOf(db, s.id);
     return { ref: `G${s.id}`, kind: s.kind, topic: s.topic, text: s.text, source: s.source, sourceOn: s.source_on, end: endLabel(s), uses: usesLabel(u.n, u.last) };
   });
-  // Stopped since the last handoff: ended by hand or expired after it, or whose last task closed after it.
-  const ended = last === null ? [] : rows.flatMap((s) => {
+  // Stopped since the last handoff: not in force now, and in force when the last one was gathered. A first handoff lists none.
+  const stopped = rows.flatMap((s) => {
     const state = stateOf(db, s);
-    if (state === 'in force') return [];
-    const when = state === 'ended' ? s.ended_at : state === 'expired' ? s.ends_at
-      : tasksOf(s).map((id) => q.task(db, id)?.closed_at ?? '').sort().at(-1) ?? null;
-    return when && when > last ? [{ ref: `G${s.id}`, topic: s.topic, why: notInForce(db, s, state) }] : [];
+    return state === 'in force' ? [] : [{ s, state }];
   });
+  const ended = last === null ? [] : stopped.filter(({ s }) => !last.seen.stopped.includes(s.id))
+    .map(({ s, state }) => ({ ref: `G${s.id}`, topic: s.topic, why: notInForce(db, s, state) }));
 
   const states = new Map<string, string>();
   const stateOfTask = (id: string) => {
@@ -375,9 +381,10 @@ export function gatherHandoff(c: Ctx, client: string, agent: string): HandoffDat
   const asked = all<QuestionRow>(db, 'SELECT * FROM questions WHERE raised_by = ? ORDER BY id', agent).filter(mine);
   const questions = {
     open: asked.filter((x) => x.status === 'open').map((x) => ({ ref: `Q${x.id}`, text: x.text, task: x.task_id, at: x.created_at, files: questionFiles(db, x.id).map((f) => f.path) })),
-    answered: asked.filter((x) => x.status === 'answered' && x.answered_at && (last === null || x.answered_at > last))
-      .map((x) => ({ ref: `Q${x.id}`, text: x.text, task: x.task_id, answer: x.answer ?? '', at: x.answered_at! })),
+    answered: asked.filter((x) => x.status === 'answered' && !last?.seen.answered.includes(x.id))
+      .map((x) => ({ ref: `Q${x.id}`, text: x.text, task: x.task_id, answer: x.answer ?? '', at: x.answered_at ?? x.created_at })),
   };
+  const seen = { stopped: stopped.map(({ s }) => s.id), answered: asked.filter((x) => x.status === 'answered').map((x) => x.id) };
 
   // The tasks it follows: its working notes', the items it holds', and those it posted a status on lately.
   const why = new Map<string, string[]>();
@@ -394,11 +401,16 @@ export function gatherHandoff(c: Ctx, client: string, agent: string): HandoffDat
     return t ? [{ id, title: t.title, state: stateOfTask(id), why: [...new Set(w)] }] : [];
   }).sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 
-  return { agent, client, now: now(), lastHandoff: last, delegations, instructions, ended, notes, held, questions, tasks };
+  return { agent, client, now: now(), lastHandoff: last?.at ?? null, delegations, instructions, ended, notes, held, questions, tasks, seen };
 }
 
-export function handoffText(c: Ctx, client: string, agent: string): string {
-  return renderHandoff(gatherHandoff(c, client, agent));
+/** The handoff as text, and, unless it is only a look (--peek, or the developer's), recorded with what it gathered. */
+export function handoffText(c: Ctx, client: string, agent: string, record: boolean): string {
+  const h = gatherHandoff(c, client, agent);
+  const text = renderHandoff(h);
+  // Recorded once rendered, so a failed render records nothing.
+  if (record) recordHandoff(c.db, h);
+  return text;
 }
 
 // ---------------------------------------------------------------- the console

@@ -142,7 +142,16 @@ export interface HandoffData {
     answered: { ref: string; text: string; task: string | null; answer: string; at: string }[];
   };
   tasks: { id: string; title: string; state: string; why: string[] }[];
+  /** What this handoff saw, which the next one is measured against: the instructions not in force, and the questions answered. */
+  seen: HandoffSeen;
 }
+
+/** The command that shows a delegate its handoff, as each reply to its question names it. */
+export function handoffCommand(agent: string, client: string): string {
+  return `callboard delegate handoff --as ${agent} --workspace ${client}`;
+}
+
+export interface HandoffSeen { stopped: number[]; answered: number[] }
 
 const KIND_HEADS: Record<StandingKind, string> = { grant: 'Grants', rule: 'Rules', preference: 'Preferences', setup: 'The developer\'s setup' };
 const NOTE_HEADS: Record<WorknoteKind, string> = { waiting: 'Waiting', promise: 'Promises', check: 'To check', note: 'Notes' };
@@ -152,10 +161,12 @@ const sentence = (s: string) => `${s[0]!.toUpperCase()}${s.slice(1)}`;
 /**
  * The handoff as Markdown: who and when, then each part a fresh session of
  * any harness resumes from, in a fixed order, and the commands that refresh
- * each part.
+ * each part. It reads only what it is given; gatherHandoff reads the
+ * database, and a task's stage from its review thread.
  */
 export function renderHandoff(h: HandoffData): string {
-  const as = `--as ${h.agent}`;
+  // Every command names the workspace: a delegate of two needs it, and one of one runs it unchanged.
+  const as = `--as ${h.agent} --workspace ${h.client}`;
   const out: string[] = [`# Handoff for ${h.agent} in workspace ${h.client}`, ''];
   out.push(`Written ${h.now}; ${h.lastHandoff ? `the last handoff was ${h.lastHandoff}.` : 'This is its first recorded handoff.'}`);
   out.push('', `You are ${h.agent}, a delegate of the developer in workspace ${h.client}. Everything below is from Callboard's database: resume from it, and keep it current with the commands at the end.`);
@@ -229,7 +240,7 @@ export function renderHandoff(h: HandoffData): string {
     `- When you act under one: callboard instruction use G<n> --task <task> ${as}`,
     `- Your working notes: callboard worknote list ${as}; add one: callboard worknote add --kind waiting|promise|check|note [--task <task>] "<text>" ${as}`,
     `- A note done: callboard worknote done F<n> ${as}`,
-    `- The items you hold: callboard delegated`,
+    `- The items you hold: callboard delegated --workspace ${h.client}`,
     `- A question for the developer that names no task: callboard ask ${as} [--file <path>] "<question>"`,
   );
   return `${out.join('\n')}\n`;

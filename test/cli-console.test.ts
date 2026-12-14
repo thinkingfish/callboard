@@ -476,7 +476,7 @@ test("a delegate's question that names no task is answered from its workspace's 
 
   let r = await action(c, 'answer', ['Q1', 'Yes, add it.']);
   assert.ok(r.ok, r.error ?? r.output);
-  assert.match(r.output!, /Q1 answered; claude-lead reads it in callboard delegate handoff --as claude-lead/);
+  assert.match(r.output!, /Q1 answered; claude-lead reads it in callboard delegate handoff --as claude-lead --workspace acme/);
   r = await action(c, 'instruction', ['end', 'G1', 'that', 'was', 'for', 'December']);
   assert.ok(r.ok, r.error ?? r.output);
   assert.deepEqual(rows<{ by: string; because: string }>(e, "SELECT by, because FROM standing_log WHERE action = 'end'").map((x) => ({ ...x })), [{ by: 'developer', because: 'that was for December' }]);

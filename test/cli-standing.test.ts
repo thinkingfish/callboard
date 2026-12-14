@@ -5,9 +5,15 @@
 // and never shown in another workspace's views.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { openDb } from '../src/db.ts';
+import type { Ctx } from '../src/engine.ts';
+import type { TmuxAdapter } from '../src/adapters/tmux.ts';
+import { laneDirName } from '../src/core/lanes.ts';
+import { gatherHandoff, recordHandoff } from '../src/standing.ts';
+import { renderHandoff } from '../src/core/standing.ts';
+import { basicInitiative, frozenClock, rows, setup, type Env } from './helpers.ts';
 
 /** acme (initiative demo, task demo.1) with claude-lead's delegation; beta (initiative other, task other.1) with claude-beta's. */
 function world(t: Parameters<typeof setup>[0]): Env {
@@ -136,7 +142,7 @@ test('a question a delegate asks without a task reaches attention, is answered t
   writeFileSync(brief, '# A draft brief\n\nAdd the thing.\n');
   const out = e.cb('ask', 'Add the draft brief as a task?', '--file', brief, ...as());
   assert.match(out, /question queued for the developer in workspace acme/);
-  assert.match(out, /callboard delegate handoff --as claude-lead/);
+  assert.match(out, /callboard delegate handoff --as claude-lead --workspace acme/);
   e.cb('tick');
   const qn = rows<{ id: number; task_id: string | null; client: string; raised_by: string; status: string }>(e, 'SELECT id, task_id, client, raised_by, status FROM questions')[0]!;
   assert.deepEqual({ ...qn }, { id: 1, task_id: null, client: 'acme', raised_by: 'claude-lead', status: 'open' });
@@ -151,7 +157,7 @@ test('a question a delegate asks without a task reaches attention, is answered t
 
   let handoff = e.cb('delegate', 'handoff', ...as());
   assert.match(handoff, /Open:\n\n- Q1: Add the draft brief as a task\? \(attached: /);
-  assert.match(e.cb('answer', 'Q1', 'Yes, add it as demo.2.'), /Q1 answered; claude-lead reads it in callboard delegate handoff --as claude-lead/);
+  assert.match(e.cb('answer', 'Q1', 'Yes, add it as demo.2.'), /Q1 answered; claude-lead reads it in callboard delegate handoff --as claude-lead --workspace acme/);
   handoff = e.cb('delegate', 'handoff', ...as());
   assert.match(handoff, /Answered since the last handoff:\n\n- Q1: Add the draft brief as a task\?\n {2}Answer: Yes, add it as demo\.2\./);
   // Taken: the next handoff has no answers since.
@@ -274,4 +280,107 @@ test('delegate list counts each delegate\'s instructions in force', (t) => {
     /--until takes a time ahead/);
   const list = e.cb('delegate', 'list', '--workspace', 'acme');
   assert.match(list, /claude-lead: 1 standing instruction in force \(callboard instruction list --agent claude-lead\)/);
+});
+
+test('a question that names no task is refused from a lane\'s spool: only the developer\'s shell asks one', (t) => {
+  const e = world(t);
+  e.cb('ask', 'Add this brief?', ...as());
+  // The same entry, as if a session in beta's lane had written it there.
+  const spool = join(e.home, 'spool');
+  const lane = join(spool, laneDirName('beta'));
+  mkdirSync(lane, { recursive: true });
+  const name = readdirSync(spool).find((n) => n.includes('-ask-'))!;
+  renameSync(join(spool, name), join(lane, name));
+  e.cb('tick');
+  assert.deepEqual(rows(e, 'SELECT id FROM questions'), []);
+  const reasons = rows<{ reason: string }>(e, 'SELECT reason FROM rejected_signals').map((x) => x.reason);
+  assert.ok(reasons.some((r) => /an ask that names no task came from workspace beta's lane; only the developer's shell asks a question that names no task/.test(r)), reasons.join('\n'));
+});
+
+test('the next handoff shows an answer and an end that came in the same millisecond as the last one, and the one after does not repeat them', (t) => {
+  const e = world(t);
+  e.cb('instruction', 'add', '--agent', 'claude-lead', '--kind', 'grant', '--topic', 'Merging', 'Merge on green.');
+  e.cb('ask', 'Add this brief?', ...as());
+  e.cb('tick');
+  frozenClock(t, e.dir);
+  e.cb('delegate', 'handoff', ...as());
+  e.cb('answer', 'Q1', 'Yes, add it.');
+  e.cb('instruction', 'end', 'G1');
+  const next = e.cb('delegate', 'handoff', ...as());
+  assert.match(next, /Answered since the last handoff:\n\n- Q1[^\n]*\n {2}Answer: Yes, add it\./);
+  assert.match(next, /Ended since the last handoff; stop following them:\n\n- G1 Merging/);
+  const after = e.cb('delegate', 'handoff', ...as());
+  assert.doesNotMatch(after, /Q1|G1/);
+  assert.match(after, /None open, and none answered since the last handoff\./);
+});
+
+test('a handoff records what it gathered, so a change after the gathering is in the next one', (t) => {
+  const e = world(t);
+  e.cb('instruction', 'add', '--agent', 'claude-lead', '--kind', 'grant', '--topic', 'Merging', 'Merge on green.');
+  e.cb('ask', 'Add this brief?', ...as());
+  e.cb('tick');
+  e.cb('delegate', 'handoff', ...as());
+  const db = openDb(join(e.home, 'callboard.db'));
+  t.after(() => db.close());
+  const adapter = { attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
+  const c: Ctx = { db, adapter, out: () => {} };
+  const h = gatherHandoff(c, 'acme', 'claude-lead');
+  // Between gathering and recording: the developer answers, and ends G1.
+  e.cb('answer', 'Q1', 'Yes, add it.');
+  e.cb('instruction', 'end', 'G1');
+  assert.doesNotMatch(renderHandoff(h), /Answer: Yes/);
+  recordHandoff(db, h);
+  const next = e.cb('delegate', 'handoff', ...as());
+  assert.match(next, /Answered since the last handoff:\n\n- Q1/);
+  assert.match(next, /Ended since the last handoff; stop following them:\n\n- G1 Merging/);
+});
+
+test('an explicit --tasks list with no task ID is refused, on add and on change, and the old scope stays', (t) => {
+  const e = world(t);
+  for (const tasks of [', ', '']) {
+    const got = e.cbRaw({}, 'instruction', 'add', '--agent', 'claude-lead', '--kind', 'grant', '--topic', 'Merging', 'Merge on green.', '--tasks', tasks);
+    assert.equal(got.status, 2, got.out);
+    assert.match(got.out, /--tasks names no task; name one or more \(--tasks demo\.1,demo\.2\), or leave --tasks out/);
+  }
+  assert.deepEqual(rows(e, 'SELECT id FROM standing'), []);
+  e.cb('instruction', 'add', '--agent', 'claude-lead', '--kind', 'grant', '--topic', 'Merging', 'Merge on green.', '--tasks', 'demo.1');
+  for (const tasks of [', ', '']) {
+    const got = e.cbRaw({}, 'instruction', 'change', 'G1', '--tasks', tasks, ...as(), '--because', 'same scope');
+    assert.equal(got.status, 2, got.out);
+    assert.match(got.out, /--tasks names no task; to end its limit to tasks, use --no-end/);
+  }
+  assert.match(e.cb('instruction', 'list', '--agent', 'claude-lead'), /For demo\.1 only\./);
+  assert.equal(rows(e, 'SELECT id FROM standing_log').length, 1, 'only the add is logged');
+});
+
+test('a delegate ends its instruction only with a quote that says something', (t) => {
+  const e = world(t);
+  e.cb('instruction', 'add', '--kind', 'grant', '--topic', 'Merging', 'Merge on green.', '--because', 'merge when green', ...as());
+  const got = e.cbRaw({}, 'instruction', 'end', 'G1', '--because', '   ', ...as());
+  assert.equal(got.status, 2, got.out);
+  assert.match(got.out, /instruction end: --because is empty: quote the developer's words/);
+  assert.deepEqual(rows<{ ended_at: string | null }>(e, 'SELECT ended_at FROM standing').map((x) => x.ended_at), [null]);
+  assert.equal(rows(e, 'SELECT id FROM standing_log').length, 1, 'only the add is logged');
+});
+
+test('a delegate of two workspaces can run every command its handoff and its question\'s replies print', (t) => {
+  const e = world(t);
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--workspace', 'beta');
+  const asked = e.cb('ask', 'Add this brief?', ...as(), '--workspace', 'acme');
+  e.cb('tick');
+  const answered = e.cb('answer', 'Q1', 'Yes');
+  const h = e.cb('delegate', 'handoff', ...as(), '--workspace', 'acme', '--peek');
+  const resume = h.slice(h.indexOf('## To resume'));
+  const commands = [
+    ...[...resume.matchAll(/callboard ([^;(\n]+?)(?: \(|;|\n|$)/g)].map((m) => m[1]!.trim()),
+    /Read the answer in: callboard (.+)$/m.exec(asked)![1]!.trim(),
+    /reads it in callboard (.+)$/m.exec(answered)![1]!.trim(),
+  ].filter((cmd) => !/<|\[/.test(cmd));
+  assert.ok(commands.length >= 6, commands.join('\n'));
+  for (const cmd of commands) {
+    assert.match(cmd, /--workspace acme/, cmd);
+    const got = e.cbRaw({}, ...cmd.split(' '), ...(cmd.startsWith('delegate handoff') ? ['--peek'] : []));
+    assert.equal(got.status, 0, `${cmd}: ${got.out}`);
+    assert.doesNotMatch(got.out, /\bbeta\b/, `${cmd} shows only acme: ${got.out}`);
+  }
 });

@@ -136,6 +136,10 @@ function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind:
   const workspaceOfTask = (id: string) => one<{ client: string }>(c.db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
   const other = (what: string) => new Error(`a ${kind} signal from workspace ${client}'s lane names ${what}, which is not workspace ${client}'s; a lane sends signals only for its own workspace`);
   const task = d['task'];
+  // A delegate's question that names no task is the developer's shell's alone (askAsDelegateCli): a lane names none.
+  if (kind === 'ask' && (typeof task !== 'string' || !task)) {
+    throw new Error(`an ask that names no task came from workspace ${client}'s lane; only the developer's shell asks a question that names no task`);
+  }
   if (typeof task === 'string' && task) {
     const owner = workspaceOfTask(task);
     if (owner !== undefined && owner !== client) throw other(`task ${task}`);

@@ -25,6 +25,7 @@ import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { delegatedSummary, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { type StandingPane, questionFiles, standingPanes } from './standing.ts';
+import { handoffCommand } from './core/standing.ts';
 import { nowIso, nowMs } from './clock.ts';
 import { type Procs, backgroundText, idleBackground, lazyProcs } from './background.ts';
 import { type AgentsView, agentsView } from './agents.ts';
@@ -265,6 +266,8 @@ export interface QuestionView {
   attach: AttachView;
   /** The delegate that asked a question naming no task (callboard ask --as A); null for a task's question. */
   delegate: string | null;
+  /** Where that delegate reads the answer: its handoff command, with its workspace. */
+  handoff: string | null;
   /** The files a delegate's question carries: Callboard's copy of each, as it was when asked. */
   files: { source: string; path: string; text: string }[];
 }
@@ -777,6 +780,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
     const agent = qn.raised_by ?? 'the delegate';
     return {
       id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: null, doc: null, delegate: qn.raised_by,
+      handoff: qn.raised_by ? handoffCommand(qn.raised_by, qn.client ?? '') : null,
       files: questionFiles(c.db, qn.id).map((f) => ({ source: f.source, path: f.path, text: f.text })),
       attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
     };
@@ -784,7 +788,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
     id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
-    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, delegate: null, files: [],
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }
