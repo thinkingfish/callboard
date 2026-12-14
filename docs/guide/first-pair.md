@@ -2,7 +2,7 @@
 id: "first-pair"
 kind: "workflow"
 requires: ["accounts"]
-teaches: ["initiative add", "task add", "plan", "start", "attention", "answer", "briefing show", "ack", "watch", "status", "probe", "agents", "briefing skip", "pref set", "release"]
+teaches: ["initiative add", "task add", "plan", "start", "attention", "answer", "briefing show", "ack", "watch", "status", "probe", "agents", "briefing skip", "pref set", "release", "lanes show"]
 for: ["newcomer"]
 ---
 
@@ -12,7 +12,7 @@ Use a small change in a repository you control. Run the developer commands in th
 
 ## Steps
 
-1. The advisor starts its own Codex sessions by default. To try one pair without it, run `callboard pref set --workspace orchard advisor off` before starting the watcher. Start `callboard watch` in a second terminal with the same PATH and Callboard home. Leave it running through merge. In the repository terminal, create the initiative and queue one task.
+1. If you need filesystem isolation, [enable the workspace lane](accounts.md) before starting the watcher. The advisor starts its own Codex sessions by default. To try one pair without it, run `callboard pref set --workspace orchard advisor off` before starting the watcher. Start `callboard watch` in a second terminal with the same PATH and Callboard home. Leave it running through merge. In the repository terminal, create the initiative and queue one task.
 
    ```sh
    callboard initiative add harvest --workspace orchard --name "Harvest" --goal "Improve the setup notes" --repo .
@@ -20,7 +20,7 @@ Use a small change in a repository you control. Run the developer commands in th
    callboard plan harvest.1
    ```
 
-2. Read the plan. Check the branch, worktrees and each role’s harness and profile. The built-in pair uses Claude Code to write and Codex to review. If a workspace profile says **BLOCKED**, check for a missing directory. Correct the binding with [workspace set](accounts.md) and plan again. When ready, run `callboard start harvest.1`.
+2. Read the plan. Check the branch, worktrees and each role’s harness and profile. The built-in pair uses Claude Code to write and Codex to review. If a workspace profile says **BLOCKED**, check for a missing directory. Correct the binding with [workspace set](accounts.md) and plan again. If using a lane, recheck `callboard lanes show orchard` now that the repository is registered. Resolve unexpected shared paths before proceeding. When ready, run `callboard start harvest.1`.
 3. Check the profiles in `callboard agents --workspace orchard`. Run `callboard probe harvest.1.author` and use the command on its **open it:** line to verify the account inside the session. Repeat for `harvest.1.reviewer`. If you see a trust or permission dialog, check the path and answer there. Callboard leaves these decisions to you.
 
    Sending a prompt yourself pauses automatic delivery to that session. After interacting with it, check `callboard attention` for **[typed]**. Once you finish, clear the hold with `callboard release harvest.1.author` or `callboard release harvest.1.reviewer`, as appropriate.
