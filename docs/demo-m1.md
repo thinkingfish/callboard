@@ -1,15 +1,6 @@
 # Reproducing the M1 demo
 
-Callboard M1 is a CLI. Every command below runs from the repo root with
-`bin/` on `PATH`. Callboard keeps its state in `~/.local/share/callboard`;
-set `CALLBOARD_HOME` to use a different directory.
-
-```sh
-cd ~/workspace/callboard
-npm install            # dev dependencies only: typescript, @types/node
-export PATH=$PWD/bin:$PATH
-npm run check          # typecheck plus the unit and tmux end-to-end tests
-```
+Use [Install](guide/install.md) and [Accounts](guide/accounts.md) for the local tools, review bridge and harness logins. Run the live reproduction from the Callboard checkout. Its demo briefs live under `docs/demo/`.
 
 There are two ways to run each demo:
 
@@ -19,14 +10,14 @@ There are two ways to run each demo:
   live sessions do, but no model answers. The table at the end maps tests
   to demos.
 - **Live.** The steps below use real Claude Code and Codex sessions under
-  your company profiles. Demo 1 creates the initiative with `--delivery off`
+  your workspace profiles. Demo 1 creates the initiative with `--delivery off`
   because new initiatives receive automatic delivery by default. You turn delivery
   on in Demo 2, answer the decision in Demo 3, and give the advisor a correction
   in Demo 5.
 
 Use branches of this repo for the live demo. Claude Code asks you to trust
 a worktree of a repo it has never trusted, and Callboard will not answer
-that dialog. Worktrees of this repo do not trigger it.
+that dialog. Answer any trust dialog in the session after inspecting the path.
 
 ## One-time setup
 
@@ -37,7 +28,7 @@ workspaces, run `export CALLBOARD_HOME="$HOME/.local/share/callboard-demo"`
 in the developer's shell and in the terminal that will run the watcher.
 
 ```sh
-callboard workspace set iop   --claude ~/.claude --codex ~/.codex
+callboard workspace set orchard   --claude ~/.claude --codex ~/.codex
 # Stand-in workspace bound to a profile that does not exist (demo 1, last step).
 callboard workspace set ghost --claude ~/.claude-ghost --codex ~/.codex
 callboard config set launch-timeout 60
@@ -46,24 +37,24 @@ callboard config set launch-timeout 60
 Keep `callboard watch` running in a spare terminal from demo 2 on, or run
 `callboard tick` by hand between steps.
 
-For Demo 5, configure the demo's `iop` workspace from the developer's shell.
+For Demo 5, configure the demo's `orchard` workspace from the developer's shell.
 A workspace lane isolates each launch and keeps zero standby sessions. This
 walkthrough needs a standby, so the first command turns lanes off. Leave
 enough free memory for the pool’s sessions and for the memory-maker, which runs alongside it and
 does not count toward `advisor.max-sessions`.
 
 ```sh
-callboard pref set --workspace iop lanes.enabled off
-callboard pref set --workspace iop advisor on
-callboard pref set --workspace iop advisor.max-sessions 3
-callboard pref set --workspace iop advisor.standby 1
-callboard pref set --workspace iop briefing.depth normal
+callboard pref set --workspace orchard lanes.enabled off
+callboard pref set --workspace orchard advisor on
+callboard pref set --workspace orchard advisor.max-sessions 3
+callboard pref set --workspace orchard advisor.standby 1
+callboard pref set --workspace orchard briefing.depth normal
 ```
 
 ## Demo 1: preview, Start, reversed roles, missing profile
 
 ```sh
-callboard initiative add demo-a --workspace iop --name "Demo A" \
+callboard initiative add demo-a --workspace orchard --name "Demo A" \
   --goal "Agree on a retry policy note" --repo . --delivery off
 callboard task add demo-a --repo . --branch demo/a --title "Retry policy note" \
   --brief-file docs/demo/brief-a.md
@@ -77,7 +68,7 @@ The default Claude profile appears as `CLAUDE_CONFIG_DIR unset`; see
 [design choices](design-m1.md#profiles).
 
 ```sh
-callboard initiative add demo-b --workspace iop --name "Demo B" --goal "Same pair, reversed" --repo .
+callboard initiative add demo-b --workspace orchard --name "Demo B" --goal "Same pair, reversed" --repo .
 callboard task add demo-b --repo . --branch demo/b --title "Reversed roles"
 callboard plan demo-b.1 --swap                    # Codex authors, Claude reviews
 
@@ -125,53 +116,7 @@ reviewer codex-reviewer · codex · running/working, ...
          working on H1 (first-review)
 ```
 
-Match `codex-reviewer` in `Next` to the row labeled `reviewer`. That
-session owes the review. The line underneath names the handoff (`H1`
-here), which you can inspect with `callboard handoff show`. A row shows
-the agent name, harness, model (when set), and session state. For the
-workspace profile, see Demo 1's launch preview. A row can say `running/idle`
-even when that session owes the next action. Read `Next` for whose turn it is.
-
-If round 1 has findings, `Next` says
-`claude-author's turn: reviewer round 1 has findings`. Follow the
-`author` row. When no session owes an action, `Next` begins with
-`nobody` and gives the reason, such as `nobody, the review has converged`.
-When a question pauses the task, as in Demo 3, look for
-`nobody, waiting on Yao (question): question Q1 is open` followed by the
-question you need to answer.
-
-Even with a custom template, `plan` names each session after its harness
-and role. You can choose an external session's name with `callboard assign`.
-Two tasks can each have a `helper` and show that name alone. Names need a
-role in parentheses only when two participants on the same task share one.
-
-> **Shared-name example.** On a fresh run of Demo 1, you could record an
-> external Claude author before starting the planned pair:
->
-> ```sh
-> callboard assign demo-a.1 --role author --agent codex-reviewer \
->   --harness claude --profile ~/.claude
-> callboard start demo-a.1
-> ```
->
-> Callboard starts only the reviewer. Both rows show the bare name
-> `codex-reviewer`. The headings on the left, `author` and `reviewer`,
-> tell them apart. After submission, `codex-reviewer (reviewer)'s turn`
-> points to the reviewer row. If you park this task with
-> `callboard park demo-a.1`, Callboard asks launched sessions for handoff
-> notes before ending those sessions. The `Parked` line in status and the
-> single `[parked]` item in Attention both include
-> `waiting for handoff notes from codex-reviewer (reviewer)`. Only the
-> launched reviewer owes a note. The external author still shares its name.
-
-After a shared name, the parentheses in `Next` hold the role (`author` or
-`reviewer`). In `Parked` and Attention they hold the label heading the row.
-A pair template you make with `callboard template set` uses `author` and
-`reviewer` as both roles and labels. You can use `callboard assign` for
-either role before launch, as in the example above. The built-in `docs`
-template keeps the `author` label and calls the reviewer `editor`, so
-`(reviewer)` in `Next` points to the `editor` row. That same session gets
-`(editor)` in `Parked` and Attention when its name is shared.
+Use [Find the participant who can act](guide/attention.md) to match the next turn to a session, including two sessions that share a display name.
 
 `brief-a.md` states an assumption, ASSUME-PRIVATE-42, that only the author
 sees. To check that it stays private, run
@@ -212,7 +157,7 @@ callboard answer Q1 "Per operation."
 A harness rejection: an invalid sandbox mode makes Codex exit at launch.
 
 ```sh
-callboard initiative add demo-d --workspace iop --name "Demo D" --goal "Launch failure" --repo .
+callboard initiative add demo-d --workspace orchard --name "Demo D" --goal "Launch failure" --repo .
 callboard task add demo-d --repo . --branch demo/d --brief-file docs/demo/brief-a.md
 callboard plan demo-d.1 --reviewer-permission bogus
 callboard start demo-d.1
@@ -267,12 +212,12 @@ once the advisor has written it. While the briefing is in progress,
 callboard status      # "review converged at round N"; the initiative stays listed
 callboard attention
 callboard briefing show demo-a.1
-callboard advisor status --workspace iop
+callboard advisor status --workspace orchard
 ```
 
 ### Give one advisor the correction
 
-**Developer’s shell** — check `callboard advisor status --workspace iop`.
+**Developer’s shell** — check `callboard advisor status --workspace orchard`.
 If no advisor serves demo-a.1, as after a restart, wait for a confirmed
 standby and give it the open briefing to discuss:
 
@@ -289,8 +234,8 @@ launch number. All IDs are examples. Ellipses omit fields such as the
 tmux session name and the final `attach:` command.
 
 ```text
-codex-advisor (advisor-iop.advisor): L21 confirmed, …; serving the briefing on demo-a.1; …
-codex-advisor-2 (advisor-iop-2.advisor): L22 confirmed, …; on standby: its notes loaded, no case; …
+codex-advisor (advisor-orchard.advisor): L21 confirmed, …; serving the briefing on demo-a.1; …
+codex-advisor-2 (advisor-orchard-2.advisor): L22 confirmed, …; on standby: its notes loaded, no case; …
 ```
 
 **Developer** — use the `attach:` command on L21's line. Type this directly
@@ -341,7 +286,7 @@ demo-a.1 and checks of an edited PR body. Its status line can show
 `you typed into it at …; release it to hand it back`.
 
 ```sh
-callboard release advisor-iop.advisor
+callboard release advisor-orchard.advisor
 ```
 
 ### Trace the proposal into shared memory
@@ -353,8 +298,8 @@ A fast watcher and memory-maker may already have
 passed the waiting stage by the time you look.
 
 ```sh
-callboard advisor status --workspace iop
-callboard advisor memory --workspace iop --log
+callboard advisor status --workspace orchard
+callboard advisor memory --workspace orchard --log
 ```
 
 ```text
@@ -378,15 +323,15 @@ Changes (1):
     proposal P7, from the developer's own words, "I know how backoff works. Explain what counts against the retry budget.", via codex-advisor, writing briefing B1 on demo-a.1: add asks [retry budget] Knows backoff. Explain what consumes the retry budget. Because: The developer corrected the emphasis of the retry briefing
 ```
 
-N4 belongs to the notes shared by all of iop's advisors. In the log,
+N4 belongs to the notes shared by all of orchard's advisors. In the log,
 `(demo-a.1)` identifies the task the proposal came from. The words
 `writing briefing B1` identify the briefing L21 held when it proposed. For an advisor serving that
 briefing through a consult, the log says `the briefing on demo-a.1`.
 
 ### If something goes wrong
 
-**Developer’s shell** — match the line in `callboard advisor status --workspace iop`
-or `callboard advisor memory --workspace iop --log`. When a row says *start again*,
+**Developer’s shell** — match the line in `callboard advisor status --workspace orchard`
+or `callboard advisor memory --workspace orchard --log`. When a row says *start again*,
 return to **Give one advisor the correction**. Record the serving advisor and
 standby, then give a fresh correction, such as “I also know how jitter works.
 Explain which errors are retried.” If P7 is still queued, leave it with the maker. The maker settles P7
@@ -397,7 +342,7 @@ P number to the N number cited by its change.
 | --- | --- | --- |
 | P7 under `Declined proposals`, with a `declined:` reason | The maker declined P7. That decision is final. | Read the reason, then start again. |
 | Maker line ends with `settling 1 proposal; attach: …` | P7 still awaits settlement. | Wait. The next row’s added text is the signal to act. |
-| Maker says `it ended its turn without settling it` and P7 is under `proposals waiting (1)` | The maker stopped with P7 pending. The next proposal can bring P7 back to the maker. | For this walkthrough, run the displayed `callboard advisor restart --workspace iop`. It ends all iop advisor sessions, including L21, L22 and the maker. Only briefings still being written restart. B1 was already written, so no advisor now serves demo-a.1. P7 stays queued for the next maker. L22 is gone, so start again. |
+| Maker says `it ended its turn without settling it` and P7 is under `proposals waiting (1)` | The maker stopped with P7 pending. The next proposal can bring P7 back to the maker. | For this walkthrough, run the displayed `callboard advisor restart --workspace orchard`. It ends all orchard advisor sessions, including L21, L22 and the maker. Only briefings still being written restart. B1 was already written, so no advisor now serves demo-a.1. P7 stays queued for the next maker. L22 is gone, so start again. |
 | `codex-advisor-2: no session (last: L22 ended, on standby; ended to free memory (…))` | The watcher shed L22. L21 still serves demo-a.1. | Once memory recovers and a replacement standby is confirmed, start again. |
 | Pool says `standby refills on the next pass` or `(now: another launch is starting)` | The watcher is preparing to refill standby. | Wait for a confirmed standby. |
 | Pool says `standby refills when it may (now: memory is below resources.min-available)` | Memory is too low for standby. | Free memory and leave the watcher running. Once a standby is confirmed, continue where you were. If L22 was shed, follow the shed row. Check the memory log separately for P7. |
@@ -418,7 +363,7 @@ If you started again, use your serving advisor and standby in place of L21
 and L22, and your proposal, note and subject in place of P7, N4 and the
 original correction. This applies to the figure and the developer’s steps
 through the next briefing. Use your standby’s participant in place of
-`advisor-iop-2.advisor`. Its task ID is that name without `.advisor`.
+`advisor-orchard-2.advisor`. Its task ID is that name without `.advisor`.
 Match the later refilled standby by its own launch in place of L24.
 
 The advisor serving demo-a.1 keeps serving it after release, whether that is
@@ -428,16 +373,16 @@ serving its item, then to a standby if the item has no advisor. Once N4 appears 
 ID printed by the first command in the remaining commands.
 
 ```sh
-callboard idea add "Explain retry accounting with an example" --workspace iop
+callboard idea add "Explain retry accounting with an example" --workspace orchard
 callboard advisor consult idea:I8 "What did I ask you to emphasize when explaining retries?"
-callboard advisor status --workspace iop
+callboard advisor status --workspace orchard
 callboard advisor consults idea:I8
 ```
 
-After assignment, look for `advisor-iop-2.advisor`, **L22**, now
+After assignment, look for `advisor-orchard-2.advisor`, **L22**, now
 `serving idea:I8`. Read the answer with `consults` once it arrives and
 compare it with N4. To inspect what L22 received, use
-`callboard handoff list advisor-iop-2` in the developer's shell. The task
+`callboard handoff list advisor-orchard-2` in the developer's shell. The task
 ID is the participant name without `.advisor`. Run
 `callboard handoff show H17` with the ID of the last `advisor-case` handoff in the list.
 Look for “Your notes changed since you started” and N4. If the case lacks
@@ -470,13 +415,13 @@ alone sends nothing to a serving session.
 ### Follow the next briefing to its docs handoff
 
 **Developer's shell** — wait for the pool to refill. Record the next ready
-standby's participant and launch, here `advisor-iop-3.advisor`, L24.
+standby's participant and launch, here `advisor-orchard-3.advisor`, L24.
 This standby started after P7 was applied, so its initial notes include N4.
 Start the independent pair you reserved in Demo 3 (or use a new pair with
 no advisor serving its task).
 
 ```sh
-callboard advisor status --workspace iop
+callboard advisor status --workspace orchard
 callboard plan demo-a.2 && callboard start demo-a.2
 ```
 
@@ -484,8 +429,8 @@ Once the reviewer converges, run advisor status again. Match the launch
 across the two snapshots.
 
 ```text
-codex-advisor-3 (advisor-iop-3.advisor): L24 confirmed, …; on standby: its notes loaded, no case; …
-codex-advisor-3 (advisor-iop-3.advisor): L24 confirmed, …; serving the briefing on demo-a.2; …
+codex-advisor-3 (advisor-orchard-3.advisor): L24 confirmed, …; on standby: its notes loaded, no case; …
+codex-advisor-3 (advisor-orchard-3.advisor): L24 confirmed, …; serving the briefing on demo-a.2; …
 ```
 
 **Assigned advisor (L24)** — follow the case prompt in your session. Its opening
@@ -511,8 +456,8 @@ Callboard rejects a `--kind` that differs from the task’s kind.
 
 ```sh
 callboard briefing submit --task demo-a.2 \
-  --file "$CALLBOARD_HOME/advisors/iop/cases/demo-a.2/briefing.md" \
-  --depth short --docs "$CALLBOARD_HOME/advisors/iop/cases/demo-a.2/for-docs.md" --kind code
+  --file "$CALLBOARD_HOME/advisors/orchard/cases/demo-a.2/briefing.md" \
+  --depth short --docs "$CALLBOARD_HOME/advisors/orchard/cases/demo-a.2/for-docs.md" --kind code
 ```
 
 If existing docs cover everything worth keeping, submit this form instead,
@@ -520,7 +465,7 @@ giving your own reason.
 
 ```sh
 callboard briefing submit --task demo-a.2 \
-  --file "$CALLBOARD_HOME/advisors/iop/cases/demo-a.2/briefing.md" \
+  --file "$CALLBOARD_HOME/advisors/orchard/cases/demo-a.2/briefing.md" \
   --depth short --no-docs "docs/demo/example.md, which this change adds, covers it." --kind code
 ```
 
@@ -528,7 +473,7 @@ Propose a lasting lesson about the developer separately with
 `callboard advisor propose`. (`callboard@bacb8c3:src/core/advisor.ts:358`)
 
 **Developer's shell** — after submission, run
-`callboard advisor briefings --workspace iop`. Find the task and round and
+`callboard advisor briefings --workspace orchard`. Find the task and round and
 compare these columns (example values from one row).
 
 | Task | Round | Depth | For the docs |
@@ -624,7 +569,7 @@ For timing, recovery, and command variants, see
 before abandoning launches so the watcher stops refilling standby.
 
 ```sh
-callboard pref set --workspace iop advisor off
+callboard pref set --workspace orchard advisor off
 ```
 
 ```sh
@@ -637,190 +582,7 @@ briefings, you can remove the dedicated demo home.
 
 ## Follow a docs request
 
-For this independent walkthrough, choose an existing workspace that has an
-active initiative and repository. Replace
-`W` with your workspace and the example IDs with the ones you receive. The
-writer uses Codex by default. To use Claude, run
-`callboard pref set --workspace W writer.harness claude`. If the workspace has
-no profile for the selected harness, `callboard writer status
---workspace W` says `cannot start` and why, whether the writer is on or off.
-For a missing Codex profile, run `callboard workspace set W --codex DIR`
-with the account's `CODEX_HOME` directory (default `~/.codex`).
-For Claude's default profile, run `callboard workspace set W --claude ~/.claude`.
-Callboard leaves `CLAUDE_CONFIG_DIR` unset for that profile. For a custom
-Claude profile, pass its `CLAUDE_CONFIG_DIR` directory to `--claude`.
-See [Profiles](design-m1.md#profiles). Keep `callboard watch` running.
-For the console, open the URL printed by `callboard console --workspace W`.
-
-**File the request.** In this fictional example, a service changed its
-default port in `src/defaults.ts` from 8080 to 3000. The *Local setup*
-guide gives the port but mentions neither the path nor the name
-`defaults.ts`. The writer's citation-based drift check can therefore miss
-the guide when that file changes. You can ask directly without tracking
-the repository for drift. The writer locates the guide in the workspace's
-repositories and selects its repository for the edit.
-
-```sh
-callboard pref set --workspace W writer on
-callboard writer ask --workspace W "Local setup says 8080. New installers need the default port, 3000."
-```
-
-Save the returned request number, say `W7`. In **Ideas**, find **writer · W**
-below the ideas. Match `W7 your request` and the request text. While queued,
-it says `waiting`. When the writer takes it, it says `the writer is on it`. This pane
-and `callboard writer status --workspace W` show the queue and recent decisions
-even after the writer session ends. Longer request text is shortened to
-70 characters, including the ellipsis.
-
-*Diagram of the possible paths for request W7.*
-
-```text
-W7 your request (callboard writer ask)
- ├─ If the writer asks → Q12 on writer-W → answer before it decides
- ├─ Guide already current → W7 closed with reason
- └─ Guide needs an edit → I9 docs idea → setup.4 docs task
-                                         └─ Q13 on setup.4 → PR
-```
-
-The writer can ask for clarification before
-closing W7 or filing I9. On the edit path, the docs task carries the change
-through editorial review and asks for approval to open the PR.
-
-**Answer if asked.** In **Attention** (or `callboard attention`), look for a
-question on `writer-W`, listed as a decision. Suppose `Q12` asks whether
-the guide serves local installers or container users. Select it, press
-`a`, type your reply and choose **Send answer**, or use the terminal:
-
-```sh
-callboard answer Q12 "Local installers connecting to the service for the first time."
-```
-
-**If the guide is current**, look under `decided` in writer status for
-`W7` and the writer's reason, for example, `closed: Local setup already
-tells local installers to connect on port 3000.` The request ends there.
-
-**If the guide needs an edit**, the writer files an open idea labeled
-`docs` and creates its docs task in the same transaction. Under `queue`,
-the `W7` line names the task after `started`, say `setup.4`. It stays
-there until the task closes or its PR merges. Then it moves to `decided`,
-which shows the last ten finished inputs. In **Ideas**, match the source
-`filed by codex-writer (writer, from W7: your request)` to the idea, here
-`I9` (your writer's name can differ).
-
-**Follow the task to its PR.** The stage in parentheses after
-`started setup.4` tells you whether work has begun. For example,
-`waiting to start` can mean available memory is below the launch
-threshold. The watcher starts waiting launches oldest first once the
-limits allow it. Memory pressure or the workspace's session limit can also
-delay launch. If the task is held or queued, its stage gives the unhold
-or plan command. If it waits on another task, the stage names that task.
-If a missing profile prevents the author or editor from launching, open
-the `[profile]` item in **Attention**. It shows how to bind the workspace's
-profile with `callboard workspace set`, then plan and start the task.
-Look for `running` while the author and editor work.
-
-When the author or editor asks for your judgment, **Attention** lists the
-question on `setup.4`. Answer by its Q number.
-Read each docs check in **Attention** to see what needs a decision or a fix.
-The editor can sign a converged round while a check is open. If a
-`[behavior-change]` or `[skills]` item is still open when the editor signs,
-Callboard holds that round. The `[converged]` item and the PR-body question
-wait until you settle the check.
-
-- **[behavior-change]** The item names the commit and the changes flagged as
-  code or configuration. Run `git show <commit>` in the local checkout Callboard
-  uses for the repository named beside `setup.4` in `callboard status`.
-  To keep the changes, you can immediately run `callboard verdict setup.4 behavior-change accept`.
-  Once the editor converges, `callboard verdict setup.4 behavior-change reject`
-  asks the author to revert them.
-- **[skills]** The item names the session and the required skill missing
-  from its submission or round. Run `callboard verdict setup.4 skills accept`
-  to allow the omission. Only after the editor converges can you run
-  `callboard verdict setup.4 skills return` to have the session use the
-  skill and answer again.
-- **[docs-scope]** The editor can converge and you can approve the PR body
-  while this item is open.
-  It names the role and path of a changed worktree that the task only reads.
-  In **Workstreams**, press Enter on the workstream, then Enter on `setup.4`.
-  If the item names `reviewer`, use the `editor` session pane. For `author`,
-  use the `author` pane. Move to that pane with `h` or `l` and press `i`
-  to type to the running session. Tell it to move
-  the docs change to the task branch and restore the tracked worktree.
-  The next submission clears the item if all tracked worktrees are clean
-  and at their pinned revisions.
-
-The `[converged]` item names the readers. Find the repository and branch
-beside `setup.4` in `callboard status`. Review the edit on that branch
-or in the PR-body dialog below. Could a first-time local installer
-use the revised guide to connect on port 3000? Record your assessment
-with `callboard docs helped setup.4 yes` (or `partly` or `no`).
-Run `callboard ack setup.4` to clear the item. You can review the PR
-body independently of both steps.
-
-Open the docs author's PR-body question on `setup.4`, say `Q13`, in
-**Attention** with `a`. If the advisor briefs you, its briefing appears
-above the proposed body. Press `d` to inspect the change. To request a
-revision, type what to change and choose **Send comment**. The author
-revises the body and asks again. Choose
-**Approve** to authorize Callboard to push the reviewed commit and open the PR
-with that body. The
-terminal equivalents are `callboard answer Q13 --comment "Describe the local install"`
-and `callboard answer Q13 --approve`.
-
-Once Callboard records the PR, the `W7` line shows its number.
-Open the PR URL under `setup.4` in `callboard status` to review and
-merge on GitHub.
-
-[The writer](design-m1.md#the-writer-callboard66) explains what the writer
-tracks for drift, how it decides, and when to use its retry and restart
-commands.
-
-### For the docs task's author or editor
-
-If your launch prompt includes **Your lane**, use the readers and goals in
-that prompt. The views below are unavailable inside the lane. As the author,
-first read the brief under `Task:` in your launch prompt. For a writer-started
-task, it gives the writer's account of the need. The editor's launch prompt
-omits the `Task:` section. Either role can ask the developer for the original
-request with
-`callboard ask --task setup.4 "What request led to this edit?"`.
-Callboard types the developer's answer into your session.
-
-Outside a lane, start with your task ID. Callboard scopes these reads to
-your task's workspace automatically:
-
-```sh
-callboard docs show setup.4             # task title, Readers and their goals
-callboard writer status                 # look for "started setup.4"
-callboard idea list --label docs --all  # each idea's source follows "from"
-```
-
-The line with `started setup.4` identifies the input. For this example,
-`W7 your request` shows the developer's words, up to 70 characters.
-Find the idea whose source names `W7`, then run `callboard idea show I9`
-with its ID. Confirm that `tasks` includes `setup.4` and read the brief for
-the writer's account of the need. If the request ends in `…` and the brief
-leaves the need unclear, ask the developer for the rest.
-An `idea I<n>` input gives you the idea
-ID directly. For `drift in <repo>`, match the W number to the filed idea's
-source as you would for a request.
-
-While a writer-started task is open and its PR has yet to merge, its input
-stays under `queue`. If your task is at that stage and no line names it,
-it started independently of the writer. Look among the docs ideas marked
-`in progress` for an open idea linked to your task. Use
-`callboard idea show I9` with each candidate's ID and check for `setup.4`
-under `tasks`. If you find no linked idea, the author can read the
-brief under `Task:` in the launch prompt. As the editor, ask the developer
-for the originating request with the `callboard ask` command above.
-
-Check the edit against each goal under `Readers`. Here the reader needs to
-connect on port 3000 on a first local install. If the writer asked a
-question like `Q12`, the brief is where it passes on what it learned.
-Your docs task cannot read that answer. If the brief leaves the audience
-unclear, use `callboard ask --task setup.4 "Should the guide cover container installs too?"`.
-The developer handles the `answer`, `verdict`, `docs helped`, and `ack`
-commands described above.
+The independent port-correction walkthrough is now in [Follow a docs request from writer to editor](guide/writer.md).
 
 ## Automated coverage
 

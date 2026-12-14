@@ -1,0 +1,28 @@
+---
+id: "install"
+kind: "core"
+requires: ["workspace"]
+teaches: ["help", "watch"]
+for: ["newcomer", "lead"]
+---
+
+# Install the local coordinator
+
+## Steps
+
+1. On the Linux machine that will run the sessions, have Git, tmux, Node 22.18 or later and npm available. For the first pair, install the Claude Code and Codex CLIs. For publication you need GitHub CLI access to a repository where you may push a branch and open a PR. Verify with `git --version`, `tmux -V`, `node --version`, `claude --version`, `codex --version` and `gh auth status`. If GitHub asks for authentication, run `gh auth login`.
+2. In your shell, install from the source checkout. Keep its absolute path for installing the review bridge.
+
+   ```sh
+   git clone https://github.com/thinkingfish/callboard.git
+   cd callboard
+   npm install
+   export CALLBOARD_ROOT="$PWD"
+   export PATH="$CALLBOARD_ROOT/bin:$PATH"
+   callboard help
+   ```
+
+3. Add the absolute bin directory to PATH in any other terminal you use. By default the database and spool live under `~/.local/share/callboard`. To use a separate home for your tutorial, export the same `CALLBOARD_HOME` in **every** terminal before running Callboard.
+4. In a local checkout of your own GitHub repository, use `git remote -v` to confirm that origin points to the repository where you want the PR. Run `bash "$CALLBOARD_ROOT/bridge/install.sh"`. It installs Git aliases and a review store in that repository’s common Git directory. Run `cat "$(git rev-parse --git-common-dir)/review-feedback/VERSION"` there. This installer prints format 4 into that file. Keep the checkout path for your first task.
+
+Source evidence · [callboard@17ba149:bin/callboard:1](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/bin/callboard#L1) · [callboard@17ba149:bridge/install.sh:26](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/bridge/install.sh#L26) · [callboard@17ba149:src/cli.ts:3004](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L3004)

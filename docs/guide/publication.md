@@ -1,0 +1,20 @@
+---
+id: "publication"
+kind: "troubleshooting"
+requires: ["first-pair"]
+teaches: ["pr seen", "pr retry", "pr keep", "pr restore", "private-check", "docs helped", "log"]
+for: ["operator", "lead"]
+---
+
+# Resolve a PR alert or a task left after merge
+
+## Steps
+
+1. Under **PR bodies to approve**, open the Q item. With a briefing, focus starts there. Scroll it independently and press `i` to edit the body. Without one, the preview receives focus and the advisor pane gives the reason. A later briefing can appear on refresh. Press `d` to inspect the diff. If the draft returns after re-review and still says “displays the result” when the change now saves it too, edit it or comment for a replacement. A replacement ask supersedes the old Q number. Approving an edited body can first send it to the advisor for a claim check.
+2. After approval, **[pr-body-edited]** under **PR bodies to approve** offers `callboard pr keep harvest.1` for the GitHub copy or `callboard pr restore harvest.1` for the approved copy. **[publish]** under **Something looks wrong** names a failed push or PR operation. Fix the named problem and run `callboard pr retry harvest.1`. Once a PR is open, later reviewed commits can be pushed under its existing approval even while an ordinary question awaits your answer. A newer unreviewed tip waits for catch-up.
+3. Under **Questions for you**, inspect **[pr-review]** on the linked PR, pass actionable feedback to the author and run `callboard pr seen harvest.1` once read. After an upgrade, an unread deploy App preview can still have an old alert. Acknowledge it once. A new bot preview alone stays quiet, while another person’s new feedback raises the item again. If status looks stale, read `callboard log harvest.1`. A failed GraphQL author lookup can follow a successful PR read. Until the next successful poll, both feedback and the displayed base tip may be old.
+4. On a conflict, use the PR’s current target. For a PR retargeted to release, the normal prompt asks the author to merge release into the task branch, resolve and resubmit. Review the resolution with `git show --remerge-diff HEAD`. If Callboard detects a linear-history requirement it prompts a rebase and range-diff. Unreadable protection settings leave the default merge path. Callboard pushes only fast-forwards. If replacement of published history is required, inspect both histories and the displayed lease command before deciding whether to push yourself.
+5. Under **Finished work to read**, **[merged]** can name a busy author. Wait until the author finishes. Ordinary delivery-on pair tasks can close automatically after acknowledgment, and docs tasks also need a `docs helped` response for that convergence (even `no`). For delivery off, close manually. A scheduled run follows its schedule’s close rules.
+6. For a closed task with **[close-left]**, inspect the named session. If it received the exit request but stayed alive past grace, attach and exit it once its work is safe. The watcher can finish cleanup when every participant has exited. An unreadable pane or a name reused by another launch prevents treating it as gone. Read the task log for retained worktrees. A recorded exit code describes that participant. A dead pane without a code or an already vanished session gives no evidence of a particular exit code.
+
+Source evidence · [callboard@17ba149:src/publish.ts:1](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/publish.ts#L1) · [callboard@17ba149:src/prwatch.ts:246](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/prwatch.ts#L246) · [callboard@17ba149:src/prwatch.ts:357](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/prwatch.ts#L357) · [callboard@17ba149:src/core/attention.ts:26](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/core/attention.ts#L26) · [callboard@17ba149:src/close.ts:151](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/close.ts#L151)

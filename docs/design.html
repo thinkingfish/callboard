@@ -461,7 +461,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <h4>Watching the open PR</h4>
     <ul>
       <li><b>The PR watcher</b> polls each task PR with <code>gh pr view</code>, read-only, at most every two minutes and right after the task's own push. A failing <code>gh</code> is shown once as <code>[pr-watch]</code> and backs off.</li>
-      <li><b>Merged:</b> the author is told to stop, and <code>[merged]</code> asks you to <code>callboard close</code> the task. Another open task PR that now conflicts gets a rebase prompt; its review gives the old head for <code>git range-diff</code>.</li>
+      <li><b>Merged:</b> read <code>[merged]</code> for what still needs to finish before close. A conflicting PR normally goes to its author to merge the current target and resubmit. A detected linear-history requirement calls for a rebase. See the <a href="guide/publication.md">guide to conflicts and merged tasks</a>.</li>
       <li><b>Failing checks</b> on the reviewed head go to the author once per head, with <code>gh run view --log-failed</code>. <b>Closed</b> without merging (<code>[pr-closed]</code>) and <b>review activity</b> by a person (<code>[pr-review]</code>) go to you only; <code>callboard pr seen</code> clears them.</li>
       <li>Private names appear only in your unscoped views; prompts, events, pushes, and scoped views name the places, never the names.</li>
     </ul>
