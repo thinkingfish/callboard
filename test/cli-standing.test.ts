@@ -11,6 +11,7 @@ import { openDb } from '../src/db.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { laneDirName } from '../src/core/lanes.ts';
+import { useClockSource } from '../src/clock.ts';
 import { gatherHandoff, recordHandoff } from '../src/standing.ts';
 import { renderHandoff } from '../src/core/standing.ts';
 import { basicInitiative, frozenClock, rows, setup, type Env } from './helpers.ts';
@@ -383,4 +384,32 @@ test('a delegate of two workspaces can run every command its handoff and its que
     assert.equal(got.status, 0, `${cmd}: ${got.out}`);
     assert.doesNotMatch(got.out, /\bbeta\b/, `${cmd} shows only acme: ${got.out}`);
   }
+});
+
+test('an instruction that expires while a handoff is gathered is shown in force or recorded as stopped, never both, and its end is reported once', (t) => {
+  const e = world(t);
+  e.cb('instruction', 'add', '--agent', 'claude-lead', '--kind', 'grant', '--topic', 'Merging', 'Merge on green.', '--until', '2099-01-01T00:00');
+  const db = openDb(join(e.home, 'callboard.db'));
+  t.after(() => db.close());
+  const adapter = { attachCommand: (ref: string) => ref, sessions: () => new Map() } as unknown as TmuxAdapter;
+  const c: Ctx = { db, adapter, out: () => {} };
+  // A clock that starts a millisecond before G1 expires and moves a millisecond each time it is read.
+  let time = Date.parse(rows<{ ends_at: string }>(e, 'SELECT ends_at FROM standing')[0]!.ends_at) - 1;
+  useClockSource({ nowMs: () => time++, sleep: () => {} });
+  t.after(() => useClockSource(null));
+  const first = gatherHandoff(c, 'acme', 'claude-lead');
+  const shown = first.instructions.some((i) => i.ref === 'G1');
+  assert.equal(shown, !first.seen.stopped.includes(1), `G1 shown in force: ${shown}; recorded as stopped: ${first.seen.stopped.includes(1)}`);
+  recordHandoff(db, first);
+  const second = gatherHandoff(c, 'acme', 'claude-lead');
+  assert.deepEqual(second.ended.map((x) => x.ref), shown ? ['G1'] : []);
+  recordHandoff(db, second);
+  assert.deepEqual(gatherHandoff(c, 'acme', 'claude-lead').ended, [], 'reported once');
+});
+
+test('the handoff says it comes from Callboard\'s records, not its database alone', (t) => {
+  const e = world(t);
+  const h = e.cb('delegate', 'handoff', ...as());
+  assert.doesNotMatch(h, /from Callboard's database/);
+  assert.match(h, /Everything below is from Callboard's records \(its database, and each task's review thread for its stage\)/);
 });

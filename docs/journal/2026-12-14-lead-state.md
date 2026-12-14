@@ -419,7 +419,11 @@ differs:
   by time (round 4's finding 2): each record keeps the IDs of the
   instructions not in force and the questions answered when it was
   gathered. An answer or end in the same millisecond, or between gathering
-  and recording, is in the next handoff, and none is listed twice.
+  and recording, is in the next handoff, and none is listed twice. Each
+  instruction is classified once, at one reference time, and the in-force
+  list, the stopped list, and the record all come from that (round 6), so
+  one that expires during gathering is never shown in force and recorded
+  as stopped.
 - Every command the handoff, `ask --as`, `answer`, and the console print
   names the workspace (round 4's finding 5).
 - A task-less ask found in a lane's spool directory is rejected

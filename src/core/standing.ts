@@ -169,7 +169,7 @@ export function renderHandoff(h: HandoffData): string {
   const as = `--as ${h.agent} --workspace ${h.client}`;
   const out: string[] = [`# Handoff for ${h.agent} in workspace ${h.client}`, ''];
   out.push(`Written ${h.now}; ${h.lastHandoff ? `the last handoff was ${h.lastHandoff}.` : 'This is its first recorded handoff.'}`);
-  out.push('', `You are ${h.agent}, a delegate of the developer in workspace ${h.client}. Everything below is from Callboard's database: resume from it, and keep it current with the commands at the end.`);
+  out.push('', `You are ${h.agent}, a delegate of the developer in workspace ${h.client}. Everything below is from Callboard's records (its database, and each task's review thread for its stage): resume from it, and keep it current with the commands at the end.`);
 
   out.push('', '## Delegations', '');
   if (h.delegations.length) for (const d of h.delegations) out.push(`- ${d.kind}: ${d.scope}`);

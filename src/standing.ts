@@ -345,16 +345,17 @@ export function gatherHandoff(c: Ctx, client: string, agent: string): HandoffDat
   const delegations = all<DelegationRow>(db, 'SELECT * FROM delegations WHERE agent = ? AND client = ? ORDER BY set_at, id', agent, client)
     .map((d) => ({ kind: d.kind, scope: scopeLabel(d) }));
 
-  const rows = standingRows(db, { clients: [client], agent });
-  const instructions = rows.filter((s) => stateOf(db, s) === 'in force').map((s) => {
+  // One reference time, and one classification of each instruction: the in-force list, the stopped list, and
+  // what the record says this handoff saw all come from it, so nothing shown in force is recorded as stopped.
+  const atMs = nowMs();
+  const open = openTask(db);
+  const classified = standingRows(db, { clients: [client], agent }).map((s) => ({ s, state: standingState(s, atMs, open) }));
+  const instructions = classified.filter((x) => x.state === 'in force').map(({ s }) => {
     const u = usesOf(db, s.id);
     return { ref: `G${s.id}`, kind: s.kind, topic: s.topic, text: s.text, source: s.source, sourceOn: s.source_on, end: endLabel(s), uses: usesLabel(u.n, u.last) };
   });
   // Stopped since the last handoff: not in force now, and in force when the last one was gathered. A first handoff lists none.
-  const stopped = rows.flatMap((s) => {
-    const state = stateOf(db, s);
-    return state === 'in force' ? [] : [{ s, state }];
-  });
+  const stopped = classified.filter((x) => x.state !== 'in force');
   const ended = last === null ? [] : stopped.filter(({ s }) => !last.seen.stopped.includes(s.id))
     .map(({ s, state }) => ({ ref: `G${s.id}`, topic: s.topic, why: notInForce(db, s, state) }));
 
@@ -391,7 +392,7 @@ export function gatherHandoff(c: Ctx, client: string, agent: string): HandoffDat
   const because = (id: string, w: string) => why.set(id, [...(why.get(id) ?? []), w]);
   for (const n of notes) if (n.task) because(n.task, `working note ${n.ref}`);
   for (const i of held) if (i.state === 'held' && i.task !== '-') because(i.task, `holds [${i.kind}]`);
-  const since = new Date(nowMs() - NOTE_DAYS * 86_400_000).toISOString();
+  const since = new Date(atMs - NOTE_DAYS * 86_400_000).toISOString();
   for (const n of all<{ task_id: string }>(db, 'SELECT DISTINCT task_id FROM delegate_notes WHERE agent = ? AND at >= ? ORDER BY task_id', agent, since)) {
     const t = taskIn(db, client, n.task_id);
     if (t && !t.closed_at) because(t.id, 'your status note');
@@ -401,7 +402,7 @@ export function gatherHandoff(c: Ctx, client: string, agent: string): HandoffDat
     return t ? [{ id, title: t.title, state: stateOfTask(id), why: [...new Set(w)] }] : [];
   }).sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 
-  return { agent, client, now: now(), lastHandoff: last?.at ?? null, delegations, instructions, ended, notes, held, questions, tasks, seen };
+  return { agent, client, now: new Date(atMs).toISOString(), lastHandoff: last?.at ?? null, delegations, instructions, ended, notes, held, questions, tasks, seen };
 }
 
 /** The handoff as text, and, unless it is only a look (--peek, or the developer's), recorded with what it gathered. */
