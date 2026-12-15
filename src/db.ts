@@ -7,6 +7,32 @@ import { approvedBefore } from './core/document.ts';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+/**
+ * The questions table, under a name: SCHEMA creates it, and relaxQuestions
+ * rebuilds an earlier one to it. A question names its task, or, when a
+ * delegate asks without one (callboard ask --as A), its workspace.
+ */
+function questionsTable(name: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id      TEXT REFERENCES tasks(id),
+  client       TEXT,                -- the workspace of a question that names no task; NULL for a task's
+  raised_by    TEXT,                -- participant id, or a free name for external sessions and delegates
+  text         TEXT NOT NULL,
+  status       TEXT NOT NULL,       -- open | answered; a pr-body question also waiting (its review has not converged) | withdrawn (a newer one replaced it)
+  answer       TEXT,
+  answered_via TEXT,                -- callboard | terminal
+  created_at   TEXT NOT NULL,
+  answered_at  TEXT,
+  kind         TEXT,                -- NULL is a plain question; pr-body carries a document; no-pr is Callboard's
+  commit_sha   TEXT,                -- the converged commit a pr-body question was asked for
+  title        TEXT,                -- a pr-body question's PR title
+  round        INTEGER,             -- the converged round a no-pr decision was asked for
+  approved_doc INTEGER,             -- the document version the developer approved
+  CHECK (task_id IS NOT NULL OR client IS NOT NULL)
+);`;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
@@ -310,17 +336,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   UNIQUE (task_id, trigger_key)
 );
 
-CREATE TABLE IF NOT EXISTS questions (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  task_id      TEXT NOT NULL REFERENCES tasks(id),
-  raised_by    TEXT,                -- participant id, or a free name for external sessions
-  text         TEXT NOT NULL,
-  status       TEXT NOT NULL,       -- open | answered; a pr-body question also waiting (its review has not converged) | withdrawn (a newer one replaced it)
-  answer       TEXT,
-  answered_via TEXT,                -- callboard | terminal
-  created_at   TEXT NOT NULL,
-  answered_at  TEXT
-);
+${questionsTable('questions')}
 
 -- A question that carries a document (callboard ask --kind pr-body --file):
 -- every version of it. Version 1 is the asker's file, copied when the
@@ -641,6 +657,89 @@ CREATE TABLE IF NOT EXISTS delegate_notes (
   text       TEXT NOT NULL,
   at         TEXT NOT NULL,
   good_until TEXT
+);
+
+-- A standing instruction the developer gave a delegate, beyond the
+-- delegation kinds (callboard instruction): a grant, a rule, a preference, or
+-- a fact about the developer's setup, per workspace and delegate. Only the
+-- developer, or the delegate quoting the developer, changes it; each change is
+-- in standing_log. In force while not ended, not expired, and, when it names
+-- tasks, while one of them is open (src/core/standing.ts).
+CREATE TABLE IF NOT EXISTS standing (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL REFERENCES clients(name),
+  agent       TEXT NOT NULL,
+  kind        TEXT NOT NULL,         -- grant | rule | preference | setup
+  topic       TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  source      TEXT NOT NULL,         -- the developer's words it came from
+  source_on   TEXT NOT NULL,         -- the day they said them, YYYY-MM-DD
+  ends_at     TEXT,                  -- an expiry, or NULL
+  tasks_json  TEXT NOT NULL DEFAULT '[]', -- "these tasks only": the task IDs, or []
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  ended_at    TEXT,                  -- revoked or retired by hand
+  ended_by    TEXT                   -- developer, or the agent's name
+);
+
+CREATE TABLE IF NOT EXISTS standing_log (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL,
+  standing_id INTEGER NOT NULL REFERENCES standing(id),
+  action      TEXT NOT NULL,         -- add | change | end
+  by          TEXT NOT NULL,         -- developer, or the agent's name
+  because     TEXT NOT NULL,         -- why: the developer's words, as the delegate quotes them
+  before      TEXT,                  -- the instruction as JSON, before the change
+  after       TEXT,                  -- and after it
+  at          TEXT NOT NULL
+);
+
+-- Each time a delegate acted under a standing instruction (callboard
+-- instruction use): the counts show which grants recur.
+CREATE TABLE IF NOT EXISTS standing_uses (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  standing_id INTEGER NOT NULL REFERENCES standing(id),
+  agent       TEXT NOT NULL,
+  task_id     TEXT REFERENCES tasks(id), -- NULL: a use that concerns no task
+  note        TEXT,
+  at          TEXT NOT NULL
+);
+
+-- A delegate's working notes (callboard worknote): what it follows and why.
+CREATE TABLE IF NOT EXISTS worknotes (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL REFERENCES clients(name),
+  agent       TEXT NOT NULL,
+  kind        TEXT NOT NULL,         -- waiting | promise | check | note
+  task_id     TEXT REFERENCES tasks(id),
+  text        TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  done_at     TEXT,
+  done_note   TEXT
+);
+
+-- Each handoff a delegate took (callboard delegate handoff --as A, without
+-- --peek), with what it saw: the instructions not in force and the questions
+-- answered, as JSON {"stopped": [ids], "answered": [ids]}. The next one lists
+-- those it did not see, whatever their times.
+CREATE TABLE IF NOT EXISTS delegate_handoffs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL,
+  agent       TEXT NOT NULL,
+  at          TEXT NOT NULL,
+  seen        TEXT NOT NULL
+);
+
+-- The files a question that names no task carries (callboard ask --as A
+-- --file F): Callboard's read-only copy of each, as it was when asked.
+CREATE TABLE IF NOT EXISTS question_files (
+  question_id INTEGER NOT NULL REFERENCES questions(id),
+  n           INTEGER NOT NULL,
+  source      TEXT NOT NULL,         -- the path the asker named
+  path        TEXT NOT NULL,         -- Callboard's copy
+  text        TEXT NOT NULL,
+  PRIMARY KEY (question_id, n)
 );
 
 -- The developer took a delegated attention item back (callboard delegated
@@ -1193,6 +1292,7 @@ function setUp(db: DB): void {
     addColumn(db, 'questions', 'approved_doc', 'INTEGER');
     backfillApprovals(db);
   }
+  relaxQuestions(db);
   addColumn(db, 'submissions', 'warning', 'TEXT');
   addColumn(db, 'submissions', 'rebase_of', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');
@@ -1353,6 +1453,42 @@ function relaxAdvisorQuestions(db: DB): void {
         SELECT id, briefing_id, task_id, section, text, asked_by, asked_at, answer, answered_by, answered_at FROM advisor_questions;
       DROP TABLE advisor_questions;
       ALTER TABLE advisor_questions_new RENAME TO advisor_questions;`);
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+/**
+ * questions from before a delegate could ask without a task required one,
+ * and had no workspace of its own. SQLite cannot drop NOT NULL in place, so
+ * the table is rebuilt to questionsTable, once, keeping every id and the
+ * next one, in one write transaction that another process may have run
+ * first. Runs after the addColumn calls for questions, so every column it
+ * copies is there.
+ */
+function relaxQuestions(db: DB): void {
+  const strict = () => (db.prepare('PRAGMA table_info(questions)').all() as { name: string; notnull: number }[])
+    .some((c) => c.name === 'task_id' && c.notnull === 1);
+  if (!strict()) return;
+  const cols = 'id, task_id, raised_by, text, status, answer, answered_via, created_at, answered_at, kind, commit_sha, title, round, approved_doc';
+  // As SQLite's recipe for changing a table's definition: constraints off around the copy (it cannot change inside a transaction).
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (strict()) {
+      const seq = (db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'questions'").get() as { seq: number } | undefined)?.seq ?? 0;
+      db.exec(`${questionsTable('questions_new')}
+        INSERT INTO questions_new (${cols}) SELECT ${cols} FROM questions;
+        DROP TABLE questions;
+        ALTER TABLE questions_new RENAME TO questions;`);
+      // A question deleted at the top keeps its id used: the next one is past it, as before.
+      db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'questions'").run(seq);
+      if (!db.prepare("SELECT 1 FROM sqlite_sequence WHERE name = 'questions'").get() && seq) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('questions', ?)").run(seq);
     }
     db.exec('COMMIT');
   } catch (e) {

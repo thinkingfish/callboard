@@ -224,3 +224,35 @@ test("advisor_questions from before the advisor answered the developer's questio
   db.prepare("INSERT INTO advisor_questions (task_id, text, asked_by, asked_at, consult_id) VALUES ('demo.1', 'Measured?', 'a', 'y', 3)").run();
   db.close();
 });
+
+test('questions from before a delegate could ask without a task loses task_id\'s NOT NULL, once, and keeps its rows, ids, and documents', (t) => {
+  const path = join(tempDir(t), 'callboard.db');
+  openDb(path).close();
+  const old = new DatabaseSync(path);
+  // As every earlier version made it: every question on a task.
+  old.exec(`PRAGMA foreign_keys = OFF; DROP TABLE questions;
+    CREATE TABLE questions (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES tasks(id), raised_by TEXT, text TEXT NOT NULL,
+      status TEXT NOT NULL, answer TEXT, answered_via TEXT, created_at TEXT NOT NULL, answered_at TEXT,
+      kind TEXT, commit_sha TEXT, title TEXT, round INTEGER, approved_doc INTEGER);
+    INSERT INTO clients (name) VALUES ('demo');
+    INSERT INTO initiatives (id, name, client, created_at) VALUES ('d', 'D', 'demo', 't0');
+    INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('d.1', 'd', '/r', 'b', 't0');
+    INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, title, approved_doc) VALUES ('d.1', 'd.1.author', 'Approve?', 'answered', 't1', 'pr-body', 'Add it', 1);
+    INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('d.1', 'd.1.author', 'Gone?', 'open', 't2');
+    DELETE FROM questions WHERE id = 2;
+    INSERT INTO documents (question_id, version, by, source, path, text, created_at) VALUES (1, 1, 'agent', '/b.md', '/doc/v1.md', 'Body', 't1');`);
+  old.close();
+  for (let i = 0; i < 2; i++) openDb(path).close();
+  const db = new DatabaseSync(path);
+  const cols = db.prepare('PRAGMA table_info(questions)').all() as { name: string; notnull: number }[];
+  assert.deepEqual(cols.filter((c) => ['task_id', 'client'].includes(c.name)).map((c) => `${c.name}:${c.notnull}`), ['task_id:0', 'client:0']);
+  assert.deepEqual({ ...(db.prepare('SELECT id, task_id, text, kind, title, approved_doc, client FROM questions').get() as object) },
+    { id: 1, task_id: 'd.1', text: 'Approve?', kind: 'pr-body', title: 'Add it', approved_doc: 1, client: null });
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM documents d JOIN questions q ON q.id = d.question_id').get() as { n: number }).n, 1);
+  // A task-less question names its workspace; the next id is past every id ever used.
+  const r = db.prepare("INSERT INTO questions (client, raised_by, text, status, created_at) VALUES ('demo', 'claude-lead', 'Which design?', 'open', 't3')").run();
+  assert.equal(Number(r.lastInsertRowid), 3);
+  // A question names its task or its workspace.
+  assert.throws(() => db.prepare("INSERT INTO questions (raised_by, text, status, created_at) VALUES ('x', 'Nowhere?', 'open', 't4')").run(), /CHECK constraint failed/);
+  db.close();
+});

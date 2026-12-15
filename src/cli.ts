@@ -17,7 +17,7 @@ import { type CheckRecord, describeRun, submitCheckLine } from './core/check.ts'
 import { needWords, reasonLines } from './core/scope.ts';
 import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
-import { all, one, q, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
+import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
@@ -60,6 +60,11 @@ import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, parseUntil, UNTIL_USAGE, checkDelegated, claimTyping, delegationsText,
   isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
+import {
+  type Self, QUESTION_FILES, addStanding, addWorknote, changeStanding, changeWorknote, delegateWorkspace, delegateWorkspaces, doneWorknote, endStanding,
+  handoffText as delegateHandoffText, inForceCount, standingOf, standingText, stateOf, taskIn, useStanding, worknoteOf, worknoteText,
+} from './standing.ts';
+import { LIMITS, handoffCommand, isStandingKind, isWorknoteKind, parseRef, standingProblem, tasksOf } from './core/standing.ts';
 import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
 import { addSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
@@ -464,6 +469,32 @@ Delegation (the developer's; delegates act with --as <agent>)
                                         (own-holds). The session answers in its chat
   typing <participant> --as <agent>     a delegate is about to type into a session by hand; the hold it
                                         causes is the delegate's to release (own-holds). Prefer say
+
+A delegate's own record, per workspace (from a delegate: --as <agent>, or its launched session)
+  instruction add --kind grant|rule|preference|setup --topic "<a line>" "<text>" [--because "<words>"]
+      [--on YYYY-MM-DD] [--until <time> | --tasks a,b] [--agent A] [--workspace W]
+                                        a standing instruction you gave a delegate beyond the delegation
+                                        kinds. You name the delegate with --agent; a delegate records its
+                                        own only with --because quoting your words. Every change is logged
+  instruction change G<n> [--kind K] [--topic T] [--text "<text>"] [--until <time> | --tasks a,b | --no-end] [--because "<words>"]
+  instruction end G<n> [--because "<why>"]
+                                        revoke one (yours on any; a delegate's on its own, quoting you)
+  instruction use G<n> [--task T] [--note "<what it did>"] --as <agent>
+                                        a delegate acted under it: the counts show which grants recur
+  instruction list [--agent A] [--workspace W] [--all] [--log]
+                                        each delegate's instructions in force, with uses and last use
+  worknote add [--kind waiting|promise|check|note] [--task T] "<text>" --as <agent>
+  worknote change F<n> "<text>" --as <agent> | worknote done F<n> [--note "<how>"] --as <agent>
+  worknote list [--agent A] [--workspace W] [--all]
+                                        a delegate's working notes: what it follows and why
+  delegate handoff <agent> [--workspace W] | delegate handoff --as <agent> [--peek]
+                                        everything a fresh session of any harness resumes from: its
+                                        delegations, instructions, notes, held items, open questions
+                                        and answers since its last handoff, and the tasks it follows.
+                                        A delegate's run is recorded, unless --peek; yours never is
+  ask --as <agent> [--workspace W] [--file F]... "<question>"
+                                        a delegate's question to you that names no task, with up to 5
+                                        files; attention lists it, and you answer it as any question
 
 Preferences (the developer's settings; agents never set them)
   pref set [--workspace W | --initiative I | --repo PATH] <key> <value>
@@ -1061,7 +1092,11 @@ export const LANES: Record<string, LaneEntry> = {
   shadow: DEV,
   // A docs task's readers and the developer's read of it are the developer's; show reads one task.
   docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
+  // delegate handoff is a delegate's own, as is the rest of its record: instruction and worknote. delegateSelf lets an agent
+  // that holds a delegation run them for itself in its workspace; any other session is refused, the lists included.
   delegate: DEV,
+  instruction: DEV,
+  worknote: DEV,
   // The delegated items, as attention --delegated lists them; taking one back is the developer's.
   delegated: { subs: { take: DEV }, other: READ },
   note: DEV,
@@ -1396,8 +1431,51 @@ function withoutAs(argv: string[]): { rest: string[]; as: string[] } {
   return { rest, as };
 }
 
-/** Commands only a delegate runs: the developer has nothing to name with them. */
-const DELEGATE_ONLY = ['note', 'say', 'typing'];
+/** Commands only a delegate runs, by their words: the developer has nothing to name with them. */
+const DELEGATE_ONLY: Record<string, string> = {
+  note: 'note is how a delegate reports on work you delegated to it',
+  say: 'say is how a delegate reports on work you delegated to it',
+  typing: 'typing is how a delegate reports on work you delegated to it',
+  'worknote add': 'worknote add is how a delegate keeps its working notes',
+  'worknote change': 'worknote change is how a delegate keeps its working notes',
+  'worknote done': 'worknote done is how a delegate keeps its working notes',
+  'instruction use': "a use is the delegate's to record",
+};
+
+/** The DELEGATE_ONLY entry the arguments name, if any. */
+function delegateOnly(argv: string[]): string | null {
+  return DELEGATE_ONLY[`${argv[0]} ${argv[1]}`] ?? DELEGATE_ONLY[argv[0]!] ?? null;
+}
+
+/**
+ * The commands of a delegate's own record (src/standing.ts): its standing
+ * instructions, working notes, and handoff. No delegation kind covers them;
+ * delegateSelf lets an agent run them for itself, in a workspace where it
+ * holds a delegation.
+ */
+function isSelfCommand(argv: string[]): boolean {
+  return argv[0] === 'instruction' || argv[0] === 'worknote' || (argv[0] === 'delegate' && argv[1] === 'handoff');
+}
+
+/** The delegate running a command of its own record, once the gate has allowed it; null for the developer. */
+let self: Self | null = null;
+
+/**
+ * Whether agent may run a command of its own record, and in which workspace:
+ * the one named with --workspace, or the only one where it holds a
+ * delegation. A launched session passes its own workspace, and reaches no other.
+ */
+function delegateSelf(db: DB, argv: string[], agent: string, client?: string): Self | { refuse: string } {
+  const words = commandWords(argv);
+  const named = flagValues(argv, 'workspace');
+  if (named.length > 1) return { refuse: `${words}: name one workspace` };
+  if (client !== undefined) {
+    if (named.length && named[0] !== client) return { refuse: `${words}: this session works in workspace ${client}, and reaches no other; leave out --workspace` };
+    return { agent, client };
+  }
+  const r = delegateWorkspace(db, agent, named[0]);
+  return 'refuse' in r ? { refuse: `${words}: ${r.refuse}` } : { agent, client: r.client };
+}
 
 /** From the developer's shell: a developer action with --as runs only under a delegation that covers it. */
 function delegateGate(argv: string[]): string[] {
@@ -1405,11 +1483,18 @@ function delegateGate(argv: string[]): string[] {
   if (!found || found.spec.lane !== 'developer') return argv;
   const { rest, as } = withoutAs(argv);
   if (!as.length) {
-    if (DELEGATE_ONLY.includes(argv[0]!)) die(`${argv[0]} is how a delegate reports on work you delegated to it: run it with --as <agent>`);
+    const only = delegateOnly(argv);
+    if (only) die(`${only}: run it with --as <agent>`);
     return argv;
   }
   if (as.length > 1 || !as[0]) die('--as names one agent');
   const db = openOwn();
+  if (isSelfCommand(rest)) {
+    const s = delegateSelf(db, rest, as[0]);
+    if ('refuse' in s) die(s.refuse);
+    self = s;
+    return rest;
+  }
   const r = checkDelegated(ctx(db), rest, as[0]);
   if ('refuse' in r) die(r.refuse);
   acting = r;
@@ -1438,10 +1523,268 @@ function agentDelegateGate(caller: Agent, argv: string[], shown: string): string
     refuseAgent(caller, argv, 'developer', `${shown}: this session acts only as ${part.agent_name}, its own agent name`);
   }
   if (!one(db, 'SELECT 1 FROM delegations WHERE agent = ? AND client = ?', part.agent_name, who.client)) refuseAgent(caller, argv, 'developer', plain);
+  if (isSelfCommand(rest)) {
+    const s = delegateSelf(db, rest, part.agent_name, who.client);
+    if ('refuse' in s) refuseAgent(caller, argv, 'developer', s.refuse);
+    self = s;
+    return rest;
+  }
   const r = checkDelegated(ctx(db), rest, part.agent_name, who.client);
   if ('refuse' in r) refuseAgent(caller, argv, 'developer', `${r.refuse}. Anything else: raise it with callboard ask --task ${caller.task} "<what you need and why>"`);
   acting = r;
   return rest;
+}
+
+// ---------------------------------------------------------------- a delegate's own record
+//
+// Standing instructions, working notes, and the handoff (src/standing.ts).
+// The developer runs these for any delegate; a delegate, for itself, once
+// delegateSelf has set self.
+
+const BECAUSE = "--because is required: quote the developer's words that gave you this instruction";
+
+/** Today, as the developer's calendar reads it: YYYY-MM-DD. */
+function today(): string {
+  const d = new Date(nowMs());
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** An instruction's end from --until or --tasks: an expiry ahead, or tasks of its workspace. */
+/** An instruction's end from --until or --tasks; `empty` says what to do instead of a --tasks list that names no task. */
+function endOf(db: DB, client: string, until: string | undefined, tasks: string | undefined, empty: string): { endsAt: string | null; tasks: string[] } {
+  if (until !== undefined && tasks !== undefined) die('give --until or --tasks, not both');
+  if (until !== undefined) {
+    const at = parseUntil(until, nowMs());
+    if (!at) die(UNTIL_USAGE);
+    return { endsAt: at, tasks: [] };
+  }
+  const ids = (tasks ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  // An explicit list with no ID (", ", or an empty shell expansion) would take the limit away: refused, never read as no limit.
+  if (tasks !== undefined && !ids.length) die(`--tasks names no task; ${empty}`);
+  for (const id of ids) if (!taskIn(db, client, id)) die(`no task ${id} in workspace ${client}`);
+  return { endsAt: null, tasks: [...new Set(ids)] };
+}
+
+/** The instruction a ref names: for a delegate, one of its own in its workspace. */
+function ownStanding(db: DB, ref: string | undefined, usage: string) {
+  const id = ref === undefined ? null : parseRef(ref, 'G');
+  if (id === null) die(`usage: ${usage}`);
+  const s = standingOf(db, id);
+  if (self) {
+    if (!s || s.client !== self.client) die(`no instruction G${id} of ${self.agent}'s in workspace ${self.client}`);
+    if (s.agent !== self.agent) die(`G${id} is ${s.agent}'s instruction, not ${self.agent}'s`);
+  } else if (!s) die(`no instruction G${id}`);
+  return s;
+}
+
+function instructionCmd(db: DB, rest: string[], say: (s: string) => void): void {
+  const [sub, ...more] = rest;
+  const mine = self;
+  const by = mine?.agent ?? 'developer';
+  if (sub === 'list') {
+    const a = args(more, { workspace: { type: 'string' }, agent: { type: 'string' }, all: { type: 'boolean' }, log: { type: 'boolean' } });
+    if (!mine && a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+    const clients = mine ? [mine.client] : a.values.workspace !== undefined ? [a.values.workspace] : null;
+    say(standingText(db, { clients, agent: a.values.agent, all: a.values.all, log: a.values.log }));
+    return;
+  }
+  if (sub === 'add') {
+    const a = args(more, {
+      kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, on: { type: 'string' }, until: { type: 'string' }, tasks: { type: 'string' },
+      agent: { type: 'string' }, workspace: { type: 'string' },
+    });
+    const usage = 'instruction add --kind grant|rule|preference|setup --topic "<a line>" "<text>" [--because "<the developer\'s words>"] [--on YYYY-MM-DD] [--until <time> | --tasks a,b]';
+    const kind = a.values.kind;
+    if (kind === undefined || !isStandingKind(kind)) die(`--kind is grant, rule, preference, or setup${kind === undefined ? '' : `, not "${kind}"`}. ${usage}`);
+    let client: string;
+    let agent: string;
+    if (mine) {
+      if (a.values.agent !== undefined && a.values.agent !== mine.agent) die(`--agent: a delegate records instructions only for itself, ${mine.agent}`);
+      if (a.values.because === undefined) die(BECAUSE);
+      ({ agent, client } = mine);
+    } else {
+      if (a.values.agent === undefined) die('instruction add needs --agent <delegate>: the delegate the instruction is for');
+      agent = a.values.agent;
+      const r = delegateWorkspace(db, agent, a.values.workspace);
+      if ('refuse' in r) die(r.refuse);
+      client = r.client;
+    }
+    const on = a.values.on ?? today();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(on)) die('--on takes the day the developer said it: YYYY-MM-DD');
+    const topic = (a.values.topic ?? '').trim();
+    const text = a.positionals.join(' ').trim();
+    const source = (a.values.because ?? 'set by the developer').trim();
+    const problem = standingProblem({ topic: a.values.topic ?? '', text, source });
+    if (problem) die(`instruction add: ${problem}. ${usage}`);
+    const end = endOf(db, client, a.values.until, a.values.tasks, 'name one or more (--tasks demo.1,demo.2), or leave --tasks out');
+    const s = addStanding(db, client, agent, { kind, topic, text, source, sourceOn: on, endsAt: end.endsAt, tasks: end.tasks }, by);
+    say(`G${s.id} recorded for ${agent} in workspace ${client}: [${s.kind}] ${s.topic}. Each change is logged; ${mine ? 'the developer sees it and can end it' : `${agent} reads it in its handoff`}: callboard instruction list --agent ${agent}`);
+    return;
+  }
+  if (sub === 'change') {
+    const a = args(more, {
+      kind: { type: 'string' }, topic: { type: 'string' }, text: { type: 'string' }, because: { type: 'string' }, on: { type: 'string' },
+      until: { type: 'string' }, tasks: { type: 'string' }, 'no-end': { type: 'boolean' }, workspace: { type: 'string' },
+    });
+    const s = ownStanding(db, a.positionals[0], 'instruction change G<n> [--kind K] [--topic T] [--text "<text>"] [--until <time> | --tasks a,b | --no-end] [--because "<the developer\'s words>"]');
+    if (mine && a.values.because === undefined) die(BECAUSE);
+    if (s.ended_at) die(`G${s.id} has ended; add a new instruction instead`);
+    const kind = a.values.kind;
+    if (kind !== undefined && !isStandingKind(kind)) die(`--kind is grant, rule, preference, or setup, not "${kind}"`);
+    const because = (a.values.because ?? 'changed by the developer').trim();
+    const problem = standingProblem({ topic: a.values.topic, text: a.values.text, source: a.values.because === undefined ? undefined : because });
+    if (problem) die(`instruction change: ${problem}`);
+    if (a.values.on !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(a.values.on)) die('--on takes the day the developer said it: YYYY-MM-DD');
+    const ending = a.values.until !== undefined || a.values.tasks !== undefined || !!a.values['no-end'];
+    if (a.values['no-end'] && (a.values.until !== undefined || a.values.tasks !== undefined)) die('--no-end takes the end away: leave out --until and --tasks');
+    const end = ending ? endOf(db, s.client, a.values.until, a.values.tasks, 'to end its limit to tasks, use --no-end') : { endsAt: null, tasks: [] };
+    const changed = changeStanding(db, s, {
+      kind, topic: a.values.topic?.trim(), text: a.values.text?.trim(), sourceOn: a.values.on ?? today(), end: ending, endsAt: end.endsAt, tasks: end.tasks,
+    }, by, because, a.values.because !== undefined);
+    say(changed.length ? `G${s.id} changed: ${changed.join(', ')}` : `G${s.id}: nothing changed`);
+    return;
+  }
+  if (sub === 'end') {
+    const a = args(more, { because: { type: 'string' }, workspace: { type: 'string' } });
+    const s = ownStanding(db, a.positionals[0], 'instruction end G<n> [--because "<why>"]');
+    if (mine && a.values.because === undefined) die(BECAUSE);
+    // A blank quote is refused as add and change refuse it, before anything ends or is logged.
+    const problem = a.values.because === undefined ? null : standingProblem({ source: a.values.because });
+    if (problem) die(`instruction end: ${problem}`);
+    if (s.ended_at) die(`G${s.id} has already ended`);
+    endStanding(db, s, by, (a.values.because ?? 'ended by the developer').trim());
+    say(`G${s.id} ended${mine ? '' : `; ${s.agent}'s next handoff says to stop following it`}`);
+    return;
+  }
+  if (sub === 'use') {
+    // delegateGate refused it without --as: a use is the delegate's.
+    const a = args(more, { task: { type: 'string' }, note: { type: 'string' }, workspace: { type: 'string' } });
+    const s = ownStanding(db, a.positionals[0], 'instruction use G<n> [--task T] [--note "<what you did>"]');
+    const state = stateOf(db, s);
+    if (state !== 'in force') die(`G${s.id} is not in force (${state}); nothing recorded`);
+    const task = a.values.task;
+    if (task !== undefined && !taskIn(db, s.client, task)) die(`no task ${task} in workspace ${s.client}`);
+    const only = tasksOf(s);
+    if (only.length && task === undefined) die(`G${s.id} is for ${only.join(', ')} only: name the task with --task`);
+    if (only.length && !only.includes(task!)) die(`G${s.id} is for ${only.join(', ')} only`);
+    const note = a.values.note?.trim() || null;
+    if (note && note.length > LIMITS.use) die(`the note is ${note.length} characters; the limit is ${LIMITS.use}`);
+    const n = useStanding(db, s, mine!.agent, task ?? null, note);
+    say(`G${s.id} used${task ? ` on ${task}` : ''} (${n} use${n === 1 ? '' : 's'})`);
+    return;
+  }
+  die('usage: instruction add|change|end|use|list ... (callboard help instruction)');
+}
+
+function worknoteCmd(db: DB, rest: string[], say: (s: string) => void): void {
+  const [sub, ...more] = rest;
+  const mine = self;
+  if (sub === 'list') {
+    const a = args(more, { workspace: { type: 'string' }, agent: { type: 'string' }, all: { type: 'boolean' } });
+    if (mine) {
+      if (a.values.agent !== undefined && a.values.agent !== mine.agent) die(`worknote list: a delegate reads its own notes; the developer reads ${a.values.agent}'s`);
+      say(worknoteText(db, { clients: [mine.client], agent: mine.agent, all: a.values.all }));
+      return;
+    }
+    if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+    say(worknoteText(db, { clients: a.values.workspace !== undefined ? [a.values.workspace] : null, agent: a.values.agent, all: a.values.all }));
+    return;
+  }
+  // delegateGate refused the rest without --as: they are the delegate's.
+  const me = mine!;
+  const own = (ref: string | undefined, usage: string) => {
+    const id = ref === undefined ? null : parseRef(ref, 'F');
+    if (id === null) die(`usage: ${usage}`);
+    const n = worknoteOf(db, id);
+    if (!n || n.client !== me.client || n.agent !== me.agent) die(`no working note F${id} of ${me.agent}'s in workspace ${me.client}`);
+    return n;
+  };
+  const checked = (text: string) => {
+    if (!text) die('the note is empty');
+    if (text.length > LIMITS.worknote) die(`the note is ${text.length} characters; the limit is ${LIMITS.worknote}`);
+    return text;
+  };
+  if (sub === 'add') {
+    const a = args(more, { kind: { type: 'string' }, task: { type: 'string' }, workspace: { type: 'string' } });
+    const kind = a.values.kind ?? 'note';
+    if (!isWorknoteKind(kind)) die(`--kind is waiting, promise, check, or note, not "${kind}"`);
+    const task = a.values.task;
+    if (task !== undefined && !taskIn(db, me.client, task)) die(`no task ${task} in workspace ${me.client}`);
+    const id = addWorknote(db, me, kind, task ?? null, checked(a.positionals.join(' ').trim()));
+    say(`F${id} recorded for ${me.agent} in workspace ${me.client}; mark it done with: callboard worknote done F${id} --as ${me.agent}`);
+    return;
+  }
+  if (sub === 'change') {
+    const a = args(more, { workspace: { type: 'string' } });
+    const n = own(a.positionals[0], 'worknote change F<n> "<text>"');
+    changeWorknote(db, n.id, checked(a.positionals.slice(1).join(' ').trim()));
+    say(`F${n.id} changed`);
+    return;
+  }
+  if (sub === 'done') {
+    const a = args(more, { note: { type: 'string' }, workspace: { type: 'string' } });
+    const n = own(a.positionals[0], 'worknote done F<n> [--note "<how it ended>"]');
+    if (n.done_at) die(`F${n.id} is done already`);
+    doneWorknote(db, n.id, a.values.note?.trim() || null);
+    say(`F${n.id} done`);
+    return;
+  }
+  die('usage: worknote add|change|done|list ... (callboard help worknote)');
+}
+
+function delegateHandoff(c: Ctx, argv: string[], say: (s: string) => void): void {
+  const a = args(argv, { peek: { type: 'boolean' }, workspace: { type: 'string' } });
+  const named = a.positionals[0];
+  if (self) {
+    if (named !== undefined && named !== self.agent) die(`delegate handoff: a delegate reads its own handoff; the developer reads ${named}'s`);
+    process.stdout.write(delegateHandoffText(c, self.client, self.agent, !a.values.peek));
+    return;
+  }
+  if (named === undefined) die('delegate handoff names the delegate: callboard delegate handoff <agent> [--workspace W]');
+  const r = delegateWorkspace(c.db, named, a.values.workspace);
+  if ('refuse' in r) die(r.refuse);
+  // The developer's read: what the delegate would resume from, never recorded as its handoff.
+  process.stdout.write(delegateHandoffText(c, r.client, named, false));
+  void say;
+}
+
+/** A file a question carries, read as it is now: readable, not empty, and within DOC_LIMIT. */
+function readAsked(file: string): { path: string; text: string } {
+  const path = resolve(file);
+  let body: string;
+  try {
+    body = readFileSync(path, 'utf8');
+  } catch (e) {
+    die(`cannot read ${file}: ${(e as Error).message}`);
+  }
+  if (!body.trim()) die(`${file} is empty`);
+  if (Buffer.byteLength(body) > DOC_LIMIT) die(`${file} is ${Buffer.byteLength(body)} bytes; the limit is ${DOC_LIMIT}`);
+  return { path, text: body };
+}
+
+/**
+ * callboard ask --as A without --task: a delegate's question to the
+ * developer that names no task, such as a draft brief to add or a choice
+ * between designs. From the developer's shell only: a session Callboard
+ * launched asks on its own task. Checked here, read now, and recorded by
+ * the next pass, like every question.
+ */
+function askAsDelegateCli(v: { as?: string; kind?: string; file?: string[]; title?: string; workspace?: string }, text: string): void {
+  if (!v.as) die('ask needs --task, or --as <agent> for a delegate\'s question that names no task');
+  if (resolveCaller().kind === 'agent') die('ask needs --task: a session Callboard launched asks on its own task');
+  if (v.kind !== undefined) die(`--kind ${v.kind} needs --task: a PR body is a task's`);
+  if (v.title !== undefined) die('--title goes with --kind pr-body, which needs --task');
+  if (!text) die(`usage: ask --as ${v.as} [--workspace W] [--file <path>]... "<question>"`);
+  const db = openOwn();
+  const r = delegateWorkspace(db, v.as, v.workspace);
+  db.close();
+  if ('refuse' in r) die(`ask: ${r.refuse}`);
+  const files = v.file ?? [];
+  if (files.length > QUESTION_FILES) die(`a question carries at most ${QUESTION_FILES} files`);
+  const docs = files.map(readAsked);
+  writeSpool('ask', { task: null, workspace: r.client, text, as: v.as, files: docs });
+  process.stdout.write(`question queued for the developer in workspace ${r.client}. ${docs.length ? `Callboard keeps a copy of ${docs.map((d) => d.path).join(', ')} as ${docs.length === 1 ? 'it is' : 'they are'} now. ` : ''}` +
+    `Attention lists it for the developer, who answers it there or in this conversation. Read the answer in: ${handoffCommand(v.as, r.client)}\n`);
 }
 
 /** The kinds a --what list names. */
@@ -2227,6 +2570,7 @@ export function renamedArgs(argv: string[]): { argv: string[]; note: string | nu
 export function main(argv: string[], given: CliIo = {}): void {
   io = given;
   acting = null;
+  self = null;
   const renamed = renamedArgs(argv);
   if (renamed.note) process.stderr.write(`callboard: ${renamed.note}\n`);
   argv = laneGate(renamed.argv);
@@ -2307,31 +2651,24 @@ export function main(argv: string[], given: CliIo = {}): void {
     return;
   }
   if (cmd === 'ask') {
-    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string', multiple: true }, title: { type: 'string' }, workspace: { type: 'string' } });
     const text = a.positionals.join(' ').trim();
-    if (!a.values.task || !text) die('ask needs --task and the question text');
+    if (!a.values.task) return askAsDelegateCli(a.values, text);
+    if (a.values.workspace !== undefined) die('--workspace goes with a delegate\'s question that names no task: a task names its own workspace');
+    if (!text) die('ask needs --task and the question text');
+    if ((a.values.file ?? []).length > 1) die('--file names one file: the PR body');
+    const file = a.values.file?.[0];
     const kind = a.values.kind;
     if (kind !== undefined && !isQuestionKind(kind)) die(`--kind is ${QUESTION_KINDS.join(' or ')}, not "${kind}"; leave it out for a plain question`);
-    if (kind && !a.values.file) die(`--kind ${kind} needs --file <path>: the file the developer reviews`);
-    if (a.values.file && !kind) die('--file goes with --kind pr-body');
+    if (kind && !file) die(`--kind ${kind} needs --file <path>: the file the developer reviews`);
+    if (file && !kind) die('--file goes with --kind pr-body; a delegate\'s question that names no task (ask --as A, without --task) carries files too');
     const title = a.values.title?.replace(/\s+/g, ' ').trim();
     if (a.values.title !== undefined && !kind) die('--title goes with --kind pr-body: the title of the PR the body is for');
     if (kind === 'pr-body' && !title) die('--kind pr-body needs --title "<the PR title>": the developer approves the title with the body, and Callboard opens the PR with both');
     if (title && title.length > 256) die(`the title is ${title.length} characters; GitHub takes at most 256`);
     let doc: { path: string; text: string } | null = null;
-    if (a.values.file) {
-      // Read now: the developer reviews the file as it is when the question is raised.
-      const path = resolve(a.values.file);
-      let body: string;
-      try {
-        body = readFileSync(path, 'utf8');
-      } catch (e) {
-        die(`cannot read ${a.values.file}: ${(e as Error).message}`);
-      }
-      if (!body.trim()) die(`${a.values.file} is empty`);
-      if (Buffer.byteLength(body) > DOC_LIMIT) die(`${a.values.file} is ${Buffer.byteLength(body)} bytes; the limit is ${DOC_LIMIT}`);
-      doc = { path, text: body };
-    }
+    // Read now: the developer reviews the file as it is when the question is raised.
+    if (file) doc = readAsked(file);
     writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc, title } : {}) });
     process.stdout.write(`question queued for the developer on ${a.values.task}. ${doc ? `Callboard keeps a copy of ${doc.path} as it is now; later edits to the file do not reach the developer. ` : ''}Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
     return;
@@ -3325,7 +3662,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (cmd === 'answer' && qn.kind === 'no-pr') {
         // The decision stands for one converged round with no commits and no PR: anything since retires it, unanswered.
-        const t = q.task(db, qn.task_id)!;
+        const t = q.task(db, questionTask(qn))!;
         let converged = null;
         try {
           converged = taskSnapshot(c, t).converged;
@@ -3341,7 +3678,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       if (cmd === 'answer' && qn.kind === 'pr-body' && (doc?.approve || (!doc && approves(text)))) {
         // What would be published: the title and the body approved, checked for private names before the approval is recorded.
-        const t = q.task(db, qn.task_id)!;
+        const t = q.task(db, questionTask(qn))!;
         const mine = doc?.body ?? null;
         // A PR already open gets the body where it is; otherwise the PR opens in origin's repository.
         const open = q.pr(db, t.id);
@@ -3380,7 +3717,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         }
         // A branch with no commits: 'close it' closes the task with no PR, now; anything else sends it back to its author.
         if (qn.kind === 'no-pr' && closesWithNoPr(text)) {
-          const t = q.task(db, qn.task_id)!;
+          const t = q.task(db, questionTask(qn))!;
           const reason = `no PR: ${t.branch} has no commits beyond ${t.base}`;
           freshenSessions(c);
           const refused = closeRefusals(c, t, {});
@@ -3391,11 +3728,14 @@ export function main(argv: string[], given: CliIo = {}): void {
           for (const l of closeTask(c, t, { reason }).lines) say(l);
           return;
         }
-        say(`Q${id} answered; Callboard delivers it to the asker when that session is idle`);
+        // A delegate's question that names no task reaches no session: the delegate reads the answer in its handoff.
+        say(qn.task_id === null && qn.raised_by
+          ? `Q${id} answered; ${qn.raised_by} reads it in ${handoffCommand(qn.raised_by, qn.client ?? '')}`
+          : `Q${id} answered; Callboard delivers it to the asker when that session is idle`);
       } else {
         run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", note ?? TERMINAL_PLACEHOLDER, now(), id);
         logEvent(db, 'answer', `Q${id} marked answered in the terminal`, { task: qn.task_id });
-        say(`Q${id} marked answered; the exchange resumes`);
+        say(qn.task_id === null ? `Q${id} marked answered` : `Q${id} marked answered; the exchange resumes`);
       }
       return;
     }
@@ -4045,8 +4385,18 @@ export function main(argv: string[], given: CliIo = {}): void {
         const a = args(rest.slice(1), { workspace: { type: 'string' } });
         if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
         say(delegationsText(db, a.values.workspace));
+        // Each delegate's standing instructions in force, counted: instruction list shows them.
+        const pairs = all<{ client: string; agent: string }>(db, 'SELECT DISTINCT client, agent FROM delegations ORDER BY agent, client')
+          .filter((d) => a.values.workspace === undefined || d.client === a.values.workspace);
+        for (const d of pairs) {
+          const n = inForceCount(db, d.client, d.agent);
+          if (!n) continue;
+          const several = delegateWorkspaces(db, d.agent).length > 1;
+          say(`${d.agent}${several ? ` in workspace ${d.client}` : ''}: ${n} standing instruction${n === 1 ? '' : 's'} in force (callboard instruction list --agent ${d.agent}${several ? ` --workspace ${d.client}` : ''})`);
+        }
         return;
       }
+      if (sub === 'handoff') return delegateHandoff(c, rest.slice(1), say);
       if (sub !== 'add' && sub !== 'rm') die('usage: delegate add <agent> --what <kind>[,<kind>...] (--workspace W | --initiative I | --repo PATH) | delegate rm <agent> [--what ...] [scope] | delegate list [--workspace W]');
       if (!agent || agent.startsWith('-')) die(`delegate ${sub} needs the agent's name, for example claude-lead`);
       const a = args(rest.slice(2), { what: { type: 'string' }, workspace: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' } });
@@ -4067,6 +4417,10 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       return;
     }
+    case 'instruction':
+      return instructionCmd(db, rest, say);
+    case 'worknote':
+      return worknoteCmd(db, rest, say);
     case 'note': {
       // checkDelegated has confirmed the task and the delegation.
       const task = rest[0]!;

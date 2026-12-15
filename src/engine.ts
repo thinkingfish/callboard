@@ -25,6 +25,7 @@ import { proposeDerivation } from './derive.ts';
 import { startWaiting } from './launch.ts';
 import { recordPass, releaseScratch, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
+import { askAsDelegate } from './standing.ts';
 import { IDEA_NOTE_LIMIT, proposeIdea } from './ideas.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { latestConverged } from './core/codediff.ts';
@@ -135,6 +136,10 @@ function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind:
   const workspaceOfTask = (id: string) => one<{ client: string }>(c.db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
   const other = (what: string) => new Error(`a ${kind} signal from workspace ${client}'s lane names ${what}, which is not workspace ${client}'s; a lane sends signals only for its own workspace`);
   const task = d['task'];
+  // A delegate's question that names no task is the developer's shell's alone (askAsDelegateCli): a lane names none.
+  if (kind === 'ask' && (typeof task !== 'string' || !task)) {
+    throw new Error(`an ask that names no task came from workspace ${client}'s lane; only the developer's shell asks a question that names no task`);
+  }
   if (typeof task === 'string' && task) {
     const owner = workspaceOfTask(task);
     if (owner !== undefined && owner !== client) throw other(`task ${task}`);
@@ -651,6 +656,15 @@ export function reportSummary(text: string, max = 200): string {
 }
 
 function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
+  // A delegate's question that names no task: its workspace instead (callboard ask --as A).
+  if (d['task'] == null && typeof d['workspace'] === 'string') {
+    const files = Array.isArray(d['files']) ? (d['files'] as { path?: unknown; text?: unknown }[]) : [];
+    if (files.some((f) => typeof f.path !== 'string' || typeof f.text !== 'string')) throw new Error('a question\'s file needs its path and text');
+    if (files.some((f) => Buffer.byteLength(f.text as string) > DOC_LIMIT)) throw new Error(`a question's file is larger than ${DOC_LIMIT} bytes`);
+    const id = askAsDelegate(c.db, d['workspace'], String(d['as'] ?? ''), String(d['text'] ?? ''), files as { path: string; text: string }[], String(d['at'] ?? now()));
+    c.out(`question Q${id} opened in workspace ${d['workspace']}`);
+    return;
+  }
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`question names unknown task "${d['task']}"`);
   refuseClosed(task, 'question');

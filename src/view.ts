@@ -33,6 +33,7 @@ import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
 import { writerItems } from './writer.ts';
+import { openDelegateQuestions, questionFiles } from './standing.ts';
 import { scheduleItems, taskScheduleLines } from './schedule.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
 import { DEFERRED, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
@@ -907,6 +908,17 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   }
   // The writer's questions to you, inputs it could not decide, and one it has worked on too long.
   items.push(...writerItems(c, client));
+  // A delegate's questions that name no task: its workspace's, answered as a task's question is.
+  for (const qn of openDelegateQuestions(c.db, client)) {
+    const agent = qn.raised_by ?? 'a delegate';
+    const files = questionFiles(c.db, qn.id).map((f) => f.path);
+    const from = `Q${qn.id} from ${agent}, delegate in ${qn.client}`;
+    items.push({
+      key: `decision:Q${qn.id}`, kind: 'decision', initiative: `Delegate ${agent} of ${qn.client}`, task: '-', at: qn.created_at, participant: null,
+      text: `${from}: ${qn.text}${files.length ? ` (attached: ${files.join(', ')})` : ''}`, brief: `${from}; the question is in callboard attention`,
+      action: `callboard answer Q${qn.id} "<answer>", or reply in ${agent}'s conversation, then: callboard answered Q${qn.id}`,
+    });
+  }
   // Schedules: a run that could not be queued, due times skipped in a row, an auto-merge run's PR that needs you.
   items.push(...scheduleItems(c, client));
   // Every advisor session of a workspace is busy and work waits for one: said at once, so you can free one or allow more.

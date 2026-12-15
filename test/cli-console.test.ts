@@ -435,6 +435,63 @@ test('delegated items reach the page with their notes, and take takes one back, 
   assert.equal(rows(e, 'SELECT 1 FROM take_backs').length, 1);
 });
 
+test("a delegate's question that names no task is answered from its workspace's console, and its standing instructions show beside its items, only within --workspace", async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'hold', 'demo.1');
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--workspace', 'acme');
+  e.cb('delegate', 'add', 'hush-lead', '--what', 'converged', '--workspace', 'globex');
+  const brief = join(e.dir, 'brief.md');
+  writeFileSync(brief, '# Draft brief\n\nAdd the thing.\n');
+  e.cb('ask', 'Add the draft brief?', '--file', brief, '--as', 'claude-lead');
+  e.cb('ask', 'HUSH-QUESTION?', '--as', 'hush-lead');
+  e.cb('ask', 'Which design?', '--as', 'claude-lead');
+  e.cb('instruction', 'add', '--agent', 'claude-lead', '--kind', 'grant', '--topic', 'Merging', 'Merge once CI passes.', '--because', 'merge when green', '--on', '2026-12-04');
+  e.cb('instruction', 'add', '--agent', 'hush-lead', '--kind', 'rule', '--topic', 'HUSH-TOPIC', 'HUSH-TEXT');
+  e.cb('instruction', 'use', 'G1', '--as', 'claude-lead');
+  e.cb('worknote', 'add', 'Follow the nightly run', '--as', 'claude-lead');
+  tick(e);
+
+  // Another workspace's console refuses each, as one that does not exist.
+  const other = await startConsole(e, 'console', '--workspace', 'globex');
+  assert.equal((await action(other, 'answer', ['Q1', 'yes'])).error, 'no question Q1 for workspace globex');
+  assert.equal((await action(other, 'answered', ['Q1'])).error, 'no question Q1 for workspace globex');
+  assert.equal((await action(other, 'instruction', ['end', 'G1'])).error, 'no instruction G1 for workspace globex');
+  assert.equal((await action(other, 'instruction', ['end', 'G99'])).error, 'no instruction G99 for workspace globex');
+
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
+  type Pane = { agent: string; client: string; instructions: { ref: string; kind: string; topic: string; source: string; sourceOn: string; uses: string }[]; ended: number; openNotes: number; handoff: string };
+  const b = JSON.parse((await http(c, 'GET', '/api/board')).body) as {
+    standing: Pane[];
+    attention: { key: string; initiative: string; question: { text: string; delegate: string | null; files: { source: string; path: string; text: string }[] } | null }[];
+  };
+  assert.doesNotMatch(JSON.stringify(b), /HUSH-|hush-lead/);
+  assert.deepEqual(b.standing.map((p) => [p.agent, p.client, p.instructions.map((i) => `${i.ref} ${i.kind} ${i.topic} "${i.source}" ${i.sourceOn}: ${i.uses}`), p.ended, p.openNotes, p.handoff]),
+    [['claude-lead', 'acme', [`G1 grant Merging "merge when green" 2026-12-04: used once, last ${new Date().toISOString().slice(0, 10)}`], 0, 1, 'callboard delegate handoff claude-lead']]);
+  const item = b.attention.find((i) => i.key === 'decision:Q1')!;
+  assert.equal(item.initiative, 'Delegate claude-lead of acme');
+  assert.equal(item.question!.delegate, 'claude-lead');
+  assert.deepEqual(item.question!.files.map((f) => [f.source, f.text]), [[brief, '# Draft brief\n\nAdd the thing.\n']]);
+
+  let r = await action(c, 'answer', ['Q1', 'Yes, add it.']);
+  assert.ok(r.ok, r.error ?? r.output);
+  assert.match(r.output!, /Q1 answered; claude-lead reads it in callboard delegate handoff --as claude-lead --workspace acme/);
+  r = await action(c, 'instruction', ['end', 'G1', 'that', 'was', 'for', 'December']);
+  assert.ok(r.ok, r.error ?? r.output);
+  assert.deepEqual(rows<{ by: string; because: string }>(e, "SELECT by, because FROM standing_log WHERE action = 'end'").map((x) => ({ ...x })), [{ by: 'developer', because: 'that was for December' }]);
+  // The approval dialog's diff is a PR body's: a question with no task has none.
+  const diff = await http(c, 'GET', '/api/diff?question=3');
+  assert.equal(diff.status, 404);
+  assert.match(diff.body, /Q3 carries no PR body/);
+
+  // The developer's console reaches every workspace's.
+  const all = await startConsole(e, 'console');
+  r = await action(all, 'answered', ['Q3']);
+  assert.ok(r.ok, r.error ?? r.output);
+  assert.deepEqual(rows<{ id: number; status: string }>(e, 'SELECT id, status FROM questions ORDER BY id').map((x) => [x.id, x.status]), [[1, 'answered'], [2, 'open'], [3, 'answered']]);
+});
+
 test('with delivery off, attention shows the relay and its commands; the shadow view and its marks are gone', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme');

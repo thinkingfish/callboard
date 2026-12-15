@@ -184,9 +184,22 @@ export interface HandoffRow {
   receipt: string | null;
 }
 
+/**
+ * The task of a question that must have one: a pr-body or no-pr question,
+ * which only a task's session or Callboard raises. A question a delegate
+ * asked without a task never reaches these paths; if one does, it fails here.
+ */
+export function questionTask(qn: Pick<QuestionRow, 'id' | 'task_id'>): string {
+  if (qn.task_id === null) throw new Error(`Q${qn.id} names no task: a delegate asked it in its workspace`);
+  return qn.task_id;
+}
+
 export interface QuestionRow {
   id: number;
-  task_id: string;
+  /** null for a question a delegate asked without a task (callboard ask --as A): client names its workspace. */
+  task_id: string | null;
+  /** The workspace of a question that names no task; null for a task's. */
+  client: string | null;
   raised_by: string | null;
   text: string;
   status: string;

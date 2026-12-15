@@ -24,6 +24,8 @@ import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { delegatedSummary, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
+import { type StandingPane, questionFiles, standingPanes } from './standing.ts';
+import { handoffCommand } from './core/standing.ts';
 import { nowIso, nowMs } from './clock.ts';
 import { type Procs, backgroundText, idleBackground, lazyProcs } from './background.ts';
 import { type AgentsView, agentsView } from './agents.ts';
@@ -262,6 +264,12 @@ export interface QuestionView {
   doc: { path: string; source: string | null; text: string } | null;
   /** How to reach the asker's session in a terminal (attachOf). */
   attach: AttachView;
+  /** The delegate that asked a question naming no task (callboard ask --as A); null for a task's question. */
+  delegate: string | null;
+  /** Where that delegate reads the answer: its handoff command, with its workspace. */
+  handoff: string | null;
+  /** The files a delegate's question carries: Callboard's copy of each, as it was when asked. */
+  files: { source: string; path: string; text: string }[];
 }
 
 /**
@@ -469,6 +477,8 @@ export interface Board {
   delegatedSummary: string | null;
   /** Sessions idle on their turn that wait on work they started, still making progress: attention shows them dimmed, last, and the delegated view those of delegated tasks. */
   waiting: WaitingView[];
+  /** Each delegate of the workspaces in view, with its standing instructions in force: the delegated view's panes beside its items. */
+  standing: StandingPane[];
   /** The status bar's machine line, and the watcher's state when it has stopped. */
   health: { resources: { text: string; tone: Tone }; watcher: string | null };
   /** What the new-task form offers: every template, and the workspaces in view with their profile bindings. */
@@ -765,10 +775,20 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   const qn = m ? one<QuestionRow>(c.db, 'SELECT * FROM questions WHERE id = ?', Number(m[1])) : undefined;
   if (!qn) return null;
   const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
+  // A delegate's question that names no task: no session of Callboard's asked it, so there is none to attach to.
+  if (qn.task_id === null) {
+    const agent = qn.raised_by ?? 'the delegate';
+    return {
+      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: null, doc: null, delegate: qn.raised_by,
+      handoff: qn.raised_by ? handoffCommand(qn.raised_by, qn.client ?? '') : null,
+      files: questionFiles(c.db, qn.id).map((f) => ({ source: f.source, path: f.path, text: f.text })),
+      attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
+    };
+  }
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
     id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
-    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null,
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }
@@ -1188,6 +1208,7 @@ function build(c: Ctx, o: BoardOpts): Board {
     },
     delegatedSummary: delegatedSummary(items.filter((i) => !i.idle), waiting),
     waiting,
+    standing: standingPanes(c.db, o.client),
     templates: listTemplates(c.db).map((x) => ({
       name: x.name, shape: shapeOf(x.template), roles: describeTemplate(x.template),
       labels: SHAPE_ROLES[shapeOf(x.template)].map((r) => roleLabel(x.template, r)), docs: !!x.template.docs,
