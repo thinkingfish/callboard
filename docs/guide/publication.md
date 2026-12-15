@@ -2,7 +2,7 @@
 id: "publication"
 kind: "troubleshooting"
 requires: ["attention"]
-teaches: ["pr seen", "pr retry", "pr keep", "pr restore", "docs helped", "log", "ack", "close"]
+teaches: ["pr seen", "pr retry", "pr keep", "pr restore", "docs helped", "digest helped", "log", "ack", "close"]
 for: ["operator"]
 ---
 
@@ -10,7 +10,7 @@ for: ["operator"]
 
 ## Steps
 
-1. **If a PR body awaits approval**, open its Q item under **PR bodies to approve** in the [console](attention.md). Focus starts on the briefing, which scrolls separately from the body. Without a briefing, the preview receives focus and the advisor pane gives the reason. A later briefing can appear on refresh.
+1. **If a PR body awaits approval**, open its Q item under **PR bodies to approve** in the [console](attention.md). Focus starts on the briefing, which scrolls separately from the body. Without a briefing, the preview receives focus and the advisor pane gives the reason. A later briefing can appear on refresh. When Callboard opens the PR, it posts the briefing there as a comment, all but its input for the PR body, after the same check for private names. If the post fails, **briefing show** names the error and when Callboard tries again. After three tries, `callboard pr retry harvest.1` tries once more.
 2. **If the draft returns after more review**, press `d` to inspect the diff. Check that the draft describes the latest reviewed change. Press `i` to edit or comment for a replacement. A new request supersedes the old Q number. Approving an edit can first send it to the advisor to check its claims.
 3. **If [pr-body-edited] appears** under **PR bodies to approve**, use `callboard pr keep harvest.1` for the GitHub copy or `callboard pr restore harvest.1` for the approved copy.
 4. **If [publish] appears** under **Something looks wrong**, fix the named push or PR problem and run `callboard pr retry harvest.1`. After opening a PR, Callboard can push later reviewed commits under the existing approval even with an ordinary question open. Newer commits still need review.
@@ -18,7 +18,7 @@ for: ["operator"]
 6. **If PR status looks stale**, read `callboard log harvest.1`. A poll that reads the PR but fails to identify comment authors leaves feedback and the displayed base at their last successful values.
 7. **If the PR conflicts**, check its current target. For a PR retargeted to release, Callboard normally asks the author to merge release into the task branch, resolve and resubmit. Inspect the resolution on the task branch with `git show --remerge-diff HEAD`.
 8. **If the target requires linear history**, Callboard asks for a rebase and range-diff when it detects that rule. Unreadable protection settings leave the default merge path. Callboard pushes only fast-forwards. If published history must change, inspect both histories and the displayed lease command before deciding whether to push yourself.
-9. **If [merged] remains** under **Finished work to read**, check which acknowledgment is missing. Run `callboard ack harvest.1` for the latest convergence. For docs, also record `callboard docs helped harvest.3 yes`, substituting `partly` or `no` as appropriate. The watcher waits for any park to finish collecting notes and each live session to be ready for exit. A busy author or a session you took over may need attention.
+9. **If [merged] remains** under **Finished work to read**, check which acknowledgment is missing. Run `callboard ack harvest.1` for the latest convergence. Close does not wait for a read of the briefing or for `docs helped`. To record whether docs helped, run `callboard docs helped harvest.3 yes` now or answer for several tasks at once from the day's digest with `callboard digest helped D1 harvest.3=yes`, substituting `partly` or `no` as appropriate. The watcher waits for any park to finish collecting notes and each live session to be ready for exit. A busy author or a session you took over may need attention.
 10. **If automatic prompt delivery is off**, run `callboard close harvest.1` yourself. For [scheduled work](schedules.md), close manually under `--pr review`. Automatic policies handle merge and close when their conditions hold.
 11. **If [close-left] appears**, inspect the named session. If it received the exit request but stayed alive beyond the time allowed for shutdown, attach and exit once safe. The watcher can finish cleanup when every participant exits. An unreadable pane or a reused session name prevents it from confirming exit.
 12. **If a worktree remains**, read the task log. A recorded exit code describes that participant. A dead pane without a code or a vanished session gives no evidence of a particular exit code.

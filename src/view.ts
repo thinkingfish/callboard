@@ -33,6 +33,7 @@ import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
 import { writerItems } from './writer.ts';
+import { digestItems } from './digest.ts';
 import { openDelegateQuestions, questionFiles } from './standing.ts';
 import { scheduleItems, taskScheduleLines } from './schedule.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
@@ -908,6 +909,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   }
   // The writer's questions to you, inputs it could not decide, and one it has worked on too long.
   items.push(...writerItems(c, client));
+  // The day's digest, until you read or skip it.
+  items.push(...digestItems(c.db, client));
   // A delegate's questions that name no task: its workspace's, answered as a task's question is.
   for (const qn of openDelegateQuestions(c.db, client)) {
     const agent = qn.raised_by ?? 'a delegate';

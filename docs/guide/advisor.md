@@ -2,7 +2,7 @@
 id: "advisor"
 kind: "extension"
 requires: ["attention"]
-teaches: ["pref set", "briefing show", "briefing skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor item", "lanes show", "release", "idea list", "idea add"]
+teaches: ["pref set", "briefing show", "briefing skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "digest show", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor item", "lanes show", "release", "idea list", "idea add"]
 for: ["operator"]
 ---
 
@@ -15,11 +15,11 @@ for: ["operator"]
    Set the starting depth with `callboard pref set --workspace orchard briefing.depth short`. You can also choose `normal` (the default) or `deep`. For one initiative use `--initiative harvest` in place of `--workspace orchard`. The advisor adjusts each briefing to what you already know.
 
    If the briefing would hold up a release, `callboard briefing skip harvest.1` lets the author draft the PR body.
-2. If you have no open task with a briefing, skip to step 3. Otherwise read `callboard briefing show harvest.1`. Ask about its evidence with `callboard advisor consult briefing:harvest.1 "What would change for a first-time installer?"`. Read `callboard advisor consults briefing:harvest.1` for the answer. The item and the work to answer you form a case. A standby is a session already running without a case. A follow-up goes to the advisor serving that case when available. A fresh case can take an idle standby or require a launch.
+2. If you have no open task with a briefing, skip to step 3. Otherwise read `callboard briefing show harvest.1`. Callboard also posts the briefing, without its input for the PR body, as a comment on the PR it opens, after the same check for private names as the body. `briefing show` says whether it was posted and, if not, why. Nothing waits for you to read it: a closed task's briefing appears in brief, with its PR link, in the day's digest (`callboard digest show`). Ask about its evidence with `callboard advisor consult briefing:harvest.1 "What would change for a first-time installer?"`. Read `callboard advisor consults briefing:harvest.1` for the answer. The item and the work to answer you form a case. A standby is a session already running without a case. A follow-up goes to the advisor serving that case when available. A fresh case can take an idle standby or require a launch.
 3. To correct what advisors remember when no advisor serves your item, first ask about an idea. Choose one from `callboard idea list --workspace orchard` or add one with `callboard idea add "Improve the setup guide" --workspace orchard`. Run `callboard advisor consult idea:I1 "What do you know about how I like setup guides written?"` with its actual ID. The watcher can start a session even when there is no standby.
 4. Wait for `callboard advisor status --workspace orchard` to show an advisor serving your item. Use the **attach:** command on that line and type the exact correction. When finished, run `callboard release advisor-orchard.advisor`, substituting the participant ID on that line.
 5. Look for the advisor’s proposal (for example, P7) in advisor status. The memory-maker settles proposals. Run `callboard advisor memory --workspace orchard --log` and look for the resulting memory note (for example, N4), the proposal and your quoted words, or a decline reason. A waiting P number still needs the memory-maker. Check its session and any hold in Agents. A standby loads updated notes with its next case.
-6. Read `callboard advisor briefings --workspace orchard` for the actual depth and docs disposition. If the advisor supplied a docs note, ordinary close proposes a docs idea. Read the briefing before closing the task.
+6. Read `callboard advisor briefings --workspace orchard` for the actual depth and docs disposition. If the advisor supplied a docs note, ordinary close proposes a docs idea. The table counts a read only where Callboard sees one: **Opened** counts opening the briefing here (`briefing show`, the console's briefing pane or its PR-body dialog), **Digest** says whether a digest carrying it was read, and **On PR** says whether it was posted. Callboard cannot see who reads the comment on the PR.
 
 ### Choosing Antigravity for the advisor
 

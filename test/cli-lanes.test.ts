@@ -300,7 +300,7 @@ const DEVELOPER: string[][] = [
   ['delegate', 'list'], ['delegate', 'rm', 'nosuch'], ['delegated', 'take', 'iopwork.1'], ['note', 'iopwork.1', 'x'], ['say', 'nosuch', 'x'], ['typing', 'nosuch'],
   ['idea', 'done', 'I999'], ['park', 'nosuch'], ['resume', 'nosuch'], ['lanes', 'show', 'iop'],
   ['advisor', 'restart', '--workspace', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],
-  ['advisor', 'consult', 'idea:I999', 'x'], ['advisor', 'consults', 'idea:I999'], ['advisor', 'check', 'Q999'], ['briefing', 'read', 'iopwork.1'],
+  ['advisor', 'consult', 'idea:I999', 'x'], ['advisor', 'consults', 'idea:I999'], ['advisor', 'check', 'Q999'], ['briefing', 'read', 'iopwork.1'], ['digest', 'show', 'D999'],
   ['writer', 'restart', '--workspace', 'nosuch'], ['tests', 'first', 'nosuch'], ['schedule', 'pause', 'nosuch'],
   // A delegate's own record: the lists too, which a session that holds no delegation never reads.
   ['instruction', 'list'], ['worknote', 'list'], ['delegate', 'handoff', 'nosuch'],

@@ -449,9 +449,32 @@ teaches them. `AGENTS.md`'s layout gains `src/digest.ts` and
 - The PR-body dialog already shows the briefing: `src/console.html`,
   "your briefing".
 
+### The implementation, against the plan
+
+The plan converged at `6945c2e`; the implementation follows it, in three
+commits (the gate, the post, the digest), each test shown failing before
+its code. Where it differs, or adds what the plan left open:
+
+- `digest_tasks` (task, digest): a task is listed in one digest only,
+  even when its merge and its close fall in different windows. The plan
+  bounded the window by time alone, which would list such a task twice.
+- The CLI tests and the window tests split by tier: the window cases
+  (quiet first day, across midnight, the six-hour limit, grown drift,
+  upgrade, delayed cut) run in `test/digest.test.ts`, a unit file with
+  a frozen clock and no CLI; `test/cli-digest.test.ts` holds the
+  commands, the attention item, and the merged-task case.
+- A briefing written before the upgrade, which has no `brief` or
+  `flagged`, gets both at close, from its text, before the text is
+  deleted, so its digest still has it.
+- The console's digest dialog (`openDigest`), the `[digest]` item's
+  `digest` on the board, and the console action `digest read|skip|helped`,
+  scoped to the console's workspace like any other target.
+- The page reads the digest as Markdown made from the lines the terminal
+  prints (`digestMarkdown`), so the two say the same.
+
 ## Outcome
 
-Open: the plan is under review; no code yet.
+Open: implemented and under review.
 
 ## Deferred or Reopen Items
 
@@ -460,4 +483,7 @@ None yet.
 ## Appendix: Skills Invoked
 
 - `superpowers:writing-plans` — the plan above.
+- `superpowers:test-driven-development` — each test shown failing
+  before its code.
+- `review-exchange` — the plan's and the implementation's rounds.
 - `engineering-journal` — this entry.

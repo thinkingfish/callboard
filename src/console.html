@@ -345,7 +345,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:new</td><td>The new-task form for the focused repository, or the marked search results (n).</td></tr>
       <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same. Beside it, ask the advisor about it.</td></tr>
       <tr><td>:name [TASK] [WORDS]</td><td>Name a task: two to four words, at most 32 characters, shown beside its ID in every pane, heading, and push (callboard task name). Without WORDS, a box to edit it; saved empty, the name is cleared and the title's first words show.</td></tr>
-      <tr><td>:briefing [TASK]</td><td>The advisor's briefing on a converged task, rendered, with how many questions it asked the author, and the advisor beside it for your follow-ups (b). Opening it records that you read it (callboard briefing read).</td></tr>
+      <tr><td>:briefing [TASK]</td><td>The advisor's briefing on a converged task, rendered, with how many questions it asked the author, and the advisor beside it for your follow-ups (b). Opening it records that you read it (callboard briefing read); nothing waits on that. Callboard also posts it on the PR it opens.</td></tr>
+      <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists: what merged or closed, each with its PR and its briefing in brief, what the briefings left for you, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
       <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>
       <tr><td>:advisor free SESSION</td><td>When every advisor session of a workspace is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
       <tr><td>:memory [WORKSPACE]</td><td>What the workspace's advisor remembers of you and the project, read only, and each change with the proposals behind it, then the proposals declined or waiting. You never edit it: tell an advisor, and it proposes the change as yours, which wins over its own inference. Every advisor session of the workspace reads it; the workspace's memory-maker alone writes it.</td></tr>
@@ -1140,12 +1141,13 @@ function attentionPane(i) {
       i.report ? consultRows(`report:R${i.report.id}`) : '',
       qn ? advisorHoldRow(t, 'beside your answer') : i.report ? advisorHoldRow(t, 'beside the report') : '',
       sep(),
-      qn ? row('act', 'a → answer it', 'fx') : i.report ? row('act', 'a → read the report, then acknowledge it or close the task', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
+      qn ? row('act', 'a → answer it', 'fx') : i.report ? row('act', 'a → read the report, then acknowledge it or close the task', 'fx')
+        : i.digest ? row('act', 'a → read the digest, and say whether its docs helped if you like', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
       row('cli', i.action, 'dim'),
       tail(),
     ],
     enter: t ? () => openTask(i.task, 'streams') : null,
-    act: () => (qn ? openDialog(i) : i.report ? openReport(i.report) : i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
+    act: () => (qn ? openDialog(i) : i.report ? openReport(i.report) : i.digest ? openDigest(i.digest) : i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
   };
 }
 
@@ -3507,6 +3509,61 @@ function openReport(rep) {
   return d;
 }
 
+/**
+ * The day's digest, from its [digest] item or :digest: rendered, with a
+ * yes / partly / no for each docs task in it and one Record, which runs one
+ * callboard digest helped. Opening it is your read (callboard digest read),
+ * as the terminal's digest show is; nothing waits on the answers.
+ */
+function openDigest(dg) {
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const d = { kind: 'digest', dg, el: null, err, keep: () => {}, busy: false };
+  runAction('digest', ['read', `D${dg.id}`]);
+  const chosen = {};
+  for (const x of dg.docs) if (x.read) chosen[x.task] = x.read;
+  const picked = {};
+  const record = h('button', { type: 'button', class: 'primary', onclick: () => save() }, 'Record');
+  const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close');
+  const sync = () => { record.disabled = d.busy || !Object.keys(picked).length; };
+  const answers = dg.docs.map((x) => {
+    const btns = ['yes', 'partly', 'no'].map((v) => h('button', {
+      type: 'button', 'data-task': x.task, class: chosen[x.task] === v ? 'chosen' : '',
+      onclick: () => {
+        picked[x.task] = v;
+        chosen[x.task] = v;
+        btns.forEach((b, n) => { b.className = ['yes', 'partly', 'no'][n] === v ? 'chosen' : ''; });
+        sync();
+      },
+    }, v));
+    return row(x.task, [h('span', null, `${x.title} `), ...btns], 'dim');
+  });
+  async function save() {
+    if (d.busy) return;
+    d.busy = true;
+    err.textContent = '';
+    sync();
+    const r = await runAction('digest', ['helped', `D${dg.id}`, ...dg.docs.filter((x) => picked[x.task]).map((x) => `${x.task}=${picked[x.task]}`)]);
+    d.busy = false;
+    if (DLG !== d) return;
+    if (!r || !r.ok) {
+      err.textContent = r ? r.error || r.output || 'callboard digest helped failed' : 'callboard digest helped failed';
+      sync();
+      return;
+    }
+    closeDialog();
+    render();
+  }
+  sync();
+  d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Digest D${dg.id} for ${dg.client}`, tabindex: '-1' },
+    h('h2', null, `D${dg.id} · your digest for ${dg.client}, ${dg.day}`),
+    h('div', { class: 'report', tabindex: '0', 'aria-label': `The text of digest D${dg.id}` }, MD.render(dg.markdown)),
+    ...(dg.docs.length ? [sep(), h('div', { class: 'detail' }, 'Did the docs help their readers? Choose for any you like, then Record; nothing waits on it.'), ...answers] : []),
+    err,
+    h('div', { class: 'buttons' }, ...(dg.docs.length ? [record] : []), cancel));
+  showDialog(d);
+  d.el.focus();
+}
+
 function closeDialog() {
   if (!DLG) return;
   // Dismissed: the page stops following its answer; the console's reply, if it comes, shows on the status line.
@@ -4803,7 +4860,7 @@ function equalize() {
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'tests', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
-  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health', 'instruction'];
+  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health', 'instruction', 'digest'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -4954,6 +5011,13 @@ function runCommand(line) {
       const t = args[0] || focusedTask();
       if (!t) return need('task');
       return openBriefing(t);
+    }
+    case 'digest': {
+      // :digest skip D<n> leaves it unread; :digest [D<n>] opens one attention lists.
+      if (args[0] === 'skip') return /^D\d+$/.test(args[1] || '') ? runAction('digest', ['skip', args[1]]) : say('E471: name the digest to skip: :digest skip D<n>', 'bad');
+      const all = (B.attention || []).filter((x) => x.digest).map((x) => x.digest);
+      const dg = args[0] ? all.find((x) => `D${x.id}` === args[0]) : all[0];
+      return dg ? openDigest(dg) : say(`${args[0] ? `${args[0]} is not` : 'no digest is'} waiting in attention; to read any digest: callboard digest show [D<n>]`, 'dim');
     }
     case 'advisor':
       // :advisor free <session>: end a busy advisor session so the work waiting for one starts in its slot ([advisor-full]).

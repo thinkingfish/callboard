@@ -214,7 +214,7 @@ const REPORT_FLAG = /^--report=R\d+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --workspace.
  */
-type Target = { kind: 'question' | 'idea' | 'report' | 'standing'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'workspace' | 'test run'; id: string };
+type Target = { kind: 'question' | 'idea' | 'report' | 'standing' | 'digest'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'workspace' | 'test run'; id: string };
 /** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --workspace scope too. */
 type Planned = {
   argv: string[]; target: Target; input?: string; repos?: string[];
@@ -483,6 +483,14 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     }
     return { argv: ['briefing', 'read', task, ...(which ? [which] : [])], target: { kind: 'task', id: task } };
   },
+  // The digest dialog: opening it is your read; Record gives your docs answers in one step; :digest skip leaves it unread.
+  digest: (a) => {
+    const [sub, ref, ...rest] = a;
+    const m = /^D(\d+)$/.exec(ref ?? '');
+    const ok = m && (sub === 'helped' ? rest.length > 0 && rest.every((x) => /^[\w.-]+=(yes|partly|no)$/.test(x)) : (sub === 'read' || sub === 'skip') && !rest.length);
+    if (!ok) throw new HttpError(400, 'usage: digest read D<n>, digest skip D<n>, or digest helped D<n> <task>=yes|partly|no...');
+    return { argv: ['digest', sub!, ref!, ...rest], target: { kind: 'digest', id: Number(m[1]) } };
+  },
   park: (a) => {
     const [task, ...flags] = a;
     if (!task || !ID.test(task)) throw new HttpError(400, 'usage: :park <task> [--now] [--reason=<text>]');
@@ -558,7 +566,7 @@ function spawnCli(argv: string[], input?: string): { child: ChildProcess; done: 
 
 /** What an action acts on, as the log names it: Q119, I3, R2, demo.1. */
 function targetText(t: Target): string {
-  return t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.kind === 'standing' ? `G${t.id}` : String(t.id);
+  return t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.kind === 'standing' ? `G${t.id}` : t.kind === 'digest' ? `D${t.id}` : String(t.id);
 }
 
 /** The command an action runs, as you would type it; text it reads on stdin shows as -. */
@@ -1003,6 +1011,8 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       ? one<{ client: string }>(db, 'SELECT COALESCE(i.client, x.client) AS client FROM questions x LEFT JOIN tasks t ON t.id = x.task_id LEFT JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
       : t.kind === 'standing'
       ? one<{ client: string }>(db, 'SELECT client FROM standing WHERE id = ?', t.id)
+      : t.kind === 'digest'
+      ? one<{ client: string }>(db, 'SELECT client FROM digests WHERE id = ?', t.id)
       : t.kind === 'task'
         ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t.id)
         : t.kind === 'participant'
@@ -1016,7 +1026,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const checkScope = (t: Target) => {
     const client = workspaceOf(t);
     if (client === null || (o.client && client !== o.client)) {
-      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.kind === 'standing' ? `G${t.id}` : t.id;
+      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.kind === 'standing' ? `G${t.id}` : t.kind === 'digest' ? `D${t.id}` : t.id;
       const what = t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind === 'standing' ? 'instruction' : t.kind;
       throw new HttpError(404, `no ${what} ${name}${o.client ? ` for workspace ${o.client}` : ''}`);
     }

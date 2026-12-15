@@ -139,6 +139,19 @@ export function parseCadence(o: { every?: string; on?: string; after?: string; t
   return { every: every as Every, on, at: Number(m[1]) * 60 + Number(m[2]), tz };
 }
 
+/**
+ * A time of day, HH:MM, optionally followed by a time zone, as a
+ * preference takes it (digest.at): its minutes after midnight, and the zone,
+ * machineTz when none is named. what names the preference in an error.
+ */
+export function parseDailyTime(v: string, machineTz: string, what: string): { minutes: number; tz: string } {
+  const m = /^(\d{1,2}):(\d{2})(?:\s+(\S+))?$/.exec(v.trim());
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Error(`${what} is a time of day, HH:MM, optionally with a time zone (18:00 Europe/Berlin), or off; not "${v}"`);
+  const tz = m[3] ?? machineTz;
+  if (!knownZone(tz)) throw new Error(`${what}: "${tz}" is not a time zone this machine knows, such as UTC or Europe/Berlin`);
+  return { minutes: Number(m[1]) * 60 + Number(m[2]), tz };
+}
+
 const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 
 /** "every Sunday after 12:00 UTC", "every day after 06:30 Europe/Berlin". */

@@ -133,7 +133,7 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.ok(briefing(e, task)!.read_at, 'the read is recorded');
   e.cb('briefing', 'show', task);
   assert.equal(rows<{ reads: number }>(e, 'SELECT reads FROM briefings WHERE task_id = ?', task)[0]!.reads, 2, 'each read counts');
-  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /1 briefing written; you read 1 of them, 2 times in all; questioned 0; they took 1 question to authors\.\n\nTask +Round +Written +Depth +Reads +Your questions +To authors +For the docs\ndemo\.1 +1 +\S+ \S+ +short +2 +0 +1 +at close/);
+  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /1 briefing written; you opened 1 of them, 2 times in all; read 0 in a digest; questioned 0; they took 1 question to authors; 0 posted on their PR\.\n\nTask +Round +Written +Depth +Opened +Digest +On PR +Your questions +To authors +For the docs\ndemo\.1 +1 +\S+ \S+ +short +2 +- +- +0 +1 +at close/);
 
   // Memory: the advisor's proposal, written by the workspace's memory-maker and logged with it; the developer cannot write it.
   await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
@@ -155,7 +155,7 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.match(closed, /briefing: deleted \(1 briefing\)/);
   // Before it went, its note for the docs became the developer's idea; the idea itself is advisor-depth.test.ts's.
   assert.match(closed, /for the docs: the advisor proposed I1 "Explain retry budgets to operators", labeled docs/);
-  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /demo\.1 +1 +\S+ \S+ +short +2 +0 +1 +I1/);
+  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /demo\.1 +1 +\S+ \S+ +short +2 +- +- +0 +1 +I1/);
   assert.match(closed, /advisor-acme\.advisor: session ended; it served demo\.1\. A fresh one starts for the next briefing or question/);
   const after = briefing(e, task)!;
   assert.equal(after.text, null);

@@ -39,6 +39,7 @@ import { parseIdeaId } from './core/ideas.ts';
 import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingKind, briefingLine, depthLine, forDocsLine, latestBriefing, questionsOf } from './advisor.ts';
 import { bySectionOf, parseFindings } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
+import { digestView, type DigestView } from './digest.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
 export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
@@ -329,6 +330,8 @@ export interface AttentionView extends AttentionItem {
   question: QuestionView | null;
   /** For a [finished] or [no-go] item, the report it is news of. */
   report: ReportView | null;
+  /** For a [digest] item, the digest, which the console opens in its digest dialog. */
+  digest: DigestView | null;
   /** The session the item is about, for every dialog opened from it (itemAttach); null for an item of no task. */
   attach: AttachView | null;
   /** "delegated to claude-lead", with how long it has gone quiet once stale, or "you took it back from claude-lead"; null otherwise. */
@@ -840,7 +843,9 @@ function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs, 
     const question = questionView(c, i);
     const report = itemReport(c, i);
     return {
-      ...i, ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i), question, report, attach: itemAttach(c, i, question, report, seen), delegatedLabel: yoursLabel(i),
+      ...i, ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i), question, report,
+      digest: i.kind === 'digest' ? digestView(c.db, Number(i.key.slice('digest:D'.length))) : null,
+      attach: itemAttach(c, i, question, report, seen), delegatedLabel: yoursLabel(i),
       notes: isHeld(i) && i.task !== '-'
         ? notesOf(c.db, i.task).filter((n) => n.agent === i.delegated!.agent).slice(-NOTES_SHOWN).reverse().map((n) => ({ text: n.text, ago: ago(n.at) }))
         : [],

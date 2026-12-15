@@ -3444,7 +3444,7 @@ test("a report and a PR body whose task an advisor has taken in show it above th
   // A PR body: your briefing above the body, and the advisor that briefed demo.1 beside it, above the panel.
   const p = loadPage();
   p.run(`B = ${JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), briefing: briefed({ read: true }), advisor: HOLD }, taskView('demo.2')], advice: NO_ADVICE })}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
-  assert.match(dialog(p).text, /your briefinground 2.*the advisor on this taskholds itfake-advisor, on demo\.1 now/);
+  assert.match(dialog(p).text, /your briefing, which Callboard posts as a comment on the PR it opensround 2.*the advisor on this taskholds itfake-advisor, on demo\.1 now/);
   assert.ok(holdOf(p).all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult pr-body:Q7 "<question>"'));
 });
 
@@ -4016,4 +4016,49 @@ test("a delegate's question that names no task opens a dialog with its files ren
   assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q9', '--comment=Yes, add it.'] });
   await settle();
   assert.match(String(p.run('S.msg')), /^Q9 answered\. claude-lead reads your answer in its handoff \(callboard delegate handoff --as claude-lead --workspace acme\)\.$/);
+});
+
+// ---------------------------------------------------------------- the daily digest
+
+const digestView = (o: Record<string, unknown> = {}) => ({
+  id: 4, client: 'acme', day: '2026-12-15', read: false,
+  markdown: '## Merged or closed\n\n- demo.2 "Lanes docs" merged and closed: PR #7\n\n## Did the docs help?\n\nNothing waits on it.',
+  docs: [{ task: 'demo.2', title: 'Lanes docs', read: null }, { task: 'demo.3', title: 'More docs', read: 'yes' }], ...o,
+});
+function withDigest(o: Parameters<typeof loadPage>[0] = {}): Page {
+  const p = loadPage(o);
+  const dig = { ...item('digest', 'digest:D4', '-', null), initiative: 'Digest for acme', text: 'Your digest for workspace acme for 2026-12-15: 2 tasks merged or closed.', action: 'callboard digest show D4; or skip it: callboard digest skip D4', digest: digestView() };
+  p.run(`B = ${JSON.stringify({ ...BOARD, attention: [dig] })}; runCommand(':attention'); S.focus = 0; render();`);
+  return p;
+}
+
+test('a on a [digest] item opens the digest, which records your read; Record sends every docs answer you chose in one digest helped', async () => {
+  const p = withDigest({ reply: { ok: true, output: 'D4: recorded 2 reads' } });
+  assert.match(p.panes()[0]!.text, /a → read the digest, and say whether its docs helped if you like/);
+  p.run("key('a');");
+  assert.equal(p.run('DLG.kind'), 'digest');
+  const d = dialog(p);
+  assert.match(d.text, /^D4 · your digest for acme, 2026-12-15/);
+  assert.deepEqual(d.all().find((e) => e.className === 'md')!.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['Merged or closed', 'Did the docs help?']);
+  assert.deepEqual(p.sent, [{ cmd: 'digest', args: ['read', 'D4'] }], 'opening it is your read');
+  const record = button(p, 'Record')!;
+  assert.equal(record.disabled, true, 'nothing chosen yet');
+  const answer = (task: string, v: string) => d.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-task'] === task && e.text === v)!;
+  assert.equal(answer('demo.3', 'yes').className, 'chosen', 'a read already recorded shows as chosen');
+  answer('demo.2', 'partly').fire('click');
+  answer('demo.3', 'no').fire('click');
+  assert.equal(record.disabled, false);
+  record.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'digest', args: ['helped', 'D4', 'demo.2=partly', 'demo.3=no'] });
+  assert.equal(dialog(p).hidden, true, 'recorded, the dialog closes');
+});
+
+test(':digest opens the digest attention lists, and :digest skip D<n> leaves it unread', () => {
+  const p = withDigest();
+  p.run("runCommand(':digest');");
+  assert.equal(p.run('DLG.kind'), 'digest');
+  p.run('closeDialog();');
+  p.run("runCommand(':digest skip D4');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'digest', args: ['skip', 'D4'] });
 });
