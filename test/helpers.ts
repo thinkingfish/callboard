@@ -1116,15 +1116,32 @@ export interface FakeCiRun {
   checked?: { head: string; base: string };
   /** Whether GitHub says the run ended; left out, it ended once no job of it is running. */
   ended?: boolean;
-  /** Each job: its check run id, name, how it ended, and how long it took when it ended. */
-  jobs: { id: number; name: string; result: 'passed' | 'failed' | 'running' | 'cancelled' | 'skipped'; minutes?: number }[];
+  /** How the run ended once it did; left out, failure if a job failed, cancelled if one was, else success. */
+  conclusion?: string;
+  /** Each job among the head's checks: its check run id, name, how it ended, how long it took when it ended, and whether it wrote the notice (when checked is given; left out, it did). */
+  jobs: FakeCiJob[];
+  /** Jobs of the run that the head's checks leave out (as one that waited on another, before it was queued), which only the run's job list names. */
+  unlisted?: FakeCiJob[];
+}
+
+export interface FakeCiJob {
+  id: number;
+  name: string;
+  result: 'passed' | 'failed' | 'running' | 'cancelled' | 'skipped';
+  minutes?: number;
+  notice?: false;
+}
+
+/** When a fake CI job started and ended (gh's placeholder while it runs), as the head's checks and the run's job list both give it. */
+function ciTimes(j: FakeCiJob): { started: string; ended: string } {
+  const started = '2026-12-05T10:00:00Z';
+  return { started, ended: j.result === 'running' ? '0001-01-01T00:00:00Z' : new Date(Date.parse(started) + (j.minutes ?? 1) * 60_000).toISOString().replace('.000Z', 'Z') };
 }
 
 /** A CI job as a check run on the head, in gh's statusCheckRollup: a job of the run, started at 10:00 and ended after its minutes. */
-function ciCheck(run: number, j: FakeCiRun['jobs'][number]): Record<string, unknown> {
-  const started = '2026-12-05T10:00:00Z';
-  // gh gives a job not yet finished this placeholder, not null.
-  const ended = j.result === 'running' ? '0001-01-01T00:00:00Z' : new Date(Date.parse(started) + (j.minutes ?? 1) * 60_000).toISOString().replace('.000Z', 'Z');
+function ciCheck(run: number, j: FakeCiJob): Record<string, unknown> {
+  // gh gives a job not yet finished a placeholder end, not null.
+  const { started, ended } = ciTimes(j);
   return {
     __typename: 'CheckRun', name: j.name, workflowName: 'check', startedAt: started, completedAt: ended,
     status: j.result === 'running' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: j.result === 'running' ? '' : j.result === 'passed' ? 'SUCCESS' : j.result === 'failed' ? 'FAILURE' : j.result.toUpperCase(),
@@ -1208,13 +1225,21 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     pr(n, s) {
       const failing = s.checks === 'failing';
       const had = read(n);
-      for (const j of s.ci?.jobs ?? []) {
-        const notice = s.ci!.checked ? [{ annotation_level: 'notice', title: 'callboard check', message: `head ${s.ci!.checked.head} merged with base ${s.ci!.checked.base}`, path: '.github', start_line: 1, end_line: 1 }] : [];
+      const all = [...(s.ci?.jobs ?? []), ...(s.ci?.unlisted ?? [])];
+      for (const j of all) {
+        const notice = s.ci!.checked && j.notice !== false ? [{ annotation_level: 'notice', title: 'callboard check', message: `head ${s.ci!.checked.head} merged with base ${s.ci!.checked.base}`, path: '.github', start_line: 1, end_line: 1 }] : [];
         writeFileSync(join(dir, `annotations-${j.id}.json`), JSON.stringify(notice));
       }
       if (s.ci) {
-        const ended = s.ci.ended ?? !s.ci.jobs.some((j) => j.result === 'running');
-        writeFileSync(join(dir, `run-${s.ci.run}.json`), JSON.stringify({ id: s.ci.run, status: ended ? 'completed' : 'in_progress' }));
+        // The run as gh api answers it, and its jobs as its job list does (test/fake-gh.ts).
+        const ended = s.ci.ended ?? !all.some((j) => j.result === 'running');
+        const conclusion = s.ci.conclusion ?? (all.some((j) => j.result === 'failed') ? 'failure' : all.some((j) => j.result === 'cancelled') ? 'cancelled' : 'success');
+        const jobs = all.map((j) => {
+          const { started, ended: at } = ciTimes(j);
+          return { id: j.id, run_id: s.ci!.run, run_attempt: 1, name: j.name, workflow_name: 'check', status: j.result === 'running' ? 'in_progress' : 'completed',
+            conclusion: j.result === 'running' ? null : j.result === 'passed' ? 'success' : j.result === 'failed' ? 'failure' : j.result, started_at: started, completed_at: j.result === 'running' ? null : at };
+        });
+        writeFileSync(join(dir, `run-${s.ci.run}.json`), JSON.stringify({ id: s.ci.run, run_attempt: 1, status: ended ? 'completed' : 'in_progress', conclusion: ended ? conclusion : null, jobs }));
       }
       writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
         ...(s.body !== undefined ? { body: s.body } : had.body !== undefined ? { body: had.body } : {}),

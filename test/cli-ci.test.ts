@@ -35,6 +35,7 @@ function mainMoves(e: Env): string {
 }
 const annotationReads = (gh: FakeGh) => gh.calls().filter((c) => /^api repos\/acme\/demo\/check-runs\/\d+\/annotations$/.test(c));
 const runReads = (gh: FakeGh) => gh.calls().filter((c) => /^api repos\/acme\/demo\/actions\/runs\/\d+$/.test(c));
+const jobListReads = (gh: FakeGh) => gh.calls().filter((c) => /^api repos\/acme\/demo\/actions\/runs\/\d+\/jobs\?filter=latest&per_page=100 --paginate --slurp$/.test(c));
 
 test('status shows CI\'s run on the polled head beside the recorded check, and CI stands in for the check before merging only on the head and base as polled', (t) => {
   const e = setup(t);
@@ -57,6 +58,34 @@ test('status shows CI\'s run on the polled head beside the recorded check, and C
     'so it does not stand in for the check before merging; CI runs again on the PR\'s next push, merged with its base then.'), checkLine(e));
   assert.equal(annotationReads(gh).length, 2, 'a finished job\'s annotations are read once');
   assert.deepEqual(runReads(gh), ['api repos/acme/demo/actions/runs/9001'], 'an ended run is asked about once');
+  assert.equal(jobListReads(gh).length, 1, 'and its jobs listed once');
+});
+
+test('a job of an ended run that the head\'s checks left out is read from the run\'s jobs, and the run stands in only once it named what it checked', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  // deploy check waited on build, and was not among the head's checks when the poll read them.
+  const ci = { run: 9030, checked: { head, base: main }, jobs: [{ id: 151, name: 'build', result: 'passed' as const, minutes: 3 }] };
+  gh.pr(4, { head, base: main, ci: { ...ci, unlisted: [{ id: 152, name: 'deploy check', result: 'passed', minutes: 2, notice: false }] } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9030: build passed in 3m 00s, deploy check passed in 2m 00s), but deploy check names no commits it checked, so it does not stand in for the check before merging.`), checkLine(e));
+  // A later run of the same head whose left-out job wrote its notice stands in.
+  gh.pr(4, { head, base: main, ci: { ...ci, run: 9031, jobs: [{ id: 161, name: 'build', result: 'passed', minutes: 3 }], unlisted: [{ id: 162, name: 'deploy check', result: 'passed', minutes: 2 }] } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9031: build passed in 3m 00s, deploy check passed in 2m 00s), so it stands in for the check before merging if both still hold when you merge: ` +
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName main, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${main}.`), checkLine(e));
+  assert.ok(annotationReads(gh).includes('api repos/acme/demo/check-runs/162/annotations'), 'the left-out job\'s notice is read');
+  // Polled again with nothing changed, the left-out job is still the run's.
+  e.cb('tick');
+  assert.match(checkLine(e), /\(run 9031: build passed in 3m 00s, deploy check passed in 2m 00s\), so it stands in/);
+});
+
+test('a run that ended in failure does not stand in, though every job the head\'s checks show passed', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  gh.pr(4, { head, base: main, ci: { run: 9032, checked: { head, base: main }, conclusion: 'failure', jobs: [{ id: 171, name: 'check', result: 'passed', minutes: 3 }] } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI's run 9032 on it merged with main at ${main.slice(0, 12)} ended failure (run 9032: check passed in 3m 00s), so it does not stand in for the check before merging.`), checkLine(e));
 });
 
 test('a repository whose check workflow runs one job of another name has CI stand in on that job', (t) => {
@@ -176,6 +205,7 @@ test('a run whose jobs all finished before GitHub says it ended is asked about a
   e.cb('tick');
   assert.match(checkLine(e), /CI passed on it merged with main at [0-9a-f]{12} \(run 9021: unit and CLI passed in 5m 00s, end-to-end passed in 9m 00s\), so it stands in/);
   assert.equal(runReads(gh).length, 2);
+  assert.equal(jobListReads(gh).length, 1, 'a run\'s jobs are listed only once it ended');
   assert.equal(annotationReads(gh).length, 2, 'the jobs\' annotations are not read again');
   e.cb('tick');
   assert.equal(runReads(gh).length, 2, 'once ended, the run is not asked about again');

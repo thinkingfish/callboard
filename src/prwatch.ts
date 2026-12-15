@@ -12,7 +12,7 @@ import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
 import { gh, githubHead } from './privacy.ts';
 import { all, run, type PrRow } from './store.ts';
-import { type ActionsJob, type CiJob, isCiJob, readCheckedNotice, runEndedIn, runToRead } from './core/ci.ts';
+import { type ActionsJob, type CiJob, type EndedRun, isCiJob, readCheckedNotice, readEndedRun, runEndedIn, runToRead, withEndedRun } from './core/ci.ts';
 
 const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body';
 /** Polls while mergeable is UNKNOWN: GitHub computes it shortly after the base moves. */
@@ -215,37 +215,50 @@ export function readPoll(json: string, viewer: string | null): Polled {
 
 /**
  * What CI checked on the head: each job of the CI check, with the commits its
- * notice says it checked (readCheckedNotice), and whether its run ended. A
- * finished job's annotations are read once, with gh, and kept with the PR
- * (prs.ci_json), so a poll reads only the jobs that finished since; a
- * running job is read once it finishes. Once every job of the latest run
- * finished, gh is asked whether the run ended (runToRead), until it says so.
- * A read gh refuses, or a run not ended yet, is left unread, and tried again
- * on the next poll (pollOne reads again while one is unread).
+ * notice says it checked (readCheckedNotice), and, once its run ended, the
+ * run's jobs as gh lists them. A finished job's annotations are read once,
+ * with gh, and kept with the PR (prs.ci_json), so a poll reads only the jobs
+ * that finished since; a running job is read once it finishes. Once every
+ * job the head's checks show of the latest run finished, gh is asked
+ * whether the run ended, and once it has, for the jobs of its latest
+ * attempt (runToRead, withEndedRun), which may name a job the checks left
+ * out; those are kept while the head's checks show their run. A read gh
+ * refuses, or a run not ended yet, is left unread, and tried again on the
+ * next poll (pollOne reads again while one is unread).
  */
 export function ciOf(repo: string, jobs: ActionsJob[], known: CiJob[]): CiJob[] {
   const before = new Map(known.map((j) => [j.id, j]));
-  const read = jobs.map((j): CiJob => {
+  let all = jobs.map((j): CiJob => {
     const had = before.get(j.id);
-    const ended = had?.runEnded ? { runEnded: had.runEnded } : {};
-    if (had && had.checked !== undefined) return { ...j, checked: had.checked, ...ended };
-    if (j.result === 'running') return { ...j };
+    return { ...j, ...(had?.checked !== undefined ? { checked: had.checked } : {}), ...(had?.runConclusion !== undefined ? { runConclusion: had.runConclusion } : {}) };
+  });
+  const shown = new Set(all.map((j) => j.id));
+  const runs = new Set(all.map((j) => j.run));
+  all.push(...known.filter((j) => j.runConclusion !== undefined && !shown.has(j.id) && runs.has(j.run)));
+  const run = runToRead(all);
+  if (run) {
+    const ended = endedRun(repo, run);
+    if (ended) all = withEndedRun(all, run, ended);
+  }
+  return all.map((j) => {
+    if (j.checked !== undefined || j.result === 'running') return j;
     try {
-      const notes = JSON.parse(gh(['api', `repos/${repo}/check-runs/${j.id}/annotations`])) as unknown;
-      return { ...j, checked: readCheckedNotice(notes), ...ended };
+      return { ...j, checked: readCheckedNotice(JSON.parse(gh(['api', `repos/${repo}/check-runs/${j.id}/annotations`])) as unknown) };
     } catch {
-      return { ...j, ...ended };
+      return j;
     }
   });
-  const run = runToRead(read);
-  if (!run) return read;
+}
+
+/** The run, if it ended, with every job of its latest attempt (readEndedRun); null while it has not, or gh will not say. */
+function endedRun(repo: string, run: string): EndedRun | null {
   try {
-    if (!runEndedIn(JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run}`])))) return read;
+    const r = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run}`])) as unknown;
+    if (!runEndedIn(r)) return null;
+    return readEndedRun(r, JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run}/jobs?filter=latest&per_page=100`, '--paginate', '--slurp'])) as unknown);
   } catch {
-    return read;
+    return null;
   }
-  // Every job of the run is known now: those that finished before it ended.
-  return read.map((j) => (j.run === run && j.result !== 'running' ? { ...j, runEnded: true } : j));
 }
 
 /** What CI checked on a PR's head, as last polled: [] before a poll saw an Actions job. */
@@ -357,7 +370,7 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
     : polled.mergeable === 'UNKNOWN' ? later(Math.min(UNKNOWN_RETRY_S, interval))
     : later(interval);
   if (row.error) logEvent(c.db, 'pr-watch-recovered', `PR #${row.number}: gh answers again`, { task: row.task_id });
-  // Nothing new: only the schedule moves, unless a finished CI job's annotations are still unread (gh refused them), or its run's end is, which are read again.
+  // Nothing new: only the schedule moves, unless a finished CI job's annotations are still unread (gh refused them), or its run's end and jobs are, which are read again.
   const known = ciJobs(row);
   const unread = known.some((j) => j.result !== 'running' && j.checked === undefined) || runToRead(known) !== null;
   if (fingerprint === row.fingerprint && !unread) {

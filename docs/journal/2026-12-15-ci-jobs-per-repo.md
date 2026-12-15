@@ -58,24 +58,53 @@ The brief offered three rules. This change takes the first:
   beside every edit to the workflow.
 
 **Missing jobs.** Under the old rule, "missing" meant a listed name with no
-check run. Under the new rule, the run defines its own jobs. But a job that
-waits on another (`needs:`) may not be among the head's checks until it is
-queued. That is unverified here, since neither repository's workflow has
-`needs:`. If it holds, a run whose first job passed would look complete. So once every job seen in the latest run has finished,
-the poll asks `gh api repos/<o>/<r>/actions/runs/<run>` whether the run
-ended (`runToRead`, `runEndedIn`), and marks the run's jobs `runEnded`, kept
-in `prs.ci_json` with the rest. Until then the line says `CI passed on ...
-so far (...), but run <n> has not ended as last polled, and a job of it may
-yet start, so it does not stand in`. A run that is still going, or a read gh
-refuses, is asked about again on the next poll, even of an unchanged PR, as
-an unread job's annotations already are. Once the run has ended, the poll
-does not ask about it again. A job run again in an ended run is a new check
-run without the mark, so the run is asked about again once that job
-finishes.
+check run. Under the new rule, the run defines its own jobs, and the head's
+checks show them only as far as the run has got. A job that waits on
+another (`needs:`) may not be among them until it is queued. That is
+unverified here, since neither repository's workflow has `needs:`. Two jobs
+can also share a name.
 
-GitHub marks a run completed a little after its last job finishes, so the
-first read often finds it `in_progress`. That costs at most one more read on
-the next poll.
+The first revision (6e94f0b) asked gh only whether the run had ended, and
+then trusted the jobs the poll had already seen, deduplicated by name.
+Review round 1 found two ways that let CI stand in wrongly. Both were
+reproduced against that commit:
+
+- If a dependent job finished between the poll's read of the checks and its
+  read of the run, the run's end marked the earlier subset as complete,
+  even when the run concluded `failure`.
+- With two jobs named `build`, one without a notice, the dedup by name kept
+  only the job with the higher id.
+
+Now, once every job the head's checks show of the latest run has finished,
+the poll asks `gh api repos/<o>/<r>/actions/runs/<run>` whether the run
+ended. Once it has, the poll reads the jobs of the run's latest attempt
+(`.../jobs?filter=latest&per_page=100 --paginate --slurp`). `readEndedRun`
+accepts the list only when every job is of the run's attempt and finished;
+otherwise an attempt started in between, and the read is tried again.
+`withEndedRun` then makes those jobs, each by its id, the run's jobs.
+Each carries the run's conclusion (`runConclusion` in `prs.ci_json`):
+- A job the checks left out is added, and its notice is read.
+- An earlier attempt the list does not name drops out.
+
+The run stands in only when it concluded `success` and every listed job
+passed and names the polled head merged with the polled base.
+
+Until then, the line says `CI passed on ... so far (...), but run <n> has
+not ended as last polled, and a job of it may yet start, so it does not
+stand in`. A run that ended otherwise says `CI's run <n> on ... ended
+<conclusion> (...)`. A run not ended yet, or a read gh refuses, is asked
+about again on the next poll, even of an unchanged PR, as an unread job's
+annotations already are.
+
+Once the run's jobs are listed, the poll does not ask about it again. A job
+newer than every listed one belongs to an attempt started since, so the run
+is asked about again once that attempt's jobs finish. Before the run ends,
+the line shows each name's latest attempt, as before, but that view never
+stands in.
+
+GitHub may mark a run completed a little after its last job finishes
+(expected, not measured here). Then the first read finds it `in_progress`,
+which costs one more read on the next poll.
 
 The old test that pinned `CI_JOBS` to `check.yml` now checks that every job
 of Callboard's `check.yml` runs `.github/name-checked.sh`. A job without it
@@ -89,7 +118,14 @@ merge step (`docs/guide/checks.md`) says the same rule.
   another name has CI stand in on that job": the line ended
   `... The check before merging runs in full.`, with no CI sentence
   (measured).
-- After it, `test/ci.test.ts` and `test/cli-ci.test.ts` pass (measured).
+- Round 1's findings, against 6e94f0b's `src/` with the revised tests,
+  failed for the reasons the review names (measured):
+  - "a job of an ended run that the head's checks left out ..." stood in on
+    `build` alone (`(run 9030: build passed in 3m 00s), so it stands in`).
+  - "a run that ended in failure does not stand in ..." stood in.
+  - A probe of `ciSentence` with two passed `build` jobs, id 1 without a
+    notice, gave `(run 10: build passed), so it stands in`.
+- After the fix, `test/ci.test.ts` and `test/cli-ci.test.ts` pass (measured).
 
 ## Outcome
 
