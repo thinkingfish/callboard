@@ -55,7 +55,7 @@ import {
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
-import { postState } from './briefingpost.ts';
+import { keptHere, postState } from './briefingpost.ts';
 import { briefOf, flagOf } from './core/digest.ts';
 import { readInDigest } from './digest.ts';
 
@@ -2194,8 +2194,8 @@ export interface BriefingEvidence {
   reads: number;
   /** Whether a digest that carried it in brief was read. */
   digest: boolean;
-  /** posted: a comment on the PR Callboard opened, whose reads Callboard cannot see; not posted: kept here (briefing show says why); -: no PR Callboard opened. */
-  onPr: 'posted' | 'not posted' | '-';
+  /** posted: a comment on the PR Callboard opened, whose reads Callboard cannot see; kept here: on that PR, but never to be posted (briefing show says why); not posted: not yet, or it failed; -: no PR Callboard opened. */
+  onPr: 'posted' | 'kept here' | 'not posted' | '-';
   /** The developer's questions to the advisor about it, while it was the task's latest. */
   questioned: number;
   /** The advisor's questions to the author it took to write. */
@@ -2219,7 +2219,7 @@ export function briefingEvidence(db: DB, client: string): { rows: BriefingEviden
     return {
       id: b.id, task: b.task_id, round: b.round, written: b.written_at!, depth: b.depth, reads: b.reads, questioned, asked: questionsOf(db, b.id).length,
       digest: readInDigest(db, b.id),
-      onPr: b.posted_url ? 'posted' : q.pr(db, b.task_id)?.recorded_by === 'callboard' ? 'not posted' : '-',
+      onPr: b.posted_url ? 'posted' : q.pr(db, b.task_id)?.recorded_by !== 'callboard' ? '-' : keptHere(db, b) ? 'kept here' : 'not posted',
       docs: b.docs_idea ? ideaId(b.docs_idea) : b.docs_dropped ? 'dropped' : b.docs_none ? 'none' : b.docs_note ? 'open' : '',
     };
   });

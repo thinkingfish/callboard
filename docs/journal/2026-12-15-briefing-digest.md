@@ -490,6 +490,14 @@ Review round 6 found four gaps, each fixed with a regression test:
   first saw after the cut it happened before is in the next digest, even
   with the task still open. Before, the window's lower bound dropped it.
 
+Round 8: only the task's latest briefing is posted, the one the PR-body
+approval announces in the terminal and shows in the console. Before, every
+written round was posted, so a written round 1 followed by a round 2 whose
+advisor failed posted a briefing the approval had neither announced nor
+shown. An earlier round's unposted briefing stays here. `briefing show`
+says a later round's briefing took its place, and `advisor briefings` says
+`kept here`.
+
 ## Outcome
 
 Open: implemented and under review.

@@ -176,3 +176,36 @@ test('a briefing that stays here is not announced with the PR-body question', as
   await briefed(e, { audience: null });
   assert.doesNotMatch(e.cb('attention'), /Approving it also posts the advisor's briefing/);
 });
+
+/** A later round's briefing on the same commit, as a second convergence before the PR-body question leaves one. */
+function laterRound(e: Env, task: string, status: 'written' | 'failed'): void {
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.prepare(`INSERT INTO briefings (task_id, round, commit_sha, client, status, reason, text, created_at, written_at, depth, audience)
+    VALUES (?, 2, ?, 'acme', ?, ?, ?, '2026-12-01T10:00:00.000Z', ?, 'normal', 'pr')`)
+    .run(task, e.git('rev-parse', 'feat/demo'), status, status === 'failed' ? 'the advisor could not start' : null, status === 'written' ? BRIEFING.replace('One idea.', 'The second idea.') : null, status === 'written' ? '2026-12-01T10:30:00.000Z' : null);
+  db.close();
+}
+
+test("only the briefing the approval shows is posted: a written round followed by a failed one posts nothing, and is not announced", async (t) => {
+  const e = setup(t);
+  const { task, gh, qn } = await briefed(e);
+  laterRound(e, task, 'failed');
+  assert.doesNotMatch(e.cb('attention'), /Approving it also posts the advisor's briefing/);
+  await approve(e, qn);
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(posts(gh), 0, 'round 1, which the approval did not show, stays here');
+  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /demo\.1 +1 .* +kept here/);
+});
+
+test('of two written rounds, the later one, which the approval shows, is posted, and the earlier stays here', async (t) => {
+  const e = setup(t);
+  const { task, gh, qn } = await briefed(e);
+  laterRound(e, task, 'written');
+  assert.match(e.cb('attention'), /Approving it also posts the advisor's briefing/);
+  await approve(e, qn);
+  await e.tickUntil('a briefing posted', () => gh.comments(7).length >= 1);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  const later = rows<{ id: number }>(e, 'SELECT id FROM briefings WHERE task_id = ? AND round = 2', task)[0]!.id;
+  assert.deepEqual(gh.comments(7).map((c) => c.body.split('\n', 1)[0]), [`<!-- callboard briefing B${later} -->`], 'the later round only');
+  assert.match(gh.comments(7)[0]!.body, /The second idea\./);
+});

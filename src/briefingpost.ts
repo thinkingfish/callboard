@@ -4,7 +4,9 @@
 // pass that opens the PR, and on a PR that merged already)
 // (docs/journal/2026-12-15-briefing-digest.md). A briefing written for the
 // developer alone, before briefings were posted (audience NULL), or on a PR
-// whose body the developer approved before then, stays here. The comment
+// whose body the developer approved before then, stays here; so does one a
+// later round's briefing replaced, written or not: only the task's latest
+// briefing, the one the PR-body approval announces and shows, is posted. The comment
 // passes the PR body's private-name check. Its first line is a marker, by
 // which a comment GitHub took though gh lost the answer is found and
 // recorded, never posted twice. A failed post is tried again after 5
@@ -29,6 +31,9 @@ export const POST_BACKOFF_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
 /** Why a written briefing stays off its PR whatever happens, or null when it may be posted. */
 export function keptHere(db: DB, b: BriefingRow): string | null {
   if (b.audience !== 'pr') return 'it was written for you alone, before Callboard posted briefings on PRs';
+  // Only the task's latest briefing is posted: the one the PR-body approval announces and shows. One posted already stays posted.
+  const latest = one<{ id: number }>(db, 'SELECT id FROM briefings WHERE task_id = ? ORDER BY round DESC, id DESC LIMIT 1', b.task_id);
+  if (latest && latest.id !== b.id) return "a later round's briefing took its place, and only the latest is posted";
   // The first approval is the one the PR opened on: an approval from before Callboard posted briefings did not say it would.
   const first = one<{ at: string | null }>(db,
     "SELECT MIN(answered_at) AS at FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", b.task_id)?.at;
