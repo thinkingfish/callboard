@@ -356,7 +356,7 @@ test('no stopped item after an answer to a question whose work a later round alr
   // It asks Q3, then, before the answer, signs round 1, which does what Q3 asked about.
   run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (3, 'demo.1', 'demo.1.author', 'Review 6fd8b95 too?', 'answered', ?)", new Date(nowMs()).toISOString());
   minutes(w, 1);
-  run(w.db, "INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, seen_at) VALUES ('demo.1', 1, 'codex-author', 'author', NULL, ?, 'h1', ?)", 'b'.repeat(40), new Date(nowMs()).toISOString());
+  run(w.db, "INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, written, seen_at) VALUES ('demo.1', 1, 'codex-author', 'author', NULL, ?, 'h1', ?, ?)", 'b'.repeat(40), bridgeTime(nowMs()), new Date(nowMs()).toISOString());
   minutes(w, 1);
   // The answer reaches it after that: it replies in the chat that round 1 covered it, and sends nothing.
   run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES (9, 'demo.1', 'answer:Q3', 'answer', 'demo.1.author', 'feat/demo', NULL, 0, '', 'sent', ?)", new Date(nowMs()).toISOString());
@@ -368,6 +368,49 @@ test('no stopped item after an answer to a question whose work a later round alr
   // An answer to a question nothing since has done still owes a signal.
   run(w.db, 'DELETE FROM rounds');
   assert.match(stopped(w)[0]?.text ?? '', /after Callboard's prompt H9 \(answer\)/);
+});
+
+/** A round's written stamp as the bridge writes it: local time to the second, with its offset (here UTC-8). */
+const bridgeTime = (ms: number): string => `${new Date(ms - 8 * 3600_000).toISOString().slice(0, 19)}-0800`;
+
+/** The author is given handoff H9, the answer to Q3, and ends its turn on it with no signal. */
+function answerArrives(w: World): void {
+  run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES (9, 'demo.1', 'answer:Q3', 'answer', 'demo.1.author', 'feat/demo', NULL, 0, '', 'sent', ?)", new Date(nowMs()).toISOString());
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('delivered-H9', ?, 1, 'demo.1.author', 'callboard', 'delivered', '{\"nonces\":[\"[callboard handoff H9]\"]}')", new Date(nowMs()).toISOString());
+  turnEnds(['[callboard handoff H9]\nThe developer answered your question Q3 ...']);
+  tick(w.c);
+  minutes(w, 5);
+}
+
+test('a round written before the question, though Callboard read it after, does not cover the question', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  // It signs round 1, then asks Q3 before the watcher's next pass reads the round.
+  const written = bridgeTime(nowMs());
+  minutes(w, 0.5);
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (3, 'demo.1', 'demo.1.author', 'Which base?', 'answered', ?)", new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  run(w.db, "INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, written, seen_at) VALUES ('demo.1', 1, 'codex-author', 'author', NULL, ?, 'h1', ?, ?)", 'b'.repeat(40), written, new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  answerArrives(w);
+  assert.match(stopped(w)[0]?.text ?? '', /after Callboard's prompt H9 \(answer\)/, 'the answer still owes a signal');
+});
+
+test('a comment on a PR body owes a new ask, though a revision came between the ask and the comment', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  // It asks for approval of a body (Q3), which waits through another round; the developer then comments instead of approving.
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at, kind, answer) VALUES (3, 'demo.1', 'demo.1.author', 'PR body ready', 'answered', ?, 'pr-body', 'shorten it')", new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  run(w.db, "INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, written, seen_at) VALUES ('demo.1', 1, 'codex-author', 'author', NULL, ?, 'h1', ?, ?)", 'b'.repeat(40), bridgeTime(nowMs()), new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  answerArrives(w);
+  assert.match(stopped(w)[0]?.text ?? '', /after Callboard's prompt H9 \(answer\)/, 'it must ask again with the revised body');
+  // Approved instead, it owes nothing: Callboard publishes it.
+  run(w.db, "UPDATE questions SET approved_doc = 1 WHERE id = 3");
+  assert.deepEqual(stopped(w), []);
 });
 
 test('a Codex turn its provider ended with an error, which runs no notify, is a stop: listed, with the error (I43)', (t) => {

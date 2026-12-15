@@ -134,18 +134,30 @@ function owesSignal(db: DB, p: ParticipantRow, s: Speaker): boolean {
   if (!qid) return true;
   const qn = one<{ created_at: string; kind: string | null; approved_doc: number | null }>(db, 'SELECT created_at, kind, approved_doc FROM questions WHERE id = ?', Number(qid));
   if (!qn) return true;
-  if (qn.kind === 'pr-body' && qn.approved_doc !== null) return false;
+  // A PR body's answer: approved, Callboard publishes it; commented, the author asks again, however many revisions came between.
+  if (qn.kind === 'pr-body') return qn.approved_doc === null;
   // An answer that arrives after the session already moved on, with work it sent since asking, finds nothing left to do.
   return !workSince(db, p, qn.created_at);
 }
 
-/** Work the participant sent after `after`: a review round, a submission, or a report. Not a question: one asked later moves nothing forward. */
+/**
+ * Work the participant sent after `after`: a review round, a submission, or
+ * a report. Not a question: one asked later moves nothing forward. A round
+ * counts by when it was written, not when Callboard read it, which can be
+ * after a question asked meanwhile. Its stamp has whole seconds, so one in
+ * the same second as `after` does not count; with no stamp that parses,
+ * when Callboard read it stands in.
+ */
 function workSince(db: DB, p: ParticipantRow, after: string): string | null {
+  const afterMs = Date.parse(after);
+  for (const r of all<{ n: number; written: string | null; seen_at: string }>(db, 'SELECT n, written, seen_at FROM rounds WHERE task_id = ? AND agent = ? ORDER BY n', p.task_id, p.agent_name)) {
+    const written = r.written ? Date.parse(r.written) : NaN;
+    if (Number.isFinite(written) ? written >= Math.floor(afterMs / 1000) * 1000 + 1000 : r.seen_at > after) return `round ${r.n}`;
+  }
   const found = one<{ what: string }>(db, `
-    SELECT 'round ' || n AS what, seen_at AS at FROM rounds WHERE task_id = ?1 AND agent = ?2 AND seen_at > ?4
-    UNION ALL SELECT 'submission S' || id, created_at FROM submissions WHERE by_participant = ?3 AND created_at > ?4
-    UNION ALL SELECT 'report R' || id, at FROM reports WHERE by_participant = ?3 AND at > ?4
-    ORDER BY at LIMIT 1`, p.task_id, p.agent_name, p.id, after);
+    SELECT 'submission S' || id AS what, created_at AS at FROM submissions WHERE by_participant = ?1 AND created_at > ?2
+    UNION ALL SELECT 'report R' || id, at FROM reports WHERE by_participant = ?1 AND at > ?2
+    ORDER BY at LIMIT 1`, p.id, after);
   return found?.what ?? null;
 }
 

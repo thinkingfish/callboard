@@ -48,7 +48,14 @@ live in `unsignalledStop` (`src/speakers.ts`), which both `stoppedItem` and
   still decides, so the PR-body and close steps keep their item.
 - **A superseded answer owes nothing (I169).** An answer handoff owes no
   signal when the asker sent work after asking: a round, a submission, or a
-  report. A later question does not count: it moves nothing forward.
+  report. A later question does not count: it moves nothing forward. A
+  round counts by its bridge `written` stamp, not `seen_at`: the watcher
+  reads a round on its next pass, after a question asked meanwhile (review
+  round 1). The stamp has whole seconds, so a round in the question's
+  second does not count; without a stamp that parses, `seen_at` stands in.
+  A PR body's answer is outside this rule: approved, it owes nothing;
+  commented, the author must ask again, whatever revisions came between
+  (review round 1).
 - **The stop counts from when background work was last live (I108).** The
   watcher's background pass stamps `participants.background_live_at` each
   pass it sees an idle session wait on work still making progress. A stop
@@ -72,7 +79,9 @@ Each failed on main (99057a7) for its bug's reason, then passed:
 - `test/speakers.test.ts`: I260, a resumed author idle on the reviewer's
   turn is not listed, and is once the turn is its own; I169, no item after
   an answer whose question a later round covered, and one when nothing
-  covered it; I43, a rollout `task_complete` with an error makes the Codex
+  covered it; a round written before the question but read after it does
+  not cover it; a commented PR body still owes a new ask after a revision
+  (both from review round 1, failing first on 0e03098); I43, a rollout `task_complete` with an error makes the Codex
   session idle and listed, quoting the error.
 - `test/waiting.test.ts`: I108, no item the moment a check that made
   progress ends; one once stopped-after has passed since.
