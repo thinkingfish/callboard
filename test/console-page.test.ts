@@ -20,13 +20,14 @@ class El extends Node {
   value = '';
   children: El[] = [];
   parent: El | null = null;
+  get parentNode(): El | null { return this.parent; }
   #top = 0;
   height = 200;
   append(...kids: unknown[]): void {
     for (const k of kids) {
       if (!(k instanceof El)) continue;
       // As in a browser, a node has one parent: appending it elsewhere moves it.
-      if (k.parent) k.parent.children.splice(k.parent.children.indexOf(k), 1);
+      if (k.parent) { k.parent.children.splice(k.parent.children.indexOf(k), 1); El.detached(k); }
       k.parent = this;
       this.children.push(k);
       // A pane body's content is what it was drawn with; a redraw draws a new body.
@@ -34,7 +35,7 @@ class El extends Node {
     }
   }
   replaceChildren(...kids: unknown[]): void {
-    for (const k of this.children) k.parent = null;
+    for (const k of this.children) { k.parent = null; El.detached(k); }
     this.children = [];
     this.append(...kids);
   }
@@ -74,7 +75,12 @@ class El extends Node {
   static focused: El | null = null;
   focus(): void { El.focused = this; }
   blur(): void {}
-  setSelectionRange(): void {}
+  /** As in a browser, the focus leaves an element taken out of its parent, even one put back at once. */
+  static detached(k: El): void { if (k.contains(El.focused)) El.focused = null; }
+  /** A text box's caret and selection, as setSelectionRange leaves them. */
+  selectionStart = 0;
+  selectionEnd = 0;
+  setSelectionRange(start: number, end: number): void { this.selectionStart = start; this.selectionEnd = end; }
   // A stand-in for layout: a pane body's text wraps to more lines the more
   // panes share the row, and the browser clamps scrollTop to what fits.
   // `content` sets the height, per pane in the row, of pane bodies drawn
@@ -3435,6 +3441,38 @@ test("a report and a PR body whose task an advisor has taken in show it above th
   p.run(`B = ${JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), briefing: briefed({ read: true }), advisor: HOLD }, taskView('demo.2')], advice: NO_ADVICE })}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
   assert.match(dialog(p).text, /your briefinground 2.*the advisor on this taskholds itfake-advisor, on demo\.1 now/);
   assert.ok(holdOf(p).all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult pr-body:Q7 "<question>"'));
+});
+
+test('a board refresh leaves a focused ask box, its text, and its caret alone, in every dialog that holds an ask panel', async () => {
+  const briefedBoard = { ...BOARD, tasks: [taskView('demo.1'), { ...taskView('demo.2'), state: 'converged', briefing: briefed({ read: true }) }], advice: NO_ADVICE };
+  const qBoard = { ...QBOARD, tasks: [{ ...taskView('demo.1'), briefing: briefed({ read: true }), advisor: HOLD }, taskView('demo.2')], advice: NO_ADVICE };
+  const queued = { ...BOARD, tasks: [{ ...BOARD.tasks[0], brief: '# Brief\n\nWrite it.\n' }, BOARD.tasks[1]], advice: NO_ADVICE };
+  const briefFetch = () => Promise.resolve({ json: () => Promise.resolve({ ok: true, title: 't', brief: '# Brief' }) });
+  const opens: [string, () => Promise<Page>][] = [
+    ['briefing:demo.2', async () => { const p = withBriefing({ read: true }); p.run("key('b');"); return p; }],
+    ['report:R2', async () => { const p = withReport(); p.run(`B.advice = ${JSON.stringify(NO_ADVICE)}; key('a');`); return p; }],
+    ['pr-body:Q7', async () => { const p = loadPage(); p.run(`B = ${JSON.stringify(qBoard)}; runCommand(':attention'); S.focus = 1; render(); key('a');`); return p; }],
+    ['briefing:demo.1', async () => { const p = loadPage(); p.run(`B = ${JSON.stringify(qBoard)}; runCommand(':attention'); S.focus = 2; render(); key('a');`); return p; }],
+    ['idea:I3', async () => { const p = withIdeas(); await settle(); p.run("S.ideas.pick = 'I3'; render(); key('a');"); return p; }],
+    ['idea:I3', async () => { const p = withIdeas(); await settle(); p.run("S.ideas.pick = 'I3'; render(); key('b');"); return p; }],
+    ['brief:demo.1', async () => { const p = loadPage(); p.run(`B = ${JSON.stringify(queued)}; openBrief('demo.1');`); return p; }],
+    ['brief:demo.2', async () => { const p = loadPage({ fetch: briefFetch }); p.run(`B = ${JSON.stringify(briefedBoard)}; openBriefRead('demo.2');`); await settle(); await settle(); return p; }],
+  ];
+  for (const [key, open] of opens) {
+    const p = await open();
+    const kind = String(p.run('DLG && DLG.kind'));
+    const box = areas(p).find((e) => e.attrs['data-ask'] === key);
+    assert.ok(box, `${kind}: the ask box for ${key}`);
+    box.focus();
+    type(box, 'Why three');
+    box.setSelectionRange(4, 9);
+    p.run('applyBoard(JSON.parse(JSON.stringify(B)));');
+    assert.equal(p.run('DLG && DLG.kind'), kind, `${kind}: the dialog stays open`);
+    assert.ok(dialog(p).contains(box), `${kind}: the same box is still in the dialog`);
+    assert.equal(El.focused, box, `${kind}: the box keeps the focus across a board refresh`);
+    assert.equal(box.value, 'Why three', `${kind}: its text`);
+    assert.deepEqual([box.selectionStart, box.selectionEnd], [4, 9], `${kind}: its caret and selection`);
+  }
 });
 
 test(':advisor free <session> runs advisor free, and says what is missing without one', () => {
