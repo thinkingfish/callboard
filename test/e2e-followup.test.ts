@@ -239,6 +239,8 @@ test('the answer to a session\'s question reaches it before the prompt that wait
   // Once the author has finished with the answer, the PR-body prompt goes.
   openGate(prof, 'answer-taken');
   await e.tickUntil('the PR-body prompt delivered', () => handoff('pr-body').status === 'sent');
+  // Sent when tmux took the keys; the agent marks each prompt in its own time.
+  await waitFor('both prompts received', () => received().length >= 2);
   assert.deepEqual(received(), [`[callboard handoff H${handoff('answer').id}]`, `[callboard handoff H${handoff('pr-body').id}]`]);
 });
 
@@ -269,5 +271,7 @@ test('an answer whose send was interrupted before it was typed holds the prompt 
   await waitFor('the author working on the answer', () => agentDid(prof, 'waiting', { role: 'author', detail: 'answer-taken' }) > 0);
   openGate(prof, 'answer-taken');
   await e.tickUntil('the PR-body prompt delivered', () => handoff('pr-body').status === 'sent');
+  // Sent when tmux took the keys; the agent marks each prompt in its own time.
+  await waitFor('both prompts received', () => received().length >= 2);
   assert.deepEqual(received(), [`[callboard handoff H${handoff('answer').id}]`, `[callboard handoff H${handoff('pr-body').id}]`]);
 });
