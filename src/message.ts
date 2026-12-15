@@ -142,10 +142,25 @@ function waitsWhy(c: Ctx, task: TaskRow, h: HandoffRow): string | null {
   return h.hold_reason?.replace(/^waiting: /, '') ?? deliverable(c, to).why;
 }
 
-/** Sends one pending message handoff, or records why it waits. A parked task's waits for the resume. */
+/**
+ * The answer that goes before every other prompt to a session (as
+ * deliverPending orders them): one not sent yet, while delivery sends it,
+ * or one whose send was cut short (sending, uncertain), until evidence or
+ * the developer settles it. An answer lives in its asker's task.
+ */
+function answerFirst(db: DB, to: string, delivery: boolean): HandoffRow | undefined {
+  return one<HandoffRow>(db, `SELECT * FROM handoffs WHERE to_participant = ? AND kind = 'answer' AND status IN (${delivery ? "'pending', " : ''}'sending', 'uncertain') ORDER BY id LIMIT 1`, to);
+}
+
+/** Sends one pending message handoff, or records why it waits: behind a parked task's resume, or its session's answer. */
 function trySend(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   if (deferring(task)) {
     setHold(c, h, DEFERRED);
+    return false;
+  }
+  const a = answerFirst(c.db, h.to_participant, !!q.initiative(c.db, task.initiative_id)?.delivery);
+  if (a) {
+    setHold(c, h, `waiting: the answer to ${a.trigger_key.slice('answer:'.length)} (H${a.id}) goes first`);
     return false;
   }
   return sendHandoff(c, task, h);

@@ -1925,13 +1925,17 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   trackProgress(c, task, snap.rounds);
   recordPrediction(c, task, snap.prediction, snap.rounds.length, delivery);
   // A message the developer delivered, and its outcome, go with delivery off too: delivering is their explicit step.
-  sendMessageHandoffs(c, task);
-  if (!delivery) return;
+  if (!delivery) {
+    sendMessageHandoffs(c, task);
+    return;
+  }
   ensureHandoff(c, task, snap.prediction, snap.rounds);
   const followUps = ensureFollowUps(c, task, snap);
   ensureAnswerHandoffs(c, task, snap.rounds);
   ensureAdvisorHandoffs(c, task, lastRoundNumber(snap.rounds));
   deliverPending(c, task, snap.prediction, followUps);
+  // After the answers: one made in this pass goes before a message to the same session.
+  sendMessageHandoffs(c, task);
 }
 
 /** One watcher pass: each thread is read at most once in it (threadPass), however many steps ask for it. */

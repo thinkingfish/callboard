@@ -175,3 +175,64 @@ test('a send cut short by a crash counts as delivered only on the message\'s own
   tick(w.c);
   assert.equal(outcomes(w.db).length, 1);
 });
+
+/** Question Q<qid> of a task's author, answered by the developer through Callboard. */
+function answered(db: DB, qid: number, task: string): void {
+  run(db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at, answer, answered_via) VALUES (?, ?, ?, 'Which branch?', 'answered', ?, 'feat/d1', 'callboard')",
+    qid, task, `${task}.author`, new Date(nowMs()).toISOString());
+}
+
+test('a message waits behind its target\'s answer: the answer goes first, and the message once the session is idle again (#135)', (t) => {
+  const w = world(t);
+  sentX1(w);
+  // demo.2's author is working; the developer approves X1, then answers the author's question.
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('x-delivered', ?, 2, 'demo.2.author', 'callboard', 'delivered', '{\"nonces\":[]}')", new Date(nowMs() + 500).toISOString());
+  tick(w.c);
+  deliverMessage(w.c, 1, 'developer', null);
+  answered(w.db, 3, 'demo.2');
+  tick(w.c);
+  const a = one<{ id: number; status: string }>(w.db, "SELECT id, status FROM handoffs WHERE kind = 'answer'")!;
+  assert.equal(a.status, 'pending');
+  assert.equal(w.sent.length, 0);
+
+  // Its turn ends: the answer goes, though the message was approved first.
+  turnEnds(2, ['[callboard launch L2]\nYou are the author on Callboard task demo.2 ...']);
+  tick(w.c);
+  assert.equal(w.sent.length, 1);
+  assert.match(w.sent[0]!.text, new RegExp(`^\\[callboard handoff H${a.id}\\]`), 'the answer first');
+  assert.equal(message(w.db).status, 'delivering');
+  // The session idle again after the answer: now the message.
+  turnEnds(2, [`[callboard handoff H${a.id}]\nThe developer answered your question Q3 ...`]);
+  tick(w.c);
+  assert.equal(w.sent.length, 2);
+  assert.match(w.sent[1]!.text, /A message from codex-author1/);
+  assert.equal(message(w.db).status, 'delivered');
+});
+
+test('an answer whose send was interrupted holds a message and an outcome to its session, until it is settled (#135)', (t) => {
+  const w = world(t);
+  sentX1(w);
+  answered(w.db, 3, 'demo.2');
+  run(w.db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES ('demo.2', 'answer:Q3', 'answer', 'demo.2.author', 'feat/d2', NULL, 0, 'x', 'uncertain', ?)", new Date(nowMs()).toISOString());
+  const a = one<{ id: number }>(w.db, "SELECT id FROM handoffs WHERE kind = 'answer'")!.id;
+  // The target is idle, but its answer may never have arrived: Deliver waits.
+  const r = deliverMessage(w.c, 1, 'developer', null);
+  assert.equal((r as { waits: string | null }).waits, `the answer to Q3 (H${a}) goes first`);
+  tick(w.c);
+  assert.equal(w.sent.length, 0);
+  assert.equal(handoff(w.db, message(w.db).handoff_id!).hold_reason, `waiting: the answer to Q3 (H${a}) goes first`);
+  assert.equal(attention(w.c).filter((i) => i.kind === 'handoff-blocked' && i.text.includes('message')).length, 0, 'attention lists the answer, not what waits behind it');
+
+  // Settled as delivered: the message goes. Then the sender's own interrupted answer holds its outcome.
+  run(w.db, "UPDATE handoffs SET status = 'sent', sent_at = ? WHERE id = ?", new Date(nowMs()).toISOString(), a);
+  answered(w.db, 4, 'demo.1');
+  run(w.db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES ('demo.1', 'answer:Q4', 'answer', 'demo.1.author', 'feat/d1', NULL, 0, 'x', 'uncertain', ?)", new Date(nowMs()).toISOString());
+  const a4 = one<{ id: number }>(w.db, "SELECT id FROM handoffs WHERE trigger_key = 'answer:Q4'")!.id;
+  tick(w.c);
+  assert.equal(w.sent.length, 1);
+  assert.match(w.sent[0]!.text, /A message from codex-author1/);
+  tick(w.c);
+  assert.equal(w.sent.length, 1, 'the outcome waits behind demo.1\'s answer');
+  assert.equal(outcomes(w.db)[0]!.status, 'pending');
+  assert.equal(handoff(w.db, outcomes(w.db)[0]!.id).hold_reason, `waiting: the answer to Q4 (H${a4}) goes first`);
+});
