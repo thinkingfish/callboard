@@ -85,7 +85,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'hook') ingestHook(c, name, data);
       else if (kind === 'submit') ingestSubmit(c, name, data);
       else if (kind === 'ask') ingestAsk(c, name, data);
-      else if (kind === 'message') ingestMessageSignal(c, data);
+      else if (kind === 'message') ingestMessageSignal(c, name, data);
       else if (kind === 'derive') ingestDerive(c, data, lane === undefined ? undefined : lanes.get(lane));
       else if (kind === 'done') ingestDone(c, data);
       else if (kind === 'handoff-note') ingestNote(c, data);
@@ -659,8 +659,8 @@ export function reportSummary(text: string, max = 200): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-function ingestMessageSignal(c: Ctx, d: Record<string, unknown>): void {
-  const id = ingestMessage(c, d);
+function ingestMessageSignal(c: Ctx, name: string, d: Record<string, unknown>): void {
+  const id = ingestMessage(c, d, name);
   c.out(`message X${id} opened on ${String(d['task'])}, for the developer to deliver or decline`);
 }
 

@@ -1549,7 +1549,7 @@ function agentDelegateGate(caller: Agent, argv: string[], shown: string): string
     return rest;
   }
   const r = checkDelegated(ctx(db), rest, part.agent_name, who.client);
-  if ('refuse' in r) refuseAgent(caller, argv, 'developer', `${r.refuse}. Anything else: raise it with callboard ask --task ${caller.task} "<what you need and why>"`);
+  if ('refuse' in r) refuseAgent(caller, argv, 'developer', `${r.refuse}. Anything else: raise it with callboard ask --task ${caller.task} "<what you need and why>"${relayHint(argv, caller.task)}`);
   acting = r;
   return rest;
 }

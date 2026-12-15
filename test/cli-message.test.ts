@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { laneDirName } from '../src/core/lanes.ts';
 import { basicInitiative, rows, setup, type Env } from './helpers.ts';
 
@@ -168,4 +169,80 @@ test('deliver to a closed task\'s session is refused; a waiting message whose ta
   assert.match(m2!.reason!, /demo\.2 closed before it could be delivered/);
   assert.equal(handoffs(e, 'message')[0]!.status, 'cancelled');
   assert.match(handoffs(e, 'message-outcome')[0]!.prompt, /Your message X2 to demo\.2\.reviewer was not delivered: demo\.2 closed before it could be delivered/);
+});
+
+test('a planned session that got messages can still be replanned away or discarded: each message still on its way is not delivered, and the sender is told', (t) => {
+  const e = setup(t);
+  world(e);
+  e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/three', '--title', 'Three', '--brief', 'x');
+  e.cb('plan', 'demo.3', '--template', 'fakepair');
+  const send = (to: string, text: string) => assert.equal(e.cbRaw(SENDER, 'message', 'send', '--task', 'demo.1', '--to', to, text).status, 0);
+  send('demo.2.author', 'X1: open when demo.2 is replanned.');
+  send('demo.2.reviewer', 'X2: declined before.');
+  send('demo.2.reviewer', 'X3: delivering, waiting for a session that never starts.');
+  send('demo.3.author', 'X4: open when demo.3 is discarded.');
+  e.cb('tick');
+  e.cb('message', 'decline', 'X2');
+  e.cb('message', 'deliver', 'X3');
+
+  // A solo template has no author or reviewer: both planned sessions go, and so do the messages still on their way to them.
+  e.cb('plan', 'demo.2', '--template', 'fakesolo');
+  e.cb('task', 'discard', 'demo.3');
+  assert.equal(rows(e, "SELECT 1 FROM tasks WHERE id = 'demo.3'").length, 0);
+  const ms = messages(e);
+  assert.deepEqual(ms.map((m) => [m.id, m.to_participant, m.status]), [[1, 'demo.2.author', 'undelivered'], [2, 'demo.2.reviewer', 'declined'], [3, 'demo.2.reviewer', 'undelivered'], [4, 'demo.3.author', 'undelivered']]);
+  assert.deepEqual([ms[0]!.reason, ms[2]!.reason, ms[3]!.reason], [
+    'demo.2.author was removed from the plan before it started', 'demo.2.reviewer was removed from the plan before it started', 'demo.3 was discarded before its sessions started',
+  ]);
+  // One outcome each, the declined one's from before; each names the session it was for.
+  const outcomes = handoffs(e, 'message-outcome');
+  assert.equal(outcomes.length, 4);
+  assert.match(outcomes.at(-1)!.prompt, /Your message X4 to demo\.3\.author was not delivered: demo\.3 was discarded before its sessions started/);
+  assert.doesNotMatch(e.cb('attention'), /\[message\]/);
+  assert.match(e.cb('message', 'list', '--all'), /X4 .* to demo\.3\.author \(fake-author\) {2}undelivered: demo\.3 was discarded/);
+});
+
+test('a decline interrupted before the sender is told leaves the message open, and the next decline tells the sender once', (t) => {
+  const e = setup(t);
+  world(e);
+  e.cbRaw(SENDER, 'message', 'send', '--task', 'demo.1', '--to', 'demo.2.author', TEXT);
+  e.cb('tick');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  t.after(() => db.close());
+  db.exec("CREATE TRIGGER interrupt BEFORE INSERT ON handoffs WHEN NEW.kind = 'message-outcome' BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+  assert.notEqual(e.cbRaw({}, 'message', 'decline', 'X1', '--reason', 'Not yet.').status, 0);
+  assert.deepEqual(messages(e).map((m) => [m.status, m.outcome_handoff]), [['open', null]]);
+  db.exec('DROP TRIGGER interrupt');
+  e.cb('message', 'decline', 'X1', '--reason', 'Not yet.');
+  const [o, ...more] = handoffs(e, 'message-outcome');
+  assert.equal(more.length, 0);
+  assert.match(o!.prompt, /The developer declined your message X1 to demo\.2\.author\.\nTheir reason: Not yet\./);
+  assert.equal(messages(e)[0]!.outcome_handoff, o!.id);
+});
+
+test('a spool entry read again after a crash records its message once; two entries with the same text record two', (t) => {
+  const e = setup(t);
+  world(e);
+  const entry = (name: string) => writeFileSync(join(e.home, 'spool', name), JSON.stringify({ kind: 'message', task: 'demo.1', participant: 'demo.1.author', to: 'demo.2.author', text: 'hello' }));
+  mkdirSync(join(e.home, 'spool'), { recursive: true });
+  entry('000000000000001-message-aaaa.json');
+  e.cb('tick');
+  // The crash came after the message was recorded and before the entry was removed: the same entry is read again.
+  entry('000000000000001-message-aaaa.json');
+  e.cb('tick');
+  assert.equal(messages(e).length, 1);
+  entry('000000000000002-message-bbbb.json');
+  e.cb('tick');
+  assert.deepEqual(messages(e).map((m) => m.id), [1, 2]);
+});
+
+test("a session that holds a delegation without say is refused say, and told of callboard message send as well as ask", (t) => {
+  const e = setup(t);
+  world(e);
+  e.cb('delegate', 'add', 'fake-author', '--what', 'converged', '--workspace', 'acme');
+  const r = e.cbRaw(SENDER, 'say', 'demo.2.author', 'rebase please');
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, /callboard ask --task demo\.1/);
+  assert.match(r.out, /To pass a message to another task's session, ask the developer to relay it: callboard message send --task demo\.1 --to <task>\.<role> "<text>"/);
 });

@@ -790,12 +790,17 @@ CREATE TABLE IF NOT EXISTS says (
 -- developer delivers it, edited or not, or declines it; the handoff
 -- (kind message) carries it to the target, and another (kind
 -- message-outcome) tells the sender. decided_by is 'developer' now, and
--- leaves room for a delegate's name later.
+-- leaves room for a delegate's name later. The sessions are named, not
+-- referenced: a planned target may be replanned away or its task
+-- discarded, and the message stays, settled, with the target as it was.
+-- spool_name is the signal's entry, so a replay records it once.
 CREATE TABLE IF NOT EXISTS messages (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id          TEXT NOT NULL REFERENCES tasks(id),        -- the sender's task
-  from_participant TEXT NOT NULL REFERENCES participants(id),
-  to_participant   TEXT NOT NULL REFERENCES participants(id),
+  from_participant TEXT NOT NULL,
+  to_participant   TEXT NOT NULL,
+  to_agent         TEXT NOT NULL,     -- the target's agent when it was sent
+  spool_name       TEXT UNIQUE,
   text             TEXT NOT NULL,     -- as the sender wrote it
   sent_text        TEXT,              -- the developer's edit, as delivered; NULL for the sender's text
   status           TEXT NOT NULL,     -- open | delivering | delivered | declined | undelivered

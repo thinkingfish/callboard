@@ -453,6 +453,15 @@ failed for the reason the change addresses; then on the change, and passed.
   the console's three files back at main: `the console does not run
   "message"`, and the pane showed no sender or text. After: pass.
 
+Review round 4 found four faults in c1c72fa, each first reproduced by a
+test in `test/cli-message.test.ts` that failed on c1c72fa:
+`plan demo.2 --template fakesolo` exited with `FOREIGN KEY constraint
+failed` once demo.2's planned author had a message; an interrupted decline
+left `['declined', null]` (no outcome) where `['open', null]` was expected;
+one spool entry read twice recorded 2 messages, not 1; and a session
+holding a delegation without `say` was refused with no `message send`
+named. All four pass on the fix.
+
 ## Outcome
 
 ## Deferred or Reopen Items

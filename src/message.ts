@@ -22,6 +22,8 @@ export interface MessageRow {
   task_id: string;
   from_participant: string;
   to_participant: string;
+  to_agent: string;
+  spool_name: string | null;
   text: string;
   sent_text: string | null;
   status: 'open' | 'delivering' | 'delivered' | 'declined' | 'undelivered';
@@ -85,8 +87,14 @@ export function messageTextRefusal(text: string): string | null {
   return markerRefusal(text, 'Callboard starts it with its own line naming you');
 }
 
-/** A message signal from the spool: recorded as open, for the developer. Throws, so the signal is rejected, when it may not go. */
-export function ingestMessage(c: Ctx, d: Record<string, unknown>): number {
+/**
+ * A message signal from the spool: recorded as open, for the developer.
+ * Throws, so the signal is rejected, when it may not go. An entry read again
+ * (a crash before it was removed) returns the message it recorded.
+ */
+export function ingestMessage(c: Ctx, d: Record<string, unknown>, spool: string): number {
+  const again = one<{ id: number }>(c.db, 'SELECT id FROM messages WHERE spool_name = ?', spool);
+  if (again) return again.id;
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`message names unknown task "${String(d['task'] ?? '')}"`);
   if (task.closed_at) throw new Error(`message for ${task.id}, which is closed (${task.outcome}); callboard reopen ${task.id} first`);
@@ -99,8 +107,8 @@ export function ingestMessage(c: Ctx, d: Record<string, unknown>): number {
   const to = messageTarget(c.db, task.id, String(d['to'] ?? ''));
   if ('refuse' in to) throw new Error(to.refuse);
   return tx(c.db, () => {
-    const id = run(c.db, "INSERT INTO messages (task_id, from_participant, to_participant, text, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)",
-      task.id, from.id, to.target.id, text, String(d['at'] ?? now())).lastId;
+    const id = run(c.db, "INSERT INTO messages (task_id, from_participant, to_participant, to_agent, spool_name, text, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
+      task.id, from.id, to.target.id, to.target.agent_name, spool, text, String(d['at'] ?? now())).lastId;
     logEvent(c.db, 'message', `X${id} from ${from.agent_name} to ${to.target.id}, for the developer to deliver or decline: ${excerpt(text)}`, { task: task.id, participant: from.id });
     return id;
   });
@@ -153,7 +161,8 @@ export function deliverMessage(c: Ctx, id: number, by: string, edited: string | 
   const m = messageOf(c.db, id);
   if (!m) return { refuse: `no message X${id}` };
   if (m.status !== 'open') return { refuse: `X${id} is ${m.status}` };
-  const target = q.participant(c.db, m.to_participant)!;
+  const target = q.participant(c.db, m.to_participant);
+  if (!target) return { refuse: `${m.to_participant} is no longer planned: decline X${id} with callboard message decline X${id}` };
   const task = q.task(c.db, target.task_id)!;
   if (task.closed_at) return { refuse: `${task.id} is closed, so X${id} cannot reach ${target.id}: decline it with callboard message decline X${id}` };
   const changed = edited !== null && edited.trim() !== m.text.trim() ? edited.trim() : null;
@@ -185,34 +194,52 @@ export function declineMessage(c: Ctx, id: number, by: string, reason: string | 
   const why = reason?.trim() || null;
   const ok = tx(c.db, () => {
     // Only a handoff not typed yet is called off: one sending or sent may have reached the session.
-    if (m.handoff_id !== null && !run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ? AND status = 'pending'", `declined by ${by}`, m.handoff_id).changes) return false;
+    if (m.handoff_id !== null && !run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ? AND status = 'pending'", `declined by ${by}`, m.handoff_id).changes) return null;
     run(c.db, "UPDATE messages SET status = 'declined', reason = ?, decided_by = ?, decided_at = COALESCE(decided_at, ?), settled_at = ? WHERE id = ?", why, by, now(), now(), id);
     logEvent(c.db, 'message-declined', `X${id} to ${m.to_participant} declined by ${by}${why ? `: ${why}` : ''}`, { task: m.task_id, participant: m.from_participant });
-    return true;
+    // In the same transaction: a decline is never recorded without the sender's outcome.
+    return { told: tellSender(c.db, id) };
   });
   if (!ok) return { refuse: `X${id} is being typed into ${m.to_participant} already, so it can no longer be declined` };
-  return { told: tellSender(c, id) };
+  return ok;
 }
 
 /**
  * The handoff that tells the sender how its message ended, once: none when
- * the sender's task is closed. Returns the sender it goes to, or null.
+ * the sender's task is closed or its session is gone. Returns the sender it
+ * goes to, or null. The caller's transaction holds it with the settlement.
  */
-function tellSender(c: Ctx, id: number): ParticipantRow | null {
-  const m = messageOf(c.db, id)!;
-  const task = q.task(c.db, m.task_id)!;
-  const from = q.participant(c.db, m.from_participant)!;
-  if (task.closed_at) {
-    logEvent(c.db, 'message-outcome', `X${id} ${m.status}; ${task.id} is closed, so ${from.agent_name} is not told`, { task: task.id, participant: from.id });
+function tellSender(db: DB, id: number): ParticipantRow | null {
+  const m = messageOf(db, id)!;
+  const task = q.task(db, m.task_id);
+  const from = q.participant(db, m.from_participant);
+  if (!task || !from || task.closed_at) {
+    logEvent(db, 'message-outcome', `X${id} ${m.status}; ${m.task_id} is ${task ? 'closed' : 'gone'}, so ${from?.agent_name ?? m.from_participant} is not told`, { task: task?.id });
     return null;
   }
-  const to = q.participant(c.db, m.to_participant)!;
+  const agent = q.participant(db, m.to_participant)?.agent_name ?? m.to_agent;
   const outcome = m.status === 'delivered' ? 'delivered' : m.status === 'declined' ? 'declined' : 'undelivered';
-  const h = addHandoff(c.db, task, `message-outcome:X${id}`, 'message-outcome', from.id, (hid) => messageOutcomePrompt({
-    id: hid, message: id, to: to.id, agent: to.agent_name, outcome, reason: m.reason, edited: m.sent_text,
+  const h = addHandoff(db, task, `message-outcome:X${id}`, 'message-outcome', from.id, (hid) => messageOutcomePrompt({
+    id: hid, message: id, to: m.to_participant, agent, outcome, reason: m.reason, edited: m.sent_text,
   }));
-  run(c.db, 'UPDATE messages SET outcome_handoff = ? WHERE id = ?', h, id);
+  run(db, 'UPDATE messages SET outcome_handoff = ? WHERE id = ?', h, id);
   return from;
+}
+
+/**
+ * Planned sessions removed before they started (a replan to another shape,
+ * or the task discarded): each message still on its way to one is not
+ * delivered, and its sender is told why. The caller's transaction removes
+ * them, and their handoffs, with this.
+ */
+export function settleRemoved(db: DB, participants: string[], why: (p: string) => string): void {
+  for (const p of participants) {
+    for (const m of all<{ id: number }>(db, "SELECT id FROM messages WHERE to_participant = ? AND status IN ('open', 'delivering') ORDER BY id", p)) {
+      run(db, "UPDATE messages SET status = 'undelivered', reason = ?, settled_at = ? WHERE id = ?", why(p), now(), m.id);
+      logEvent(db, 'message-undelivered', `X${m.id} to ${p} not delivered: ${why(p)}`);
+      tellSender(db, m.id);
+    }
+  }
 }
 
 /**
@@ -242,7 +269,7 @@ function settleMessage(c: Ctx, id: number): void {
   tx(c.db, () => {
     run(c.db, 'UPDATE messages SET status = ?, reason = COALESCE(reason, ?), settled_at = ? WHERE id = ?', status, reason, now(), id);
     logEvent(c.db, `message-${status}`, `X${id} to ${m.to_participant} ${status === 'delivered' ? `delivered (H${h.id})` : `not delivered: ${reason}`}`, { task: m.task_id, participant: m.from_participant });
-    tellSender(c, id);
+    tellSender(c.db, id);
   });
 }
 
@@ -279,7 +306,7 @@ export function messagesText(db: DB, client: string | undefined, withSettled: bo
     const from = q.participant(db, m.from_participant);
     const to = q.participant(db, m.to_participant);
     const state = m.status === 'open' ? 'waits for you' : m.status + (m.reason ? `: ${m.reason}` : '');
-    out.push(`X${m.id}  ${m.created_at.slice(0, 16).replace('T', ' ')}  from ${from?.agent_name ?? m.from_participant} (${m.from_participant}) to ${m.to_participant}${to ? ` (${to.agent_name})` : ''}  ${state}`);
+    out.push(`X${m.id}  ${m.created_at.slice(0, 16).replace('T', ' ')}  from ${from?.agent_name ?? m.from_participant} (${m.from_participant}) to ${m.to_participant} (${to?.agent_name ?? m.to_agent})  ${state}`);
     out.push(...(m.sent_text ?? m.text).split('\n').map((l) => `  ${l}`));
     if (m.status === 'open') out.push(`  → callboard message deliver X${m.id} [--file <your edited copy>]; or callboard message decline X${m.id} [--reason "<why>"]`);
   }

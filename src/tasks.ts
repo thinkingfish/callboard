@@ -9,6 +9,7 @@ import { all, one, q, run } from './store.ts';
 import { isTaskHeld, names, waited } from './queue.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
 import { type Switches, harnessSwitchProblem, parseSwitches, pluginKeyProblem, skillNameProblem, switchesText } from './core/switches.ts';
+import { settleRemoved } from './message.ts';
 
 // Never wait for a password or a host key: a remote that asks is treated as unreachable.
 const gitEnv = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env['GIT_SSH_COMMAND'] ?? 'ssh -o BatchMode=yes' });
@@ -338,6 +339,7 @@ export function discardTask(db: DB, taskId: string): string {
   const parts = q.participantsOf(db, taskId).map((p) => p.id);
   tx(db, () => {
     db.exec('PRAGMA defer_foreign_keys = ON');
+    settleRemoved(db, parts, () => `${taskId} was discarded before its sessions started`);
     for (const p of parts) {
       run(db, 'DELETE FROM handoffs WHERE to_participant = ?', p);
       // A launch waiting for memory, which has not started.

@@ -2094,9 +2094,13 @@ behind. The prompt names the sender's agent, role, and task, says when
 the developer edited it, and tells the recipient how to answer: with a
 message back. The sender is told the outcome by a handoff of kind
 `message-outcome`: once the message is typed, once it is declined (with
-the reason), or once it cannot go (its target's task closed first). A
-message whose sender's task is closed can still be delivered, and nobody
-is told.
+the reason), or once it cannot go (its target's task closed first, or its
+planned target was replanned away or its task discarded before it
+started: the message names the session, rather than referencing its row,
+so neither is blocked). A decline and its outcome are one transaction, and
+a message records its spool entry, so one read again after a crash is
+recorded once. A message whose sender's task is closed can still be
+delivered, and nobody is told.
 
 Neither kind is a turn of the review. A message asks for no answer, so
 only its own marker (the harness reporting `[callboard handoff H<n>]`, or
