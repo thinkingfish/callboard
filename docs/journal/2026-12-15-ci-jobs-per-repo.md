@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-15
 updated: 2026-12-15
+prs: [138]
+beta_skills: [pr-guide]
 ---
 
 # Read CI in repositories whose check workflow has other job names
@@ -162,13 +164,55 @@ merge step (`docs/guide/checks.md`) says the same rule.
   (measured). The poll now keeps everything it read of a job, not a list of
   fields.
 - After the fix, `test/ci.test.ts` and `test/cli-ci.test.ts` pass (measured).
+- The full check (`callboard check --task callboard.156`) passed on a clean
+  tree at each revision: 6e94f0b, f481974, 4150d70, and 34ecaab (17m 18s;
+  82 unit, 26 CLI, and 39 end-to-end files) (measured). Every run used
+  Node 26.14.0. Under this machine's Node 24.22.1, 9 tests in
+  `test/ticklock.test.ts` fail every time, on `main` (99057a7) as well,
+  so the failure predates this change (measured).
 
 ## Outcome
 
-Open until the PR merges.
+Shipped in PR #138, on the branch `ci-jobs-per-repo`, which merges it:
+6e94f0b, f481974, 4150d70, and 34ecaab, and this entry's close. The
+review converged at round 7 on 34ecaab, signed by codex-reviewer.
+
+All three decision criteria hold in tests (measured):
+1. One job named `check` stands in.
+2. Callboard's own two-job run reads as before.
+3. The line refuses to stand in for a failed, unfinished, missing, or
+   mismatched job, and for a run that has not ended, ended otherwise, or
+   was re-run unclearly.
+
+Two GitHub behaviors are simulated in `test/fake-gh.ts`, not observed,
+since neither repository has the case to look at:
+- whether a job that waits on `needs:` is absent from the head's checks
+  until it is queued;
+- what the `filter=all` job list holds after a partial re-run.
+
+The design reads both conservatively, so a wrong guess keeps CI from
+standing in. It does not let CI stand in wrongly.
+
+## Deferred or Reopen Items
+
+- The tick-lock tests that fail under Node 24 went to the developer's
+  ideas from this task, not into this change.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction**: the skill sets no word count, while the developer's
+  standing preference for this repository is a body under about 400
+  words. The body ran 422 words. It kept the three decisions first and
+  left the review rounds and the evidence to this entry.
+- **Confirmation**: leading with the decisions and then the places to
+  review (`src/core/ci.ts:146`, `:101`, `src/prwatch.ts:229`) held. The
+  developer approved the first draft unchanged.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: tests first, for the core rule
   and the poll.
 - `engineering-journal`: this entry.
+- `pr-guide` (beta): the PR body.
