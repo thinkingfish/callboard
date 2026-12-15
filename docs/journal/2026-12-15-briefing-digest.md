@@ -1,0 +1,347 @@
+---
+status: open
+opened: 2026-12-15
+updated: 2026-12-15
+---
+
+# Move briefings into the PR and a daily digest
+
+Callboard task `callboard.155`, on the branch `briefing-digest`. Intent-first:
+this entry opens with the plan, which is reviewed before any code, and
+closes in the PR that lands the work.
+
+## Goal
+
+The developer, 2026-12-04: "reading briefing in PR is enough, plus a daily
+digest after the writer has run all the tasks for the day is enough for
+me."
+
+Today a converged task asks the developer for up to three separate actions:
+read the advisor's briefing (`callboard briefing show`), say whether a docs
+task's docs helped (`callboard docs helped`), and acknowledge it
+(`callboard ack`). For a docs task the `docs helped` read is a gate: the
+watcher's close of a merged docs task waits on it, and a delegate may
+neither ack nor close it until it is recorded. On 2026-12-04, merged docs
+tasks waited hours to a day on that read alone (callboard.89 merged 19
+hours before it could close), with their idle sessions and worktrees.
+
+After this change:
+
+1. Callboard posts the briefing on the PR it opens, so the developer reads
+   it where they review.
+2. Nothing waits on a briefing read or a `docs helped` read. Both commands
+   stay, as optional records.
+3. Once a day, after the writer has worked through the day's inputs,
+   Callboard writes one digest per workspace: what merged or closed, each
+   briefing in brief with its PR, the writer's docs proposals and drift,
+   and what the briefings left for the developer's judgment. It records
+   `docs helped` for several tasks in one step.
+4. `advisor briefings` says how each read is counted now.
+
+## Decision Criteria
+
+The change ships when all of these hold, each shown by a test:
+
+- A merged docs task with no `docs helped` read closes when a delegate
+  with the `converged` kind acknowledges it (`ack --as`), with no
+  developer action. On main today the delegate's ack is refused.
+- A PR Callboard opens carries the briefing, as a comment, without the
+  section written as input for the body; a briefing that holds a name
+  marked private is not posted, and the developer is told where, never
+  what.
+- The day's digest lists the tasks whose PR merged that day, each with its
+  PR link and its briefing in brief, and writes nothing on a day with
+  nothing to say.
+
+There is no cost claim to measure.
+
+## Scope
+
+In: where the briefing is published, every read gate, the digest (its
+timing, storage, console and terminal views, and its `docs helped` step),
+`advisor briefings`, the advisor's prompt line that says who reads the
+briefing, and the guide modules that teach the gate.
+
+Out (from the brief): what the briefing contains and how deep it goes
+(`briefing.depth`); the writer's queue itself. Acknowledgment
+(`callboard ack`) stays: the brief removes the read gates, not the ack.
+
+## Plan
+
+### 1. The briefing on the PR: a comment, not a body section
+
+**Decision: a PR comment that Callboard posts itself**, once per written
+briefing, after the PR is open on the briefing's commit.
+
+Why a comment rather than a section of the body:
+
+- The body is the developer's edited, approved text. `bodyDrift`,
+  `restoreBody`, `keepBody`, and the advisor's check of an edited body all
+  compare GitHub's body to the approved document. A briefing section
+  appended by Callboard would have to be cut back out of every one of
+  those comparisons.
+- The developer asked for short PR bodies (under about 400 words,
+  decisions first). A normal-depth briefing alone is longer than that.
+- A later convergence (a catch-up after the PR opened) gets its own
+  briefing. As a comment it is one more comment, in order, and earlier
+  ones stay as they were; as a body section it would rewrite an approved
+  body with no approval.
+
+What is posted: the briefing's text without its last section, "What
+collaborators need to know", which is the advisor's input for the body and
+already reflected there. A short header names the round, the commit, the
+advisor, and the depth. For a docs task the same rule applies (its last
+section is the same one).
+
+When:
+
+- `publishPass` (`src/publish.ts`) gains a step after `open` and on every
+  later pass: for each written, undeleted, unposted briefing of a task
+  whose PR Callboard opened (`prs.recorded_by = 'callboard'`), oldest round
+  first, once the PR is open and the briefing's commit is on the PR's head
+  (equal to, or an ancestor of, `prs.head_oid`), post it with
+  `gh pr comment <url> --body-file <file>`. A PR recorded by hand
+  (`callboard pr --url`) gets no comment: Callboard did not open it.
+- New columns on `briefings`: `posted_at`, `posted_url` (the comment URL
+  gh prints), `post_error` (the last failure, in words). A `gh` failure is
+  retried on the next pass after the same back-off `waiting()` gives the
+  other publish steps; it is listed in `briefingLine`, not as a
+  publish problem, because nothing else waits on it.
+
+The private-name check: the comment's text goes through `privateInBody`
+with the PR's own repository (`prRemote(pr)`), the same function and the
+same rule (public or possibly public) as the body. On a hit the briefing is
+not posted, `post_error` records the places (`the briefing:<line>`), never
+the names, and the briefing stays readable in Callboard (`briefing show`,
+the console, and the digest). A hit is final for that briefing: no retry,
+since its text does not change. Names marked private after a post do not
+recall it; that is the same as a body Callboard already set.
+
+The approval: the console's PR-body dialog already shows the briefing above
+the body (`src/console.html`, "your briefing"). Its heading becomes "your
+briefing, which Callboard posts as a comment on the PR", so the developer
+approves the body knowing the briefing goes with it. The terminal's
+pr-body question text (`src/core/prompts.ts`, the pr-body question) gets the
+same sentence, with `callboard briefing show <task>`.
+
+The advisor's prompt (`briefingSteps` in `src/core/advisor.ts`) says today
+"The briefing is for the developer alone." It becomes: the briefing is for
+the developer, and Callboard posts it, all but its last section, as a
+comment on the task's PR, which anyone who can read the repository sees.
+This is a change of audience, not of content, so it is in scope; the
+sections, depth, and the "for the docs" note are unchanged. "Briefings are
+deleted when the task closes" stays true of Callboard's copy, and the
+prompt says the PR comment stays.
+
+### 2. No read gate
+
+Every place that gates on a read today, and what changes:
+
+| Place | Today | After |
+| --- | --- | --- |
+| `mergedCloseWaits` (`src/close.ts:171`) | a merged docs task waits on `your read of the docs converged at round N` | the wait is gone; the ack, a park, and sessions ready for `/exit` remain |
+| `awaitsRead` (`src/delegate.ts:337`) | used by `coverOf` for `[converged]` and `[merged]` items, and by the `ack`/`close` check for a delegate | removed, with its three callers' branches; a delegate with `converged` covers a docs task as any other |
+| `convergedItem` text and action (`src/view.ts:500-515`) | the text asks "Read it as its reader: did it help?"; the action starts `read your briefing: … then record your read: callboard docs helped …; then callboard ack` | the text says the briefing goes on the PR and the day's digest, and a docs task's `docs helped` is optional there; the action is `callboard ack <task>` for both kinds |
+| `briefingLine` (`src/advisor.ts:1966`) | `briefing ready…: callboard briefing show` | adds where it went: `posted on PR #N`, `posts when the PR opens`, or `not posted: <why>` |
+| the console's `[converged]` row and task row (`src/console.html:787,1139`) | a briefing written and not read is styled `hold` | styled `dim`: an unread briefing holds nothing |
+| `src/core/writer.ts:202` | lists `docs helped` among what stays the developer's | unchanged: it is still never a delegate's or the writer's to record |
+| `docs helped` (`src/cli.ts:4256`) | refuses a task that has not converged | also accepts a closed task (its last converged round), so a read from the digest of a task closed earlier that day still records |
+
+`docs helped` and `briefing show`/`read`/`skip` keep their behavior as
+records. `neverDelegated` still refuses `docs helped` to a delegate.
+
+### 3. The daily digest
+
+**When.** A new workspace preference, `digest.at`: a time `HH:MM`,
+optionally followed by an IANA zone (`18:00 America/Los_Angeles`), or
+`off`. The default is `18:00` in the machine's zone (Intl's resolved
+zone), not UTC as schedules default to, because the digest follows the
+developer's working day. On each watcher pass, for each workspace, the
+digest for local day D is written once, when:
+
+1. the clock is at or past D's `digest.at`, no digest for D exists, and
+2. the writer has finished the day: the `writer` preference is off, or no
+   writer input created at or before D's `digest.at` is `waiting` or
+   `working`. An input created later (drift from a merge after the cut)
+   belongs to the next day.
+
+It waits for the writer at most six hours past `digest.at`. After that it
+is written anyway, and says which inputs the writer still had. A day with
+nothing to report (no task merged or closed, no writer activity) writes no
+digest and raises nothing.
+
+**What it covers.** The window from the previous digest's `until` (or, for
+the first one, the start of day D) to D's `digest.at`. Nothing falls
+between two days.
+
+- Each task of the workspace whose PR merged in the window
+  (`prs.merged_at`) or that closed in it (`tasks.closed_at`, any outcome),
+  once: its title, outcome, PR link, and, from its latest written
+  briefing, the briefing in brief (below), and where the full briefing is
+  (the PR comment's URL, or `callboard briefing show` while the task is
+  open). A docs task is marked, with its readers and any read already
+  recorded.
+- The briefings' flags: each briefing's section "Questions the advisor
+  couldn't settle", unless it is empty or says there are none.
+- The writer's day: drift inputs created in the window (repository, the
+  commits, and what became of each: the docs task it started, or why it
+  was closed), and ideas labeled `docs` proposed in the window (by the
+  advisor at a close, or by the writer), each with its ID.
+
+**The briefing in brief.** No model writes it: Callboard takes the first
+paragraph of "What changed, as behavior" (code) or "What the docs now say,
+and for whom" (docs), cut at 400 characters on a word. The briefing's text
+is deleted when its task closes (`briefingsOnClose`), and most tasks now
+close within a pass of their merge, so the brief and the flags are taken
+when the briefing is written (`ingestBriefing`) into two new columns,
+`briefings.brief` and `briefings.flagged`, which close keeps. This keeps a
+short excerpt past the close; the full text is deleted as before, and its
+public copy is the PR comment.
+
+**Storage.** A new table:
+
+```sql
+CREATE TABLE IF NOT EXISTS digests (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client      TEXT NOT NULL REFERENCES clients(name),
+  day         TEXT NOT NULL,         -- YYYY-MM-DD, local
+  since       TEXT NOT NULL,         -- the window it covers
+  until       TEXT NOT NULL,
+  body        TEXT NOT NULL,         -- JSON: the tasks, flags, and the writer's day, as written
+  writer_wait TEXT,                  -- the writer inputs still open when it was written anyway
+  written_at  TEXT NOT NULL,
+  read_at     TEXT,                  -- the developer first read it
+  last_read_at TEXT,
+  reads       INTEGER NOT NULL DEFAULT 0,
+  skipped_at  TEXT,                  -- or dismissed it unread
+  UNIQUE (client, day)
+);
+```
+
+The body is a snapshot, so a digest reads the same tomorrow. A
+`digest-written` event is logged. Pure rules (the window, whether it is
+due, the excerpt, the render) go in `src/core/digest.ts`; the I/O in
+`src/digest.ts`, called from the watcher's pass beside `writers(c)`.
+
+**The terminal.**
+
+- `callboard digest [show] [D<n>] [--workspace W]`: the latest digest (or
+  the one named), rendered. Run by the developer, it counts a read, as
+  `briefing show` does; run in a session (`CALLBOARD_PARTICIPANT`), not.
+- `callboard digest list [--workspace W]`: each digest, its day, its
+  counts, read or not.
+- `callboard digest helped D<n> <task>=yes|partly|no ...`: records
+  `docs helped` for each named docs task in the digest, in one
+  transaction, through `recordRead`, for each one's last converged round.
+  A task not in the digest, or not a docs task, is refused before anything
+  is recorded.
+- `callboard digest skip D<n>`: dismiss it unread.
+
+All four, but `show` and `list`, are the developer's: `neverDelegated`
+refuses `digest helped` and `digest skip` to a delegate.
+
+**Attention and the console.** One `[digest]` item per workspace, for its
+latest digest that is neither read nor skipped, under "Finished work to
+read": "Your digest for D: N tasks merged or closed, M flags, K docs
+proposals", with the count of older unread digests if any. Reading or
+skipping clears it; `docs helped` is never required to clear it. Its
+action is `callboard digest show D<n>`. In the console, `a` on the item
+opens a dialog that renders the digest (opening it counts a read, through
+`digest read D<n>`, as the briefing pane uses `briefing read`), with, for
+each docs task, a yes / partly / no / no answer choice and one Record
+button, which runs one `digest helped`. A `:digest [D<n>]` command opens
+the same dialog. No view of its own: one item a day does not need one.
+
+### 4. How `advisor briefings` counts reads
+
+Callboard cannot see whether the developer read a comment on GitHub, so it
+does not count one. The table's `Reads` column becomes three, and the
+summary line says which is which:
+
+- `Opened`: reads in Callboard: `briefing show` and the briefing pane, as
+  today, and now also the PR-body dialog, which shows the briefing above
+  the body but records no read on main. It records one, through
+  `briefing read <task> B<n>`, when it shows a briefing, since that dialog
+  is where the developer reads it before approving.
+- `Digest`: whether a digest that carried its brief was read.
+- `On PR`: `posted`, `not posted` (the reason is in `briefing show`), or
+  `-` (no PR opened by Callboard).
+
+The summary: "you opened N of them (M times in all), read K in a digest;
+P were posted on their PR, where Callboard does not see reads". The
+`briefing-read` event is unchanged.
+
+### Tests first
+
+Each fails on main for the reason named, before any code:
+
+1. `test/cli-close-merged.test.ts`: replace "a merged docs task waits on
+   the developer's read once acknowledged…" with "a merged docs task
+   closes under a delegate with no docs helped read": a docs task, a
+   `converged` delegation for `claude-lead`, `ack demo.1 --as claude-lead`,
+   merge, tick; the task is closed and `docs_reads` is empty. On main the
+   ack is refused ("the developer's read of it comes first").
+2. `test/cli-publish-briefing.test.ts` (new, CLI tier): with a written
+   briefing on the converged round, approve the body and tick; fake `gh`
+   (which gains `pr comment`, appending to the PR's comments) shows one
+   comment that holds the briefing's sections but "What collaborators need
+   to know", and `briefing show` says where it was posted. A second case
+   marks a name in the briefing private on a public repository: no
+   comment, and `briefing show` names the line, not the name. On main no
+   comment is posted.
+3. `test/cli-digest.test.ts` (new, CLI tier): a task merged and closed
+   before 18:00; `advance` past 18:00; tick; `digest show` lists the task
+   with its PR URL and its briefing in brief. Further cases: the writer on
+   with a waiting input holds the digest until it is done or six hours
+   pass; a day with nothing writes none; `digest helped` records two docs
+   tasks at once and refuses a task not in it; `[digest]` clears on read.
+   On main there is no `digest` command.
+4. Unit tests for `src/core/digest.ts` (window, due rule, excerpt) and the
+   delegate tests (`test/delegate.test.ts`): the two that assert a docs
+   task stays the developer's until its read flip to the delegate's.
+   `test/e2e-docs.test.ts` lines 104-108 assert the old action text and
+   are updated with it.
+
+### Docs
+
+The guide modules that teach the gate change in the same commit as the
+behavior: `docs/guide/advisor.md` (step 6: no read before close; reads now
+counted per column), `publication.md` (step 1: the briefing is posted with
+the PR; step 9: `docs helped` is no longer awaited), `writer.md` (step 6:
+the read is optional, from the digest), `first-pair.md` (step 6: the
+briefing is on the PR), and `attention.md` (the `[digest]` item). Each
+module's `teaches:` list gains `digest show` and `digest helped` where it
+teaches them. `AGENTS.md`'s layout gains `src/digest.ts` and
+`src/core/digest.ts`, and the console's help table its `:digest` row.
+
+### Judgment calls for the review
+
+- A comment, not a body section (above).
+- The briefing becomes public on a public repository. The private-name
+  check is the only filter, as for the body. A preference to keep
+  briefings off the PR is left out until wanted.
+- A short excerpt of each briefing outlives its task, in the digest.
+- The digest clears on a read; `docs helped` is never awaited anywhere.
+- `digest.at` defaults to 18:00 local and waits at most six hours for the
+  writer.
+
+## Evidence
+
+- The gates: `src/close.ts:171`, `src/delegate.ts:337-354` and `:588`,
+  `src/view.ts:510-514`, as read at `99057a7`.
+- Briefing text deleted at close: `briefingsOnClose`, `src/advisor.ts`.
+- The PR-body dialog already shows the briefing: `src/console.html`,
+  "your briefing".
+
+## Outcome
+
+Open: the plan is under review; no code yet.
+
+## Deferred or Reopen Items
+
+None yet.
+
+## Appendix: Skills Invoked
+
+- `superpowers:writing-plans` — the plan above.
+- `engineering-journal` — this entry.
