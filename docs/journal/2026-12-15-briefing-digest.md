@@ -252,11 +252,30 @@ windows.
   waits (`checkDrift`, `src/writer.ts:480`, moves its `to_rev` and keeps
   its `created_at`), so its creation time cannot say whether it changed.
   Callboard keeps what it last reported of each input,
-  `digest_inputs (input_id PRIMARY KEY, to_rev, status, digest_id)`, and
-  a digest includes an input with no row there, or whose `to_rev` or
-  `status` differ from its row; writing the digest updates the rows. An
-  input reported as waiting yesterday that grew overnight and was tasked
-  today appears again today, with its whole range and its outcome.
+  `digest_inputs (input_id PRIMARY KEY, to_rev, status, digest_id)`. A
+  window's digest includes a drift input when either holds:
+  - it has no row and was created at or before the window's cut
+    (`created_at <= cut_at`): a new input, in the window it arrived in.
+    One created after the cut, while the writer finished earlier work
+    before a delayed settle, waits for the next window;
+  - it has a row, and its `to_rev` or `status` differ from it: a change
+    since it was last reported. Growth has no time of its own, so a change
+    is reported in the first window settled after Callboard sees it,
+    which may be the window before the one the change happened in, never
+    a later one, and never twice.
+
+  Settling a cut writes or updates a row for each input it included. A
+  window can include an input and still write no digest only if nothing
+  else happened and that input is the whole report, which is a report: so
+  a window that includes any input writes a digest.
+
+  The migration seeds the baseline: a row, with `digest_id` NULL, for
+  every drift input that exists when the table is created, at its
+  current `to_rev` and `status`. Old inputs, closed or tasked long ago,
+  never appear; one still waiting at the upgrade appears once it grows or
+  is decided. An input reported as waiting yesterday that grew overnight
+  and was tasked today appears again today, with its whole range and its
+  outcome.
 
 **The briefing in brief.** No model writes it: Callboard takes the first
 paragraph of "What changed, as behavior" (code) or "What the docs now say,
@@ -384,6 +403,12 @@ Each fails on main for the reason named, before any code:
      input settles at 01:00 on day 2, and day 1's digest is written then,
      covering up to day 1's cut; a task that merged at 20:00 on day 1
      appears in day 2's digest, not day 1's, and in no other.
+   - Upgrade with old drift: closed and tasked drift inputs exist before
+     the migration; a quiet first day writes no digest and raises no
+     `[digest]` item, and no later digest lists them.
+   - Delayed cut: day 1's 18:00 cut waits on the writer until 20:00; a
+     drift input created at 19:00 is not in day 1's digest and is in day
+     2's.
    - Grown drift: a drift input reported as waiting in day 1's digest
      (written at the six-hour limit) grows to a new commit and is tasked on
      day 2; day 2's digest lists it with the grown range and the task.
