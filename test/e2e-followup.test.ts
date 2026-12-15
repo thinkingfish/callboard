@@ -2,15 +2,16 @@
 // open PR (the PR body and the developer's approval; once the PR is open, the
 // journal entry closed with its number), pushes each converged commit and
 // opens the PR itself, once per converged round, and holds every push while
-// a private name is in a public repository. Fake harness and a fake gh.
+// a private name is in a public repository. The answer to the author's
+// question goes before a prompt that waited on it. Fake harness and a fake gh.
 // private-check in a read-only home starts no session: it is in
 // test/cli-followup.test.ts.
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
-import { basicInitiative, fakeGh, rows, seededConverged, setup, type Env } from './helpers.ts';
+import { agentDid, agentEvents, basicInitiative, fakeGh, openGate, rows, seededConverged, seededPair, setup, waitFor, type Env } from './helpers.ts';
 
 const FOLLOW_UPS = "('journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged')";
 
@@ -178,4 +179,99 @@ test('privacy.names holds the push of a public repository until the name is gone
   gh.visibility('PRIVATE');
   e.git('config', 'remote.origin.url', 'https://github.com/acme/private.git');
   assert.match(e.cbAt(wt, 'private-check', '--task', task).out, /github\.com\/acme\/private is private, so private names may appear in it/);
+});
+
+type Held = { id: number; status: string; hold_reason: string | null };
+
+/**
+ * A pair task whose author asked the developer a plain question while its
+ * review ran, the reviewer converged with the question open, and the
+ * developer answered: the pass that took the answer in made both the answer
+ * and a PR-body prompt for the author, the prompt first, with no session yet.
+ * The author's session, once started, stays busy on the answer until the
+ * test opens the gate answer-taken.
+ */
+function answeredWhileConverging(t: TestContext) {
+  const e = setup(t);
+  const prof = e.profile('acme', {
+    author: [
+      { match: 'answered your question', do: [{ gate: 'answer-taken' }] },
+      { match: 'draft the PR body', do: [{ say: 'drafting' }] },
+    ],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  const s = seededPair(e, task);
+  s.commit('draft.md', 'draft v1\n', 'Draft');
+  s.submit();
+  const [{ agent_name: author }] = rows<{ agent_name: string }>(e, 'SELECT agent_name FROM participants WHERE id = ?', `${task}.author`) as [{ agent_name: string }];
+  const asked = e.cbAt(s.worktree, 'ask', '--task', task, 'Keep the revision, or change the format of every message?', '--as', author);
+  assert.equal(asked.status, 0, asked.out);
+  s.review('converged');
+  assert.equal(followUps(e, task).length, 0, 'no PR-body prompt while the question is open');
+  const [qn] = rows<{ id: number }>(e, "SELECT id FROM questions WHERE task_id = ? AND status = 'open'", task);
+  e.cb('answer', `Q${qn!.id}`, 'Change the format of every message.');
+  e.cb('tick');
+  const handoff = (kind: string) => rows<Held>(e, 'SELECT id, status, hold_reason FROM handoffs WHERE task_id = ? AND kind = ?', task, kind)[0]!;
+  assert.ok(handoff('pr-body').id < handoff('answer').id, 'the PR-body prompt was made first');
+  /** The handoffs the author's session received, in order. */
+  const received = () => agentEvents(prof).filter((x) => x.role === 'author' && x.event === 'prompt' && x.detail.startsWith('[callboard handoff')).map((x) => x.detail);
+  return { e, prof, task, s, qid: qn!.id, handoff, received };
+}
+
+test('the answer to a session\'s question reaches it before the prompt that waited on the question, and that prompt waits until the session has taken the answer in', async (t) => {
+  const { e, prof, s, qid, handoff, received } = answeredWhileConverging(t);
+  // With no session yet, the prompt waits behind the answer, and attention lists only the answer: the prompt behind it asks nothing more of the developer.
+  assert.equal(handoff('pr-body').hold_reason, `waiting: the answer to Q${qid} (H${handoff('answer').id}) goes first`);
+  const att = e.cb('attention');
+  assert.match(att, new RegExp(`H${handoff('answer').id} answer to fake-author held: waiting: fake-author is planned`));
+  assert.doesNotMatch(att, new RegExp(`H${handoff('pr-body').id} pr-body`));
+
+  // Once the author's session is up, the answer goes first, and the PR-body prompt waits while the session works on it.
+  s.start('author');
+  await e.tickUntil('a prompt delivered', () => [handoff('answer'), handoff('pr-body')].some((h) => h.status === 'sent'));
+  assert.equal(handoff('answer').status, 'sent');
+  assert.equal(handoff('pr-body').status, 'pending');
+  await waitFor('the author working on the answer', () => agentDid(prof, 'waiting', { role: 'author', detail: 'answer-taken' }) > 0);
+  e.cb('tick');
+  assert.equal(handoff('pr-body').status, 'pending');
+  assert.match(handoff('pr-body').hold_reason ?? '', /^waiting: /);
+
+  // Once the author has finished with the answer, the PR-body prompt goes.
+  openGate(prof, 'answer-taken');
+  await e.tickUntil('the PR-body prompt delivered', () => handoff('pr-body').status === 'sent');
+  // Sent when tmux took the keys; the agent marks each prompt in its own time.
+  await waitFor('both prompts received', () => received().length >= 2);
+  assert.deepEqual(received(), [`[callboard handoff H${handoff('answer').id}]`, `[callboard handoff H${handoff('pr-body').id}]`]);
+});
+
+test('an answer whose send was interrupted before it was typed holds the prompt behind it until the developer resolves it, and is never resent by itself', async (t) => {
+  const { e, prof, s, qid, handoff, received } = answeredWhileConverging(t);
+  s.start('author');
+  // Callboard stops after claiming the answer for sending, before typing it: the author's session never gets it.
+  let crashed = false;
+  for (let i = 0; i < 20 && !crashed; i++) crashed = e.cbRaw({ CALLBOARD_CRASH_AT: 'before-send', CALLBOARD_CRASH_ROLE: 'author' }, 'tick').status === 70;
+  assert.ok(crashed, 'interruption fired');
+  assert.equal(handoff('answer').status, 'sending');
+
+  // With no evidence it arrived, the answer is uncertain, for the developer; the idle author gets nothing meanwhile.
+  e.cb('tick');
+  assert.equal(handoff('answer').status, 'uncertain');
+  e.cb('tick');
+  assert.equal(handoff('pr-body').status, 'pending');
+  assert.equal(handoff('pr-body').hold_reason, `waiting: the answer to Q${qid} (H${handoff('answer').id}) goes first`);
+  const att = e.cb('attention');
+  assert.match(att, new RegExp(`\\[handoff-uncertain\\].*\\n\\s+H${handoff('answer').id} answer to fake-author: Callboard stopped while sending`));
+  assert.doesNotMatch(att, new RegExp(`H${handoff('pr-body').id} pr-body`));
+  assert.deepEqual(received(), []);
+
+  // The developer resends it: the answer goes first, and the PR-body prompt after the author has taken it in.
+  e.cb('handoff', 'resolve', `H${handoff('answer').id}`, '--resend');
+  await e.tickUntil('the answer delivered', () => handoff('answer').status === 'sent');
+  assert.equal(handoff('pr-body').status, 'pending');
+  await waitFor('the author working on the answer', () => agentDid(prof, 'waiting', { role: 'author', detail: 'answer-taken' }) > 0);
+  openGate(prof, 'answer-taken');
+  await e.tickUntil('the PR-body prompt delivered', () => handoff('pr-body').status === 'sent');
+  // Sent when tmux took the keys; the agent marks each prompt in its own time.
+  await waitFor('both prompts received', () => received().length >= 2);
+  assert.deepEqual(received(), [`[callboard handoff H${handoff('answer').id}]`, `[callboard handoff H${handoff('pr-body').id}]`]);
 });

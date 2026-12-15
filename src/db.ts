@@ -254,6 +254,9 @@ CREATE TABLE IF NOT EXISTS participants (
   typed_hook      TEXT,                          -- hook_events.spool_name it came from
   hold_since      TEXT,                          -- when the hold in force began (typed_at moves to the latest prompt)
   released_at     TEXT,                          -- prompts typed before this never hold
+  -- The watcher's last pass that saw the session, idle, wait on background
+  -- work still making progress: a stop counts from it once that work ends.
+  background_live_at TEXT,
   -- 1: Callboard created the worktree; 0: it already existed at launch;
   -- NULL: not recorded (launched before Callboard kept track).
   worktree_created INTEGER,
@@ -1235,9 +1238,18 @@ CREATE TABLE IF NOT EXISTS rejected_signals (
 
 export type DB = DatabaseSync;
 
+/**
+ * How long a connection waits for a lock another process holds before it
+ * fails with "database is locked". Given when the connection opens, so its
+ * first statement waits too: a connection that checkpoints at its close holds
+ * the file's exclusive lock, and set by a pragma after journal_mode, the
+ * wait would come too late for that pragma.
+ */
+const BUSY_TIMEOUT_MS = 5000;
+
 export function openDb(path: string): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path);
+  const db = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
   // A database that cannot be set up (a home made read-only) is closed
   // here: a process that runs many commands (a test's) would otherwise keep
   // it open, and its WAL with it.
@@ -1253,7 +1265,6 @@ export function openDb(path: string): DB {
 /** Brings an open database to the current schema. */
 function setUp(db: DB): void {
   db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
   // The home's identity, made once: a path can name another home later (a symlink moved), and a lane sees another layout.
@@ -1267,7 +1278,7 @@ function setUp(db: DB): void {
   addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
   for (const col of ['skills_off', 'plugins_off']) addColumn(db, 'tasks', col, "TEXT NOT NULL DEFAULT '[]'");
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
-  for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since']) addColumn(db, 'participants', col, 'TEXT');
+  for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since', 'background_live_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
   // NULL is a plain question; pr-body carries a document.
   addColumn(db, 'questions', 'kind', 'TEXT');
@@ -1541,7 +1552,7 @@ export function homeId(db: DB): string | null {
 export function openDbReadOnly(path: string): DB {
   if (!existsSync(path)) throw new Error(`no Callboard database at ${path}`);
   try {
-    const db = new DatabaseSync(path, { readOnly: true });
+    const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
     try {
       db.prepare('SELECT 1 FROM settings LIMIT 1').get();
     } catch (e) {
@@ -1552,7 +1563,7 @@ export function openDbReadOnly(path: string): DB {
   } catch (e) {
     if (existsSync(`${path}-wal`)) throw e;
     const uri = `file:${path.replace(/%/g, '%25').replace(/\?/g, '%3F').replace(/#/g, '%23')}?immutable=1`;
-    return new DatabaseSync(uri, { readOnly: true });
+    return new DatabaseSync(uri, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
   }
 }
 

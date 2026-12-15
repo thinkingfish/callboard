@@ -4406,7 +4406,9 @@ function openBriefing(id) {
     }
     meta.replaceChildren(...briefingMeta(id, b));
     body.replaceChildren(b.text ? MD.render(b.text) : h('div', { class: 'dim' }, `No briefing to read: ${b.line}`));
-    right.replaceChildren(b.text ? panel.el : h('div', { class: 'dim' }, 'Once the briefing is written, you can ask the advisor about it here.'));
+    // The panel is put in only when it is not there already: taking it out, even to put it back at once, takes the focus out of its box while you type.
+    if (!b.text) right.replaceChildren(h('div', { class: 'dim' }, 'Once the briefing is written, you can ask the advisor about it here.'));
+    else if (panel.el.parentNode !== right) right.replaceChildren(panel.el);
     panel.refresh();
   };
   d.refreshAdvice = draw;

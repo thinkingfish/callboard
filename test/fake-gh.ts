@@ -23,6 +23,7 @@
 //   fail-create      if present, gh pr create fails with its text, and
 //                    fail-edit gh pr edit
 //   fail-annotations if present, gh api's read of a check run's annotations fails with its text
+//   fail-run         if present, gh api's read of an Actions run fails with its text
 //   fail-ref         if present, gh api's read of a branch head fails with its text
 //                    (an error other than 404, so not "no such branch")
 //   fail-graphql     if present, gh api graphql fails with its text
@@ -37,6 +38,10 @@
 // text to stderr), or <sha> is not the PR's head, as GitHub refuses it.
 // gh api repos/<o>/<r>/check-runs/<id>/annotations answers annotations-<id>.json,
 // or [] when there is none, as for a job that wrote no annotation.
+// gh api repos/<o>/<r>/actions/runs/<id> answers run-<id>.json, its id, attempt,
+// status (completed or in_progress), and conclusion, or 404 when there is none;
+// gh api repos/<o>/<r>/actions/runs/<id>/jobs?... --paginate --slurp answers
+// all its jobs, of every attempt, as one page.
 // gh api graphql -f query=... -f owner=<o> -f name=<r> -F number=<n> answers the
 // pull request's comment and review authors with their type and time, from
 // pr-<n>.json, in the window the query asks (comments(first: n) or (last: n));
@@ -112,6 +117,16 @@ if (a === 'repo' && b === 'view') {
   failIf('fail-annotations');
   const file = join(dir, `annotations-${/check-runs\/(\d+)\//.exec(b!)![1]}.json`);
   process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '[]\n');
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/actions\/runs\/\d+(\/jobs(\?.*)?)?$/.test(b ?? '')) {
+  failIf('fail-run');
+  const file = join(dir, `run-${/runs\/(\d+)/.exec(b!)![1]}.json`);
+  if (!existsSync(file)) {
+    process.stderr.write('gh: Not Found (HTTP 404)\n');
+    process.exit(1);
+  }
+  const { jobs, ...run } = JSON.parse(readFileSync(file, 'utf8')) as { jobs: unknown[] };
+  const page = { total_count: jobs.length, jobs };
+  process.stdout.write(`${JSON.stringify(!b!.includes('/jobs') ? run : args.includes('--slurp') ? [page] : page)}\n`);
 } else if (a === 'api' && b === 'graphql') {
   failIf('fail-graphql');
   const field = (k: string) => args.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);

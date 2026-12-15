@@ -1,6 +1,9 @@
 // Deterministic interruption points for reproducing restart cases.
 // CALLBOARD_CRASH_AT=after-launch  exits right after the adapter starts a
 //                                   session, before Callboard records it.
+// CALLBOARD_CRASH_AT=before-send    exits right after Callboard claims a
+//                                   prompt for sending, before the adapter
+//                                   types it.
 // CALLBOARD_CRASH_AT=after-send     exits right after the adapter accepts a
 //                                   prompt, before Callboard records it.
 // CALLBOARD_CRASH_ROLE=<role>       limits the crash to one role.
@@ -13,7 +16,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type CrashPoint = 'after-launch' | 'after-send';
+export type CrashPoint = 'after-launch' | 'before-send' | 'after-send';
 
 export function crashPoint(point: CrashPoint, role?: string): void {
   if (process.env['CALLBOARD_CRASH_AT'] !== point) return;

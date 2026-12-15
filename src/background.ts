@@ -287,7 +287,9 @@ export function idleBackground(procs: () => Procs, part: ParticipantRow): Backgr
  * CPU time, with when it last moved, so a view can tell a command that
  * makes progress from one that has stopped. A poll loop's CPU time is kept
  * but never counts as moving (isPolling). A command that ended, or whose
- * session is no longer idle, is forgotten.
+ * session is no longer idle, is forgotten. A session that waits on work
+ * still making progress, a command or in-harness work, is stamped
+ * (background_live_at), so a stop counts from when that work ended.
  */
 export function trackBackground(c: { db: DB; adapter: { sessions: () => Map<string, { pid: number | null }> } }, procDir?: string): void {
   const parts = all<ParticipantRow>(c.db, "SELECT * FROM participants WHERE status = 'running' AND state = 'idle' AND adapter_ref IS NOT NULL");
@@ -318,6 +320,10 @@ export function trackBackground(c: { db: DB; adapter: { sessions: () => Map<stri
   for (const r of all<{ participant_id: string; pid: number; started: number }>(c.db, 'SELECT participant_id, pid, started FROM background_cpu')) {
     if (unseen.has(r.participant_id)) continue;
     if (!kept.has(`${r.participant_id}:${r.pid}:${r.started}`)) run(c.db, 'DELETE FROM background_cpu WHERE participant_id = ? AND pid = ? AND started = ?', r.participant_id, r.pid, r.started);
+  }
+  for (const part of parts) {
+    const bg = idleBackground(() => ({ pane: () => pidOf(part), table, db: c.db }), part);
+    if (bg && !bg.stale) run(c.db, 'UPDATE participants SET background_live_at = ? WHERE id = ?', at, part.id);
   }
 }
 

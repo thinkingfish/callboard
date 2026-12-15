@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { githubRefPath, tipCommand } from '../src/core/check.ts';
-import { CI_JOBS, CI_WORKFLOW, type CiJob, ciSentence, readCheckedNotice } from '../src/core/ci.ts';
+import { CI_WORKFLOW, type CiJob, ciSentence, readCheckedNotice, readEndedRun, runToRead, withEndedRun } from '../src/core/ci.ts';
 import { readPoll } from '../src/prwatch.ts';
 
 const H = 'a'.repeat(40);
@@ -21,7 +21,7 @@ test('only a notice titled callboard check that names a head and a base says wha
   assert.equal(readCheckedNotice({ message: 'not a list' }), null);
 });
 
-test('the poll keeps the head\'s jobs of the CI check, with each job\'s id and run from its link, and how each ended', () => {
+test('the poll keeps the head\'s jobs of the CI check, whatever their names, with each job\'s id and run from its link, and how each ended', () => {
   const p = readPoll(JSON.stringify({
     state: 'OPEN', statusCheckRollup: [
       { __typename: 'CheckRun', name: 'unit and CLI', workflowName: 'check', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:06:00Z', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/701' },
@@ -37,20 +37,23 @@ test('the poll keeps the head\'s jobs of the CI check, with each job\'s id and r
     { id: '701', run: '77', name: 'unit and CLI', workflow: 'check', result: 'passed', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:06:00Z' },
     { id: '702', run: '77', name: 'end-to-end', workflow: 'check', result: 'running', startedAt: '2026-12-05T10:00:00Z', completedAt: null },
     { id: '600', run: '76', name: 'end-to-end', workflow: 'check', result: 'skipped', startedAt: null, completedAt: null },
-  ], 'a skipped job did not pass; another workflow\'s job, or a job the check does not name, is not CI\'s');
+    { id: '703', run: '77', name: 'lint', workflow: 'check', result: 'passed', startedAt: null, completedAt: null },
+  ], 'a skipped job did not pass; another workflow\'s job, or a check run that is no Actions job, is not CI\'s');
   assert.equal(p.checks, 'failing', 'what the checks say as a whole is as before');
 });
 
-test('the CI check\'s jobs are the ones .github/workflows/check.yml runs', () => {
+test('every job of .github/workflows/check.yml names what it checked, so a run of Callboard\'s own check can stand in', () => {
   const yml = readFileSync(new URL('../.github/workflows/check.yml', import.meta.url), 'utf8');
   assert.equal(/^name: (.+)$/m.exec(yml)?.[1], CI_WORKFLOW);
-  const jobs = yml.slice(yml.indexOf('\njobs:')).match(/^ {4}name: (.+)$/gm)?.map((l) => l.replace(/^ {4}name: /, ''));
-  assert.deepEqual(jobs, [...CI_JOBS]);
+  // Each job is a key two spaces in under jobs:, and its steps follow until the next.
+  const jobs = yml.slice(yml.indexOf('\njobs:') + 6).split(/^ {2}(?=[\w-]+:)/m).filter((b) => b.trim());
+  assert.deepEqual(jobs.map((b) => / {4}name: (.+)/.exec(b)?.[1]), ['unit and CLI', 'end-to-end']);
+  for (const b of jobs) assert.match(b, /run: \.github\/name-checked\.sh$/m, b.split('\n')[0]);
 });
 
 const t = { number: 4, repo: 'acme/demo', head: H, base: B, baseRef: 'main' };
 const C = 'c'.repeat(40);
-const job = (o: Partial<CiJob>): CiJob => ({ id: '1', run: '10', name: 'unit and CLI', workflow: 'check', result: 'passed', startedAt: null, completedAt: null, checked: { head: H, base: B }, ...o });
+const job = (o: Partial<CiJob>): CiJob => ({ id: '1', run: '10', name: 'unit and CLI', workflow: 'check', result: 'passed', startedAt: null, completedAt: null, checked: { head: H, base: B }, runConclusion: 'success', ...o });
 const both = (unit: Partial<CiJob>, e2e: Partial<CiJob>): CiJob[] => [job(unit), job({ id: '2', name: 'end-to-end', ...e2e })];
 
 test('CI stands in only when every job of the check passed, each naming the polled head merged into the polled base', () => {
@@ -68,7 +71,8 @@ test('CI stands in only when every job of the check passed, each naming the poll
   assert.match(ciSentence(both({}, {}), t)!, / if both still hold when you merge: gh pr view 4 --json headRefOid,baseRefName must show headRefOid a{40} and baseRefName main, and gh api repos\/acme\/demo\/git\/ref\/heads\/main --jq \.object\.sha must show b{40}\.$/);
   assert.match(ciSentence(both({}, { result: 'skipped' }), t)!, /^CI did not pass on it merged with main at b{12} \(run 10: unit and CLI passed, end-to-end skipped\), so it does not stand in/);
   assert.match(ciSentence(both({}, { result: 'neutral', checked: null }), t)!, /^CI did not pass .*end-to-end neutral\), so it does not stand in/);
-  assert.match(ciSentence([job({})], t)!, /^CI's run 10 on it merged with main at b{12} has no end-to-end job \(run 10: unit and CLI passed\), so it does not stand in/);
+  assert.match(ciSentence(both({ runConclusion: undefined }, { runConclusion: undefined }), t)!, /^CI passed on it merged with main at b{12} so far \(run 10: unit and CLI passed, end-to-end passed\), but run 10 has not ended as last polled, and a job of it may yet start, so it does not stand in/);
+  assert.match(ciSentence(both({}, { runConclusion: undefined }), t)!, /but run 10 has not ended as last polled/, 'a job run again since the run ended');
   assert.match(ciSentence(both({}, { checked: undefined }), t)!, /^CI passed on it merged .* but what end-to-end checked is not read yet, so it does not stand in/);
   assert.match(ciSentence(both({}, { checked: null }), t)!, /^CI passed on it merged .* but end-to-end names no commits it checked, so it does not stand in/);
   assert.match(ciSentence(both({ checked: undefined }, { checked: undefined }), t)!, /^CI passed on this head \(run 10: .*\), but what unit and CLI checked is not read yet, and what end-to-end checked is not read yet, so/);
@@ -83,8 +87,11 @@ test('the latest run is read whether or not a job of it has named what it checks
   // An older run failed; the later run on the same head passed.
   const later = ciSentence([...both({ run: '9', result: 'failed', checked: { head: H, base: C } }, { run: '9', checked: { head: H, base: C } }), ...both({ id: '3' }, { id: '4' })], t)!;
   assert.match(later, /^CI passed on it merged with main at b{12} \(run 10: unit and CLI passed, end-to-end passed\), so it stands in/);
-  const rerun = ciSentence([...both({}, { result: 'failed' }), job({ id: '5', name: 'end-to-end' })], t)!;
-  assert.match(rerun, /^CI passed on it .*\(run 10: unit and CLI passed, end-to-end passed\), so it stands in/, 'the failed attempt is replaced by its rerun');
+  const rerun = ciSentence([...both({}, { result: 'failed', runConclusion: undefined }), job({ id: '5', name: 'end-to-end' })], t)!;
+  assert.match(rerun, /^CI passed on it .*\(run 10: unit and CLI passed, end-to-end passed\), so it stands in/, 'the failed attempt is replaced by its rerun, as the ended run lists it');
+  // Before the run ended, a job's latest attempt by name is what the line shows.
+  const rerunning = ciSentence([...both({ runConclusion: undefined }, { result: 'failed', runConclusion: undefined }), job({ id: '5', name: 'end-to-end', result: 'running', runConclusion: undefined })], t)!;
+  assert.match(rerunning, /^CI is running on it .*\(run 10: unit and CLI passed, end-to-end running\)\.$/);
 });
 
 test('jobs that disagree, or a pass on another head, stand in for nothing', () => {
@@ -92,4 +99,127 @@ test('jobs that disagree, or a pass on another head, stand in for nothing', () =
   assert.match(differ, /^CI: the jobs of run 10 say they checked different commits \(end-to-end: a{12} merged with c{12}\), so CI does not stand in/);
   const other = ciSentence(both({ checked: { head: 'd'.repeat(40), base: B } }, { checked: { head: 'd'.repeat(40), base: B } }), t)!;
   assert.match(other, /^CI passed on d{12} merged with main at b{12} \(run 10: unit and CLI passed, end-to-end passed\), which is not the PR's head as polled, so it does not stand in/);
+});
+
+test('a repository whose check workflow has one job of another name stands in on that job alone', () => {
+  const one = (o: Partial<CiJob>) => job({ name: 'check', ...o });
+  assert.match(ciSentence([one({})], t)!, /^CI passed on it merged with main at b{12} \(run 10: check passed\), so it stands in for the check before merging if both still hold/);
+  assert.match(ciSentence([one({ result: 'failed' })], t)!, /^CI failed on it merged with main at b{12} \(run 10: check failed\)/);
+  assert.match(ciSentence([one({ checked: null })], t)!, /^CI passed on this head \(run 10: check passed\), but check names no commits it checked, so it does not stand in/);
+  assert.match(ciSentence([one({ runConclusion: undefined })], t)!, /^CI passed on it merged with main at b{12} so far \(run 10: check passed\), but run 10 has not ended as last polled/);
+  assert.equal(ciSentence([one({ workflow: 'deploy' })], t), null, 'a job of another workflow is not CI\'s');
+});
+
+test('the run whose end the poll reads is the latest, once each of its jobs\' latest attempt has finished, until gh says it ended', () => {
+  assert.equal(runToRead([]), null);
+  assert.equal(runToRead(both({ runConclusion: undefined }, { runConclusion: undefined, result: 'running' })), null, 'a job still running: the run has not ended');
+  assert.equal(runToRead(both({ runConclusion: undefined }, { runConclusion: undefined })), '10');
+  assert.equal(runToRead(both({}, {})), null, 'gh said it ended');
+  assert.equal(runToRead([...both({}, { result: 'failed' }), job({ id: '5', name: 'end-to-end', runConclusion: undefined })]), '10', 'a job run again since gh said the run ended: a later attempt');
+  assert.equal(runToRead([job({ id: '5' }), job({ id: '2', name: 'end-to-end', result: 'failed', runConclusion: undefined })]), null, 'an earlier attempt the ended run does not list');
+  assert.equal(runToRead([...both({ run: '9', runConclusion: undefined }, { run: '9', runConclusion: undefined }), ...both({ id: '3' }, { id: '4' })]), null, 'only the latest run counts');
+});
+
+/** gh api repos/<o>/<r>/actions/runs/<run>, and the pages of .../jobs?filter=all that --paginate --slurp gives. */
+const runJson = (o: Record<string, unknown> = {}) => ({ id: 10, status: 'completed', conclusion: 'success', run_attempt: 1, ...o });
+const ghJob = (o: Record<string, unknown> = {}) => ({ id: 1, run_id: 10, run_attempt: 1, name: 'check', workflow_name: 'check', status: 'completed', conclusion: 'success', started_at: '2026-12-05T10:00:00Z', completed_at: '2026-12-05T10:03:00Z', ...o });
+
+test('an ended run\'s jobs are the ones gh lists for it, each finished', () => {
+  const pages = [{ total_count: 3, jobs: [ghJob(), ghJob({ id: 2, name: 'lint', conclusion: 'failure' })] }, { total_count: 3, jobs: [ghJob({ id: 3, name: 'docs', conclusion: 'skipped' })] }];
+  assert.deepEqual(readEndedRun(runJson(), pages), {
+    conclusion: 'success',
+    jobs: [
+      { id: '1', run: '10', name: 'check', workflow: 'check', result: 'passed', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:03:00Z' },
+      { id: '2', run: '10', name: 'lint', workflow: 'check', result: 'failed', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:03:00Z' },
+      { id: '3', run: '10', name: 'docs', workflow: 'check', result: 'skipped', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:03:00Z' },
+    ],
+  }, 'every page counts');
+  assert.equal(readEndedRun(runJson({ status: 'in_progress', conclusion: null }), [{ jobs: [ghJob()] }]), null, 'a run not ended');
+  assert.equal(readEndedRun(runJson(), [{ jobs: [ghJob(), ghJob({ id: 2, status: 'queued', conclusion: null })] }]), null, 'a job not finished: an attempt started since');
+  assert.equal(readEndedRun(runJson(), [{ total_count: 1, jobs: [ghJob({ run_attempt: 2 })] }]), null, 'a job of a later attempt than the run says: one started since');
+  assert.equal(readEndedRun(runJson({ run_attempt: 2 }), [{ total_count: 1, jobs: [ghJob()] }]), null, 'no job of the attempt the run says: not listed yet');
+  assert.equal(readEndedRun(runJson(), [{ jobs: [] }]), null, 'no job listed');
+  assert.equal(readEndedRun(runJson(), { jobs: 'not a list' }), null);
+});
+
+test('the jobs of an ended run replace what the rollup showed of it: a job it left out is added, and an earlier attempt loses its place', () => {
+  const ended = { conclusion: 'success', jobs: [
+    { id: '1', run: '10', name: 'build', workflow: 'check', result: 'passed', startedAt: null, completedAt: null },
+    { id: '7', run: '10', name: 'deploy check', workflow: 'check', result: 'passed', startedAt: null, completedAt: null },
+  ] };
+  // The rollup showed build with its notice read, and an earlier attempt of a job the run no longer lists; deploy check, which waited on build, not at all.
+  const merged = withEndedRun([job({ id: '1', name: 'build', runConclusion: undefined }), job({ id: '0', name: 'deploy check', result: 'failed', checked: undefined, runConclusion: 'success' }), job({ id: '3', run: '9', runConclusion: undefined })], '10', ended);
+  assert.deepEqual(merged.map((j) => [j.id, j.run, j.runConclusion, j.checked === undefined ? 'unread' : 'read']), [
+    ['1', '10', 'success', 'read'],
+    ['0', '10', undefined, 'unread'],
+    ['3', '9', undefined, 'read'],
+    ['7', '10', 'success', 'unread'],
+  ]);
+  // Until the job the rollup left out is read, the run does not stand in.
+  assert.match(ciSentence(merged, t)!, /\(run 10: build passed, deploy check passed\), but what deploy check checked is not read yet, so it does not stand in/);
+  assert.match(ciSentence(merged.map((j) => j.id === '7' ? { ...j, checked: null } : j), t)!, /but deploy check names no commits it checked, so it does not stand in/);
+  assert.match(ciSentence(merged.map((j) => j.id === '7' ? { ...j, checked: { head: H, base: B } } : j), t)!, /\(run 10: build passed, deploy check passed\), so it stands in/);
+});
+
+test('two jobs of an ended run with one name are two jobs: each must pass and name what it checked', () => {
+  const twins = [job({ id: '1', name: 'build', checked: null }), job({ id: '2', name: 'build' })];
+  assert.match(ciSentence(twins, t)!, /\(run 10: build passed, build passed\), but build names no commits it checked, so it does not stand in/);
+  assert.match(ciSentence([job({ id: '1', name: 'build', result: 'failed' }), job({ id: '2', name: 'build' })], t)!, /^CI failed on it .*\(run 10: build failed, build passed\)/);
+  assert.match(ciSentence([job({ id: '1', name: 'build' }), job({ id: '2', name: 'build' })], t)!, /\(run 10: build passed, build passed\), so it stands in/);
+});
+
+test('a run that ended other than in success does not stand in, whatever its jobs say', () => {
+  assert.match(ciSentence(both({ runConclusion: 'failure' }, { runConclusion: 'failure' }), t)!, /^CI's run 10 on it merged with main at b{12} ended failure \(run 10: unit and CLI passed, end-to-end passed\), so it does not stand in for the check before merging\.$/);
+});
+
+const page = (jobs: Record<string, unknown>[]) => [{ total_count: jobs.length, jobs }];
+
+test('a list of an ended run\'s jobs that says it holds more, or fewer, jobs than it gives is not the whole run', () => {
+  const two = [ghJob(), ghJob({ id: 2, name: 'lint' })];
+  assert.notEqual(readEndedRun(runJson(), page(two)), null);
+  assert.equal(readEndedRun(runJson(), [{ total_count: 2, jobs: [ghJob()] }]), null, 'a page short of its count');
+  assert.equal(readEndedRun(runJson(), [{ total_count: 2, jobs: [ghJob()] }, { total_count: 2, jobs: [ghJob()] }]), null, 'one job given twice is one job');
+  assert.equal(readEndedRun(runJson(), [{ total_count: 1, jobs: two }]), null, 'more jobs than its count');
+  assert.equal(readEndedRun(runJson(), [{ total_count: 2, jobs: [ghJob()] }, { total_count: 3, jobs: [ghJob({ id: 2, name: 'lint' })] }]), null, 'pages that disagree');
+  assert.equal(readEndedRun(runJson(), [{ jobs: two }]), null, 'no count');
+});
+
+test('a run run again in part keeps each job of an earlier attempt that no later attempt ran again', () => {
+  // Attempt 1: unit and CLI passed, end-to-end failed; attempt 2 ran end-to-end alone.
+  const jobs = [ghJob({ name: 'unit and CLI' }), ghJob({ id: 2, name: 'end-to-end', conclusion: 'failure' }), ghJob({ id: 3, name: 'end-to-end', run_attempt: 2 })];
+  const ended = readEndedRun(runJson({ run_attempt: 2 }), page(jobs))!;
+  assert.deepEqual(ended.jobs.map((j) => [j.id, j.name, j.result]), [['1', 'unit and CLI', 'passed'], ['3', 'end-to-end', 'passed']]);
+  assert.equal(ended.ambiguous, undefined);
+  // The rollup showed both attempts' jobs; the job not run again wrote no notice.
+  const shown = [job({ id: '1', checked: null, runConclusion: undefined }), job({ id: '2', name: 'end-to-end', result: 'failed', runConclusion: undefined }), job({ id: '3', name: 'end-to-end', runConclusion: undefined })];
+  const merged = withEndedRun(shown, '10', ended);
+  assert.match(ciSentence(merged, t)!, /\(run 10: unit and CLI passed in 3m 00s, end-to-end passed in 3m 00s\), but unit and CLI names no commits it checked, so it does not stand in/);
+  assert.equal(runToRead(merged), null, 'the run is read');
+  const good = withEndedRun(shown.map((j) => j.id === '1' ? { ...j, checked: { head: H, base: B } } : j), '10', ended);
+  assert.match(ciSentence(good, t)!, /\(run 10: unit and CLI passed in 3m 00s, end-to-end passed in 3m 00s\), so it stands in/);
+  // The whole run run again: only the later attempt counts.
+  const whole = readEndedRun(runJson({ run_attempt: 2 }), page([...jobs.slice(0, 2), ghJob({ id: 3, name: 'unit and CLI', run_attempt: 2 }), ghJob({ id: 4, name: 'end-to-end', run_attempt: 2 })]))!;
+  assert.deepEqual(whole.jobs.map((j) => j.id), ['3', '4']);
+  // A job of a later attempt that gh lists as running: the attempt has not ended.
+  assert.equal(readEndedRun(runJson({ run_attempt: 2 }), page([...jobs.slice(0, 2), ghJob({ id: 3, name: 'end-to-end', run_attempt: 2, status: 'in_progress', conclusion: null })])), null);
+});
+
+test('a run run again in part whose jobs share a name cannot say which earlier job each later one replaced, and does not stand in', () => {
+  // Two build jobs in attempt 1, one of which failed; attempt 2 ran one build again.
+  const jobs = [ghJob({ name: 'build' }), ghJob({ id: 2, name: 'build', conclusion: 'failure' }), ghJob({ id: 3, name: 'build', run_attempt: 2 })];
+  const ended = readEndedRun(runJson({ run_attempt: 2 }), page(jobs))!;
+  assert.equal(ended.ambiguous, 'build');
+  const merged = withEndedRun([job({ id: '1', name: 'build', runConclusion: undefined }), job({ id: '3', name: 'build', runConclusion: undefined })], '10', ended);
+  assert.match(ciSentence(merged, t)!, /^CI's run 10 on it merged with main at b{12} was run again in part, and more than one of its jobs is named build, so which earlier job each later one replaced is unclear \(run 10: .*\), and it does not stand in for the check before merging\.$/);
+  assert.equal(runToRead(merged), null, 'asking again would not settle it');
+  // The same run, listed again and clear (say gh lists it whole now), is no longer unclear.
+  const clear = readEndedRun(runJson({ run_attempt: 2 }), page([ghJob({ name: 'build' }), ghJob({ id: 3, name: 'build', run_attempt: 2 })]))!;
+  assert.equal(withEndedRun(merged, '10', clear).some((j) => j.runAmbiguous !== undefined), false);
+  // Jobs that share a name, in a run never run again, are two jobs (as above); in a name no later attempt ran, they are too.
+  assert.equal(readEndedRun(runJson(), page([ghJob({ name: 'build' }), ghJob({ id: 2, name: 'build' })]))!.ambiguous, undefined);
+  assert.equal(readEndedRun(runJson({ run_attempt: 2 }), page([ghJob({ name: 'build' }), ghJob({ id: 2, name: 'build' }), ghJob({ id: 3, name: 'lint', conclusion: 'failure' }), ghJob({ id: 4, name: 'lint', run_attempt: 2 })]))!.ambiguous, undefined);
+  // Both build jobs run again: the later attempt replaced each.
+  const both2 = readEndedRun(runJson({ run_attempt: 2 }), page([ghJob({ name: 'build' }), ghJob({ id: 2, name: 'build', conclusion: 'failure' }), ghJob({ id: 3, name: 'build', run_attempt: 2 }), ghJob({ id: 4, name: 'build', run_attempt: 2 })]))!;
+  assert.equal(both2.ambiguous, undefined);
+  assert.deepEqual(both2.jobs.map((j) => j.id), ['3', '4']);
 });
