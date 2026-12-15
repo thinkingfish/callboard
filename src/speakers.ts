@@ -17,7 +17,7 @@ import { type Ctx, eventState, ownThread, ownThreadOf, signalSince, stateOfEvent
 import { readSpool } from './spool.ts';
 import { composerDraft } from './adapters/tmux.ts';
 import { extractNonces } from './adapters/harness.ts';
-import { sayNonce } from './core/prompts.ts';
+import { MESSAGE_KINDS, sayNonce } from './core/prompts.ts';
 import { claimTyping, holdCausedBy } from './delegate.ts';
 import { type Procs, idleBackground } from './background.ts';
 
@@ -188,7 +188,8 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const last = prompts[0];
   if (!last || last.speaker.who === 'developer') return null;
   if (typedHold(c.db, p) && !holdCausedBy(c.db, p)) return null;
-  const owed = prompts.find((x) => x.speaker.who === 'callboard');
+  // A relayed message, or its outcome, asks for nothing: the obligation is the Callboard prompt before them.
+  const owed = prompts.find((x) => x.speaker.who === 'callboard' && !isMessagePrompt(c.db, x.speaker));
   if (!owed || !owesSignal(c.db, p, owed.speaker)) return null;
   if (signalled(c.db, p, promptStart(c.db, p, launch, owed))) return null;
   const ev = eventState(c.db, p);
@@ -202,6 +203,13 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const bg = idleBackground(procs, p);
   if (bg && !bg.stale) return null;
   return { last, owed, at: stop.at };
+}
+
+/** Whether a Callboard prompt is a message between tasks or its outcome (MESSAGE_KINDS), which owes no signal. */
+function isMessagePrompt(db: DB, s: Speaker): boolean {
+  if (s.who !== 'callboard' || s.kind !== 'handoff') return false;
+  const h = one<{ kind: string }>(db, 'SELECT kind FROM handoffs WHERE id = ?', s.id);
+  return !!h && MESSAGE_KINDS.has(h.kind);
 }
 
 /** Minutes an unsignalled stop waits before attention lists it. */
@@ -233,12 +241,27 @@ export const SAY_LIMIT = 16 * 1024;
  */
 export function sayRefusal(text: string, agent: string): string | null {
   const t = text.trim();
-  if (!t) return 'there is no text to say';
-  if (Buffer.byteLength(t) > SAY_LIMIT) return `the text is larger than ${SAY_LIMIT / 1024} KiB`;
-  if (/^\[callboard/i.test(t)) return 'the text starts with [callboard, which marks a message from Callboard itself; Callboard starts it with your tag instead';
-  if (extractNonces(t).length) return `the text holds ${extractNonces(t)[0]}, a Callboard marker; leave it out`;
+  const marked = markerRefusal(t, 'Callboard starts it with your tag instead');
+  if (marked) return marked;
   const tag = /^\[([^\]\n]{1,64})\]/.exec(t);
   if (tag && tag[1] !== agent) return `the text starts with [${tag[1]}], another agent's tag; Callboard starts it with yours, [${agent}]`;
+  return null;
+}
+
+/**
+ * Why text cannot be typed into a session as part of a message, or null: it
+ * is empty, too large, or would pass for Callboard's own prompt (a
+ * [callboard start, or a Callboard marker anywhere), which the session's
+ * prompt hook would read as Callboard's. `instead`: what Callboard does in
+ * place of the [callboard start. say uses it, and so does a message between
+ * tasks (src/message.ts).
+ */
+export function markerRefusal(text: string, instead: string): string | null {
+  const t = text.trim();
+  if (!t) return 'there is no text to say';
+  if (Buffer.byteLength(t) > SAY_LIMIT) return `the text is larger than ${SAY_LIMIT / 1024} KiB`;
+  if (/^\[callboard/i.test(t)) return `the text starts with [callboard, which marks a message from Callboard itself; ${instead}`;
+  if (extractNonces(t).length) return `the text holds ${extractNonces(t)[0]}, a Callboard marker; leave it out`;
   return null;
 }
 

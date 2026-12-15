@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
+import { declineMessage, deliverMessage, messageOf, messageTarget, messagesText, messageTextRefusal, parseMessageRef } from './message.ts';
 import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, removeScratch, scratchProblem } from './lanes.ts';
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
@@ -259,6 +260,10 @@ Signals (run by agents)
                                         while the task is being parked: F is your handoff note (at most 64 KiB)
   derive --task T --repo PATH --branch B [--base main] [--title T] (--note TEXT | --note-file F) [--input PATH]... [--as NAME]
                                         hand work off to a new task in another repo or branch
+  message send --task T --to <task>.<role> ("<text>" | --file F)
+                                        news another task's session in your workspace needs (a branch you
+                                        rewrote under its work): the developer approves it, then Callboard types
+                                        it into that session and tells you; use ask for what needs their judgment
   idea propose --task T "<title>" [--note-file F] [--as NAME]
                                         work you think should be done later, outside this task: the
                                         developer's ideas list it as proposed, in your task's workspace; F is
@@ -565,6 +570,11 @@ Views
                                         into the session yourself (old name: shadow prompt)
   relay done <task> <trigger>           you pasted it; clears that turn's [relay] item in attention
                                         (old name: shadow relayed)
+  message list [--workspace W] [--all]  messages agents asked you to relay to another task's session; --all
+                                        adds the delivered, declined, and undelivered ones
+  message deliver X<n> [--file F|-]     Callboard types X<n> into its target session, now if it is idle, else
+                                        when it is; F (or - for stdin) is your edited text. The sender is told
+  message decline X<n> [--reason TEXT]  X<n> does not go; the sender is told, with your reason
 
 Lanes (namespaced: a workspace's sessions see only that workspace's files)
   lanes show [<workspace>]              every path a workspace's lane binds, with its mode and source, the
@@ -1088,6 +1098,8 @@ export const LANES: Record<string, LaneEntry> = {
   log: DEV,
   report: DEV,
   relay: DEV,
+  // A message to another task's session: send is a session's signal, list reads its own workspace's; deliver and decline are the developer's.
+  message: { subs: { send: SIGNAL, list: READ }, other: DEV },
   // The old names of relay show and relay done; the review commands it also held are gone.
   shadow: DEV,
   // A docs task's readers and the developer's read of it are the developer's; show reads one task.
@@ -1340,7 +1352,7 @@ export function laneGate(argv: string[]): string[] {
     if (spec.lane !== 'signal' && !NO_DATABASE.includes(laneCommand(argv[0]))) {
       const task = caller.kind === 'agent' ? caller.task : '<task>';
       if (spec.lane === 'developer') {
-        const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${task} "<what you need and why>" instead`;
+        const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${task} "<what you need and why>" instead${relayHint(argv, task)}`;
         if (caller.kind === 'agent') refuseAgent(caller, argv, 'developer', plain);
         die(plain);
       }
@@ -1367,7 +1379,7 @@ export function laneGate(argv: string[]): string[] {
     }
     // Another launch's figures are not kept; the profile's own status line still shows.
     if (argv[0] === 'statusline' && caller.launch && flagValues(argv, 'launch').some((l) => l !== caller.launch)) return ['statusline'];
-    const taskSignal = TASK_SIGNALS.includes(argv[0]!) || (argv[0] === 'idea' && argv[1] === 'propose') || (argv[0] === 'advisor' && argv[1] === 'answer');
+    const taskSignal = TASK_SIGNALS.includes(argv[0]!) || (argv[0] === 'idea' && argv[1] === 'propose') || (argv[0] === 'advisor' && argv[1] === 'answer') || (argv[0] === 'message' && argv[1] === 'send');
     // The writer asks the developer on its own task; the rest of its work goes to the docs tasks it starts.
     if (taskSignal && caller.participant.endsWith('.writer') && argv[0] !== 'ask') {
       refuseAgent(caller, argv, 'signal', `${commandWords(argv)}: the writer sends no task signal but callboard ask. A change to the docs goes to a docs task: callboard writer task W<n> ...; ` +
@@ -1501,13 +1513,20 @@ function delegateGate(argv: string[]): string[] {
   return rest;
 }
 
+/** For say, which an agent tries when it has news for another session: the message it can send instead. */
+function relayHint(argv: string[], task: string): string {
+  return argv[0] === 'say'
+    ? `. To pass a message to another task's session, ask the developer to relay it: callboard message send --task ${task} --to <task>.<role> "<text>"`
+    : '';
+}
+
 /**
  * From a session Callboard launched: a developer action runs only when the
  * session's agent name holds a delegation covering it, within the session's
  * own workspace. --as, if given, must be that name.
  */
 function agentDelegateGate(caller: Agent, argv: string[], shown: string): string[] {
-  const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${caller.task} "<what you need and why>" instead`;
+  const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${caller.task} "<what you need and why>" instead${relayHint(argv, caller.task)}`;
   const db = openOwn();
   const who = resolveCaller(db);
   const part = q.participant(db, caller.participant);
@@ -2707,6 +2726,39 @@ export function main(argv: string[], given: CliIo = {}): void {
     if (size > HANDOFF_NOTE_LIMIT) die(`the note is ${size} bytes; the limit is ${HANDOFF_NOTE_LIMIT}. Shorten it.`);
     const name = writeSpool('handoff-note', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, at: now() });
     process.stdout.write(`handoff note queued for ${a.values.task} (${name}). If the task is being parked, stop here: Callboard ends this session once every note is in.\n`);
+    return;
+  }
+
+  if (cmd === 'message' && rest[0] === 'send') {
+    const a = args(rest.slice(1), { task: { type: 'string' }, to: { type: 'string' }, file: { type: 'string' } });
+    const usage = 'usage: message send --task <your task> --to <task>.<role> "<text>" | --file F';
+    const from = process.env['CALLBOARD_PARTICIPANT'];
+    if (!from) die('message send is a session\'s signal: from your own shell, type into the session yourself, or have a delegate use callboard say --as <agent>');
+    if (!a.values.task || !a.values.to) die(usage);
+    const words = a.positionals.join(' ');
+    if (a.values.file !== undefined && words.trim()) die('give the text or --file, not both');
+    let text = words;
+    if (a.values.file !== undefined) {
+      try {
+        text = a.values.file === '-' ? stdinText() : readFileSync(a.values.file, 'utf8');
+      } catch (e) {
+        die(`cannot read ${a.values.file}: ${(e as Error).message}`);
+      }
+    }
+    const bad = messageTextRefusal(text);
+    if (bad) die(`message send: ${bad}. ${usage}`);
+    // Outside a lane the database is there to read: a message that cannot go is refused now, not at the next pass.
+    if (process.env[LANE_ENV] === undefined && existsSync(dbPath())) {
+      const db = openDbReadOnly(dbPath());
+      try {
+        const r = messageTarget(db, a.values.task, a.values.to);
+        if ('refuse' in r) die(`message send: ${r.refuse}`);
+      } finally {
+        db.close();
+      }
+    }
+    writeSpool('message', { task: a.values.task, participant: from, launch: process.env['CALLBOARD_LAUNCH'] || null, to: a.values.to, text: text.trim(), at: now() });
+    process.stdout.write(`message to ${a.values.to} queued: the developer approves it before Callboard delivers it, and you are told when it is delivered or declined. Keep working: do not wait for it.\n`);
     return;
   }
 
@@ -4477,6 +4529,52 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       say(`M${r.id} said to ${p0.agent_name} (${got.receipt}). It answers in its chat: read it with ${c.adapter.readCommand(p0.adapter_ref!)}`);
       say(`Delivery to ${p0.id} is held until you are done: ${release}`);
+      return;
+    }
+    case 'message': {
+      const [sub, ref] = rest;
+      if (sub === 'list') {
+        const a = args(rest.slice(1), { workspace: { type: 'string' }, all: { type: 'boolean' } });
+        if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+        say(messagesText(db, a.values.workspace, a.values.all === true));
+        return;
+      }
+      if (sub !== 'deliver' && sub !== 'decline') die('usage: message list [--workspace W] [--all] | message deliver X<n> [--file F|-] | message decline X<n> [--reason TEXT]');
+      const id = parseMessageRef(ref);
+      if (id === null) die(`usage: message ${sub} X<n>, as callboard attention names it`);
+      const who = requester();
+      const by = who.by === 'delegate' ? who.agent : 'developer';
+      // Under the tick lock, as say: no pass types into the session while this does.
+      const lock = tickLock(db, `callboard message ${sub}`, say, (h) => say(`waiting up to ${LOCK_WAIT_S}s for the tick lock, which ${holderText(h)} holds`));
+      if ('heldBy' in lock) die(`message ${sub}: nothing was done. ${notTaken(db, lock.heldBy)}`);
+      try {
+        ingestSpool(c);
+        refreshParticipants(c);
+        if (sub === 'decline') {
+          const a = args(rest.slice(2), { reason: { type: 'string' } });
+          const r = declineMessage(c, id, by, a.values.reason ?? null);
+          if ('refuse' in r) die(`message decline: ${r.refuse}`);
+          say(`X${id} declined; ${r.told ? `Callboard tells ${r.told.agent_name} (${r.told.id}) at its next pass${a.values.reason ? ', with your reason' : ''}` : 'its sender\'s task is closed, so nobody is told'}`);
+          return;
+        }
+        const a = args(rest.slice(2), { file: { type: 'string' } });
+        let edited: string | null = null;
+        if (a.values.file !== undefined) {
+          try {
+            edited = a.values.file === '-' ? stdinText() : readFileSync(a.values.file, 'utf8');
+          } catch (e) {
+            die(`cannot read ${a.values.file}: ${(e as Error).message}`);
+          }
+        }
+        const r = deliverMessage(c, id, by, edited);
+        if ('refuse' in r) die(`message deliver: ${r.refuse}`);
+        const m = messageOf(db, id)!;
+        const to = q.participant(db, m.to_participant)!;
+        if (r.waits === null) say(`X${id} typed into ${to.id} (${to.agent_name}) as H${r.handoff}${m.sent_text !== null ? ', with your edit' : ''}; Callboard tells the sender at its next pass`);
+        else say(`X${id} waits for ${to.id}: ${r.waits}. Callboard types it once the session is idle; the sender is told then`);
+      } finally {
+        lock.release();
+      }
       return;
     }
     case 'typing': {

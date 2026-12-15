@@ -430,6 +430,29 @@ exercised.
 
 ## Evidence
 
+Tests first. Each file below was run on the code before its change, and
+failed for the reason the change addresses; then on the change, and passed.
+
+- `npm test -- test/cli-message.test.ts` (five tests): before,
+  `callboard: unknown command "message"`, and the `say` refusal read
+  `say: this is the developer's action; raise it with callboard ask --task
+  demo.1 ... instead` with no relay named. After: all five pass.
+- `npm test -- test/message.test.ts` (delivery, waiting, delivery off,
+  park, crash recovery): before, `no such table: messages`. After: pass.
+  The recovery test claims a message's handoff, then gives the target an
+  unrelated submission: the handoff stays `uncertain`, with no outcome,
+  until the marker shows; then exactly one outcome.
+- `npm test -- test/speakers.test.ts`: the `[stopped]` test failed before
+  with "after Callboard's prompt H21 (message), ... since it", meaning the
+  message hid the briefing that was owed. The briefing test failed with
+  the briefing's `MESSAGE_LINE` removed. After: both pass.
+- `npm test -- test/e2e-message.test.ts`: before, `no such table:
+  messages`. After: Deliver types the message into demo.2's author's
+  session, the sender is told, and Decline's reason reaches the sender.
+- `npm test -- test/console-page.test.ts test/cli-console.test.ts`, with
+  the console's three files back at main: `the console does not run
+  "message"`, and the pane showed no sender or text. After: pass.
+
 ## Outcome
 
 ## Deferred or Reopen Items

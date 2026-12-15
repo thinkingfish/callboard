@@ -33,6 +33,7 @@ import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
 import { writerItems } from './writer.ts';
+import { messageItems } from './message.ts';
 import { openDelegateQuestions, questionFiles } from './standing.ts';
 import { scheduleItems, taskScheduleLines } from './schedule.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
@@ -768,6 +769,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
             : `callboard answer Q${qn.id} "<answer>"${where}`,
       });
     }
+    // A message to another task's session waits for the developer to deliver or decline it.
+    items.push(...messageItems(c, t));
     // A submission that is not on the task's branch is accepted (it may be on
     // purpose) and listed while it is the one under review.
     const sub = q.latestSubmission(c.db, t.id);

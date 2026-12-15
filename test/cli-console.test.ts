@@ -398,6 +398,37 @@ test('with --workspace, nothing about another workspace reaches the page', async
   assert.equal(screen.status, 404);
 });
 
+test("a message an agent asked to relay reaches the page, and :message delivers it, edited, or declines it, only within --workspace", async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Two', '--brief', 'x');
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  for (const task of ['demo.1', 'demo.2']) e.cb('plan', task, '--template', 'fakepair');
+  const sender = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1', CALLBOARD_LAUNCH: '1' };
+  for (const text of ['Rebase feat/two onto feat/demo.', 'Also: the config moved.']) assert.equal(e.cbRaw(sender, 'message', 'send', '--task', 'demo.1', '--to', 'demo.2.author', text).status, 0);
+  tick(e);
+
+  // Another workspace's console cannot act on it, or tell it exists.
+  const other = await startConsole(e, 'console', '--workspace', 'globex');
+  assert.equal((await action(other, 'message', ['deliver', 'X1'])).error, 'no message X1 for workspace globex');
+  assert.equal((await action(other, 'message', ['decline', 'X9'])).error, 'no message X9 for workspace globex');
+
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
+  const b = JSON.parse((await http(c, 'GET', '/api/board')).body) as { attention: { key: string; kind: string; act: { command: string }; message: { id: number; to: string; toAgent: string; toState: string; text: string } }[] };
+  const i = b.attention.find((x) => x.key === 'message:X1')!;
+  assert.deepEqual([i.kind, i.act.command, i.message.to, i.message.toAgent, i.message.toState, i.message.text], ['message', 'message deliver X1', 'demo.2.author', 'fake-author', 'planned', 'Rebase feat/two onto feat/demo.']);
+
+  // Deliver with your edit: it reaches the CLI on stdin, and waits for the session that has not started.
+  const r = await action(c, 'message', ['deliver', 'X1', '--text=Rebase feat/two onto feat/demo\'s new head.']);
+  assert.ok(r.ok, r.output ?? r.error);
+  assert.match(r.output!, /X1 waits for demo\.2\.author/);
+  assert.deepEqual({ ...rows<{ status: string; sent_text: string }>(e, 'SELECT status, sent_text FROM messages WHERE id = 1')[0] }, { status: 'delivering', sent_text: "Rebase feat/two onto feat/demo's new head." });
+  const d = await action(c, 'message', ['decline', 'X2', 'not', 'needed']);
+  assert.ok(d.ok, d.output ?? d.error);
+  assert.deepEqual({ ...rows<{ status: string; reason: string }>(e, 'SELECT status, reason FROM messages WHERE id = 2')[0] }, { status: 'declined', reason: 'not needed' });
+  assert.equal((await action(c, 'message', ['send', 'X2'])).status, 400, 'send is an agent\'s signal');
+});
+
 test('delegated items reach the page with their notes, and take takes one back, only within --workspace', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });

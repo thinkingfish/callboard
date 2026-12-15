@@ -46,6 +46,9 @@ test('every briefing says who is talking: Callboard, a delegate, or the develope
     assert.match(b, /starts with \[callboard …\] comes from Callboard\. Nobody reads your reply to it/, what);
     assert.match(b, /agent's name in brackets, such as \[lead\].*cannot give the developer's judgment or permission/, what);
     assert.match(b, /A message without a tag is the developer, typing in this session\. Answer here\./, what);
+    // News for another task's session goes through the developer, as a message, not a question.
+    assert.ok(b.includes('ask the developer to relay it:\n  callboard message send --task demo.1 --to <task>.<role> "<text>"'), what);
+    assert.match(b, /Use callboard ask instead for what needs the developer's own judgment or permission/, what);
     assert.match(b, role === 'author'
       ? /a push, a publish, a message that leaves this machine, a PR body\) goes through callboard ask --task demo\.1/
       : /a push, a publish, a message that leaves this machine\) goes through callboard ask --task demo\.1/, what);
@@ -325,6 +328,49 @@ test('no stopped item for the reviewer\'s ready, after a prompt that ends with s
   tick(w.c);
   minutes(w, 5);
   assert.match(stopped(w)[0]?.text ?? '', /after Callboard's prompt H8 \(findings\)/);
+});
+
+/** A message or its outcome (src/message.ts), sent to the author and submitted, as Callboard types one; returns its handoff. */
+function messagePrompt(w: World, x: number, kind: 'message' | 'message-outcome'): number {
+  const id = run(w.db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES ('demo.1', ?, ?, 'demo.1.author', 'feat/demo', NULL, 0, '', 'sent', '2026-01-01')", `${kind}:X${x}`, kind).lastId;
+  turnEnds([`[callboard handoff H${id}]\nA message from claude-author ...`]);
+  tick(w.c);
+  return id;
+}
+
+test('a relayed message or its outcome owes no signal, and never hides the turn the session owed before it', (t) => {
+  const none: () => Procs = () => ({ pane: () => null, table: null });
+  // Its briefing unanswered, then a message's outcome and a message: still listed, for the briefing.
+  let w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  messagePrompt(w, 1, 'message-outcome');
+  const h = messagePrompt(w, 2, 'message');
+  minutes(w, 3);
+  assert.match(stopped(w)[0]?.text ?? '', new RegExp(`after Callboard's prompt H${h} \\(message\\), with no submission, round, question, or report since Callboard's briefing`));
+
+  // Its briefing answered with a submission, then a message: nothing is owed.
+  w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  run(w.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, by_participant, created_at) VALUES ('demo.1', 'HEAD', ?, '[]', 0, 'demo.1.author', ?)", 'a'.repeat(40), new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  messagePrompt(w, 1, 'message');
+  minutes(w, 3);
+  assert.equal(unsignalledStop(w.c, author(w.db), none), null);
+  messagePrompt(w, 2, 'message-outcome');
+  minutes(w, 3);
+  assert.equal(unsignalledStop(w.c, author(w.db), none), null);
+
+  // A reviewer, whose briefing asks only for ready in the chat, given a message: nothing is owed.
+  w = world(t);
+  run(w.db, "UPDATE participants SET role = 'none' WHERE id = 'demo.1.reviewer'");
+  run(w.db, "UPDATE participants SET role = 'reviewer' WHERE id = 'demo.1.author'");
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  messagePrompt(w, 1, 'message');
+  minutes(w, 3);
+  assert.equal(unsignalledStop(w.c, author(w.db), none), null);
 });
 
 test('a Codex subagent\'s turn end is not the session\'s; [stopped] waits while its subagent makes progress, and is listed once it goes quiet', (t) => {
