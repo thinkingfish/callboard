@@ -1793,10 +1793,13 @@ function setHold(c: Ctx, h: HandoffRow, why: string | null): void {
 }
 
 function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<string>): void {
-  const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id);
+  // Answers first: a prompt that waited on a session's question is made in the pass that takes in the answer, before the answer's handoff is.
+  const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY kind = 'answer' DESC, id", task.id);
   const openQ = q.openQuestions(c.db, task.id);
   // A task being parked or parked: what its sessions would get waits for the resume. The park's own requests are its pass's to send.
   const parked = deferring(task);
+  // Each session's answer that did not go in this pass: every other prompt for that session waits behind it.
+  const unsent = new Map<string, HandoffRow>();
   for (const h of pending) {
     if (h.kind === PARK_NOTE) continue;
     // A pending review handoff that the thread has moved past is obsolete.
@@ -1817,7 +1820,12 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
       setHold(c, h, DEFERRED);
       continue;
     }
-    sendHandoff(c, task, h);
+    const answer = unsent.get(h.to_participant);
+    if (answer && h.kind !== 'answer') {
+      setHold(c, h, `waiting: the answer to ${answer.trigger_key.slice('answer:'.length)} (H${answer.id}) goes first`);
+      continue;
+    }
+    if (!sendHandoff(c, task, h) && h.kind === 'answer' && !unsent.has(h.to_participant)) unsent.set(h.to_participant, h);
   }
 }
 
