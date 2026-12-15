@@ -523,11 +523,14 @@ Against the decision criteria:
    though `gh` failed is found by its marker and not posted again.
 3. Met. The day's digest lists the tasks that merged or closed by its
    cut, each with its PR link and its briefing in brief, and a quiet day
-   writes none (`test/cli-digest.test.ts`, `test/digest.test.ts`). The
-   window cases (a quiet first day, a cut held past midnight, the
-   six-hour limit, grown drift, drift from before the upgrade, a delayed
-   cut, a merge seen after its cut) each list a task or input in exactly
-   one digest.
+   writes none (`test/cli-digest.test.ts`, `test/digest.test.ts`). Each
+   task appears in exactly one digest: a quiet first day, a cut held past
+   midnight, and a merge seen after its cut each move it to the next
+   digest, never into two. Drift is reported by change, not once: drift
+   unchanged since the upgrade never appears; an input created after a
+   delayed cut waits for the next digest; and an input reported as
+   waiting appears again when its range or outcome changes, and not
+   after that.
 
 Not verified: no briefing has been posted to a real GitHub PR. The fake
 `gh` stands in for `gh pr comment` and the comments API, so the first PR
