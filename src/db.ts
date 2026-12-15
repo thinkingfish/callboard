@@ -1235,9 +1235,18 @@ CREATE TABLE IF NOT EXISTS rejected_signals (
 
 export type DB = DatabaseSync;
 
+/**
+ * How long a connection waits for a lock another process holds before it
+ * fails with "database is locked". Given when the connection opens, so its
+ * first statement waits too: a connection that checkpoints at its close holds
+ * the file's exclusive lock, and set by a pragma after journal_mode, the
+ * wait would come too late for that pragma.
+ */
+const BUSY_TIMEOUT_MS = 5000;
+
 export function openDb(path: string): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path);
+  const db = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
   // A database that cannot be set up (a home made read-only) is closed
   // here: a process that runs many commands (a test's) would otherwise keep
   // it open, and its WAL with it.
@@ -1253,7 +1262,6 @@ export function openDb(path: string): DB {
 /** Brings an open database to the current schema. */
 function setUp(db: DB): void {
   db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
   // The home's identity, made once: a path can name another home later (a symlink moved), and a lane sees another layout.
@@ -1541,7 +1549,7 @@ export function homeId(db: DB): string | null {
 export function openDbReadOnly(path: string): DB {
   if (!existsSync(path)) throw new Error(`no Callboard database at ${path}`);
   try {
-    const db = new DatabaseSync(path, { readOnly: true });
+    const db = new DatabaseSync(path, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
     try {
       db.prepare('SELECT 1 FROM settings LIMIT 1').get();
     } catch (e) {
@@ -1552,7 +1560,7 @@ export function openDbReadOnly(path: string): DB {
   } catch (e) {
     if (existsSync(`${path}-wal`)) throw e;
     const uri = `file:${path.replace(/%/g, '%25').replace(/\?/g, '%3F').replace(/#/g, '%23')}?immutable=1`;
-    return new DatabaseSync(uri, { readOnly: true });
+    return new DatabaseSync(uri, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
   }
 }
 

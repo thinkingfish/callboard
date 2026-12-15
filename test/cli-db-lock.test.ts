@@ -1,0 +1,87 @@
+// A command that opens Callboard's database while another process holds its
+// lock waits for the lock, up to the busy timeout, instead of failing at once
+// with "database is locked". The other process here holds the file's
+// exclusive lock, as a connection does while it checkpoints at its close
+// (a notify runner recording its timeout and exiting, say).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { ROOT, basicInitiative, setup, waitFor, type Env } from './helpers.ts';
+
+const BIN = join(ROOT, 'bin', 'callboard');
+
+/** A process that holds the home's database locked until it is killed. */
+async function dbLockHolder(e: Env): Promise<ChildProcess> {
+  const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'lock-holder.ts'), 'db', join(e.home, 'callboard.db')], { env: e.env, stdio: ['ignore', 'pipe', 'inherit'] });
+  e.stopFirst(() => p.kill('SIGKILL'));
+  const [ready] = await once(p.stdout!, 'data');
+  if (String(ready) !== 'ready\n') throw new Error(`the database lock holder did not take the lock: ${ready}`);
+  return p;
+}
+
+/** Whether a process has the database file itself open. */
+function hasOpen(pid: number, file: string): boolean {
+  try {
+    return readdirSync(`/proc/${pid}/fd`).some((fd) => {
+      try {
+        return readlinkSync(`/proc/${pid}/fd/${fd}`) === file;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Runs a command while the database is locked: it must still be running
+ * once it has the database open, and finish once the lock is let go.
+ */
+async function runWhileLocked(e: Env, args: string[]): Promise<{ status: number | null; out: string }> {
+  const holder = await dbLockHolder(e);
+  const child = spawn(BIN, args, { cwd: e.repo, env: e.env });
+  let out = '';
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (out += d));
+  let ended = false;
+  const done = new Promise<{ status: number | null; out: string }>((r) => child.on('close', (status) => {
+    ended = true;
+    r({ status, out });
+  }));
+  e.stopFirst(() => child.kill('SIGKILL'));
+  await waitFor(`${args.join(' ')} to open the database, or end`, () => ended || hasOpen(child.pid!, join(e.home, 'callboard.db')));
+  assert.equal(ended, false, `${args.join(' ')} waits for the lock, but it ended while the database was locked:\n${out}`);
+  holder.kill('SIGKILL');
+  return done;
+}
+
+test('a command that writes waits for the database lock another process holds, then does its work', async (t) => {
+  const e = setup(t);
+  e.cb('config', 'set', 'notify-timeout', '30');
+  const r = await runWhileLocked(e, ['config', 'set', 'notify-timeout', '45']);
+  assert.equal(r.status, 0, r.out);
+  assert.doesNotMatch(r.out, /database is locked/);
+  assert.match(e.cb('config', 'show'), /notify-timeout 45s/);
+});
+
+test('a command that only reads waits for the database lock another process holds, then reads', async (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  const r = await runWhileLocked(e, ['private-check', '--task', task]);
+  assert.doesNotMatch(r.out, /database is locked|cannot read Callboard's database/);
+  assert.equal(r.status, 0, r.out);
+});
+
+test('every database connection in src waits for a lock from the moment it opens', () => {
+  // A connection opened without a timeout fails at once on a lock taken by another process: each names one, as openDb does.
+  const opens: string[] = [];
+  for (const f of readdirSync(join(ROOT, 'src'), { recursive: true, encoding: 'utf8' }).filter((x) => x.endsWith('.ts'))) {
+    const text = readFileSync(join(ROOT, 'src', f), 'utf8');
+    for (const m of text.matchAll(/new DatabaseSync\(([^;]*?)\);/g)) if (!/\btimeout\b/.test(m[1]!)) opens.push(`${f}: ${m[0]}`);
+  }
+  assert.deepEqual(opens, []);
+});
