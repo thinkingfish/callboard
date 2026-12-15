@@ -75,7 +75,7 @@ So the command is `callboard message`, and the attention item is
 developer relays the message. Each request gets an ID with the letter
 `X`, because `M` already names a delegate's `say`.
 
-I would like the reviewer's view on this name. A different name changes
+The reviewer supported this name in round 1. A different name changes
 only the words.
 
 ### Commands, and who runs each
@@ -183,12 +183,19 @@ at once. When the target is idle, the developer sees the message typed
 immediately. Otherwise the handoff waits, like any other, and the next
 pass that finds the target deliverable types it.
 
-The brief asks that delivery reuse `say`'s path. `say()` and
-`sendHandoff()` already make the same checks through `deliverable()`:
+The brief asks that delivery reuse `say`'s path. `say()` makes its
+checks itself (`src/speakers.ts`), and `sendHandoff()` makes the same ones
+through `deliverable()`:
 
 - the session is running, verified, and on its confirmed launch;
 - the developer's typed hold refuses delivery, until `callboard release`;
 - the session is idle by its hooks, and idle at an empty input box.
+
+`say()` differs in one check: it lets a delegate type through a hold its
+own earlier typing caused. `deliverable()` refuses any typed hold, the
+delegate's included. That is right here: a session a delegate is talking
+to is not interrupted by a relayed message, which goes once the delegate
+releases it.
 
 The handoff path has three things `say()` lacks, and this feature needs
 all of them:
@@ -204,14 +211,15 @@ all of them:
   message, and Callboard's own prompts must keep reaching it.
 - **It has receipts and recovery.** `confirmReceipts` and the
   `[handoff-unconfirmed]` item cover a prompt that never arrived. A
-  crash mid-send is recovered by `reconcileSending`. Park defers the
-  handoff. The receiving agent's briefing already explains the
+  crash mid-send leaves the handoff `uncertain` for the developer to
+  resolve (`reconcileSending`, narrowed for these kinds below). Park
+  defers the handoff. The receiving agent's briefing already explains the
   `[callboard …]` tag.
 
 So nothing in the delivery is duplicated. `deliver` calls the same
 `sendHandoff`, and the pass sends with it too. The one difference from
 the brief's wording is the delegate's hold after `say`, which a message
-does not take. I will ask the reviewer to confirm this choice.
+does not take; the reviewer agreed in round 1.
 
 Handoffs of kind `message` and `message-outcome` are not turns of the
 review. `deliverPending` never cancels them as superseded, as it already
@@ -220,9 +228,46 @@ the developer's explicit step, as park and publish are. `processTask`
 sends them in a short step before its `if (!delivery) return`, and
 `deliverPending` skips them.
 
-Neither prompt owes a signal. Both kinds join `NOTHING_OWED` in
-`src/speakers.ts`. A target that takes in the news and stops, or a sender
-that reads its outcome and stops, is not raised as `[stopped]`.
+Evidence of receipt, for these two kinds, is only their own marker:
+
+- `deliveryEvidence` counts a round signed past `base_round`, a read
+  position past the handoff's round, and any signal since the send as
+  proof that a handoff arrived. That inference is sound for a turn, which
+  asks for exactly that answer. A message asks for no answer, and the
+  recipient's next round, submission, or question can be about its own
+  work. If Callboard crashed between claiming a message's handoff and
+  typing it (`sending`, before `adapter.deliver`), an unrelated round
+  would mark the message sent, and the sender would be told it was
+  delivered when the target never saw it (review round 1, finding 1).
+- So for `message` and `message-outcome`, `deliveryEvidence` skips the
+  round, read-position, and signal inferences. It keeps the marker:
+  the harness reported a prompt carrying `[callboard handoff H<h>]`,
+  or the marker is in the transcript. It also keeps the developer's
+  explicit `callboard handoff resolve H<h> --delivered` or `--resend`.
+- A crash mid-send therefore leaves a message's handoff `uncertain`
+  until its marker shows or the developer resolves it. The outcome to the
+  sender is created only when the handoff becomes `sent`, which happens
+  once.
+
+Neither prompt owes a signal, and neither may hide one that is owed
+(review round 1, finding 2). `unsignalledStop` reads the obligation from
+the latest Callboard prompt alone (`owed = prompts.find(callboard)`), so
+putting the two kinds in `NOTHING_OWED` would let a relayed message or an
+outcome erase an earlier unanswered turn. For example, an author stops
+without submitting, gets a decline outcome, and goes idle again: the
+missing submission would drop out of attention.
+
+So instead, when `unsignalledStop` picks the prompt that sets the
+obligation, it passes over prompts from `message` and `message-outcome`
+handoffs, and takes the Callboard prompt before them. `last`, the
+latest prompt of any kind, is unchanged. The effects:
+
+- An earlier turn left unanswered still raises `[stopped]`, after
+  either kind.
+- An earlier turn already answered stays clear: its signal came after
+  its own prompt.
+- A session whose only recent Callboard prompt is a message is never
+  raised for it, because the prompt before it decides.
 
 ### How the sender learns the outcome
 
@@ -335,6 +380,19 @@ Each of these fails on current main.
      session.
   4. An edited Deliver types the developer's text, and the sender's
      outcome quotes it.
+- Recovery (end-to-end, beside `test/e2e-receipt.test.ts`): Callboard
+  crashes after claiming a message's handoff and before typing it
+  (`CALLBOARD_CRASH_AT=after-claim`, a new crash point if none fits). The
+  target then signs an unrelated round. The handoff is `uncertain` and
+  the sender gets no outcome. A late marker, or `handoff resolve
+  --delivered`, makes it `sent`, and exactly one "delivered" outcome is
+  created.
+- `[stopped]` (unit, `test/speakers.test.ts`):
+  - an author with an unanswered turn, then a `message-outcome` and then
+    a `message` prompt, still raises `[stopped]`;
+  - an author whose turn was answered before either kind stays clear;
+  - a reviewer whose only recent Callboard prompt is a message stays
+    clear.
 - Unit: the prompt text in `src/core/` (the message prompt and the
   outcome), and the attention section of `message`.
 - The console page test (`test/console-page.test.ts`) covers the dialog's
@@ -358,14 +416,15 @@ exercised.
 - `src/message.ts` (new): send validation, ingest, deliver, decline,
   settle, list, and the attention item.
 - `src/core/prompts.ts`: the message prompt and the outcome prompt.
-- `src/engine.ts`: ingest dispatch, `OWN_TASK_SIGNALS`, the
+- `src/engine.ts`: ingest dispatch, `deliveryEvidence`'s marker-only rule for the two kinds, `OWN_TASK_SIGNALS`, the
   `ownWorkspaceOnly` check of `to`, the settle step in the pass, the
   delivery step before the delivery flag, and the skip in
   `deliverPending`.
 - `src/db.ts`: the table.
 - `src/cli.ts`: the command, its lanes, and the refusal text.
-- `src/speakers.ts`: `NOTHING_OWED`, and `sayRefusal`'s marker checks
-  factored out.
+- `src/speakers.ts`: `unsignalledStop` passes over message prompts when
+  choosing the obligation, and `sayRefusal`'s marker checks are factored
+  out.
 - `src/view.ts`: the item.
 - `src/console.ts`, `src/console.html`: the action and the dialog.
 
