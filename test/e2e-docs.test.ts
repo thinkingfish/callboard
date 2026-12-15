@@ -104,8 +104,10 @@ test('a docs task tracking another repository converges on a comment-only change
   assert.match(status, /Read {4}did it help the readers it names\? callboard docs helped demo\.1/);
   const att = e.cb('attention');
   assert.doesNotMatch(att, /\[behavior-change\]|\[skills\]|\[docs-scope\]/);
-  assert.match(att, new RegExp(`\\[converged\\][^]*Checked against lib@${lib.head.slice(0, 7)}\\. Read it as its reader \\(${READER}\\): did it help\\?`));
-  assert.match(att, /record your read: callboard docs helped demo\.1 yes\|partly\|no/);
+  // Whether the docs helped is the developer's to record, when they like: the item asks for the ack alone.
+  assert.match(att, new RegExp(`\\[converged\\][^]*Checked against lib@${lib.head.slice(0, 7)}\\. Whether it helped its reader \\(${READER}\\) is yours to record, if you like, here or from the day's digest: callboard docs helped demo\\.1 yes\\|partly\\|no\\.`));
+  assert.match(att, /→ callboard ack demo\.1/);
+  assert.doesNotMatch(att, /record your read/);
   assert.match(e.cb('docs', 'helped', task, 'partly', '--note', 'the trial needed a sandbox'), /helped their readers: partly/);
   assert.match(e.cb('status'), /Read {4}you said it helped: partly \(the trial needed a sandbox\)/);
   assert.match(e.cb('docs', 'show', task), /behavior-change [0-9a-f]{7}: passed/);
