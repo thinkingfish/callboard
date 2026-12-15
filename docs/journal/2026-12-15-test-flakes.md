@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-15
 updated: 2026-12-15
+prs: [133]
+beta_skills: [pr-guide]
 ---
 
 # Confirm the tick-lock, midnight, and admission flakes are fixed, and sweep for the rest
@@ -121,14 +123,38 @@ test/cli-console.test.ts`, measured 2026-12-15):
 
 ## Outcome
 
-Open until the review converges.
+Shipped on branch `test-flakes`, in PR #133. The three groups the task
+named (I154, I67, I126, and the ideas merged into them) needed no new
+change: each was fixed by an earlier PR, and each fix held under its
+forced condition above. The whole-suite midnight sweep found one more
+flake, in `test/cli-console.test.ts`, which this branch fixes. No file
+under `src/` changed.
+
+Verified at `ea7ff75`: the reviewer's `callboard check --task
+callboard.161 --quick` passed on a clean tree (the quick check with no
+end-to-end file, which is what the scope needs). codex-reviewer converged
+at round 1. The midnight sweep stays a scratch change; making it a
+standing option is a proposed idea, since two end-to-end tests compare
+Callboard's clock with real file and transcript times.
 
 ## Deferred or Reopen Items
 
 - Reopen I154 if `ticklock.test.ts` fails again on a commit that contains
   `ac1c81c`; I126 likewise for `e34cb97`.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: the developer's standing preference is a body under
+  about 400 words, decisions first. "Publish only findings that help the
+  reviewer" kept the per-idea ancestry table and the reproductions in
+  this entry, with only their results in the body (422 words), which the
+  developer approved as written.
+
 ## Appendix: Skills Invoked
 
-- `superpowers:test-driven-development`
-- `engineering-journal`
+- `superpowers:test-driven-development`: the `cli-console` fix, red under
+  the sweep's clock, then green.
+- `engineering-journal`: this entry.
+- `pr-guide` (beta): the body of PR #133.
