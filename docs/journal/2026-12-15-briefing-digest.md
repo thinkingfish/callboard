@@ -48,10 +48,11 @@ The change ships when all of these hold, each shown by a test:
 - A PR Callboard opens carries the briefing, as a comment, without the
   section written as input for the body; a briefing that holds a name
   marked private is not posted, and the developer is told where, never
-  what.
+  what. A briefing written, or a body approved, before the upgrade is
+  never posted, and no briefing is ever posted twice.
 - The day's digest lists the tasks whose PR merged that day, each with its
   PR link and its briefing in brief, and writes nothing on a day with
-  nothing to say.
+  nothing to say. No task or drift outcome falls between two windows.
 
 There is no cost claim to measure.
 
@@ -96,17 +97,53 @@ section is the same one).
 When:
 
 - `publishPass` (`src/publish.ts`) gains a step after `open` and on every
-  later pass: for each written, undeleted, unposted briefing of a task
-  whose PR Callboard opened (`prs.recorded_by = 'callboard'`), oldest round
+  later pass: for each written, undeleted, unposted briefing that may be
+  posted (below) and is not waiting on a retry, of a task whose PR Callboard opened (`prs.recorded_by = 'callboard'`), oldest round
   first, once the PR is open and the briefing's commit is on the PR's head
   (equal to, or an ancestor of, `prs.head_oid`), post it with
   `gh pr comment <url> --body-file <file>`. A PR recorded by hand
   (`callboard pr --url`) gets no comment: Callboard did not open it.
-- New columns on `briefings`: `posted_at`, `posted_url` (the comment URL
-  gh prints), `post_error` (the last failure, in words). A `gh` failure is
-  retried on the next pass after the same back-off `waiting()` gives the
-  other publish steps; it is listed in `briefingLine`, not as a
-  publish problem, because nothing else waits on it.
+- New columns on `briefings`: `audience` (below), `posted_at`,
+  `posted_url` (the comment's URL), `post_error` (the last failure, in
+  words), `post_attempts`, and `post_retry_at`.
+
+Which briefings may be posted. A briefing written before this change was
+written under "The briefing is for the developer alone", and a body
+approved before it was approved without being told the briefing goes with
+it. Unmarked personal context passes the name check, so neither may be
+posted on upgrade. A briefing is posted only when both hold:
+
+1. Its `audience` is `pr`. Callboard stamps it when it composes the prompt
+   that tells the advisor to write that briefing (`advisorBriefing` at a
+   fresh launch, `takePrompt` when a standby takes the case), since that
+   prompt now carries the new audience line. The migration leaves every
+   existing row's `audience` NULL, including a briefing being written at
+   the upgrade: its session already read the old line.
+2. The PR's body was approved at or after the setting
+   `briefings_posted_since`, which the migration records once, as
+   `publishes_since` was recorded for publishing. A PR approved earlier
+   never gets a comment, even for a later briefing: its approval did not
+   disclose it.
+
+A briefing that is not posted for either reason says so in `briefingLine`
+("kept local: written before briefings were posted"), and is read in
+Callboard and the digest as before.
+
+One comment per briefing, even when an attempt's outcome is unknown. Each
+comment's first line is a marker, `<!-- callboard briefing B<id> -->`.
+Before every attempt Callboard lists the PR's comments
+(`gh api repos/<owner>/<repo>/issues/<n>/comments --paginate`) and, when
+one carries the marker, records it as posted (its URL) instead of posting
+again. That covers gh failing after GitHub accepted the comment, and the
+watcher exiting before it saved `posted_at`.
+
+Retries. The existing `waiting()` holds a failed publish step until
+`callboard pr retry`; it has no back-off of its own. A failed post instead
+retries on its own schedule: 5 minutes, 30 minutes, then 2 hours after
+the first, second, and third failures (`post_retry_at`). After the fourth
+it holds, `briefingLine` says why, and `callboard pr retry <task>` re-arms
+it with the other steps. A failure is listed in `briefingLine` and the
+task's status, not as a publish problem, because nothing else waits on it.
 
 The private-name check: the comment's text goes through `privateInBody`
 with the PR's own repository (`prRemote(pr)`), the same function and the
@@ -156,23 +193,47 @@ records. `neverDelegated` still refuses `docs helped` to a delegate.
 optionally followed by an IANA zone (`18:00 America/Los_Angeles`), or
 `off`. The default is `18:00` in the machine's zone (Intl's resolved
 zone), not UTC as schedules default to, because the digest follows the
-developer's working day. On each watcher pass, for each workspace, the
-digest for local day D is written once, when:
+developer's working day.
 
-1. the clock is at or past D's `digest.at`, no digest for D exists, and
-2. the writer has finished the day: the `writer` preference is off, or no
-   writer input created at or before D's `digest.at` is `waiting` or
-   `working`. An input created later (drift from a merge after the cut)
-   belongs to the next day.
+**Cuts.** Each day's `digest.at` is a cut. Callboard records every cut it
+settles, per workspace, whether or not it wrote a digest, in a table of
+its own:
 
-It waits for the writer at most six hours past `digest.at`. After that it
-is written anyway, and says which inputs the writer still had. A day with
-nothing to report (no task merged or closed, no writer activity) writes no
-digest and raises nothing.
+```sql
+CREATE TABLE IF NOT EXISTS digest_cuts (
+  client      TEXT NOT NULL REFERENCES clients(name),
+  day         TEXT NOT NULL,         -- YYYY-MM-DD, local, of the cut
+  cut_at      TEXT NOT NULL,         -- the cut, as an instant
+  settled_at  TEXT NOT NULL,         -- when Callboard settled it
+  digest_id   INTEGER,               -- the digest it wrote; NULL for a quiet window
+  PRIMARY KEY (client, day)
+);
+```
 
-**What it covers.** The window from the previous digest's `until` (or, for
-the first one, the start of day D) to D's `digest.at`. Nothing falls
-between two days.
+A window runs from the workspace's last settled cut (exclusive) to the
+next one (inclusive). The first window of a workspace starts at
+`digests_since`, a setting the migration records once, so a quiet first
+day loses nothing: a task that merges at 19:00 after a quiet 18:00 cut
+falls in the next window, because that quiet cut was settled and recorded.
+
+On each watcher pass, for each workspace, Callboard takes the earliest cut
+after the last settled one and settles it when:
+
+1. the clock is at or past it, and
+2. the writer has finished that window: the `writer` preference is off, or
+   no writer input created at or before the cut is `waiting` or
+   `working`, or six hours have passed since the cut.
+
+The pending cut is the earliest unsettled one, not today's, so a wait that
+crosses midnight still settles the previous day's cut first, and today's
+cut after it. A watcher that was down for days settles each missed cut in
+order, one window a day. A window with nothing to report (no task merged
+or closed, no writer activity) records its cut with no digest and raises
+nothing. A digest written at the six-hour limit says which inputs the
+writer still had.
+
+**What it covers.** Its window, as above. Nothing falls between two
+windows.
 
 - Each task of the workspace whose PR merged in the window
   (`prs.merged_at`) or that closed in it (`tasks.closed_at`, any outcome),
@@ -183,10 +244,19 @@ between two days.
   recorded.
 - The briefings' flags: each briefing's section "Questions the advisor
   couldn't settle", unless it is empty or says there are none.
-- The writer's day: drift inputs created in the window (repository, the
-  commits, and what became of each: the docs task it started, or why it
-  was closed), and ideas labeled `docs` proposed in the window (by the
-  advisor at a close, or by the writer), each with its ID.
+- The writer's day: each drift input that is new or changed since the
+  last digest reported it (repository, its range, and what became of it:
+  waiting, the docs task it started, or why it was closed), and ideas
+  labeled `docs` proposed in the window (by the advisor at a close, or by
+  the writer), each with its ID. A drift input grows in place while it
+  waits (`checkDrift`, `src/writer.ts:480`, moves its `to_rev` and keeps
+  its `created_at`), so its creation time cannot say whether it changed.
+  Callboard keeps what it last reported of each input,
+  `digest_inputs (input_id PRIMARY KEY, to_rev, status, digest_id)`, and
+  a digest includes an input with no row there, or whose `to_rev` or
+  `status` differ from its row; writing the digest updates the rows. An
+  input reported as waiting yesterday that grew overnight and was tasked
+  today appears again today, with its whole range and its outcome.
 
 **The briefing in brief.** No model writes it: Callboard takes the first
 paragraph of "What changed, as behavior" (code) or "What the docs now say,
@@ -288,14 +358,35 @@ Each fails on main for the reason named, before any code:
    to know", and `briefing show` says where it was posted. A second case
    marks a name in the briefing private on a public repository: no
    comment, and `briefing show` names the line, not the name. On main no
-   comment is posted.
+   comment is posted. Further cases, each added with the code it tests:
+   - Upgrade: an open PR whose body was approved before
+     `briefings_posted_since`, with a written briefing (`audience` NULL)
+     holding no marked name, gets no comment over several passes; so does
+     a briefing with `audience` NULL on a PR approved after it.
+   - Unknown outcome: a fake `gh pr comment` that appends the comment and
+     then exits non-zero; the next pass finds the marker, records the
+     comment's URL as posted, and the PR has one comment, not two.
+   - Retry: a `gh pr comment` that fails is tried again only once each
+     back-off has passed (`advance`), holds after the fourth failure, and
+     posts after `callboard pr retry`.
 3. `test/cli-digest.test.ts` (new, CLI tier): a task merged and closed
    before 18:00; `advance` past 18:00; tick; `digest show` lists the task
    with its PR URL and its briefing in brief. Further cases: the writer on
    with a waiting input holds the digest until it is done or six hours
    pass; a day with nothing writes none; `digest helped` records two docs
    tasks at once and refuses a task not in it; `[digest]` clears on read.
-   On main there is no `digest` command.
+   On main there is no `digest` command. The window cases, with the clock
+   advanced:
+   - A quiet first day: nothing by 18:00 (its cut is settled with no
+     digest), a task merges and closes at 19:00, and the next day's digest
+     lists it.
+   - Across midnight: a waiting writer input holds day 1's 18:00 cut; the
+     input settles at 01:00 on day 2, and day 1's digest is written then,
+     covering up to day 1's cut; a task that merged at 20:00 on day 1
+     appears in day 2's digest, not day 1's, and in no other.
+   - Grown drift: a drift input reported as waiting in day 1's digest
+     (written at the six-hour limit) grows to a new commit and is tasked on
+     day 2; day 2's digest lists it with the grown range and the task.
 4. Unit tests for `src/core/digest.ts` (window, due rule, excerpt) and the
    delegate tests (`test/delegate.test.ts`): the two that assert a docs
    task stays the developer's until its read flip to the delegate's.
