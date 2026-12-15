@@ -737,7 +737,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL")
     .filter((t) => !client || t.client === client);
   for (const t of tasks) {
-    // A task being parked or parked: one line, and only what needs the developer whatever its sessions do.
+    // A task being parked or parked: at most one line (none for one parked on purpose with nothing new), and only what needs the developer whatever its sessions do.
     const park = parkState(t);
     const parkedLine = park ? parkedItem(c, t, clock) : null;
     if (parkedLine) items.push(parkedLine);

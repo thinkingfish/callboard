@@ -2682,7 +2682,15 @@ off, since parking is the developer's explicit step, as close is. Once
 every note is in, or at `park-timeout` (default 600 s; `callboard config
 set park-timeout <s>`) without the rest, the watcher ends the sessions as
 close does (`/exit`, then a kill past `close-grace`) and records the task
-parked, with the reason, who parked it, and which notes came in. A session
+parked, with the reason, who parked it, and which notes came in. Ending a
+session, here as in close and `launch abandon`, also stops the background
+commands it left running, which a harness that exits can leave behind
+(I104): the commands under its pane are read before the session ends, and
+once it has, each one still running as read (the same pid and start
+time), and every process under it, gets SIGTERM, so a test run waiting in
+the queue gives up its place. The `session-ended` event and the line the
+command prints name what was stopped. A session whose harness had already
+exited has no tree left to read, so its work is not stopped. A session
 the developer typed into is never ended: park refuses while one is held,
 and a park in progress waits for the release. `--now` ends the sessions at
 once, without notes; given while a park is in progress, it ends that park
@@ -2757,16 +2765,25 @@ dead pane), as a relaunch does for the one it replaces. Starting a role
 again by `start` or `retry` instead of `resume` ends the parked state as
 resume does, and that session's briefing carries the resume section.
 
-**Attention while parked.** One `[parked]` line per task: the reason, the
-notes that came in, since when, what it waits on (its open PR, the
-developer's open questions, else the turn), and `callboard resume`. While
-the notes are being written the line says whose are missing and until
-when. Callboard shows the line without pushing it during note collection. During shutdown, the
-line is eligible for a push if a session stays open because you typed into it.
-Once the sessions have ended, the parked line is eligible for a push if
-the sessions were lost, the task's open PR has unseen review activity, or
-an advisor still needs the author's answer to a question asked before or
-after parking. A configured `notify-command` runs at most once per item.
+**Attention while parked.** At most one `[parked]` line per task, and
+only while there is something to see or do (I272): the park in progress,
+the sessions lost, or news since the park. While the notes are being
+written the line says whose are missing and until when; during shutdown
+it says which session is still being ended, or that you typed into one.
+Once the sessions have ended, a task parked on purpose with nothing new
+waits only on a resume, which is the developer's own step (or a
+delegate's), so it has no line, whoever parked it: `status` and the
+console's workstreams show it, with its `Parked` line. It is listed again,
+with the reason, the notes that came in, since when, what it waits on (its
+open PR, the developer's open questions, else the turn), and `callboard
+resume`, once its open PR has unseen review activity or an advisor still
+needs the author's answer to a question asked before or after parking;
+answered, or the review seen, it leaves again. A task parked as lost keeps
+its line. Callboard shows the line without pushing it during note
+collection. During shutdown, the line is eligible for a push if a session
+stays open because you typed into it. A lost park, a review, and the
+advisor's question are eligible for a push. A configured
+`notify-command` runs at most once per item.
 Events while parked are
 handled by kind:
 
@@ -2801,7 +2818,8 @@ handled by kind:
   own `[pr-review]` item ("PR #54: changes are requested … the author has
   not been told"), with `resume` and `pr seen`; a merged PR, or a closed
   one the developer has not seen, replaces the parked line with its own
-  item. Once `pr seen` clears a closed PR's item, the parked line is back.
+  item. Once `pr seen` clears a closed PR's item, a lost park's line is
+  back; a park on purpose has none.
 
 `status` shows a `Parked` line, each note's first line, and `callboard
 park show <task>` for the notes in full; the console's task pane shows the

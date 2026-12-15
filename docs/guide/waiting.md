@@ -12,7 +12,7 @@ for: ["operator"]
 
 1. **If a session looks idle on its turn**, check **Waiting on work they started** in `callboard attention`. While its work makes progress, it can stay there for up to 120 minutes by default (`waiting-after`), measured from when the session went quiet. After that it moves to the idle list. If it went quiet ten minutes into a run, only 115 minutes count at minute 125.
 2. **If a session keeps polling**, use `callboard probe harvest.1.author` to attach. Verify the intended process’s PID, command and progress. A shell polling by name can match itself long after the job exited. Alert the agent if that happened.
-3. **If a task has yet to start**, check `callboard resources --workspace orchard` for launches waiting on available memory. For a queued Callboard test run use `callboard tests` instead.
+3. **If a task has yet to start**, check `callboard resources --workspace orchard` for launches waiting on available memory. For a queued Callboard test run use `callboard tests` instead. Parking or closing a task stops the test runs its sessions left waiting, so they leave the queue. A parked task with nothing new is not in `callboard attention`. Its **Parked** line in `callboard status` says what it waits on.
 4. **If another watcher blocks startup**, inspect the reported PID with `ps -p PID -o pid,lstart,args`. Confirm the process and its home. Leave a working watcher running or stop the confirmed old watcher and retry `callboard watch`.
 5. **If a tick-lock alert spans midnight**, read the full date. This lock protects one watcher pass. Its file’s modification time marks acquisition. For an older watcher that made a pass during the hold, the latest pass advances the reported start of the stall.
 

@@ -285,8 +285,8 @@ test('a task delegated days ago that converges now is the delegate\'s for the fu
   assert.match(e.cb('delegated'), /comes back to you in 10 min unless claude-lead posts a status/);
 });
 
-// I115: an item whose next step is no delegate's does not go stale; what it waits on is shown instead.
-test('a parked delegated task stays the delegate\'s past delegate-stale with no status, until a PR review needs its author', (t) => {
+// I115, I272: a parked task with nothing new is no item, the delegate's or the developer's; a PR review that needs its author is the delegate's.
+test('a parked delegated task is listed nowhere while nothing is new, and is the delegate\'s once a PR review needs its author', (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('task', 'hold', 'demo.1');
@@ -297,12 +297,9 @@ test('a parked delegated task stays the delegate\'s past delegate-stale with no 
   const parkedAt = new Date(clockNow(e)).toISOString();
   db.prepare("UPDATE tasks SET parked_at = ?, parked_how = 'park', park_reason = 'waits on the schema change', park_by = 'developer' WHERE id = ?").run(parkedAt, task);
   e.cb('tick');
-  assert.match(e.cb('delegated'), /\[parked\] Initiative demo · demo\.2 /);
   advance(e, 3 * 60 * 60_000);
-  const att = e.cb('attention');
-  assert.doesNotMatch(yours(att), /\[parked\]/, 'a parked task waits on a resume, not on its delegate');
-  assert.match(att, /1 delegated to claude-lead: see callboard delegated/);
-  assert.match(e.cb('delegated'), /\[parked\] Initiative demo · demo\.2 [^\n]*\n {3}claude-lead has posted no status yet\n {3}waits on a resume \(callboard resume demo\.2\), so it stays with claude-lead without a status\n/);
+  assert.doesNotMatch(e.cb('delegated'), /\[parked\]/);
+  assert.doesNotMatch(e.cb('attention'), /\[parked\]|delegated to claude-lead/);
 
   // A person reviews the parked task's PR: that is work for its author, which the delegate resumes.
   const at = new Date(clockNow(e)).toISOString();

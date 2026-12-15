@@ -1,16 +1,18 @@
 // callboard park and resume with the fake harness: the handoff notes, the
-// sessions ended and the worktrees kept, the one [parked] line attention
-// shows (and what it still shows beside it), what waits for the resume, the
+// sessions ended, their background work stopped, and the worktrees kept,
+// the [parked] line attention shows only while there is news (and what it
+// still shows beside it), what waits for the resume, the
 // resumed briefing that carries the note and the prompt a session had not
 // finished, sessions lost without park, the park timeout, and the park
 // delegation.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { MEMORY_MAKER, advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
+import { MEMORY_MAKER, advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, tempDir, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
 import { DEFERRED } from '../src/park.ts';
+import { flockHeld, ticketName, waitersIn } from '../src/testqueue.ts';
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
 interface T { parked_at: string | null; parked_how: string | null; park_requested_at: string | null; resumed_at: string | null }
@@ -73,20 +75,17 @@ test('park asks each session for a handoff note, ends the sessions, and keeps th
 
   // Both notes in; the sessions ended, the worktrees and the task kept; the prompt the reviewer owes still recorded as sent.
   assert.deepEqual(rows<{ participant_id: string }>(e, 'SELECT participant_id FROM handoff_notes ORDER BY participant_id').map((r) => r.participant_id), [`${task}.author`, `${task}.reviewer`]);
-  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'parked'")[0]!.detail, /^parked: every handoff note is in; handoff notes from fake-author, fake-reviewer\. Until it is resumed, attention shows one \[parked\] line/);
+  assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'parked'")[0]!.detail, /^parked: every handoff note is in; handoff notes from fake-author, fake-reviewer\. Until it is resumed, attention leaves out its idle, stopped, offline, typed, held-prompt, and cleanup items, and shows one \[parked\] line for it only while its sessions are lost or something new needs the developer/);
   assert.equal(e.sessions().length, 0, 'both sessions ended');
   for (const r of ['author', 'reviewer']) assert.equal(part(e, `${task}.${r}`).status, 'ended');
   for (const w of worktrees) assert.ok(existsSync(w), `${w} kept`);
   assert.equal(taskRow(e, task).parked_how, 'park');
   assert.equal(rows<{ status: string }>(e, 'SELECT status FROM handoffs WHERE id = ?', owed.id)[0]!.status, 'sent');
 
-  // Attention: one line for the task, and nothing about its ended sessions or the prompt the reviewer stopped on.
+  // Attention: nothing for the task, which the developer parked and which has nothing new; nothing about its ended sessions or the prompt the reviewer stopped on.
   let att = e.cb('attention');
-  assert.deepEqual(kindsFor(att, task), ['parked']);
-  // The header names the task; the line keeps its tagline, as every item's text does.
-  assert.match(att, /\[parked\] Initiative demo · demo\.1 drafting · /);
-  assert.match(att, /demo\.1 "Task of demo" is parked \(PR #54 awaits review\), with handoff notes from fake-author, fake-reviewer\. Parked since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; it waits on [^\n]+\n {3}→ callboard resume demo\.1 when it can go on: fresh sessions start from the notes/);
-  assert.doesNotMatch(att, /\[(idle|stopped|typed|handoff-[a-z]+|cleanup)\]/);
+  assert.deepEqual(kindsFor(att, task), []);
+  assert.doesNotMatch(att, /\[(parked|idle|stopped|typed|handoff-[a-z]+|cleanup)\]/);
   const status = e.cb('status');
   assert.match(status, /Parked {2}parked since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d, by you: PR #54 awaits review; waits on [^\n]+\. Resume: callboard resume demo\.1/);
   assert.match(status, /note from fake-author, (?:\d{4}-\d\d-\d\d )?\d\d:\d\d: NOTE-author: the draft is half done; check draft\.md first/);
@@ -100,11 +99,15 @@ test('park asks each session for a handoff note, ends the sessions, and keeps th
   gh.pr(54, { head: '@feat/demo' });
   e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/54');
   await e.tickUntil('the PR polled', () => rows(e, 'SELECT 1 FROM prs WHERE head_oid IS NOT NULL').length);
-  assert.match(e.cb('attention'), /it waits on PR #54 open/);
+  assert.match(e.cb('status'), /waits on PR #54 open/);
+  assert.deepEqual(kindsFor(e.cb('attention'), task), []);
   gh.pr(54, { head: '@feat/demo', review: 'CHANGES_REQUESTED' });
   await e.tickUntil('the review on the parked line', () => /PR #54: changes are requested/.test(e.cb('attention')));
   att = e.cb('attention');
   assert.deepEqual(kindsFor(att, task), ['parked']);
+  // The header names the task; the line keeps its tagline, as every item's text does.
+  assert.match(att, /\[parked\] Initiative demo · demo\.1 drafting · /);
+  assert.match(att, /demo\.1 "Task of demo" is parked \(PR #54 awaits review\), with handoff notes from fake-author, fake-reviewer\. Parked since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; it waits on PR #54 open/);
   assert.match(att, /PR #54: changes are requested \(https:\/\/github\.com\/acme\/demo\/pull\/54\); the author has not been told\.\n {3}→ read it on GitHub; to have the author address it: callboard resume demo\.1 when it can go on: fresh sessions start from the notes; then callboard pr seen demo\.1/);
   // Whatever Callboard would tell a session meanwhile waits for the resume.
   for (const h of rows<{ hold_reason: string | null }>(e, "SELECT hold_reason FROM handoffs WHERE status = 'pending'")) assert.equal(h.hold_reason, DEFERRED);
@@ -131,6 +134,64 @@ test('park asks each session for a handoff note, ends the sessions, and keeps th
   assert.doesNotMatch(e.cb('status'), /Parked {2}/);
   // A second resume has nothing to start.
   assert.match(e.cbRaw({}, 'resume', task).out, /is not parked, and none of its sessions has ended/);
+});
+
+/** Whether a process runs: it exists and is not a zombie waiting to be reaped. */
+function running(pid: number): boolean {
+  try {
+    return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+test('park stops the background work its session left running, a test run waiting in the queue included, and says what it stopped', async (t) => {
+  const e = setup(t);
+  // The test queue's lock directory, with the ticket of a run that waits in it, as test/admission.ts writes one.
+  const queue = tempDir(t);
+  const ticket = join(queue, ticketName(4242));
+  writeFileSync(ticket, JSON.stringify({ pid: 4242, arrived: Date.now(), e2e: true, e2eRuns: 2 }));
+  const pidFiles = [join(e.dir, 'build.pid'), join(e.dir, 'run.pid')];
+  const pids = () => pidFiles.map((f) => Number(readFileSync(f, 'utf8')));
+  // Whatever park leaves behind is killed when the test ends: each command leads a process group of its own.
+  t.after(() => {
+    for (const f of pidFiles) {
+      try {
+        process.kill(-Number(readFileSync(f, 'utf8')), 'SIGKILL');
+      } catch {
+        /* never started, or already gone */
+      }
+    }
+  });
+  const prof = e.profile('acme', {
+    author: [
+      noteRule('author'),
+      { match: 'You are the author', do: [
+        // Two commands a real harness leaves running when it exits: a build, and a test run that holds its ticket in the queue, as the runner's flock does.
+        { background: `echo $$ > ${pidFiles[0]}; tail -f /dev/null`, outlives: true },
+        { background: `echo $$ > ${pidFiles[1]}; flock -n -E 75 ${ticket} -c 'tail -f /dev/null'`, outlives: true },
+      ] },
+    ],
+  });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
+  e.cb('delivery', 'on', 'demo');
+  e.cb('start', task);
+  await e.tickUntil('the author idle, its work running', () => agentDid(prof, 'turn-end', { role: 'author' }) >= 1 && part(e, `${task}.author`).state === 'idle'
+    && pidFiles.every((f) => existsSync(f) && readFileSync(f, 'utf8').trim() !== '') && flockHeld(ticket));
+  assert.match(e.cb('status'), /waiting for a test run: next in line, [^\n]*\(and 1 more\)/);
+  assert.equal(waitersIn(queue, flockHeld).length, 1);
+
+  e.cb('park', task, '--reason', 'waits on the schema change');
+  await e.tickUntil('the author ended', () => part(e, `${task}.author`).status === 'ended');
+  const ended = rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'session-ended'")[0]!.detail;
+  assert.match(ended, /; stopped the background work it left running: "/);
+  // The fake agent's shell runs each command as `<command>; true`.
+  assert.match(ended, /"echo \$\$ > \S+build\.pid; tail -f \/dev\/null; true"/);
+  assert.match(ended, /"echo \$\$ > \S+run\.pid; flock[^"]*" \(a test run waiting in the queue\)/);
+  await waitFor('the background work ended', () => pids().every((pid) => !running(pid)), { env: e });
+  assert.equal(flockHeld(ticket), false);
+  assert.deepEqual(waitersIn(queue, flockHeld), [], 'the queue no longer counts the run');
 });
 
 test('sessions that end without park: one [session-ended] line while another runs; parked as lost after the grace; an answer waits for the resume', async (t) => {
@@ -317,14 +378,14 @@ test('park --now ends a park in progress; a role waiting to start waits for the 
   assert.match(e.cb('status'), /waiting to start since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; the task is parked, so it starts once it is resumed \(callboard resume demo\.1\) and memory is available/);
   assert.doesNotMatch(e.cb('attention'), /\[waiting: memory\]/);
 
-  // A PR closed without merging has its own item; once the developer has seen it, the parked line is back.
+  // A PR closed without merging has its own item; once the developer has seen it, the task, parked on purpose with nothing new, is off the list again.
   e.cb('config', 'set', 'pr-poll', '0');
   gh.pr(9, { head: '@feat/demo', state: 'CLOSED' });
   e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/9');
   await e.tickUntil('the PR polled', () => rows(e, "SELECT 1 FROM prs WHERE state = 'CLOSED'").length);
   assert.deepEqual(kindsFor(e.cb('attention'), task), ['pr-closed']);
   e.cb('pr', 'seen', task);
-  assert.deepEqual(kindsFor(e.cb('attention'), task), ['parked']);
+  assert.deepEqual(kindsFor(e.cb('attention'), task), []);
 
   // Resume starts the author afresh; the watcher then starts the reviewer, which still waited.
   e.cb('resume', task);
@@ -408,6 +469,8 @@ test('a shutdown a stopped watcher left partway goes on at the next pass, and le
   e.cb('release', `${task}.author`);
   await e.tickUntil('the author ended', () => part(e, `${task}.author`).status === 'ended');
   assert.equal(e.sessions().length, 0);
+  // Its sessions ended, and nothing new: the task is off the list.
+  assert.deepEqual(kindsFor(e.cb('attention'), task), []);
   e.cb('resume', task);
   await e.tickUntil('both sessions running', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running'", task).length === 2);
 });
@@ -499,7 +562,8 @@ for (const sentFirst of [false, true]) {
       [`advisor-question:${sentFirst ? 'sent' : 'cancelled'}`, 'advisor-answer:sent']);
     assert.equal(rows<{ answered_by: string }>(e, 'SELECT answered_by FROM advisor_questions')[0]!.answered_by, 'developer');
     assert.ok(taskRow(e, task).parked_at, 'still parked');
-    assert.doesNotMatch(e.cb('attention'), /The advisor asks the author/);
+    // Answered, nothing else is new: the task, parked on purpose, is off the list.
+    assert.doesNotMatch(e.cb('attention'), /The advisor asks the author|\[parked\]/);
     // What the author would get next waits for the resume.
     assert.equal(rows<{ hold_reason: string }>(e, "SELECT hold_reason FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", task)[0]?.hold_reason, DEFERRED);
   });

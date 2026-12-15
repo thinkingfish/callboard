@@ -38,6 +38,16 @@
 // The test queue. A command whose tree holds a ticket in the test runner's
 // queue (src/testqueue.ts) waits for a test run: it is said so, with the
 // runs ahead of it.
+//
+// Ending a session. A harness that exits can leave its background commands
+// running, a test run in the queue included, holding its place, its CPU,
+// and its memory for a session that is gone (I104). So whatever ends a
+// session (close, park, launch abandon) reads the commands under its pane
+// first (leftRunning), and once the session has ended, stops each one still
+// running, and every process under it (stopLeftRunning). A command that
+// ended with the session, or whose pid now names another process, is left
+// alone. Work that escaped the tree (a daemon that forked twice) is not
+// seen, nor is the work of a session whose harness had already exited.
 import { basename } from 'node:path';
 import { type DB, getSetting } from './db.ts';
 import { nowIso } from './clock.ts';
@@ -309,4 +319,56 @@ export function trackBackground(c: { db: DB; adapter: { sessions: () => Map<stri
     if (unseen.has(r.participant_id)) continue;
     if (!kept.has(`${r.participant_id}:${r.pid}:${r.started}`)) run(c.db, 'DELETE FROM background_cpu WHERE participant_id = ? AND pid = ? AND started = ?', r.participant_id, r.pid, r.started);
   }
+}
+
+/** A background command recorded before its session ends, to be stopped once it has. */
+export interface LeftRunning {
+  /** The command the agent ran, as it wrote it. */
+  command: string;
+  pid: number;
+  /** Its start time in clock ticks, which with the pid names it. */
+  started: number;
+  /** It waits for a test run in the test runner's queue. */
+  queued: boolean;
+}
+
+/** The background commands under a session's pane process now: what ending the session may leave running. */
+export function leftRunning(pane: number | null | undefined, procDir?: string): LeftRunning[] {
+  if (!pane) return [];
+  const t = processTable(procDir);
+  if (!t) return [];
+  return commandsOf(t, pane).filter((c) => c.started !== null)
+    .map((c) => ({ command: c.command, pid: c.pid, started: c.started!, queued: !!queuePlace(t, c.pid) }));
+}
+
+/**
+ * Stops the background commands a session left running when it ended:
+ * each one still running as recorded (the same pid and start time), and
+ * every process under it, gets SIGTERM, on which the test runner gives up
+ * its place in the queue and cleans up. Returns those it signalled.
+ */
+export function stopLeftRunning(cmds: LeftRunning[], procDir?: string): LeftRunning[] {
+  if (!cmds.length) return [];
+  const t = processTable(procDir);
+  if (!t) return [];
+  const stopped: LeftRunning[] = [];
+  for (const c of cmds) {
+    if (processTimes(t, c.pid)?.start !== c.started) continue; // ended with its session, or its pid now names another process
+    let signalled = false;
+    for (const pid of treeOf(t, c.pid)) {
+      try {
+        process.kill(pid, 'SIGTERM');
+        signalled = true;
+      } catch {
+        /* exited since the snapshot */
+      }
+    }
+    if (signalled) stopped.push(c);
+  }
+  return stopped;
+}
+
+/** What stopLeftRunning stopped, in words: 'stopped the background work it left running: "npm run check" (a test run waiting in the queue)'. */
+export function stoppedText(cmds: LeftRunning[]): string {
+  return `stopped the background work it left running: ${cmds.map((c) => `"${oneLine(c.command, 80)}"${c.queued ? ' (a test run waiting in the queue)' : ''}`).join(', ')}`;
 }

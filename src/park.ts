@@ -3,10 +3,13 @@
 // handoff note, and keeps the worktrees and the task; resume starts fresh
 // sessions that begin from those notes. A task whose sessions all end
 // without park (killed, crashed, ended by hand) is parked by the watcher as
-// lost, without notes. While a task is parked, attention shows one line for
-// it: what it waits on and how to resume. What a live session would answer
-// waits for the resume (handoffs are created but held), and items only a
-// live session could resolve are not shown.
+// lost, without notes. While a task is being parked, parked as lost, or
+// parked with news since (a PR review, the advisor waiting on the author),
+// attention shows one line for it: what it waits on and how to resume; a
+// task parked on purpose with nothing new has none, and status shows it.
+// What a live session would answer waits for the resume (handoffs are
+// created but held), and items only a live session could resolve are not
+// shown.
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
@@ -41,7 +44,7 @@ export const PARK_NOTE = 'park-note';
 export const DEFERRED = 'deferred: the task is parked, so Callboard sends it once callboard resume has started a fresh session';
 
 /** What attention leaves out while a task is parked, as the event log records it. */
-const QUIET = 'Until it is resumed, attention shows one [parked] line for it, and leaves out its idle, stopped, offline, typed, held-prompt, and cleanup items; prompts for its sessions wait for the resume';
+const QUIET = 'Until it is resumed, attention leaves out its idle, stopped, offline, typed, held-prompt, and cleanup items, and shows one [parked] line for it only while its sessions are lost or something new needs the developer (a PR review, the advisor waiting on the author); prompts for its sessions wait for the resume';
 
 /** Participant statuses with a session that is, or is about to be, running. */
 const LIVE = ['launching', 'running', 'unconfirmed', 'ambiguous'];
@@ -257,7 +260,7 @@ function finishPark(c: Ctx, t: TaskRow, why: string): string[] {
   const left = heldOpen(c.db, parked);
   lines.push(`${t.id} parked (${why}); its worktrees are kept. `
     + (left.length ? `${left.map((p) => p.agent_name).join(', ')} still ${left.length === 1 ? 'runs' : 'run'}: you typed into ${left.length === 1 ? 'it' : 'them'}, so Callboard ends ${left.length === 1 ? 'it' : 'them'} once you hand ${left.length === 1 ? 'it' : 'them'} back (${left.map((p) => `callboard release ${p.id}`).join('; ')}). ` : '')
-    + `Resume it with: callboard resume ${t.id}`);
+    + `Attention lists it again only when something new needs you; callboard status shows it meanwhile. Resume it with: callboard resume ${t.id}`);
   return lines;
 }
 
@@ -611,10 +614,15 @@ function endingWords(c: Ctx, t: TaskRow): string | null {
 }
 
 /**
- * A parked task's one attention line: what it waits on, since when, and
- * resume. A PR review since the developer last looked is said here, with
- * resume, since that is work for the author. A merged or closed PR has its
- * own item, so the line is left out then.
+ * A parked task's one attention line, while there is something to see or
+ * do: the park in progress (notes awaited, sessions still being ended, or
+ * one the developer typed into), the sessions lost, or news since the park
+ * (a PR review since the developer last looked, which is work for the
+ * author, or the advisor waiting on the author's answer), with what it
+ * waits on, since when, and resume. A task parked on purpose with nothing
+ * new waits only on the developer's resume, whoever parked it: it has no
+ * line, and status and the workstreams show it. A merged or closed PR has
+ * its own item, so the line is left out then.
  */
 export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (iso: string) => string): AttentionItem | null {
   const s = parkState(t);
@@ -647,14 +655,16 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
       action: held.length ? held.map((p) => `callboard release ${p.id}`).join('; ') : 'nothing: the watcher ends them',
     };
   }
+  const review = pr && pr.state === 'OPEN' && pr.review_at && pr.review_at > (pr.seen_at ?? '') ? pr : null;
+  // The advisor's questions to the parked author, sent before the park or held since: its advisor session waits on them, and the developer can answer for the author.
+  const asks = awaitedQuestions(c.db, t.id).map((id) => `A${id}`);
+  // Parked on purpose, with nothing new: it waits only on a resume, which is the developer's own step (or its delegate's), and nothing asks for it.
+  if (s.how === 'park' && !review && !asks.length) return null;
   const notes = parkNotes(c.db, t);
   const how = s.how === 'lost'
     ? `${title}: its sessions ended unexpectedly (${lostWords(c.db, t, clock)}), without handoff notes. Nothing reaches them until you resume it`
     : `${title} is parked${s.reason ? ` (${s.reason})` : ''}${s.by && s.by !== 'developer' ? ` by ${s.by}` : ''}, with ${notes.length ? `handoff notes from ${notes.map((n) => sessionName(c.db, n.p)).join(', ')}` : 'no handoff notes'}`;
-  const review = pr && pr.state === 'OPEN' && pr.review_at && pr.review_at > (pr.seen_at ?? '') ? pr : null;
   const news = review ? ` PR #${review.number}: ${review.review_decision === 'CHANGES_REQUESTED' ? 'changes are requested' : 'a person reviewed or commented'} (${review.url}); the author has not been told.` : '';
-  // The advisor's questions to the parked author, sent before the park or held since: its advisor session waits on them, and the developer can answer for the author.
-  const asks = awaitedQuestions(c.db, t.id).map((id) => `A${id}`);
   const asked = asks.length
     ? ` The advisor asks the author ${asks.join(', ')} and waits for ${asks.length === 1 ? 'the answer' : 'the answers'}; to answer yourself: ${asks.map((a) => `callboard advisor answer --task ${t.id} --question ${a} "<answer>"`).join('; ')}.`
     : '';
@@ -662,11 +672,8 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
     ? `callboard resume ${t.id}: fresh sessions start with what Callboard knows (the latest submission, the thread, any prompt they had not finished)`
     : `callboard resume ${t.id} when it can go on: fresh sessions start from the notes`;
   return {
+    // A review that needs the author, the advisor waiting on it, or sessions lost, is news, and the delegate's to act on.
     key: `parked:${t.id}:${s.since}${review ? `:${review.review_at}` : ''}${asks.length ? `:${asks.join(',')}` : ''}`, kind: 'parked', initiative: t.ini_name, task: t.id, at: review?.review_at ?? s.since,
-    // Parking is the developer's own step; a review that needs the author, the advisor waiting on it, or sessions lost, is news.
-    noPush: s.how === 'park' && !review && !asks.length,
-    // Parked on purpose, it waits on a resume, which nothing yet asks of its delegate; any of that news is the delegate's to act on.
-    ...(s.how === 'park' && !review && !asks.length ? { waitsOn: `a resume (callboard resume ${t.id})` } : {}),
     text: `${how}. Parked since ${clock(s.since)}; it waits on ${waitsOn(c, t)}.${news}${asked}`,
     action: review ? `read it on GitHub; to have the author address it: ${resume}; then callboard pr seen ${t.id}` : resume,
   };
