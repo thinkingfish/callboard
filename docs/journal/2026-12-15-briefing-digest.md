@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-15
 updated: 2026-12-15
+prs: [139]
+beta_skills: [pr-guide]
 ---
 
 # Move briefings into the PR and a daily digest
@@ -500,11 +502,58 @@ says a later round's briefing took its place, and `advisor briefings` says
 
 ## Outcome
 
-Open: implemented and under review.
+Shipped: the branch `briefing-digest` merges it, in PR #139. The plan
+converged at review round 5 (6945c2e), and the implementation at round 10
+(50a2815), after two rounds of findings (round 6's four, round 8's one),
+each fixed with a test that failed first. The full check
+(`callboard check --task callboard.155`: 83 unit, 28 CLI, and 39
+end-to-end files) passed on a clean tree of 50a2815.
+
+Against the decision criteria:
+
+1. Met. A merged docs task closes under a delegate's ack with no
+   `docs helped` read (`test/cli-close-merged.test.ts`, "a merged docs
+   task closes under a delegate with no docs helped read"); on main the
+   ack was refused.
+2. Met. The PR Callboard opens carries the latest briefing as a comment,
+   without its input for the body (`test/cli-publish-briefing.test.ts`).
+   A private name in the briefing or the comment's header keeps it off
+   the PR and names only the place; a briefing written, or a body
+   approved, before the upgrade gets no comment; a comment GitHub took
+   though `gh` failed is found by its marker and not posted again.
+3. Met. The day's digest lists the tasks that merged or closed by its
+   cut, each with its PR link and its briefing in brief, and a quiet day
+   writes none (`test/cli-digest.test.ts`, `test/digest.test.ts`). The
+   window cases (a quiet first day, a cut held past midnight, the
+   six-hour limit, grown drift, drift from before the upgrade, a delayed
+   cut, a merge seen after its cut) each list a task or input in exactly
+   one digest.
+
+Not verified: no briefing has been posted to a real GitHub PR. The fake
+`gh` stands in for `gh pr comment` and the comments API, so the first PR
+Callboard opens on a live repository after this merges is the first real
+post.
 
 ## Deferred or Reopen Items
 
-None yet.
+- No close gate on the post. If `gh` fails on every attempt until the
+  task closes, close deletes Callboard's copy and the briefing never
+  reaches the PR; its brief and flags survive in the digest. Reopen if a
+  briefing is lost this way in practice.
+- A preference to keep briefings off the PR (for a repository where the
+  private-name check is not enough) is left out until wanted.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "validation with its limits": the body states that
+  no comment was posted to a real GitHub and that a briefing can miss its
+  PR, rather than listing the passing checks alone. The developer approved
+  it unchanged.
+- **Confirmation** — "where to look closely": citing four functions by
+  line, pinned to the reviewed commit ("at 50a2815"), kept the citations
+  true as later commits move the lines.
 
 ## Appendix: Skills Invoked
 
@@ -512,4 +561,6 @@ None yet.
 - `superpowers:test-driven-development` — each test shown failing
   before its code.
 - `review-exchange` — the plan's and the implementation's rounds.
-- `engineering-journal` — this entry.
+- `engineering-journal` — this entry, opened with the plan and closed
+  with PR #139.
+- `pr-guide` (beta) — the PR body for #139.
