@@ -4,6 +4,8 @@ These are the choices I made while building M1 that you should know
 about. Choices that touch account boundaries, reviewer independence, or
 when Callboard acts are marked **for you**.
 
+For step-by-step operating instructions, see the [user guide](guide/README.md). These notes record how the design evolved.
+
 ## Conflicts with the letter
 
 - The letter names `docs/requirements-v1.md`. The repo has
@@ -1700,10 +1702,11 @@ Each kind names the items it covers and the actions it allows:
 
 | Kind | Covers | The delegate may run |
 | --- | --- | --- |
-| `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The journal nudge, the PR body draft, opening the PR once the developer approves its body, and merging under the merge policy happen outside Callboard. |
+| `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The author drafts the PR body. The developer approves it, Callboard pushes and opens the PR, and the delegate follows the developer’s merge policy. |
 | `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
 | `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose workspace is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--workspace` delegation |
+| `park` | `[parked]` and `[session-ended]` | `park <task>` and `resume <task>` without `--force` |
 | `tests` | no attention item | `tests first <task>\|<pid> [--undo]` for a test run of a task the delegation covers: a waiting run of the task, by pid (started from one of its sessions, or testing a worktree it owns), or the task's next run. A run of no task stays the developer's to move (see "Test queue view") |
 
 A launch the developer started, or one from before Callboard recorded
@@ -2550,8 +2553,8 @@ for the task, in three steps.
    `--force`. Otherwise it is left running and listed in `attention` as
    `[close-left]` once the close finishes, until the session ends. Both
    the output and the `[close-left]` item quote the last lines of its
-   screen, so the developer can see what it waits on. Run
-   `close` again to finish: on a closed
+   screen, so the developer can see what it waits on. The watcher can finish cleanup after the remaining sessions exit. You can also run
+   `close` again: on a closed
    task it skips the outcome and ends what is still running. Each
    participant's result, the exit path and the seconds it took, is a
    `session-ended` or `session-left` event, and its launch is marked

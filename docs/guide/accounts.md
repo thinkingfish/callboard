@@ -1,0 +1,29 @@
+---
+id: "accounts"
+kind: "account"
+requires: ["install"]
+teaches: ["workspace set", "workspace list", "pref set", "lanes show"]
+for: ["newcomer", "operator"]
+---
+
+# Sign in and bind workspace profiles
+
+A profile is the directory a harness uses for its login and settings. Binding a path tells Callboard where to launch a session. Authentication happens in the harness.
+
+## Steps
+
+1. For the default pair, run `env -u CLAUDE_CONFIG_DIR claude`, complete the sign-in flow and check the account in the harness. Run `env -u CODEX_HOME codex login` and check `env -u CODEX_HOME codex login status`. Return to the developer’s shell.
+2. Run `callboard workspace set orchard --claude "$HOME/.claude" --codex "$HOME/.codex"`, then `callboard workspace list`. Look for **orchard** and the two directories. Callboard selects default Claude by leaving its variable unset. `workspace set` saves the paths without checking that they exist. When you run `callboard plan`, a missing directory blocks the role. An empty directory passes. Verify the login in the running session in [First pair](first-pair.md), step 3.
+3. For a second account, use separate profiles for a workspace called grove. **If orchard’s sessions must not see grove’s login**, isolate orchard before you sign in to grove. Run `callboard pref set --workspace orchard lanes.enabled on`. Check `callboard lanes show orchard` for **lane on** and make sure no bound path includes grove’s profile directories. Resolve any **BLOCKED** message. Existing sessions keep their original access. End or relaunch all orchard sessions that could read those directories, including [advisors](advisor.md#advisors-in-a-lane). For a running pair, [park and resume](attention.md) the task.
+
+   Create grove’s profile directories with `mkdir -p "$HOME/.claude-grove" "$HOME/.codex-grove"`. Open `CLAUDE_CONFIG_DIR="$HOME/.claude-grove" claude` and sign in to the intended account. Run `CODEX_HOME="$HOME/.codex-grove" codex login` and check `CODEX_HOME="$HOME/.codex-grove" codex login status`. Confirm which account you authorized during sign-in. Bind those paths with `callboard workspace set grove --claude "$HOME/.claude-grove" --codex "$HOME/.codex-grove"`.
+
+4. **If workspaces need filesystem isolation**, enable [lanes](lanes.md) before the first session starts. For grove, run `callboard pref set --workspace grove lanes.enabled on` and check `callboard lanes show grove` for **lane on**, blocked prerequisites and shared paths. Resolve any **BLOCKED** message before starting a session. Check that no bound path includes orchard’s profiles. If grove already has sessions, apply the same restart procedure as in step 3.
+
+Workspace profiles separate harness logins. When Callboard publishes a pair’s PR, it uses the GitHub CLI login of the shell running `callboard watch` for every workspace. Check `gh auth status` in that shell. Binding grove to another harness account does not switch the publisher. Git uses the repository’s push credentials.
+
+In each new repository where a task will have a reviewer or editor, [install the review bridge](install.md) as in step 4. Worktrees of the same repository share the bridge.
+
+To try grove in [First pair](first-pair.md), use a fresh initiative ID and substitute `--workspace grove` for `--workspace orchard`. If you enabled a lane, check its paths again after planning and before Start.
+
+Source evidence · [callboard@17ba149:src/adapters/harness.ts:130](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/adapters/harness.ts#L130) · [callboard@17ba149:src/adapters/harness.ts:343](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/adapters/harness.ts#L343) · [callboard@17ba149:src/launch.ts:424](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/launch.ts#L424) · [callboard@17ba149:src/cli.ts:2481](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L2481) · [callboard@17ba149:src/cli.ts:3004](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L3004) · [callboard@17ba149:src/publish.ts:88](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/publish.ts#L88) · [callboard@17ba149:src/publish.ts:334](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/publish.ts#L334) · [callboard@17ba149:src/privacy.ts:18](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/privacy.ts#L18) · [callboard@17ba149:src/lanes.ts:834](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/lanes.ts#L834) · [callboard@17ba149:src/launch.ts:810](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/launch.ts#L810)

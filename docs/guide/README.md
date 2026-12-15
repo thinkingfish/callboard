@@ -1,0 +1,24 @@
+# Callboard user guide
+
+Callboard runs local coding agents and keeps track of whose turn it is. Start with the route that matches what you want to do.
+
+| Goal | Read in order |
+| --- | --- |
+| Evaluate Callboard for your own work | [Decide whether Callboard fits your work](workspace.md) |
+| Isolate workspaces before starting sessions | [Sign in and bind workspace profiles](accounts.md), [Inspect a workspace filesystem lane](lanes.md) |
+| Run a first task | [Decide whether Callboard fits your work](workspace.md), [Install the local coordinator](install.md), [Sign in and bind workspace profiles](accounts.md), then [Run a first pair task through merge](first-pair.md) |
+| Decide what work to schedule | [Turn an idea into scheduled work](ideas.md), [Save roles in a template](templates.md), [Run a chore with one worker](solo.md), [Run a report on a schedule](schedules.md) |
+| Track cost and quotas | [Read usage, quotas and skill comparisons](usage.md) |
+| Share coordination or add a service | [Grant specific actions to a lead](delegation.md), [Read a briefing and correct an advisor](advisor.md), [Follow a docs request from writer to editor](writer.md) |
+| Follow an active task | [Read a review round and its verdict](review.md), [Find the participant who can act](attention.md) |
+| Diagnose a wait | [Diagnose a waiting session or watcher](waiting.md), [Decide whether a passing check covers this PR](checks.md), [Resolve a PR alert or a task left after merge](publication.md) |
+
+## Selecting modules for a tutorial
+
+Each module has a stable `id`. Its `kind` is `core` (shared concepts and setup), `account` (logins and profiles), `workflow` (running a task), `extension` (adding to a setup) or `troubleshooting` (diagnosing a problem). The `teaches` list names commands and delegation kinds. The `for` list names the readers the module serves. An `evaluator` is deciding whether Callboard fits, a `newcomer` is setting up and an `operator` is extending or troubleshooting a setup.
+
+To build a tutorial, choose a route above or select modules whose `for` includes the reader and whose subject matches the goal. Add each module’s `requires` recursively, regardless of the prerequisites’ `for` values. Put prerequisites first. When isolation is a goal, include `lanes` after `accounts` and before `first-pair`. For modules that can come in either order, follow the table from top to bottom and left to right.
+
+Present each module once. Start with the text before **Steps**, follow the steps in order, then cover the sections that apply to the reader’s situation. Skip steps the reader has completed. Links in the text offer further reading. Only `requires` adds prerequisites.
+
+Commands assume a developer shell unless a step names the author, reviewer, worker or delegate. Replace example IDs such as `harvest.1`, `Q2` and `I1` with the ones your commands print.
