@@ -12,18 +12,24 @@
 // So the line can say which base CI's pass was on, and whether that is the
 // PR's base as polled (its base branch's tip on GitHub), which is what decides whether CI's pass stands in for
 // the lead's check before merging.
+//
+// The CI check is a repository's workflow named check, whatever its jobs
+// are called: Callboard's runs two (unit and CLI, end-to-end), another
+// repository's may run one. Every job of its latest run counts, and the run
+// stands in only once GitHub says it ended, since a job that waits on
+// another (needs:) may not be among the head's checks until it is queued.
 import { confirmPr, duration, tipCommand } from './check.ts';
 
 /** The title of the notice a CI check's job writes, naming what it checked. */
 export const CHECKED_TITLE = 'callboard check';
 
 /**
- * The CI check's workflow and its jobs, as .github/workflows/check.yml
- * names them (test/ci.test.ts holds the two to each other). CI stands in for
- * the check before merging only when every one of these jobs passed.
+ * The CI check's workflow, as .github/workflows/check.yml names it, here and
+ * in each repository whose CI Callboard reads (test/ci.test.ts holds
+ * Callboard's own to it). CI stands in for the check before merging only
+ * when every job of its run passed.
  */
 export const CI_WORKFLOW = 'check';
-export const CI_JOBS: readonly string[] = ['unit and CLI', 'end-to-end'];
 
 /** One GitHub Actions job among a PR head's checks, as the poll read it. */
 export interface ActionsJob {
@@ -48,18 +54,51 @@ export interface Checked {
 
 /**
  * A job with what its notice says it checked: the commits, null for a
- * finished job that wrote none (a job of another workflow), or absent while
- * it is unread (running, or gh would not give its annotations).
+ * finished job that wrote none, or absent while it is unread (running, or gh
+ * would not give its annotations); and runEnded, true once gh said the job's
+ * run ended, after the job finished (runToRead), absent until then.
  */
 export interface CiJob extends ActionsJob {
   checked?: Checked | null;
+  runEnded?: true;
 }
 
 const NOTICE = /^head ([0-9a-f]{40}|[0-9a-f]{64}) merged with base ([0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/** Whether a job is one of the CI check's, by its workflow and name. */
-export function isCiJob(j: Pick<ActionsJob, 'workflow' | 'name'>): boolean {
-  return j.workflow === CI_WORKFLOW && CI_JOBS.includes(j.name);
+/** Whether a job is one of the CI check's: any job of its workflow. */
+export function isCiJob(j: Pick<ActionsJob, 'workflow'>): boolean {
+  return j.workflow === CI_WORKFLOW;
+}
+
+/** The latest run of the CI check among jobs, and each of its jobs by its latest attempt: a job run again in the same run is a new check run. */
+function latestRun<J extends ActionsJob>(jobs: J[]): { run: string; latest: J[] } | null {
+  const ci = jobs.filter(isCiJob);
+  if (!ci.length) return null;
+  // The latest run, whether or not its jobs have finished: run ids grow, and a run started again later (a new pull_request event on the same head) has a larger one.
+  const run = ci.map((j) => j.run).sort((a, b) => Number(b) - Number(a))[0]!;
+  const latest = new Map<string, J>();
+  for (const j of ci.filter((x) => x.run === run)) {
+    const had = latest.get(j.name);
+    if (!had || Number(j.id) > Number(had.id)) latest.set(j.name, j);
+  }
+  return { run, latest: [...latest.values()] };
+}
+
+/**
+ * The run whose end the poll asks gh for (gh api repos/<o>/<r>/actions/runs/<run>):
+ * the latest run of the CI check, once each of its jobs' latest attempt has
+ * finished and while one of them has no word that the run ended since it
+ * finished. Null when there is none to ask about.
+ */
+export function runToRead(jobs: CiJob[]): string | null {
+  const r = latestRun(jobs);
+  if (!r || r.latest.some((j) => j.result === 'running') || r.latest.every((j) => j.runEnded)) return null;
+  return r.run;
+}
+
+/** Whether gh's answer for an Actions run (gh api repos/<o>/<r>/actions/runs/<run>) says it ended. */
+export function runEndedIn(json: unknown): boolean {
+  return (json as Record<string, unknown> | null)?.['status'] === 'completed';
 }
 
 /** The commits a job's annotations (gh api .../check-runs/<id>/annotations) say it checked, or null when no notice says. */
@@ -87,24 +126,17 @@ export interface CiTarget {
 /**
  * The CI part of a PR's Check line: the latest run of the CI check on the
  * polled head, how each of its jobs ended and how long each took, and
- * whether its pass stands in for the check before merging: only when every
- * job of the check (CI_JOBS) passed, and each names the polled head merged
- * into the polled base, and only if both still hold when the lead merges.
+ * whether its pass stands in for the check before merging: only when the
+ * run ended and every job of it passed, and each names the polled head
+ * merged into the polled base, and only if both still hold when the lead
+ * merges.
  * Null when no job on the head is the CI check's (a repository without the
  * check, or a head CI has not reached).
  */
 export function ciSentence(jobs: CiJob[], t: CiTarget): string | null {
-  const ci = jobs.filter(isCiJob);
-  if (!ci.length) return null;
-  // The latest run, whether or not its jobs have finished: run ids grow, and a run started again later (a new pull_request event on the same head) has a larger one.
-  const run = ci.map((j) => j.run).sort((a, b) => Number(b) - Number(a))[0]!;
-  // A job run again in the same run is a new check run: its latest attempt counts.
-  const latest = new Map<string, CiJob>();
-  for (const j of ci.filter((x) => x.run === run)) {
-    const had = latest.get(j.name);
-    if (!had || Number(j.id) > Number(had.id)) latest.set(j.name, j);
-  }
-  const inRun = [...latest.values()];
+  const r = latestRun(jobs);
+  if (!r) return null;
+  const { run, latest: inRun } = r;
   const each = inRun.map((j) => `${j.name} ${j.result}${j.startedAt && j.completedAt ? ` in ${duration(Date.parse(j.completedAt) - Date.parse(j.startedAt))}` : ''}`).join(', ');
   const what = `run ${run}: ${each}`;
   const named = inRun.filter((j) => j.checked);
@@ -114,9 +146,9 @@ export function ciSentence(jobs: CiJob[], t: CiTarget): string | null {
   const on = checked ? `${checked.head === t.head ? 'it' : checked.head.slice(0, 12)} merged with ${t.baseRef} at ${checked.base.slice(0, 12)}` : 'this head';
   if (inRun.some((j) => j.result === 'failed')) return `CI failed on ${on} (${what}); gh run view ${run} --log-failed shows why.`;
   if (inRun.some((j) => j.result === 'running')) return `CI is running on ${on} (${what})${checked ? '' : '; what it checks is read once a job finishes'}.`;
-  const missing = CI_JOBS.filter((n) => !latest.has(n));
-  if (missing.length) return `CI's run ${run} on ${on} has no ${missing.join(' or ')} job (${what}), so it does not stand in for the check before merging.`;
   if (inRun.some((j) => j.result !== 'passed')) return `CI did not pass on ${on} (${what}), so it does not stand in for the check before merging.`;
+  // Every job seen passed, but a job that waits on another may not be among the head's checks until it is queued: only the run's end says none is left.
+  if (inRun.some((j) => !j.runEnded)) return `CI passed on ${on} so far (${what}), but run ${run} has not ended as last polled, and a job of it may yet start, so it does not stand in for the check before merging.`;
   const unnamed = inRun.filter((j) => !j.checked);
   if (unnamed.length) {
     const why = unnamed.map((j) => j.checked === null ? `${j.name} names no commits it checked` : `what ${j.name} checked is not read yet`).join(', and ');

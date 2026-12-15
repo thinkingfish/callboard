@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { githubRefPath, tipCommand } from '../src/core/check.ts';
-import { CI_JOBS, CI_WORKFLOW, type CiJob, ciSentence, readCheckedNotice } from '../src/core/ci.ts';
+import { CI_WORKFLOW, type CiJob, ciSentence, readCheckedNotice, runToRead } from '../src/core/ci.ts';
 import { readPoll } from '../src/prwatch.ts';
 
 const H = 'a'.repeat(40);
@@ -21,7 +21,7 @@ test('only a notice titled callboard check that names a head and a base says wha
   assert.equal(readCheckedNotice({ message: 'not a list' }), null);
 });
 
-test('the poll keeps the head\'s jobs of the CI check, with each job\'s id and run from its link, and how each ended', () => {
+test('the poll keeps the head\'s jobs of the CI check, whatever their names, with each job\'s id and run from its link, and how each ended', () => {
   const p = readPoll(JSON.stringify({
     state: 'OPEN', statusCheckRollup: [
       { __typename: 'CheckRun', name: 'unit and CLI', workflowName: 'check', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:06:00Z', detailsUrl: 'https://github.com/o/r/actions/runs/77/job/701' },
@@ -37,20 +37,23 @@ test('the poll keeps the head\'s jobs of the CI check, with each job\'s id and r
     { id: '701', run: '77', name: 'unit and CLI', workflow: 'check', result: 'passed', startedAt: '2026-12-05T10:00:00Z', completedAt: '2026-12-05T10:06:00Z' },
     { id: '702', run: '77', name: 'end-to-end', workflow: 'check', result: 'running', startedAt: '2026-12-05T10:00:00Z', completedAt: null },
     { id: '600', run: '76', name: 'end-to-end', workflow: 'check', result: 'skipped', startedAt: null, completedAt: null },
-  ], 'a skipped job did not pass; another workflow\'s job, or a job the check does not name, is not CI\'s');
+    { id: '703', run: '77', name: 'lint', workflow: 'check', result: 'passed', startedAt: null, completedAt: null },
+  ], 'a skipped job did not pass; another workflow\'s job, or a check run that is no Actions job, is not CI\'s');
   assert.equal(p.checks, 'failing', 'what the checks say as a whole is as before');
 });
 
-test('the CI check\'s jobs are the ones .github/workflows/check.yml runs', () => {
+test('every job of .github/workflows/check.yml names what it checked, so a run of Callboard\'s own check can stand in', () => {
   const yml = readFileSync(new URL('../.github/workflows/check.yml', import.meta.url), 'utf8');
   assert.equal(/^name: (.+)$/m.exec(yml)?.[1], CI_WORKFLOW);
-  const jobs = yml.slice(yml.indexOf('\njobs:')).match(/^ {4}name: (.+)$/gm)?.map((l) => l.replace(/^ {4}name: /, ''));
-  assert.deepEqual(jobs, [...CI_JOBS]);
+  // Each job is a key two spaces in under jobs:, and its steps follow until the next.
+  const jobs = yml.slice(yml.indexOf('\njobs:') + 6).split(/^ {2}(?=[\w-]+:)/m).filter((b) => b.trim());
+  assert.deepEqual(jobs.map((b) => / {4}name: (.+)/.exec(b)?.[1]), ['unit and CLI', 'end-to-end']);
+  for (const b of jobs) assert.match(b, /run: \.github\/name-checked\.sh$/m, b.split('\n')[0]);
 });
 
 const t = { number: 4, repo: 'acme/demo', head: H, base: B, baseRef: 'main' };
 const C = 'c'.repeat(40);
-const job = (o: Partial<CiJob>): CiJob => ({ id: '1', run: '10', name: 'unit and CLI', workflow: 'check', result: 'passed', startedAt: null, completedAt: null, checked: { head: H, base: B }, ...o });
+const job = (o: Partial<CiJob>): CiJob => ({ id: '1', run: '10', name: 'unit and CLI', workflow: 'check', result: 'passed', startedAt: null, completedAt: null, checked: { head: H, base: B }, runEnded: true, ...o });
 const both = (unit: Partial<CiJob>, e2e: Partial<CiJob>): CiJob[] => [job(unit), job({ id: '2', name: 'end-to-end', ...e2e })];
 
 test('CI stands in only when every job of the check passed, each naming the polled head merged into the polled base', () => {
@@ -68,7 +71,8 @@ test('CI stands in only when every job of the check passed, each naming the poll
   assert.match(ciSentence(both({}, {}), t)!, / if both still hold when you merge: gh pr view 4 --json headRefOid,baseRefName must show headRefOid a{40} and baseRefName main, and gh api repos\/acme\/demo\/git\/ref\/heads\/main --jq \.object\.sha must show b{40}\.$/);
   assert.match(ciSentence(both({}, { result: 'skipped' }), t)!, /^CI did not pass on it merged with main at b{12} \(run 10: unit and CLI passed, end-to-end skipped\), so it does not stand in/);
   assert.match(ciSentence(both({}, { result: 'neutral', checked: null }), t)!, /^CI did not pass .*end-to-end neutral\), so it does not stand in/);
-  assert.match(ciSentence([job({})], t)!, /^CI's run 10 on it merged with main at b{12} has no end-to-end job \(run 10: unit and CLI passed\), so it does not stand in/);
+  assert.match(ciSentence(both({ runEnded: undefined }, { runEnded: undefined }), t)!, /^CI passed on it merged with main at b{12} so far \(run 10: unit and CLI passed, end-to-end passed\), but run 10 has not ended as last polled, and a job of it may yet start, so it does not stand in/);
+  assert.match(ciSentence(both({}, { runEnded: undefined }), t)!, /but run 10 has not ended as last polled/, 'a job run again since the run ended');
   assert.match(ciSentence(both({}, { checked: undefined }), t)!, /^CI passed on it merged .* but what end-to-end checked is not read yet, so it does not stand in/);
   assert.match(ciSentence(both({}, { checked: null }), t)!, /^CI passed on it merged .* but end-to-end names no commits it checked, so it does not stand in/);
   assert.match(ciSentence(both({ checked: undefined }, { checked: undefined }), t)!, /^CI passed on this head \(run 10: .*\), but what unit and CLI checked is not read yet, and what end-to-end checked is not read yet, so/);
@@ -92,4 +96,22 @@ test('jobs that disagree, or a pass on another head, stand in for nothing', () =
   assert.match(differ, /^CI: the jobs of run 10 say they checked different commits \(end-to-end: a{12} merged with c{12}\), so CI does not stand in/);
   const other = ciSentence(both({ checked: { head: 'd'.repeat(40), base: B } }, { checked: { head: 'd'.repeat(40), base: B } }), t)!;
   assert.match(other, /^CI passed on d{12} merged with main at b{12} \(run 10: unit and CLI passed, end-to-end passed\), which is not the PR's head as polled, so it does not stand in/);
+});
+
+test('a repository whose check workflow has one job of another name stands in on that job alone', () => {
+  const one = (o: Partial<CiJob>) => job({ name: 'check', ...o });
+  assert.match(ciSentence([one({})], t)!, /^CI passed on it merged with main at b{12} \(run 10: check passed\), so it stands in for the check before merging if both still hold/);
+  assert.match(ciSentence([one({ result: 'failed' })], t)!, /^CI failed on it merged with main at b{12} \(run 10: check failed\)/);
+  assert.match(ciSentence([one({ checked: null })], t)!, /^CI passed on this head \(run 10: check passed\), but check names no commits it checked, so it does not stand in/);
+  assert.match(ciSentence([one({ runEnded: undefined })], t)!, /^CI passed on it merged with main at b{12} so far \(run 10: check passed\), but run 10 has not ended as last polled/);
+  assert.equal(ciSentence([one({ workflow: 'deploy' })], t), null, 'a job of another workflow is not CI\'s');
+});
+
+test('the run whose end the poll reads is the latest, once each of its jobs\' latest attempt has finished, until gh says it ended', () => {
+  assert.equal(runToRead([]), null);
+  assert.equal(runToRead(both({ runEnded: undefined }, { runEnded: undefined, result: 'running' })), null, 'a job still running: the run has not ended');
+  assert.equal(runToRead(both({ runEnded: undefined }, { runEnded: undefined })), '10');
+  assert.equal(runToRead(both({}, {})), null, 'gh said it ended');
+  assert.equal(runToRead([...both({}, { result: 'failed' }), job({ id: '5', name: 'end-to-end', runEnded: undefined })]), '10', 'a job run again since gh said the run ended');
+  assert.equal(runToRead([...both({ run: '9', runEnded: undefined }, { run: '9', runEnded: undefined }), ...both({ id: '3' }, { id: '4' })]), null, 'only the latest run counts');
 });

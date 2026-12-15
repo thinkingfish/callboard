@@ -1047,6 +1047,8 @@ export interface FakeGh {
   failGraphql: (msg: string | null) => void;
   /** gh api's read of a check run's annotations fails with this text; null: it answers again. */
   failAnnotations: (msg: string | null) => void;
+  /** gh api's read of an Actions run (whether it ended) fails with this text; null: it answers again. */
+  failRun: (msg: string | null) => void;
   /** Make gh pr create succeed but print this text, with no PR URL and no PR opened; null: as GitHub's. */
   createPrints: (text: string | null) => void;
   /** PR #n as the fake GitHub has it: what gh pr view answers, with its title and body. */
@@ -1112,6 +1114,8 @@ export interface FakeCiRun {
   run: number;
   /** The commits the jobs' notice names; left out, the jobs write none. */
   checked?: { head: string; base: string };
+  /** Whether GitHub says the run ended; left out, it ended once no job of it is running. */
+  ended?: boolean;
   /** Each job: its check run id, name, how it ended, and how long it took when it ended. */
   jobs: { id: number; name: string; result: 'passed' | 'failed' | 'running' | 'cancelled' | 'skipped'; minutes?: number }[];
 }
@@ -1189,6 +1193,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     failRef: (msg) => toggle('fail-ref', msg),
     failGraphql: (msg) => toggle('fail-graphql', msg),
     failAnnotations: (msg) => toggle('fail-annotations', msg),
+    failRun: (msg) => toggle('fail-run', msg),
     createPrints: (text) => toggle('create-prints', text),
     view: read,
     mergeSettings(o) {
@@ -1206,6 +1211,10 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
       for (const j of s.ci?.jobs ?? []) {
         const notice = s.ci!.checked ? [{ annotation_level: 'notice', title: 'callboard check', message: `head ${s.ci!.checked.head} merged with base ${s.ci!.checked.base}`, path: '.github', start_line: 1, end_line: 1 }] : [];
         writeFileSync(join(dir, `annotations-${j.id}.json`), JSON.stringify(notice));
+      }
+      if (s.ci) {
+        const ended = s.ci.ended ?? !s.ci.jobs.some((j) => j.result === 'running');
+        writeFileSync(join(dir, `run-${s.ci.run}.json`), JSON.stringify({ id: s.ci.run, status: ended ? 'completed' : 'in_progress' }));
       }
       writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
         ...(s.body !== undefined ? { body: s.body } : had.body !== undefined ? { body: had.body } : {}),

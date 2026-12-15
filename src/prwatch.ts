@@ -12,7 +12,7 @@ import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
 import { gh, githubHead } from './privacy.ts';
 import { all, run, type PrRow } from './store.ts';
-import { type ActionsJob, type CiJob, isCiJob, readCheckedNotice } from './core/ci.ts';
+import { type ActionsJob, type CiJob, isCiJob, readCheckedNotice, runEndedIn, runToRead } from './core/ci.ts';
 
 const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body';
 /** Polls while mergeable is UNKNOWN: GitHub computes it shortly after the base moves. */
@@ -180,7 +180,7 @@ export function readPoll(json: string, viewer: string | null): Polled {
     // A job of the CI check: its check run links to the Actions job, whose id is the check run's, which its annotations are read by.
     const job = /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(link);
     const workflow = (x['workflowName'] as string | null) || null;
-    if (job && isCiJob({ workflow, name })) {
+    if (job && isCiJob({ workflow })) {
       // gh gives a job not yet finished a completedAt of 0001-01-01T00:00:00Z, not null.
       jobs.push({ id: job[2]!, run: job[1]!, name, workflow, result, startedAt: (x['startedAt'] as string | null) || null, completedAt: result === 'running' ? null : (x['completedAt'] as string | null) || null });
     }
@@ -215,25 +215,37 @@ export function readPoll(json: string, viewer: string | null): Polled {
 
 /**
  * What CI checked on the head: each job of the CI check, with the commits its
- * notice says it checked (readCheckedNotice). A finished job's annotations
- * are read once, with gh, and kept with the PR (prs.ci_json), so a poll
- * reads only the jobs that finished since; a running job is read once it
- * finishes. A read gh refuses is left unread, and tried again on the next
- * poll (pollOne reads again while one is unread).
+ * notice says it checked (readCheckedNotice), and whether its run ended. A
+ * finished job's annotations are read once, with gh, and kept with the PR
+ * (prs.ci_json), so a poll reads only the jobs that finished since; a
+ * running job is read once it finishes. Once every job of the latest run
+ * finished, gh is asked whether the run ended (runToRead), until it says so.
+ * A read gh refuses, or a run not ended yet, is left unread, and tried again
+ * on the next poll (pollOne reads again while one is unread).
  */
 export function ciOf(repo: string, jobs: ActionsJob[], known: CiJob[]): CiJob[] {
   const before = new Map(known.map((j) => [j.id, j]));
-  return jobs.map((j) => {
+  const read = jobs.map((j): CiJob => {
     const had = before.get(j.id);
-    if (had && had.checked !== undefined) return { ...j, checked: had.checked };
+    const ended = had?.runEnded ? { runEnded: had.runEnded } : {};
+    if (had && had.checked !== undefined) return { ...j, checked: had.checked, ...ended };
     if (j.result === 'running') return { ...j };
     try {
       const notes = JSON.parse(gh(['api', `repos/${repo}/check-runs/${j.id}/annotations`])) as unknown;
-      return { ...j, checked: readCheckedNotice(notes) };
+      return { ...j, checked: readCheckedNotice(notes), ...ended };
     } catch {
-      return { ...j };
+      return { ...j, ...ended };
     }
   });
+  const run = runToRead(read);
+  if (!run) return read;
+  try {
+    if (!runEndedIn(JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run}`])))) return read;
+  } catch {
+    return read;
+  }
+  // Every job of the run is known now: those that finished before it ended.
+  return read.map((j) => (j.run === run && j.result !== 'running' ? { ...j, runEnded: true } : j));
 }
 
 /** What CI checked on a PR's head, as last polled: [] before a poll saw an Actions job. */
@@ -345,9 +357,9 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
     : polled.mergeable === 'UNKNOWN' ? later(Math.min(UNKNOWN_RETRY_S, interval))
     : later(interval);
   if (row.error) logEvent(c.db, 'pr-watch-recovered', `PR #${row.number}: gh answers again`, { task: row.task_id });
-  // Nothing new: only the schedule moves, unless a finished CI job's annotations are still unread (gh refused them), which are read again.
+  // Nothing new: only the schedule moves, unless a finished CI job's annotations are still unread (gh refused them), or its run's end is, which are read again.
   const known = ciJobs(row);
-  const unread = known.some((j) => j.result !== 'running' && j.checked === undefined);
+  const unread = known.some((j) => j.result !== 'running' && j.checked === undefined) || runToRead(known) !== null;
   if (fingerprint === row.fingerprint && !unread) {
     run(c.db, 'UPDATE prs SET polled_at = ?, due_at = ?, pushed_oid = ?, failures = 0, error = NULL, error_at = NULL WHERE task_id = ?', now(), due, pushed, row.task_id);
     return;
