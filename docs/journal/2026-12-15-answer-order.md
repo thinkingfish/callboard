@@ -44,6 +44,15 @@ be replaced.
   working, so the next prompt waits for it to be idle again, as any prompt
   does. Reordering the `ensure*` calls instead would fix only this pass's
   ids and not an answer held for another reason (a refused paste, a park).
+- **An interrupted answer holds the rest too.** Review round 1: a watcher
+  that stopped after claiming the answer, before typing it, left it
+  `uncertain` on restart, and the prompt behind it went to the idle
+  session. An answer that is `sending` or `uncertain` now holds the
+  session's other prompts as an unsent one does. It is never resent
+  without the developer: `handoff resolve --resend` puts it back to
+  pending, where it goes first, and `--delivered`, or evidence that it
+  arrived, releases the rest. `CALLBOARD_CRASH_AT=before-send` reproduces
+  the interruption.
 - **The prompt is still made, not withheld.** The idea's stronger form,
   not making the PR-body prompt until the answer is delivered, adds a rule
   to `ensureFollowUps` for the same effect: a prompt that waits behind the

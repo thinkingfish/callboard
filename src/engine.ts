@@ -1799,7 +1799,11 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
   // A task being parked or parked: what its sessions would get waits for the resume. The park's own requests are its pass's to send.
   const parked = deferring(task);
   // Each session's answer that did not go in this pass: every other prompt for that session waits behind it.
+  // So does one whose send was interrupted (reconcileSending), until evidence or the developer settles it: it may never have arrived.
   const unsent = new Map<string, HandoffRow>();
+  for (const a of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND kind = 'answer' AND status IN ('sending', 'uncertain') ORDER BY id", task.id)) {
+    if (!unsent.has(a.to_participant)) unsent.set(a.to_participant, a);
+  }
   for (const h of pending) {
     if (h.kind === PARK_NOTE) continue;
     // A pending review handoff that the thread has moved past is obsolete.
@@ -1849,6 +1853,7 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   const sendingAt = now();
   // The claim: only a handoff still pending is sent. One cancelled since it was read (a park called off) stays cancelled.
   if (!run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ? AND status = 'pending'", sendingAt, prefs, into.id, h.id).changes) return false;
+  crashPoint('before-send', target.role);
   const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
   const sentAt = now();
   crashPoint('after-send', target.role);
