@@ -254,6 +254,9 @@ CREATE TABLE IF NOT EXISTS participants (
   typed_hook      TEXT,                          -- hook_events.spool_name it came from
   hold_since      TEXT,                          -- when the hold in force began (typed_at moves to the latest prompt)
   released_at     TEXT,                          -- prompts typed before this never hold
+  -- The watcher's last pass that saw the session, idle, wait on background
+  -- work still making progress: a stop counts from it once that work ends.
+  background_live_at TEXT,
   -- 1: Callboard created the worktree; 0: it already existed at launch;
   -- NULL: not recorded (launched before Callboard kept track).
   worktree_created INTEGER,
@@ -1275,7 +1278,7 @@ function setUp(db: DB): void {
   addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
   for (const col of ['skills_off', 'plugins_off']) addColumn(db, 'tasks', col, "TEXT NOT NULL DEFAULT '[]'");
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
-  for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since']) addColumn(db, 'participants', col, 'TEXT');
+  for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since', 'background_live_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
   // NULL is a plain question; pr-body carries a document.
   addColumn(db, 'questions', 'kind', 'TEXT');

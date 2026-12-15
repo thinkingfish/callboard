@@ -724,7 +724,9 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
   return {
     key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at, participant: part.id,
     text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
-      `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`,
+      (stop.error
+        ? `Its provider ended the turn with an error, so it did not finish what was asked: "${stop.error}". Typing into the session has it try again.`
+        : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`),
     action: `read its last reply without taking over: ${c.adapter.readCommand(part.adapter_ref!)}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
       `The item clears when it sends a signal or you type into it`,
   };
