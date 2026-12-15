@@ -94,6 +94,32 @@ test('a run run again in part counts each job no later attempt ran again: its no
     `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName main, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${main}.`), checkLine(e));
 });
 
+test('a run whose partial re-run is unclear still does not stand in when a later poll rebuilds its jobs, until a later run is clear', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  // Two build jobs in attempt 1, one without a notice and one failed; attempt 2 ran one build again.
+  const ci = { run: 9035, checked: { head, base: main }, conclusion: 'success', jobs: [
+    { id: 211, name: 'build', result: 'passed' as const, minutes: 3, notice: false as const },
+    { id: 212, name: 'build', result: 'failed' as const, minutes: 3 },
+    { id: 213, name: 'build', result: 'passed' as const, minutes: 3, attempt: 2 },
+  ] };
+  const unclear = /CI's run 9035 on it merged with main at [0-9a-f]{12} was run again in part, and more than one of its jobs is named build, so which earlier job each later one replaced is unclear \(run 9035: build passed in 3m 00s\), and it does not stand in for the check before merging\.$/;
+  gh.pr(4, { head, base: main, ci });
+  e.cb('tick');
+  assert.match(checkLine(e), unclear);
+  // A review changes the PR, not its CI: the poll rebuilds the jobs from what it kept.
+  gh.pr(4, { head, base: main, ci, review: 'APPROVED' });
+  e.cb('tick');
+  assert.match(checkLine(e), unclear);
+  // A later run on the same head, both builds run again, is clear.
+  gh.pr(4, { head, base: main, review: 'APPROVED', ci: { ...ci, run: 9036, jobs: [
+    { id: 221, name: 'build', result: 'failed', minutes: 3 }, { id: 222, name: 'build', result: 'passed', minutes: 3 },
+    { id: 223, name: 'build', result: 'passed', minutes: 3, attempt: 2 }, { id: 224, name: 'build', result: 'passed', minutes: 3, attempt: 2 },
+  ] } });
+  e.cb('tick');
+  assert.match(checkLine(e), /\(run 9036: build passed in 3m 00s, build passed in 3m 00s\), so it stands in/);
+});
+
 test('a run that ended in failure does not stand in, though every job the head\'s checks show passed', (t) => {
   const e = setup(t);
   const { gh, head, main } = prTask(e);

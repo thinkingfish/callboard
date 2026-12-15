@@ -154,6 +154,13 @@ merge step (`docs/guide/checks.md`) says the same rule.
   (measured). The short-page case was accepted there: `readEndedRun` gave
   `{ conclusion: 'success', jobs: [ ... ] }` where null was expected
   (measured).
+- Round 5: when a poll rebuilt the jobs from what it kept (any change to
+  the PR, such as a review), it dropped the unclear-re-run mark, and the
+  run stood in. Against 4150d70, "a run whose partial re-run is unclear
+  still does not stand in when a later poll rebuilds its jobs ..." failed at
+  the second poll with `(run 9035: build passed in 3m 00s), so it stands in`
+  (measured). The poll now keeps everything it read of a job, not a list of
+  fields.
 - After the fix, `test/ci.test.ts` and `test/cli-ci.test.ts` pass (measured).
 
 ## Outcome

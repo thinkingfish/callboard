@@ -230,7 +230,10 @@ export function ciOf(repo: string, jobs: ActionsJob[], known: CiJob[]): CiJob[] 
   const before = new Map(known.map((j) => [j.id, j]));
   let all = jobs.map((j): CiJob => {
     const had = before.get(j.id);
-    return { ...j, ...(had?.checked !== undefined ? { checked: had.checked } : {}), ...(had?.runConclusion !== undefined ? { runConclusion: had.runConclusion } : {}) };
+    if (!had) return { ...j };
+    // Everything read of it before (its notice, and what gh listed of its run once the run ended) over what the head's checks say now.
+    const { id: _id, run: _run, name: _name, workflow: _workflow, result: _result, startedAt: _startedAt, completedAt: _completedAt, ...read } = had;
+    return { ...j, ...read };
   });
   const shown = new Set(all.map((j) => j.id));
   const runs = new Set(all.map((j) => j.run));

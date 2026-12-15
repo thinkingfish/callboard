@@ -212,6 +212,9 @@ test('a run run again in part whose jobs share a name cannot say which earlier j
   const merged = withEndedRun([job({ id: '1', name: 'build', runConclusion: undefined }), job({ id: '3', name: 'build', runConclusion: undefined })], '10', ended);
   assert.match(ciSentence(merged, t)!, /^CI's run 10 on it merged with main at b{12} was run again in part, and more than one of its jobs is named build, so which earlier job each later one replaced is unclear \(run 10: .*\), and it does not stand in for the check before merging\.$/);
   assert.equal(runToRead(merged), null, 'asking again would not settle it');
+  // The same run, listed again and clear (say gh lists it whole now), is no longer unclear.
+  const clear = readEndedRun(runJson({ run_attempt: 2 }), page([ghJob({ name: 'build' }), ghJob({ id: 3, name: 'build', run_attempt: 2 })]))!;
+  assert.equal(withEndedRun(merged, '10', clear).some((j) => j.runAmbiguous !== undefined), false);
   // Jobs that share a name, in a run never run again, are two jobs (as above); in a name no later attempt ran, they are too.
   assert.equal(readEndedRun(runJson(), page([ghJob({ name: 'build' }), ghJob({ id: 2, name: 'build' })]))!.ambiguous, undefined);
   assert.equal(readEndedRun(runJson({ run_attempt: 2 }), page([ghJob({ name: 'build' }), ghJob({ id: 2, name: 'build' }), ghJob({ id: 3, name: 'lint', conclusion: 'failure' }), ghJob({ id: 4, name: 'lint', run_attempt: 2 })]))!.ambiguous, undefined);
