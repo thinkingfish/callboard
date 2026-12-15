@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-15
 updated: 2026-12-15
+prs: [136]
+beta_skills: [pr-guide]
 ---
 
 # Make [stopped] items accurate: no false ones, none missing
@@ -81,7 +83,49 @@ Each failed on main (99057a7) for its bug's reason, then passed:
   an answer whose question a later round covered, and one when nothing
   covered it; a round written before the question but read after it does
   not cover it; a commented PR body still owes a new ask after a revision
-  (both from review round 1, failing first on 0e03098); I43, a rollout `task_complete` with an error makes the Codex
-  session idle and listed, quoting the error.
+  (both from review round 1, failing first on 0e03098); I43, a rollout
+  `task_complete` with an error makes the Codex session idle and listed,
+  quoting the error.
 - `test/waiting.test.ts`: I108, no item the moment a check that made
   progress ends; one once stopped-after has passed since.
+
+## Outcome
+
+Shipped in PR #136 from the branch `stopped-items`, which merges it. Review
+converged at round 3 on 0e8f070, after one round of findings: the PR-body
+exemption and the round's `written` stamp, both in the I169 decision. The
+full check (`callboard check --task callboard.157`) passed on 0e8f070 on a
+clean tree: typecheck, 82 unit files, 26 CLI files, and 39 end-to-end files.
+That commit merges origin/main for #133. The full check on 7f72266, before
+that merge, failed only in the coverage test's ENOTEMPTY race (I274), which
+#133 fixed.
+
+## Deferred or Reopen Items
+
+- I43 rests on Codex 0.177.4 against a local server answering 400. No test
+  drives a real provider error; the I43 test feeds a rollout line. A later
+  Codex that runs notify for a failed turn, or that drops `error` from
+  `task_complete`, would need `docs/agent-harnesses.md` section 4 rechecked.
+- Whether Claude Code ends a turn without a `Stop` hook on a provider error
+  was not checked; this change covers Codex only.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Open with the concrete change" and selective
+  publication fit a four-bug fix: the body opened with the four symptoms
+  as bullets, put one decision per bug next, and named the two places with
+  unverified assumptions (`othersTurn`'s error default, the one Codex
+  version behind I43) under "Where to look".
+- **Friction** — the brief asked for about 400 words. The guide says "Do
+  not impose a fixed word count", so it gave no help in choosing what to
+  cut. The first draft ran to 477 words; I trimmed the opening and
+  validation to 416 by hand.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development` — a failing test first for each bug
+  and for each review finding.
+- `pr-guide` (beta) — the PR body.
+- `engineering-journal` — this entry, and its close.
