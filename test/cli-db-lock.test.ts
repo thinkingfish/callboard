@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, basicInitiative, setup, waitFor, type Env } from './helpers.ts';
 
@@ -22,7 +22,7 @@ async function dbLockHolder(e: Env): Promise<ChildProcess> {
   return p;
 }
 
-/** Whether a process has the database file itself open. */
+/** Whether a process has the file open: /proc names it by its real path, so file must be one. */
 function hasOpen(pid: number, file: string): boolean {
   try {
     return readdirSync(`/proc/${pid}/fd`).some((fd) => {
@@ -53,7 +53,9 @@ async function runWhileLocked(e: Env, args: string[]): Promise<{ status: number 
     r({ status, out });
   }));
   e.stopFirst(() => child.kill('SIGKILL'));
-  await waitFor(`${args.join(' ')} to open the database, or end`, () => ended || hasOpen(child.pid!, join(e.home, 'callboard.db')));
+  // A test directory reached through a symlink (CALLBOARD_TEST_TMP may be one) is named by its real path in /proc.
+  const file = realpathSync(join(e.home, 'callboard.db'));
+  await waitFor(`${args.join(' ')} to open the database, or end`, () => ended || hasOpen(child.pid!, file));
   assert.equal(ended, false, `${args.join(' ')} waits for the lock, but it ended while the database was locked:\n${out}`);
   holder.kill('SIGKILL');
   return done;
