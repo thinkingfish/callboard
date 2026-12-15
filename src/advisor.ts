@@ -55,6 +55,7 @@ import {
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
+import { postState } from './briefingpost.ts';
 
 /** An advisor initiative's lifecycle: never 'active', so no view of active work lists it. */
 export const ADVISOR_LIFECYCLE = 'advisor';
@@ -88,6 +89,14 @@ export interface BriefingRow {
   docs_idea: number | null;
   /** Why close did not propose the note: the task was abandoned, or the note could not be read as an idea. */
   docs_dropped: string | null;
+  /** pr: written under the prompt that says Callboard posts it on the task's PR; null: for the developer alone, never posted. */
+  audience: 'pr' | null;
+  /** The PR comment Callboard posted it as, or the last attempt's failure, how many attempts failed, and when the next may go. */
+  posted_at: string | null;
+  posted_url: string | null;
+  post_error: string | null;
+  post_attempts: number;
+  post_retry_at: string | null;
 }
 
 export interface AdvisorQuestionRow {
@@ -768,7 +777,12 @@ function takeStandby(c: Ctx, client: string, p: ParticipantRow, u: Unit, task: T
   tx(db, () => {
     run(db, `UPDATE advisor_sessions SET task_id = ?, item = ?, case_dir = ?, checkout = ?, commit_sha = ?, round = ?, assigned_at = ? WHERE participant = ?`,
       task?.id ?? null, u.item, made.caseDir, made.checkout, made.commit, made.round, at, p.id);
-    if (u.kind === 'briefing') setBriefing(db, u.b, 'briefing', null, { advisor: p.id, case_dir: made.caseDir, checkout: made.checkout, started_at: at, launch_id: launch?.id ?? null });
+    // The prompt below tells it Callboard posts the briefing on the PR: only a briefing written under that prompt may be posted.
+    if (u.kind === 'briefing') {
+      setBriefing(db, u.b, 'briefing', null, {
+        advisor: p.id, case_dir: made.caseDir, checkout: made.checkout, started_at: at, launch_id: launch?.id ?? null, ...(caseOf ? { audience: 'pr' as const } : {}),
+      });
+    }
   });
   createHandoff(db, slotTask, assignmentKey(db, `case:${key}`), 'advisor-case', p, 0, (id) => takePrompt({
     id, client, agentName: p.agent_name, memoryNow: changed ? notesOf(db, client) : null,
@@ -1304,6 +1318,8 @@ export function advisorLaunchText(db: DB, p: ParticipantRow): string {
       ...caseCtx(db, task, b.commit_sha, b.round, b.case_dir, b.checkout), draft: draftPath(b.case_dir), forDocs: forDocsPath(b.case_dir),
       kind: briefingKind(db, task), depth: depthDefault(db, task).depth,
     };
+    // This prompt tells the advisor Callboard posts the briefing on the PR: only a briefing written under it may be posted.
+    run(db, "UPDATE briefings SET audience = 'pr' WHERE id = ?", b.id);
   } else {
     const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
     const st = s?.task_id ? q.task(db, s.task_id) : undefined;
@@ -1967,7 +1983,10 @@ export function briefingLine(db: DB, b: BriefingRow): string {
   const n = questionsOf(db, b.id).length;
   const asked = n ? `; it asked the author ${plural(n, 'question')}` : '';
   switch (b.status) {
-    case 'written': return `briefing ready${asked}${b.read_at ? `; you read it ${ago(b.read_at)}` : ''}: callboard briefing show ${b.task_id}`;
+    case 'written': {
+      const on = postState(db, b);
+      return `briefing ready${asked}${b.read_at ? `; you read it ${ago(b.read_at)}` : ''}${on ? `; ${on}` : ''}: callboard briefing show ${b.task_id}`;
+    }
     case 'briefing': return `the advisor is writing your briefing (since ${ago(b.started_at)}${asked})${b.reason ? `; ${b.reason}` : ''}. To go on without it: callboard briefing skip ${b.task_id}`;
     case 'queued': return `your briefing is due${b.reason ? `, and waits for ${b.reason.replace(/^waiting for /, '')}` : '; the advisor starts it next'}. To go on without it: callboard briefing skip ${b.task_id}`;
     case 'off': return 'no briefing: the advisor is off for this work';
@@ -1994,7 +2013,7 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
   const p = b.advisor ? q.participant(db, b.advisor) : undefined;
   const bySection = bySectionOf(qs.map((x) => x.section), briefingKind(db, task));
   return [
-    `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}.`,
+    `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}${postState(db, b) ? `; ${postState(db, b)}` : ''}.`,
     ...(b.depth ? [`Depth: ${depthLine(db, task, b.depth)}. For more: callboard advisor consult briefing:${taskId} "<question>"`] : []),
     `It asked the author ${plural(qs.length, 'question')}${bySection.length ? ` (${bySection.map(([t, n]) => `${t}: ${n}`).join('; ')})` : ''}.`,
     ...(b.docs_note || b.docs_none ? [forDocsLine(b)] : []),

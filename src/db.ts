@@ -820,6 +820,12 @@ CREATE TABLE IF NOT EXISTS briefings (
   docs_none   TEXT,                  -- or why it had nothing for the docs
   docs_idea   INTEGER,               -- the idea close proposed from docs_note
   docs_dropped TEXT,                 -- or why close did not propose it
+  audience    TEXT,                  -- pr: written under the prompt that says Callboard posts it on the PR; NULL: for the developer alone
+  posted_at   TEXT,                  -- Callboard posted it as a comment on the task's PR
+  posted_url  TEXT,                  -- that comment
+  post_error  TEXT,                  -- or why the last attempt did not post it, in words
+  post_attempts INTEGER NOT NULL DEFAULT 0, -- failed attempts to post it
+  post_retry_at TEXT,                -- when the next attempt may go; NULL after a failure: held until callboard pr retry
   UNIQUE (task_id, round)
 );
 
@@ -1322,6 +1328,9 @@ function setUp(db: DB): void {
       ORDER BY e.id DESC LIMIT 1) WHERE via = 'ack'`);
   }
   addColumn(db, 'briefings', 'docs_idea', 'INTEGER');
+  // Briefings posted on the PR: one written before was written for the developer alone, and keeps a NULL audience, so it is never posted.
+  for (const col of ['audience', 'posted_at', 'posted_url', 'post_error', 'post_retry_at']) addColumn(db, 'briefings', col, 'TEXT');
+  addColumn(db, 'briefings', 'post_attempts', 'INTEGER NOT NULL DEFAULT 0');
   // The PR's base as polled, for status's Check line (src/check.ts).
   addColumn(db, 'prs', 'base_oid', 'TEXT');
   // Why a conflicting PR's repository keeps its base's history linear, so its author rebases instead of merging the base in.
@@ -1342,6 +1351,8 @@ function setUp(db: DB): void {
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('followups_since', ?)").run(now());
   // Bodies approved before Callboard published them were pushed and opened by their authors: Callboard opens no PR for them.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('publishes_since', ?)").run(now());
+  // A PR whose body was approved before Callboard posted briefings was approved without being told: it gets no briefing comment.
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('briefings_posted_since', ?)").run(now());
   // Handoffs sent before Callboard recorded receipts are not checked for one.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipts_since', ?)").run(now());
 }

@@ -784,7 +784,7 @@ function taskPane(t) {
       t.parked ? row('parked', t.parked.line, 'hold') : '',
       t.parked ? t.parked.notes.map((n) => row('note', [h('span', { class: 'dim' }, `${n.who}, ${clock(n.at)}: `), h('div', { style: 'white-space:pre-wrap' }, n.text.trimEnd())])) : '',
       row('edit', t.brief !== null ? 'a or :brief edits the brief (until a session starts), :name the name, :title the title' : ':name edits the name, :title the title', 'dim'),
-      t.briefing ? row('briefing', t.briefing.text ? `${t.briefing.read ? 'read' : 'ready, not read yet'}: b reads it, with the advisor beside it` : t.briefing.line, t.briefing.text && !t.briefing.read ? 'hold' : 'dim') : '',
+      t.briefing ? row('briefing', t.briefing.text ? `${t.briefing.read ? 'read' : 'ready, not read yet'}: b reads it, with the advisor beside it` : t.briefing.line, 'dim') : '',
       t.pr ? row('pr', /^https:\/\//.test(t.pr.url) ? h('a', { href: t.pr.url, target: '_blank', rel: 'noopener noreferrer' }, t.pr.summary) : t.pr.summary) : '',
       row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
       (t.docs || []).map(([k, v]) => row(k, v, /^MISSING/.test(v) ? 'hold' : 'dim')),
@@ -1136,7 +1136,7 @@ function attentionPane(i) {
     body: () => doc ? docBody() : [
       delegateRow(i),
       h('div', { class: 'v' }, i.text),
-      i.kind === 'converged' && t && t.briefing ? row('briefing', `${t.briefing.text ? 'b reads it, with the advisor beside it' : t.briefing.line}`, t.briefing.text && !t.briefing.read ? 'hold' : 'dim') : '',
+      i.kind === 'converged' && t && t.briefing ? row('briefing', `${t.briefing.text ? 'b reads it, with the advisor beside it' : t.briefing.line}`, 'dim') : '',
       i.report ? consultRows(`report:R${i.report.id}`) : '',
       qn ? advisorHoldRow(t, 'beside your answer') : i.report ? advisorHoldRow(t, 'beside the report') : '',
       sep(),
@@ -3348,8 +3348,10 @@ function openDialog(item) {
   const hold = askKey ? advisorHoldBlock(item.task, askKey) : null;
   // The briefing goes first, full width, in a box that scrolls on its own; without one, a line beside the body says why.
   const briefingEl = h('div', { class: 'report', tabindex: '0', 'aria-label': `The briefing on ${item.task}` });
-  const briefingTop = h('div', { class: 'briefing-top' }, heading('your briefing'), briefingEl);
+  const briefingTop = h('div', { class: 'briefing-top' }, heading('your briefing, which Callboard posts as a comment on the PR it opens'), briefingEl);
   const noBriefing = h('div', { class: 'dim no-briefing' });
+  // Showing the briefing here is one read of it, as the briefing pane's is; a board refresh redraws the same one, which is not.
+  let counted = null;
   const drawBriefing = () => {
     // The task as the board has it now: a briefing written while the dialog is open shows when the board refreshes.
     const now = task(item.task);
@@ -3357,6 +3359,10 @@ function openDialog(item) {
     const has = !!(b && b.text);
     briefingTop.hidden = !has;
     noBriefing.hidden = has;
+    if (has && counted !== b.id) {
+      counted = b.id;
+      runAction('briefing', ['read', item.task, `B${b.id}`]);
+    }
     if (has) {
       briefingEl.replaceChildren(h('div', { class: 'detail' }, `round ${b.round} · commit ${shortSha(b.commit)}${b.questions ? ` · it asked the author ${plural(b.questions, 'question')}` : ''}`), MD.render(b.text));
       noBriefing.replaceChildren();

@@ -3286,7 +3286,7 @@ test("the PR-body dialog shows your briefing above the body; an edited body you 
   assert.equal(p.run("$('dialog').scrollTop"), 0);
   keydown(p, 'i', briefingBox);
   assert.equal(El.focused, areas(p)[0]);
-  assert.match(d.text, /your briefinground 2 · commit abcdef1234 · it asked the author 2 questionsWhy it exists/);
+  assert.match(d.text, /your briefing, which Callboard posts as a comment on the PR it opensround 2 · commit abcdef1234 · it asked the author 2 questionsWhy it exists/);
   // The briefing first, full width and on its own scroll; then the body, with the advisor's hold line and panel beside it.
   const top = d.all().find((e) => e.className === 'briefing-top')!;
   const cols = d.all().find((e) => e.className === 'beside')!;
@@ -3343,7 +3343,18 @@ test('a PR-body dialog without a briefing shows the body and the advisor beside 
   p.run(`applyBoard(${board(briefed())});`);
   assert.equal(top.hidden, false);
   assert.equal(none.hidden, true);
-  assert.match(top.text, /^your briefinground 2 · commit abcdef1234/);
+  assert.match(top.text, /^your briefing, which Callboard posts as a comment on the PR it opensround 2 · commit abcdef1234/);
+});
+
+test('the PR-body dialog records one read of the briefing it shows, as the briefing pane does', () => {
+  const p = loadPage({});
+  const tasks = [{ ...taskView('demo.1'), briefing: briefed() }, taskView('demo.2')];
+  const board = JSON.stringify({ ...QBOARD, tasks, advice: { consults: {}, checks: {} } });
+  p.run(`B = ${board}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  const reads = () => p.sent.filter((x: { cmd: string }) => x.cmd === 'briefing');
+  assert.deepEqual(reads(), [{ cmd: 'briefing', args: ['read', 'demo.1', 'B3'] }]);
+  p.run(`applyBoard(${board});`);
+  assert.equal(reads().length, 1, 'a board refresh redraws the same briefing, which is no new read');
 });
 
 test('with nothing found, the approval goes by itself: the dialog closes and says so', async () => {
