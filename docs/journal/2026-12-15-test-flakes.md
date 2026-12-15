@@ -121,19 +121,41 @@ test/cli-console.test.ts`, measured 2026-12-15):
   `- '... last 2026-12-15'`;
 - after: 14 of 14 pass, and 14 of 14 without the sweep.
 
+### A coverage test's removal racing its process (review round 2)
+
+The reviewer's recorded quick check on `167dab1` failed in
+`test/coverage.test.ts`, a file this branch had not changed: "a process
+whose coverage directory is gone stops recording" removed the coverage
+directory with `rmSync(dir, { recursive: true, maxRetries: 10 })` while
+the coverage preload in the test's process could still add its dump, and
+the removal threw `ENOTEMPTY` (log
+`.git/callboard-checks/167dab1ae002038dd7c284904332d6214c43ada0/1797332085181-3674750.log`).
+Retrying cannot win against a writer that keeps adding files.
+
+The test now renames the directory to a sibling (`coverage.gone`) in the
+same temp directory. The path is gone in one step, whatever is written
+to it, and the renamed directory goes with the test's temp directory
+after the process has exited. The reviewer suggested this.
+
+Forced (scratch copy of the test, with a second process writing files
+into the directory in a loop throughout the removal, measured
+2026-12-15): before, the test fails at the removal with `ENOTEMPTY:
+directory not empty, rmdir '.../coverage'`; after, 3 of 3 runs pass.
+
 ## Outcome
 
 Shipped on branch `test-flakes`, in PR #133. The three groups the task
 named (I154, I67, I126, and the ideas merged into them) needed no new
 change: each was fixed by an earlier PR, and each fix held under its
 forced condition above. The whole-suite midnight sweep found one more
-flake, in `test/cli-console.test.ts`, which this branch fixes. No file
-under `src/` changed.
+flake, in `test/cli-console.test.ts`, which this branch fixes. Review
+round 2 met a fourth, in `test/coverage.test.ts`, also fixed here. No
+file under `src/` changed.
 
 Verified at `ea7ff75`: the reviewer's `callboard check --task
 callboard.161 --quick` passed on a clean tree (the quick check with no
 end-to-end file, which is what the scope needs). codex-reviewer converged
-at round 1. The midnight sweep stays a scratch change; making it a
+at round 1; the coverage fix followed in round 2. The midnight sweep stays a scratch change; making it a
 standing option is a proposed idea, since two end-to-end tests compare
 Callboard's clock with real file and transcript times.
 
