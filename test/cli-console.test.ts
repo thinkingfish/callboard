@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WORKER_GATE } from '../src/consoleworker.ts';
-import { AUTHOR_STD, ROOT, advance, basicInitiative, consoleRequest, fakeGh, rows, setup, waitFor, type Env } from './helpers.ts';
+import { AUTHOR_STD, ROOT, advance, basicInitiative, clockNow, consoleRequest, fakeGh, frozenClock, rows, setup, waitFor, type Env } from './helpers.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -480,7 +480,11 @@ test("a delegate's question that names no task is answered from its workspace's 
   e.cb('ask', 'Which design?', '--as', 'claude-lead');
   e.cb('instruction', 'add', '--agent', 'claude-lead', '--kind', 'grant', '--topic', 'Merging', 'Merge once CI passes.', '--because', 'merge when green', '--on', '2026-12-04');
   e.cb('instruction', 'add', '--agent', 'hush-lead', '--kind', 'rule', '--topic', 'HUSH-TOPIC', 'HUSH-TEXT');
+  // The use is dated by Callboard's clock, frozen so that the date read
+  // here is the one it recorded, even in a run that crosses midnight (UTC).
+  frozenClock(t, e.dir);
   e.cb('instruction', 'use', 'G1', '--as', 'claude-lead');
+  const usedOn = new Date(clockNow(e)).toISOString().slice(0, 10);
   e.cb('worknote', 'add', 'Follow the nightly run', '--as', 'claude-lead');
   tick(e);
 
@@ -499,7 +503,7 @@ test("a delegate's question that names no task is answered from its workspace's 
   };
   assert.doesNotMatch(JSON.stringify(b), /HUSH-|hush-lead/);
   assert.deepEqual(b.standing.map((p) => [p.agent, p.client, p.instructions.map((i) => `${i.ref} ${i.kind} ${i.topic} "${i.source}" ${i.sourceOn}: ${i.uses}`), p.ended, p.openNotes, p.handoff]),
-    [['claude-lead', 'acme', [`G1 grant Merging "merge when green" 2026-12-04: used once, last ${new Date().toISOString().slice(0, 10)}`], 0, 1, 'callboard delegate handoff claude-lead']]);
+    [['claude-lead', 'acme', [`G1 grant Merging "merge when green" 2026-12-04: used once, last ${usedOn}`], 0, 1, 'callboard delegate handoff claude-lead']]);
   const item = b.attention.find((i) => i.key === 'decision:Q1')!;
   assert.equal(item.initiative, 'Delegate claude-lead of acme');
   assert.equal(item.question!.delegate, 'claude-lead');

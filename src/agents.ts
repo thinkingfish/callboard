@@ -2,7 +2,8 @@
 // view of the console (:agents) and `callboard agents`.
 //
 // Sources, and what is read from them. No prompt or response text is ever
-// kept: a line is parsed only for its counts, model, and effort.
+// kept: a line is parsed only for its counts, model, and effort, and a
+// failed Codex turn's error, which is the provider's text.
 // - Claude Code (and the fake harness, which writes Claude's shape): the
 //   session's transcript, which a hook named (transcript_path), under the
 //   session's profile. Each assistant message carries its usage; the tokens
@@ -11,7 +12,12 @@
 //   events carry the cumulative and the latest usage, the model's context
 //   window, and the account's rate limits; turn_context carries the model
 //   and the reasoning effort. An McpToolCall of a skills server is a skill
-//   the session invoked (skill_uses); only the server and tool are read.
+//   the session invoked (skill_uses); only the server and tool are read. A
+//   task_complete that carries an error is a turn its provider ended (a
+//   content restriction, a refused request), for which Codex runs no notify
+//   (observed with 0.177.4): it is kept as Callboard's turn-failed event,
+//   with the start of the provider's error message, so the session reads as
+//   idle on its turn.
 // - Claude Code's quota: the status line. Claude Code hands the status line
 //   command the account's rate limits (five_hour, seven_day: used percent and
 //   reset time), the context window's size, and the effort level. Callboard
@@ -37,7 +43,7 @@ import { spawnSync } from './spawn.ts';
 import { type DB, logEvent, tx } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import { callboardHome, inside } from './paths.ts';
-import { type Ctx, typedHold } from './engine.ts';
+import { type Ctx, TURN_FAILED, typedHold } from './engine.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { type HarnessName, findCodexRollout } from './adapters/harness.ts';
 import { type Background, type Procs, backgroundText, duration, idleBackground, lazyProcs } from './background.ts';
@@ -254,6 +260,34 @@ export function codexLine(u: Usage, line: string, onCall?: OnCall): void {
   }
 }
 
+/** A Codex turn its provider ended with an error: its rollout's task_complete names the turn and the error. */
+export interface FailedTurn {
+  turn: string;
+  at: string;
+  error: string;
+}
+
+/** The turn a rollout line says failed, or null. Only a task_complete line with an error is parsed. */
+export function codexFailedTurn(line: string): FailedTurn | null {
+  if (!line.includes('"task_complete"') || !line.includes('"error"')) return null;
+  let d: Record<string, unknown>;
+  try {
+    d = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const p = d['payload'] as Record<string, unknown> | undefined;
+  if (d['type'] !== 'event_msg' || p?.['type'] !== 'task_complete') return null;
+  const e = p['error'];
+  const message = e && typeof e === 'object' ? str((e as Record<string, unknown>)['message']) : str(e);
+  const turn = str(p['turn_id']);
+  const at = str(d['timestamp']);
+  if (!message || !turn || !at) return null;
+  // The provider's own words, on one line and short: they say why the turn ended.
+  const flat = message.replace(/\s+/g, ' ').trim();
+  return { turn, at, error: flat.length > 200 ? `${flat.slice(0, 199)}…` : flat };
+}
+
 /**
  * Reads the complete lines appended to a file since `offset`, a chunk at a
  * time, and returns the offset after the last complete line. A line still
@@ -418,6 +452,7 @@ function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void 
   const onCall = (x: CallRecord) => calls.push(x);
   // Codex's skills are MCP calls in the same rollout (Claude's reach Callboard through a hook).
   const skills: { skill: string; source: string; at: string | null }[] = [];
+  const failed: FailedTurn[] = [];
   // The session's own file says what in-harness work it waits on; a subagent's file does not.
   const work = main ? (u.work ??= newWorkState()) : null;
   const line = p.harness === 'codex'
@@ -426,6 +461,8 @@ function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void 
       const x = codexSkillCall(s);
       if (x) skills.push(x);
       if (work) codexWorkLine(work, s);
+      const f = main ? codexFailedTurn(s) : null;
+      if (f) failed.push(f);
     }
     : (s: string) => {
       claudeLine(u, s, onCall, main);
@@ -442,6 +479,11 @@ function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void 
       run(db, UPSERT_CALL, key, l.id, path, x.main ? 1 : 0, x.at ?? at, x.model, t.input, t.cacheRead, t.cacheWrite, t.cacheWrite1h, t.output, t.reasoning);
     }
     for (const x of skills) recordObservedSkill(db, p.id, l.id, x.skill, x.source, x.at ?? at);
+    // Once per turn: a file read again from the start finds the same ones.
+    for (const f of failed) {
+      run(db, "INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', ?, ?, ?)",
+        `${TURN_FAILED}-L${l.id}-${f.turn}`, f.at, l.id, p.id, TURN_FAILED, l.harness_session, JSON.stringify({ turn: f.turn, error: f.error }));
+    }
     // Read until it names a type: the meta file may follow the transcript's first line.
     if (!main && !one(db, 'SELECT 1 FROM usage_subagents WHERE path = ? AND agent_type IS NOT NULL', path)) {
       const m = subagentMeta(path);

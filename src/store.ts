@@ -101,6 +101,7 @@ export interface ParticipantRow {
   released_at: string | null;
   hold_since: string | null;
   worktree_created: number | null;
+  background_live_at: string | null;
 }
 
 export interface LaunchRow {

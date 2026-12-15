@@ -480,7 +480,7 @@ the other cases (`src/speakers.ts`).
   `callboard config set launch-timeout`. After that, the launch shows as
   unconfirmed. Callboard keeps reconciling it from the harness's records
   and confirms it if they turn up.
-- **Reproducing interruptions.** `CALLBOARD_CRASH_AT=after-launch|after-send`,
+- **Reproducing interruptions.** `CALLBOARD_CRASH_AT=after-launch|before-send|after-send`,
   optionally with `CALLBOARD_CRASH_ROLE`, makes Callboard exit with status
   70 at that point.
 

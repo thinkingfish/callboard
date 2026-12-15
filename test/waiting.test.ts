@@ -14,7 +14,7 @@ import { tick, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { nowMs } from '../src/clock.ts';
-import { attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts';
+import { attention, attentionText, idleTurns, quietTurns, statusText } from '../src/view.ts';
 import { unsignalledStop } from '../src/speakers.ts';
 import { backgroundText, idleBackground, lazyProcs, shorten } from '../src/background.ts';
 import { buildBoard } from '../src/board.ts';
@@ -184,6 +184,34 @@ test('a command that makes no progress for longer than idle-after no longer hold
   assert.deepEqual(waiting(w), []);
   assert.equal(listed(w).length, 1);
   assert.deepEqual(all(w.db, 'SELECT * FROM background_cpu'), [], 'the ended command is forgotten');
+});
+
+test('no stopped item in the moment its background work ends and it resumes; one once it stays quiet past stopped-after (I108)', (t) => {
+  const w = world(t);
+  const stoppedItems = () => attention(w.c).filter((i) => i.kind === 'stopped' && i.participant === 'demo.1.author');
+  // It waits on a check that makes progress, long past stopped-after.
+  let cpu = 100;
+  writeProc(w.proc, [harness, check(cpu)]);
+  watch(w);
+  for (let n = 0; n < 4; n++) {
+    minutes(w, 5);
+    cpu += 50;
+    writeProc(w.proc, [harness, check(cpu)]);
+    watch(w);
+  }
+  assert.deepEqual(stoppedItems(), []);
+  // The check ends: the harness is about to give the agent its result, and no hook has said so yet.
+  minutes(w, 0.1);
+  writeProc(w.proc, [harness]);
+  watch(w);
+  assert.equal(author(w.db).state, 'idle');
+  assert.deepEqual(stoppedItems(), [], 'it is about to act on the result');
+  // It never goes on: listed once stopped-after has passed since the work ended.
+  minutes(w, 2.1);
+  watch(w);
+  const [item, ...more] = stoppedItems();
+  assert.equal(more.length, 0);
+  assert.match(item!.text, /^codex-author stopped on its turn at /);
 });
 
 test('a command the watcher has not read yet counts as making progress', (t) => {

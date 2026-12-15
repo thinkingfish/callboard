@@ -1011,10 +1011,14 @@ const CLAUDE_STATE: Record<string, string> = {
 /**
  * The state one hook event puts a session in, or undefined when it says
  * nothing about it. delivered (a handoff) and said (callboard say) are
- * Callboard's own records of typing a prompt in.
+ * Callboard's own records of typing a prompt in; turn-failed its record of
+ * a turn that ended with no hook to say so.
  */
+export const TURN_FAILED = 'turn-failed';
 export function stateOfEvent(harness: string, event: string, payload: string): string | undefined {
   if (event === 'delivered' || event === 'said') return 'working';
+  // Callboard's record of a Codex turn its provider ended with an error, which runs no notify (src/agents.ts).
+  if (event === TURN_FAILED) return 'idle';
   if (harness === 'codex') return event === 'agent-turn-complete' ? 'idle' : event === 'approval-requested' ? 'permission' : undefined;
   if (event === 'Notification') {
     const t = (JSON.parse(payload) as { notification_type?: string }).notification_type;
@@ -1812,10 +1816,17 @@ export function setHold(c: Ctx, h: HandoffRow, why: string | null): void {
 }
 
 function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<string>): void {
-  const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id);
+  // Answers first: a prompt that waited on a session's question is made in the pass that takes in the answer, before the answer's handoff is.
+  const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY kind = 'answer' DESC, id", task.id);
   const openQ = q.openQuestions(c.db, task.id);
   // A task being parked or parked: what its sessions would get waits for the resume. The park's own requests are its pass's to send.
   const parked = deferring(task);
+  // Each session's answer that did not go in this pass: every other prompt for that session waits behind it.
+  // So does one whose send was interrupted (reconcileSending), until evidence or the developer settles it: it may never have arrived.
+  const unsent = new Map<string, HandoffRow>();
+  for (const a of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND kind = 'answer' AND status IN ('sending', 'uncertain') ORDER BY id", task.id)) {
+    if (!unsent.has(a.to_participant)) unsent.set(a.to_participant, a);
+  }
   for (const h of pending) {
     // A park's own requests are its pass's to send; a message's, sendMessageHandoffs'.
     if (h.kind === PARK_NOTE || P.MESSAGE_KINDS.has(h.kind)) continue;
@@ -1837,7 +1848,12 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
       setHold(c, h, DEFERRED);
       continue;
     }
-    sendHandoff(c, task, h);
+    const answer = unsent.get(h.to_participant);
+    if (answer && h.kind !== 'answer') {
+      setHold(c, h, `waiting: the answer to ${answer.trigger_key.slice('answer:'.length)} (H${answer.id}) goes first`);
+      continue;
+    }
+    if (!sendHandoff(c, task, h) && h.kind === 'answer' && !unsent.has(h.to_participant)) unsent.set(h.to_participant, h);
   }
 }
 
@@ -1861,6 +1877,7 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   const sendingAt = now();
   // The claim: only a handoff still pending is sent. One cancelled since it was read (a park called off) stays cancelled.
   if (!run(c.db, "UPDATE handoffs SET status = 'sending', sending_at = ?, prefs = ?, launch_id = ? WHERE id = ? AND status = 'pending'", sendingAt, prefs, into.id, h.id).changes) return false;
+  crashPoint('before-send', target.role);
   const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
   const sentAt = now();
   crashPoint('after-send', target.role);

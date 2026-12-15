@@ -9,6 +9,11 @@
 // Usage: node test/lock-holder.ts hold <lock> <what>
 //   takes the lock for what, as any command does, says "ready", and keeps
 //   it until it is killed.
+// Usage: node test/lock-holder.ts db <path>
+//   holds Callboard's database at path as a connection does while it
+//   checkpoints at its close: the file's exclusive lock, which keeps any
+//   other connection from even reading it. Says "ready", and keeps it until
+//   it is killed.
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -22,6 +27,13 @@ if (mode === 'crash') {
   process.kill(process.pid, 'SIGKILL');
 } else if (mode === 'hold') {
   if ('heldBy' in acquire(marker, violations)) process.exit(3);
+  process.stdout.write('ready\n');
+  setInterval(() => {}, 60_000);
+} else if (mode === 'db') {
+  const db = new DatabaseSync(marker, { timeout: 0 });
+  db.exec('PRAGMA locking_mode = EXCLUSIVE');
+  db.exec('BEGIN EXCLUSIVE');
+  db.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('lock-holder', 'held')");
   process.stdout.write('ready\n');
   setInterval(() => {}, 60_000);
 } else if (mode === 'kernel') {

@@ -13,7 +13,8 @@
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, all, one, q, run } from './store.ts';
-import { type Ctx, eventState, ownThread, ownThreadOf, signalSince, stateOfEvent, typedHold } from './engine.ts';
+import { type Ctx, eventState, ownThread, ownThreadOf, signalSince, stateOfEvent, taskSnapshot, TURN_FAILED, typedHold } from './engine.ts';
+import { isTurn } from './core/predict.ts';
 import { readSpool } from './spool.ts';
 import { composerDraft } from './adapters/tmux.ts';
 import { extractNonces } from './adapters/harness.ts';
@@ -130,7 +131,34 @@ function owesSignal(db: DB, p: ParticipantRow, s: Speaker): boolean {
   const h = one<HandoffRow>(db, 'SELECT * FROM handoffs WHERE id = ?', s.id);
   if (!h || NOTHING_OWED.has(h.kind)) return false;
   const qid = h.kind === 'answer' ? /^answer:Q(\d+)$/.exec(h.trigger_key)?.[1] : undefined;
-  return !(qid && one(db, "SELECT 1 FROM questions WHERE id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", Number(qid)));
+  if (!qid) return true;
+  const qn = one<{ created_at: string; kind: string | null; approved_doc: number | null }>(db, 'SELECT created_at, kind, approved_doc FROM questions WHERE id = ?', Number(qid));
+  if (!qn) return true;
+  // A PR body's answer: approved, Callboard publishes it; commented, the author asks again, however many revisions came between.
+  if (qn.kind === 'pr-body') return qn.approved_doc === null;
+  // An answer that arrives after the session already moved on, with work it sent since asking, finds nothing left to do.
+  return !workSince(db, p, qn.created_at);
+}
+
+/**
+ * Work the participant sent after `after`: a review round, a submission, or
+ * a report. Not a question: one asked later moves nothing forward. A round
+ * counts by when it was written, not when Callboard read it, which can be
+ * after a question asked meanwhile. Its stamp has whole seconds, so one in
+ * the same second as `after` does not count; with no stamp that parses,
+ * when Callboard read it stands in.
+ */
+function workSince(db: DB, p: ParticipantRow, after: string): string | null {
+  const afterMs = Date.parse(after);
+  for (const r of all<{ n: number; written: string | null; seen_at: string }>(db, 'SELECT n, written, seen_at FROM rounds WHERE task_id = ? AND agent = ? ORDER BY n', p.task_id, p.agent_name)) {
+    const written = r.written ? Date.parse(r.written) : NaN;
+    if (Number.isFinite(written) ? written >= Math.floor(afterMs / 1000) * 1000 + 1000 : r.seen_at > after) return `round ${r.n}`;
+  }
+  const found = one<{ what: string }>(db, `
+    SELECT 'submission S' || id AS what, created_at AS at FROM submissions WHERE by_participant = ?1 AND created_at > ?2
+    UNION ALL SELECT 'report R' || id, at FROM reports WHERE by_participant = ?1 AND at > ?2
+    ORDER BY at LIMIT 1`, p.id, after);
+  return found?.what ?? null;
 }
 
 /**
@@ -168,17 +196,26 @@ export interface Stop {
   last: Prompt;
   /** The Callboard prompt that asked for the signal not sent yet. */
   owed: Prompt;
-  /** When the session went idle after the last prompt. */
+  /**
+   * When it stopped with nothing in flight: when it went idle after the last
+   * prompt, or, when background work it waited on ended later, when the
+   * watcher last saw that work making progress.
+   */
   at: string;
+  /** Its provider ended the turn with this error (a Codex turn that ran no notify). */
+  error?: string;
 }
 
 /**
  * A launched session that stopped on its turn without a signal: idle after
  * the last prompt, which Callboard or a delegate gave it, with no signal
- * since the Callboard prompt that asked for one. Not while background work
- * it waits on runs (a command, or a subagent or task in its harness that
- * still makes progress), and not when the developer typed into it last, or holds
- * it: the developer is there.
+ * since the Callboard prompt that asked for one. Only on its own turn, or
+ * when nobody holds the turn: not while another session of the task does.
+ * Not while background work it waits on runs (a command, or a subagent or
+ * task in its harness that still makes progress), and not when the
+ * developer typed into it last, or holds it: the developer is there. A
+ * Codex turn its provider ended with an error is a stop too, though Codex
+ * runs no notify for it: the watcher reads it from the rollout.
  */
 export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): Stop | null {
   if (p.status !== 'running' || !p.adapter_ref || p.state !== 'idle') return null;
@@ -192,6 +229,7 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const owed = prompts.find((x) => x.speaker.who === 'callboard' && !isMessagePrompt(c.db, x.speaker));
   if (!owed || !owesSignal(c.db, p, owed.speaker)) return null;
   if (signalled(c.db, p, promptStart(c.db, p, launch, owed))) return null;
+  if (othersTurn(c, p)) return null;
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return null;
   // When it went idle: the first event after the last prompt that says so (Claude's later idle_prompt notification does not move it).
@@ -202,7 +240,27 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   // Waiting on its own background work: not stopped, unless that work has made no progress past idle-after.
   const bg = idleBackground(procs, p);
   if (bg && !bg.stale) return null;
-  return { last, owed, at: stop.at };
+  // Work that just ended: the harness is about to give the agent its result, so the wait counts from then.
+  const at = p.background_live_at && p.background_live_at > stop.at ? p.background_live_at : stop.at;
+  const error = stop.event === TURN_FAILED ? (JSON.parse(stop.payload) as { error?: string }).error : undefined;
+  return { last, owed, at, ...(error ? { error } : {}) };
+}
+
+/**
+ * Another session of the task holds the turn: one idle meanwhile waits on
+ * it, as a resumed author does on the reviewer's turn, whatever prompt it
+ * ended its turn on. With no turn holder (converged, or held for the
+ * developer), the session's own prompt decides.
+ */
+function othersTurn(c: Ctx, p: ParticipantRow): boolean {
+  const task = q.task(c.db, p.task_id);
+  if (!task) return false;
+  try {
+    const pr = taskSnapshot(c, task).prediction;
+    return isTurn(pr) && !!pr.target && pr.target.participantId !== p.id;
+  } catch {
+    return false; // An unreadable thread hides nothing.
+  }
 }
 
 /** Whether a Callboard prompt is a message between tasks or its outcome (MESSAGE_KINDS), which owes no signal. */

@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, tempDir, WAIT_BUDGET_MS, waitFor } from './helpers.ts';
@@ -219,9 +219,10 @@ test('a process whose coverage directory is gone stops recording, and exits once
   const gate = join(dir, '..', 'go');
   const p = await started(t, dir, 'test/e2e-a.test.ts', '/h/one', ['after', gate]);
   const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
-  // The preload may be writing its dump in it: a file it adds as the removal empties the directory fails the removal
-  // (ENOTEMPTY), likelier on a busy machine, so it retries.
-  rmSync(dir, { recursive: true, maxRetries: 10 });
+  // The preload may be writing its dump in it: a file it adds while a removal empties the directory fails the removal
+  // (ENOTEMPTY), however often it retries on a busy machine. A rename takes the path away at once, whatever is
+  // written; the directory goes with the test's temp directory, once the process has exited.
+  renameSync(dir, join(dir, '..', 'coverage.gone'));
   writeFileSync(gate, '');
   // It used to schedule its write again after each one that failed, so it never ran out of work and never exited.
   let timer: NodeJS.Timeout | undefined;
