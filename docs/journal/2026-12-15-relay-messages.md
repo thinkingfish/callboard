@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-15
 updated: 2026-12-15
-prs: []
+prs: [137]
+beta_skills: [pr-guide]
 ---
 
 # Let an agent send a message to another task's session, through the developer
@@ -464,4 +465,60 @@ named. All four pass on the fix.
 
 ## Outcome
 
+Shipped: the branch `relay` merges it, in PR #137. The plan converged at
+review round 3 (ba8a109). The implementation converged at round 6
+(c95e977), after round 4's four findings, each fixed with a test that
+failed first (see Evidence). `callboard check --task callboard.153` passed
+on a clean tree of c95e977 (24m 46s).
+
+Against the decision criteria:
+
+1. Met. `callboard message send --task T --to <task>.<role>`, inline or
+   `--file`, records sender, target, and text in `messages`
+   (test/cli-message.test.ts, the first test).
+2. Met. Another workspace's session reads as no session. Its own task,
+   another `--task`, and the developer's shell are refused. A lane's or
+   the spool's entry naming another workspace is rejected at ingest
+   (the second test).
+3. Met. `[message]` under "Questions for you" with the whole text. The
+   console's dialog delivers, edited or not, or declines with a reason
+   (test/console-page.test.ts, test/cli-console.test.ts).
+4. Met. Delivery is a handoff of kind `message` through `sendHandoff`,
+   behind `deliverable()`'s checks, with delivery on or off. The prompt
+   names the sender's agent, role, and task (test/message.test.ts,
+   test/e2e-message.test.ts).
+5. Met. A `message-outcome` handoff tells the sender whether the message
+   was delivered, declined (with the reason), or not delivered. A decline
+   and its outcome are one transaction.
+6. Met. Both refusal paths of an agent's `say` name `message send`.
+7. Met. Every briefing has `MESSAGE_LINE`, and `AGENTS.md`'s "Signals to
+   Callboard" has the command.
+8. Met. Nothing is delivered without `deliver`. `decided_by` records who
+   approved each one.
+
 ## Deferred or Reopen Items
+
+- Approval by a delegate, and delivery without approval: out of scope.
+  `decided_by` leaves room for the first.
+- A discarded sender task: not handled, because no session that never
+  started can send a message (`message send` needs the launch's
+  `CALLBOARD_PARTICIPANT`). If it happens, `tellSender` logs instead of
+  failing.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: "Report validation at its actual strength" led the
+  body to state the limit that no test drives a real Claude or Codex
+  session, beside the passing full check.
+
+## Appendix: Skills Invoked
+
+The record is incomplete: this session's context was compacted during
+the implementation.
+
+- `superpowers:test-driven-development`: each test failed before its
+  fix.
+- `pr-guide` (beta): PR #137's body.
+- `engineering-journal`: this entry's close.
