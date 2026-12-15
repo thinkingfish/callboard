@@ -11,7 +11,13 @@
 // ready, looks for the gate every 50 ms, and once it is there says
 // "working" and works until go exists, then runs late(), says "done" from
 // the next turn of the event loop, and waits, idle, to be signalled.
+//
+// Whatever file it waits for, it exits with status 3 once that file's
+// directory is gone: its test's temp directory was removed, so nobody will
+// make the file, and a fixture left waiting would hold its test file's
+// process open forever (seen 2026-12-08).
 import { existsSync } from 'node:fs';
+import { dirname } from 'node:path';
 
 function used(): number {
   return 1;
@@ -27,6 +33,12 @@ function onStep(): number {
 }
 used();
 const mode = process.argv[2];
+/** Whether the file is there; exits, status 3, once its directory is gone. */
+function there(file: string): boolean {
+  if (existsSync(file)) return true;
+  if (!existsSync(dirname(file))) process.exit(3);
+  return false;
+}
 if (mode === 'idle' || mode === 'busy') {
   // Keeps the process alive without a callback in the test's time.
   setInterval(() => {}, 1e9);
@@ -38,7 +50,7 @@ if (mode === 'idle' || mode === 'busy') {
 if (mode === 'late') {
   process.stdout.write('ready\n');
   setInterval(() => {
-    if (!existsSync(process.argv[3]!)) return;
+    if (!there(process.argv[3]!)) return;
     process.stdout.write('working\n');
     for (;;) used();
   }, 50);
@@ -48,7 +60,7 @@ if (mode === 'after') {
   const step = process.argv[4];
   let stepped = false;
   const look = () => {
-    if (existsSync(process.argv[3]!)) return void late();
+    if (there(process.argv[3]!)) return void late();
     if (step && !stepped && existsSync(step)) {
       stepped = true;
       onStep();
@@ -63,10 +75,10 @@ if (mode === 'hold') {
   setInterval(() => {}, 1e9);
   process.stdout.write('ready\n');
   const look = setInterval(() => {
-    if (!existsSync(process.argv[3]!)) return;
+    if (!there(process.argv[3]!)) return;
     clearInterval(look);
     process.stdout.write('working\n');
-    while (!existsSync(process.argv[4]!)) used();
+    while (!there(process.argv[4]!)) used();
     late();
     // A timer due in the next turn, after the write this work schedules (an immediate).
     setTimeout(() => process.stdout.write('done\n'), 0);
