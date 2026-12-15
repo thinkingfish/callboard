@@ -122,11 +122,11 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.match(prBody(e, task)!.prompt, /\n> Lead with the retry budget for demo\.1; name the three-try limit\.\n/);
 
   // The briefing is the developer's: attention says it is ready, show records the first read, and no session may read it.
-  assert.match(e.cb('attention'), /Briefing ready; it asked the author 1 question: callboard briefing show demo\.1\./);
+  assert.match(e.cb('attention'), /Briefing ready; it asked the author 1 question; Callboard posts it on the PR when it opens it: callboard briefing show demo\.1\./);
   const agent = { CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task, CALLBOARD_LAUNCH: '1' };
   assert.match(e.cbRaw(agent, 'briefing', 'show', task).out, /briefing show: this is the developer's action/);
   const shown = e.cb('briefing', 'show', task);
-  assert.match(shown, new RegExp('^Briefing on demo\\.1 Task of demo, round 1 \\(commit [0-9a-f]{10}\\), written .* by fake-advisor\\.\n' +
+  assert.match(shown, new RegExp('^Briefing on demo\\.1 Task of demo, round 1 \\(commit [0-9a-f]{10}\\), written .* by fake-advisor; Callboard posts it on the PR when it opens it\\.\n' +
     'Depth: short \\(your default is normal\\), chosen by the advisor from what you already know of this change\\. For more: callboard advisor consult briefing:demo\\.1 "<question>"\n' +
     'It asked the author 1 question \\(Judgment calls: 1\\)\\.\n' +
     'For the docs: when the task closes, the advisor\'s note is proposed to you as an idea labeled docs: "Explain retry budgets to operators"\\.\n\n## Why it exists\nThe developer asked for demo\\.1'));
