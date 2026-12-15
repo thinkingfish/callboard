@@ -220,8 +220,8 @@ export function readPoll(json: string, viewer: string | null): Polled {
  * with gh, and kept with the PR (prs.ci_json), so a poll reads only the jobs
  * that finished since; a running job is read once it finishes. Once every
  * job the head's checks show of the latest run finished, gh is asked
- * whether the run ended, and once it has, for the jobs of its latest
- * attempt (runToRead, withEndedRun), which may name a job the checks left
+ * whether the run ended, and once it has, for its jobs, of every attempt
+ * (runToRead, readEndedRun, withEndedRun), which may name a job the checks left
  * out; those are kept while the head's checks show their run. A read gh
  * refuses, or a run not ended yet, is left unread, and tried again on the
  * next poll (pollOne reads again while one is unread).
@@ -250,12 +250,12 @@ export function ciOf(repo: string, jobs: ActionsJob[], known: CiJob[]): CiJob[] 
   });
 }
 
-/** The run, if it ended, with every job of its latest attempt (readEndedRun); null while it has not, or gh will not say. */
+/** The run, if it ended, with the jobs that count for it, of every attempt (readEndedRun); null while it has not, or gh will not say. */
 function endedRun(repo: string, run: string): EndedRun | null {
   try {
     const r = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run}`])) as unknown;
     if (!runEndedIn(r)) return null;
-    return readEndedRun(r, JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run}/jobs?filter=latest&per_page=100`, '--paginate', '--slurp'])) as unknown);
+    return readEndedRun(r, JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run}/jobs?filter=all&per_page=100`, '--paginate', '--slurp'])) as unknown);
   } catch {
     return null;
   }

@@ -35,7 +35,7 @@ function mainMoves(e: Env): string {
 }
 const annotationReads = (gh: FakeGh) => gh.calls().filter((c) => /^api repos\/acme\/demo\/check-runs\/\d+\/annotations$/.test(c));
 const runReads = (gh: FakeGh) => gh.calls().filter((c) => /^api repos\/acme\/demo\/actions\/runs\/\d+$/.test(c));
-const jobListReads = (gh: FakeGh) => gh.calls().filter((c) => /^api repos\/acme\/demo\/actions\/runs\/\d+\/jobs\?filter=latest&per_page=100 --paginate --slurp$/.test(c));
+const jobListReads = (gh: FakeGh) => gh.calls().filter((c) => /^api repos\/acme\/demo\/actions\/runs\/\d+\/jobs\?filter=all&per_page=100 --paginate --slurp$/.test(c));
 
 test('status shows CI\'s run on the polled head beside the recorded check, and CI stands in for the check before merging only on the head and base as polled', (t) => {
   const e = setup(t);
@@ -78,6 +78,20 @@ test('a job of an ended run that the head\'s checks left out is read from the ru
   // Polled again with nothing changed, the left-out job is still the run's.
   e.cb('tick');
   assert.match(checkLine(e), /\(run 9031: build passed in 3m 00s, deploy check passed in 2m 00s\), so it stands in/);
+});
+
+test('a run run again in part counts each job no later attempt ran again: its notice still decides', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  // Attempt 1's end-to-end failed and attempt 2 ran it alone; unit and CLI, which attempt 2 did not run, wrote no notice.
+  const jobs = (a: number, notice?: false) => [{ id: a, name: 'unit and CLI', result: 'passed' as const, minutes: 5, ...(notice === false ? { notice } : {}) }, { id: a + 1, name: 'end-to-end', result: 'failed' as const, minutes: 9 }, { id: a + 2, name: 'end-to-end', result: 'passed' as const, minutes: 9, attempt: 2 }];
+  gh.pr(4, { head, base: main, ci: { run: 9033, checked: { head, base: main }, conclusion: 'success', jobs: jobs(191, false) } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9033: unit and CLI passed in 5m 00s, end-to-end passed in 9m 00s), but unit and CLI names no commits it checked, so it does not stand in for the check before merging.`), checkLine(e));
+  gh.pr(4, { head, base: main, ci: { run: 9034, checked: { head, base: main }, conclusion: 'success', jobs: jobs(201) } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9034: unit and CLI passed in 5m 00s, end-to-end passed in 9m 00s), so it stands in for the check before merging if both still hold when you merge: ` +
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName main, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${main}.`), checkLine(e));
 });
 
 test('a run that ended in failure does not stand in, though every job the head\'s checks show passed', (t) => {

@@ -19,7 +19,8 @@
 // run as far as they have got: a job that waits on another (needs:) may not
 // be among them until it is queued, and two jobs may share a name. So the
 // run stands in only once it ended in success, and on the jobs gh lists for
-// its latest attempt then, each by its id (readEndedRun, withEndedRun).
+// it then, each by its id: those of its latest attempt, and of an earlier
+// attempt each job no later attempt ran again (readEndedRun, withEndedRun).
 import { confirmPr, duration, tipCommand } from './check.ts';
 
 /** The title of the notice a CI check's job writes, naming what it checked. */
@@ -58,18 +59,28 @@ export interface Checked {
  * A job with what its notice says it checked: the commits, null for a
  * finished job that wrote none, or absent while it is unread (running, or gh
  * would not give its annotations); and runConclusion, its run's conclusion
- * (success, failure, ...), on each job gh listed for the run's latest
- * attempt once the run ended (withEndedRun), absent on any other job.
+ * (success, failure, ...), on each job that counts for the run as gh listed
+ * its jobs once it ended (withEndedRun), absent on any other job, with
+ * runAmbiguous where which jobs count is unclear (EndedRun).
  */
 export interface CiJob extends ActionsJob {
   checked?: Checked | null;
   runConclusion?: string;
+  runAmbiguous?: string;
 }
 
-/** A run that ended: its conclusion, and every job of its latest attempt, as gh lists them. */
+/**
+ * A run that ended: its conclusion, and the jobs that count for it, as gh
+ * lists them: each job of its latest attempt, and each of an earlier attempt
+ * that no later attempt ran again, which a later job of the same name does.
+ * Where the latest attempt to run a name ran fewer jobs of it than an
+ * earlier attempt had, which of them it ran again is unclear: ambiguous
+ * names it, and the run does not stand in.
+ */
 export interface EndedRun {
   conclusion: string;
   jobs: ActionsJob[];
+  ambiguous?: string;
 }
 
 const NOTICE = /^head ([0-9a-f]{40}|[0-9a-f]{64}) merged with base ([0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -81,13 +92,13 @@ export function isCiJob(j: Pick<ActionsJob, 'workflow'>): boolean {
 
 /**
  * The latest run of the CI check among jobs, and its jobs: once it ended,
- * the jobs gh listed for its latest attempt (ended), each by its id; until
+ * the jobs that count for it as gh listed them (EndedRun), each by its id; until
  * then, what the head's checks show of it, each name by its latest attempt
  * (a job run again in the same run is a new check run), which never stands
  * in. A job of the run newer than every one gh listed is of an attempt
  * started since it ended, which is running again.
  */
-function latestRun(jobs: CiJob[]): { run: string; inRun: CiJob[]; ended: string | null } | null {
+function latestRun(jobs: CiJob[]): { run: string; inRun: CiJob[]; ended: string | null; ambiguous?: string } | null {
   const ci = jobs.filter(isCiJob);
   if (!ci.length) return null;
   // The latest run, whether or not its jobs have finished: run ids grow, and a run started again later (a new pull_request event on the same head) has a larger one.
@@ -95,7 +106,7 @@ function latestRun(jobs: CiJob[]): { run: string; inRun: CiJob[]; ended: string 
   const ofRun = ci.filter((x) => x.run === run);
   const listed = ofRun.filter((j) => j.runConclusion !== undefined);
   const newest = Math.max(...listed.map((j) => Number(j.id)));
-  if (listed.length && !ofRun.some((j) => j.runConclusion === undefined && Number(j.id) > newest)) return { run, inRun: listed, ended: listed[0]!.runConclusion! };
+  if (listed.length && !ofRun.some((j) => j.runConclusion === undefined && Number(j.id) > newest)) return { run, inRun: listed, ended: listed[0]!.runConclusion!, ...(listed[0]!.runAmbiguous !== undefined ? { ambiguous: listed[0]!.runAmbiguous } : {}) };
   const latest = new Map<string, CiJob>();
   for (const j of ofRun) {
     const had = latest.get(j.name);
@@ -126,44 +137,64 @@ const FAILED = ['failure', 'timed_out', 'startup_failure'];
 
 /**
  * The run that ended, from gh's answer for it (gh api
- * repos/<o>/<r>/actions/runs/<run>) and the pages of its jobs (.../jobs?filter=latest,
- * with --paginate --slurp): null unless it ended, and every job listed is of
- * its latest attempt and finished, so the list is all of that attempt.
+ * repos/<o>/<r>/actions/runs/<run>) and the pages of all its jobs, of every
+ * attempt (.../jobs?filter=all, with --paginate --slurp): null unless it
+ * ended, the pages hold as many jobs as each says it has (total_count), and
+ * every job is finished and of an attempt up to the run's, which at least
+ * one job is of: else the list is not all of the run, and is read again.
  */
 export function readEndedRun(run: unknown, pages: unknown): EndedRun | null {
   const r = run as Record<string, unknown> | null;
-  if (!runEndedIn(r) || typeof r!['conclusion'] !== 'string') return null;
-  const listed = (Array.isArray(pages) ? pages : [pages]).flatMap((p) => (p as Record<string, unknown> | null)?.['jobs'] ?? []);
-  if (!Array.isArray(listed) || !listed.length) return null;
-  const jobs: ActionsJob[] = [];
+  if (!runEndedIn(r) || typeof r!['conclusion'] !== 'string' || typeof r!['run_attempt'] !== 'number') return null;
+  const attempt = r!['run_attempt'] as number;
+  const list = (Array.isArray(pages) ? pages : [pages]) as (Record<string, unknown> | null)[];
+  const totals = new Set(list.map((p) => p?.['total_count']));
+  const listed = list.flatMap((p) => (Array.isArray(p?.['jobs']) ? (p!['jobs'] as Record<string, unknown>[]) : [null]));
+  const ids = new Set(listed.map((j) => String(j?.['id'])));
+  if (!listed.length || listed.includes(null) || totals.size !== 1 || ids.size !== listed.length || [...totals][0] !== ids.size) return null;
+  const all: (ActionsJob & { attempt: number })[] = [];
   for (const j of listed as Record<string, unknown>[]) {
-    if (j?.['status'] !== 'completed' || j['run_attempt'] !== r!['run_attempt'] || String(j['run_id']) !== String(r!['id'])) return null;
+    const at = j['run_attempt'];
+    if (j['status'] !== 'completed' || typeof at !== 'number' || at > attempt || String(j['run_id']) !== String(r!['id'])) return null;
     const conclusion = String(j['conclusion'] ?? 'no result').toLowerCase();
-    jobs.push({
+    all.push({
       id: String(j['id']), run: String(j['run_id']), name: String(j['name']), workflow: (j['workflow_name'] as string | null) || CI_WORKFLOW,
       result: conclusion === 'success' ? 'passed' : FAILED.includes(conclusion) ? 'failed' : conclusion,
       startedAt: (j['started_at'] as string | null) || null, completedAt: (j['completed_at'] as string | null) || null,
+      attempt: at,
     });
   }
-  return { conclusion: String(r!['conclusion']), jobs };
+  if (!all.some((j) => j.attempt === attempt)) return null;
+  // A job counts unless a later attempt ran its name again.
+  const kept = all.filter((j) => !all.some((k) => k.name === j.name && k.attempt > j.attempt));
+  // A name whose latest attempt ran fewer jobs of it than an earlier attempt had: which of those it ran again is unclear.
+  const ambiguous = all.map((j) => j.name).find((n) => {
+    const of = all.filter((j) => j.name === n);
+    const last = Math.max(...of.map((j) => j.attempt));
+    const inAttempt = (a: number) => of.filter((j) => j.attempt === a).length;
+    return of.some((j) => inAttempt(j.attempt) > inAttempt(last));
+  });
+  return { conclusion: String(r!['conclusion']), jobs: kept.map(({ attempt: _, ...j }) => j), ...(ambiguous !== undefined ? { ambiguous } : {}) };
 }
 
 /**
- * The jobs with what gh listed for an ended run: each job it listed is the
- * run's, with what was read of its notice before, and the run's conclusion;
- * a job of the run it did not list (an earlier attempt) is not; a job it
- * listed that the head's checks left out is added, its notice unread.
+ * The jobs with what gh listed for an ended run: each job that counts for it
+ * (EndedRun) is the run's, with what was read of its notice before, and the
+ * run's conclusion; a job of the run that does not count (one a later
+ * attempt ran again) is not; a job that counts that the head's checks left
+ * out is added, its notice unread.
  */
 export function withEndedRun(jobs: CiJob[], run: string, ended: EndedRun): CiJob[] {
   const listed = new Map(ended.jobs.map((j) => [j.id, j]));
+  const mark = { runConclusion: ended.conclusion, ...(ended.ambiguous !== undefined ? { runAmbiguous: ended.ambiguous } : {}) };
   const out = jobs.map((j): CiJob => {
     if (j.run !== run) return j;
     const l = listed.get(j.id);
-    const { runConclusion: _, ...rest } = j;
-    return l ? { ...rest, ...l, runConclusion: ended.conclusion } : rest;
+    const { runConclusion: _, runAmbiguous: __, ...rest } = j;
+    return l ? { ...rest, ...l, ...mark } : rest;
   });
   const have = new Set(jobs.map((j) => j.id));
-  for (const l of ended.jobs) if (!have.has(l.id)) out.push({ ...l, runConclusion: ended.conclusion });
+  for (const l of ended.jobs) if (!have.has(l.id)) out.push({ ...l, ...mark });
   return out;
 }
 
@@ -193,7 +224,7 @@ export interface CiTarget {
  * The CI part of a PR's Check line: the latest run of the CI check on the
  * polled head, how each of its jobs ended and how long each took, and
  * whether its pass stands in for the check before merging: only when the
- * run ended in success and every job gh listed for its latest attempt then
+ * run ended in success and every job that counts for it as gh listed them
  * passed, and each names the polled head merged into the polled base, and
  * only if both still hold when the lead merges.
  * Null when no job on the head is the CI check's (a repository without the
@@ -202,7 +233,7 @@ export interface CiTarget {
 export function ciSentence(jobs: CiJob[], t: CiTarget): string | null {
   const r = latestRun(jobs);
   if (!r) return null;
-  const { run, inRun, ended } = r;
+  const { run, inRun, ended, ambiguous } = r;
   const each = inRun.map((j) => `${j.name} ${j.result}${j.startedAt && j.completedAt ? ` in ${duration(Date.parse(j.completedAt) - Date.parse(j.startedAt))}` : ''}`).join(', ');
   const what = `run ${run}: ${each}`;
   const named = inRun.filter((j) => j.checked);
@@ -210,6 +241,10 @@ export function ciSentence(jobs: CiJob[], t: CiTarget): string | null {
   const differ = named.find((j) => j.checked!.head !== checked!.head || j.checked!.base !== checked!.base);
   if (differ) return `CI: the jobs of run ${run} say they checked different commits (${differ.name}: ${differ.checked!.head.slice(0, 12)} merged with ${differ.checked!.base.slice(0, 12)}), so CI does not stand in for the check before merging.`;
   const on = checked ? `${checked.head === t.head ? 'it' : checked.head.slice(0, 12)} merged with ${t.baseRef} at ${checked.base.slice(0, 12)}` : 'this head';
+  if (ambiguous !== undefined) {
+    return `CI's run ${run} on ${on} was run again in part, and more than one of its jobs is named ${ambiguous}, so which earlier job each later one replaced is unclear (${what}), ` +
+      'and it does not stand in for the check before merging.';
+  }
   if (inRun.some((j) => j.result === 'failed')) return `CI failed on ${on} (${what}); gh run view ${run} --log-failed shows why.`;
   if (inRun.some((j) => j.result === 'running')) return `CI is running on ${on} (${what})${checked ? '' : '; what it checks is read once a job finishes'}.`;
   if (inRun.some((j) => j.result !== 'passed')) return `CI did not pass on ${on} (${what}), so it does not stand in for the check before merging.`;
@@ -229,4 +264,3 @@ export function ciSentence(jobs: CiJob[], t: CiTarget): string | null {
   return `CI passed on ${on} (${what}), so it stands in for the check before merging if both still hold when you merge: ` +
     `${confirmPr(t.number, t.head, t.baseRef)}, and ${tipCommand(t.repo, t.baseRef)} must show ${t.base}.`;
 }
-

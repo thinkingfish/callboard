@@ -41,7 +41,7 @@
 // gh api repos/<o>/<r>/actions/runs/<id> answers run-<id>.json, its id, attempt,
 // status (completed or in_progress), and conclusion, or 404 when there is none;
 // gh api repos/<o>/<r>/actions/runs/<id>/jobs?... --paginate --slurp answers
-// its jobs, as one page.
+// all its jobs, of every attempt, as one page.
 // gh api graphql -f query=... -f owner=<o> -f name=<r> -F number=<n> answers the
 // pull request's comment and review authors with their type and time, from
 // pr-<n>.json, in the window the query asks (comments(first: n) or (last: n));

@@ -77,14 +77,37 @@ reproduced against that commit:
 
 Now, once every job the head's checks show of the latest run has finished,
 the poll asks `gh api repos/<o>/<r>/actions/runs/<run>` whether the run
-ended. Once it has, the poll reads the jobs of the run's latest attempt
-(`.../jobs?filter=latest&per_page=100 --paginate --slurp`). `readEndedRun`
-accepts the list only when every job is of the run's attempt and finished;
-otherwise an attempt started in between, and the read is tried again.
-`withEndedRun` then makes those jobs, each by its id, the run's jobs.
-Each carries the run's conclusion (`runConclusion` in `prs.ci_json`):
+ended. Once it has, the poll reads all its jobs, of every attempt
+(`.../jobs?filter=all&per_page=100 --paginate --slurp`).
+
+`readEndedRun` accepts the list only when it is whole:
+- every page gives the same `total_count`, and that equals the number of
+  distinct job ids across the pages;
+- every job is finished;
+- no job is of a later attempt than the run's, and at least one is of the
+  run's attempt.
+
+Otherwise the list is not all of the run, or an attempt started in
+between, and it is read again.
+
+A job counts unless a later attempt ran a job of the same name again. So
+a run re-run in part keeps each job that was not re-run, and that job's
+notice still decides. A first version of this revision (f481974) read
+`filter=latest` and required every job to be of the run's latest attempt.
+Review round 3 found that a partial re-run then either dropped the job
+that was not re-run (if `latest` lists only the re-run jobs), or was
+refused forever (if it lists both attempts). GitHub's documentation does
+not say which, and neither repository has a re-run to look at, so this
+revision reads every attempt and decides by itself, which works with
+either. Where the latest attempt to run a name ran fewer jobs of that name
+than an earlier attempt had (two `build` jobs, one re-run), which of them
+it re-ran is unclear. The run then does not stand in, and says so, rather
+than guessing.
+
+`withEndedRun` then makes the jobs that count, each by its id, the run's
+jobs. Each carries the run's conclusion (`runConclusion` in `prs.ci_json`):
 - A job the checks left out is added, and its notice is read.
-- An earlier attempt the list does not name drops out.
+- A job a later attempt ran again drops out.
 
 The run stands in only when it concluded `success` and every listed job
 passed and names the polled head merged with the polled base.
@@ -125,6 +148,12 @@ merge step (`docs/guide/checks.md`) says the same rule.
   - "a run that ended in failure does not stand in ..." stood in.
   - A probe of `ciSentence` with two passed `build` jobs, id 1 without a
     notice, gave `(run 10: build passed), so it stands in`.
+- Round 3's partial re-run, against f481974's `src/`: "a run run again in
+  part counts each job no later attempt ran again ..." failed with the run
+  read as `has not ended` forever, since the list held both attempts
+  (measured). The short-page case was accepted there: `readEndedRun` gave
+  `{ conclusion: 'success', jobs: [ ... ] }` where null was expected
+  (measured).
 - After the fix, `test/ci.test.ts` and `test/cli-ci.test.ts` pass (measured).
 
 ## Outcome

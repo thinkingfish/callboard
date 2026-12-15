@@ -120,11 +120,11 @@ test('the run whose end the poll reads is the latest, once each of its jobs\' la
   assert.equal(runToRead([...both({ run: '9', runConclusion: undefined }, { run: '9', runConclusion: undefined }), ...both({ id: '3' }, { id: '4' })]), null, 'only the latest run counts');
 });
 
-/** gh api repos/<o>/<r>/actions/runs/<run>, and the pages of .../jobs?filter=latest that --paginate --slurp gives. */
+/** gh api repos/<o>/<r>/actions/runs/<run>, and the pages of .../jobs?filter=all that --paginate --slurp gives. */
 const runJson = (o: Record<string, unknown> = {}) => ({ id: 10, status: 'completed', conclusion: 'success', run_attempt: 1, ...o });
 const ghJob = (o: Record<string, unknown> = {}) => ({ id: 1, run_id: 10, run_attempt: 1, name: 'check', workflow_name: 'check', status: 'completed', conclusion: 'success', started_at: '2026-12-05T10:00:00Z', completed_at: '2026-12-05T10:03:00Z', ...o });
 
-test('an ended run\'s jobs are the ones gh lists for its latest attempt, each finished', () => {
+test('an ended run\'s jobs are the ones gh lists for it, each finished', () => {
   const pages = [{ total_count: 3, jobs: [ghJob(), ghJob({ id: 2, name: 'lint', conclusion: 'failure' })] }, { total_count: 3, jobs: [ghJob({ id: 3, name: 'docs', conclusion: 'skipped' })] }];
   assert.deepEqual(readEndedRun(runJson(), pages), {
     conclusion: 'success',
@@ -136,7 +136,8 @@ test('an ended run\'s jobs are the ones gh lists for its latest attempt, each fi
   }, 'every page counts');
   assert.equal(readEndedRun(runJson({ status: 'in_progress', conclusion: null }), [{ jobs: [ghJob()] }]), null, 'a run not ended');
   assert.equal(readEndedRun(runJson(), [{ jobs: [ghJob(), ghJob({ id: 2, status: 'queued', conclusion: null })] }]), null, 'a job not finished: an attempt started since');
-  assert.equal(readEndedRun(runJson(), [{ jobs: [ghJob({ run_attempt: 2 })] }]), null, 'a job of another attempt than the run says');
+  assert.equal(readEndedRun(runJson(), [{ total_count: 1, jobs: [ghJob({ run_attempt: 2 })] }]), null, 'a job of a later attempt than the run says: one started since');
+  assert.equal(readEndedRun(runJson({ run_attempt: 2 }), [{ total_count: 1, jobs: [ghJob()] }]), null, 'no job of the attempt the run says: not listed yet');
   assert.equal(readEndedRun(runJson(), [{ jobs: [] }]), null, 'no job listed');
   assert.equal(readEndedRun(runJson(), { jobs: 'not a list' }), null);
 });
@@ -169,4 +170,53 @@ test('two jobs of an ended run with one name are two jobs: each must pass and na
 
 test('a run that ended other than in success does not stand in, whatever its jobs say', () => {
   assert.match(ciSentence(both({ runConclusion: 'failure' }, { runConclusion: 'failure' }), t)!, /^CI's run 10 on it merged with main at b{12} ended failure \(run 10: unit and CLI passed, end-to-end passed\), so it does not stand in for the check before merging\.$/);
+});
+
+const page = (jobs: Record<string, unknown>[]) => [{ total_count: jobs.length, jobs }];
+
+test('a list of an ended run\'s jobs that says it holds more, or fewer, jobs than it gives is not the whole run', () => {
+  const two = [ghJob(), ghJob({ id: 2, name: 'lint' })];
+  assert.notEqual(readEndedRun(runJson(), page(two)), null);
+  assert.equal(readEndedRun(runJson(), [{ total_count: 2, jobs: [ghJob()] }]), null, 'a page short of its count');
+  assert.equal(readEndedRun(runJson(), [{ total_count: 2, jobs: [ghJob()] }, { total_count: 2, jobs: [ghJob()] }]), null, 'one job given twice is one job');
+  assert.equal(readEndedRun(runJson(), [{ total_count: 1, jobs: two }]), null, 'more jobs than its count');
+  assert.equal(readEndedRun(runJson(), [{ total_count: 2, jobs: [ghJob()] }, { total_count: 3, jobs: [ghJob({ id: 2, name: 'lint' })] }]), null, 'pages that disagree');
+  assert.equal(readEndedRun(runJson(), [{ jobs: two }]), null, 'no count');
+});
+
+test('a run run again in part keeps each job of an earlier attempt that no later attempt ran again', () => {
+  // Attempt 1: unit and CLI passed, end-to-end failed; attempt 2 ran end-to-end alone.
+  const jobs = [ghJob({ name: 'unit and CLI' }), ghJob({ id: 2, name: 'end-to-end', conclusion: 'failure' }), ghJob({ id: 3, name: 'end-to-end', run_attempt: 2 })];
+  const ended = readEndedRun(runJson({ run_attempt: 2 }), page(jobs))!;
+  assert.deepEqual(ended.jobs.map((j) => [j.id, j.name, j.result]), [['1', 'unit and CLI', 'passed'], ['3', 'end-to-end', 'passed']]);
+  assert.equal(ended.ambiguous, undefined);
+  // The rollup showed both attempts' jobs; the job not run again wrote no notice.
+  const shown = [job({ id: '1', checked: null, runConclusion: undefined }), job({ id: '2', name: 'end-to-end', result: 'failed', runConclusion: undefined }), job({ id: '3', name: 'end-to-end', runConclusion: undefined })];
+  const merged = withEndedRun(shown, '10', ended);
+  assert.match(ciSentence(merged, t)!, /\(run 10: unit and CLI passed in 3m 00s, end-to-end passed in 3m 00s\), but unit and CLI names no commits it checked, so it does not stand in/);
+  assert.equal(runToRead(merged), null, 'the run is read');
+  const good = withEndedRun(shown.map((j) => j.id === '1' ? { ...j, checked: { head: H, base: B } } : j), '10', ended);
+  assert.match(ciSentence(good, t)!, /\(run 10: unit and CLI passed in 3m 00s, end-to-end passed in 3m 00s\), so it stands in/);
+  // The whole run run again: only the later attempt counts.
+  const whole = readEndedRun(runJson({ run_attempt: 2 }), page([...jobs.slice(0, 2), ghJob({ id: 3, name: 'unit and CLI', run_attempt: 2 }), ghJob({ id: 4, name: 'end-to-end', run_attempt: 2 })]))!;
+  assert.deepEqual(whole.jobs.map((j) => j.id), ['3', '4']);
+  // A job of a later attempt that gh lists as running: the attempt has not ended.
+  assert.equal(readEndedRun(runJson({ run_attempt: 2 }), page([...jobs.slice(0, 2), ghJob({ id: 3, name: 'end-to-end', run_attempt: 2, status: 'in_progress', conclusion: null })])), null);
+});
+
+test('a run run again in part whose jobs share a name cannot say which earlier job each later one replaced, and does not stand in', () => {
+  // Two build jobs in attempt 1, one of which failed; attempt 2 ran one build again.
+  const jobs = [ghJob({ name: 'build' }), ghJob({ id: 2, name: 'build', conclusion: 'failure' }), ghJob({ id: 3, name: 'build', run_attempt: 2 })];
+  const ended = readEndedRun(runJson({ run_attempt: 2 }), page(jobs))!;
+  assert.equal(ended.ambiguous, 'build');
+  const merged = withEndedRun([job({ id: '1', name: 'build', runConclusion: undefined }), job({ id: '3', name: 'build', runConclusion: undefined })], '10', ended);
+  assert.match(ciSentence(merged, t)!, /^CI's run 10 on it merged with main at b{12} was run again in part, and more than one of its jobs is named build, so which earlier job each later one replaced is unclear \(run 10: .*\), and it does not stand in for the check before merging\.$/);
+  assert.equal(runToRead(merged), null, 'asking again would not settle it');
+  // Jobs that share a name, in a run never run again, are two jobs (as above); in a name no later attempt ran, they are too.
+  assert.equal(readEndedRun(runJson(), page([ghJob({ name: 'build' }), ghJob({ id: 2, name: 'build' })]))!.ambiguous, undefined);
+  assert.equal(readEndedRun(runJson({ run_attempt: 2 }), page([ghJob({ name: 'build' }), ghJob({ id: 2, name: 'build' }), ghJob({ id: 3, name: 'lint', conclusion: 'failure' }), ghJob({ id: 4, name: 'lint', run_attempt: 2 })]))!.ambiguous, undefined);
+  // Both build jobs run again: the later attempt replaced each.
+  const both2 = readEndedRun(runJson({ run_attempt: 2 }), page([ghJob({ name: 'build' }), ghJob({ id: 2, name: 'build', conclusion: 'failure' }), ghJob({ id: 3, name: 'build', run_attempt: 2 }), ghJob({ id: 4, name: 'build', run_attempt: 2 })]))!;
+  assert.equal(both2.ambiguous, undefined);
+  assert.deepEqual(both2.jobs.map((j) => j.id), ['3', '4']);
 });

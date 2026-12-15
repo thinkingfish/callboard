@@ -1130,6 +1130,8 @@ export interface FakeCiJob {
   result: 'passed' | 'failed' | 'running' | 'cancelled' | 'skipped';
   minutes?: number;
   notice?: false;
+  /** The run's attempt the job ran in (left out, the first): a later one ran its name again. */
+  attempt?: number;
 }
 
 /** When a fake CI job started and ended (gh's placeholder while it runs), as the head's checks and the run's job list both give it. */
@@ -1236,10 +1238,10 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
         const conclusion = s.ci.conclusion ?? (all.some((j) => j.result === 'failed') ? 'failure' : all.some((j) => j.result === 'cancelled') ? 'cancelled' : 'success');
         const jobs = all.map((j) => {
           const { started, ended: at } = ciTimes(j);
-          return { id: j.id, run_id: s.ci!.run, run_attempt: 1, name: j.name, workflow_name: 'check', status: j.result === 'running' ? 'in_progress' : 'completed',
+          return { id: j.id, run_id: s.ci!.run, run_attempt: j.attempt ?? 1, name: j.name, workflow_name: 'check', status: j.result === 'running' ? 'in_progress' : 'completed',
             conclusion: j.result === 'running' ? null : j.result === 'passed' ? 'success' : j.result === 'failed' ? 'failure' : j.result, started_at: started, completed_at: j.result === 'running' ? null : at };
         });
-        writeFileSync(join(dir, `run-${s.ci.run}.json`), JSON.stringify({ id: s.ci.run, run_attempt: 1, status: ended ? 'completed' : 'in_progress', conclusion: ended ? conclusion : null, jobs }));
+        writeFileSync(join(dir, `run-${s.ci.run}.json`), JSON.stringify({ id: s.ci.run, run_attempt: Math.max(1, ...all.map((j) => j.attempt ?? 1)), status: ended ? 'completed' : 'in_progress', conclusion: ended ? conclusion : null, jobs }));
       }
       writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
         ...(s.body !== undefined ? { body: s.body } : had.body !== undefined ? { body: had.body } : {}),
