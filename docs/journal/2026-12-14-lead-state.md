@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-14
 updated: 2026-12-14
+prs: [130]
+beta_skills: [pr-guide]
 ---
 
 # Keep the lead's standing instructions and handoff in Callboard
@@ -34,7 +36,9 @@ Written before the work, from the brief:
 2. A delegate records a use of an instruction against a task; the CLI and
    the console show each instruction's count and last use.
 3. `callboard delegate handoff --as <agent>` prints, from the database
-   alone, everything a fresh session needs: its delegations, standing
+   alone (refuted in review, round 4: a task's stage comes from its review
+   thread, so the handoff reads Callboard's records, the database and those
+   threads; still no harness's files), everything a fresh session needs: its delegations, standing
    instructions, working notes, the items it holds, its open questions and
    the answers since its last handoff, and the tasks it follows.
 4. `callboard ask --as <agent>` without `--task` raises a question that
@@ -408,9 +412,38 @@ names (`demo`, `claude-lead`).
 
 ## Outcome
 
-Open. The plan converged at round 3 (b0574e7); the implementation follows
-it, and awaits review. Where it settled what the plan left open, or
-differs:
+Shipped: the branch `lead-state` merges it, in PR #130. The plan
+converged at review round 3 (b0574e7), and the implementation at round 8
+(7b1334c), after two rounds of findings (round 4's six, round 6's two),
+each fixed with a test that failed first.
+
+Against the decision criteria:
+
+1. Met. `instruction add|change|end` with `--because` for a delegate,
+   any change by the developer, each logged in `standing_log`
+   (test/cli-standing.test.ts, the first two tests).
+2. Met. `instruction use`; `instruction list` and the console's delegated
+   view show each count and last use. `delegate list` shows the number in
+   force and the command that lists them.
+3. Met, with the wording corrected above: `delegate handoff` gathers every
+   part named, and each handoff records what it saw, so the next lists
+   what changed since, at any timing (round 4's finding 2, round 6's
+   finding 1).
+4. Met. `ask --as` without `--task`, from the developer's shell only (a
+   lane's spool entry is rejected at ingest), with up to 5 files; answered
+   with `answer`, `answered`, or the console's dialog; listed in the
+   handoff.
+5. Met. Tests in test/cli-standing.test.ts and test/cli-console.test.ts
+   check the lists, the handoff, attention, and the console between two
+   workspaces.
+6. Met. Every piece is a CLI command over Callboard's records.
+
+Verification: `callboard check --task callboard.152` (the full check)
+passed on a clean tree of 7b1334c: 82 unit, 26 CLI, and 39 end-to-end
+files (6m 02s, recorded under the common git directory). The reviewer
+reused that run before converging.
+
+Where the implementation settled what the plan left open, or differs:
 
 - A first handoff lists no instructions as "ended since the last
   handoff": with no handoff before it, there is nothing the delegate was
@@ -450,6 +483,28 @@ differs:
   onboarding (later tasks).
 - Delegation kinds from frequent grants (I175).
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: "Re-read the source behind a section before
+  rewriting that section" held. The body's first draft said the handoff
+  renders "from the database alone"; when round 4's finding 6 refuted
+  that in the docs, re-reading `gatherHandoff` showed the body made the
+  same claim, and the corrected body was asked again before approval.
+- **Friction**: the skill says not to impose a fixed word count, while
+  the developer's standing preference for this repository is a body
+  under about 400 words. The first draft ran 555 words; it was cut to
+  416, and later 438, keeping the decisions and the places to review
+  closely. The developer's preference was followed.
+
 ## Appendix: Skills Invoked
 
+The record of the implementation sessions is incomplete: a context
+compaction came between the plan and the implementation.
+
 - `engineering-journal` — the entry's shape and lifecycle.
+- `review-exchange` — the review rounds on the thread.
+- `superpowers:test-driven-development` — failing tests first for the
+  implementation and each round's fixes.
+- `pr-guide` (beta) — the PR body.
