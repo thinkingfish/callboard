@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-15
 updated: 2026-12-15
-prs: []
+prs: [135]
 ---
 
 # Deliver the answer to a session's question before prompts that waited on it
@@ -65,4 +65,27 @@ be replaced.
 
 ## Outcome
 
-Pending until the PR merges.
+Shipped in PR #135, merged from branch `answer-order`: an answer now
+reaches its session before the prompts that waited on it, including an
+answer whose send was interrupted.
+
+Verification:
+
+- Two end-to-end tests in `test/e2e-followup.test.ts`, each seen failing
+  first. "the answer to a session's question reaches it before the prompt
+  that waited on the question" failed on main with the PR-body prompt sent
+  and the answer pending. "an answer whose send was interrupted before it
+  was typed" failed on 880fce9 with the PR-body prompt sent while the answer
+  was uncertain. Both pass at e9b2e2f.
+- Review round 3: the order assertions could fail when the fake agent wrote
+  its prompt marker late. A 200 ms delay injected before that marker made
+  both fail; each test now waits for both markers first.
+- `callboard check --task callboard.158` (`npm run check`) passed on a clean
+  tree at e9b2e2f: 82 unit, 26 CLI, and 39 end-to-end files.
+- Review by codex-reviewer converged at round 5.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development` — each fix started from a test seen failing.
+- `pr-guide` — the PR body.
+- `engineering-journal` — this entry's close.
