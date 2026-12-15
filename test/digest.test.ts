@@ -235,3 +235,23 @@ test('the page reads the digest as Markdown with the same text the terminal prin
     '- demo.1: Should the default move?',
   ].join('\n'));
 });
+
+test("a merge the watcher first sees after the cut it happened before is in the next day's digest, though the task stays open", (t) => {
+  const w = world(t);
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at) VALUES ('demo.1', 'demo', '/r', 'feat/demo.1', 'Task demo.1', ?)", w.iso());
+  run(w.db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, state) VALUES ('demo.1', 'https://github.com/acme/demo/pull/7', 'acme/demo', 7, ?, 'callboard', 'OPEN')", w.iso());
+  w.to(0, '17:59');
+  const mergedAt = w.iso();
+  // The PR merges at 17:59; the watcher still has it open at the 18:00 cut, and sees the merge at 18:01.
+  w.to(0, '18:00');
+  settleDigests(w.c);
+  assert.equal(digests(w.db).length, 0);
+  w.to(0, '18:01');
+  run(w.db, "UPDATE prs SET state = 'MERGED', merged_at = ? WHERE task_id = 'demo.1'", mergedAt);
+  w.to(1, '18:00');
+  settleDigests(w.c);
+  assert.deepEqual(digests(w.db).map((d) => bodyOf(w.db, d.id).tasks.map((x) => [x.id, x.merged, x.closed])), [[['demo.1', true, false]]]);
+  w.to(2, '18:00');
+  settleDigests(w.c);
+  assert.equal(digests(w.db).length, 1, 'and in no later one');
+});

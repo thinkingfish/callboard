@@ -141,3 +141,38 @@ test('a failed post is tried again after 5 minutes, 30 minutes, and 2 hours, the
   assert.equal(gh.comments(7).length, 1);
   assert.ok(briefingRow(e, task).posted_url);
 });
+
+test("a private name in the comment's own first lines, not the briefing, keeps it off the PR too", async (t) => {
+  const e = setup(t);
+  // The comment's header says the depth the advisor wrote at; the briefing's text never says "normal".
+  e.cb('pref', 'set', 'privacy.names', 'normal');
+  const { task, gh, qn } = await briefed(e);
+  await approve(e, qn);
+  await e.tickUntil('the post refused or made', () => briefingRow(e, task).post_error !== null || gh.comments(7).length > 0);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.equal(posts(gh), 0, 'nothing went to gh');
+  assert.match(e.cb('briefing', 'show', task).split('\n')[0]!, /not posted on PR #7: it holds a name marked private \(not shown here\), at the comment's header:2/);
+});
+
+test('a PR that merges before the watcher next polls it still carries the briefing', async (t) => {
+  const e = setup(t);
+  const { gh, qn } = await briefed(e);
+  await approve(e, qn);
+  // Merged on GitHub at once: the next poll is the first that sees it, as MERGED.
+  gh.pr(7, { state: 'MERGED', head: e.git('rev-parse', 'feat/demo'), mergeCommit: 'a5'.repeat(20) });
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(gh.comments(7).length, 1);
+});
+
+test("the terminal's PR-body question says that approving it posts the briefing on the PR, whatever the author's question says", async (t) => {
+  const e = setup(t);
+  const { task } = await briefed(e);
+  const shown = e.cb('attention');
+  assert.match(shown, new RegExp(`Approving it also posts the advisor's briefing, all but its input for the PR body, as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${task.replace('.', '\\.')}`));
+});
+
+test('a briefing that stays here is not announced with the PR-body question', async (t) => {
+  const e = setup(t);
+  await briefed(e, { audience: null });
+  assert.doesNotMatch(e.cb('attention'), /Approving it also posts the advisor's briefing/);
+});

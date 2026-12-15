@@ -472,6 +472,24 @@ its code. Where it differs, or adds what the plan left open:
 - The page reads the digest as Markdown made from the lines the terminal
   prints (`digestMarkdown`), so the two say the same.
 
+Review round 6 found four gaps, each fixed with a regression test:
+
+- The private-name check now covers every line the comment sends, its
+  header (the advisor's name, the depth) as well as the briefing, with a
+  place of its own (`the comment's header:2`).
+- The terminal's PR-body item says, whatever the author's question says,
+  that approving also posts the briefing where anyone who can read the
+  repository sees it, with the command to read it. The console's dialog
+  already said so.
+- The briefing is posted in the pass that opens the PR, from the head
+  Callboard pushed, and on a PR that merged already. Before, a PR that
+  merged before the watcher's first poll never got it. No close gate is
+  added: the post's last chance is the pass before close deletes the text.
+- A task is listed when it merged or closed by the cut, at any time since
+  digests began, unless a digest listed it already. A merge the watcher
+  first saw after the cut it happened before is in the next digest, even
+  with the task still open. Before, the window's lower bound dropped it.
+
 ## Outcome
 
 Open: implemented and under review.

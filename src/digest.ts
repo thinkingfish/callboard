@@ -63,11 +63,14 @@ const settled = (status: string) => (status === 'working' ? 'waiting' : status);
 /** What the window (since, until] has to report for the workspace. open: the writer's inputs still open, when the cut did not wait longer for them. */
 function collect(db: DB, client: string, since: string, until: string, open: InputRow[]): DigestBody {
   const inWindow = (col: string) => `(${col} IS NOT NULL AND julianday(${col}) > julianday(?) AND julianday(${col}) <= julianday(?))`;
+  // A task not listed yet that merged or closed by the cut, since digests began: a merge the watcher first saw after
+  // the cut it happened before is listed in the next window, not lost. Tasks are listed once (digest_tasks).
+  const began = getSetting(db, 'digests_since', since);
   const rows = all<TaskRow & { number: number | null; url: string | null; state: string | null }>(db,
     `SELECT t.*, p.number, p.url, p.state FROM tasks t JOIN initiatives i ON i.id = t.initiative_id LEFT JOIN prs p ON p.task_id = t.id
      WHERE i.client = ? AND i.lifecycle NOT IN ('advisor', 'writer') AND t.id NOT IN (SELECT task_id FROM digest_tasks)
        AND (${inWindow('t.closed_at')} OR (p.state = 'MERGED' AND ${inWindow('p.merged_at')}))
-     ORDER BY t.id`, client, since, until, since, until);
+     ORDER BY t.id`, client, began, until, began, until);
   const tasks = rows.map((t): DigestTask => {
     const b = one<BriefingRow>(db, "SELECT * FROM briefings WHERE task_id = ? AND status = 'written' ORDER BY round DESC, id DESC LIMIT 1", t.id);
     const text = b?.text ?? null;

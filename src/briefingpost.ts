@@ -1,6 +1,7 @@
 // The advisor's briefing on the PR Callboard opened: each written briefing is
 // posted once, as a comment, without its last section (the advisor's input
-// for the PR body), once the PR's head has the briefing's commit
+// for the PR body), once the PR's head has the briefing's commit (from the
+// pass that opens the PR, and on a PR that merged already)
 // (docs/journal/2026-12-15-briefing-digest.md). A briefing written for the
 // developer alone, before briefings were posted (audience NULL), or on a PR
 // whose body the developer approved before then, stays here. The comment
@@ -15,7 +16,7 @@ import { type DB, getSetting, logEvent, now } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import { isAncestor } from './followup.ts';
 import { gh } from './privacy.ts';
-import { privateInBody, prRemote } from './publish.ts';
+import { privateInBody, prRemote, remoteHead } from './publish.ts';
 import { postedText, postMarker } from './core/advisor.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
 import type { BriefingRow } from './advisor.ts';
@@ -35,16 +36,18 @@ export function keptHere(db: DB, b: BriefingRow): string | null {
   return null;
 }
 
-/** The comment's text: the marker, a line saying what it is, and the briefing without its input for the body. */
-export function commentText(db: DB, b: BriefingRow): string {
+/** The comment's own first lines: the marker, and a line saying what it is. */
+function commentHeader(db: DB, b: BriefingRow): string {
   const by = (b.advisor ? q.participant(db, b.advisor)?.agent_name : undefined) ?? 'the advisor';
   return [
     postMarker(b.id),
     `**Briefing** on round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written for the developer by ${by}${b.depth ? ` at ${b.depth} depth` : ''}, and posted by Callboard.`,
-    '',
-    postedText(b.text ?? ''),
-    '',
   ].join('\n');
+}
+
+/** The comment's text: its header, then the briefing without its input for the body. */
+export function commentText(db: DB, b: BriefingRow): string {
+  return [commentHeader(db, b), '', postedText(b.text ?? ''), ''].join('\n');
 }
 
 /** Where the briefing stands on the PR, in a few words for briefing show, status, and attention; null when no PR is in the picture. */
@@ -56,7 +59,7 @@ export function postState(db: DB, b: BriefingRow): string | null {
   if (kept) return `kept here: ${kept}`;
   if (!pr) return 'Callboard posts it on the PR when it opens it';
   if (pr.recorded_by !== 'callboard') return null;
-  if (!b.post_error) return pr.state === 'OPEN' ? `posts on PR #${pr.number} once its head has commit ${b.commit_sha.slice(0, 10)}` : null;
+  if (!b.post_error) return pr.state === 'CLOSED' ? null : `posts on PR #${pr.number} once its head has commit ${b.commit_sha.slice(0, 10)}`;
   if (!b.post_attempts) return `not posted on PR #${pr.number}: ${b.post_error}`;
   if (!b.post_retry_at) return `not posted on PR #${pr.number} after ${b.post_attempts} attempts: ${b.post_error}. To try again: callboard pr retry ${b.task_id}`;
   return `not posted on PR #${pr.number} yet: ${b.post_error}; Callboard tries again at ${b.post_retry_at}`;
@@ -92,16 +95,24 @@ function failed(c: Out, b: BriefingRow, pr: PrRow, error: string): void {
  */
 export function postBriefings(c: Out, task: TaskRow): void {
   const pr = q.pr(c.db, task.id);
-  if (!pr || pr.recorded_by !== 'callboard' || pr.state !== 'OPEN' || !pr.head_oid) return;
+  // Open, or merged already: a PR that merges before the watcher first polls it still gets its briefing. Until that
+  // first poll (the pass that opened it), its head is the commit Callboard pushed to it.
+  if (!pr || pr.recorded_by !== 'callboard' || !(pr.state === null || pr.state === 'OPEN' || pr.state === 'MERGED')) return;
+  const head = pr.head_oid ?? (pr.state === null ? remoteHead(task.repo, pr.head_ref ?? task.branch) : null);
+  if (!head) return;
   const due = all<BriefingRow>(c.db,
     "SELECT * FROM briefings WHERE task_id = ? AND status = 'written' AND text IS NOT NULL AND deleted_at IS NULL AND posted_at IS NULL ORDER BY round, id", task.id);
   for (const b of due) {
     if (keptHere(c.db, b)) continue;
     // Held after its last attempt, or waiting out its back-off.
     if (b.post_attempts && (!b.post_retry_at || b.post_retry_at > nowIso())) continue;
-    if (!isAncestor(task.repo, b.commit_sha, pr.head_oid)) continue;
-    // The text the advisor wrote, so a place names the briefing's own line. A name unmarked since is posted on the next pass.
-    const places = privateInBody(c.db, task, '', postedText(b.text!), 'the briefing', prRemote(pr));
+    if (!isAncestor(task.repo, b.commit_sha, head)) continue;
+    // Everything the comment sends: its header, then the text the advisor wrote, each with places of its own, so a
+    // place in the briefing names the briefing's own line. A name unmarked since is posted on the next pass.
+    const places = [
+      ...privateInBody(c.db, task, '', commentHeader(c.db, b), "the comment's header", prRemote(pr)),
+      ...privateInBody(c.db, task, '', postedText(b.text!), 'the briefing', prRemote(pr)),
+    ];
     if (places.length) {
       const error = `it holds a name marked private (not shown here), at ${places.join(', ')}`;
       if (b.post_error !== error) {
