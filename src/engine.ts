@@ -1002,10 +1002,14 @@ const CLAUDE_STATE: Record<string, string> = {
 /**
  * The state one hook event puts a session in, or undefined when it says
  * nothing about it. delivered (a handoff) and said (callboard say) are
- * Callboard's own records of typing a prompt in.
+ * Callboard's own records of typing a prompt in; turn-failed its record of
+ * a turn that ended with no hook to say so.
  */
+export const TURN_FAILED = 'turn-failed';
 export function stateOfEvent(harness: string, event: string, payload: string): string | undefined {
   if (event === 'delivered' || event === 'said') return 'working';
+  // Callboard's record of a Codex turn its provider ended with an error, which runs no notify (src/agents.ts).
+  if (event === TURN_FAILED) return 'idle';
   if (harness === 'codex') return event === 'agent-turn-complete' ? 'idle' : event === 'approval-requested' ? 'permission' : undefined;
   if (event === 'Notification') {
     const t = (JSON.parse(payload) as { notification_type?: string }).notification_type;
