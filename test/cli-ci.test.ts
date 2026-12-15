@@ -34,6 +34,8 @@ function mainMoves(e: Env): string {
   return moved;
 }
 const annotationReads = (gh: FakeGh) => gh.calls().filter((c) => /^api repos\/acme\/demo\/check-runs\/\d+\/annotations$/.test(c));
+const runReads = (gh: FakeGh) => gh.calls().filter((c) => /^api repos\/acme\/demo\/actions\/runs\/\d+$/.test(c));
+const jobListReads = (gh: FakeGh) => gh.calls().filter((c) => /^api repos\/acme\/demo\/actions\/runs\/\d+\/jobs\?filter=all&per_page=100 --paginate --slurp$/.test(c));
 
 test('status shows CI\'s run on the polled head beside the recorded check, and CI stands in for the check before merging only on the head and base as polled', (t) => {
   const e = setup(t);
@@ -55,6 +57,84 @@ test('status shows CI\'s run on the polled head beside the recorded check, and C
   assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9001: unit and CLI passed in 6m 00s, end-to-end passed in 14m 00s), not on its base as polled, main at ${moved.slice(0, 12)}, ` +
     'so it does not stand in for the check before merging; CI runs again on the PR\'s next push, merged with its base then.'), checkLine(e));
   assert.equal(annotationReads(gh).length, 2, 'a finished job\'s annotations are read once');
+  assert.deepEqual(runReads(gh), ['api repos/acme/demo/actions/runs/9001'], 'an ended run is asked about once');
+  assert.equal(jobListReads(gh).length, 1, 'and its jobs listed once');
+});
+
+test('a job of an ended run that the head\'s checks left out is read from the run\'s jobs, and the run stands in only once it named what it checked', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  // deploy check waited on build, and was not among the head's checks when the poll read them.
+  const ci = { run: 9030, checked: { head, base: main }, jobs: [{ id: 151, name: 'build', result: 'passed' as const, minutes: 3 }] };
+  gh.pr(4, { head, base: main, ci: { ...ci, unlisted: [{ id: 152, name: 'deploy check', result: 'passed', minutes: 2, notice: false }] } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9030: build passed in 3m 00s, deploy check passed in 2m 00s), but deploy check names no commits it checked, so it does not stand in for the check before merging.`), checkLine(e));
+  // A later run of the same head whose left-out job wrote its notice stands in.
+  gh.pr(4, { head, base: main, ci: { ...ci, run: 9031, jobs: [{ id: 161, name: 'build', result: 'passed', minutes: 3 }], unlisted: [{ id: 162, name: 'deploy check', result: 'passed', minutes: 2 }] } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9031: build passed in 3m 00s, deploy check passed in 2m 00s), so it stands in for the check before merging if both still hold when you merge: ` +
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName main, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${main}.`), checkLine(e));
+  assert.ok(annotationReads(gh).includes('api repos/acme/demo/check-runs/162/annotations'), 'the left-out job\'s notice is read');
+  // Polled again with nothing changed, the left-out job is still the run's.
+  e.cb('tick');
+  assert.match(checkLine(e), /\(run 9031: build passed in 3m 00s, deploy check passed in 2m 00s\), so it stands in/);
+});
+
+test('a run run again in part counts each job no later attempt ran again: its notice still decides', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  // Attempt 1's end-to-end failed and attempt 2 ran it alone; unit and CLI, which attempt 2 did not run, wrote no notice.
+  const jobs = (a: number, notice?: false) => [{ id: a, name: 'unit and CLI', result: 'passed' as const, minutes: 5, ...(notice === false ? { notice } : {}) }, { id: a + 1, name: 'end-to-end', result: 'failed' as const, minutes: 9 }, { id: a + 2, name: 'end-to-end', result: 'passed' as const, minutes: 9, attempt: 2 }];
+  gh.pr(4, { head, base: main, ci: { run: 9033, checked: { head, base: main }, conclusion: 'success', jobs: jobs(191, false) } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9033: unit and CLI passed in 5m 00s, end-to-end passed in 9m 00s), but unit and CLI names no commits it checked, so it does not stand in for the check before merging.`), checkLine(e));
+  gh.pr(4, { head, base: main, ci: { run: 9034, checked: { head, base: main }, conclusion: 'success', jobs: jobs(201) } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9034: unit and CLI passed in 5m 00s, end-to-end passed in 9m 00s), so it stands in for the check before merging if both still hold when you merge: ` +
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName main, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${main}.`), checkLine(e));
+});
+
+test('a run whose partial re-run is unclear still does not stand in when a later poll rebuilds its jobs, until a later run is clear', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  // Two build jobs in attempt 1, one without a notice and one failed; attempt 2 ran one build again.
+  const ci = { run: 9035, checked: { head, base: main }, conclusion: 'success', jobs: [
+    { id: 211, name: 'build', result: 'passed' as const, minutes: 3, notice: false as const },
+    { id: 212, name: 'build', result: 'failed' as const, minutes: 3 },
+    { id: 213, name: 'build', result: 'passed' as const, minutes: 3, attempt: 2 },
+  ] };
+  const unclear = /CI's run 9035 on it merged with main at [0-9a-f]{12} was run again in part, and more than one of its jobs is named build, so which earlier job each later one replaced is unclear \(run 9035: build passed in 3m 00s\), and it does not stand in for the check before merging\.$/;
+  gh.pr(4, { head, base: main, ci });
+  e.cb('tick');
+  assert.match(checkLine(e), unclear);
+  // A review changes the PR, not its CI: the poll rebuilds the jobs from what it kept.
+  gh.pr(4, { head, base: main, ci, review: 'APPROVED' });
+  e.cb('tick');
+  assert.match(checkLine(e), unclear);
+  // A later run on the same head, both builds run again, is clear.
+  gh.pr(4, { head, base: main, review: 'APPROVED', ci: { ...ci, run: 9036, jobs: [
+    { id: 221, name: 'build', result: 'failed', minutes: 3 }, { id: 222, name: 'build', result: 'passed', minutes: 3 },
+    { id: 223, name: 'build', result: 'passed', minutes: 3, attempt: 2 }, { id: 224, name: 'build', result: 'passed', minutes: 3, attempt: 2 },
+  ] } });
+  e.cb('tick');
+  assert.match(checkLine(e), /\(run 9036: build passed in 3m 00s, build passed in 3m 00s\), so it stands in/);
+});
+
+test('a run that ended in failure does not stand in, though every job the head\'s checks show passed', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  gh.pr(4, { head, base: main, ci: { run: 9032, checked: { head, base: main }, conclusion: 'failure', jobs: [{ id: 171, name: 'check', result: 'passed', minutes: 3 }] } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI's run 9032 on it merged with main at ${main.slice(0, 12)} ended failure (run 9032: check passed in 3m 00s), so it does not stand in for the check before merging.`), checkLine(e));
+});
+
+test('a repository whose check workflow runs one job of another name has CI stand in on that job', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  gh.pr(4, { head, base: main, ci: { run: 9020, checked: { head, base: main }, jobs: [{ id: 121, name: 'check', result: 'passed', minutes: 3 }] } });
+  e.cb('tick');
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9020: check passed in 3m 00s), so it stands in for the check before merging if both still hold when you merge: ` +
+    `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${head} and baseRefName main, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${main}.`), checkLine(e));
 });
 
 test('CI stands in when it ran on the base branch\'s tip as polled, though gh\'s baseRefOid still names the tip the PR opened on', (t) => {
@@ -147,9 +227,36 @@ test('a CI run that fails, one still running, one cancelled, one with a job skip
   e.cb('tick');
   assert.ok(checkLine(e).endsWith(`CI did not pass on it merged with main at ${main.slice(0, 12)} (run 9005: unit and CLI passed in 5m 00s, end-to-end skipped in 0s), so it does not stand in for the check before merging.`), checkLine(e));
 
-  gh.pr(4, { head, base: main, ci: { run: 9006, checked, jobs: [{ id: 81, name: 'unit and CLI', result: 'passed', minutes: 5 }] } });
+  // A job that waits on another is not among the head's checks until it starts: the run has not ended.
+  gh.pr(4, { head, base: main, ci: { run: 9006, checked, ended: false, jobs: [{ id: 81, name: 'unit and CLI', result: 'passed', minutes: 5 }] } });
   e.cb('tick');
-  assert.ok(checkLine(e).endsWith(`CI's run 9006 on it merged with main at ${main.slice(0, 12)} has no end-to-end job (run 9006: unit and CLI passed in 5m 00s), so it does not stand in for the check before merging.`), checkLine(e));
+  assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} so far (run 9006: unit and CLI passed in 5m 00s), but run 9006 has not ended as last polled, and a job of it may yet start, so it does not stand in for the check before merging.`), checkLine(e));
+});
+
+test('a run whose jobs all finished before GitHub says it ended is asked about again on the next poll of an unchanged PR, and stands in once it ended', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  const ci = { run: 9021, checked: { head, base: main }, jobs: [{ id: 131, name: 'unit and CLI', result: 'passed' as const, minutes: 5 }, { id: 132, name: 'end-to-end', result: 'passed' as const, minutes: 9 }] };
+  gh.pr(4, { head, base: main, ci: { ...ci, ended: false } });
+  e.cb('tick');
+  assert.match(checkLine(e), /but run 9021 has not ended as last polled, and a job of it may yet start, so it does not stand in/);
+  // GitHub ends the run; nothing in the PR's checks changed.
+  gh.pr(4, { head, base: main, ci });
+  e.cb('tick');
+  assert.match(checkLine(e), /CI passed on it merged with main at [0-9a-f]{12} \(run 9021: unit and CLI passed in 5m 00s, end-to-end passed in 9m 00s\), so it stands in/);
+  assert.equal(runReads(gh).length, 2);
+  assert.equal(jobListReads(gh).length, 1, 'a run\'s jobs are listed only once it ended');
+  assert.equal(annotationReads(gh).length, 2, 'the jobs\' annotations are not read again');
+  e.cb('tick');
+  assert.equal(runReads(gh).length, 2, 'once ended, the run is not asked about again');
+  // gh refuses the read of a run's end: it is tried again, and the run does not stand in meanwhile.
+  gh.failRun('HTTP 502: Bad Gateway');
+  gh.pr(4, { head, base: main, ci: { ...ci, run: 9022, jobs: [{ id: 141, name: 'unit and CLI', result: 'passed', minutes: 5 }, { id: 142, name: 'end-to-end', result: 'passed', minutes: 9 }] } });
+  e.cb('tick');
+  assert.match(checkLine(e), /but run 9022 has not ended as last polled/);
+  gh.failRun(null);
+  e.cb('tick');
+  assert.match(checkLine(e), /\(run 9022: .*\), so it stands in/);
 });
 
 test('a job whose annotations gh will not give is read again on the next poll of an unchanged PR, and CI does not stand in until it is read', (t) => {
