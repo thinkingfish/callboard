@@ -463,12 +463,20 @@ one spool entry read twice recorded 2 messages, not 1; and a session
 holding a delegation without `say` was refused with no `message send`
 named. All four pass on the fix.
 
+Review round 8, after the merge of main, found that messages skipped the
+answer-first order #135 added. Two tests in `test/message.test.ts` failed
+on 8801873: with an answer and a message queued for a busy session, the
+message went first; and an uncertain answer held nothing (`null` where
+`'the answer to Q3 (H1) goes first'` was expected). Both pass on the fix,
+cb576e2.
+
 ## Outcome
 
 Shipped: the branch `relay` merges it, in PR #137. The plan converged at
 review round 3 (ba8a109). The implementation converged at round 6
 (c95e977), after round 4's four findings, each fixed with a test that
-failed first (see Evidence). `callboard check --task callboard.153` passed
+failed first (see Evidence). Merging main for #137's conflict brought
+round 8's finding, fixed the same way. `callboard check --task callboard.153` passed
 on a clean tree of c95e977 (24m 46s).
 
 Against the decision criteria:

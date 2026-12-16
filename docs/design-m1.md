@@ -2090,7 +2090,10 @@ idle at an empty input box, otherwise when a pass finds it so. It respects
 the developer's typed hold and `callboard release`, waits for a parked
 task's resume, and goes with delivery on or off, as delivering is the
 developer's explicit step. Unlike `say`, it leaves no hold of its own
-behind. The prompt names the sender's agent, role, and task, says when
+behind. Like Callboard's other prompts (#135), it waits behind an answer
+to the same session that has not gone, or whose send was cut short; with
+delivery on, it is sent after that pass's answers. The prompt names the
+sender's agent, role, and task, says when
 the developer edited it, and tells the recipient how to answer: with a
 message back. The sender is told the outcome by a handoff of kind
 `message-outcome`: once the message is typed, once it is declined (with
