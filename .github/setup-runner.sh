@@ -18,17 +18,25 @@
 #   skip themselves where bwrap cannot run; the step runs their own probe
 #   (bwrapStatus in src/lanes.ts) and fails with its reason rather than let
 #   them skip. It runs after actions/setup-node, from the checkout.
+# - apt reads Ubuntu's own sources only, which have every package installed
+#   here. The runner image adds third-party ones (packages.microsoft.com),
+#   and one that refuses an update fails all of `apt-get update`.
 set -eu
 TMUX_VERSION=3.6
+UBUNTU_SOURCES=/etc/apt/sources.list.d/ubuntu.sources
 
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
   *UTF-8* | *utf8*) ;;
   *) echo "setup-runner: the locale is not UTF-8 (LANG=${LANG:-}); tmux would write format tabs as _" >&2; exit 1 ;;
 esac
 
-sudo apt-get update -q
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
-  bubblewrap xdg-dbus-proxy make build-essential bison pkg-config libevent-dev libncurses-dev curl ca-certificates
+apt_ubuntu() {
+  sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist="$UBUNTU_SOURCES" -o Dir::Etc::sourceparts=/dev/null "$@"
+}
+apt_ubuntu update -q || { echo "setup-runner: apt could not update from Ubuntu's archive ($UBUNTU_SOURCES); its error is above" >&2; exit 1; }
+apt_ubuntu install -yq --no-install-recommends \
+  bubblewrap xdg-dbus-proxy make build-essential bison pkg-config libevent-dev libncurses-dev curl ca-certificates \
+  || { echo "setup-runner: apt could not install the packages the suite needs from Ubuntu's archive ($UBUNTU_SOURCES); its error is above" >&2; exit 1; }
 
 prefix="$HOME/.local/tmux-$TMUX_VERSION"
 if ! [ -x "$prefix/bin/tmux" ]; then
