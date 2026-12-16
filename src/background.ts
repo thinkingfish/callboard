@@ -336,6 +336,12 @@ export interface LeftRunning {
   started: number;
   /** It waits for a test run in the test runner's queue. */
   queued: boolean;
+  /**
+   * Every process of it then, itself first, each named by pid and start
+   * time: a process under it outlives the shell when the shell exits as
+   * the harness ends, and is still stopped.
+   */
+  tree: { pid: number; started: number }[];
 }
 
 /** The background commands under a session's pane process now: what ending the session may leave running. */
@@ -343,30 +349,42 @@ export function leftRunning(pane: number | null | undefined, procDir?: string): 
   if (!pane) return [];
   const t = processTable(procDir);
   if (!t) return [];
-  return commandsOf(t, pane).filter((c) => c.started !== null)
-    .map((c) => ({ command: c.command, pid: c.pid, started: c.started!, queued: !!queuePlace(t, c.pid) }));
+  return commandsOf(t, pane).filter((c) => c.started !== null).map((c) => ({
+    command: c.command, pid: c.pid, started: c.started!, queued: !!queuePlace(t, c.pid),
+    tree: treeOf(t, c.pid).flatMap((pid) => {
+      const started = processTimes(t, pid)?.start;
+      return started === undefined ? [] : [{ pid, started }];
+    }),
+  }));
 }
 
 /**
  * Stops the background commands a session left running when it ended:
- * each one still running as recorded (the same pid and start time), and
- * every process under it, gets SIGTERM, on which the test runner gives up
- * its place in the queue and cleans up. Returns those it signalled.
+ * each process of one recorded before it ended that still runs as
+ * recorded (the same pid and start time), its parent gone or not, and
+ * every process under it now, gets SIGTERM, on which the test runner
+ * gives up its place in the queue and cleans up. A pid now naming
+ * another process is left alone. Returns the commands it signalled.
  */
 export function stopLeftRunning(cmds: LeftRunning[], procDir?: string): LeftRunning[] {
   if (!cmds.length) return [];
   const t = processTable(procDir);
   if (!t) return [];
   const stopped: LeftRunning[] = [];
+  const done = new Set<number>();
   for (const c of cmds) {
-    if (processTimes(t, c.pid)?.start !== c.started) continue; // ended with its session, or its pid now names another process
     let signalled = false;
-    for (const pid of treeOf(t, c.pid)) {
-      try {
-        process.kill(pid, 'SIGTERM');
-        signalled = true;
-      } catch {
-        /* exited since the snapshot */
+    for (const r of c.tree) {
+      if (processTimes(t, r.pid)?.start !== r.started) continue; // ended with its session, or its pid now names another process
+      for (const pid of treeOf(t, r.pid)) {
+        if (done.has(pid)) continue;
+        done.add(pid);
+        try {
+          process.kill(pid, 'SIGTERM');
+          signalled = true;
+        } catch {
+          /* exited since the snapshot */
+        }
       }
     }
     if (signalled) stopped.push(c);

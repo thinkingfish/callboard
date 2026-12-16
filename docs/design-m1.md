@@ -2685,9 +2685,10 @@ close does (`/exit`, then a kill past `close-grace`) and records the task
 parked, with the reason, who parked it, and which notes came in. Ending a
 session, here as in close and `launch abandon`, also stops the background
 commands it left running, which a harness that exits can leave behind
-(I104): the commands under its pane are read before the session ends, and
-once it has, each one still running as read (the same pid and start
-time), and every process under it, gets SIGTERM, so a test run waiting in
+(I104): the commands under its pane, and every process of each, are read
+before the session ends, and once it has, each of those processes still
+running as read (the same pid and start time), even one whose shell has
+exited, and every process under it, gets SIGTERM, so a test run waiting in
 the queue gives up its place. The `session-ended` event and the line the
 command prints name what was stopped. A session whose harness had already
 exited has no tree left to read, so its work is not stopped. A session

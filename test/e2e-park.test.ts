@@ -153,13 +153,21 @@ test('park stops the background work its session left running, a test run waitin
   writeFileSync(ticket, JSON.stringify({ pid: 4242, arrived: Date.now(), e2e: true, e2eRuns: 2 }));
   const pidFiles = [join(e.dir, 'build.pid'), join(e.dir, 'run.pid')];
   const pids = () => pidFiles.map((f) => Number(readFileSync(f, 'utf8')));
-  // Whatever park leaves behind is killed when the test ends: each command leads a process group of its own.
-  t.after(() => {
+  // Whatever park leaves behind is killed when the test ends, before the home and its pid files are removed: each command leads a process group of its own.
+  e.stopFirst(() => {
     for (const f of pidFiles) {
+      let pid = NaN;
       try {
-        process.kill(-Number(readFileSync(f, 'utf8')), 'SIGKILL');
+        pid = Number(readFileSync(f, 'utf8').trim());
       } catch {
-        /* never started, or already gone */
+        continue; // never started
+      }
+      // An empty or partly written file would name process group 0, the test's own.
+      if (!Number.isInteger(pid) || pid <= 1) continue;
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        /* already gone */
       }
     }
   });

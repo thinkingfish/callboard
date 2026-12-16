@@ -46,10 +46,13 @@ Callboard task `callboard.159`. Single-PR lifecycle: branch `park-quiet`.
 ## Decisions
 
 - **Stop background work wherever a session is ended.** `endSession` reads
-  the commands under the pane (`leftRunning`) before it types `/exit` or
-  kills, and once the session has ended, sends SIGTERM to each command still
-  running as read (same pid and start time) and every process under it
-  (`stopLeftRunning`). The order matters: a command killed before the
+  the commands under the pane, with every process of each (`leftRunning`),
+  before it types `/exit` or kills, and once the session has ended, sends
+  SIGTERM to each of those processes still running as read (same pid and
+  start time) and every process under it now (`stopLeftRunning`). Recording
+  the whole tree, not just the command, covers a harness whose exit ends the
+  shell but not the runner under it, which would otherwise keep its queue
+  place (review round 1). The order matters: a command killed before the
   harness exits can start a turn (Claude Code reports a finished background
   command as a prompt), which would keep `/exit` from being typed. Close and
   `launch abandon` share the gap, so all three use it. What was stopped is
