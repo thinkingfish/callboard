@@ -1,0 +1,157 @@
+// The advisor's briefing on the PR Callboard opened: each written briefing is
+// posted once, as a comment, without its last section (the advisor's input
+// for the PR body), once the PR's head has the briefing's commit (from the
+// pass that opens the PR, and on a PR that merged already)
+// (docs/journal/2026-12-15-briefing-digest.md). A briefing written for the
+// developer alone, before briefings were posted (audience NULL), or on a PR
+// whose body the developer approved before then, stays here; so does one a
+// later round's briefing replaced, written or not: only the task's latest
+// briefing, the one the PR-body approval announces and shows, is posted. The comment
+// passes the PR body's private-name check. Its first line is a marker, by
+// which a comment GitHub took though gh lost the answer is found and
+// recorded, never posted twice. A failed post is tried again after 5
+// minutes, 30 minutes, and 2 hours, then held until callboard pr retry.
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type DB, getSetting, logEvent, now } from './db.ts';
+import { nowIso, nowMs } from './clock.ts';
+import { isAncestor } from './followup.ts';
+import { gh } from './privacy.ts';
+import { privateInBody, prRemote, remoteHead } from './publish.ts';
+import { postedText, postMarker } from './core/advisor.ts';
+import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
+import type { BriefingRow } from './advisor.ts';
+
+type Out = { db: DB; out: (s: string) => void };
+
+/** The wait after each failed post: after the first, second, and third. The fourth failure holds it until callboard pr retry. */
+export const POST_BACKOFF_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
+
+/** Why a written briefing stays off its PR whatever happens, or null when it may be posted. */
+export function keptHere(db: DB, b: BriefingRow): string | null {
+  if (b.audience !== 'pr') return 'it was written for you alone, before Callboard posted briefings on PRs';
+  // Only the task's latest briefing is posted: the one the PR-body approval announces and shows. One posted already stays posted.
+  const latest = one<{ id: number }>(db, 'SELECT id FROM briefings WHERE task_id = ? ORDER BY round DESC, id DESC LIMIT 1', b.task_id);
+  if (latest && latest.id !== b.id) return "a later round's briefing took its place, and only the latest is posted";
+  // The first approval is the one the PR opened on: an approval from before Callboard posted briefings did not say it would.
+  const first = one<{ at: string | null }>(db,
+    "SELECT MIN(answered_at) AS at FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", b.task_id)?.at;
+  if (first && first < getSetting(db, 'briefings_posted_since', '')) return 'you approved the PR body before Callboard posted briefings on PRs';
+  return null;
+}
+
+/** The comment's own first lines: the marker, and a line saying what it is. */
+function commentHeader(db: DB, b: BriefingRow): string {
+  const by = (b.advisor ? q.participant(db, b.advisor)?.agent_name : undefined) ?? 'the advisor';
+  return [
+    postMarker(b.id),
+    `**Briefing** on round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written for the developer by ${by}${b.depth ? ` at ${b.depth} depth` : ''}, and posted by Callboard.`,
+  ].join('\n');
+}
+
+/** The comment's text: its header, then the briefing without its input for the body. */
+export function commentText(db: DB, b: BriefingRow): string {
+  return [commentHeader(db, b), '', postedText(b.text ?? ''), ''].join('\n');
+}
+
+/** Where the briefing stands on the PR, in a few words for briefing show, status, and attention; null when no PR is in the picture. */
+export function postState(db: DB, b: BriefingRow): string | null {
+  if (b.status !== 'written') return null;
+  const pr = q.pr(db, b.task_id);
+  if (b.posted_url) return `posted on PR #${pr?.number ?? '?'}: ${b.posted_url}`;
+  const kept = keptHere(db, b);
+  if (kept) return `kept here: ${kept}`;
+  if (!pr) return 'Callboard posts it on the PR when it opens it';
+  if (pr.recorded_by !== 'callboard') return null;
+  if (!b.post_error) return pr.state === 'CLOSED' ? null : `posts on PR #${pr.number} once its head has commit ${b.commit_sha.slice(0, 10)}`;
+  if (!b.post_attempts) return `not posted on PR #${pr.number}: ${b.post_error}`;
+  if (!b.post_retry_at) return `not posted on PR #${pr.number} after ${b.post_attempts} attempts: ${b.post_error}. To try again: callboard pr retry ${b.task_id}`;
+  return `not posted on PR #${pr.number} yet: ${b.post_error}; Callboard tries again at ${b.post_retry_at}`;
+}
+
+/** The comment on the PR that carries this briefing's marker, by its URL; null when there is none. Throws when gh cannot list them. */
+function markedComment(pr: PrRow, task: TaskRow, b: BriefingRow): string | null {
+  const pages = JSON.parse(gh(['api', `repos/${pr.repo}/issues/${pr.number}/comments`, '--paginate', '--slurp'], task.repo)) as { html_url?: string; body?: string }[][];
+  const marker = postMarker(b.id);
+  const found = pages.flat().find((x) => (x.body ?? '').split('\n', 1)[0]!.trim() === marker);
+  return found ? found.html_url ?? pr.url : null;
+}
+
+function posted(c: Out, b: BriefingRow, pr: PrRow, url: string, how: string): void {
+  run(c.db, 'UPDATE briefings SET posted_at = ?, posted_url = ?, post_error = NULL, post_retry_at = NULL WHERE id = ?', now(), url, b.id);
+  logEvent(c.db, 'briefing-posted', `briefing B${b.id} ${how} on PR #${pr.number}: ${url}`, { task: b.task_id });
+  c.out(`${b.task_id}: briefing B${b.id} on PR #${pr.number}`);
+}
+
+function failed(c: Out, b: BriefingRow, pr: PrRow, error: string): void {
+  const attempts = b.post_attempts + 1;
+  const wait = POST_BACKOFF_MS[attempts - 1];
+  const retry = wait === undefined ? null : new Date(nowMs() + wait).toISOString();
+  run(c.db, 'UPDATE briefings SET post_error = ?, post_attempts = ?, post_retry_at = ? WHERE id = ?', error, attempts, retry, b.id);
+  logEvent(c.db, 'briefing-post-failed', `briefing B${b.id} not posted on PR #${pr.number} (attempt ${attempts}): ${error}${retry ? '' : '; held until callboard pr retry'}`, { task: b.task_id });
+  c.out(`${b.task_id}: briefing B${b.id} not posted on PR #${pr.number}: ${error}`);
+}
+
+/**
+ * Posts each written briefing of the task that may be posted and is due, on
+ * the PR Callboard opened, oldest round first, once the PR's head has its
+ * commit. Run by the watcher on each pass, after the task's publish pass.
+ */
+export function postBriefings(c: Out, task: TaskRow): void {
+  const pr = q.pr(c.db, task.id);
+  // Open, or merged already: a PR that merges before the watcher first polls it still gets its briefing. Until that
+  // first poll (the pass that opened it), its head is the commit Callboard pushed to it.
+  if (!pr || pr.recorded_by !== 'callboard' || !(pr.state === null || pr.state === 'OPEN' || pr.state === 'MERGED')) return;
+  const head = pr.head_oid ?? (pr.state === null ? remoteHead(task.repo, pr.head_ref ?? task.branch) : null);
+  if (!head) return;
+  const due = all<BriefingRow>(c.db,
+    "SELECT * FROM briefings WHERE task_id = ? AND status = 'written' AND text IS NOT NULL AND deleted_at IS NULL AND posted_at IS NULL ORDER BY round, id", task.id);
+  for (const b of due) {
+    if (keptHere(c.db, b)) continue;
+    // Held after its last attempt, or waiting out its back-off.
+    if (b.post_attempts && (!b.post_retry_at || b.post_retry_at > nowIso())) continue;
+    if (!isAncestor(task.repo, b.commit_sha, head)) continue;
+    // Everything the comment sends: its header, then the text the advisor wrote, each with places of its own, so a
+    // place in the briefing names the briefing's own line. A name unmarked since is posted on the next pass.
+    const places = [
+      ...privateInBody(c.db, task, '', commentHeader(c.db, b), "the comment's header", prRemote(pr)),
+      ...privateInBody(c.db, task, '', postedText(b.text!), 'the briefing', prRemote(pr)),
+    ];
+    if (places.length) {
+      const error = `it holds a name marked private (not shown here), at ${places.join(', ')}`;
+      if (b.post_error !== error) {
+        run(c.db, 'UPDATE briefings SET post_error = ? WHERE id = ?', error, b.id);
+        logEvent(c.db, 'briefing-post-failed', `briefing B${b.id} not posted on PR #${pr.number}: it holds a private name, at ${places.join(', ')}`, { task: task.id });
+      }
+      continue;
+    }
+    try {
+      const url = markedComment(pr, task, b);
+      if (url) {
+        posted(c, b, pr, url, 'found posted');
+        continue;
+      }
+    } catch (e) {
+      failed(c, b, pr, `gh could not list the PR's comments: ${(e as Error).message}`);
+      continue;
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'cb-briefing-'));
+    try {
+      const file = join(dir, `B${b.id}.md`);
+      writeFileSync(file, commentText(c.db, b));
+      const out = gh(['pr', 'comment', pr.url, '--body-file', file], task.repo);
+      const url = out.split('\n').map((l) => l.trim()).reverse().find((l) => /^https:\/\/\S+$/.test(l)) ?? pr.url;
+      posted(c, b, pr, url, 'posted');
+    } catch (e) {
+      failed(c, b, pr, (e as Error).message);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
+
+/** callboard pr retry: each briefing held after its last failed post is tried again on the next pass; how many. */
+export function retryPosts(db: DB, taskId: string): number {
+  return run(db, 'UPDATE briefings SET post_retry_at = ? WHERE task_id = ? AND posted_at IS NULL AND post_attempts > 0 AND post_retry_at IS NULL', now(), taskId).changes;
+}

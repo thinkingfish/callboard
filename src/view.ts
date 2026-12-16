@@ -31,9 +31,11 @@ import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { advisorsFull, briefingLine, briefingOf, overdueWork } from './advisor.ts';
+import { advisorsFull, briefingLine, briefingOf, latestBriefing, overdueWork } from './advisor.ts';
+import { keptHere } from './briefingpost.ts';
 import { writerItems } from './writer.ts';
 import { messageItems } from './message.ts';
+import { digestItems } from './digest.ts';
 import { openDelegateQuestions, questionFiles } from './standing.ts';
 import { scheduleItems, taskScheduleLines } from './schedule.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
@@ -502,17 +504,17 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', t.id, round.n)?.seen_at ?? nowIso();
   // A docs task: what its docs were checked against, and the question only the developer can answer.
   const against = trackedOf(c.db, t.id).some((x) => x.pinned) ? ` Checked against ${checkedAgainst(c.db, t, round.n)}.` : '';
+  // A docs task: whether it helped its readers is yours to record, when you like; nothing waits on it.
   const docs = isDocsTask(c.db, t);
   const readers = docs ? readersOf(c.db, t.id) : [];
-  const ask = docs ? ` Read it as ${readers.length === 1 ? 'its reader' : 'each of its readers'} (${readers.join('; ')}): did it help?` : '';
-  // The advisor's briefing on this convergence, once one is due.
+  const ask = docs ? ` Whether it helped ${readers.length === 1 ? 'its reader' : 'its readers'} (${readers.join('; ')}) is yours to record, if you like, here or from the day's digest: callboard docs helped ${t.id} yes|partly|no.` : '';
+  // The advisor's briefing on this convergence, once one is due: it goes on the PR and into the day's digest, so nothing waits on reading it here.
   const b = briefingOf(c.db, t.id, round.n);
   const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
-  const read = b?.status === 'written' && !b.read_at ? `read your briefing: callboard briefing show ${t.id}; then ` : '';
   return {
     key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, round.commit, seen),
     text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.${against}${ask}${briefed}`,
-    action: docs ? `${read}record your read: callboard docs helped ${t.id} yes|partly|no [--note TEXT]; then callboard ack ${t.id}` : `${read}callboard ack ${t.id}`,
+    action: `callboard ack ${t.id}`,
   };
 }
 
@@ -761,9 +763,14 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         : `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
       const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
+      // What else the approval publishes, whatever the author's question says: the briefing, as a comment on the PR.
+      const b = doc ? latestBriefing(c.db, t.id) : undefined;
+      const posts = b && b.audience === 'pr' && b.status !== 'failed' && b.status !== 'off' && !b.posted_url && !keptHere(c.db, b)
+        ? ` Approving it also posts the advisor's briefing, all but its input for the PR body, as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${t.id}.`
+        : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}`, brief: `${from}; the question is in callboard attention`,
+        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${posts}`, brief: `${from}; the question is in callboard attention`,
         action: doc
           ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'
@@ -913,6 +920,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   }
   // The writer's questions to you, inputs it could not decide, and one it has worked on too long.
   items.push(...writerItems(c, client));
+  // The day's digest, until you read or skip it.
+  items.push(...digestItems(c.db, client));
   // A delegate's questions that name no task: its workspace's, answered as a task's question is.
   for (const qn of openDelegateQuestions(c.db, client)) {
     const agent = qn.raised_by ?? 'a delegate';

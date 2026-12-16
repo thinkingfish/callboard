@@ -37,6 +37,8 @@ import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { publishPass } from './publish.ts';
+import { postBriefings } from './briefingpost.ts';
+import { settleDigests } from './digest.ts';
 import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
 import { needView, standingWith } from './scope.ts';
@@ -1916,6 +1918,8 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
     settleQuestions(c, task, snap);
     // The developer's approval of a PR body is what publishes, with delivery on or off and whatever its sessions are doing.
     publishPass(c, task, snap.converged?.commit ?? null);
+    // The advisor's briefing goes on the PR Callboard opened, as a comment.
+    postBriefings(c, task);
   }
   // A docs task's checks run here, in the pass, so the views find them cached.
   if (templateOfTask(c.db, task)) openChecks(c.db, task, snap.rounds);
@@ -1979,7 +1983,7 @@ function pass(c: Ctx): void {
   // to their transcripts, for the agents view; background work reads the CPU
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
-  for (const [what, step] of [['merged tasks', () => closeMerged(c)], ['left closes', () => finishLeftCloses(c)], ['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
+  for (const [what, step] of [['merged tasks', () => closeMerged(c)], ['left closes', () => finishLeftCloses(c)], ['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['digest', () => settleDigests(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['background work', () => trackBackground(c)]] as const) {
     try {
       step();
     } catch (e) {

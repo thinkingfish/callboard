@@ -231,9 +231,32 @@ test('the evidence per workspace: each briefing read and questioned how often, a
     ['demo.1', 2, 'short', 2, 2, 0, 'none'],
   ]);
   const text = evidenceText(db, 'acme');
-  assert.match(text, /^Briefings for workspace acme: how often you read and questioned each, and how many questions to the author each took\.\n2 briefings written \(1 not: the advisor was off; 1 not: you went on without it\); you read 1 of them, 2 times in all; questioned 2, with 3 questions; they took 2 questions to authors\.\n\nTask +Round/);
-  assert.match(text, /\ndemo\.1 +2 +\S+ \S+ +short +2 +2 +0 +none\n/);
+  assert.match(text, /^Briefings for workspace acme: how often you read and questioned each, and how many questions to the author each took\.\n2 briefings written \(1 not: the advisor was off; 1 not: you went on without it\); you opened 1 of them, 2 times in all; read 0 in a digest; questioned 2, with 3 questions; they took 2 questions to authors; 0 posted on their PR\.\n\nTask +Round/);
+  assert.match(text, /\ndemo\.1 +2 +\S+ \S+ +short +2 +- +- +2 +0 +none\n/);
   assert.match(text, /callboard pref set \[--workspace acme \| --initiative <id>\] advisor off$/);
+});
+
+test('reads are counted where Callboard sees them: opened here, or in a digest you read; a comment on the PR is posted, its reads unseen', (t) => {
+  const { db, c } = world(t);
+  // Round 1 posted on the PR and carried by a digest you read; round 2 opened here, and carried by a digest you have not read.
+  for (const round of [1, 2]) {
+    inProgress(db, 'demo.1', round);
+    ingestBriefing(c, { participant: 'advisor-acme.advisor', task: 'demo.1', at: `2026-12-01T1${round}:00:00.000Z`, text: CODE, depth: 'normal', no_docs: 'nothing new' });
+  }
+  run(db, "UPDATE briefings SET posted_at = ?, posted_url = 'https://github.com/acme/demo/pull/7#issuecomment-1' WHERE round = 1", AT);
+  showBriefing(db, 'demo.1', { developer: true });
+  const body = (id: number) => JSON.stringify({ tasks: [{ id: 'demo.1', title: 'Lanes', outcome: 'converged', merged: true, closed: true, pr: null, docs: null, briefing: { id, brief: null, flagged: null, url: null } }], drift: [], ideas: [], writerWait: [] });
+  run(db, "INSERT INTO digests (client, day, since, until, body, written_at, read_at) VALUES ('acme', '2026-12-01', ?, ?, ?, ?, ?)", AT, AT, body(1), AT, AT);
+  run(db, "INSERT INTO digests (client, day, since, until, body, written_at) VALUES ('acme', '2026-12-02', ?, ?, ?, ?)", AT, AT, body(2), AT);
+  assert.deepEqual(briefingEvidence(db, 'acme').rows.map((r) => [r.round, r.reads, r.digest, r.onPr]), [
+    [1, 0, true, 'posted'],
+    [2, 1, false, '-'],
+  ]);
+  const text = evidenceText(db, 'acme');
+  assert.match(text, /you opened 1 of them, 1 time in all; read 1 in a digest; questioned 0; they took 0 questions to authors; 1 posted on their PR, where Callboard does not see whether you read it\./);
+  assert.match(text, /\nTask +Round +Written +Depth +Opened +Digest +On PR +Your questions +To authors +For the docs\n/);
+  assert.match(text, /\ndemo\.1 +1 +\S+ \S+ +normal +0 +read +posted +0 +0 +none\n/);
+  assert.match(text, /\ndemo\.1 +2 +\S+ \S+ +normal +1 +- +- +0 +0 +none\n/);
 });
 
 test('briefing skip lets the PR-body prompt go without the briefing, whether it is being written or only due; the evidence counts it; nothing left to skip is refused', (t) => {

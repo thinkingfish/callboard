@@ -23,6 +23,7 @@
 //   fail-create      if present, gh pr create fails with its text, and
 //                    fail-edit gh pr edit
 //   fail-annotations if present, gh api's read of a check run's annotations fails with its text
+//   fail-run         if present, gh api's read of an Actions run fails with its text
 //   fail-ref         if present, gh api's read of a branch head fails with its text
 //                    (an error other than 404, so not "no such branch")
 //   fail-graphql     if present, gh api graphql fails with its text
@@ -32,11 +33,23 @@
 //                    It writes pr-<n>.json: open, its head <--head> where GitHub
 //                    stands in (@github:<branch>, below), and its title and body from the call
 // gh pr edit <url> --title T --body-file F sets the title and body in pr-<n>.json.
+// gh pr comment <url> --body-file F appends a comment by the developer (dev) to
+// pr-<n>.json's comments, with its body and URL, and prints the URL; with the
+// file fail-comment it fails with its text and comments nothing, and with
+// fail-comment-after it comments, then fails with its text, as when GitHub
+// took the comment and gh lost the answer.
+// gh api repos/<o>/<r>/issues/<n>/comments --paginate --slurp answers the
+// PR's comments as GitHub's REST API gives them (html_url, body, user.login),
+// one page.
 // gh pr merge <url> --squash --match-head-commit <sha> merges it in pr-<n>.json
 // (its merge commit is its head), unless the file fail-merge is present (its
 // text to stderr), or <sha> is not the PR's head, as GitHub refuses it.
 // gh api repos/<o>/<r>/check-runs/<id>/annotations answers annotations-<id>.json,
 // or [] when there is none, as for a job that wrote no annotation.
+// gh api repos/<o>/<r>/actions/runs/<id> answers run-<id>.json, its id, attempt,
+// status (completed or in_progress), and conclusion, or 404 when there is none;
+// gh api repos/<o>/<r>/actions/runs/<id>/jobs?... --paginate --slurp answers
+// all its jobs, of every attempt, as one page.
 // gh api graphql -f query=... -f owner=<o> -f name=<r> -F number=<n> answers the
 // pull request's comment and review authors with their type and time, from
 // pr-<n>.json, in the window the query asks (comments(first: n) or (last: n));
@@ -93,6 +106,15 @@ if (a === 'repo' && b === 'view') {
     process.exit(1);
   }
   process.stdout.write(`${head}\n`);
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/.test(b ?? '')) {
+  const file = join(dir, `pr-${/issues\/(\d+)\//.exec(b!)![1]}.json`);
+  if (!existsSync(file)) {
+    process.stderr.write('gh: Not Found (HTTP 404)\n');
+    process.exit(1);
+  }
+  const pr = JSON.parse(readFileSync(file, 'utf8')) as { comments?: { author?: { login: string }; body?: string; url?: string }[] };
+  const page = (pr.comments ?? []).map((x) => ({ html_url: x.url ?? null, body: x.body ?? '', user: x.author ? { login: x.author.login } : null }));
+  process.stdout.write(`${JSON.stringify(args.includes('--slurp') ? [page] : page)}\n`);
 } else if (a === 'api' && /^repos\/[^/]+\/[^/]+$/.test(b ?? '')) {
   const file = join(dir, 'repo.json');
   process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '{"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}\n');
@@ -112,6 +134,16 @@ if (a === 'repo' && b === 'view') {
   failIf('fail-annotations');
   const file = join(dir, `annotations-${/check-runs\/(\d+)\//.exec(b!)![1]}.json`);
   process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '[]\n');
+} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/actions\/runs\/\d+(\/jobs(\?.*)?)?$/.test(b ?? '')) {
+  failIf('fail-run');
+  const file = join(dir, `run-${/runs\/(\d+)/.exec(b!)![1]}.json`);
+  if (!existsSync(file)) {
+    process.stderr.write('gh: Not Found (HTTP 404)\n');
+    process.exit(1);
+  }
+  const { jobs, ...run } = JSON.parse(readFileSync(file, 'utf8')) as { jobs: unknown[] };
+  const page = { total_count: jobs.length, jobs };
+  process.stdout.write(`${JSON.stringify(!b!.includes('/jobs') ? run : args.includes('--slurp') ? [page] : page)}\n`);
 } else if (a === 'api' && b === 'graphql') {
   failIf('fail-graphql');
   const field = (k: string) => args.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
@@ -202,6 +234,21 @@ if (a === 'repo' && b === 'view') {
   if (opt('--body-file') !== undefined) pr['body'] = readFileSync(opt('--body-file')!, 'utf8');
   writeFileSync(file, JSON.stringify(pr));
   process.stdout.write(`${target}\n`);
+} else if (a === 'pr' && b === 'comment') {
+  failIf('fail-comment');
+  const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
+  const file = join(dir, `pr-${n}.json`);
+  if (!existsSync(file)) {
+    process.stderr.write(`no pull requests found for ${target}\n`);
+    process.exit(1);
+  }
+  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  const comments = (pr['comments'] ?? []) as Record<string, unknown>[];
+  const url = `${target}#issuecomment-${1000 + comments.length}`;
+  comments.push({ author: { login: 'dev' }, createdAt: '2026-12-01T12:00:00Z', body: readFileSync(opt('--body-file')!, 'utf8'), url });
+  writeFileSync(file, JSON.stringify({ ...pr, comments }));
+  failIf('fail-comment-after');
+  process.stdout.write(`${url}\n`);
 } else if (a === 'pr' && b === 'merge') {
   failIf('fail-merge');
   const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);

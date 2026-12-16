@@ -2,6 +2,7 @@
 // how layers resolve, and the "Developer preferences" text agents receive.
 // Adding a key is a change to PREF_KEYS, so it goes through review.
 import { checkLaneEnv, checkLanePaths, checkScratchRoot, maskLaneEnv } from './lanes.ts';
+import { parseDailyTime } from './schedule.ts';
 
 /** Kinds of work a skills.<work> preference names a skill for, with the words briefings use. */
 export const SKILL_WORK = {
@@ -52,6 +53,7 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'lanes.env': { layers: ['client'], why: 'the variables only one workspace\'s lane gets: callboard pref set --workspace <workspace> lanes.env NAME=value' },
   'lanes.scratch': { layers: ['global'], why: 'every lane\'s scratch lies under one directory: callboard pref set lanes.scratch <dir>' },
   'delivery.default': { layers: ['global', 'client'], why: "it is read once, when an initiative is added, so it belongs to you or a workspace: callboard pref set [--workspace <workspace>] delivery.default shadow; an initiative's own delivery changes with callboard delivery on|off <initiative>" },
+  'digest.at': { layers: ['global', 'client'], why: 'the daily digest is written per workspace, so its time is yours or a workspace\'s: callboard pref set [--workspace <workspace>] digest.at 18:00' },
   'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a workspace, or an initiative: callboard pref set [--workspace <workspace> | --initiative <id>] briefing.depth short' },
 };
 
@@ -285,6 +287,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
       const s = v.trim();
       if (!(BRIEFING_DEPTHS as readonly string[]).includes(s)) throw new Error(`briefing.depth is ${BRIEFING_DEPTHS.join(', ')}, not "${v}"`);
       return s;
+    },
+  },
+  {
+    key: 'digest.at',
+    help: "when each workspace's daily digest is written: a time of day, HH:MM, optionally with a time zone (18:00 Europe/Berlin; this machine's zone when none is named), or off. The digest waits for the writer to finish the day's inputs, at most six hours",
+    default: '18:00',
+    check: (v) => {
+      const s = v.trim();
+      if (s !== 'off') parseDailyTime(s, 'UTC', 'digest.at');
+      return s.replace(/\s+/g, ' ');
     },
   },
   {

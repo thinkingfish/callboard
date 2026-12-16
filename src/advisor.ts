@@ -55,6 +55,9 @@ import {
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
+import { keptHere, postState } from './briefingpost.ts';
+import { briefOf, flagOf } from './core/digest.ts';
+import { readInDigest } from './digest.ts';
 
 /** An advisor initiative's lifecycle: never 'active', so no view of active work lists it. */
 export const ADVISOR_LIFECYCLE = 'advisor';
@@ -88,6 +91,17 @@ export interface BriefingRow {
   docs_idea: number | null;
   /** Why close did not propose the note: the task was abandoned, or the note could not be read as an idea. */
   docs_dropped: string | null;
+  /** pr: written under the prompt that says Callboard posts it on the task's PR; null: for the developer alone, never posted. */
+  audience: 'pr' | null;
+  /** The PR comment Callboard posted it as, or the last attempt's failure, how many attempts failed, and when the next may go. */
+  posted_at: string | null;
+  posted_url: string | null;
+  post_error: string | null;
+  post_attempts: number;
+  post_retry_at: string | null;
+  /** The briefing in brief, and what it left for the developer, for the digest: kept past the close. */
+  brief: string | null;
+  flagged: string | null;
 }
 
 export interface AdvisorQuestionRow {
@@ -768,7 +782,12 @@ function takeStandby(c: Ctx, client: string, p: ParticipantRow, u: Unit, task: T
   tx(db, () => {
     run(db, `UPDATE advisor_sessions SET task_id = ?, item = ?, case_dir = ?, checkout = ?, commit_sha = ?, round = ?, assigned_at = ? WHERE participant = ?`,
       task?.id ?? null, u.item, made.caseDir, made.checkout, made.commit, made.round, at, p.id);
-    if (u.kind === 'briefing') setBriefing(db, u.b, 'briefing', null, { advisor: p.id, case_dir: made.caseDir, checkout: made.checkout, started_at: at, launch_id: launch?.id ?? null });
+    // The prompt below tells it Callboard posts the briefing on the PR: only a briefing written under that prompt may be posted.
+    if (u.kind === 'briefing') {
+      setBriefing(db, u.b, 'briefing', null, {
+        advisor: p.id, case_dir: made.caseDir, checkout: made.checkout, started_at: at, launch_id: launch?.id ?? null, ...(caseOf ? { audience: 'pr' as const } : {}),
+      });
+    }
   });
   createHandoff(db, slotTask, assignmentKey(db, `case:${key}`), 'advisor-case', p, 0, (id) => takePrompt({
     id, client, agentName: p.agent_name, memoryNow: changed ? notesOf(db, client) : null,
@@ -1304,6 +1323,8 @@ export function advisorLaunchText(db: DB, p: ParticipantRow): string {
       ...caseCtx(db, task, b.commit_sha, b.round, b.case_dir, b.checkout), draft: draftPath(b.case_dir), forDocs: forDocsPath(b.case_dir),
       kind: briefingKind(db, task), depth: depthDefault(db, task).depth,
     };
+    // This prompt tells the advisor Callboard posts the briefing on the PR: only a briefing written under it may be posted.
+    run(db, "UPDATE briefings SET audience = 'pr' WHERE id = ?", b.id);
   } else {
     const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
     const st = s?.task_id ? q.task(db, s.task_id) : undefined;
@@ -1561,6 +1582,7 @@ export function ingestBriefing(c: Ctx, d: Record<string, unknown>): void {
   const launch = q.latestLaunch(c.db, p!.id);
   setBriefing(c.db, b, 'written', null, {
     text, depth, docs_note: docs.note, docs_none: docs.none, written_at: String(d['at'] ?? now()), launch_id: launch?.id ?? b.launch_id,
+    brief: briefOf(text, kind), flagged: flagOf(text),
   });
   c.out(`${taskId}: the advisor wrote its briefing (callboard briefing show ${taskId})`);
 }
@@ -1967,7 +1989,10 @@ export function briefingLine(db: DB, b: BriefingRow): string {
   const n = questionsOf(db, b.id).length;
   const asked = n ? `; it asked the author ${plural(n, 'question')}` : '';
   switch (b.status) {
-    case 'written': return `briefing ready${asked}${b.read_at ? `; you read it ${ago(b.read_at)}` : ''}: callboard briefing show ${b.task_id}`;
+    case 'written': {
+      const on = postState(db, b);
+      return `briefing ready${asked}${b.read_at ? `; you read it ${ago(b.read_at)}` : ''}${on ? `; ${on}` : ''}: callboard briefing show ${b.task_id}`;
+    }
     case 'briefing': return `the advisor is writing your briefing (since ${ago(b.started_at)}${asked})${b.reason ? `; ${b.reason}` : ''}. To go on without it: callboard briefing skip ${b.task_id}`;
     case 'queued': return `your briefing is due${b.reason ? `, and waits for ${b.reason.replace(/^waiting for /, '')}` : '; the advisor starts it next'}. To go on without it: callboard briefing skip ${b.task_id}`;
     case 'off': return 'no briefing: the advisor is off for this work';
@@ -1994,7 +2019,7 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
   const p = b.advisor ? q.participant(db, b.advisor) : undefined;
   const bySection = bySectionOf(qs.map((x) => x.section), briefingKind(db, task));
   return [
-    `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}.`,
+    `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}${postState(db, b) ? `; ${postState(db, b)}` : ''}.`,
     ...(b.depth ? [`Depth: ${depthLine(db, task, b.depth)}. For more: callboard advisor consult briefing:${taskId} "<question>"`] : []),
     `It asked the author ${plural(qs.length, 'question')}${bySection.length ? ` (${bySection.map(([t, n]) => `${t}: ${n}`).join('; ')})` : ''}.`,
     ...(b.docs_note || b.docs_none ? [forDocsLine(b)] : []),
@@ -2165,8 +2190,12 @@ export interface BriefingEvidence {
   round: number;
   written: string;
   depth: Depth | null;
-  /** How many times the developer read it. */
+  /** How many times the developer opened it in Callboard: briefing show, the briefing pane, the PR-body dialog. */
   reads: number;
+  /** Whether a digest that carried it in brief was read. */
+  digest: boolean;
+  /** posted: a comment on the PR Callboard opened, whose reads Callboard cannot see; kept here: on that PR, but never to be posted (briefing show says why); not posted: not yet, or it failed; -: no PR Callboard opened. */
+  onPr: 'posted' | 'kept here' | 'not posted' | '-';
   /** The developer's questions to the advisor about it, while it was the task's latest. */
   questioned: number;
   /** The advisor's questions to the author it took to write. */
@@ -2189,6 +2218,8 @@ export function briefingEvidence(db: DB, client: string): { rows: BriefingEviden
       `briefing:${b.task_id}`, b.written_at, next, next)!.n;
     return {
       id: b.id, task: b.task_id, round: b.round, written: b.written_at!, depth: b.depth, reads: b.reads, questioned, asked: questionsOf(db, b.id).length,
+      digest: readInDigest(db, b.id),
+      onPr: b.posted_url ? 'posted' : q.pr(db, b.task_id)?.recorded_by !== 'callboard' ? '-' : keptHere(db, b) ? 'kept here' : 'not posted',
       docs: b.docs_idea ? ideaId(b.docs_idea) : b.docs_dropped ? 'dropped' : b.docs_none ? 'none' : b.docs_note ? 'open' : '',
     };
   });
@@ -2204,11 +2235,14 @@ function summaryOf(ev: ReturnType<typeof briefingEvidence>): string {
   const read = r.filter((x) => x.reads).length;
   const questioned = r.filter((x) => x.questioned).length;
   const sum = (f: (x: BriefingEvidence) => number) => r.reduce((a, x) => a + f(x), 0);
+  const posted = r.filter((x) => x.onPr === 'posted').length;
   return [
     `${plural(r.length, 'briefing')} written${ev.notWritten.length ? ` (${ev.notWritten.map((x) => `${x.n} not: ${x.why}`).join('; ')})` : ''}`,
-    `you read ${read} of them${read ? `, ${plural(sum((x) => x.reads), 'time')} in all` : ''}`,
+    `you opened ${read} of them${read ? `, ${plural(sum((x) => x.reads), 'time')} in all` : ''}`,
+    `read ${r.filter((x) => x.digest).length} in a digest`,
     `questioned ${questioned}${questioned ? `, with ${plural(sum((x) => x.questioned), 'question')}` : ''}`,
     `they took ${plural(sum((x) => x.asked), 'question')} to authors`,
+    `${posted} posted on their PR${posted ? ', where Callboard does not see whether you read it' : ''}`,
   ].join('; ');
 }
 
@@ -2218,8 +2252,8 @@ export function evidenceText(db: DB, client: string): string {
   const out = [`Briefings for workspace ${client}: how often you read and questioned each, and how many questions to the author each took.`];
   if (!ev.rows.length && !ev.notWritten.length) return `${out[0]}\nNone yet: the advisor briefs you on each converged pair task.`;
   out.push(`${summaryOf(ev)}.`, '');
-  const head = ['Task', 'Round', 'Written', 'Depth', 'Reads', 'Your questions', 'To authors', 'For the docs'];
-  const cells = ev.rows.map((x) => [x.task, String(x.round), localTime(x.written), x.depth ?? '-', String(x.reads), String(x.questioned), String(x.asked),
+  const head = ['Task', 'Round', 'Written', 'Depth', 'Opened', 'Digest', 'On PR', 'Your questions', 'To authors', 'For the docs'];
+  const cells = ev.rows.map((x) => [x.task, String(x.round), localTime(x.written), x.depth ?? '-', String(x.reads), x.digest ? 'read' : '-', x.onPr, String(x.questioned), String(x.asked),
     x.docs === 'open' ? 'at close' : x.docs || '-']);
   const width = head.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i]!.length)));
   for (const row of [head, ...cells]) out.push(row.map((c, i) => c.padEnd(width[i]!)).join('  ').trimEnd());
@@ -2363,6 +2397,10 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
   const rows = all<BriefingRow>(db, 'SELECT * FROM briefings WHERE task_id = ? ORDER BY id', task.id);
   // Before the briefing goes, what is worth keeping goes to the docs, as the developer's idea to take or leave.
   lines.push(...proposeForDocs(db, task));
+  // What the day's digest keeps of each briefing, taken now for one written before Callboard took it when written.
+  for (const b of rows.filter((x) => x.text && (x.brief === null || x.flagged === null))) {
+    run(db, 'UPDATE briefings SET brief = COALESCE(brief, ?), flagged = COALESCE(flagged, ?) WHERE id = ?', briefOf(b.text!, briefingKind(db, task)), flagOf(b.text!), b.id);
+  }
   // The note goes with the briefing: what it said is the idea's brief now, or was dropped for the reason kept.
   const deleted = run(db, 'UPDATE briefings SET text = NULL, docs_note = NULL, deleted_at = ? WHERE task_id = ? AND deleted_at IS NULL', now(), task.id).changes;
   for (const b of rows.filter((x) => x.status === 'queued' || x.status === 'briefing')) setBriefing(db, b, 'failed', 'the task closed');

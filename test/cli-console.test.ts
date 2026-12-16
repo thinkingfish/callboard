@@ -883,3 +883,42 @@ test("the advisor beside what you read: your question about an item, the memory 
   assert.equal((await action(c, 'advisor', ['free', 'a b'])).status, 400);
   assert.equal(rows(e, 'SELECT 1 FROM advisor_consults').length, 1);
 });
+
+test("the day's digest reaches the page on its [digest] item; the console records your read and your docs answers, only within --workspace", async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  // Two digests, written directly: acme's carries a docs task, globex's is another workspace's.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'docs-branch', '--title', 'Lanes docs');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.prepare("UPDATE tasks SET template = 'docs', closed_at = '2026-12-15T12:00:00.000Z', outcome = 'converged' WHERE id = 'demo.1'").run();
+  db.prepare("INSERT INTO docs_converged (task_id, round, at) VALUES ('demo.1', 2, '2026-12-15T11:00:00.000Z')").run();
+  const body = (id: string, docs: boolean) => JSON.stringify({ tasks: [{ id, title: 'Lanes docs', outcome: 'converged', merged: false, closed: true, pr: null, docs: docs ? { readers: [] } : null, briefing: null }], drift: [], ideas: [], writerWait: [] });
+  const ins = db.prepare("INSERT INTO digests (client, day, since, until, body, written_at) VALUES (?, '2026-12-15', '2026-12-14T18:00:00.000Z', '2026-12-15T18:00:00.000Z', ?, '2026-12-15T18:00:00.000Z')");
+  ins.run('acme', body('demo.1', true));
+  ins.run('globex', body('hush.1', false));
+  db.close();
+
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
+  const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as { attention: { kind: string; key: string; digest: { id: number; client: string; day: string; markdown: string; docs: { task: string; title: string; read: string | null }[] } | null }[] };
+  const items = board.attention.filter((i) => i.kind === 'digest');
+  assert.deepEqual(items.map((i) => i.key), ['digest:D1'], "another workspace's digest is not on the page");
+  const dg = items[0]!.digest!;
+  assert.deepEqual([dg.id, dg.client, dg.day, dg.docs], [1, 'acme', '2026-12-15', [{ task: 'demo.1', title: 'Lanes docs', read: null }]]);
+  assert.match(dg.markdown, /demo\.1 "Lanes docs" closed/);
+
+  assert.equal((await action(c, 'digest', ['read', 'D2'])).status, 404, "another workspace's digest is refused as one that does not exist");
+  assert.equal((await action(c, 'digest', ['skip', 'D2'])).status, 404);
+  assert.equal((await action(c, 'digest', ['helped', 'D2', 'hush.1=yes'])).status, 404);
+  assert.equal((await action(c, 'digest', ['show', 'D1'])).status, 400, 'the page reads it with read');
+  assert.equal((await action(c, 'digest', ['helped', 'D1', '--note=x'])).status, 400);
+  const helped = await action(c, 'digest', ['helped', 'D1', 'demo.1=partly']);
+  assert.equal(helped.ok, true, helped.output);
+  assert.match(helped.output!, /D1: recorded 1 read: demo\.1 partly/);
+  assert.deepEqual(rows<{ task_id: string; helped: string }>(e, 'SELECT task_id, helped FROM docs_reads').map((x) => ({ ...x })), [{ task_id: 'demo.1', helped: 'partly' }]);
+  const read = await action(c, 'digest', ['read', 'D1']);
+  assert.equal(read.ok, true, read.output);
+  assert.deepEqual(rows<{ reads: number }>(e, "SELECT reads FROM digests WHERE client = 'acme'").map((x) => x.reads), [1]);
+  const after = JSON.parse((await http(c, 'GET', '/api/board')).body) as typeof board;
+  assert.deepEqual(after.attention.filter((i) => i.kind === 'digest'), [], 'read, it leaves attention');
+});

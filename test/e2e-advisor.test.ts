@@ -122,18 +122,18 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.match(prBody(e, task)!.prompt, /\n> Lead with the retry budget for demo\.1; name the three-try limit\.\n/);
 
   // The briefing is the developer's: attention says it is ready, show records the first read, and no session may read it.
-  assert.match(e.cb('attention'), /Briefing ready; it asked the author 1 question: callboard briefing show demo\.1\./);
+  assert.match(e.cb('attention'), /Briefing ready; it asked the author 1 question; Callboard posts it on the PR when it opens it: callboard briefing show demo\.1\./);
   const agent = { CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task, CALLBOARD_LAUNCH: '1' };
   assert.match(e.cbRaw(agent, 'briefing', 'show', task).out, /briefing show: this is the developer's action/);
   const shown = e.cb('briefing', 'show', task);
-  assert.match(shown, new RegExp('^Briefing on demo\\.1 Task of demo, round 1 \\(commit [0-9a-f]{10}\\), written .* by fake-advisor\\.\n' +
+  assert.match(shown, new RegExp('^Briefing on demo\\.1 Task of demo, round 1 \\(commit [0-9a-f]{10}\\), written .* by fake-advisor; Callboard posts it on the PR when it opens it\\.\n' +
     'Depth: short \\(your default is normal\\), chosen by the advisor from what you already know of this change\\. For more: callboard advisor consult briefing:demo\\.1 "<question>"\n' +
     'It asked the author 1 question \\(Judgment calls: 1\\)\\.\n' +
     'For the docs: when the task closes, the advisor\'s note is proposed to you as an idea labeled docs: "Explain retry budgets to operators"\\.\n\n## Why it exists\nThe developer asked for demo\\.1'));
   assert.ok(briefing(e, task)!.read_at, 'the read is recorded');
   e.cb('briefing', 'show', task);
   assert.equal(rows<{ reads: number }>(e, 'SELECT reads FROM briefings WHERE task_id = ?', task)[0]!.reads, 2, 'each read counts');
-  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /1 briefing written; you read 1 of them, 2 times in all; questioned 0; they took 1 question to authors\.\n\nTask +Round +Written +Depth +Reads +Your questions +To authors +For the docs\ndemo\.1 +1 +\S+ \S+ +short +2 +0 +1 +at close/);
+  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /1 briefing written; you opened 1 of them, 2 times in all; read 0 in a digest; questioned 0; they took 1 question to authors; 0 posted on their PR\.\n\nTask +Round +Written +Depth +Opened +Digest +On PR +Your questions +To authors +For the docs\ndemo\.1 +1 +\S+ \S+ +short +2 +- +- +0 +1 +at close/);
 
   // Memory: the advisor's proposal, written by the workspace's memory-maker and logged with it; the developer cannot write it.
   await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
@@ -155,7 +155,7 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.match(closed, /briefing: deleted \(1 briefing\)/);
   // Before it went, its note for the docs became the developer's idea; the idea itself is advisor-depth.test.ts's.
   assert.match(closed, /for the docs: the advisor proposed I1 "Explain retry budgets to operators", labeled docs/);
-  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /demo\.1 +1 +\S+ \S+ +short +2 +0 +1 +I1/);
+  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /demo\.1 +1 +\S+ \S+ +short +2 +- +- +0 +1 +I1/);
   assert.match(closed, /advisor-acme\.advisor: session ended; it served demo\.1\. A fresh one starts for the next briefing or question/);
   const after = briefing(e, task)!;
   assert.equal(after.text, null);
