@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-15
 updated: 2026-12-15
-prs: []
+prs: [140]
+beta_skills: [pr-guide]
 ---
 
 # Parking stops background work, and a quiet parked task leaves attention
@@ -98,10 +99,55 @@ a delegate, is not listed; in progress, lost, and a PR review are),
 `test/e2e-park.test.ts` (park stops a build and a queued test run its
 author left running, frees the queue place, and names both; the existing
 tests now expect no attention line for a quiet park), and
-`test/background-stop.test.ts` (a command whose pid now names another
-process is not signalled). No test drives `launch abandon`'s stop; close
+`test/background-stop.test.ts` (a process under a command is stopped
+though its shell exited first, and its lock released; a command whose pid
+now names another process is not signalled). No test drives `launch abandon`'s stop; close
 reaches it through the same `endSession` as park.
 
 ## Outcome
 
-Open: implemented, in review.
+Shipped in PR #140 from the branch `park-quiet`, which merges it. The review
+converged at round 3 on cc62af9, after one round of findings. The first
+finding: a runner under a shell that exited with the harness kept its queue
+place, because only the shell was recorded; now every process of each
+command is recorded, with a regression test. The second: the e2e test's
+fallback cleanup ran after its pid files were removed; it now runs through
+`e.stopFirst`. The full check (`callboard check --task callboard.159`)
+passed on cc62af9 on a clean tree: typecheck, 83 unit files, 28 CLI files,
+and 39 end-to-end files. The branch merges origin/main once (68bcce7). The
+full check on 3556f5a, before that merge, failed only in the coverage
+test's ENOTEMPTY race, which #133 fixed.
+
+## Deferred or Reopen Items
+
+- A session busy at park's deadline with a turn Callboard did not send is
+  still left running until that turn ends. Proposed as an idea of its own
+  from callboard.159 (the developer's answer to Q227).
+- Not stopped: work left by a session whose harness had already exited,
+  and daemons that fork twice. Matching processes by `CALLBOARD_LAUNCH` and
+  `CALLBOARD_HOME_ID` in their environment would cover both.
+- No test drives the stop in `launch abandon`, and no live Claude or Codex
+  session was exercised. A harness whose exit kills its background children
+  itself would make the stop a no-op there, which is harmless.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: "Report validation at its actual strength" kept both
+  gaps in the body (`launch abandon`'s stop untested, no live harness run),
+  where the advisor's suggestion also put them, and the journal took the
+  test-by-test detail.
+- **Friction**: the brief asked for about 400 words, and the guide says "Do
+  not impose a fixed word count", so it gave no help choosing what to cut.
+  The first draft ran to 499 words. I cut it to 418 by tightening each
+  decision's rationale, not by dropping a decision.
+
+## Appendix: Skills Invoked
+
+The record is incomplete: this effort's context was compacted once.
+
+- `superpowers:test-driven-development`: a failing test first for I272,
+  for I104, and for the first review finding.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: the close of this entry.
