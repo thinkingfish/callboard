@@ -17,7 +17,7 @@ import { composerDraft } from './adapters/tmux.ts';
 import { EXIT_CONFIRM_KEY, exitConfirmation, pathSlug } from './adapters/harness.ts';
 import { diskUsage } from './resources.ts';
 import { fmt } from './gate.ts';
-import { isDocsTask, readOf, removeTracked } from './docs.ts';
+import { removeTracked } from './docs.ts';
 import { briefingFile } from './paths.ts';
 import { isScratchPath } from './lanes.ts';
 import { ADVISOR_LIFECYCLE, briefingsOnClose } from './advisor.ts';
@@ -142,8 +142,7 @@ export interface CloseWait {
 /**
  * What the watcher's close of a task whose PR merged still waits on, in the
  * order the developer meets them: its ending acknowledged (callboard ack),
- * a docs task's read given (callboard docs helped), no park under way, and
- * each session ready to take /exit, by the checks that do not sleep. Empty when nothing waits, and the
+ * no park under way, and each session ready to take /exit, by the checks that do not sleep. Empty when nothing waits, and the
  * watcher closes it (closeMerged). Null for a task the watcher does not
  * close: one closed already, outside an active initiative, whose PR has not
  * merged, a scheduled run (its schedule closes it), or one in an initiative
@@ -168,9 +167,6 @@ export function mergedCloseWaits(c: Ctx, task: TaskRow): CloseWait[] | { off: st
     waits.push(end.kind === 'converged'
       ? { what: `your acknowledgment of round ${end.round.n}`, command: `callboard ack ${task.id}` }
       : { what: `your acknowledgment of report R${end.report.id}`, command: `callboard ack ${task.id}` });
-  }
-  if (end?.kind === 'converged' && isDocsTask(c.db, task) && !readOf(c.db, task.id, end.round.n)) {
-    waits.push({ what: `your read of the docs converged at round ${end.round.n}`, command: `callboard docs helped ${task.id} yes|partly|no` });
   }
   if (parkState(task)?.kind === 'parking') waits.push({ what: 'its park, which is collecting the sessions\' notes', command: null });
   // Without waiting for a screen to settle: attention and every pass read this. closeTask settles each session before it types /exit.

@@ -788,6 +788,34 @@ CREATE TABLE IF NOT EXISTS says (
   receipt        TEXT
 );
 
+-- A message an agent asked Callboard to deliver to another task's session in
+-- its workspace (callboard message send, src/message.ts), X<id>. The
+-- developer delivers it, edited or not, or declines it; the handoff
+-- (kind message) carries it to the target, and another (kind
+-- message-outcome) tells the sender. decided_by is 'developer' now, and
+-- leaves room for a delegate's name later. The sessions are named, not
+-- referenced: a planned target may be replanned away or its task
+-- discarded, and the message stays, settled, with the target as it was.
+-- spool_name is the signal's entry, so a replay records it once.
+CREATE TABLE IF NOT EXISTS messages (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id          TEXT NOT NULL REFERENCES tasks(id),        -- the sender's task
+  from_participant TEXT NOT NULL,
+  to_participant   TEXT NOT NULL,
+  to_agent         TEXT NOT NULL,     -- the target's agent when it was sent
+  spool_name       TEXT UNIQUE,
+  text             TEXT NOT NULL,     -- as the sender wrote it
+  sent_text        TEXT,              -- the developer's edit, as delivered; NULL for the sender's text
+  status           TEXT NOT NULL,     -- open | delivering | delivered | declined | undelivered
+  reason           TEXT,              -- a decline's reason, or why it was not delivered
+  decided_by       TEXT,
+  decided_at       TEXT,
+  handoff_id       INTEGER,           -- the handoff that carries it to the target
+  outcome_handoff  INTEGER,           -- the handoff that tells the sender
+  created_at       TEXT NOT NULL,
+  settled_at       TEXT
+);
+
 -- The advisor (src/advisor.ts): one standing session per workspace that briefs
 -- the developer on each converged change before the PR body is drafted. Its
 -- participant lives in a task of its own, in an initiative of its own whose
@@ -823,6 +851,14 @@ CREATE TABLE IF NOT EXISTS briefings (
   docs_none   TEXT,                  -- or why it had nothing for the docs
   docs_idea   INTEGER,               -- the idea close proposed from docs_note
   docs_dropped TEXT,                 -- or why close did not propose it
+  audience    TEXT,                  -- pr: written under the prompt that says Callboard posts it on the PR; NULL: for the developer alone
+  posted_at   TEXT,                  -- Callboard posted it as a comment on the task's PR
+  posted_url  TEXT,                  -- that comment
+  post_error  TEXT,                  -- or why the last attempt did not post it, in words
+  post_attempts INTEGER NOT NULL DEFAULT 0, -- failed attempts to post it
+  post_retry_at TEXT,                -- when the next attempt may go; NULL after a failure: held until callboard pr retry
+  brief       TEXT,                  -- its first paragraph of what changed, for the digest: kept when the text is deleted
+  flagged     TEXT,                  -- the questions it left for the developer, for the digest: kept too
   UNIQUE (task_id, round)
 );
 
@@ -1065,6 +1101,42 @@ CREATE TABLE IF NOT EXISTS writer_memory_log (
   input_id    INTEGER,               -- the input its session served
   launch_id   INTEGER,
   at          TEXT NOT NULL
+);
+
+-- The daily digest (src/digest.ts): one per workspace and day with something
+-- to report, written once the day's cut (digest.at) has passed and the
+-- writer has finished the inputs it had by then, or six hours on. Its body is
+-- a snapshot (JSON), so it reads the same later.
+CREATE TABLE IF NOT EXISTS digests (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  client       TEXT NOT NULL REFERENCES clients(name),
+  day          TEXT NOT NULL,         -- YYYY-MM-DD of its cut, where digest.at keeps time
+  since        TEXT NOT NULL,         -- the window it covers: after the last cut
+  until        TEXT NOT NULL,         -- up to its own
+  body         TEXT NOT NULL,         -- JSON: the tasks, the drift, the docs proposals, the writer's open inputs
+  written_at   TEXT NOT NULL,
+  read_at      TEXT,                  -- the developer first read it
+  last_read_at TEXT,
+  reads        INTEGER NOT NULL DEFAULT 0,
+  skipped_at   TEXT,                  -- or dismissed it unread
+  UNIQUE (client, day)
+);
+
+-- Every cut Callboard settled, per workspace, with or without a digest: the
+-- next window starts after the last one, so a quiet day loses nothing.
+CREATE TABLE IF NOT EXISTS digest_cuts (
+  client      TEXT NOT NULL REFERENCES clients(name),
+  day         TEXT NOT NULL,
+  cut_at      TEXT NOT NULL,
+  settled_at  TEXT NOT NULL,
+  digest_id   INTEGER REFERENCES digests(id),  -- NULL: nothing to report
+  PRIMARY KEY (client, day)
+);
+
+-- Each task a digest listed: a task that merged one day and closed the next is listed once.
+CREATE TABLE IF NOT EXISTS digest_tasks (
+  task_id     TEXT PRIMARY KEY REFERENCES tasks(id),
+  digest_id   INTEGER NOT NULL REFERENCES digests(id)
 );
 
 -- A recurring task (src/schedule.ts, callboard schedule): at each due time
@@ -1333,6 +1405,12 @@ function setUp(db: DB): void {
       ORDER BY e.id DESC LIMIT 1) WHERE via = 'ack'`);
   }
   addColumn(db, 'briefings', 'docs_idea', 'INTEGER');
+  // Briefings posted on the PR: one written before was written for the developer alone, and keeps a NULL audience, so it is never posted.
+  for (const col of ['audience', 'posted_at', 'posted_url', 'post_error', 'post_retry_at']) addColumn(db, 'briefings', col, 'TEXT');
+  addColumn(db, 'briefings', 'post_attempts', 'INTEGER NOT NULL DEFAULT 0');
+  // The briefing in brief and what it left for the developer, taken when it is written, kept past the close for the digest.
+  for (const col of ['brief', 'flagged']) addColumn(db, 'briefings', col, 'TEXT');
+  digestInputs(db);
   // The PR's base as polled, for status's Check line (src/check.ts).
   addColumn(db, 'prs', 'base_oid', 'TEXT');
   // Why a conflicting PR's repository keeps its base's history linear, so its author rebases instead of merging the base in.
@@ -1353,8 +1431,37 @@ function setUp(db: DB): void {
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('followups_since', ?)").run(now());
   // Bodies approved before Callboard published them were pushed and opened by their authors: Callboard opens no PR for them.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('publishes_since', ?)").run(now());
+  // A PR whose body was approved before Callboard posted briefings was approved without being told: it gets no briefing comment.
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('briefings_posted_since', ?)").run(now());
+  // The first digest window starts here.
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('digests_since', ?)").run(now());
   // Handoffs sent before Callboard recorded receipts are not checked for one.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipts_since', ?)").run(now());
+}
+
+/**
+ * What the digest last reported of each writer input: an input is reported
+ * again when its range (to_rev) or status changes. Made here, not in the
+ * schema, so that the inputs that exist when it is made are taken as
+ * reported already: drift from before the digest is never reported, and an
+ * input still waiting then is reported once it grows or is decided.
+ */
+function digestInputs(db: DB): void {
+  if ((db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'digest_inputs'").all()).length) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS digest_inputs (
+      input_id    INTEGER PRIMARY KEY REFERENCES writer_inputs(id),
+      to_rev      TEXT,                  -- as last reported
+      status      TEXT NOT NULL,
+      digest_id   INTEGER REFERENCES digests(id)  -- the digest that reported it; NULL: there before the digest was
+    )`);
+    db.exec('INSERT OR IGNORE INTO digest_inputs (input_id, to_rev, status) SELECT id, to_rev, status FROM writer_inputs');
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
 }
 
 /**

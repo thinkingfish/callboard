@@ -123,6 +123,13 @@ const SIGNALS = (t: TaskCtx) =>
   `  callboard ask --task ${t.taskId} "<your question>"\n` +
   `then stop and wait. Callboard pauses this exchange until the developer answers.`;
 
+/** A message to another task's session, through the developer (callboard message send): when to use it rather than callboard ask. */
+export const MESSAGE_LINE = (t: TaskCtx) =>
+  `If another task's session needs news from you (for example, you rewrote a branch its work sits on, and its author must rebase), ask the developer to relay it:\n` +
+  `  callboard message send --task ${t.taskId} --to <task>.<role> "<text>"   (or --file <path> for a long one)\n` +
+  `The developer approves each message before Callboard types it into that session, and you are told when it is delivered or declined: keep working, and do not wait for it. ` +
+  `Use callboard ask instead for what needs the developer's own judgment or permission.\n`;
+
 /** One line: where work for later goes, instead of the place each role would otherwise put it. */
 export const IDEA_LINE = (t: TaskCtx, role: PartCtx['role']) =>
   `Work you think should be done later, outside this task, goes to the developer's ideas, not into ${role === 'author' ? 'the PR body' : role === 'reviewer' ? 'a finding' : 'the report'}: ` +
@@ -241,6 +248,7 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     `  callboard ask --task ${t.taskId} "<your question>"\n` +
     `then stop and wait. Callboard pauses the task until the developer answers, and the answer arrives here.\n` +
     IDEA_LINE(t, 'worker') +
+    MESSAGE_LINE(t) +
     `\n${speakersSection(t, p)}` +
     `\nGuardrails:\n` +
     (t.scheduled
@@ -317,6 +325,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
       `  callboard derive --task ${t.taskId} --repo <path> --branch <name> --note-file <file> [--input <path> ...]\n` +
       `The note and the named files are all the new task's author receives. Callboard starts that task with new sessions when the repo is in the initiative's scope, and asks the developer otherwise. Keep working on ${t.taskId}.\n` +
       IDEA_LINE(t, 'author') +
+      MESSAGE_LINE(t) +
       PR_BODY(t) +
       SIGNALS(t) +
       `\n\n${speakersSection(t, p)}`.trimEnd()
@@ -331,6 +340,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
     `Your worktree has a detached HEAD, so pass --branch ${t.branch} to every bridge command.\n` +
     `Every reviewer round must carry a verdict: --verdict converged when the round has no findings and no open questions, otherwise --verdict findings.\n` +
     IDEA_LINE(t, 'reviewer') +
+    MESSAGE_LINE(t) +
     `\n${speakersSection(t, p)}\n` +
     REVIEWER_WAIT
   );
@@ -466,6 +476,63 @@ export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question:
     `Answer: ${a.answer}\n` +
     `Continue the work that was waiting on this answer.`
   );
+}
+
+/** The handoff kinds of a message between tasks' sessions (src/message.ts): neither is a turn of the review, and neither asks for a signal. */
+export const MESSAGE_KINDS: ReadonlySet<string> = new Set(['message', 'message-outcome']);
+
+export interface MessageArgs {
+  /** The handoff's ID, for its nonce. */
+  id: number;
+  /** The message's ID: X<n>. */
+  message: number;
+  from: { agent: string; role: string; task: string; participant: string };
+  /** The text that goes: the developer's edit, or the sender's. */
+  text: string;
+  edited: boolean;
+  /** The recipient's own task, which a reply names with --task. */
+  toTask: string;
+}
+
+/** What a session receives when the developer delivers another task's session's message to it. */
+export function messagePrompt(a: MessageArgs): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `A message from ${a.from.agent}, the ${a.from.role} on task ${a.from.task}, relayed by the developer (X${a.message})${a.edited ? ', who edited it' : ''}:\n\n` +
+    `${a.text.trim()}\n\n` +
+    `It came through the developer, not your review exchange, and it asks for no signal: act on it as your own work needs. ` +
+    `Nobody reads your reply in this chat. To answer ${a.from.agent}, send a message back the same way:\n` +
+    `  callboard message send --task ${a.toTask} --to ${a.from.participant} "<text>"`
+  );
+}
+
+export interface OutcomeArgs {
+  id: number;
+  message: number;
+  /** The recipient as the sender named it (demo.2.author), and its agent name. */
+  to: string;
+  agent: string;
+  outcome: 'delivered' | 'declined' | 'undelivered';
+  /** A decline's reason, or why it was not delivered. */
+  reason: string | null;
+  /** The developer's edit, when it went edited. */
+  edited: string | null;
+}
+
+/** What the sender receives once its message is delivered, declined, or cannot be delivered. */
+export function messageOutcomePrompt(a: OutcomeArgs): string {
+  const head = `${handoffNonce(a.id)}\n`;
+  const tail = 'Nothing is asked of you: carry on with your own work.';
+  if (a.outcome === 'delivered') {
+    return head + `The developer delivered your message X${a.message} to ${a.to} (${a.agent}).\n` +
+      (a.edited !== null ? `The developer edited it; the text that went:\n\n${a.edited.trim()}\n\n` : '') + tail;
+  }
+  if (a.outcome === 'declined') {
+    return head + `The developer declined your message X${a.message} to ${a.to}.\n` +
+      (a.reason ? `Their reason: ${a.reason}\n` : 'They gave no reason.\n') +
+      `It was not delivered. If it still matters, raise it with callboard ask rather than sending it again. ${tail}`;
+  }
+  return head + `Your message X${a.message} to ${a.to} was not delivered: ${a.reason ?? 'it could not reach that session'}.\n${tail}`;
 }
 
 export interface DerivedFrom {

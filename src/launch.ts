@@ -28,6 +28,7 @@ import type { Ctx } from './engine.ts';
 import { advisorDirs, advisorLaunchText, advisorRoot } from './advisor.ts';
 import { noteWriterLaunch, writerLaunchText, writerReadDirs } from './writer.ts';
 import { leftRunning, stopLeftRunning, stoppedText } from './background.ts';
+import { settleRemoved } from './message.ts';
 
 export interface RoleSpec {
   harness: HarnessName;
@@ -349,6 +350,7 @@ export function planTask(db: DB, taskId: string, o: PlanOpts): ParticipantRow[] 
   // Tracked repositories are pinned once, at the first plan: every session reads the same commit.
   pinTracked(db, task);
   tx(db, () => {
+    settleRemoved(db, others.map((p) => p.id), (p) => `${p} was removed from the plan before it started`);
     for (const p of others) {
       run(db, 'DELETE FROM handoffs WHERE to_participant = ?', p.id);
       run(db, 'DELETE FROM participants WHERE id = ?', p.id);

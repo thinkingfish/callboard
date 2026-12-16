@@ -23,7 +23,7 @@ export const ATTENTION_SECTIONS = [
 export type AttentionSection = (typeof ATTENTION_SECTIONS)[number]['key'];
 
 /** Work that ended and waits for you to read it, then acknowledge it or close the task. */
-const FINISHED = new Set(['converged', 'finished', 'no-go', 'merged']);
+const FINISHED = new Set(['converged', 'finished', 'no-go', 'merged', 'digest']);
 
 /** Something that did not go as it should: a session, a launch, a prompt, a signal, the watcher, the tick lock. */
 const WRONG = new Set([

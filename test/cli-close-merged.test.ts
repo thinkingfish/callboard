@@ -5,7 +5,8 @@
 // of a branch Callboard pushed, though Callboard's push set no upstream and
 // the PR merged by squash, and keeps one with an unpushed commit or dirt.
 // Once the developer acknowledged the task and its PR merged, the watcher
-// closes it; until then the [merged] item says what the close waits on.
+// closes it; until then the [merged] item says what the close waits on. A
+// docs task's read (docs helped) is never one of those waits.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
@@ -109,24 +110,20 @@ test('until the developer acknowledges it, a merged task stays open, and its [me
   assert.notEqual(closedAt(e, w.task), null, 'closed on the next pass');
 });
 
-test('a merged docs task waits on the developer\'s read once acknowledged, and closes once it is given', async (t) => {
+test('a merged docs task closes under a delegate with no docs helped read', async (t) => {
   const e = setup(t);
   const w = await published(e);
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
-  // A docs template with no skills to check, so nothing but the read holds the convergence's follow-up.
+  // A docs template with no skills to check, so nothing but a read could hold the convergence's follow-up.
   db.prepare("INSERT INTO settings (key, value) VALUES ('template:plaindocs', ?)").run(JSON.stringify({ author: { harness: 'fake', model: '', permission: '' }, reviewer: { harness: 'fake', model: '', permission: '' }, docs: true }));
   db.prepare("UPDATE tasks SET template = 'plaindocs' WHERE id = ?").run(w.task);
   db.close();
-  e.cb('ack', w.task);
+  e.cb('delegate', 'add', 'lead', '--what', 'converged', '--initiative', 'demo');
+  e.cb('ack', w.task, '--as', 'lead');
   await squashMerged(e, w);
   for (let i = 0; i < 2; i++) e.cb('tick');
-  assert.equal(closedAt(e, w.task), null);
-  const item = mergedItem(e);
-  assert.match(item, /it waits on your read of the docs converged at round 1 \(callboard docs helped demo\.1 yes\|partly\|no\)\./);
-  assert.doesNotMatch(item, /acknowledgment/, 'the acknowledgment is given');
-  e.cb('docs', 'helped', w.task, 'no');
-  e.cb('tick');
-  assert.notEqual(closedAt(e, w.task), null, 'closed on the next pass');
+  assert.notEqual(closedAt(e, w.task), null, 'closed with no read of the docs');
+  assert.equal(rows(e, 'SELECT 1 FROM docs_reads WHERE task_id = ?', w.task).length, 0, 'no docs helped read was recorded');
 });
 
 test('with delivery off, a merged, acknowledged task is left for the developer to close, and its item says so', async (t) => {

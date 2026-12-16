@@ -2,7 +2,7 @@
 id: "writer"
 kind: "extension"
 requires: ["first-pair", "ideas"]
-teaches: ["pref set", "writer ask", "writer status", "writer track", "idea list", "idea show", "docs show", "docs helped", "verdict", "task add", "ask", "plan", "start", "log"]
+teaches: ["pref set", "writer ask", "writer status", "writer track", "idea list", "idea show", "docs show", "docs helped", "digest helped", "verdict", "task add", "ask", "plan", "start", "log"]
 for: ["operator"]
 ---
 
@@ -29,7 +29,7 @@ for: ["operator"]
 
    You can accept a skill omission or behavior change as soon as it appears. Acceptance covers all listed items of that kind. Undecided behavior or skill checks that apply to the converged round hold **[converged]** and the PR-body question until you decide.
 
-6. Read the converged edit against the reader’s goal. Record `callboard docs helped harvest.3 yes`, `partly` or `no`, then acknowledge it. Approve the docs author’s public PR body and follow the task to merge. The writer input follows its task to merge or close.
+6. Read the converged edit against the reader’s goal and acknowledge it. If you like, record whether it helped with `callboard docs helped harvest.3 yes`, `partly` or `no`, now or later from the day's digest (`callboard digest helped D1 harvest.3=yes`). Close does not wait for it. Approve the docs author’s public PR body and follow the task to merge. The writer input follows its task to merge or close.
 
 ```mermaid
 flowchart TD

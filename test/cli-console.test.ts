@@ -398,6 +398,37 @@ test('with --workspace, nothing about another workspace reaches the page', async
   assert.equal(screen.status, 404);
 });
 
+test("a message an agent asked to relay reaches the page, and :message delivers it, edited, or declines it, only within --workspace", async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Two', '--brief', 'x');
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  for (const task of ['demo.1', 'demo.2']) e.cb('plan', task, '--template', 'fakepair');
+  const sender = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1', CALLBOARD_LAUNCH: '1' };
+  for (const text of ['Rebase feat/two onto feat/demo.', 'Also: the config moved.']) assert.equal(e.cbRaw(sender, 'message', 'send', '--task', 'demo.1', '--to', 'demo.2.author', text).status, 0);
+  tick(e);
+
+  // Another workspace's console cannot act on it, or tell it exists.
+  const other = await startConsole(e, 'console', '--workspace', 'globex');
+  assert.equal((await action(other, 'message', ['deliver', 'X1'])).error, 'no message X1 for workspace globex');
+  assert.equal((await action(other, 'message', ['decline', 'X9'])).error, 'no message X9 for workspace globex');
+
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
+  const b = JSON.parse((await http(c, 'GET', '/api/board')).body) as { attention: { key: string; kind: string; act: { command: string }; message: { id: number; to: string; toAgent: string; toState: string; text: string } }[] };
+  const i = b.attention.find((x) => x.key === 'message:X1')!;
+  assert.deepEqual([i.kind, i.act.command, i.message.to, i.message.toAgent, i.message.toState, i.message.text], ['message', 'message deliver X1', 'demo.2.author', 'fake-author', 'planned', 'Rebase feat/two onto feat/demo.']);
+
+  // Deliver with your edit: it reaches the CLI on stdin, and waits for the session that has not started.
+  const r = await action(c, 'message', ['deliver', 'X1', '--text=Rebase feat/two onto feat/demo\'s new head.']);
+  assert.ok(r.ok, r.output ?? r.error);
+  assert.match(r.output!, /X1 waits for demo\.2\.author/);
+  assert.deepEqual({ ...rows<{ status: string; sent_text: string }>(e, 'SELECT status, sent_text FROM messages WHERE id = 1')[0] }, { status: 'delivering', sent_text: "Rebase feat/two onto feat/demo's new head." });
+  const d = await action(c, 'message', ['decline', 'X2', 'not', 'needed']);
+  assert.ok(d.ok, d.output ?? d.error);
+  assert.deepEqual({ ...rows<{ status: string; reason: string }>(e, 'SELECT status, reason FROM messages WHERE id = 2')[0] }, { status: 'declined', reason: 'not needed' });
+  assert.equal((await action(c, 'message', ['send', 'X2'])).status, 400, 'send is an agent\'s signal');
+});
+
 test('delegated items reach the page with their notes, and take takes one back, only within --workspace', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
@@ -851,4 +882,43 @@ test("the advisor beside what you read: your question about an item, the memory 
   assert.deepEqual(await action(c, 'advisor', ['free', 'advisor-hush.advisor']).then((r) => [r.status, r.error]), [404, 'no participant advisor-hush.advisor for workspace acme']);
   assert.equal((await action(c, 'advisor', ['free', 'a b'])).status, 400);
   assert.equal(rows(e, 'SELECT 1 FROM advisor_consults').length, 1);
+});
+
+test("the day's digest reaches the page on its [digest] item; the console records your read and your docs answers, only within --workspace", async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  // Two digests, written directly: acme's carries a docs task, globex's is another workspace's.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'docs-branch', '--title', 'Lanes docs');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.prepare("UPDATE tasks SET template = 'docs', closed_at = '2026-12-15T12:00:00.000Z', outcome = 'converged' WHERE id = 'demo.1'").run();
+  db.prepare("INSERT INTO docs_converged (task_id, round, at) VALUES ('demo.1', 2, '2026-12-15T11:00:00.000Z')").run();
+  const body = (id: string, docs: boolean) => JSON.stringify({ tasks: [{ id, title: 'Lanes docs', outcome: 'converged', merged: false, closed: true, pr: null, docs: docs ? { readers: [] } : null, briefing: null }], drift: [], ideas: [], writerWait: [] });
+  const ins = db.prepare("INSERT INTO digests (client, day, since, until, body, written_at) VALUES (?, '2026-12-15', '2026-12-14T18:00:00.000Z', '2026-12-15T18:00:00.000Z', ?, '2026-12-15T18:00:00.000Z')");
+  ins.run('acme', body('demo.1', true));
+  ins.run('globex', body('hush.1', false));
+  db.close();
+
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
+  const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as { attention: { kind: string; key: string; digest: { id: number; client: string; day: string; markdown: string; docs: { task: string; title: string; read: string | null }[] } | null }[] };
+  const items = board.attention.filter((i) => i.kind === 'digest');
+  assert.deepEqual(items.map((i) => i.key), ['digest:D1'], "another workspace's digest is not on the page");
+  const dg = items[0]!.digest!;
+  assert.deepEqual([dg.id, dg.client, dg.day, dg.docs], [1, 'acme', '2026-12-15', [{ task: 'demo.1', title: 'Lanes docs', read: null }]]);
+  assert.match(dg.markdown, /demo\.1 "Lanes docs" closed/);
+
+  assert.equal((await action(c, 'digest', ['read', 'D2'])).status, 404, "another workspace's digest is refused as one that does not exist");
+  assert.equal((await action(c, 'digest', ['skip', 'D2'])).status, 404);
+  assert.equal((await action(c, 'digest', ['helped', 'D2', 'hush.1=yes'])).status, 404);
+  assert.equal((await action(c, 'digest', ['show', 'D1'])).status, 400, 'the page reads it with read');
+  assert.equal((await action(c, 'digest', ['helped', 'D1', '--note=x'])).status, 400);
+  const helped = await action(c, 'digest', ['helped', 'D1', 'demo.1=partly']);
+  assert.equal(helped.ok, true, helped.output);
+  assert.match(helped.output!, /D1: recorded 1 read: demo\.1 partly/);
+  assert.deepEqual(rows<{ task_id: string; helped: string }>(e, 'SELECT task_id, helped FROM docs_reads').map((x) => ({ ...x })), [{ task_id: 'demo.1', helped: 'partly' }]);
+  const read = await action(c, 'digest', ['read', 'D1']);
+  assert.equal(read.ok, true, read.output);
+  assert.deepEqual(rows<{ reads: number }>(e, "SELECT reads FROM digests WHERE client = 'acme'").map((x) => x.reads), [1]);
+  const after = JSON.parse((await http(c, 'GET', '/api/board')).body) as typeof board;
+  assert.deepEqual(after.attention.filter((i) => i.kind === 'digest'), [], 'read, it leaves attention');
 });

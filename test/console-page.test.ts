@@ -457,6 +457,46 @@ const keydown = (p: Page, key: string, target: El | null = null) => {
 };
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
+const messageItem = {
+  ...item('message', 'message:X3', 'demo.1', 'message deliver X3'), text: 'X3 from fake-author (author on demo.1) to demo.2.author (codex-author, author on demo.2): ...',
+  message: { id: 3, from: 'fake-author (author on demo.1)', to: 'demo.2.author', toAgent: 'codex-author', toState: 'working', text: 'Rebase feat/two onto **feat/demo**.', senderClosed: false },
+};
+
+test("a message's pane shows who sent it, where it goes, and its text rendered; a opens the dialog, which delivers it, edited, or declines it with a reason", async () => {
+  const p = loadPage({ reply: { ok: true, output: 'X3 waits for demo.2.author' } });
+  p.run(`B = ${JSON.stringify({ ...BOARD, attention: [messageItem] })}; runCommand(':attention'); S.focus = 0; render();`);
+  const pane = p.panes()[0]!;
+  assert.match(pane.text, /\[message\] demo\.1/);
+  assert.match(pane.text, /fromfake-author \(author on demo\.1\)/);
+  assert.match(pane.text, /todemo\.2\.author \(codex-author\), working/);
+  assert.equal(pane.all().find((e) => e.className === 'md')!.all().filter((e) => e.tagName === 'STRONG').map((e) => e.text).join(), 'feat/demo');
+  assert.match(pane.text, /a → deliver it, edited if you like, or decline it/);
+
+  // Unchanged, Deliver sends the sender's text.
+  p.run("key('a');");
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /X3 · relay fake-author's message to demo\.2\.author/);
+  button(p, 'Deliver')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'message', args: ['deliver', 'X3'] });
+  assert.equal(dialog(p).hidden, true);
+
+  // Edited, it sends your text.
+  p.run("key('a');");
+  type(areas(p)[0]!, 'Rebase feat/two onto the new feat/demo.');
+  button(p, 'Deliver')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'message', args: ['deliver', 'X3', '--text=Rebase feat/two onto the new feat/demo.'] });
+
+  // Declined, with your reason.
+  p.run("key('a');");
+  const reason = dialog(p).all().find((e) => e.tagName === 'INPUT')!;
+  reason.value = 'Not needed yet';
+  button(p, 'Decline')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'message', args: ['decline', 'X3', 'Not needed yet'] });
+});
+
 test("a PR-body question's pane shows its summary, its task, the path as a detail, and the body rendered", () => {
   const p = withQuestions();
   const pane = p.panes()[1]!;
@@ -3292,7 +3332,7 @@ test("the PR-body dialog shows your briefing above the body; an edited body you 
   assert.equal(p.run("$('dialog').scrollTop"), 0);
   keydown(p, 'i', briefingBox);
   assert.equal(El.focused, areas(p)[0]);
-  assert.match(d.text, /your briefinground 2 · commit abcdef1234 · it asked the author 2 questionsWhy it exists/);
+  assert.match(d.text, /your briefing, which Callboard posts as a comment on the PR it opensround 2 · commit abcdef1234 · it asked the author 2 questionsWhy it exists/);
   // The briefing first, full width and on its own scroll; then the body, with the advisor's hold line and panel beside it.
   const top = d.all().find((e) => e.className === 'briefing-top')!;
   const cols = d.all().find((e) => e.className === 'beside')!;
@@ -3349,7 +3389,18 @@ test('a PR-body dialog without a briefing shows the body and the advisor beside 
   p.run(`applyBoard(${board(briefed())});`);
   assert.equal(top.hidden, false);
   assert.equal(none.hidden, true);
-  assert.match(top.text, /^your briefinground 2 · commit abcdef1234/);
+  assert.match(top.text, /^your briefing, which Callboard posts as a comment on the PR it opensround 2 · commit abcdef1234/);
+});
+
+test('the PR-body dialog records one read of the briefing it shows, as the briefing pane does', () => {
+  const p = loadPage({});
+  const tasks = [{ ...taskView('demo.1'), briefing: briefed() }, taskView('demo.2')];
+  const board = JSON.stringify({ ...QBOARD, tasks, advice: { consults: {}, checks: {} } });
+  p.run(`B = ${board}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  const reads = () => p.sent.filter((x: { cmd: string }) => x.cmd === 'briefing');
+  assert.deepEqual(reads(), [{ cmd: 'briefing', args: ['read', 'demo.1', 'B3'] }]);
+  p.run(`applyBoard(${board});`);
+  assert.equal(reads().length, 1, 'a board refresh redraws the same briefing, which is no new read');
 });
 
 test('with nothing found, the approval goes by itself: the dialog closes and says so', async () => {
@@ -3439,7 +3490,7 @@ test("a report and a PR body whose task an advisor has taken in show it above th
   // A PR body: your briefing above the body, and the advisor that briefed demo.1 beside it, above the panel.
   const p = loadPage();
   p.run(`B = ${JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), briefing: briefed({ read: true }), advisor: HOLD }, taskView('demo.2')], advice: NO_ADVICE })}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
-  assert.match(dialog(p).text, /your briefinground 2.*the advisor on this taskholds itfake-advisor, on demo\.1 now/);
+  assert.match(dialog(p).text, /your briefing, which Callboard posts as a comment on the PR it opensround 2.*the advisor on this taskholds itfake-advisor, on demo\.1 now/);
   assert.ok(holdOf(p).all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult pr-body:Q7 "<question>"'));
 });
 
@@ -4043,4 +4094,49 @@ test("a delegate's question that names no task opens a dialog with its files ren
   assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q9', '--comment=Yes, add it.'] });
   await settle();
   assert.match(String(p.run('S.msg')), /^Q9 answered\. claude-lead reads your answer in its handoff \(callboard delegate handoff --as claude-lead --workspace acme\)\.$/);
+});
+
+// ---------------------------------------------------------------- the daily digest
+
+const digestView = (o: Record<string, unknown> = {}) => ({
+  id: 4, client: 'acme', day: '2026-12-15', read: false,
+  markdown: '## Merged or closed\n\n- demo.2 "Lanes docs" merged and closed: PR #7\n\n## Did the docs help?\n\nNothing waits on it.',
+  docs: [{ task: 'demo.2', title: 'Lanes docs', read: null }, { task: 'demo.3', title: 'More docs', read: 'yes' }], ...o,
+});
+function withDigest(o: Parameters<typeof loadPage>[0] = {}): Page {
+  const p = loadPage(o);
+  const dig = { ...item('digest', 'digest:D4', '-', null), initiative: 'Digest for acme', text: 'Your digest for workspace acme for 2026-12-15: 2 tasks merged or closed.', action: 'callboard digest show D4; or skip it: callboard digest skip D4', digest: digestView() };
+  p.run(`B = ${JSON.stringify({ ...BOARD, attention: [dig] })}; runCommand(':attention'); S.focus = 0; render();`);
+  return p;
+}
+
+test('a on a [digest] item opens the digest, which records your read; Record sends every docs answer you chose in one digest helped', async () => {
+  const p = withDigest({ reply: { ok: true, output: 'D4: recorded 2 reads' } });
+  assert.match(p.panes()[0]!.text, /a → read the digest, and say whether its docs helped if you like/);
+  p.run("key('a');");
+  assert.equal(p.run('DLG.kind'), 'digest');
+  const d = dialog(p);
+  assert.match(d.text, /^D4 · your digest for acme, 2026-12-15/);
+  assert.deepEqual(d.all().find((e) => e.className === 'md')!.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['Merged or closed', 'Did the docs help?']);
+  assert.deepEqual(p.sent, [{ cmd: 'digest', args: ['read', 'D4'] }], 'opening it is your read');
+  const record = button(p, 'Record')!;
+  assert.equal(record.disabled, true, 'nothing chosen yet');
+  const answer = (task: string, v: string) => d.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-task'] === task && e.text === v)!;
+  assert.equal(answer('demo.3', 'yes').className, 'chosen', 'a read already recorded shows as chosen');
+  answer('demo.2', 'partly').fire('click');
+  answer('demo.3', 'no').fire('click');
+  assert.equal(record.disabled, false);
+  record.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'digest', args: ['helped', 'D4', 'demo.2=partly', 'demo.3=no'] });
+  assert.equal(dialog(p).hidden, true, 'recorded, the dialog closes');
+});
+
+test(':digest opens the digest attention lists, and :digest skip D<n> leaves it unread', () => {
+  const p = withDigest();
+  p.run("runCommand(':digest');");
+  assert.equal(p.run('DLG.kind'), 'digest');
+  p.run('closeDialog();');
+  p.run("runCommand(':digest skip D4');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'digest', args: ['skip', 'D4'] });
 });

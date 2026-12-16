@@ -211,6 +211,10 @@ text. Change it here, not in a harness-specific copy.
   developer that name no task (`callboard ask --as A`);
   `src/core/standing.ts` holds the kinds, limits, the in-force rule, and
   the handoff's render.
+- `src/message.ts` holds a message between tasks' sessions
+  (`callboard message`): an agent's request, the `[message]` item, the
+  developer's deliver and decline, and the handoffs that carry the message
+  to its target and tell the sender the outcome.
 - `src/speakers.ts` holds who talks to a session: who gave its last
   prompt (Callboard, a delegate, or the developer), `callboard say`, and
   whether a session stopped on its turn without a signal (attention's
@@ -269,6 +273,17 @@ text. Change it here, not in a harness-specific copy.
   `{{until}}`, `{{previous}}`), and the merge of an auto-merge run's PR;
   `src/core/schedule.ts` holds the cadences and due times, the brief's
   placeholders, and the briefing's section.
+- `src/briefingpost.ts` posts each briefing, without its input for the PR
+  body, as a comment on the PR Callboard opened, behind the private-name
+  check, with its retries; `briefing show` says where it stands.
+- `src/digest.ts` is the daily digest (`callboard digest`): at each
+  workspace's `digest.at`, once the writer has worked through the inputs
+  it had by then (at most six hours), one digest of what merged or closed
+  since the last cut, each task's briefing in brief, what the briefings
+  left for the developer, the docs proposals, and the writer's drift; its
+  reads, skips, and docs answers, and the `[digest]` attention item.
+  Nothing waits on a digest. `src/core/digest.ts` holds its pure rules
+  (the time, a briefing in brief, what it left open, the render).
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard);
@@ -415,6 +430,12 @@ convention.
   the new task's author receives.
 - `callboard done --task <task> --note-file <report>`: a solo task's
   worker reports that its chore is done. Solo tasks have no review.
+- `callboard message send --task <task> --to <task>.<role> "<text>"` (or
+  `--file <path>`): news another task's session in your workspace needs,
+  such as a branch you rewrote under its work. The developer approves each
+  message before Callboard types it into that session, and you are told
+  when it is delivered or declined; keep working meanwhile. Use `ask` for
+  what needs the developer's own judgment, not for news to pass on.
 - `callboard ask --task <task> "<question>"`: raise a question that needs
   the developer's judgment. Callboard never infers one from prose. A
   reviewer's open questions for the author belong in the review round, not
