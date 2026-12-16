@@ -1141,14 +1141,63 @@ function attentionPane(i) {
       i.report ? consultRows(`report:R${i.report.id}`) : '',
       qn ? advisorHoldRow(t, 'beside your answer') : i.report ? advisorHoldRow(t, 'beside the report') : '',
       sep(),
-      qn ? row('act', 'a → answer it', 'fx') : i.report ? row('act', 'a → read the report, then acknowledge it or close the task', 'fx')
+      i.message ? messageRows(i.message) : '',
+      qn ? row('act', 'a → answer it', 'fx') : i.message ? row('act', 'a → deliver it, edited if you like, or decline it', 'fx') : i.report ? row('act', 'a → read the report, then acknowledge it or close the task', 'fx')
         : i.digest ? row('act', 'a → read the digest, and say whether its docs helped if you like', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
       row('cli', i.action, 'dim'),
       tail(),
     ],
     enter: t ? () => openTask(i.task, 'streams') : null,
-    act: () => (qn ? openDialog(i) : i.report ? openReport(i.report) : i.digest ? openDigest(i.digest) : i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
+    act: () => (qn ? openDialog(i) : i.message ? messageDialog(i.message) : i.report ? openReport(i.report) : i.digest ? openDigest(i.digest) : i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
   };
+}
+
+/** A message an agent asked you to relay: who sent it, where it goes and how that session is now, and its text, rendered. */
+function messageRows(m) {
+  return [
+    row('from', m.from, 'dim'),
+    row('to', `${m.to} (${m.toAgent}), ${m.toState}`, m.toState === 'idle' ? 'go' : 'dim'),
+    m.senderClosed ? row('note', 'its sender\'s task is closed: nobody is told how it ends', 'hold') : '',
+    h('div', { class: 'report' }, MD.render(m.text)),
+  ];
+}
+
+/** a on a [message]: the text to deliver, which you may edit first, or a reason to decline it. */
+function messageDialog(m) {
+  const x = `X${m.id}`;
+  const ed = Editor({ label: `${x}'s text`, value: m.text, original: m.text, rows: 12, preview: true });
+  const reason = textInput({ 'aria-label': 'Why you decline it', placeholder: `why it does not go (optional): ${m.from.split(' ')[0]} reads it` });
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const d = { kind: 'message', el: null, keep: () => {}, busy: false, err };
+  const finish = async (run) => {
+    if (d.busy) return;
+    d.busy = true;
+    err.textContent = '';
+    const r = await run();
+    d.busy = false;
+    if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard message failed' : 'callboard message failed'; return; }
+    if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
+    render();
+  };
+  const deliver = () => {
+    const text = ed.value();
+    if (!text.trim()) { err.textContent = 'The text is empty: write what goes, or Decline.'; return; }
+    return finish(() => runAction('message', ['deliver', x, ...(text.trim() !== m.text.trim() ? [`--text=${text}`] : [])]));
+  };
+  const decline = () => finish(() => runAction('message', ['decline', x, ...(reason.value.trim() ? [reason.value.trim()] : [])]));
+  d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Relay ${x}`, tabindex: '-1' },
+    h('h2', null, `${x} · relay ${m.from.split(' ')[0]}'s message to ${m.to}`),
+    h('div', { class: 'detail' }, `to ${m.to} (${m.toAgent}), ${m.toState} now`),
+    ed.el, reason, err,
+    h('div', { class: 'buttons' },
+      h('button', { type: 'button', class: 'primary', onclick: deliver }, 'Deliver'),
+      h('button', { type: 'button', onclick: decline }, 'Decline'),
+      h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
+    h('div', { class: 'help-line' }, `Deliver types the text into ${m.to}'s session, marked as relayed from ${m.from}: at once if it is idle, otherwise when it is. ` +
+      `If you edited the text, your version goes, and the receiving session is told it was edited. Decline sends nothing to ${m.to}. Either way, ${m.from.split(' ')[0]} is told, with your reason if you give one (callboard message deliver, decline).`));
+  showDialog(d);
+  ed.focus();
+  return d;
 }
 
 function repoPane(r) {

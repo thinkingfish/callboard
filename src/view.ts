@@ -34,6 +34,7 @@ import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDel
 import { advisorsFull, briefingLine, briefingOf, latestBriefing, overdueWork } from './advisor.ts';
 import { keptHere } from './briefingpost.ts';
 import { writerItems } from './writer.ts';
+import { messageItems } from './message.ts';
 import { digestItems } from './digest.ts';
 import { openDelegateQuestions, questionFiles } from './standing.ts';
 import { scheduleItems, taskScheduleLines } from './schedule.ts';
@@ -777,6 +778,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
             : `callboard answer Q${qn.id} "<answer>"${where}`,
       });
     }
+    // A message to another task's session waits for the developer to deliver or decline it.
+    items.push(...messageItems(c, t));
     // A submission that is not on the task's branch is accepted (it may be on
     // purpose) and listed while it is the one under review.
     const sub = q.latestSubmission(c.db, t.id);
@@ -836,7 +839,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         if (receiptOverdue(c.db, h)) items.push(unconfirmedItem(c, t, h, to));
       } else if (h.status === 'uncertain') {
         items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
-      } else if (h.hold_reason && !/^waiting: (.* is (working|idle)|the answer to Q\d+ \(H\d+\) goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
+      } else if (h.hold_reason && !/^waiting: (.* is (working|idle)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
         // A typed hold is listed once, as the [typed] item above. A prompt behind an answer is not listed: the answer's own item says what holds both.
         items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
       }

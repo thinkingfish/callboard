@@ -740,6 +740,8 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
       return { command: `answer ${k[1]} `, run: null };
     case 'typed':
       return { command: `release ${k[1]}`, run: null };
+    case 'message':
+      return { command: `message deliver ${k[1]}`, run: null };
     case 'converged':
     case 'finished':
     case 'no-go':

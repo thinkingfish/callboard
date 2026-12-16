@@ -2061,6 +2061,59 @@ Callboard's own handoffs replace these items. `shadow prompt` and `shadow
 relayed`, the commands' names until 2026-11-30, still work and print the
 new name.
 
+## Messages between tasks' sessions (callboard.153)
+
+An agent sometimes has news another task's agent needs: it rewrote a
+branch the other task's work sits on, and the other author must rebase.
+`callboard say` into another session is the developer's action, so the
+agent asks Callboard to deliver a message instead:
+`callboard message send --task <own task> --to <task>.<role> "<text>"`
+(or `--file F`). It is a signal: a session sends it only for its own
+task, to an author, reviewer, or worker of another open task in its own
+workspace. A session of another workspace reads as no session at all.
+Outside a lane the CLI checks the target at once; in a lane, which cannot
+read the database, ingest makes the same checks, and a lane's message
+naming another workspace's session is rejected like any of its signals.
+
+Each message is `X<n>` in its own table, `messages`, not a question: an
+open question pauses its task's exchange, and a message must not pause
+the sender's work. `callboard attention` lists each open one as a
+`[message]` item under "Questions for you", with its whole text; in the
+console, `a` on it opens a dialog to deliver it, edited if you like, or
+decline it with a reason. `callboard message deliver X<n> [--file F|-]`
+and `callboard message decline X<n> [--reason TEXT]` do the same, and
+`callboard message list [--all]` shows them.
+
+Deliver makes a handoff of kind `message` to the target, which goes
+through the engine's own path (`sendHandoff`): at once when the session is
+idle at an empty input box, otherwise when a pass finds it so. It respects
+the developer's typed hold and `callboard release`, waits for a parked
+task's resume, and goes with delivery on or off, as delivering is the
+developer's explicit step. Unlike `say`, it leaves no hold of its own
+behind. Like Callboard's other prompts (#135), it waits behind an answer
+to the same session that has not gone, or whose send was cut short; with
+delivery on, it is sent after that pass's answers. The prompt names the
+sender's agent, role, and task, says when
+the developer edited it, and tells the recipient how to answer: with a
+message back. The sender is told the outcome by a handoff of kind
+`message-outcome`: once the message is typed, once it is declined (with
+the reason), or once it cannot go (its target's task closed first, or its
+planned target was replanned away or its task discarded before it
+started: the message names the session, rather than referencing its row,
+so neither is blocked). A decline and its outcome are one transaction, and
+a message records its spool entry, so one read again after a crash is
+recorded once. A message whose sender's task is closed can still be
+delivered, and nobody is told.
+
+Neither kind is a turn of the review. A message asks for no answer, so
+only its own marker (the harness reporting `[callboard handoff H<n>]`, or
+the marker in its transcript) or `handoff resolve` counts as its receipt;
+a round, read, or signal of the recipient's own work never does. Neither
+owes a signal: `[stopped]` reads the session's obligation from the
+Callboard prompt before them. Approval by a delegate, or messages let
+through without approval, are left for later; `decided_by` already
+records who approved each one.
+
 ## Shadow review, removed on 2026-11-30
 
 Until 2026-11-30 you could judge each recorded prediction right or wrong

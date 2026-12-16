@@ -46,6 +46,7 @@ import { collectUsage } from './agents.ts';
 import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
+import { ingestMessage, sendMessageHandoffs, settleMessages } from './message.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeMerged, finishLeftCloses } from './close.ts';
 import {
@@ -86,6 +87,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'hook') ingestHook(c, name, data);
       else if (kind === 'submit') ingestSubmit(c, name, data);
       else if (kind === 'ask') ingestAsk(c, name, data);
+      else if (kind === 'message') ingestMessageSignal(c, name, data);
       else if (kind === 'derive') ingestDerive(c, data, lane === undefined ? undefined : lanes.get(lane));
       else if (kind === 'done') ingestDone(c, data);
       else if (kind === 'handoff-note') ingestNote(c, data);
@@ -111,7 +113,7 @@ export function ingestSpool(c: Ctx): void {
 }
 
 /** Signals that name a task: a session sends them only for its own. */
-const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note'];
+const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note', 'message'];
 
 /**
  * The second check of a session's lane (the CLI makes the first): a signal
@@ -146,8 +148,10 @@ function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind:
     const owner = workspaceOfTask(task);
     if (owner !== undefined && owner !== client) throw other(`task ${task}`);
   }
-  const pid = d['participant'];
-  if (typeof pid === 'string' && pid) {
+  // A message's target, too, is a participant the lane must not reach.
+  for (const key of ['participant', 'to']) {
+    const pid = d[key];
+    if (typeof pid !== 'string' || !pid) continue;
     const p = q.participant(c.db, pid);
     if (p && workspaceOfTask(p.task_id) !== client) throw other(`participant ${pid}`);
   }
@@ -655,6 +659,11 @@ export function reportSummary(text: string, max = 200): string {
   const first = text.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find((l) => l) ?? '';
   const line = first.replace(/\s+/g, ' ');
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+function ingestMessageSignal(c: Ctx, name: string, d: Record<string, unknown>): void {
+  const id = ingestMessage(c, d, name);
+  c.out(`message X${id} opened on ${String(d['task'])}, for the developer to deliver or decline`);
 }
 
 function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
@@ -1649,14 +1658,12 @@ function raiseNoPr(c: Ctx, task: TaskRow, author: ParticipantRow, round: Round):
  * read, so an answer is evidence on its own.
  */
 export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, rounds: Round[]): string | null {
-  const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
-  if (acted) return `acted on: ${target.agent_name} signed round ${acted.n}`;
-  const task = q.task(c.db, h.task_id)!;
-  if (h.round !== null && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round) {
-    return `read: ${target.agent_name}'s read position passed round ${h.round}`;
+  // A message between tasks, or its outcome, asks for no answer: the recipient's next round, read, or signal may be
+  // its own work, so only the message's own marker says it arrived.
+  if (!P.MESSAGE_KINDS.has(h.kind)) {
+    const inferred = answeredEvidence(c, h, target, rounds);
+    if (inferred) return inferred;
   }
-  const signal = signalSince(c.db, target, h.sending_at);
-  if (signal) return `answered: ${target.agent_name} sent ${signal}`;
   const nonce = P.handoffNonce(h.id);
   // The session it was typed into; a handoff from before that was recorded, the latest.
   const launchId = h.launch_id ?? q.latestLaunch(c.db, target.id)?.id;
@@ -1669,6 +1676,18 @@ export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, 
   const transcript = transcriptFor(target);
   if (transcript && readFileSync(transcript, 'utf8').includes(nonce)) return `received: ${nonce} is in ${transcript}`;
   return null;
+}
+
+/** Evidence that a handoff's recipient answered it: a round signed after it, a read position past its round, or a signal since it was typed. */
+function answeredEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, rounds: Round[]): string | null {
+  const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
+  if (acted) return `acted on: ${target.agent_name} signed round ${acted.n}`;
+  const task = q.task(c.db, h.task_id)!;
+  if (h.round !== null && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round) {
+    return `read: ${target.agent_name}'s read position passed round ${h.round}`;
+  }
+  const signal = signalSince(c.db, target, h.sending_at);
+  return signal ? `answered: ${target.agent_name} sent ${signal}` : null;
 }
 
 /**
@@ -1777,7 +1796,7 @@ export function receiptOverdue(db: DB, h: HandoffRow): boolean {
 function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
   for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'sent' AND acted_at IS NULL", task.id)) {
     const target = q.participant(c.db, h.to_participant)!;
-    if (h.kind === 'answer' || h.kind === PARK_NOTE || FOLLOW_UPS.has(h.kind) || ADVISOR_KINDS.has(h.kind)) continue;
+    if (h.kind === 'answer' || h.kind === PARK_NOTE || FOLLOW_UPS.has(h.kind) || ADVISOR_KINDS.has(h.kind) || P.MESSAGE_KINDS.has(h.kind)) continue;
     const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
     if (acted) {
       run(c.db, 'UPDATE handoffs SET acted_at = ?, read_at = COALESCE(read_at, ?) WHERE id = ?', now(), now(), h.id);
@@ -1791,7 +1810,7 @@ function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
   }
 }
 
-function setHold(c: Ctx, h: HandoffRow, why: string | null): void {
+export function setHold(c: Ctx, h: HandoffRow, why: string | null): void {
   if (h.hold_reason === why) return;
   // Only a pending handoff's reason: one cancelled meanwhile keeps the reason it was cancelled for.
   if (!run(c.db, "UPDATE handoffs SET hold_reason = ? WHERE id = ? AND status = 'pending'", why, h.id).changes) return;
@@ -1811,7 +1830,8 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
     if (!unsent.has(a.to_participant)) unsent.set(a.to_participant, a);
   }
   for (const h of pending) {
-    if (h.kind === PARK_NOTE) continue;
+    // A park's own requests are its pass's to send; a message's, sendMessageHandoffs'.
+    if (h.kind === PARK_NOTE || P.MESSAGE_KINDS.has(h.kind)) continue;
     // A pending review handoff that the thread has moved past is obsolete.
     const current = isTurn(p) ? p.trigger : null;
     // The advisor's questions and answers are not turns of the review: ensureAdvisorHandoffs cancels them.
@@ -1908,12 +1928,18 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   confirmReceipts(c, task, snap.rounds);
   trackProgress(c, task, snap.rounds);
   recordPrediction(c, task, snap.prediction, snap.rounds.length, delivery);
-  if (!delivery) return;
+  // A message the developer delivered, and its outcome, go with delivery off too: delivering is their explicit step.
+  if (!delivery) {
+    sendMessageHandoffs(c, task);
+    return;
+  }
   ensureHandoff(c, task, snap.prediction, snap.rounds);
   const followUps = ensureFollowUps(c, task, snap);
   ensureAnswerHandoffs(c, task, snap.rounds);
   ensureAdvisorHandoffs(c, task, lastRoundNumber(snap.rounds));
   deliverPending(c, task, snap.prediction, followUps);
+  // After the answers: one made in this pass goes before a message to the same session.
+  sendMessageHandoffs(c, task);
 }
 
 /** One watcher pass: each thread is read at most once in it (threadPass), however many steps ask for it. */
@@ -1945,6 +1971,9 @@ function pass(c: Ctx): void {
       }
     }
   }
+  // Messages on their way: delivered once their handoffs went (a receipt this pass confirmed counts), not delivered
+  // when their targets' tasks closed; each sender is told, by a handoff the next pass sends.
+  settleMessages(c);
   // Merged tasks: one whose PR merged closes once nothing waits on it. Left
   // closes: a close that left sessions running finishes once they have exited.
   // Schedules: a due time queues its run's task, and an auto-merge run's PR

@@ -136,6 +136,7 @@ test('a session of one workspace sees none of another workspace\'s identifiers i
     ['writer', 'status'], ['writer', 'memory'], ['writer', 'memory', '--log', '--workspace', 'iop'],
     ['park', 'show', 'iopwork.1'], ['tests'], ['tests', '--workspace', 'iop'], ['tests', '--json'],
     ['schedule', 'list'], ['schedule', 'list', '--workspace', 'iop'], ['schedule', 'show', 'iop-weekly'],
+    ['message', 'list'], ['message', 'list', '--all'], ['message', 'list', '--workspace', 'iop'],
   ];
   // Every read Callboard has is in this list; a new one must be added here.
   for (const k of laneKeys('read')) assert.ok(reads.some((r) => keyOf(r) === k), `read ${k} is not exercised by this test`);
@@ -302,6 +303,7 @@ const DEVELOPER: string[][] = [
   ['advisor', 'restart', '--workspace', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],
   ['advisor', 'consult', 'idea:I999', 'x'], ['advisor', 'consults', 'idea:I999'], ['advisor', 'check', 'Q999'], ['briefing', 'read', 'iopwork.1'], ['digest', 'show', 'D999'],
   ['writer', 'restart', '--workspace', 'nosuch'], ['tests', 'first', 'nosuch'], ['schedule', 'pause', 'nosuch'],
+  ['message', 'deliver', 'X999'], ['message', 'decline', 'X999'],
   // A delegate's own record: the lists too, which a session that holds no delegation never reads.
   ['instruction', 'list'], ['worknote', 'list'], ['delegate', 'handoff', 'nosuch'],
 ];

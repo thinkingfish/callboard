@@ -457,6 +457,46 @@ const keydown = (p: Page, key: string, target: El | null = null) => {
 };
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
+const messageItem = {
+  ...item('message', 'message:X3', 'demo.1', 'message deliver X3'), text: 'X3 from fake-author (author on demo.1) to demo.2.author (codex-author, author on demo.2): ...',
+  message: { id: 3, from: 'fake-author (author on demo.1)', to: 'demo.2.author', toAgent: 'codex-author', toState: 'working', text: 'Rebase feat/two onto **feat/demo**.', senderClosed: false },
+};
+
+test("a message's pane shows who sent it, where it goes, and its text rendered; a opens the dialog, which delivers it, edited, or declines it with a reason", async () => {
+  const p = loadPage({ reply: { ok: true, output: 'X3 waits for demo.2.author' } });
+  p.run(`B = ${JSON.stringify({ ...BOARD, attention: [messageItem] })}; runCommand(':attention'); S.focus = 0; render();`);
+  const pane = p.panes()[0]!;
+  assert.match(pane.text, /\[message\] demo\.1/);
+  assert.match(pane.text, /fromfake-author \(author on demo\.1\)/);
+  assert.match(pane.text, /todemo\.2\.author \(codex-author\), working/);
+  assert.equal(pane.all().find((e) => e.className === 'md')!.all().filter((e) => e.tagName === 'STRONG').map((e) => e.text).join(), 'feat/demo');
+  assert.match(pane.text, /a → deliver it, edited if you like, or decline it/);
+
+  // Unchanged, Deliver sends the sender's text.
+  p.run("key('a');");
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /X3 · relay fake-author's message to demo\.2\.author/);
+  button(p, 'Deliver')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'message', args: ['deliver', 'X3'] });
+  assert.equal(dialog(p).hidden, true);
+
+  // Edited, it sends your text.
+  p.run("key('a');");
+  type(areas(p)[0]!, 'Rebase feat/two onto the new feat/demo.');
+  button(p, 'Deliver')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'message', args: ['deliver', 'X3', '--text=Rebase feat/two onto the new feat/demo.'] });
+
+  // Declined, with your reason.
+  p.run("key('a');");
+  const reason = dialog(p).all().find((e) => e.tagName === 'INPUT')!;
+  reason.value = 'Not needed yet';
+  button(p, 'Decline')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'message', args: ['decline', 'X3', 'Not needed yet'] });
+});
+
 test("a PR-body question's pane shows its summary, its task, the path as a detail, and the body rendered", () => {
   const p = withQuestions();
   const pane = p.panes()[1]!;

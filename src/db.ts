@@ -788,6 +788,34 @@ CREATE TABLE IF NOT EXISTS says (
   receipt        TEXT
 );
 
+-- A message an agent asked Callboard to deliver to another task's session in
+-- its workspace (callboard message send, src/message.ts), X<id>. The
+-- developer delivers it, edited or not, or declines it; the handoff
+-- (kind message) carries it to the target, and another (kind
+-- message-outcome) tells the sender. decided_by is 'developer' now, and
+-- leaves room for a delegate's name later. The sessions are named, not
+-- referenced: a planned target may be replanned away or its task
+-- discarded, and the message stays, settled, with the target as it was.
+-- spool_name is the signal's entry, so a replay records it once.
+CREATE TABLE IF NOT EXISTS messages (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id          TEXT NOT NULL REFERENCES tasks(id),        -- the sender's task
+  from_participant TEXT NOT NULL,
+  to_participant   TEXT NOT NULL,
+  to_agent         TEXT NOT NULL,     -- the target's agent when it was sent
+  spool_name       TEXT UNIQUE,
+  text             TEXT NOT NULL,     -- as the sender wrote it
+  sent_text        TEXT,              -- the developer's edit, as delivered; NULL for the sender's text
+  status           TEXT NOT NULL,     -- open | delivering | delivered | declined | undelivered
+  reason           TEXT,              -- a decline's reason, or why it was not delivered
+  decided_by       TEXT,
+  decided_at       TEXT,
+  handoff_id       INTEGER,           -- the handoff that carries it to the target
+  outcome_handoff  INTEGER,           -- the handoff that tells the sender
+  created_at       TEXT NOT NULL,
+  settled_at       TEXT
+);
+
 -- The advisor (src/advisor.ts): one standing session per workspace that briefs
 -- the developer on each converged change before the PR body is drafted. Its
 -- participant lives in a task of its own, in an initiative of its own whose

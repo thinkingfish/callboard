@@ -214,7 +214,7 @@ const REPORT_FLAG = /^--report=R\d+$/;
  * entry checks its arguments and names what they act on, so the console can
  * keep to its --workspace.
  */
-type Target = { kind: 'question' | 'idea' | 'report' | 'standing' | 'digest'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'workspace' | 'test run'; id: string };
+type Target = { kind: 'question' | 'idea' | 'report' | 'standing' | 'message' | 'digest'; id: number } | { kind: 'task' | 'participant' | 'initiative' | 'item' | 'workspace' | 'test run'; id: string };
 /** input: what the command reads on stdin. repos: the repositories it names, which must be in the console's --workspace scope too. */
 type Planned = {
   argv: string[]; target: Target; input?: string; repos?: string[];
@@ -302,6 +302,21 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     if (sub !== 'end' || !m) throw new HttpError(400, 'usage: :instruction end G<n> [because]');
     const because = why.join(' ').trim();
     return { argv: ['instruction', 'end', `G${m[1]}`, ...(because ? [`--because=${because}`] : [])], target: { kind: 'standing', id: Number(m[1]) } };
+  },
+  // A message an agent asked you to relay: deliver it (--text=<your edit>, which reaches the CLI on stdin), or decline it with a reason.
+  message: (a) => {
+    const [sub, ref, ...more] = a;
+    const m = /^X?(\d+)$/i.exec(ref ?? '');
+    const usage = 'usage: :message deliver X<n> [--text=<your edit>] | :message decline X<n> [<reason>]';
+    if ((sub !== 'deliver' && sub !== 'decline') || !m) throw new HttpError(400, usage);
+    const target: Target = { kind: 'message', id: Number(m[1]) };
+    const x = `X${m[1]}`;
+    if (sub === 'decline') {
+      const reason = more.join(' ').trim();
+      return { argv: ['message', 'decline', x, ...(reason ? [`--reason=${reason}`] : [])], target };
+    }
+    if (more.length > 1 || (more.length === 1 && !more[0]!.startsWith('--text='))) throw new HttpError(400, usage);
+    return more.length ? { argv: ['message', 'deliver', x, '--file', '-'], target, input: more[0]!.slice('--text='.length) } : { argv: ['message', 'deliver', x], target };
   },
   take: (a) => {
     const [ref] = a;
@@ -566,7 +581,7 @@ function spawnCli(argv: string[], input?: string): { child: ChildProcess; done: 
 
 /** What an action acts on, as the log names it: Q119, I3, R2, demo.1. */
 function targetText(t: Target): string {
-  return t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.kind === 'standing' ? `G${t.id}` : t.kind === 'digest' ? `D${t.id}` : String(t.id);
+  return t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.kind === 'standing' ? `G${t.id}` : t.kind === 'message' ? `X${t.id}` : t.kind === 'digest' ? `D${t.id}` : String(t.id);
 }
 
 /** The command an action runs, as you would type it; text it reads on stdin shows as -. */
@@ -1011,6 +1026,9 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       ? one<{ client: string }>(db, 'SELECT COALESCE(i.client, x.client) AS client FROM questions x LEFT JOIN tasks t ON t.id = x.task_id LEFT JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?', t.id)
       : t.kind === 'standing'
       ? one<{ client: string }>(db, 'SELECT client FROM standing WHERE id = ?', t.id)
+      : t.kind === 'message'
+      // The sender's workspace, which is its target's too: ingest refuses a message to another.
+      ? one<{ client: string }>(db, 'SELECT i.client FROM messages m JOIN tasks t ON t.id = m.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE m.id = ?', t.id)
       : t.kind === 'digest'
       ? one<{ client: string }>(db, 'SELECT client FROM digests WHERE id = ?', t.id)
       : t.kind === 'task'
@@ -1026,7 +1044,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const checkScope = (t: Target) => {
     const client = workspaceOf(t);
     if (client === null || (o.client && client !== o.client)) {
-      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.kind === 'standing' ? `G${t.id}` : t.kind === 'digest' ? `D${t.id}` : t.id;
+      const name = t.kind === 'question' ? `Q${t.id}` : t.kind === 'idea' ? `I${t.id}` : t.kind === 'report' ? `R${t.id}` : t.kind === 'standing' ? `G${t.id}` : t.kind === 'message' ? `X${t.id}` : t.kind === 'digest' ? `D${t.id}` : t.id;
       const what = t.kind === 'initiative' ? 'workstream' : t.kind === 'item' ? 'attention item' : t.kind === 'standing' ? 'instruction' : t.kind;
       throw new HttpError(404, `no ${what} ${name}${o.client ? ` for workspace ${o.client}` : ''}`);
     }
