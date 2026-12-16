@@ -57,6 +57,8 @@ function pair(t: { after: (fn: () => void) => void }, sessions: Record<string, '
       if (sessions[ref] === 'draft') return { idle: false, why: TmuxAdapter.prototype.screenLooksIdle.call(null, { alive: true, screen: '', rawScreen: '› private draft marker' } as never).why, info };
       return sessions[ref] === 'busy' ? { idle: false, why: 'working', info } : { idle: true, why: 'idle at input', info };
     },
+    // No pane process to look under for background work.
+    sessions: () => new Map(),
     kill: (ref: string) => void f.killed.push(ref),
     deliver: (ref: string, text: string) => {
       f.typed.push(`${ref}: ${text}`);

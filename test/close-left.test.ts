@@ -89,6 +89,8 @@ function pair(t: { after: (fn: () => void) => void }, o: { closed: boolean; auth
     status: look,
     absent: (ref: string) => (ref === 'r2' ? o.closed : author() === 'gone'),
     settledIdle: (ref: string) => ({ idle: true, why: 'idle at input', info: look(ref) }),
+    // No pane process to look under for background work.
+    sessions: () => new Map(),
     kill: (ref: string) => void f.killed.push(ref),
     deliver: (_ref: string, text: string) => {
       if (o.deliver === false) return { accepted: false, detail: "tmux load-buffer: can't connect" };

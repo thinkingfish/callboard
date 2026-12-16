@@ -174,8 +174,12 @@ type Action =
   | { touchTracked: { file: string; text: string } }
   /** A reply's usage, written to the transcript as Claude Code writes an assistant message (with no text). */
   | { usage: { input?: number; cacheRead?: number; cacheCreate?: number; output?: number; model?: string; effort?: string } }
-  /** Starts a command in the background, as a harness runs one an agent left running, and goes on without waiting for it. */
-  | { background: string }
+  /**
+   * Starts a command in the background, as a harness runs one an agent left running, and goes on without waiting for it.
+   * With outlives, the command keeps running after the agent exits and its tmux session is killed, as one a real harness
+   * left behind does (I104): in a session of its own, so the hangup misses it, and not ended when the agent exits.
+   */
+  | { background: string; outlives?: boolean }
   /** Runs callboard with these arguments, each with the placeholders filled ({task}, {aq}, {draft}, {for-docs}, ...), and input, filled too, on its standard input; a failure is an error marker. */
   | { cb: string[]; input?: string }
   /**
@@ -541,8 +545,9 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       log.push(`● (${(u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheCreate ?? 0)} tokens in context)`);
     } else if ('background' in x) {
       // Claude Code's shape: a shell running the command, as a direct child, with no terminal.
-      const child = spawn('sh', ['-c', `${x.background}; true`], { stdio: 'ignore' });
-      backgroundKids.push(child);
+      const child = spawn('sh', ['-c', `${x.background}; true`], { stdio: 'ignore', detached: !!x.outlives });
+      if (x.outlives) child.unref();
+      else backgroundKids.push(child);
       log.push(`$ ${x.background} (in the background)`);
     } else if ('cb' in x) {
       const args = x.cb.map((v) => sub(v, replyRound, prompt));

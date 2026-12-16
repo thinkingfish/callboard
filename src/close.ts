@@ -23,6 +23,7 @@ import { isScratchPath } from './lanes.ts';
 import { ADVISOR_LIFECYCLE, briefingsOnClose } from './advisor.ts';
 import { WRITER_LIFECYCLE } from './writer.ts';
 import { parkState } from './park.ts';
+import { type LeftRunning, leftRunning, stopLeftRunning, stoppedText } from './background.ts';
 import { pausePoint } from './faults.ts';
 
 export const CLOSE_GRACE_SETTING = 'close_grace_s';
@@ -312,7 +313,11 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   const ref = launch.adapter_ref;
   const who = `${p.id} (${p.agent_name}, ${p.harness}, ${ref})`;
   const state = sessionState(c, l.launch);
-  const ended = (how: string): SessionOutcome => {
+  // The background commands under a live session, read before it ends: stopped once it has, so none outlives it (I104).
+  const left: LeftRunning[] = state === 'live' ? leftRunning(c.adapter.sessions().get(ref)?.pid) : [];
+  const ended = (what: string): SessionOutcome => {
+    const stopped = stopLeftRunning(left);
+    const how = stopped.length ? `${what}; ${stoppedText(stopped)}` : what;
     tx(c.db, () => {
       // A launch that already failed or was superseded keeps its own record.
       run(c.db, "UPDATE launches SET status = 'ended', cause = ?, resolved_at = ? WHERE id = ? AND status NOT IN ('failed', 'superseded')", how, now(), launch.id);

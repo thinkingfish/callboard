@@ -62,6 +62,8 @@ function author(t: { after: (fn: () => void) => void }, looks: Look[]): Fake {
     // The fixture's tmux always answers: no session is a confirmed absence.
     absent: () => true,
     settledIdle: () => ({ idle: true, why: 'idle at input', info: look() }),
+    // No pane process to look under for background work.
+    sessions: () => new Map(),
     kill: (ref: string) => void f.killed.push(ref),
     deliver: (_ref: string, text: string) => {
       if (text === '/exit') exited = true;

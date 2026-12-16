@@ -38,6 +38,16 @@
 // The test queue. A command whose tree holds a ticket in the test runner's
 // queue (src/testqueue.ts) waits for a test run: it is said so, with the
 // runs ahead of it.
+//
+// Ending a session. A harness that exits can leave its background commands
+// running, a test run in the queue included, holding its place, its CPU,
+// and its memory for a session that is gone (I104). So whatever ends a
+// session (close, park, launch abandon) reads the commands under its pane
+// first (leftRunning), and once the session has ended, stops each one still
+// running, and every process under it (stopLeftRunning). A command that
+// ended with the session, or whose pid now names another process, is left
+// alone. Work that escaped the tree (a daemon that forked twice) is not
+// seen, nor is the work of a session whose harness had already exited.
 import { basename } from 'node:path';
 import { type DB, getSetting } from './db.ts';
 import { nowIso } from './clock.ts';
@@ -315,4 +325,74 @@ export function trackBackground(c: { db: DB; adapter: { sessions: () => Map<stri
     const bg = idleBackground(() => ({ pane: () => pidOf(part), table, db: c.db }), part);
     if (bg && !bg.stale) run(c.db, 'UPDATE participants SET background_live_at = ? WHERE id = ?', at, part.id);
   }
+}
+
+/** A background command recorded before its session ends, to be stopped once it has. */
+export interface LeftRunning {
+  /** The command the agent ran, as it wrote it. */
+  command: string;
+  pid: number;
+  /** Its start time in clock ticks, which with the pid names it. */
+  started: number;
+  /** It waits for a test run in the test runner's queue. */
+  queued: boolean;
+  /**
+   * Every process of it then, itself first, each named by pid and start
+   * time: a process under it outlives the shell when the shell exits as
+   * the harness ends, and is still stopped.
+   */
+  tree: { pid: number; started: number }[];
+}
+
+/** The background commands under a session's pane process now: what ending the session may leave running. */
+export function leftRunning(pane: number | null | undefined, procDir?: string): LeftRunning[] {
+  if (!pane) return [];
+  const t = processTable(procDir);
+  if (!t) return [];
+  return commandsOf(t, pane).filter((c) => c.started !== null).map((c) => ({
+    command: c.command, pid: c.pid, started: c.started!, queued: !!queuePlace(t, c.pid),
+    tree: treeOf(t, c.pid).flatMap((pid) => {
+      const started = processTimes(t, pid)?.start;
+      return started === undefined ? [] : [{ pid, started }];
+    }),
+  }));
+}
+
+/**
+ * Stops the background commands a session left running when it ended:
+ * each process of one recorded before it ended that still runs as
+ * recorded (the same pid and start time), its parent gone or not, and
+ * every process under it now, gets SIGTERM, on which the test runner
+ * gives up its place in the queue and cleans up. A pid now naming
+ * another process is left alone. Returns the commands it signalled.
+ */
+export function stopLeftRunning(cmds: LeftRunning[], procDir?: string): LeftRunning[] {
+  if (!cmds.length) return [];
+  const t = processTable(procDir);
+  if (!t) return [];
+  const stopped: LeftRunning[] = [];
+  const done = new Set<number>();
+  for (const c of cmds) {
+    let signalled = false;
+    for (const r of c.tree) {
+      if (processTimes(t, r.pid)?.start !== r.started) continue; // ended with its session, or its pid now names another process
+      for (const pid of treeOf(t, r.pid)) {
+        if (done.has(pid)) continue;
+        done.add(pid);
+        try {
+          process.kill(pid, 'SIGTERM');
+          signalled = true;
+        } catch {
+          /* exited since the snapshot */
+        }
+      }
+    }
+    if (signalled) stopped.push(c);
+  }
+  return stopped;
+}
+
+/** What stopLeftRunning stopped, in words: 'stopped the background work it left running: "npm run check" (a test run waiting in the queue)'. */
+export function stoppedText(cmds: LeftRunning[]): string {
+  return `stopped the background work it left running: ${cmds.map((c) => `"${oneLine(c.command, 80)}"${c.queued ? ' (a test run waiting in the queue)' : ''}`).join(', ')}`;
 }

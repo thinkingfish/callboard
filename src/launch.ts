@@ -27,6 +27,7 @@ import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
 import { advisorDirs, advisorLaunchText, advisorRoot } from './advisor.ts';
 import { noteWriterLaunch, writerLaunchText, writerReadDirs } from './writer.ts';
+import { leftRunning, stopLeftRunning, stoppedText } from './background.ts';
 import { settleRemoved } from './message.ts';
 
 export interface RoleSpec {
@@ -925,14 +926,19 @@ export function abandonLaunch(db: DB, adapter: TmuxAdapter, launchId: number, by
     throw new Error(`L${launchId} is not ${l.participant_id}'s current launch: L${latest.id} (${latest.status}) replaced it, so there is nothing to abandon. To give up L${latest.id}: callboard launch abandon L${latest.id}`);
   }
   const info = adapter.inspect(l.adapter_ref);
-  if (info && info.launchId === launchId) adapter.kill(l.adapter_ref);
+  const ours = !!info && info.launchId === launchId;
+  // What the session left running in the background is stopped once it is killed (I104).
+  const left = ours && info.alive ? leftRunning(adapter.sessions().get(l.adapter_ref)?.pid) : [];
+  if (ours) adapter.kill(l.adapter_ref);
+  const stopped = stopLeftRunning(left);
+  const also = stopped.length ? `; ${stoppedText(stopped)}` : '';
   tx(db, () => {
     run(db, "UPDATE launches SET status = 'superseded', resolved_at = ? WHERE id = ?", now(), launchId);
     run(db, "UPDATE participants SET status = 'failed', verified = 0 WHERE id = ?", l.participant_id);
     const p = q.participant(db, l.participant_id)!;
-    logEvent(db, 'launch-abandoned', `L${launchId} abandoned by ${requesterText(by)}${info ? '; session stopped' : ''}`, { task: p.task_id, participant: p.id });
+    logEvent(db, 'launch-abandoned', `L${launchId} abandoned by ${requesterText(by)}${info ? '; session stopped' : ''}${also}`, { task: p.task_id, participant: p.id });
   });
-  return `L${launchId} abandoned`;
+  return `L${launchId} abandoned${also}`;
 }
 
 export function liveLaunches(db: DB): LaunchRow[] {
