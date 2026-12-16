@@ -49,6 +49,8 @@ import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
 import { keepBody, privateInBody, prRemote, prTitle, restoreBody, retryPublish } from './publish.ts';
+import { retryPosts } from './briefingpost.ts';
+import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
 import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
@@ -303,7 +305,8 @@ Advisor (your coworker: it briefs you on each converged pair task before its PR 
 about what you read. Up to advisor.max-sessions sessions per workspace at once, advisor.standby of them kept ready, all reading
 the workspace's one memory, which the workspace's memory-maker alone writes from their proposals)
   briefing show <task>                  read the advisor's briefing on the task's latest convergence (your first read is recorded).
-                                        It is yours alone, kept while the task is open and deleted when it closes
+                                        Callboard posts it, all but its input for the PR body, as a comment on the PR it opens;
+                                        its own copy is kept while the task is open and deleted when it closes. Nothing waits on a read
   briefing read <task> [B<n>]           record that you read it (B<n>: that briefing), without printing it (the console's)
   briefing skip <task>                  go on without it: the author drafts the PR body now
   advisor consult <kind:id> "<question>" | --file F|-
@@ -560,7 +563,17 @@ Views
   docs readers <task> --reader TEXT...  who a docs task is for and what each wants to do; replaces the list
   docs show <task> [--full]             a docs task's readers, tracked repositories, checks, and skills used
   docs helped <task> yes|partly|no [--note TEXT]
-                                        your read of a converged docs task: did it help the readers it names?
+                                        your read of a converged docs task: did it help the readers it names? Optional:
+                                        nothing waits on it, and the daily digest asks for several at once
+
+Daily digest (once a day per workspace, at digest.at, after the writer has worked through the day's inputs: what merged or
+closed, each task's PR and briefing in brief, what the briefings left for you, the docs proposals, and the writer's drift)
+  digest [show] [D<n>] [--workspace W]  read the latest digest, or D<n> (your first read is recorded, and it leaves attention)
+  digest list [--workspace W]           every digest, newest first, read or not
+  digest helped D<n> <task>=yes|partly|no...
+                                        record, for each docs task in the digest, whether its docs helped, in one step
+  digest skip D<n>                      leave it unread: it leaves attention
+  digest read D<n>                      record that you read it, without printing it (the console's)
   relay show <task>                     with delivery off: the prompt Callboard would send now, to paste
                                         into the session yourself (old name: shadow prompt)
   relay done <task> <trigger>           you pasted it; clears that turn's [relay] item in attention
@@ -1128,6 +1141,8 @@ export const LANES: Record<string, LaneEntry> = {
   },
   // A briefing is the developer's to read; only the advisor submits one.
   briefing: { subs: { submit: SIGNAL }, other: DEV },
+  // The daily digest is the developer's: it spans a workspace's tasks, and its reads and answers are the developer's own.
+  digest: DEV,
   // The writer's status and memory are its workspace's to read; task, close, remember, and forget are its signals.
   // Asking it for docs, what it tracks, and restarting or retrying it are the developer's.
   writer: { subs: { status: READ, memory: READ, task: SIGNAL, close: SIGNAL, remember: SIGNAL, forget: SIGNAL }, other: DEV },
@@ -3530,6 +3545,44 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       die('usage: writer status|memory|restart [--workspace W] (memory: [--log]) | writer ask [--workspace W] "<request>" | --file F|- | writer track|untrack <repo> [--workspace W] | writer retry W<n>; the writer runs writer task, close, remember, and forget');
     }
+    case 'digest': {
+      const a = args(rest, { workspace: { type: 'string' } });
+      const [first, ...more] = a.positionals;
+      const sub = first === undefined || /^D?\d+$/.test(first) ? 'show' : first;
+      const pos = first === undefined || /^D?\d+$/.test(first) ? a.positionals : more;
+      const usage = 'usage: digest [show] [D<n>] [--workspace W] | digest list [--workspace W] | digest helped D<n> <task>=yes|partly|no... | digest skip D<n> | digest read D<n>';
+      if (!['show', 'list', 'helped', 'skip', 'read'].includes(sub)) die(usage);
+      if (a.values.workspace && !one(db, 'SELECT 1 FROM clients WHERE name = ?', a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+      try {
+        if (sub === 'list') {
+          if (pos.length) die(usage);
+          say(listDigests(db, a.values.workspace));
+          return;
+        }
+        if (sub === 'show') {
+          if (pos.length > 1) die(usage);
+          say(showDigest(db, findDigest(db, pos[0], a.values.workspace), !process.env['CALLBOARD_PARTICIPANT']));
+          return;
+        }
+        if (!pos[0] || !/^D?\d+$/.test(pos[0])) die(usage);
+        const d = findDigest(db, pos[0], undefined);
+        if (sub === 'read') {
+          if (pos.length > 1) die(usage);
+          showDigest(db, d, true);
+          say(`D${d.id}: your read of the digest is recorded`);
+          return;
+        }
+        if (sub === 'skip') {
+          if (pos.length > 1) die(usage);
+          say(skipDigest(db, d));
+          return;
+        }
+        say(digestHelped(db, d, pos.slice(1)));
+      } catch (e) {
+        die((e as Error).message);
+      }
+      return;
+    }
     case 'briefing': {
       const [sub, task, which] = rest;
       const usage = 'usage: briefing show <task> | briefing read <task> [B<n>] | briefing skip <task>';
@@ -4073,7 +4126,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       if (!PR_SUBS.includes(rest[0] ?? '') || !rest[1]) die('usage: pr seen|retry|restore|keep <task>');
       if (!t) die(`no task ${rest[1]}`);
       if (rest[0] === 'retry') {
-        const n = retryPublish(db, t.id);
+        const n = retryPublish(db, t.id) + retryPosts(db, t.id);
         if (!n) {
           say(`${t.id}: Callboard has nothing it could not publish; nothing changed`);
           return;

@@ -1041,6 +1041,10 @@ export interface FakeGh {
   failEdit: (msg: string | null) => void;
   /** Make gh pr merge fail with this message, or work again with null. */
   failMerge: (msg: string | null) => void;
+  /** Make gh pr comment fail with this message, or work again with null; after: it comments first, then fails, as when gh lost GitHub's answer. */
+  failComment: (msg: string | null, o?: { after?: boolean }) => void;
+  /** The comments gh pr comment posted on PR #n, as the fake GitHub has them: each one's body and URL. */
+  comments: (n: number) => { body: string; url: string }[];
   /** Make gh api's read of a branch head fail with this message (not a 404), or work again with null. */
   failRef: (msg: string | null) => void;
   /** Make gh api graphql (the lookup of comment and review authors' types) fail with this message, or work again with null. */
@@ -1208,6 +1212,11 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     createNumber: (n) => writeFileSync(join(dir, 'create-number'), String(n)),
     failCreate: (msg) => toggle('fail-create', msg),
     failMerge: (msg) => toggle('fail-merge', msg),
+    failComment: (msg, o = {}) => {
+      toggle('fail-comment', o.after ? null : msg);
+      toggle('fail-comment-after', o.after ? msg : null);
+    },
+    comments: (n) => ((read(n)['comments'] ?? []) as { body?: string; url?: string }[]).filter((x) => x.url).map((x) => ({ body: x.body ?? '', url: x.url! })),
     failEdit: (msg) => toggle('fail-edit', msg),
     failRef: (msg) => toggle('fail-ref', msg),
     failGraphql: (msg) => toggle('fail-graphql', msg),
@@ -1268,6 +1277,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
         comments: [
           { author: { login: 'dev' }, body: 'my own note', createdAt: '2026-11-29T10:00:00Z' }, { author: { login: 'ci-bot[bot]' }, body: 'coverage', createdAt: '2026-11-29T10:30:00Z' },
           ...(s.comments ?? []).map((c) => ({ author: { login: c.login, ...(c.type ? { __typename: c.type } : {}) }, body: 'a comment', createdAt: c.at })),
+          // What gh pr comment posted stays: GitHub keeps a comment whatever else changes on the PR.
+          ...((had['comments'] ?? []) as { url?: string }[]).filter((c) => c.url),
         ],
       }));
     },

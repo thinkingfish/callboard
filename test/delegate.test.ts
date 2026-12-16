@@ -146,25 +146,20 @@ test('a delegated cleanup item goes stale though every sweep finds it again', (t
   assert.ok(isYours(later));
 });
 
-test('a converged docs task stays the developer\'s until they record their read of it', (t) => {
+test('a converged docs task is the converged delegate\'s with no read of it, and the read stays the developer\'s', (t) => {
   const { db } = world(t);
   run(db, "UPDATE tasks SET template = 'docs' WHERE id = 'demo.1'");
   run(db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES ('claude-lead', 'converged', 'initiative', 'demo', 'acme', ?)", iso(Date.now()));
-  const converged = (): AttentionItem => ({
-    key: 'converged:demo.1:3', kind: 'converged', initiative: 'Demo', task: 'demo.1', text: 'converged; did it help?', action: 'callboard docs helped demo.1 yes|partly|no', at: iso(Date.now()),
-  });
-  const before = [converged()];
-  markDelegated(db, before);
-  assert.equal(before[0]!.delegated, undefined, 'the read is the developer\'s');
-  run(db, "INSERT INTO docs_reads (task_id, round, helped, at) VALUES ('demo.1', 3, 'yes', ?)", iso(Date.now()));
-  const after = [converged()];
-  markDelegated(db, after);
-  assert.equal(after[0]!.delegated?.agent, 'claude-lead', 'once read, the follow-up is the delegate\'s');
+  const items: AttentionItem[] = [{
+    key: 'converged:demo.1:3', kind: 'converged', initiative: 'Demo', task: 'demo.1', text: 'converged', action: 'callboard ack demo.1', at: iso(Date.now()),
+  }];
+  markDelegated(db, items);
+  assert.equal(items[0]!.delegated?.agent, 'claude-lead', 'no read holds the follow-up');
   for (const sub of ['helped', 'readers']) assert.ok(neverDelegated(['docs', sub, 'demo.1']), `docs ${sub}`);
   assert.equal(neverDelegated(['docs', 'show', 'demo.1']), null);
 });
 
-test('a merged PR\'s item is the converged delegate\'s, after a docs task\'s read', (t) => {
+test('a merged PR\'s item is the converged delegate\'s, a docs task\'s too', (t) => {
   const { db } = world(t);
   const merged = (): AttentionItem => ({
     key: 'merged:demo.1:20', kind: 'merged', initiative: 'Demo', task: 'demo.1', text: 'PR #20 merged', action: 'callboard close demo.1', at: iso(Date.now()),
@@ -176,12 +171,12 @@ test('a merged PR\'s item is the converged delegate\'s, after a docs task\'s rea
   const covered = [merged()];
   markDelegated(db, covered);
   assert.equal(covered[0]!.delegated?.agent, 'claude-lead');
-  // A docs task that converged at round 3 and has no read yet: the developer's.
+  // A docs task that converged at round 3 and has no read: still the delegate's.
   run(db, "UPDATE tasks SET template = 'docs' WHERE id = 'demo.1'");
   run(db, "INSERT INTO docs_converged (task_id, round, at) VALUES ('demo.1', 3, ?)", iso(Date.now()));
   const unread = [merged()];
   markDelegated(db, unread);
-  assert.equal(unread[0]!.delegated, undefined);
+  assert.equal(unread[0]!.delegated?.agent, 'claude-lead');
   for (const argv of [['private-name', 'dismiss', 'demo.1'], ['pr', 'seen', 'demo.1']]) assert.ok(neverDelegated(argv), argv.join(' '));
   assert.equal(neverDelegated(['pr', '--task', 'demo.1']), null, 'the author\'s pr signal is not a developer action');
 });

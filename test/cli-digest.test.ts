@@ -1,0 +1,131 @@
+// The daily digest, with no session: once a workspace's digest.at passes,
+// Callboard writes one digest of what merged or closed since the last cut,
+// each task with its PR and its briefing in brief, and attention lists it
+// until the developer reads or skips it. From it the developer records
+// whether several docs tasks' docs helped, in one step. The window rules
+// (quiet days, the writer's wait, drift) are in digest.test.ts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { advance, basicInitiative, clockNow, fakeGh, rows, seededConverged, setup, type Env } from './helpers.ts';
+
+const HOUR = 60 * 60_000;
+
+const BRIEFING = [
+  '## Why it exists', 'The developer asked for it.', '',
+  '## The key insight', 'One idea.', '',
+  '## What changed, as behavior', 'Retries now stop after three tries, and the status line says why.', '', 'A second paragraph the digest leaves out.', '',
+  '## Judgment calls', 'None.', '',
+  '## Correctness assurance', 'Tested.', '',
+  '## Risks and what to watch', 'Little.', '',
+  "## Questions the advisor couldn't settle", 'Should the limit be a preference?', '',
+  '## What collaborators need to know', 'Body input.',
+].join('\n');
+
+/** Moves the test's clock to the next 17:00 UTC: an hour before the digest's cut at 18:00 UTC. */
+function beforeCut(e: Env): void {
+  const now = clockNow(e);
+  const day = new Date(now);
+  let target = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 17, 0);
+  if (target <= now + 60_000) target += 24 * HOUR;
+  advance(e, target - now);
+}
+
+/** demo.1 converged with a written briefing, its PR opened by Callboard, acknowledged, merged, and closed by the watcher. */
+async function mergedAndClosed(e: Env): Promise<void> {
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('pref', 'set', '--workspace', 'acme', 'digest.at', '18:00 UTC');
+  seededConverged(e, { task, prBody: true });
+  const commit = e.git('rev-parse', 'feat/demo');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.prepare(`INSERT INTO briefings (task_id, round, commit_sha, client, status, text, created_at, written_at, depth)
+    VALUES (?, 1, ?, 'acme', 'written', ?, '2026-12-01T09:00:00.000Z', '2026-12-01T09:30:00.000Z', 'normal')
+    ON CONFLICT (task_id, round) DO UPDATE SET status = 'written', reason = NULL, text = excluded.text, written_at = excluded.written_at`).run(task, commit, BRIEFING);
+  db.close();
+  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length === 1);
+  e.cb('answer', `Q${rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'")[0]!.id}`, '--approve');
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs WHERE head_oid IS NOT NULL').length === 1);
+  e.cb('ack', task);
+  gh.pr(7, { state: 'MERGED', head: commit, mergeCommit: 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5' });
+  await e.tickUntil('the task closed', () => rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NOT NULL', task).length === 1);
+}
+
+const digestItem = (e: Env) => /\[digest\][^\n]*\n((?: {3}[^\n]*\n?)*)/.exec(e.cb('attention'))?.[1]?.replace(/\n\s+/g, ' ').trim() ?? '';
+
+test("the day's digest lists the day's merged tasks, each with its PR and its briefing in brief, and attention lists it until it is read", async (t) => {
+  const e = setup(t);
+  beforeCut(e);
+  await mergedAndClosed(e);
+  e.cb('tick');
+  assert.equal(rows(e, 'SELECT 1 FROM digests').length, 0, 'no digest before the cut');
+  advance(e, 2 * HOUR);
+  e.cb('tick');
+  const item = digestItem(e);
+  assert.match(item, /Your digest for workspace acme for \d{4}-\d{2}-\d{2}: 1 task merged or closed, 1 question a briefing left for you/);
+  assert.match(item, /→ callboard digest show D1/);
+  const shown = e.cb('digest', 'show', 'D1');
+  assert.match(shown, /^Digest D1 for workspace acme, \d{4}-\d{2}-\d{2}/);
+  assert.match(shown, /demo\.1 .* merged and closed: PR #7 https:\/\/github\.com\/acme\/demo\/pull\/7/);
+  assert.match(shown, /Retries now stop after three tries, and the status line says why\./);
+  assert.doesNotMatch(shown, /A second paragraph/, 'the briefing in brief: its first paragraph');
+  assert.match(shown, /Should the limit be a preference\?/, 'what the briefing left for you');
+  assert.doesNotMatch(e.cb('attention'), /\[digest\]/, 'read, it leaves attention');
+  // The next cut has nothing new: no digest, nothing in attention.
+  advance(e, 24 * HOUR);
+  e.cb('tick');
+  assert.equal(rows(e, 'SELECT 1 FROM digests').length, 1);
+});
+
+test('from the digest the developer records whether several docs tasks helped in one step, or skips it', async (t) => {
+  const e = setup(t);
+  beforeCut(e);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--workspace', 'acme', 'digest.at', '18:00 UTC');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.prepare("INSERT INTO settings (key, value) VALUES ('template:plaindocs', ?)").run(JSON.stringify({ author: { harness: 'fake', model: '', permission: '' }, reviewer: { harness: 'fake', model: '', permission: '' }, docs: true }));
+  const at = new Date(clockNow(e)).toISOString();
+  for (const [id, template] of [['demo.2', 'plaindocs'], ['demo.3', 'plaindocs'], ['demo.4', null]] as const) {
+    db.prepare("INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at, closed_at, outcome, template) VALUES (?, 'demo', ?, ?, ?, ?, ?, 'converged', ?)")
+      .run(id, e.repo, `feat/${id}`, `Task ${id}`, at, at, template);
+    db.prepare('INSERT INTO docs_converged (task_id, round, at) VALUES (?, 2, ?)').run(id, at);
+  }
+  db.close();
+  advance(e, 2 * HOUR);
+  e.cb('tick');
+  const shown = e.cb('digest', 'show', 'D1');
+  assert.match(shown, /demo\.2 .*closed/);
+  assert.match(shown, /Did the docs help\? callboard digest helped D1 demo\.2=yes\|partly\|no demo\.3=yes\|partly\|no/);
+
+  // Nothing is recorded when one of them cannot be.
+  for (const [arg, why] of [['demo.9=yes', /demo\.9 is not in D1/], ['demo.4=yes', /demo\.4 is not a docs task/], ['demo.2=maybe', /demo\.2=maybe: say yes, partly, or no/]] as const) {
+    const r = e.cbRaw({}, 'digest', 'helped', 'D1', 'demo.2=no', arg);
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, why);
+  }
+  assert.equal(rows(e, 'SELECT 1 FROM docs_reads').length, 0);
+  assert.match(e.cb('digest', 'helped', 'D1', 'demo.2=yes', 'demo.3=partly'), /recorded 2 reads/);
+  assert.deepEqual(rows<{ task_id: string; round: number; helped: string }>(e, 'SELECT task_id, round, helped FROM docs_reads ORDER BY task_id').map((r) => ({ ...r })),
+    [{ task_id: 'demo.2', round: 2, helped: 'yes' }, { task_id: 'demo.3', round: 2, helped: 'partly' }]);
+  assert.ok(e.cbRaw({}, 'digest', 'helped', 'D1', 'demo.2=no', '--as', 'lead').status !== 0, "a delegate never records the developer's read");
+  assert.match(e.cb('digest', 'show', 'D1'), /demo\.2 [^\n]*\n {4}Docs for its readers; you said the docs helped: yes/);
+});
+
+test('a digest the developer skips leaves attention unread', async (t) => {
+  const e = setup(t);
+  beforeCut(e);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--workspace', 'acme', 'digest.at', '18:00 UTC');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  const at = new Date(clockNow(e)).toISOString();
+  db.prepare("INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at, closed_at, outcome) VALUES ('demo.2', 'demo', ?, 'feat/x', 'X', ?, ?, 'abandoned')").run(e.repo, at, at);
+  db.close();
+  advance(e, 2 * HOUR);
+  e.cb('tick');
+  assert.match(digestItem(e), /1 task merged or closed/);
+  assert.match(e.cb('digest', 'skip', 'D1'), /D1: skipped/);
+  assert.doesNotMatch(e.cb('attention'), /\[digest\]/);
+  assert.match(e.cb('digest', 'list', '--workspace', 'acme'), /D1 +\d{4}-\d{2}-\d{2} +1 task +skipped/);
+});

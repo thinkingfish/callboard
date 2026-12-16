@@ -161,6 +161,26 @@ function bodyUnder(text: string, title: string): string | null {
   return body || null;
 }
 
+/**
+ * The briefing as Callboard posts it on the PR: its text without the
+ * section "What collaborators need to know", which is the advisor's input
+ * for the PR body and is reflected there. Lines keep their numbers up to
+ * that section, so a private-name check's places match the briefing's.
+ */
+export function postedText(text: string): string {
+  const want = norm(SECTIONS[7].title);
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => heading(l) !== null && norm(heading(l)!) === want);
+  if (start < 0) return text.trimEnd();
+  const end = lines.slice(start + 1).findIndex((l) => /^#{1,2}\s/.test(l));
+  return [...lines.slice(0, start), ...(end < 0 ? [] : lines.slice(start + 1 + end))].join('\n').trimEnd();
+}
+
+/** The first line of a briefing's PR comment, by which Callboard finds a comment it posted though gh lost GitHub's answer. */
+export function postMarker(id: number): string {
+  return `<!-- callboard briefing B${id} -->`;
+}
+
 // ---------------------------------------------------------------- for the docs
 
 /**
@@ -369,14 +389,15 @@ function briefingSteps(k: CaseCtx): string {
     `  callboard advisor ask --task ${k.taskId} --section <section> "<question>"\n` +
     `<section> is one of ${sections.map((s) => s.key).join(', ')}. Ask one question per command, as many as the briefing needs. ` +
     `Each is recorded with its section, and the developer sees how many you asked. After asking, end your turn: the answer arrives here as a prompt from Callboard.\n` +
-    `\nThe briefing is for the developer alone. Write it in Markdown, with these sections as ## headings, in this order:\n` +
+    `\nThe briefing is for the developer, and Callboard posts it, all but its last section, as a comment on the task's PR once it opens, where anyone who can read the repository sees it. ` +
+    `Write nothing there you would not put in the PR. Write it in Markdown, with these sections as ## headings, in this order:\n` +
     sections.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
     `\n${SOURCE_LABELS}\n` +
     `\nIts depth follows what the developer already knows: case.md lists it under "What the developer already knows", beside the brief, and your notes add what earlier briefings taught you. ` +
     `Go shorter where they know the ground or looked recently, deeper where it is new to them or they have been away. ` +
     `Their default is ${k.depth}: ${DEPTH_HELP[k.depth]}. The depths: ${DEPTHS.map((d) => `${d} (${DEPTH_HELP[d]})`).join('; ')}. ` +
     `They can always ask you for more in the console.\n` +
-    `\nBriefings are deleted when the task closes. Before that, the part worth keeping goes to the docs: write it to ${k.forDocs}, as the brief of a docs task, not as text to paste. ` +
+    `\nCallboard's copy of a briefing is deleted when the task closes; the comment on the PR stays. Before the close, the part worth keeping goes to the docs: write it to ${k.forDocs}, as the brief of a docs task, not as text to paste. ` +
     `Its first line is "# <title>": in one line, what the docs would do for their readers. Then these sections as ## headings:\n` +
     FOR_DOCS_SECTIONS.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
     `\nLeave out what the docs already explain${docs ? '. This task wrote docs, so hand over only what it left out, such as a gap a reader trial found outside its scope' : ''}. ` +
