@@ -469,6 +469,11 @@ on 8801873: with an answer and a message queued for a busy session, the
 message went first; and an uncertain answer held nothing (`null` where
 `'the answer to Q3 (H1) goes first'` was expected). Both pass on the fix,
 cb576e2.
+Round 10 found the immediate path still missed an answer the developer
+gave before the pass that makes its handoff. A third test failed on
+58e92ea (`null` where `'the answer to Q3 goes first'` was expected); it
+passes once `answerFirst` also holds for such an answer, by
+`ensureAnswerHandoffs`' rule.
 
 ## Outcome
 

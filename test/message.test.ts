@@ -236,3 +236,27 @@ test('an answer whose send was interrupted holds a message and an outcome to its
   assert.equal(outcomes(w.db)[0]!.status, 'pending');
   assert.equal(handoff(w.db, outcomes(w.db)[0]!.id).hold_reason, `waiting: the answer to Q4 (H${a4}) goes first`);
 });
+
+test('an answer recorded before the pass that makes its handoff still goes before a message Deliver sends at once (#135)', (t) => {
+  const w = world(t);
+  sentX1(w);
+  // The developer answers demo.2's author, and delivers X1 before the watcher's next pass: the answer has no handoff yet.
+  answered(w.db, 3, 'demo.2');
+  const r = deliverMessage(w.c, 1, 'developer', null);
+  assert.equal((r as { waits: string | null }).waits, 'the answer to Q3 goes first');
+  assert.equal(w.sent.length, 0, 'nothing typed before the answer');
+  assert.equal(attention(w.c).filter((i) => i.kind === 'handoff-blocked').length, 0, 'what waits behind an answer is not listed');
+  // A question answered in the terminal, which Callboard does not deliver, holds nothing; nor does another session's answer.
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at, answer, answered_via) VALUES (4, 'demo.2', 'demo.2.author', 'x', 'answered', ?, 'y', 'terminal')", new Date(nowMs()).toISOString());
+  answered(w.db, 5, 'demo.1');
+  // The next pass: the answer goes, then X1 once the session is idle again.
+  tick(w.c);
+  const toTarget = () => w.sent.filter((x) => x.ref === 'ref2');
+  assert.equal(toTarget().length, 1);
+  const a = one<{ id: number }>(w.db, "SELECT id FROM handoffs WHERE trigger_key = 'answer:Q3'")!.id;
+  assert.match(toTarget()[0]!.text, new RegExp(`^\\[callboard handoff H${a}\\]`));
+  turnEnds(2, [`[callboard handoff H${a}]\nThe developer answered your question Q3 ...`]);
+  tick(w.c);
+  assert.ok(w.sent.some((s) => s.ref === 'ref2' && /A message from codex-author1/.test(s.text)));
+  assert.equal(message(w.db).status, 'delivered');
+});
