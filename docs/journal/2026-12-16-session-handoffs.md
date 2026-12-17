@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2026-12-16
-updated: 2026-12-16
+updated: 2026-12-17
 beta_skills: [sharable-artifact]
 ---
 
@@ -51,6 +51,12 @@ prompts and identify what to check in Attention
 `callboard@8fc4cb6:src/view.ts:721`, `callboard@8fc4cb6:src/view.ts:1092`).
 The watcher starts a queued retry when resources allow
 (`callboard@8fc4cb6:src/launch.ts:887`, `callboard@8fc4cb6:src/gate.ts:152`).
+
+The second trial exposed a timing problem in both references. Release
+covers prompts reported by then. Codex reports at turn end, so releasing
+mid-turn can leave delivery paused when the turn ends
+(`callboard@8fc4cb6:src/engine.ts:321`, `callboard@8fc4cb6:src/engine.ts:345`,
+`callboard@8fc4cb6:src/engine.ts:366`).
 
 ## Skill Feedback
 

@@ -310,14 +310,15 @@ the prompt text. While the hold stands:
   only `callboard status` shows the hold, on the participant's line.
 
 `callboard release <participant>` clears the hold, and the next pass may
-deliver, subject to the other checks. A prompt typed before the release
-never holds, even if no pass had read its hook event yet. A hold belongs
-to the session that was typed into, so a relaunch of the role starts
-without one, and Codex events from another thread (such as its title
+deliver, subject to the other checks. A prompt the session reported before
+the release never holds, even if no pass had read its hook event yet.
+A hold belongs to the session that was typed into, so a relaunch of the role
+starts without one, and Codex events from another thread (such as its title
 generation) never hold.
 
-Codex reports a prompt only when its turn ends, which is also when the
-session turns idle. Each pass ingests hook events before it delivers, so
+Wait until the Codex turn ends before releasing the session. Codex reports
+the prompt only when the turn ends and the session becomes idle.
+Each pass ingests hook events before it delivers, so
 the hold is in place in the same pass that would otherwise have pasted.
 
 A prompt is pasted with bracketed paste, so newlines cannot submit early,
@@ -2819,7 +2820,8 @@ It contains the briefing or names the file to read if the briefing exceeds
 If the session stays idle on its turn, check `callboard attention` for
 `[stopped]` or an idle turn. If you type into the session, run
 `callboard release <task>.<role>` when you're done so automatic delivery
-can resume.
+can resume. For Codex, wait until its turn ends. An earlier release does
+not clear the hold your message creates.
 
 A launch that fails to start leaves the prompts pending and the note unused.
 The next launch gets both because Callboard looks back to the last session
