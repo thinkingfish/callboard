@@ -19,7 +19,7 @@ import {
   inputOf, inputsOf, requestDocs, restartWriter, retryInput, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, writerView, type TaskAsk,
 } from '../src/writer.ts';
 import { nowIso, useClockSource } from '../src/clock.ts';
-import { citeNeedles, isDocPath } from '../src/core/writer.ts';
+import { citeNeedles, isDocPath, writerBriefing, type WriterCtx } from '../src/core/writer.ts';
 import { branchFor } from '../src/tasks.ts';
 import { tempDir } from './helpers.ts';
 import { owedOnRelaunch } from '../src/park.ts';
@@ -828,6 +828,26 @@ test('writer retry puts a failed input back to wait, and the next pass works it 
   const launch = rows(db, "SELECT id, status FROM launches WHERE participant_id = 'writer-acme.writer' ORDER BY id DESC LIMIT 1")[0]!;
   assert.deepEqual([again.status, again.reason, again.launch_id, launch.status], ['working', null, launch.id, 'started']);
   assert.match(w.said.join('\n'), /^the writer of acme takes W1 \(started/m);
+});
+
+test("the writer's prompt forbids the task commands by their full names, and says in the same rule that callboard writer close is its own", () => {
+  // Codex's approval review reads this prompt: "never run ... close" made it reject callboard writer close, and the queue stalled.
+  const ctx: WriterCtx = {
+    client: 'acme', agentName: 'codex-writer', worktree: '/w', ownTask: 'writer-acme', memory: [], briefFile: '/w/W1-brief.md',
+    input: { id: 1, kind: 'request', text: 'Say how to restart the watcher.', created: AT, idea: null, repo: null },
+    initiatives: [], tracked: [], started: [], asked: [], waiting: 0,
+  };
+  for (const a of [ctx, { ...ctx, input: null }, { ...ctx, lane: true }]) {
+    const rules = writerBriefing(a).split('\n').filter((l) => /\bNever run\b/.test(l));
+    assert.equal(rules.length, 1, 'one rule says what it never runs');
+    const [forbidden, allowed] = rules[0]!.split('This rule does not cover ');
+    for (const c of ['answer', 'verdict', 'docs helped', 'plan', 'start', 'close']) {
+      assert.ok(forbidden!.includes(`\`callboard ${c}\``), `the rule names the task command callboard ${c} in full: ${rules[0]}`);
+    }
+    assert.match(forbidden!, /Never run these task commands: /);
+    assert.doesNotMatch(forbidden!, /callboard writer/);
+    assert.match(allowed ?? '', /^`callboard writer close` or `callboard writer task`: they are your own commands, and you are allowed to run them\b/);
+  }
 });
 
 test('an input the writer has worked on past half an hour is an attention item, unless the writer waits on the developer\'s answer', (t) => {

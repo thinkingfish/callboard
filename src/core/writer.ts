@@ -199,8 +199,11 @@ const SPEAKERS =
 const GUARDRAILS =
   `\nGuardrails:\n` +
   `- You never edit docs yourself: a docs task's writer and editor do. Do not edit files in any repository, commit, push, or open a PR. Read what you need.\n` +
-  `- What stays the developer's: each docs task's PR body, the behavior-change verdict, whether the docs helped (callboard docs helped), and merging. ` +
-  `Never run callboard answer, verdict, docs helped, plan, start, or close, and never merge anything: Callboard refuses them to you.\n` +
+  `- What stays the developer's: each docs task's PR body, the behavior-change verdict, whether the docs helped, and merging. Never merge anything.\n` +
+  // Codex's approval review holds the writer to this text: a command the rule could be read to cover is rejected.
+  `- Never run these task commands: \`callboard answer\`, \`callboard verdict\`, \`callboard docs helped\`, \`callboard plan\`, \`callboard start\`, and \`callboard close\` (it closes a task). ` +
+  `Callboard refuses them to you. This rule does not cover \`callboard writer close\` or \`callboard writer task\`: they are your own commands, and you are allowed to run them to decide your input. ` +
+  `\`callboard writer close W<n>\` closes a writer input, never a task.\n` +
   `- You work only in workspace WORKSPACE's repositories and ideas.\n` +
   `- Use only the callboard commands named here, and read commands such as callboard status, idea show, docs show, and writer status. Anything that leaves this machine is not yours to do.`;
 
