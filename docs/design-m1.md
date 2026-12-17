@@ -2817,8 +2817,14 @@ It contains the briefing or names the file to read if the briefing exceeds
 - After "then go on where it left off", expect it to continue immediately.
   If it stops instead, type into the session to tell it to continue.
 
-If the session stays idle on its turn, check `callboard attention` for
-`[stopped]` or an idle turn. If you type into the session, run
+After "Then stop and wait", a session can stay idle because no prompt applies
+any more. That is right while another participant has the turn, and
+`callboard attention` does not list it. If it is the session's own turn and no
+work it started is still running, attention lists it as `[stopped]` after
+2 minutes or as an idle turn after 30 (the defaults). Once it is listed, read
+its last reply and type what it should do next. Until then, leave it alone.
+
+If you type into the session, run
 `callboard release <task>.<role>` when you're done so automatic delivery
 can resume. For Codex, wait until its turn ends. An earlier release does
 not clear the hold your message creates.
