@@ -1,0 +1,52 @@
+---
+status: open
+opened: 2026-12-16
+updated: 2026-12-16
+beta_skills: [sharable-artifact]
+---
+
+# Explain when to release a session and when to wait on resume
+
+The M1 references left two decisions unclear. A developer could close a
+conversation without releasing the author. A returning participant could
+wait indefinitely when no prompt was due. This single-PR update puts the
+instructions beside the controls and the resume briefing.
+
+## Evidence and changes
+
+- In `docs/design.html`, distinguish editing the PR body from sending a
+  message to the author. The pane offers **release** and sends the
+  participant ID (`callboard@8fc4cb6:src/console.html:814`,
+  `callboard@8fc4cb6:src/console.html:4818`,
+  `callboard@8fc4cb6:src/console.ts:326`). A successful send makes the
+  conversation wait for the new hold. Board updates check that hold,
+  the question, focus and drafts (`callboard@8fc4cb6:src/console.html:3263`,
+  `callboard@8fc4cb6:src/console.html:4759`,
+  `callboard@8fc4cb6:src/console.html:5714`).
+- In `docs/design-m1.md`, separate the first check from the decision to
+  end the turn. The note selects the check. Unfinished and waiting prompts
+  determine whether to wait (`callboard@8fc4cb6:src/core/prompts.ts:859`).
+  Demo 6 illustrates both endings with a note
+  (`callboard@8fc4cb6:docs/demo-m1.md:545`).
+- Both references give the normal navigation keys. Agents follows
+  Attention (`callboard@8fc4cb6:src/core/views.ts:6`). The keyboard
+  handler maps Shift+Tab to a backward step with wraparound
+  (`callboard@8fc4cb6:src/console.html:5412`,
+  `callboard@8fc4cb6:src/console.html:5376`). The regression visits all
+  seven views (`callboard@8fc4cb6:test/console-page.test.ts:1481`).
+
+## Skill Feedback
+
+### sharable-artifact (beta)
+
+- **Friction** — The page ships through repository review. The journal
+  records this revision's evidence so the existing page keeps its layout.
+- **Confirmation** — The existing theme colors applied to both revised
+  passages in Chromium. Neither overflowed at 375 or 1280 pixels in
+  light or dark mode.
+
+## Appendix: Skills Invoked
+
+- `technical-prose` — separate each reader's decisions.
+- `sharable-artifact` (beta) — check the revised HTML in both themes.
+- `engineering-journal` — record the evidence for the two references.

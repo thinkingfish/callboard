@@ -2790,10 +2790,20 @@ a plain question to the developer: it pauses the prompt, and the answer
 comes as a prompt of its own (a PR body to approve does count). Those
 prompts are not quoted: they are put back to pending, so delivery's own
 rules send each to the new session once it is idle, and cancel one the
-work has moved past (a review request for a revision since replaced). The
-briefing tells the session to read the note and wait for them, in place
-of "reply only with ready". A launch that fails to start leaves them
-pending and the note unused: the next launch of the role, by `retry` or
+work has moved past (a review request for a revision since replaced).
+
+When you return, follow the briefing's last paragraph. If your predecessor
+left a handoff note, read it and check what it names first. Otherwise,
+inspect the worktree with `git status` and `git log` and read the review
+thread.
+
+- If Callboard owes you a prompt from the previous session or one is already
+  waiting, end your turn. Callboard can deliver each prompt that still
+  applies once you're idle.
+- If no prompt is due, continue your predecessor's work in this turn.
+
+A launch that fails to start leaves the prompts pending and the note unused.
+The next launch of the role, by `retry` or
 the watcher, gets both, since the previous session is the latest one that
 ran, not the latest launch. Only a note written for the park that ended
 the session counts: one written for a park that was called off is not a
@@ -2907,11 +2917,13 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Seven views, each tab led by the command that opens
-it, set as a key (`:1 workstreams`, `:2 attention`, `:3 agents`,
-`:4 repositories`, `:5 ideas`, `:6 delegated`, `:7 console health`), opened with `:1` to `:7`
-or a click on the tab, and cycled with `Tab`. Agents sits next to attention,
-and delegated last before console health. The order lives in one list, `CONSOLE_VIEWS` in
+**Modes and levels.** Click a tab or use the command on it to open a view
+(`:1 workstreams`, `:2 attention`, `:3 agents`, `:4 repositories`,
+`:5 ideas`, `:6 delegated`, `:7 console health`). In normal navigation,
+`Tab` opens the next view and `Shift+Tab` the previous one. Both wrap
+around. From Agents, press `Shift+Tab` to return to Attention.
+
+The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
 tabs from it, and every text that sends the developer to a view, in the
 page or in the CLI's usage, names the view through `viewKey`, so a
