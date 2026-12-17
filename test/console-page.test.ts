@@ -827,6 +827,10 @@ test("after you answer, the pane becomes the asker's session; held, it stays unt
   assert.equal(pane.dataset['key'], 'convo:Q7');
   assert.equal(p.panes()[2]!.dataset['key'], 'att:decision:Q8');
   assert.ok(pane.all().some((e) => e.tagName === 'BUTTON' && e.text === 'release'));
+  assert.match(pane.text, /You typed into this session at/);
+  // A delegate's typing is said to be the delegate's.
+  p.run(`applyBoard(${JSON.stringify({ ...answered, tasks: [{ ...BOARD.tasks[0], stage: 'review converged at round 2', sessions: [{ ...BOARD.tasks[0]!.sessions[0], typed: { at: '2026-11-29T10:00:00Z', event: 'UserPromptSubmit' }, typedBy: 'claude-lead' }, BOARD.tasks[0]!.sessions[1]] }, BOARD.tasks[1]] })});`);
+  assert.match(p.panes()[1]!.text, /claude-lead typed into this session at .*until claude-lead releases it, or you do/);
 
   // The task moves to another stage: the pane goes, held or not.
   p.run(`applyBoard(${JSON.stringify({ ...answered, tasks: [{ ...BOARD.tasks[0], stage: 'agent review: 3 round(s), 2 by the reviewer', sessions: [{ ...BOARD.tasks[0]!.sessions[0], typed: { at: '2026-11-29T10:00:00Z', event: 'UserPromptSubmit' } }, BOARD.tasks[0]!.sessions[1]] }, BOARD.tasks[1]] })});`);
