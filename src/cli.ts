@@ -310,8 +310,9 @@ Advisor (your coworker: it briefs you on each converged pair task before its PR 
 about what you read. Up to advisor.max-sessions sessions per workspace at once, advisor.standby of them kept ready, all reading
 the workspace's one memory, which the workspace's memory-maker alone writes from their proposals)
   briefing show <task>                  read the advisor's briefing on the task's latest convergence (your first read is recorded).
-                                        Callboard posts it, all but its input for the PR body, as a comment on the PR it opens;
-                                        its own copy is kept while the task is open and deleted when it closes. Nothing waits on a read
+                                        Callboard posts the one your approval of the PR body shows, all but its input for the
+                                        body, as a comment on the PR it opens; later rounds' stay here.
+                                        Its own copy is kept while the task is open and deleted when it closes. Nothing waits on a read
   briefing read <task> [B<n>]           record that you read it (B<n>: that briefing), without printing it (the console's)
   briefing skip <task>                  go on without it: the author drafts the PR body now
   advisor consult <kind:id> "<question>" | --file F|-

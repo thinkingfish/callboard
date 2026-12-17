@@ -10,7 +10,7 @@ import { readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { bwrapStatus, keyringStatus } from '../src/lanes.ts';
-import { MEMORY_MAKER, agentDid, agentEvents, basicInitiative, fakeAgy, rows, seededConverged, setup, waitFor, type Env } from './helpers.ts';
+import { MEMORY_MAKER, agentDid, agentEvents, basicInitiative, fakeAgy, rows, seededConverged, setup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
 const kr = keyringStatus();
@@ -68,7 +68,9 @@ test('an advisor on agy starts in a lane of its own with lanes off and its permi
   e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'agy');
   seededConverged(e, { task }).start('author');
 
-  await e.tickUntil('the briefing written and its turn over', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written' AND done_at IS NOT NULL").length > 0);
+  // Idle as well as done: its Stop hook ends the briefing's turn, and a pass between that hook and the redraw still reads its screen as working.
+  await e.tickUntil('the briefing written, its turn over, and its session idle', () => rows(e,
+    "SELECT 1 FROM briefings b JOIN participants p ON p.id = b.advisor WHERE b.status = 'written' AND b.done_at IS NOT NULL AND p.state = 'idle'").length > 0);
   const [b] = rows<{ checkout: string }>(e, 'SELECT checkout FROM briefings WHERE task_id = ?', task);
   const [l] = advisorLaunches(e);
   assert.equal(l!.status, 'confirmed');
@@ -80,7 +82,6 @@ test('an advisor on agy starts in a lane of its own with lanes off and its permi
   const [args] = agentEvents(prof).filter((x) => x.event === 'agy-args' && x.role === 'advisor');
   assert.ok(args, 'the fake agy recorded its arguments');
   assert.equal(args!.detail, `skip-permissions add-dir=/~callboard trusted=${b!.checkout},/~callboard lane=acme bus=unix:path=/tmp/callboard-keyring.bus cwd=${b!.checkout} hooks=/~callboard`);
-  assert.equal(rows<{ state: string }>(e, "SELECT state FROM participants WHERE id = 'advisor-acme.advisor'")[0]!.state, 'idle', 'its Stop hook reported idle');
   // Its lane writes, under the task's repository, its checkout alone: not the repository's git metadata (objects, refs, review threads, check records), not the checkout's own git directory, not the PR bodies beside it.
   const [lt] = rows<{ temp_dir: string }>(e, "SELECT temp_dir FROM launches WHERE participant_id = 'advisor-acme.advisor'");
   const options = readFileSync(join(lt!.temp_dir, 'bwrap.args'), 'utf8').split('\0');
@@ -113,7 +114,8 @@ test('an advisor on agy starts in a lane of its own with lanes off and its permi
   const closed = e.cb('close', task, '--force');
   assert.match(closed, /advisor-acme\.advisor: session ended; it served demo\.1/);
   assert.deepEqual(advisorLaunches(e).map((x) => x.status), ['ended']);
-  await waitFor('the keyring proxy to end', () => proxiesUnder(scratch).length === 0);
+  // With passes: the memory-maker, which has a proxy of its own, is ended by the pass that finds it idle with no proposal waiting, not by close.
+  await e.tickUntil('the keyring proxies to end', () => proxiesUnder(scratch).length === 0);
 });
 
 /** A workspace whose advisor runs on agy, with what its lane needs changed by env, and a converged task to brief. */

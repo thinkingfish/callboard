@@ -4,9 +4,12 @@
 // pass that opens the PR, and on a PR that merged already)
 // (docs/journal/2026-12-15-briefing-digest.md). A briefing written for the
 // developer alone, before briefings were posted (audience NULL), or on a PR
-// whose body the developer approved before then, stays here; so does one a
-// later round's briefing replaced, written or not: only the task's latest
-// briefing, the one the PR-body approval announces and shows, is posted. The comment
+// whose body the developer approved before then, stays here. So does every
+// briefing but the one the PR-body approval announced and showed, which is
+// the task's latest when the developer approved: an earlier round's, and the
+// later ones of the rounds that converge once the PR is open, such as the
+// journal's close or a merge of main
+// (docs/journal/2026-12-16-briefing-reposts.md). The comment
 // passes the PR body's private-name check. Its first line is a marker, by
 // which a comment GitHub took though gh lost the answer is found and
 // recorded, never posted twice. A failed post is tried again after 5
@@ -28,15 +31,25 @@ type Out = { db: DB; out: (s: string) => void };
 /** The wait after each failed post: after the first, second, and third. The fourth failure holds it until callboard pr retry. */
 export const POST_BACKOFF_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
 
-/** Why a written briefing stays off its PR whatever happens, or null when it may be posted. */
-export function keptHere(db: DB, b: BriefingRow): string | null {
+/**
+ * Why a written briefing stays off its PR, or null when it may be posted.
+ * With approving, as if the developer approved the PR body now: what the
+ * question that asks them says the approval posts.
+ */
+export function keptHere(db: DB, b: BriefingRow, approving = false): string | null {
   if (b.audience !== 'pr') return 'it was written for you alone, before Callboard posted briefings on PRs';
-  // Only the task's latest briefing is posted: the one the PR-body approval announces and shows. One posted already stays posted.
-  const latest = one<{ id: number }>(db, 'SELECT id FROM briefings WHERE task_id = ? ORDER BY round DESC, id DESC LIMIT 1', b.task_id);
-  if (latest && latest.id !== b.id) return "a later round's briefing took its place, and only the latest is posted";
+  // When the developer approved each body: for an edited one whose approval the advisor's clean check sent, when they
+  // asked for that check, not when it went (answered_at). What came while the check ran was never shown to them.
+  const { first, last } = one<{ first: string | null; last: string | null }>(db,
+    `SELECT MIN(at) AS first, MAX(at) AS last FROM (
+       SELECT COALESCE((SELECT MAX(k.requested_at) FROM advisor_checks k WHERE k.question_id = x.id AND k.decision = 'sent'), x.answered_at) AS at
+       FROM questions x WHERE x.task_id = ? AND x.kind = 'pr-body' AND x.approved_doc IS NOT NULL)`, b.task_id)!;
+  // Only the briefing the latest approval announced and showed is posted: the task's latest at that time, or now while none is approved.
+  const asOf = approving ? null : last;
+  if (asOf && b.created_at > asOf) return 'it came after you approved the PR body, and only the briefing that approval showed is posted';
+  const shown = one<{ id: number }>(db, 'SELECT id FROM briefings WHERE task_id = ? AND (? IS NULL OR created_at <= ?) ORDER BY round DESC, id DESC LIMIT 1', b.task_id, asOf, asOf);
+  if (shown && shown.id !== b.id) return "a later round's briefing took its place, and only the latest is posted";
   // The first approval is the one the PR opened on: an approval from before Callboard posted briefings did not say it would.
-  const first = one<{ at: string | null }>(db,
-    "SELECT MIN(answered_at) AS at FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", b.task_id)?.at;
   if (first && first < getSetting(db, 'briefings_posted_since', '')) return 'you approved the PR body before Callboard posted briefings on PRs';
   return null;
 }

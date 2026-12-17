@@ -10,9 +10,10 @@
 // minutes, and 2 hours, then held until callboard pr retry.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { advance, basicInitiative, fakeGh, rows, seededConverged, setup, type Env, type FakeGh } from './helpers.ts';
+import { advance, basicInitiative, clockNow, fakeGh, rows, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 const BRIEFING = [
   '## Why it exists', 'The developer asked for it.', '',
@@ -26,11 +27,11 @@ const BRIEFING = [
 ].join('\n');
 
 /** demo.1 converged at round 1 with its PR-body question open, a briefing written on that round, and fake gh. */
-async function briefed(e: Env, o: { audience?: 'pr' | null; text?: string } = {}): Promise<{ task: string; gh: FakeGh; qn: number }> {
+async function briefed(e: Env, o: { audience?: 'pr' | null; text?: string } = {}): Promise<{ task: string; gh: FakeGh; qn: number; s: Seeded }> {
   const gh = fakeGh(e);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
-  seededConverged(e, { task, prBody: true });
+  const s = seededConverged(e, { task, prBody: true });
   const commit = e.git('rev-parse', 'feat/demo');
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
   db.prepare(`INSERT INTO briefings (task_id, round, commit_sha, client, status, text, created_at, written_at, depth, audience)
@@ -40,7 +41,7 @@ async function briefed(e: Env, o: { audience?: 'pr' | null; text?: string } = {}
   db.close();
   await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length === 1);
   const qn = rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'")[0]!.id;
-  return { task, gh, qn };
+  return { task, gh, qn, s };
 }
 
 /** Approves the body and waits for the PR Callboard opens. */
@@ -208,4 +209,98 @@ test('of two written rounds, the later one, which the approval shows, is posted,
   const later = rows<{ id: number }>(e, 'SELECT id FROM briefings WHERE task_id = ? AND round = 2', task)[0]!.id;
   assert.deepEqual(gh.comments(7).map((c) => c.body.split('\n', 1)[0]), [`<!-- callboard briefing B${later} -->`], 'the later round only');
   assert.match(gh.comments(7)[0]!.body, /The second idea\./);
+});
+
+/** A catch-up after the PR opened: one docs commit submitted and converged, its briefing written, and the commit pushed to the PR; returns the briefing's marker. */
+async function catchUp(e: Env, s: Seeded, gh: FakeGh, n: number): Promise<string> {
+  const commit = s.commit('docs/journal.md', `closed, ${n}\n`, `Close the journal entry, ${n}`);
+  s.submit();
+  s.review('converged');
+  await e.tickUntil('the catch-up pushed', () => e.git('ls-remote', gh.remote, `refs/heads/${s.branch}`).startsWith(commit));
+  gh.pr(7, { head: commit });
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  const at = new Date(clockNow(e)).toISOString();
+  const round = Number(db.prepare('SELECT MAX(round) AS n FROM briefings WHERE task_id = ? AND commit_sha = ?').get(s.task, commit)?.['n'] ?? 0);
+  assert.ok(round > 1, 'Callboard made a briefing row for the converged catch-up');
+  db.prepare("UPDATE briefings SET status = 'written', reason = NULL, text = ?, written_at = ?, depth = 'short', audience = 'pr' WHERE task_id = ? AND round = ?")
+    .run(BRIEFING.replace('One idea.', `Follow-up ${n}: nothing new.`), at, s.task, round);
+  const id = Number(db.prepare('SELECT id FROM briefings WHERE task_id = ? AND round = ?').get(s.task, round)!['id']);
+  db.close();
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  return `<!-- callboard briefing B${id} -->`;
+}
+
+const markers = (gh: FakeGh) => gh.comments(7).map((c) => c.body.split('\n', 1)[0]);
+
+test('rounds that converge after the PR opened add no comment: the PR keeps the one briefing its approval showed', async (t) => {
+  const e = setup(t);
+  const { task, gh, qn, s } = await briefed(e);
+  await approve(e, qn);
+  await e.tickUntil('the briefing posted', () => gh.comments(7).length === 1);
+  await catchUp(e, s, gh, 1);
+  await catchUp(e, s, gh, 2);
+  assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'one comment after two catch-ups');
+  assert.match(e.cb('briefing', 'show', task).split('\n')[0]!, /kept here: it came after you approved the PR body, and only the briefing that approval showed is posted/);
+  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /demo\.1 +1 .* +posted /);
+});
+
+test('a briefing whose post failed is still the one posted once a later round converged', async (t) => {
+  const e = setup(t);
+  const { gh, qn, s, task } = await briefed(e);
+  gh.failComment('HTTP 502: Bad Gateway');
+  await approve(e, qn);
+  await e.tickUntil('the post failed', () => rows(e, 'SELECT 1 FROM briefings WHERE task_id = ? AND post_attempts = 1', task).length === 1);
+  await catchUp(e, s, gh, 1);
+  gh.failComment(null);
+  advance(e, 5 * 60_000);
+  e.cb('tick');
+  assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->']);
+});
+
+test('a newer body asked for after a catch-up says its approval posts the latest briefing, and only the approval posts it', async (t) => {
+  const e = setup(t);
+  const { gh, qn, s } = await briefed(e);
+  await approve(e, qn);
+  await e.tickUntil('the briefing posted', () => gh.comments(7).length === 1);
+  const later = await catchUp(e, s, gh, 1);
+  const again = s.askPrBody();
+  assert.match(e.cb('attention'), /Approving it also posts the advisor's briefing/);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'nothing more before the approval');
+  e.cb('answer', `Q${again.id}`, '--approve');
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->', later]);
+});
+
+test("an approval the advisor's clean check sends later posts no briefing that came while it checked", async (t) => {
+  const e = setup(t);
+  const { gh, qn, s, task } = await briefed(e);
+  await approve(e, qn);
+  await e.tickUntil('the briefing posted', () => gh.comments(7).length === 1);
+  // A newer body, which the developer edits and approves while B1 is the latest briefing: the advisor checks it first.
+  const again = s.askPrBody();
+  assert.doesNotMatch(e.cb('attention'), /Approving it also posts/, 'the approval announces no comment');
+  const body = join(e.dir, 'body.md');
+  writeFileSync(body, '## Summary\n\nThe change, in my words.\n');
+  e.cb('pref', 'set', 'advisor', 'on');
+  assert.match(e.cb('answer', `Q${again.id}`, '--approve', '--body', body), /the advisor checks your body before it goes to the author \(K1\)/);
+  e.cb('pref', 'set', 'advisor', 'off');
+  // A catch-up converges and is briefed while the check runs.
+  await catchUp(e, s, gh, 1);
+  assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'nothing more while the check runs');
+  // The check is given to an advisor session, which finds nothing, so the approval goes by itself.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  const at = new Date(clockNow(e)).toISOString();
+  db.prepare("INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', ?)").run(at);
+  db.prepare("INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-acme', 'advisor-acme', ?, 'advisor', '', '', ?)").run(e.home, at);
+  db.prepare("INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme.advisor', 'advisor-acme', 'advisor', 'fake', ?, 'fake-advisor', 'planned')").run(e.home);
+  db.prepare("UPDATE advisor_checks SET status = 'waiting', advisor = 'advisor-acme.advisor' WHERE id = 1").run();
+  db.close();
+  const sent = e.cbRaw({ CALLBOARD_PARTICIPANT: 'advisor-acme.advisor' }, 'advisor', 'checked', 'K1', '--none');
+  assert.equal(sent.status, 0, sent.out);
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM advisor_checks WHERE id = 1 AND status = 'clean' AND decision = 'sent'").length, 1, 'the check found nothing and sent the approval');
+  assert.equal(rows(e, 'SELECT 1 FROM questions WHERE id = ? AND approved_doc IS NOT NULL', again.id).length, 1, 'the approval went');
+  assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'the catch-up, which no approval announced, stays here');
+  assert.match(e.cb('briefing', 'show', task).split('\n')[0]!, /kept here: it came after you approved the PR body/);
 });
