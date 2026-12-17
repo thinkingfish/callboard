@@ -18,7 +18,7 @@ import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predic
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, rolloutSource, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -26,6 +26,7 @@ import { startWaiting } from './launch.ts';
 import { recordPass, releaseScratch, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
 import { askAsDelegate } from './standing.ts';
+import { claimOf, endClaims, releaseCommand } from './delegate.ts';
 import { IDEA_NOTE_LIMIT, proposeIdea } from './ideas.ts';
 import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
 import { latestConverged } from './core/codediff.ts';
@@ -216,6 +217,9 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   // A Codex turn's messages: only those past what was judged of the thread are the turn's.
   const thread = Array.isArray(d['messages']) && launch && session ? turnPrompts(c, launch, session, d['messages'] as ThreadMessage[]) : null;
   if (thread) ({ nonces, typed, internal } = thread.turn);
+  // When each was typed, where the harness's own record says: both harnesses can report a prompt long after.
+  const times = !typed ? [] : (thread ? codexTypedTimes(c, launch!, session!, d['messages'] as ThreadMessage[], thread.from) : Array.isArray(d['typed_times']) ? d['typed_times'] as unknown[] : [])
+    .map((x) => (typeof x === 'string' && Number.isFinite(Date.parse(x)) && x <= at ? x : at));
   // Before the launch's thread is known: whose thread reported this turn end, as its rollout says (ownThread).
   const source = launch && !launch.harness_session && event === 'agent-turn-complete' && session ? threadSource(c, launch, session) : null;
   // The event, the thread's cursor, and the hold commit together: a cursor
@@ -230,7 +234,7 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
       // <task-notification>; it never holds (see judgePrompts). typed: some
       // prompt carried no tag, so the developer typed it; who spoke last
       // (src/speakers.ts) reads it.
-      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(source ? { source } : {}) }),
+      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(times.some((x) => x !== at) ? { typed_times: times } : {}), ...(source ? { source } : {}) }),
     );
     if (r.changes && thread) {
       run(c.db, `INSERT INTO prompt_cursors (launch_id, session_id, judged, head) VALUES (?, ?, ?, ?)
@@ -244,11 +248,19 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
         { task: p?.task_id ?? null, participant: launch!.participant_id });
     }
     // A known subagent's prompt never holds; an unknown thread's holds until confirmation decides (otherThreadHold).
-    if (r.changes && launch && typed && source !== 'subagent') noteTypedPrompt(c, name, at, launch, event, session);
+    if (r.changes && launch && typed && source !== 'subagent') noteTypedPrompt(c, name, at, launch, event, session, times.length ? times : [at]);
     return r;
   });
   // A skill the session invoked: the proof a docs task's skills check reads.
   if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
+}
+
+/** When the session took each typed message of a Codex thread from `from` on, by its rollout: null for one it does not show. */
+function codexTypedTimes(c: Ctx, launch: LaunchRow, session: string, messages: ThreadMessage[], from: number): (string | null)[] {
+  const p = q.participant(c.db, launch.participant_id);
+  const rollout = p ? findCodexRollout(resolve(p.profile), session) : null;
+  const taken = rollout && inside(rollout, resolve(p!.profile)) ? takenAt(rollout, messages) : [];
+  return messages.flatMap((m, i) => (i >= from && m.typed ? [taken[i] ?? null] : []));
 }
 
 /**
@@ -302,11 +314,12 @@ function classifyAgain(c: Ctx, launch: LaunchRow): void {
  * judged of this launch's thread, or all of them when the thread no longer
  * begins with those (rejudged). The cursor to keep once the event is stored.
  */
-function turnPrompts(c: Ctx, launch: LaunchRow, session: string, messages: ThreadMessage[]): { turn: Judgement; cursor: ThreadCursor; rejudged: { was: number; now: number } | null } {
+function turnPrompts(c: Ctx, launch: LaunchRow, session: string, messages: ThreadMessage[]): { turn: Judgement; from: number; cursor: ThreadCursor; rejudged: { was: number; now: number } | null } {
   const cursor = one<ThreadCursor>(c.db, 'SELECT judged, head FROM prompt_cursors WHERE launch_id = ? AND session_id = ?', launch.id, session);
   const { from, rejudged } = unjudgedFrom(cursor, messages.map((m) => m.chain));
   return {
     turn: combineJudgements(messages.slice(from)),
+    from,
     cursor: { judged: messages.length, head: messages.at(-1)?.chain ?? '' },
     rejudged: rejudged ? { was: cursor!.judged, now: messages.length } : null,
   };
@@ -328,9 +341,11 @@ function isPromptEvent(harness: string, event: string): boolean {
  * typed into the session, so hold delivery to it until the developer
  * releases it. This runs while the spool is ingested, before any delivery in
  * the same pass: Codex reports the prompt only when the turn ends, which is
- * also when the session turns idle.
+ * also when the session turns idle. `at` is when it was reported, `times`
+ * when each typed prompt in the report was typed: what a delegate announced,
+ * typed, and released before now does not hold (claimOf).
  */
-function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, event: string, session: string | null): void {
+function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, event: string, session: string | null, times: string[]): void {
   const p = q.participant(c.db, launch.participant_id);
   if (!p || !isPromptEvent(p.harness, event)) return;
   // callboard close types /exit itself, and nothing is delivered to a closed task.
@@ -344,11 +359,23 @@ function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, ev
   // Typed before the developer released the session, or older than the hold in force.
   if (p.released_at && at <= p.released_at) return;
   if (p.typed_at && p.typed_at >= at) return;
-  // typed_at follows the latest prompt; hold_since keeps when the hold began, which tells whose typing caused it.
-  const since = typedHold(c.db, p) ? (p.hold_since ?? p.typed_at) : at;
+  const typed = times.map((t) => ({ at: t, claim: claimOf(c.db, p, t) }));
+  const holding = typed.filter((x) => !x.claim?.released);
+  if (!holding.length) {
+    const by = typed[0]!.claim!.agent;
+    run(c.db, "UPDATE hook_events SET payload = json_set(payload, '$.released', 1) WHERE spool_name = ?", name);
+    logEvent(c.db, 'typed-released', `${p.agent_name} was typed into at ${times[0]} (${event}) by ${by}, who had already released it; delivery is not held`, { task: p.task_id, participant: p.id });
+    return;
+  }
+  // One report can carry a delegate's prompt and the developer's: the hold is then the developer's.
+  const from = (holding.find((x) => !x.claim) ?? holding[0]!).at;
+  if (from !== at) run(c.db, "UPDATE hook_events SET payload = json_set(payload, '$.hold_from', ?) WHERE spool_name = ?", from, name);
+  // typed_at follows the latest report; hold_since keeps when the typing that began the hold was done, which tells whose it is.
+  const since = typedHold(c.db, p) ? (p.hold_since ?? p.typed_at) : from;
   run(c.db, 'UPDATE participants SET typed_at = ?, typed_hook = ?, hold_since = ? WHERE id = ?', at, name, since, p.id);
-  logEvent(c.db, 'typed', `${p.agent_name} was typed into at ${at} (${event}); delivery held until: callboard release ${p.id}`, { task: p.task_id, participant: p.id });
-  c.out(`${p.id} was typed into; delivery held until callboard release ${p.id}`);
+  const release = releaseCommand(c.db, q.participant(c.db, p.id)!);
+  logEvent(c.db, 'typed', `${p.agent_name} was typed into at ${at} (${event}); delivery held until: ${release}`, { task: p.task_id, participant: p.id });
+  c.out(`${p.id} was typed into; delivery held until ${release}`);
 }
 
 /** The hold on a participant someone typed into, if one is in force for its current session. */
@@ -360,10 +387,17 @@ export function typedHold(db: DB, p: ParticipantRow): { at: string; event: strin
   return { at: p.typed_at, event: ev.event };
 }
 
-/** Clears a typed hold. Prompts typed before now, even ones not yet ingested, no longer hold. */
-export function releaseHold(db: DB, p: ParticipantRow, by = 'by the developer'): { at: string; event: string } | null {
+/**
+ * Clears a typed hold. Prompts reported before now, even ones not yet
+ * ingested, no longer hold, nor does what delegates announced and typed
+ * before now (only `agent`'s, when a delegate releases), however late it is
+ * reported.
+ */
+export function releaseHold(db: DB, p: ParticipantRow, by = 'by the developer', agent?: string): { at: string; event: string } | null {
   const was = typedHold(db, p);
-  run(db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL, hold_since = NULL, released_at = ? WHERE id = ?', now(), p.id);
+  const at = now();
+  run(db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL, hold_since = NULL, released_at = ? WHERE id = ?', at, p.id);
+  endClaims(db, p.id, at, agent);
   logEvent(db, 'released', was ? `${p.agent_name} released ${by} (typed into at ${was.at})` : `${p.agent_name} released ${by} (no hold was in force)`, { task: p.task_id, participant: p.id });
   return was;
 }
@@ -886,10 +920,11 @@ function confirm(c: Ctx, launch: LaunchRow, p: ParticipantRow, sessionId: string
 function rebuildHold(c: Ctx, launch: LaunchRow, p: ParticipantRow, eligible: string, args: string[], why: string): void {
   if (!typedHold(c.db, p)) return;
   const since = p.released_at ?? '';
-  const own = all<{ spool_name: string; at: string }>(c.db,
-    `SELECT spool_name, at FROM hook_events WHERE launch_id = ? AND at > ? AND (${eligible}) ORDER BY at, spool_name`, launch.id, since, ...args);
+  const own = all<{ spool_name: string; at: string; hold_from: string }>(c.db,
+    `SELECT spool_name, at, COALESCE(json_extract(payload, '$.hold_from'), at) AS hold_from FROM hook_events
+     WHERE launch_id = ? AND at > ? AND json_extract(payload, '$.released') IS NULL AND (${eligible}) ORDER BY at, spool_name`, launch.id, since, ...args);
   if (own.length) {
-    run(c.db, 'UPDATE participants SET typed_at = ?, typed_hook = ?, hold_since = ? WHERE id = ?', own.at(-1)!.at, own.at(-1)!.spool_name, own[0]!.at, p.id);
+    run(c.db, 'UPDATE participants SET typed_at = ?, typed_hook = ?, hold_since = ? WHERE id = ?', own.at(-1)!.at, own.at(-1)!.spool_name, own[0]!.hold_from, p.id);
     return;
   }
   run(c.db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL, hold_since = NULL WHERE id = ?', p.id);
@@ -1120,7 +1155,7 @@ export function deliverable(c: Ctx, p: ParticipantRow, o: { settle?: boolean } =
   const launch = q.latestLaunch(c.db, p.id);
   if (!launch || launch.status !== 'confirmed' || launch.adapter_ref !== p.adapter_ref) return { ok: false, why: `${p.agent_name} has no confirmed launch` };
   const held = typedHold(c.db, p);
-  if (held) return { ok: false, why: `${p.agent_name} was typed into at ${held.at} (${held.event}); Callboard will not type into it until: callboard release ${p.id}` };
+  if (held) return { ok: false, why: `${p.agent_name} was typed into at ${held.at} (${held.event}); Callboard will not type into it until: ${releaseCommand(c.db, p)}` };
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return { ok: false, why: `${p.agent_name} is ${ev.state === 'unknown' ? 'in an unknown state' : ev.state}` };
   if (o.settle === false) {

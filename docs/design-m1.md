@@ -1869,12 +1869,38 @@ still shows the delegate and its status.
 `callboard say <participant> --as <agent> "<text>"`, which tags the
 message and records the hold as the delegate's (see "Who is talking to a
 session"). A delegate that types by hand runs
-`callboard typing <participant> --as <agent>` first. A hold that begins
-at most 10 minutes after that is the delegate's (`holdCausedBy`): its
+`callboard typing <participant> --as <agent>` first. What is typed at
+most 10 minutes after that is the delegate's (`claimOf`): the hold's
 `[typed]` item moves to Delegated, and `release --as <agent>` works for
 it. Any other hold stays the developer's to release. Callboard keeps
-when each hold began (`participants.hold_since`), since `typed_at` moves
-to the latest prompt typed.
+when the typing that began each hold was done
+(`participants.hold_since`), since `typed_at` moves to the latest report.
+
+*When it was typed, not when it was reported.* A harness can report a
+prompt long after it was typed, so the 10 minutes count from the typing
+where the harness recorded it. Codex reports at the turn's end; its
+rollout stamps each message as the session takes it, and Callboard finds
+the message by the chain hash it already keeps (`takenAt`). Claude Code
+queues what is typed while a turn runs and reports it when the session
+takes it; the transcript's `queue-operation` lines say when it was queued
+(`queuedAt`, read by the hook, which passes on only the times). With no
+such record, the time of the report stands. When one report carries a
+delegate's prompt and the developer's, the hold is the developer's.
+
+*A release before the report.* The delegate releases when it is done
+typing, which is often before any pass has recorded the hold. That
+release is kept on the announcement (`typing_claims.released_at`), and
+what was typed between the two never holds, however late it is reported
+(a `typed-released` event says so). It covers only that typing:
+`participants.released_at` stays, so what the developer typed before the
+announcement, or after the release, still holds.
+The announced prompt may also be stamped just after the release, since
+the harness starts its hook as it takes the prompt. The first prompt
+within 30 seconds of the release is therefore taken for it, unless the
+announced one was already seen. A first prompt later than that holds, as
+the delegate's, since the developer may have typed it. Any release, the
+developer's too, ends the announcements before it, so typing again needs
+a new one.
 
 **The console** has a `delegated` view (`:6`): one pane per item a
 delegate holds, grouped by delegate, with its kind, task, delegate, the

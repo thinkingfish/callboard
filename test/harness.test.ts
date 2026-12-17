@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { EXIT_CONFIRM_KEY, buildLaunch, confirmStartup, exitConfirmation, extractNonces, isHarnessInternal, judgePrompts, judgeThread, profileSelection, rolloutSource, sessionTempDir, unjudgedFrom } from '../src/adapters/harness.ts';
+import { EXIT_CONFIRM_KEY, buildLaunch, confirmStartup, exitConfirmation, extractNonces, isHarnessInternal, judgePrompts, judgeThread, profileSelection, queuedAt, rolloutSource, sessionTempDir, takenAt, unjudgedFrom } from '../src/adapters/harness.ts';
 import { TMUX_COMMAND_MAX, TmuxAdapter } from '../src/adapters/tmux.ts';
 import { briefingFileOf } from '../src/core/prompts.ts';
 import { tempDir } from './helpers.ts';
@@ -315,4 +315,31 @@ test("a Codex launch with a skill off disables it on each skills server Codex re
     codexServers: [{ name: 'skills', disabled: ['profile-off'] }],
   });
   assert.ok(cmd.argv.includes('mcp_servers.skills.disabled_tools=["profile-off","technical-prose"]'), cmd.argv.join(' '));
+});
+
+test('a Codex message\'s time is its rollout line\'s, found by hash; one the rollout shows otherwise has none, and the next still match', (t) => {
+  const f = join(tempDir(t), 'rollout.jsonl');
+  const user = (timestamp: string, text: string) => JSON.stringify({ timestamp, type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
+  writeFileSync(f, [
+    JSON.stringify({ timestamp: 'T0', type: 'session_meta', payload: {} }), user('T1', '# AGENTS.md instructions'), user('T2', 'one'), user('T3', 'two, as the rollout has it'),
+    JSON.stringify({ timestamp: 'T4', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'it said "role":"user" three' }] } }),
+    user('T5', 'three'), user('T6', 'one'), '{"timestamp":"T7","type":"response_item","payload":{"role":"user"',
+  ].join('\n'));
+  assert.deepEqual(takenAt(f, judgeThread(['one', 'two', 'three', 'one', 'four'])), ['T2', null, 'T5', 'T6', null]);
+  assert.deepEqual(takenAt(join(f, 'missing'), judgeThread(['one'])), [null]);
+});
+
+test('a queued Claude prompt\'s time is when it was queued; one that did not wait, or left the queue long ago, has none', (t) => {
+  const f = join(tempDir(t), 'transcript.jsonl');
+  const at = (s: number) => new Date(Date.UTC(2026, 0, 1) + s * 1000).toISOString();
+  const op = (s: number, operation: string, content?: string) => JSON.stringify({ type: 'queue-operation', operation, timestamp: at(s), sessionId: 's', ...(content === undefined ? {} : { content }) });
+  const NOTE = '<task-notification>\ndone\n</task-notification>';
+  const now = (s: number) => Date.parse(at(s));
+  writeFileSync(f, [op(0, 'enqueue', 'go on'), op(5, 'dequeue'), op(10, 'enqueue', 'rebase'), op(20, 'enqueue', NOTE), op(30, 'enqueue', 'and push\nnothing')].join('\n'));
+  assert.deepEqual(queuedAt(f, 'go on', now(6)), [at(0)], 'just dequeued');
+  assert.deepEqual(queuedAt(f, 'go on', now(600)), [], 'typed again at an idle prompt');
+  assert.deepEqual(queuedAt(f, 'rebase', now(600)), [at(10)], 'taken in mid-turn, before its remove line');
+  assert.deepEqual(queuedAt(f, `rebase\n${NOTE}\nand push\nnothing`, now(600)), [at(10), at(30)], 'taken together: the notification is not typed');
+  assert.deepEqual(queuedAt(f, 'rebase now', now(600)), []);
+  assert.deepEqual(queuedAt(join(f, 'missing'), 'rebase', now(600)), []);
 });

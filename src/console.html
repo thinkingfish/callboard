@@ -790,7 +790,7 @@ function taskPane(t) {
       row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
       (t.docs || []).map(([k, v]) => row(k, v, /^MISSING/.test(v) ? 'hold' : 'dim')),
       (t.delegates || []).map((l) => row('delegate', l.replace(/^(Delegate|Last)\s+/, l.startsWith('Last') ? 'last: ' : ''), 'dim')),
-      t.sessions.length ? t.sessions.map((s) => row(s.label || s.role, [s.agent, ' ', h('span', { class: sessTone(s) }, sessState(s)), s.typed ? h('span', { class: 'hold' }, ' · yours until you release it') : ''])) : row('roles', 'none planned', 'dim'),
+      t.sessions.length ? t.sessions.map((s) => row(s.label || s.role, [s.agent, ' ', h('span', { class: sessTone(s) }, sessState(s)), s.typed ? h('span', { class: 'hold' }, s.typedBy ? ` · ${s.typedBy}'s until it is released` : ' · yours until you release it') : ''])) : row('roles', 'none planned', 'dim'),
       t.thread.length ? [sep(), taskRows(t)] : [],
     ],
     enter: () => openTask(t.id, S.mode === 'repos' ? 'repos' : 'streams'),
@@ -809,8 +809,9 @@ function sessionPane(t, s, releaseHow) {
       row('tmux', s.attach || 'not launched by Callboard', 'dim'),
     ];
     if (s.typed) {
-      out.push(h('div', { class: 'held', title: `Callboard saw your message through the session's ${s.typed.event} hook.` },
-        `● You typed into this session at ${clock(s.typed.at)}. Callboard won't type into it until you hand it back:`,
+      out.push(h('div', { class: 'held', title: `Callboard saw ${s.typedBy ? `${s.typedBy}'s` : 'your'} message through the session's ${s.typed.event} hook.` },
+        s.typedBy ? `● ${s.typedBy} typed into this session at ${clock(s.typed.at)}. Callboard won't type into it until ${s.typedBy} releases it, or you do:`
+          : `● You typed into this session at ${clock(s.typed.at)}. Callboard won't type into it until you hand it back:`,
         h('button', { type: 'button', class: 'small', onclick: (e) => { e.stopPropagation(); runAction('release', [s.id]); } }, 'release')));
     }
     if (s.external) {

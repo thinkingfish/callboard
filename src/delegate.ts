@@ -4,10 +4,10 @@
 // names itself with --as, or, in a session Callboard launched, by its agent
 // name. That records who acted; it is not authentication, since every session
 // runs as the same Unix user (see "Delegations" in docs/design-m1.md).
-import { type DB, getSetting, logEvent, now } from './db.ts';
+import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
-import { taskSnapshot, typedHold, type Ctx } from './engine.ts';
+import { releaseHold, taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { notReadyReason, readyItem } from './queue.ts';
 import { resourceItems } from './gate.ts';
 import { waitingRunTask } from './testqueue.ts';
@@ -73,8 +73,15 @@ export function staleAfterMinutes(db: DB): number {
   return Number(getSetting(db, STALE_SETTING, '30'));
 }
 
-/** How long before a typed hold a delegate's callboard typing still claims it. */
+/** How long after a delegate's callboard typing what is typed is still taken for the delegate's. */
 export const CLAIM_WINDOW_MS = 10 * 60_000;
+
+/**
+ * How long after a release the announced prompt may still be stamped: the
+ * harness starts its prompt hook when it takes the prompt, and a release
+ * sent right after Enter can run before it.
+ */
+export const RELEASE_GRACE_MS = 30_000;
 
 export interface DelegationRow {
   id: number;
@@ -250,21 +257,93 @@ export function claimTyping(db: DB, p: ParticipantRow, agent: string, at = now()
   logEvent(db, 'typing-claim', `${agent} is about to type into ${p.agent_name} (${p.id}) under delegation (own-holds)`, { task: p.task_id, participant: p.id });
 }
 
+interface ClaimRow {
+  id: number;
+  agent: string;
+  at: string;
+  released_at: string | null;
+}
+
+/** Whether Callboard has recorded a prompt typed into a participant's session, or a delegate's callboard say, from one time up to, not including, another. */
+function heardBetween(db: DB, participantId: string, from: string, to: string): boolean {
+  return all<{ at: string; event: string; payload: string }>(db,
+    `SELECT at, event, payload FROM hook_events WHERE participant_id = ? AND at >= ?
+       AND (event = 'said' OR (json_extract(payload, '$.typed') = 1 AND COALESCE(json_extract(payload, '$.source'), '') <> 'subagent'))`, participantId, from)
+    .some((e) => ((JSON.parse(e.payload) as { typed_times?: string[] }).typed_times ?? [e.at]).some((x) => x >= from && x < to));
+}
+
+/**
+ * Whose a prompt typed into a session at `at` is, by the delegates'
+ * announcements: the delegate whose callboard typing came last, at most
+ * CLAIM_WINDOW_MS before. Null makes it the developer's. `released`: the
+ * session was released after it, so it never holds.
+ *
+ * A release ends the announcement. A prompt after it is the developer's when
+ * the announced one has been seen. When it has not, its report may still be
+ * on the way: within RELEASE_GRACE_MS the prompt is taken for it, and later
+ * it holds, as the delegate's, since the developer may have typed it.
+ */
+export function claimOf(db: DB, p: ParticipantRow, at: string): { agent: string; released: boolean } | null {
+  const claim = one<ClaimRow>(db, 'SELECT * FROM typing_claims WHERE participant_id = ? AND at <= ? ORDER BY at DESC, id DESC LIMIT 1', p.id, at);
+  if (!claim || Date.parse(at) - Date.parse(claim.at) > CLAIM_WINDOW_MS) return null;
+  if (claim.released_at && at <= claim.released_at) return { agent: claim.agent, released: true };
+  const ended = claim.released_at ?? (p.released_at && claim.at < p.released_at ? p.released_at : null);
+  if (ended && heardBetween(db, p.id, claim.at, at)) return null;
+  return { agent: claim.agent, released: !!claim.released_at && Date.parse(at) - Date.parse(claim.released_at) <= RELEASE_GRACE_MS };
+}
+
 /**
  * Who caused the typed hold in force on a participant, as far as Callboard
- * knows: the delegate whose callboard typing came at most CLAIM_WINDOW_MS
- * before the hold began. Null when no claim fits, which makes the hold the
- * developer's.
+ * knows: the delegate whose announcement covers the typing that began it
+ * (claimOf). Null when none does, which makes the hold the developer's.
  */
 export function holdCausedBy(db: DB, p: ParticipantRow): string | null {
-  const hold = typedHold(db, p);
-  if (!hold) return null;
-  const since = p.hold_since ?? p.typed_at!;
-  const claim = one<{ agent: string; at: string }>(db,
-    'SELECT agent, at FROM typing_claims WHERE participant_id = ? AND at <= ? ORDER BY at DESC, id DESC LIMIT 1', p.id, since);
+  if (!typedHold(db, p)) return null;
+  return claimOf(db, p, p.hold_since ?? p.typed_at!)?.agent ?? null;
+}
+
+/** The command that releases a participant, as whoever caused the hold in force on it runs it. */
+export function releaseCommand(db: DB, p: ParticipantRow): string {
+  const by = holdCausedBy(db, p);
+  return `callboard release ${p.id}${by ? ` --as ${by}` : ''}`;
+}
+
+/** A delegate's latest announcement on a participant that no release has ended: what it typed may not be recorded yet. */
+function openClaim(db: DB, p: ParticipantRow, agent: string): ClaimRow | null {
+  const claim = one<ClaimRow>(db, 'SELECT * FROM typing_claims WHERE participant_id = ? AND agent = ? AND released_at IS NULL ORDER BY at DESC, id DESC LIMIT 1', p.id, agent);
   if (!claim) return null;
-  if (p.released_at && claim.at < p.released_at) return null;
-  return Date.parse(since) - Date.parse(claim.at) <= CLAIM_WINDOW_MS ? claim.agent : null;
+  return p.released_at && heardBetween(db, p.id, claim.at, p.released_at) ? null : claim;
+}
+
+/** Why a delegate may not release a participant, or null: the hold in force is not its own, or nothing it announced waits. */
+function releaseRefusal(db: DB, p: ParticipantRow, agent: string): string | null {
+  if (!typedHold(db, p)) return openClaim(db, p, agent) ? null : `release: ${p.id} is not held; there is nothing to release`;
+  return holdCausedBy(db, p) === agent ? null
+    : `release: the hold on ${p.id} is not one ${agent} caused (with callboard say ${p.id} --as ${agent}, or announced with callboard typing before typing), so it stays the developer's to release`;
+}
+
+/**
+ * A delegate releases a session it typed into: the hold it caused, or, when
+ * no pass has recorded one yet, its announcement, so the pass that hears of
+ * the typing does not hold. Judged again here, since a pass may have
+ * recorded a hold since the command was allowed.
+ */
+export function releaseOwn(db: DB, id: string, acting: Acting): { was: { at: string } } | { announced: string } | { refuse: string } {
+  return tx(db, () => {
+    const p = q.participant(db, id)!;
+    const refuse = releaseRefusal(db, p, acting.agent);
+    if (refuse) return { refuse };
+    if (typedHold(db, p)) return { was: releaseHold(db, p, byWhom(acting), acting.agent)! };
+    const claim = openClaim(db, p, acting.agent)!;
+    endClaims(db, p.id, now(), acting.agent);
+    logEvent(db, 'released', `${p.agent_name} released ${byWhom(acting)} before a pass recorded its typing, announced at ${claim.at}: that typing will not hold`, { task: p.task_id, participant: p.id });
+    return { announced: claim.at };
+  });
+}
+
+/** A release ends the announcements on a participant: one delegate's when it released, or every one. */
+export function endClaims(db: DB, participantId: string, at: string, agent?: string): void {
+  run(db, 'UPDATE typing_claims SET released_at = ? WHERE participant_id = ? AND released_at IS NULL AND agent = COALESCE(?, agent)', at, participantId, agent ?? null);
 }
 
 // ---------------------------------------------------------------- attention
@@ -554,9 +633,8 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       if (!p) return { refuse: `${cmd}: no participant ${rest[0] ?? ''}` };
       if (!mine('own-holds', p.task_id)) return none(`${agent} holds no own-holds delegation for ${p.task_id}`);
       if (cmd === 'release') {
-        if (!typedHold(db, p)) return { refuse: `release: ${p.id} is not held; there is nothing to release` };
-        const by = holdCausedBy(db, p);
-        if (by !== agent) return { refuse: `release: the hold on ${p.id} is not one ${agent} caused (with callboard say ${p.id} --as ${agent}, or announced with callboard typing before typing), so it stays the developer's to release` };
+        const refuse = releaseRefusal(db, p, agent);
+        if (refuse) return { refuse };
       }
       return { agent, kind: 'own-holds', tasks: [p.task_id], participant: p.id };
     }

@@ -766,11 +766,14 @@ CREATE TABLE IF NOT EXISTS round_change_acks (
 
 -- A delegate announced it is about to type into a session (callboard
 -- typing): the typed hold that follows is the delegate's to release.
+-- released_at: the session was released after it. What was typed between the
+-- two never holds, though Callboard hears of it later.
 CREATE TABLE IF NOT EXISTS typing_claims (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   participant_id TEXT NOT NULL REFERENCES participants(id),
   agent          TEXT NOT NULL,
-  at             TEXT NOT NULL
+  at             TEXT NOT NULL,
+  released_at    TEXT
 );
 
 -- A message a delegate typed into a session with callboard say. Its marker,
@@ -1351,6 +1354,7 @@ function setUp(db: DB): void {
   for (const col of ['skills_off', 'plugins_off']) addColumn(db, 'tasks', col, "TEXT NOT NULL DEFAULT '[]'");
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since', 'background_live_at']) addColumn(db, 'participants', col, 'TEXT');
+  addColumn(db, 'typing_claims', 'released_at', 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
   // NULL is a plain question; pr-body carries a document.
   addColumn(db, 'questions', 'kind', 'TEXT');
