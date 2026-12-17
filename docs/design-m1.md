@@ -3225,6 +3225,28 @@ empty file, and one over 64 KiB.
   with the reply lost, it closes once the board shows the question
   answered; a failure or a timeout says what failed and how to send it
   again.
+- *Nothing written is lost without a word.* A send goes to the console
+  even when the page cannot redraw itself; the status line then says to
+  reload. Esc while an answer goes closes the dialog, and the page still
+  follows the answer: the question's pane says it is on its way, `a`
+  opens the same dialog again, and a failure stays on the pane until the
+  developer sends again. A comment or answer kept as a draft shows on its
+  question's pane as not sent, also after a reload. When a PR body is
+  asked again while its dialog is open, the dialog names the question
+  that replaced it, keeps the draft, and opens the new one with the
+  comment in it (a comment left on a withdrawn PR-body question moves to
+  the one that replaced it; edits to the old body do not). A comment
+  typed while the advisor checks an edited body stays in the dialog when
+  the approval goes. The text boxes are read only while an answer goes.
+  A question's row in the task's timeline carries the answer recorded, so
+  after a lost reply the page counts its own as recorded only when the
+  two match; the recorded one may be an approval the advisor had checked,
+  an earlier try, or an answer from elsewhere. An answer with an edited
+  body is never a sure match, since the recorded text names the body's
+  file and not what it holds. What was not recorded, or cannot be told,
+  stays in the dialog, or, with the dialog closed and the question gone,
+  in an attention pane of its own until the developer has opened it and
+  closed it again.
 - *The conversation afterwards.* Once the dialog submits, the question's
   pane becomes the asker's session pane: the screen mirror and the input
   box, as in the workstreams view, and `a` focuses the input. It keeps

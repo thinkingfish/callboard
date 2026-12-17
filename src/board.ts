@@ -119,6 +119,8 @@ export interface ThreadRow {
   report?: ReportView;
   /** A question's status (open, answered, withdrawn, waiting): the answer dialog reads it when its reply was lost. */
   status?: string;
+  /** An answered question's answer as recorded, which the dialog compares with what it sent: the recorded one may be another. */
+  answer?: string;
 }
 
 /** A solo task's report as the console's report dialog shows it. */
@@ -604,9 +606,9 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     const verdict = r.role === 'reviewer' ? ` · ${r.verdict ?? 'no verdict'}` : '';
     rows.push({ label: `r${r.n}`, text: `${r.agent} · ${r.role}${verdict} · ${r.commit.slice(0, 10)}`, tone, at: seen ?? (r.written || null), body: clip(r.body) });
   }
-  for (const x of all<{ id: number; text: string; status: string; answered_via: string | null; created_at: string }>(c.db,
-    'SELECT id, text, status, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
-    rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at, status: x.status });
+  for (const x of all<{ id: number; text: string; status: string; answer: string | null; answered_via: string | null; created_at: string }>(c.db,
+    'SELECT id, text, status, answer, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
+    rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at, status: x.status, ...(x.status === 'answered' && x.answer !== null ? { answer: x.answer } : {}) });
   }
   for (const r of all<ReportRow>(c.db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
     const state = r.superseded_at ? 'superseded' : r.acked_at ? 'acknowledged' : 'not acknowledged';
