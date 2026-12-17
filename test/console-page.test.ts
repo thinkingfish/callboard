@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { PAGE_PATH, pageSource } from '../src/console.ts';
+import { docAnswer } from '../src/core/document.ts';
 
 class Node {}
 class El extends Node {
@@ -17,6 +18,7 @@ class El extends Node {
   textContent = '';
   hidden = true;
   disabled = false;
+  readOnly = false;
   value = '';
   children: El[] = [];
   parent: El | null = null;
@@ -3679,7 +3681,7 @@ test("when the console's reply is lost, the dialog closes once the board shows y
   // One with Q7 answered: the dialog closes, and says why.
   const answered = {
     ...QBOARD, attention: [QBOARD.attention[0], QBOARD.attention[2]],
-    tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'PR body ready (answered via callboard)', tone: 'dim', at: null, status: 'answered' }] } : t)),
+    tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'PR body ready (answered via callboard)', tone: 'dim', at: null, status: 'answered', answer: 'open it' }] } : t)),
   };
   p.run(`applyBoard(${JSON.stringify(answered)});`);
   assert.equal(dialog(p).hidden, true);
@@ -3691,7 +3693,7 @@ test("when the console's reply is lost, the dialog closes once the board shows y
   type(areas(p)[0]!, 'per request');
   button(p, 'Send answer')!.fire('click');
   await settle();
-  p.run(`B.tasks[0].thread = [{ label: 'Q8', text: 'x', tone: 'dim', at: null, status: 'answered' }];`);
+  p.run(`B.tasks[0].thread = [{ label: 'Q8', text: 'x', tone: 'dim', at: null, status: 'answered', answer: 'per request' }];`);
   srv.actions[1]!.fail(new Error('Failed to fetch'));
   await settle();
   assert.equal(dialog(p).hidden, true);
@@ -3922,7 +3924,7 @@ test('the page lets go of an attempt it no longer follows: one the board shows a
   await settle();
   await settle();
   assert.equal(p.run('MINE.size'), 1, 'a lost reply: it still listens for the console\'s word');
-  const answered = { ...QBOARD, tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'x', tone: 'dim', at: null, status: 'answered' }] } : t)) };
+  const answered = { ...QBOARD, tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'x', tone: 'dim', at: null, status: 'answered', answer: 'open it' }] } : t)) };
   p.run(`applyBoard(${JSON.stringify(answered)});`);
   assert.equal(dialog(p).hidden, true);
   assert.equal(p.run('MINE.size'), 0, 'the board confirmed it');
@@ -3939,7 +3941,9 @@ test('the page lets go of an attempt it no longer follows: one the board shows a
   assert.equal(p.run('MINE.size'), 1);
   button(p, 'Cancel')!.fire('click');
   assert.equal(dialog(p).hidden, true);
-  assert.equal(p.run('MINE.size'), 0, 'dismissed');
+  assert.equal(p.run('MINE.size'), 1, 'its outcome is still unknown');
+  p.run(`applyBoard(${JSON.stringify({ ...QBOARD, attention: QBOARD.attention.slice(0, 2) })});`);
+  assert.equal(p.run('MINE.size'), 0, 'its question is gone: nothing more to hear');
   p.run(`applyAction(${JSON.stringify(actEvent(srv.actions[1]!.id, 'done'))});`);
   assert.equal(p.run('Object.keys(ACTS).length'), 0);
 });
@@ -4004,9 +4008,716 @@ test('a reply whose body could not be read is a lost reply: the board showing th
   await settle();
   assert.equal(dialog(p).hidden, false);
   assert.match(dialog(p).text, /The console's reply did not arrive/);
-  const answered = { ...QBOARD, tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'x', tone: 'dim', at: null, status: 'answered' }] } : t)) };
+  const answered = { ...QBOARD, tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: [{ label: 'Q7', text: 'x', tone: 'dim', at: null, status: 'answered', answer: 'open it' }] } : t)) };
   p.run(`applyBoard(${JSON.stringify(answered)});`);
   assert.equal(dialog(p).hidden, true);
+});
+
+// ---------------------------------------------------------------- a comment is never lost without a word
+
+const asked = (status: string, id = 7, answer?: string) => ({ label: `Q${id}`, text: `PR body ready (${status})`, tone: 'dim', at: null, status, ...(answer === undefined ? {} : { answer }) });
+/** QBOARD with these attention items, and these question rows in demo.1's timeline. */
+const qboard = (attention: unknown[], rows: unknown[]) => ({ ...QBOARD, attention, tasks: QBOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, thread: rows } : t)) });
+const others = [QBOARD.attention[0], QBOARD.attention[2]];
+/** What Callboard records for an approval of your edited body. */
+const EDITED_APPROVAL = docAnswer({ approve: true, comment: '', edited: { path: '/h/documents/Q7/v2-developer.md', base: '/h/documents/Q7/v1-agent.md', summary: '1 line removed, 1 added' } });
+/** Q7 withdrawn, and the same PR body asked again as Q9. */
+const REASKED = qboard([...others, prItem(9, 'pr-body')], [asked('withdrawn'), asked('open', 9)]);
+const apply = (p: Page, b: unknown) => p.run(`applyBoard(${JSON.stringify(b)});`);
+const focusOn = (p: Page, key: string) => p.run(`S.focus = panesNow().findIndex((x) => x.key === 'att:${key}'); render();`);
+const paneOf = (p: Page, key: string) => p.panes().find((e) => e.dataset['key'] === `att:${key}`)!.text;
+/** Q7's dialog open with a comment typed, and the console a test answers by hand. */
+function commenting(o: LoadOpts = {}): { srv: ReturnType<typeof handConsole>; p: Page } {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch, ...o });
+  p.run("key('a');");
+  type(areas(p)[1]!, 'Use a timestamp.');
+  return { srv, p };
+}
+
+test('a comment reaches the console even when the page cannot redraw itself, and its outcome still shows', async () => {
+  // As on a board that could not be built, with the conversation of a question you answered before still open.
+  const { srv, p } = commenting();
+  p.run("convos.push({ qid: 5, key: 'decision:Q5', task: 'demo.1', participant: 'demo.1.author', at: 0, did: 'sent a comment', stage: null, held: false, awaiting: false });");
+  apply(p, { error: 'cannot build the board: database is locked' });
+  assert.match(p.byId('panes').text, /database is locked/, 'the page says why there is no board');
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  assert.deepEqual(srv.actions.map((a) => a.args), [['Q7', '--comment=Use a timestamp.']]);
+
+  // Whatever else stops a redraw: the comment goes, and a failure shows in the dialog with the text kept.
+  const other = commenting();
+  other.p.run("panesNow = () => { throw new Error('a pane that cannot be drawn'); };");
+  button(other.p, 'Send comment')!.fire('click');
+  await settle();
+  assert.deepEqual(other.srv.actions.map((a) => a.args), [['Q7', '--comment=Use a timestamp.']]);
+  assert.match(String(other.p.run('S.msg')), /could not redraw itself \(a pane that cannot be drawn\): reload it/);
+  other.srv.actions[0]!.reply({ ok: false, state: 'failed', output: 'the database is locked' });
+  await settle();
+  assert.match(dialog(other.p).text, /the database is locked/);
+  assert.equal(button(other.p, 'Send comment')!.disabled, false, 'you can send it again');
+  assert.equal(areas(other.p)[1]!.value, 'Use a timestamp.');
+});
+
+test('Esc while your comment goes: the item says it is on its way, a shows it again, and a failure says so and keeps the text', async () => {
+  const { srv, p } = commenting();
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  assert.equal(dialog(p).hidden, true);
+  assert.match(paneOf(p, 'decision:Q7'), /your comment is on its way: a shows how it stands/);
+  // a opens the same dialog, still following it.
+  p.run("key('a');");
+  assert.match(progressText(p), /^Sending… \d+s$/);
+  assert.equal(button(p, 'Send comment')!.disabled, true, 'it is not sent twice');
+  keydown(p, 'Escape', dialog(p).children[0]!);
+
+  // The console refuses it.
+  srv.actions[0]!.reply({ ok: false, state: 'failed', output: 'the database is locked' });
+  await settle();
+  assert.equal(p.run('S.msg'), 'Q7: your comment did not go: the database is locked. It is kept: a on Q7 opens it, to send again.');
+  assert.match(paneOf(p, 'decision:Q7'), /not sentyour comment did not go: the database is locked\. a opens it, to send again/);
+  assert.equal(p.run('AWAY.size'), 0);
+  p.run("say(''); key('a');");
+  assert.match(dialog(p).text, /Your comment did not go: the database is locked\./);
+  assert.equal(areas(p)[1]!.value, 'Use a timestamp.');
+  assert.equal(button(p, 'Send comment')!.disabled, false);
+
+  // The request never got there: nobody can tell, and the item and the dialog say so until the board does.
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  srv.actions[1]!.fail(new Error('Failed to fetch'));
+  await settle();
+  assert.match(String(p.run('S.msg')), /^Q7: the console's reply did not arrive, so this page cannot tell yet whether your comment was recorded\./);
+  assert.match(paneOf(p, 'decision:Q7'), /this page cannot tell whether your comment was recorded: a shows what it knows/);
+  p.run("key('a');");
+  assert.match(dialog(p).text, /The console's reply did not arrive/);
+  assert.equal(button(p, 'Send comment')!.disabled, false);
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  assert.equal(p.run('MINE.size'), 1, 'closed with its outcome unknown: still followed');
+  assert.match(paneOf(p, 'decision:Q7'), /this page cannot tell whether your comment was recorded: a shows what it knows/);
+});
+
+test('an approval that fails after you closed its dialog stays on the item, until you send again', async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  srv.actions[0]!.reply({ ok: false, state: 'failed', output: 'the database is locked' });
+  await settle();
+  p.run("key('l'); key('h');");
+  assert.match(paneOf(p, 'decision:Q7'), /not sentyour approval did not go: the database is locked\. a opens it, to send again/);
+  p.run("key('a');");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.doesNotMatch(dialog(p).text, /did not go/);
+  srv.actions[1]!.reply({ ok: true, state: 'done', output: 'Q7 answered' });
+  await settle();
+  assert.equal(p.run('Object.keys(NOT_SENT).length'), 0);
+});
+
+test('Esc while your comment goes, and it goes: the page says so and keeps no draft, by its reply, its event, or the board', async () => {
+  for (const how of ['reply', 'event', 'board'] as const) {
+    const store = memoryStore();
+    const { srv, p } = commenting({ storage: store });
+    button(p, 'Send comment')!.fire('click');
+    await settle();
+    keydown(p, 'Escape', dialog(p).children[0]!);
+    const a = srv.actions[0]!;
+    assert.equal(store.data.has('callboard.answer.Q7'), true);
+    if (how === 'reply') a.reply({ ok: true, state: 'done', output: 'Q7 answered' });
+    else if (how === 'event') p.run(`applyAction(${JSON.stringify(actEvent(a.id, 'done', [], { output: 'Q7 answered' }))});`);
+    else {
+      a.fail(new Error('Failed to fetch'));
+      await settle();
+      apply(p, qboard(others, [asked('answered', 7, 'Use a timestamp.')]));
+    }
+    await settle();
+    assert.equal(p.run('S.msg'), 'Q7: your comment went.', how);
+    assert.equal(store.data.has('callboard.answer.Q7'), false, how);
+    assert.equal(p.run('AWAY.size + MINE.size'), 0, how);
+    assert.equal(dialog(p).hidden, true, how);
+  }
+});
+
+test('a comment typed and not sent shows on its item, also after a reload', () => {
+  const store = memoryStore();
+  const { p } = commenting({ storage: store });
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  assert.match(paneOf(p, 'decision:Q7'), /you wrote a comment that Callboard has not recorded: a opens it, to send/);
+  assert.doesNotMatch(paneOf(p, 'decision:Q8'), /has not recorded/);
+  const again = withQuestions({ storage: store });
+  assert.match(paneOf(again, 'decision:Q7'), /you wrote a comment that Callboard has not recorded/);
+});
+
+test('a PR body asked again while its dialog is open: the dialog says so, keeps your comment, and takes it to the new question', async () => {
+  const store = memoryStore();
+  const { srv, p } = commenting({ storage: store });
+  apply(p, REASKED);
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /Q7 was replaced: fake-author asks for this PR body again as Q9\. Nothing here was recorded; your comment goes with you to Q9\./);
+  assert.equal(areas(p)[1]!.value, 'Use a timestamp.');
+  // Sent to the old question all the same, it reaches the console, which refuses it.
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  assert.deepEqual(srv.actions[0]!.args, ['Q7', '--comment=Use a timestamp.']);
+  srv.actions[0]!.reply({ ok: false, state: 'failed', output: 'Q7 withdrawn: Q9 replaces its PR body. Nothing was recorded' });
+  await settle();
+  assert.match(dialog(p).text, /Q9 replaces its PR body\. Nothing was recorded/);
+  assert.equal(areas(p)[1]!.value, 'Use a timestamp.');
+
+  button(p, 'Open Q9')!.fire('click');
+  assert.match(dialog(p).text, /^Q9 · approve the PR body/);
+  assert.match(dialog(p).text, /Your comment is from Q7, which this question replaced: it was not recorded\./);
+  assert.equal(areas(p)[1]!.value, 'Use a timestamp.');
+  assert.equal(store.data.has('callboard.answer.Q7'), false, 'moved, not copied');
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  assert.deepEqual(srv.actions[1]!.args, ['Q9', '--comment=Use a timestamp.']);
+});
+
+test('a PR body asked again that waits for its review: the dialog says when it comes, and your comment is in it then', () => {
+  const { p } = commenting();
+  apply(p, qboard(others, [asked('withdrawn'), asked('waiting', 9)]));
+  assert.match(dialog(p).text, /Q7 was replaced: fake-author asks for this PR body again as Q9, which comes to you once its review converges\. Nothing here was recorded; your comment goes with you to Q9\./);
+  assert.equal(button(p, 'Open Q9'), undefined, 'there is nothing to open yet');
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  apply(p, REASKED);
+  assert.match(paneOf(p, 'decision:Q9'), /you wrote a comment that Callboard has not recorded/);
+  focusOn(p, 'decision:Q9');
+  p.run("key('a');");
+  assert.equal(areas(p)[1]!.value, 'Use a timestamp.');
+});
+
+test("while the advisor checks your edited body, a re-ask or the approval never takes a comment you have not sent", async () => {
+  const start = async () => {
+    const { srv, p } = commenting();
+    type(areas(p)[1]!, '');
+    type(areas(p)[0]!, DOC.replace('path', 'file'));
+    button(p, 'Approve')!.fire('click');
+    await settle();
+    srv.actions[0]!.reply({ ok: true, state: 'done', output: 'Q7: the advisor checks your body before it goes to the author (K1).' });
+    await settle();
+    assert.equal(p.run('DLG.checking'), true);
+    type(areas(p)[1]!, 'Use a timestamp.');
+    return p;
+  };
+  const replaced = await start();
+  apply(replaced, REASKED);
+  assert.equal(dialog(replaced).hidden, false);
+  assert.match(dialog(replaced).text, /Q7 was replaced: .* Your edits to the body stay here: copy what you need before you close this\./);
+  assert.doesNotMatch(String(replaced.run('S.msg')), /you approved/);
+  assert.equal(areas(replaced)[1]!.value, 'Use a timestamp.');
+
+  const approved = await start();
+  apply(approved, qboard(others, [asked('answered', 7, EDITED_APPROVAL)]));
+  assert.match(String(approved.run('S.msg')), /^Q7: you approved your edited body/);
+  assert.equal(dialog(approved).hidden, false, 'the comment you wrote since is still here');
+  assert.match(dialog(approved).text, /Q7 is no longer open: it was answered\./);
+  assert.equal(areas(approved)[1]!.value, 'Use a timestamp.');
+});
+
+/** Q7's edited body approved and with the advisor, then a comment typed and sent. */
+async function commentOverCheck(): Promise<{ srv: ReturnType<typeof handConsole>; p: Page }> {
+  const { srv, p } = commenting();
+  type(areas(p)[1]!, '');
+  type(areas(p)[0]!, DOC.replace('path', 'file'));
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.reply({ ok: true, state: 'done', output: 'Q7: the advisor checks your body before it goes to the author (K1).' });
+  await settle();
+  type(areas(p)[1]!, 'Use a timestamp.');
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  return { srv, p };
+}
+
+test("a question answered by another answer of yours does not count a lost comment as sent: the text stays, in the dialog or on a pane of its own", async () => {
+  const cleared = qboard(others, [asked('answered', 7, EDITED_APPROVAL)]);
+  for (const closed of [false, true]) {
+    for (const boardFirst of [false, true]) {
+      const how = `${closed ? 'closed' : 'open'}, ${boardFirst ? 'board first' : 'failure first'}`;
+      const { srv, p } = await commentOverCheck();
+      if (closed) keydown(p, 'Escape', dialog(p).children[0]!);
+      if (boardFirst) apply(p, cleared);
+      srv.actions[1]!.fail(new Error('Failed to fetch'));
+      await settle();
+      if (!boardFirst) apply(p, cleared);
+      assert.doesNotMatch(String(p.run('S.msg')), /your comment went/, how);
+      if (closed) {
+        assert.equal(dialog(p).hidden, true, how);
+        assert.equal(p.run('S.msg'), 'Q7: your comment was not recorded: Q7 was answered with another answer. What you wrote is kept in a pane here.', how);
+        const left = () => p.panes().find((e) => e.dataset['key'] === 'left:Q7');
+        assert.match(left()!.text, /Your comment was not recorded: Q7 was answered with another answer\..*Use a timestamp\./, how);
+        apply(p, cleared);
+        assert.ok(left(), `${how}: it stays on the next board`);
+        p.run("S.focus = panesNow().findIndex((x) => x.key === 'left:Q7'); key('a');");
+        assert.equal(areas(p)[1]!.value, 'Use a timestamp.', how);
+        assert.match(dialog(p).text, /Your comment was not recorded: Q7 was answered with another answer\. Copy what you still need before you close this\./, how);
+        button(p, 'Cancel')!.fire('click');
+        assert.equal(left(), undefined, `${how}: you have seen it`);
+      } else {
+        assert.equal(dialog(p).hidden, false, how);
+        assert.equal(areas(p)[1]!.value, 'Use a timestamp.', how);
+        assert.match(dialog(p).text, /The board shows Q7 answered with another answer, so your comment was not recorded: copy what you still need before you close this\./, how);
+      }
+    }
+  }
+});
+
+test('a lost approval or comment, with or without an edited body, is known by the answer Callboard recorded', async () => {
+  const edited = { path: '/h/v2.md', base: '/h/v1.md', summary: '1 line added' };
+  for (const approve of [true, false]) {
+    for (const edit of [true, false]) {
+      for (const comment of approve ? ['', 'Keep  it\nshort.'] : ['Keep  it\nshort.']) {
+        for (const mine of [true, false]) {
+          const how = JSON.stringify({ approve, edit, comment, mine });
+          const { srv, p } = commenting();
+          type(areas(p)[1]!, comment);
+          if (edit) type(areas(p)[0]!, `${DOC}More.\n`);
+          button(p, approve ? 'Approve' : 'Send comment')!.fire('click');
+          await settle();
+          srv.actions[0]!.fail(new Error('Failed to fetch'));
+          await settle();
+          const answer = docAnswer(mine ? { approve, comment, edited: edit ? edited : null } : { approve, comment: 'Another note.', edited: edit ? edited : null });
+          apply(p, qboard(others, [asked('answered', 7, answer)]));
+          // The recorded text names an edited body's file, not what it holds: the dialog stays, and says so.
+          assert.equal(dialog(p).hidden, mine && !edit, how);
+          if (edit && mine) assert.match(dialog(p).text, /The board shows Q7 answered with a body you edited, saved at \/h\/v2\.md, and this page cannot tell whether that is the version here: copy what you still need before you close this\./, how);
+        }
+      }
+    }
+  }
+});
+
+test('an answer Callboard takes for a repeat keeps the note or the edits it did not record', async () => {
+  const { srv, p } = commenting();
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.reply({ ok: true, state: 'done', output: "Q7 was already answered at 10:00 through Callboard: 'open it'" });
+  await settle();
+  assert.equal(dialog(p).hidden, false);
+  assert.match(dialog(p).text, /Q7 was already answered at 10:00 through Callboard: 'open it'\. What you wrote with this approval was not recorded\./);
+  assert.equal(areas(p)[1]!.value, 'Use a timestamp.');
+
+  // A comment sent again with an edit to the body: the comment alone was recorded.
+  const again = commenting();
+  type(areas(again.p)[0]!, `${DOC}More.\n`);
+  button(again.p, 'Send comment')!.fire('click');
+  await settle();
+  again.srv.actions[0]!.reply({ ok: true, state: 'done', output: "Q7 was already answered at 10:00 through Callboard: 'Use a timestamp.'" });
+  await settle();
+  assert.equal(dialog(again.p).hidden, false);
+  assert.match(dialog(again.p).text, /: 'Use a timestamp\.'\. Your edits to the body were not recorded\./);
+  assert.equal(areas(again.p)[0]!.value, `${DOC}More.\n`);
+});
+
+test('while an answer goes the text boxes are read only; text written after a lost reply survives the old text being recorded', async () => {
+  const { srv, p } = commenting();
+  const locked = () => areas(p).slice(0, 2).map((a) => a.readOnly);
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  assert.deepEqual(locked(), [true, true]);
+  srv.actions[0]!.fail(new Error('Failed to fetch'));
+  await settle();
+  assert.deepEqual(locked(), [false, false]);
+  type(areas(p)[1]!, 'A new thought.');
+  // The old text was recorded after all.
+  p.run(`applyAction(${JSON.stringify(actEvent(srv.actions[0]!.id, 'done', [], { output: 'Q7 answered' }))});`);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(dialog(p).hidden, false);
+    assert.equal(areas(p)[1]!.value, 'A new thought.');
+    assert.match(dialog(p).text, /Your comment went, as you sent it\. What you wrote since was not recorded: copy what you still need before you close this\./);
+    apply(p, qboard(others, [asked('answered', 7, 'Use a timestamp.')]));
+  }
+});
+
+test('text that changed in the draft while an answer went is kept when the answer is recorded after Esc', async () => {
+  // As from the same question open in another tab, which shares the draft.
+  const { srv, p } = commenting();
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  p.run("saveDraft(7, { body: null, comment: 'A new thought.' });");
+  srv.actions[0]!.reply({ ok: true, state: 'done', output: 'Q7 answered' });
+  await settle();
+  assert.equal(p.run('S.msg'), 'Q7: your comment went, as you sent it. What you wrote since was not recorded. What you wrote is kept in a pane here.');
+  apply(p, qboard(others, [asked('answered', 7, 'Use a timestamp.')]));
+  assert.match(p.panes().find((e) => e.dataset['key'] === 'left:Q7')!.text, /Your comment went, as you sent it\. What you wrote since was not recorded.*A new thought\./);
+});
+
+test('a body you edited, lost after Esc with its question gone, stays in a pane too', async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  const edited = `${DOC}More.\n`;
+  type(areas(p)[0]!, edited);
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  srv.actions[0]!.fail(new Error('Failed to fetch'));
+  await settle();
+  apply(p, REASKED);
+  assert.equal(p.run('S.msg'), 'Q7: your approval was not recorded: Q7 was withdrawn. What you wrote is kept in a pane here.');
+  assert.match(p.panes().find((e) => e.dataset['key'] === 'left:Q7')!.text, /Your approval was not recorded: Q7 was withdrawn\..*It holds the body as you edited it\./);
+  p.run("S.focus = panesNow().findIndex((x) => x.key === 'left:Q7'); key('a');");
+  assert.equal(areas(p)[0]!.value, edited);
+  assert.match(dialog(p).text, /Copy what you still need before you close this\./);
+});
+
+const leftOf = (p: Page) => p.panes().find((e) => e.dataset['key'] === 'left:Q7');
+const openLeft = (p: Page) => p.run("S.focus = panesNow().findIndex((x) => x.key === 'left:Q7'); key('a');");
+
+test('the same comment sent twice with different edits to the body, both replies lost: the later edit stays, with the dialog open or closed', async () => {
+  for (const closed of [false, true]) {
+    const { srv, p } = commenting();
+    for (const [i, more] of ['A.\n', 'B.\n'].entries()) {
+      type(areas(p)[0]!, DOC + more);
+      button(p, 'Send comment')!.fire('click');
+      await settle();
+      if (closed && i === 1) keydown(p, 'Escape', dialog(p).children[0]!);
+      srv.actions[i]!.fail(new Error('Failed to fetch'));
+      await settle();
+    }
+    const first = docAnswer({ approve: false, comment: 'Use a timestamp.', edited: { path: '/h/v2.md', base: '/h/v1.md', summary: '1 line added' } });
+    apply(p, qboard(others, [asked('answered', 7, first)]));
+    if (closed) {
+      assert.match(leftOf(p)!.text, /Your comment may not have been recorded: Q7 was answered with a body you edited, saved at \/h\/v2\.md, and this page cannot tell whether that is the version here\..*It holds the body as you edited it\./);
+      openLeft(p);
+    }
+    assert.equal(dialog(p).hidden, false);
+    assert.equal(areas(p)[0]!.value, `${DOC}B.\n`);
+  }
+});
+
+test('an edited body left on a replaced question stays in its pane after its comment moves to the new one', async () => {
+  for (const pending of [false, true]) {
+    const { srv, p } = commenting();
+    const edited = `${DOC}More.\n`;
+    type(areas(p)[0]!, edited);
+    button(p, 'Send comment')!.fire('click');
+    await settle();
+    keydown(p, 'Escape', dialog(p).children[0]!);
+    const lose = async () => { srv.actions[0]!.fail(new Error('Failed to fetch')); await settle(); };
+    if (!pending) await lose();
+    apply(p, REASKED);
+    focusOn(p, 'decision:Q9');
+    p.run("key('a');");
+    assert.equal(areas(p)[1]!.value, 'Use a timestamp.', 'the comment moved');
+    assert.equal(areas(p)[0]!.value, DOC, 'the new body is as asked');
+    keydown(p, 'Escape', dialog(p).children[0]!);
+    if (pending) await lose();
+    assert.ok(leftOf(p), `the old body is still there (${pending ? 'reply lost after' : 'reply lost before'})`);
+    openLeft(p);
+    assert.equal(areas(p)[0]!.value, edited);
+    assert.equal(areas(p)[1]!.value, '', 'the comment is with Q9 now');
+    button(p, 'Cancel')!.fire('click');
+    assert.equal(leftOf(p), undefined);
+    assert.match(paneOf(p, 'decision:Q9'), /you wrote a comment that Callboard has not recorded/);
+  }
+});
+
+test('a comment that did not go, its dialog then closed, stays in a pane when an earlier approval answers the question', async () => {
+  const cleared = qboard(others, [asked('answered', 7, EDITED_APPROVAL)]);
+  const ends: Record<string, (srv: ReturnType<typeof handConsole>) => void> = {
+    'reply lost': (srv) => srv.actions[1]!.fail(new Error('Failed to fetch')),
+    failed: (srv) => srv.actions[1]!.reply({ ok: false, state: 'failed', output: 'the database is locked' }),
+    'timed out': (srv) => srv.actions[1]!.reply({ ok: false, state: 'timed-out', output: 'it did not finish within 5 min' }),
+  };
+  for (const [how, end] of Object.entries(ends)) {
+    for (const by of ['Esc', 'Cancel']) {
+      const { srv, p } = await commentOverCheck();
+      end(srv);
+      await settle();
+      if (by === 'Esc') keydown(p, 'Escape', dialog(p).children[0]!);
+      else button(p, 'Cancel')!.fire('click');
+      assert.equal(dialog(p).hidden, true, `${how}, ${by}`);
+      apply(p, cleared);
+      assert.match(leftOf(p)!.text, /Use a timestamp\./, `${how}, ${by}`);
+    }
+  }
+  // Typed while the advisor checks, and the dialog closed before it was sent.
+  const { srv, p } = await commentOverCheck();
+  srv.actions[1]!.reply({ ok: true, state: 'done', output: 'Q7: the advisor checks your body before it goes to the author (K1).' });
+  await settle();
+  type(areas(p)[1]!, 'One more thing.');
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  assert.match(paneOf(p, 'decision:Q7'), /not sentyour comment was not sent\. a opens it/);
+  apply(p, cleared);
+  assert.match(leftOf(p)!.text, /Your comment was not sent\..*One more thing\./);
+});
+
+test('an answer that timed out and was recorded after all leaves no pane and no draft, with the dialog open, closed, or opened again', async () => {
+  for (const closed of ['', 'closed', 'opened again']) {
+    const store = memoryStore();
+    const { srv, p } = commenting({ storage: store });
+    button(p, 'Send comment')!.fire('click');
+    await settle();
+    srv.actions[0]!.reply({ ok: false, state: 'timed-out', output: 'it did not finish within 5 min' });
+    await settle();
+    if (closed) keydown(p, 'Escape', dialog(p).children[0]!);
+    if (closed === 'opened again') p.run("key('a');");
+    assert.equal(areas(p).length ? areas(p)[1]!.value : 'Use a timestamp.', 'Use a timestamp.');
+    apply(p, qboard(others, [asked('answered', 7, 'Use a timestamp.')]));
+    assert.equal(dialog(p).hidden, true, closed);
+    assert.equal(leftOf(p), undefined);
+    assert.equal(store.data.has('callboard.answer.Q7'), false);
+  }
+});
+
+test('an edited approval that timed out: once its question is answered, the dialog cannot tell, and does not say it was lost', async () => {
+  const { srv, p } = commenting();
+  type(areas(p)[0]!, `${DOC}More.\n`);
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  srv.actions[0]!.reply({ ok: false, state: 'timed-out', output: 'it did not finish within 5 min' });
+  await settle();
+  const answer = docAnswer({ approve: true, comment: 'Use a timestamp.', edited: { path: '/h/v2.md', base: '/h/v1.md', summary: '1 line added' } });
+  apply(p, qboard(others, [asked('answered', 7, answer)]));
+  assert.match(dialog(p).text, /Q7 is no longer open: it was answered with a body you edited, saved at \/h\/v2\.md, and this page cannot tell whether that is the version here\. Copy what you still need before you close this\./);
+  assert.doesNotMatch(dialog(p).text, /was not recorded/);
+});
+
+test('a comment moved to a PR body asked again moves on when that one is replaced too, across a reload', () => {
+  const store = memoryStore();
+  const { p } = commenting({ storage: store });
+  apply(p, REASKED);
+  button(p, 'Open Q9')!.fire('click');
+  // Reloaded with the dialog open: nothing was typed or closed since.
+  const again = withQuestions({ storage: store });
+  apply(again, qboard([...others, prItem(10, 'pr-body')], [asked('withdrawn'), asked('withdrawn', 9), asked('open', 10)]));
+  focusOn(again, 'decision:Q10');
+  again.run("key('a');");
+  assert.equal(areas(again)[1]!.value, 'Use a timestamp.');
+});
+
+test('an edited approval with the advisor when its question is replaced, or answered otherwise: it did not go, and the body stays', async () => {
+  const edited = DOC.replace('path', 'file');
+  const ends = { withdrawn: REASKED, answered: qboard(others, [asked('answered', 7, 'from a terminal')]), cleared: qboard(others, [asked('answered', 7, EDITED_APPROVAL)]) };
+  for (const [end, after] of Object.entries(ends)) {
+    for (const closed of ['', 'while it went', 'while it was checked']) {
+      const how = `${end}, closed ${closed || 'never'}`;
+      const srv = handConsole();
+      const p = withQuestions({ realActions: true, fetch: srv.fetch });
+      p.run("key('a');");
+      type(areas(p)[0]!, edited);
+      button(p, 'Approve')!.fire('click');
+      await settle();
+      if (closed === 'while it went') keydown(p, 'Escape', dialog(p).children[0]!);
+      srv.actions[0]!.reply({ ok: true, state: 'done', output: 'Q7: the advisor checks your body before it goes to the author (K1).' });
+      await settle();
+      if (closed === 'while it was checked') keydown(p, 'Escape', dialog(p).children[0]!);
+      assert.doesNotMatch(paneOf(p, 'decision:Q7'), /not sent/, how);
+      apply(p, after);
+      if (end === 'cleared') {
+        assert.equal(dialog(p).hidden, true, how);
+        assert.equal(leftOf(p), undefined, how);
+        continue;
+      }
+      assert.doesNotMatch(String(p.run('S.msg')), /you approved/, how);
+      if (closed) {
+        assert.match(leftOf(p)!.text, end === 'withdrawn' ? /Your approval did not go: Q7 was withdrawn while the advisor checked your body\./ : /Your approval did not go: Q7 was answered with another answer while the advisor checked your body\./, how);
+        openLeft(p);
+      }
+      assert.equal(dialog(p).hidden, false, how);
+      assert.equal(areas(p)[0]!.value, edited, how);
+    }
+  }
+});
+
+test('two tries that differ only in indentation, both replies lost: the first one recorded is not taken for the second', async () => {
+  const code = (pad: string) => `if ok:\n    send()\n${pad}close()`;
+  for (const approve of [false, true]) {
+    for (const recordedPad of ['', '    ']) {
+      const { srv, p } = commenting();
+      for (const [i, pad] of ['', '    '].entries()) {
+        type(areas(p)[1]!, code(pad));
+        button(p, approve ? 'Approve' : 'Send comment')!.fire('click');
+        await settle();
+        srv.actions[i]!.fail(new Error('Failed to fetch'));
+        await settle();
+      }
+      apply(p, qboard(others, [asked('answered', 7, docAnswer({ approve, comment: code(recordedPad), edited: null }))]));
+      const how = JSON.stringify({ approve, recordedPad });
+      assert.equal(dialog(p).hidden, recordedPad !== '', how);
+      if (!recordedPad) assert.equal(areas(p)[1]!.value, code('    '), how);
+    }
+  }
+});
+
+test("a dialog closed and opened again while the advisor checks keeps a comment you type in it when the check clears", async () => {
+  const cleared = qboard(others, [asked('answered', 7, EDITED_APPROVAL)]);
+  for (const closedAgain of [false, true]) {
+    const srv = handConsole();
+    const p = withQuestions({ realActions: true, fetch: srv.fetch });
+    p.run("key('a');");
+    type(areas(p)[0]!, DOC.replace('path', 'file'));
+    button(p, 'Approve')!.fire('click');
+    await settle();
+    srv.actions[0]!.reply({ ok: true, state: 'done', output: 'Q7: the advisor checks your body before it goes to the author (K1).' });
+    await settle();
+    keydown(p, 'Escape', dialog(p).children[0]!);
+    p.run("key('a');");
+    type(areas(p)[1]!, 'One more thing.');
+    if (closedAgain) keydown(p, 'Escape', dialog(p).children[0]!);
+    apply(p, cleared);
+    assert.equal(dialog(p).hidden, closedAgain);
+    if (closedAgain) openLeft(p);
+    assert.equal(areas(p)[1]!.value, 'One more thing.');
+  }
+});
+
+test('another dialog that opens over an answer on its way closes it as Esc does: it is followed, and what it holds is kept', async () => {
+  const { srv, p } = commenting();
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  p.run("showDialog({ kind: 'other', el: h('div', { class: 'dialog' }, 'other'), keep: () => {} });");
+  assert.equal(p.run('AWAY.size'), 1);
+  assert.equal(dialog(p).text, 'other', 'the new dialog shows');
+  srv.actions[0]!.fail(new Error('Failed to fetch'));
+  await settle();
+  assert.equal(dialog(p).text, 'other');
+  p.run('closeDialog(); render();');
+  assert.match(paneOf(p, 'decision:Q7'), /this page cannot tell whether your comment was recorded/);
+});
+
+/** A small seeded generator (mulberry32): the same seed, the same run. */
+const random = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+/**
+ * One run of the answer dialog in a random order: you type, send, approve,
+ * close, and open again; the console records, refuses, loses replies, or runs
+ * too long; the advisor's check clears; a terminal answers; the PR body is
+ * asked again. Returns what ended nowhere. What you sent last is to be
+ * recorded, on the page, or shown to you as left before you closed it; and
+ * a dialog that closes by itself is to hold nothing that was not recorded.
+ */
+async function lostIn(seed: number): Promise<string[]> {
+  const rnd = random(seed);
+  const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  const log: string[] = [];
+  type Sent = { approve: boolean; comment: string; body: string | null };
+  const q = { recorded: null as Sent | null, checking: null as Sent | null, gone: false };
+  const wrote = { comment: '', body: '' };
+  const sent = new Set<string>();
+  const seen = new Set<string>();
+  let n = 0;
+  let done = 0;
+  /** Whether the last board the page has shows Q7 open. */
+  let open = true;
+  const shown = () => !dialog(p).hidden;
+  const isQ7 = () => shown() && /^Q7 /.test(dialog(p).text);
+  const answer = (a: Sent) => docAnswer({ approve: a.approve, comment: a.comment, edited: a.body === null ? null : { path: '/h/v.md', base: '/h/v1.md', summary: '1 line added' } });
+  const board = () => {
+    apply(p, q.recorded ? qboard(others, [asked('answered', 7, answer(q.recorded))]) : q.gone ? REASKED : qboard(QBOARD.attention, [asked('open')]));
+    open = !q.recorded && !q.gone;
+  };
+  const close = (how: 'Esc' | 'Cancel') => {
+    if (!isQ7()) return;
+    if (!open) for (const x of areas(p).slice(0, 2)) seen.add(x.value);
+    if (how === 'Esc') keydown(p, 'Escape', dialog(p).children[0]!);
+    else if (!areas(p)[1]!.readOnly) button(p, 'Cancel')!.fire('click');
+  };
+  const send = (label: string) => {
+    const b = isQ7() ? button(p, label) : undefined;
+    if (!b || b.disabled) return;
+    for (const x of areas(p).slice(0, 2)) sent.add(x.value);
+    b.fire('click');
+  };
+  const write = (i: 0 | 1) => {
+    const a = isQ7() ? areas(p)[i]! : undefined;
+    if (!a || a.readOnly) return;
+    // Comments that differ only in how far a line is indented: to a reader, not the same.
+    const text = i ? `if ok:\n  send()\n${' '.repeat(++n)}close()` : `${DOC}edit ${++n}\n`;
+    wrote[i ? 'comment' : 'body'] = text;
+    type(a, text);
+  };
+  const serve = (how: string) => {
+    const a = srv.actions[done];
+    if (!a) return;
+    done++;
+    if (how === 'dropped') return a.fail(new Error('Failed to fetch'));
+    const flag = (f: string) => a.args.find((x) => x.startsWith(`--${f}=`))?.slice(f.length + 3);
+    const given: Sent = { approve: a.args.includes('--approve'), comment: flag('comment') ?? '', body: flag('body') ?? null };
+    let r: Record<string, unknown>;
+    if (q.gone) r = { ok: false, state: 'failed', output: 'Q7 withdrawn: Q9 replaces its PR body. Nothing was recorded' };
+    else if (q.recorded) {
+      const was = answer(q.recorded);
+      const same = (given.approve ? 'open it' : given.comment) === was;
+      r = { ok: same, state: same ? 'done' : 'failed', output: `Q7 was already answered at 10:00 through Callboard: '${was}'${same ? '' : '. Your new answer was not recorded.'}` };
+    } else if (given.approve && given.body !== null) {
+      q.checking = given;
+      r = { ok: true, state: 'done', output: 'Q7: the advisor checks your body before it goes to the author (K1).' };
+    } else {
+      q.recorded = given;
+      r = { ok: true, state: 'done', output: 'Q7 answered' };
+    }
+    if (how === 'reply lost') a.fail(new Error('Failed to fetch'));
+    else if (how === 'timed out') a.reply({ ok: false, state: 'timed-out', output: 'it did not finish within 5 min' });
+    else a.reply(r);
+  };
+  const idle = () => isQ7() && !areas(p)[1]!.readOnly;
+  const can = (label: string) => isQ7() && !button(p, label)!.disabled;
+  const waiting = () => done < srv.actions.length;
+  const settled = () => !!q.recorded || q.gone;
+  // Each step with when it can do something: a step that cannot is not picked, so a short run goes far.
+  const steps: Record<string, [() => boolean, () => void]> = {
+    'write a comment': [idle, () => write(1)], 'edit the body': [idle, () => write(0)],
+    'send the comment': [() => can('Send comment'), () => send('Send comment')], approve: [() => can('Approve'), () => send('Approve')],
+    Esc: [isQ7, () => close('Esc')], Cancel: [idle, () => close('Cancel')],
+    open: [() => !shown() && open, () => { focusOn(p, 'decision:Q7'); p.run("key('a');"); }],
+    reply: [waiting, () => serve('reply')], 'reply lost': [waiting, () => serve('reply lost')], dropped: [waiting, () => serve('dropped')], 'timed out': [waiting, () => serve('timed out')],
+    board: [() => open && settled(), board], 'check clears': [() => !!q.checking && !settled(), () => { q.recorded = q.checking; }],
+    terminal: [() => !settled() && rnd() < 0.2, () => { q.recorded = { approve: false, comment: 'from a terminal', body: null }; }],
+    'asked again': [() => !settled() && rnd() < 0.2, () => { q.gone = true; }],
+  };
+  steps['open']![1]();
+  for (let i = 0; i < 25; i++) {
+    const now = Object.keys(steps).filter((k) => steps[k]![0]());
+    if (!now.length) break;
+    const step = pick(now);
+    log.push(step);
+    const before = isQ7() ? areas(p).slice(0, 2).map((x) => x.value).filter((x) => x && x !== DOC) : [];
+    steps[step]![1]();
+    await settle();
+    if (before.length && !shown() && step !== 'Esc' && step !== 'Cancel') {
+      const gone = before.filter((x) => x !== q.recorded?.comment && x !== q.recorded?.body && x !== q.checking?.body && x !== q.checking?.comment);
+      if (gone.length) return [`seed ${seed}: closed by itself with ${JSON.stringify(gone)} after ${log.join(', ')}`];
+    }
+  }
+  while (done < srv.actions.length) { serve('dropped'); await settle(); }
+  board();
+  board();
+  // Where each text you sent last can be: recorded, in the dialog, in the draft of a question still open, in Q7's own pane, or with Q9.
+  const held = new Set<string>(seen);
+  if (q.recorded) { held.add(q.recorded.comment); if (q.recorded.body !== null) held.add(q.recorded.body); }
+  const inBoxes = () => { for (const x of areas(p).slice(0, 2)) held.add(x.value); };
+  if (shown()) inBoxes();
+  if (shown()) keydown(p, 'Escape', dialog(p).children[0]!);
+  if (open) { focusOn(p, 'decision:Q7'); p.run("key('a');"); inBoxes(); }
+  else {
+    if (leftOf(p)) { openLeft(p); inBoxes(); keydown(p, 'Escape', dialog(p).children[0]!); }
+    if (q.gone) { focusOn(p, 'decision:Q9'); p.run("key('a');"); inBoxes(); }
+  }
+  const lost = [wrote.comment, wrote.body].filter((x) => x && sent.has(x) && !held.has(x));
+  return lost.length ? [`seed ${seed}: ${JSON.stringify(lost)} after ${log.join(', ')}`] : [];
+}
+
+test('in any order of sends, closes, lost replies, and answers from elsewhere, what you sent is recorded, or still on the page until you have seen it was not', async () => {
+  const lost: string[] = [];
+  const seeds = Number(process.env['CALLBOARD_TEST_DIALOG_SEEDS'] ?? 200);
+  for (let seed = 1; seed <= seeds; seed++) lost.push(...await lostIn(seed));
+  assert.deepEqual(lost, []);
 });
 
 test("a session's next screen read waits until the last one's body is read and shown", async () => {
