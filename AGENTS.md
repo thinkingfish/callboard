@@ -273,9 +273,10 @@ text. Change it here, not in a harness-specific copy.
   `{{until}}`, `{{previous}}`), and the merge of an auto-merge run's PR;
   `src/core/schedule.ts` holds the cadences and due times, the brief's
   placeholders, and the briefing's section.
-- `src/briefingpost.ts` posts each briefing, without its input for the PR
-  body, as a comment on the PR Callboard opened, behind the private-name
-  check, with its retries; `briefing show` says where it stands.
+- `src/briefingpost.ts` posts the briefing the PR-body approval showed,
+  without its input for the PR body, as a comment on the PR Callboard
+  opened, behind the private-name check, with its retries; later rounds'
+  briefings stay in Callboard, and `briefing show` says where one stands.
 - `src/digest.ts` is the daily digest (`callboard digest`): at each
   workspace's `digest.at`, once the writer has worked through the inputs
   it had by then (at most six hours), one digest of what merged or closed

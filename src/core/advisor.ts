@@ -389,7 +389,7 @@ function briefingSteps(k: CaseCtx): string {
     `  callboard advisor ask --task ${k.taskId} --section <section> "<question>"\n` +
     `<section> is one of ${sections.map((s) => s.key).join(', ')}. Ask one question per command, as many as the briefing needs. ` +
     `Each is recorded with its section, and the developer sees how many you asked. After asking, end your turn: the answer arrives here as a prompt from Callboard.\n` +
-    `\nThe briefing is for the developer, and Callboard posts it, all but its last section, as a comment on the task's PR once it opens, where anyone who can read the repository sees it. ` +
+    `\nThe briefing is for the developer, and Callboard posts the one their approval of the PR body shows, all but its last section, as a comment on the task's PR, where anyone who can read the repository sees it. ` +
     `Write nothing there you would not put in the PR. Write it in Markdown, with these sections as ## headings, in this order:\n` +
     sections.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
     `\n${SOURCE_LABELS}\n` +

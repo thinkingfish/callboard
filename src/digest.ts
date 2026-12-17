@@ -73,13 +73,15 @@ function collect(db: DB, client: string, since: string, until: string, open: Inp
      ORDER BY t.id`, client, began, until, began, until);
   const tasks = rows.map((t): DigestTask => {
     const b = one<BriefingRow>(db, "SELECT * FROM briefings WHERE task_id = ? AND status = 'written' ORDER BY round DESC, id DESC LIMIT 1", t.id);
+    // The comment the PR carries: the latest briefing's, or an earlier one's when the latest came after the approval and stayed here.
+    const comment = one<{ url: string }>(db, 'SELECT posted_url AS url FROM briefings WHERE task_id = ? AND posted_url IS NOT NULL ORDER BY round DESC, id DESC LIMIT 1', t.id);
     const text = b?.text ?? null;
     const kind = briefingKind(db, t);
     return {
       id: t.id, title: t.title || t.branch, outcome: t.outcome, merged: t.state === 'MERGED', closed: !!t.closed_at,
       pr: t.number !== null && t.url ? { number: t.number, url: t.url } : null,
       docs: isDocsTask(db, t) ? { readers: readersOf(db, t.id) } : null,
-      briefing: b ? { id: b.id, brief: b.brief ?? (text ? briefOf(text, kind) : null), flagged: b.flagged ?? (text ? flagOf(text) : null), url: b.posted_url } : null,
+      briefing: b ? { id: b.id, brief: b.brief ?? (text ? briefOf(text, kind) : null), flagged: b.flagged ?? (text ? flagOf(text) : null), url: comment?.url ?? null } : null,
     };
   });
   // New by the cut, or changed since the digest last reported it.

@@ -1,0 +1,77 @@
+---
+status: open
+opened: 2026-12-16
+updated: 2026-12-16
+---
+
+# Post one briefing per PR-body approval, not one per converged round
+
+Callboard task `callboard.166`, on the branch `briefing-reposts`. Single-PR
+lifecycle. It corrects a rule from
+[`2026-12-15-briefing-digest.md`](2026-12-15-briefing-digest.md) (PR #139).
+
+## Goal
+
+PR #139's body says "Only the latest briefing is posted, the one the
+approval shows." In practice each round that converged after the PR opened
+posted its briefing too. A PR should carry the briefing its approval showed,
+and no more.
+
+## Evidence
+
+- **PR #140 has three briefing comments (measured, `gh pr view 140 --json
+  comments`).** B247 on round 3 at 00:28:13Z on 2026-12-16 (13,243
+  characters), when the PR opened; B249 on round 4, the docs-only close of
+  the journal, at 00:39:32Z (5,021); and B250 on round 5, a merge of main,
+  at 01:11:11Z (12,955).
+- **Cause (read in the code).** `keptHere` (`src/briefingpost.ts`) compared
+  a briefing with the task's latest one at the time of each pass. Once a
+  later round converged, its briefing was the latest, so it was due. The
+  rule covered only rounds that converged before the approval.
+
+## Design and Implementation
+
+**The briefing posted is the task's latest one when the developer approved
+the PR body.** `keptHere` takes the time of the latest approval
+(`questions.answered_at`) and the briefings created by then
+(`briefings.created_at`), so there is no schema change, and rows from
+before the change follow the rule too.
+
+- A briefing created after the approval stays in Callboard, and `briefing
+  show` and `status` say so.
+- If the approved briefing's post fails, a later round does not take its
+  place: the retries still post the approved one.
+- When the author asks for approval of a newer body, the question says that
+  approving it posts the latest briefing, and the approval posts it as a
+  second comment. Nothing is posted while the question is open.
+- The digest took its link from the task's latest briefing, which may now
+  have no comment. It links the latest comment the PR carries instead. The
+  brief beside the link is still the latest briefing's.
+
+Alternatives not taken:
+
+- **Edit the one comment in place.** The PR would carry a follow-up such as
+  B249 ("nothing new") in place of the full briefing. It would also publish
+  text that no approval announced.
+- **Do not brief a docs-only catch-up.** It would leave the comment for a
+  merge of main (B250). It is a separate question of advisor cost.
+
+## Outcome
+
+Open: in review. Tests in `test/cli-publish-briefing.test.ts` (two
+catch-ups add no comment; a failed post is not replaced; a newer body posts
+only on its approval) and `test/digest.test.ts` (the link) each failed on
+8fc4cb6 and pass with the change.
+
+## Deferred or Reopen Items
+
+- If the branch is rebased after the approval and before the PR opens, the
+  approved briefing's commit is not on the PR, so no briefing is posted,
+  where a later round's was before. Reopen if it happens in practice.
+- The three comments on PR #140 stay as they are.
+
+## Appendix: Skills Invoked
+
+- `superpowers:systematic-debugging` — the cause, before the fix.
+- `superpowers:test-driven-development` — the four tests, each seen failing first.
+- `engineering-journal` — this entry.

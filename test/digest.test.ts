@@ -108,6 +108,21 @@ test("a cut the writer holds past midnight settles first, up to its cut, and the
   assert.deepEqual(bodyOf(w.db, all[1]!.id).tasks.map((x) => x.id), ['demo.1']);
 });
 
+test("a task whose later round's briefing stayed off its PR still links the briefing the PR carries", (t) => {
+  const w = world(t);
+  w.to(0, '13:00');
+  closeTask(w, 'demo.1');
+  const comment = 'https://github.com/acme/demo/pull/7#issuecomment-1';
+  const add = (round: number, what: string, url: string | null) => run(w.db,
+    "INSERT INTO briefings (task_id, round, commit_sha, client, status, text, created_at, written_at, audience, posted_url) VALUES ('demo.1', ?, 'abc', 'acme', 'written', ?, ?, ?, 'pr', ?)",
+    round, `## What changed, as behavior\n${what}\n`, w.iso(), w.iso(), url);
+  add(1, 'Retries stop after three tries.', comment);
+  add(2, 'The journal entry is closed.', null);
+  w.to(0, '18:30');
+  settleDigests(w.c);
+  assert.equal(bodyOf(w.db, digests(w.db)[0]!.id).tasks[0]!.briefing!.url, comment);
+});
+
 test('the writer holds a cut for at most six hours, and the digest says what it still had', (t) => {
   const w = world(t);
   setPref(w.db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
