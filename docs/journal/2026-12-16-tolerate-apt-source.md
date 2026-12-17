@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-16
 updated: 2026-12-16
+prs: [141]
+beta_skills: [pr-guide]
 ---
 
 # Let CI's runner setup tolerate a failing third-party apt source
@@ -81,10 +83,35 @@ failed before the change: the first with the CI failure's own exit code,
 
 ## Outcome
 
-Open: in review. The change has not yet run on a GitHub runner; CI first
-runs it when the PR opens.
+Shipped in PR #141 from the branch `tolerate-apt-source`, in commit
+8a28c0c. The review converged on that commit in round 1, with no findings.
+`callboard check --task callboard.163` passed there on a clean tree (6m
+19s, measured).
+
+**On GitHub's runner (measured).** CI run 49989974703, on 8a28c0c merged
+with main at f57c328, is the first with the new script, and both jobs
+passed: "unit and CLI" with 1093 tests and "end-to-end" with 163, none
+skipped. In each job's log, the update read Ubuntu's archive alone, with
+no request to `packages.microsoft.com`, the install added its packages, and
+the lane probe passed. Microsoft's source was not seen failing during that
+run, so a refusal there is covered by the test and the container, not by a
+hosted run.
+
+## Deferred or Reopen Items
+
+None.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — its rule to report validation at its actual strength
+  put "Not yet run on a GitHub runner" first in PR #141's validation
+  section, with where the `ubuntu.sources` path came from. That was the
+  one open gap, and the PR's own CI run then closed it.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development` — the test before the fix.
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — PR #141's body.
