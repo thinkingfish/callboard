@@ -1110,6 +1110,27 @@ function jumpSection(d, ps) {
   say(sec ? `${sec.heading}: ${plural(ps.filter((p) => p.group === sec.key).length, 'item')}` : '', 'dim');
 }
 
+/** The advisor's check of a PR body you edited and approved, while it is open; else null. */
+function openCheck(qid) {
+  const k = B && B.advice && B.advice.checks[`Q${qid}`];
+  return k && !k.decision && k.status !== 'replaced' ? k : null;
+}
+
+/**
+ * A question's line on what you wrote to it that Callboard has not
+ * recorded: an answer on its way from a dialog you closed, or a kept draft,
+ * however it came to stay (closed, failed, a reload). '' when there is none.
+ */
+function keptRow(i) {
+  const qn = i.question;
+  const d = awayFor(qn.id);
+  if (d) return row('sending', d.lost ? `this page cannot tell whether your ${sentWhat(d)} was recorded: a shows what it knows` : `your ${sentWhat(d)} is on its way: a shows how it stands`, 'hold');
+  if (NOT_SENT[qn.id]) return row('not sent', `your ${NOT_SENT[qn.id]} a opens it, to send again`, 'hold');
+  // While the advisor checks your body, the comment went with it.
+  if (openCheck(qn.id) || !commentIn(draftFor(qn, i.task))) return '';
+  return row('not sent', `you wrote ${qn.kind === 'pr-body' ? 'a comment' : 'an answer'} that Callboard has not recorded: a opens it, to send`, 'hold');
+}
+
 function attentionPane(i) {
   const qn = i.question;
   const doc = qn && qn.kind === 'pr-body' ? qn.doc : null;
@@ -1123,8 +1144,9 @@ function attentionPane(i) {
     sep(),
     MD.render(doc.text),
     sep(),
-    (() => { const k = B && B.advice && B.advice.checks[`Q${qn.id}`]; return k && !k.decision && k.status !== 'replaced' ? row('check', k.status === 'waiting' ? `the advisor is checking your edited body (K${k.id})` : k.status === 'findings' ? `the advisor's check found ${plural(k.items.length, 'thing')} (K${k.id}): a shows them` : `the advisor's check could not be done (K${k.id}): ${k.reason}`, 'hold') : ''; })(),
+    (() => { const k = openCheck(qn.id); return k ? row('check', k.status === 'waiting' ? `the advisor is checking your edited body (K${k.id})` : k.status === 'findings' ? `the advisor's check found ${plural(k.items.length, 'thing')} (K${k.id}): a shows them` : `the advisor's check could not be done (K${k.id}): ${k.reason}`, 'hold') : ''; })(),
     advisorHoldRow(t, 'beside the body'),
+    keptRow(i),
     row('act', 'a → read your briefing, then the body below it; edit the body if you want, then approve it or send a comment', 'fx'),
     row('cli', i.action, 'dim'),
     tail(),
@@ -1142,6 +1164,7 @@ function attentionPane(i) {
       qn ? advisorHoldRow(t, 'beside your answer') : i.report ? advisorHoldRow(t, 'beside the report') : '',
       sep(),
       i.message ? messageRows(i.message) : '',
+      qn ? keptRow(i) : '',
       qn ? row('act', 'a → answer it', 'fx') : i.message ? row('act', 'a → deliver it, edited if you like, or decline it', 'fx') : i.report ? row('act', 'a → read the report, then acknowledge it or close the task', 'fx')
         : i.digest ? row('act', 'a → read the digest, and say whether its docs helped if you like', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
       row('cli', i.action, 'dim'),
@@ -3124,6 +3147,20 @@ function render() {
   renderCmd();
 }
 
+/**
+ * render() for code that has more to do than draw: what you send goes, and
+ * its outcome is told, even when this page cannot draw what the board holds.
+ */
+function redraw() {
+  try {
+    render();
+  } catch (e) {
+    console.error(e);
+    say(`${S.msg ? `${S.msg} · ` : ''}this page could not redraw itself (${e.message}): reload it`, 'bad');
+    renderCmd();
+  }
+}
+
 // ---------------------------------------------------------------- messages and actions
 
 function say(msg, tone) {
@@ -3235,7 +3272,7 @@ function actionId() {
 async function runAction(cmd, args, track) {
   // An answer's body can be long: show the command, not the text.
   say(`running callboard ${cmd} ${args.map((a) => (/^--(body|brief|question)=/.test(a) ? `${a.split('=')[0]}=…` : a.length > 60 ? `${a.slice(0, 57)}…` : a)).join(' ')}…`, 'dim');
-  render();
+  redraw();
   const id = track ? track.id : actionId();
   const ctl = track && typeof AbortController !== 'undefined' ? new AbortController() : null;
   if (track && ctl) track.abort = () => ctl.abort();
@@ -3255,7 +3292,7 @@ async function runAction(cmd, args, track) {
   } catch (e) {
     say(e && e.name === 'AbortError' ? `callboard ${cmd}: cancelled before the console received it` : `E: ${e.message}`, 'bad');
   }
-  render();
+  redraw();
   return r;
 }
 
@@ -3299,6 +3336,37 @@ let DLG = null;
 const loadDraft = (id) => Drafts.load(DRAFT_KEY + id);
 const saveDraft = (id, d) => Drafts.save(DRAFT_KEY + id, d);
 const dropDraft = (id) => Drafts.drop(DRAFT_KEY + id);
+/** The comment or answer a kept draft holds, or ''. */
+const commentIn = (draft) => (draft && typeof draft.comment === 'string' ? draft.comment.trim() : '');
+
+/** The questions in a task's timeline, as { id, status }, oldest first. */
+const questionsOf = (taskId) => ((task(taskId) || {}).thread || []).filter((r) => r.status && /^Q\d+$/.test(r.label)).map((r) => ({ id: Number(r.label.slice(1)), status: r.status })).sort((a, b) => a.id - b.id);
+
+/**
+ * A question's kept draft. A PR body asked again replaces the question
+ * before it, which nothing can open any more: a comment you left on that
+ * one is this one's, with from naming the question you wrote it to. Your
+ * edits to the old body stay behind, since the new body is another text.
+ */
+function draftFor(qn, taskId) {
+  const own = loadDraft(qn.id);
+  if (qn.kind !== 'pr-body' || commentIn(own)) return own;
+  for (const q of questionsOf(taskId).reverse()) {
+    if (q.id >= qn.id || q.status !== 'withdrawn') continue;
+    const old = loadDraft(q.id);
+    // Only a PR body's draft holds a body.
+    if (old && typeof old.body === 'string' && commentIn(old)) return { ...own, comment: old.comment, from: q.id };
+  }
+  return own;
+}
+
+/** Answer dialogs you closed while their answer was going: each is followed until its outcome is known, and a opens it again. */
+const AWAY = new Set();
+const awayFor = (qid) => [...AWAY].find((d) => d.qn.id === qid) || null;
+/** What did not go and why, by question, when its dialog was closed by then: its pane and its dialog say so until you send again. */
+const NOT_SENT = {};
+/** What a dialog's attempt sends, in a word. */
+const sentWhat = (d) => (d.sent && d.sent.approve ? 'approval' : d.doc ? 'comment' : 'answer');
 
 /** Shows a dialog: el is its content. */
 function showDialog(d) {
@@ -3370,13 +3438,26 @@ function codeDiffBody(r) {
 
 function openDialog(item) {
   const qn = item.question;
+  // Closed while its answer was going: the same dialog, which still follows it.
+  const away = awayFor(qn.id);
+  if (away) {
+    AWAY.delete(away);
+    showDialog(away);
+    away.sync();
+    trackAction(away, null);
+    away.refreshAdvice();
+    away.el.focus();
+    return;
+  }
   const doc = qn.kind === 'pr-body' && qn.doc ? qn.doc : null;
   const t = task(item.task);
   const asker = t && qn.asker ? t.sessions.find((s) => s.id === qn.asker) : null;
   // A delegate's question that names no task: no session of Callboard's asked it.
   const delegate = qn.delegate || null;
   const who = asker ? asker.agent : delegate || 'the asker';
-  const draft = loadDraft(qn.id) || {};
+  const draft = draftFor(qn, item.task) || {};
+  // Moved, not copied: the question it was written to is gone.
+  if (draft.from) { saveDraft(qn.id, { body: draft.body, comment: draft.comment }); dropDraft(draft.from); }
   const keep = () => saveDraft(qn.id, { body: body ? body.value() : null, comment: comment.value() });
   const body = doc ? Editor({ label: 'PR body', value: typeof draft.body === 'string' ? draft.body : doc.text, original: doc.text, rows: 18, onInput: keep,
     preview: true, opens: 'preview', kept: typeof draft.body === 'string', views: [codeDiffView(qn)] }) : null;
@@ -3385,11 +3466,14 @@ function openDialog(item) {
     placeholder: doc ? `What ${who} should change. Send comment, and ${who} revises the body and asks you again.` : `Your answer to ${who}.`,
   });
   const err = h('div', { class: 'err bad', role: 'alert' });
+  if (NOT_SENT[qn.id]) err.textContent = `Your ${NOT_SENT[qn.id]}`;
   const approve = doc ? h('button', { type: 'button', class: 'primary', onclick: () => submitAnswer(true) }, 'Approve') : null;
   const send = h('button', { type: 'button', class: doc ? '' : 'primary', onclick: () => submitAnswer(false) }, doc ? 'Send comment' : 'Send answer');
   // While your answer goes, Cancel cancels it; otherwise it closes the dialog and keeps your drafts.
   const cancel = h('button', { type: 'button', onclick: () => { if (DLG && DLG.busy && DLG.track) { cancelTracked(DLG); return; } closeDialog(); render(); } }, 'Cancel');
   const progress = h('div', { class: 'progress hold', role: 'status' });
+  // The question that replaced this one, once the board has it (questionGone).
+  const next = h('button', { type: 'button', hidden: true, onclick: () => openNext(DLG) });
   // A PR body: the briefing above it, the advisor to ask beside it, and its check of a body you edit and approve.
   const check = doc ? checkSection(qn, who, () => submitAnswer(true, true)) : null;
   // Any other question: the advisor beside it only when one has taken in the task.
@@ -3431,6 +3515,7 @@ function openDialog(item) {
     // The files a delegate's question carries, rendered, each as Callboard copied it when asked.
     ...(qn.files || []).map((f) => h('details', { class: 'file', open: true },
       h('summary', null, f.source, h('span', { class: 'dim' }, ` · Callboard's copy: ${f.path}`)), h('div', { class: 'report' }, MD.render(f.text)))),
+    draft.from ? h('div', { class: 'hold' }, `Your comment is from Q${draft.from}, which this question replaced: it was not recorded.`) : '',
     comment.el,
   ];
   const el = h('div', { class: panel ? 'dialog wide' : 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer Q${qn.id}`, tabindex: '-1' },
@@ -3443,17 +3528,17 @@ function openDialog(item) {
     check ? check.el : '',
     progress,
     err,
-    h('div', { class: 'buttons' }, approve, check ? check.anyway : '', send, cancel),
+    h('div', { class: 'buttons' }, approve, check ? check.anyway : '', send, next, cancel),
     h('div', { class: 'help-line' }, doc
       ? `Approve sends "open it": Callboard pushes the branch and opens the PR with this title and body, exactly as you leave the body (or sets them on the PR already open), and pushes each later revision whose review converges. If you changed the body, your version is the one used, and the advisor first checks each of its claims against what it learned: with nothing found, the approval goes at once; ` +
         `otherwise its findings show here, and you fix the body and Approve again, or Approve anyway. A comment you wrote goes with the approval as a note. ` +
         `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
       : delegate ? `Send answer records your answer: ${who} reads your answer in its handoff (${qn.handoff}).`
         : `Send answer types your answer into ${who}'s session.${panel ? ' Beside it is the advisor that has taken in this task: ask it there before you answer, and it answers beside your answer.' : ''}`,
-    ` While your answer goes, the line above the buttons says what it waits on, and Cancel cancels it. Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts. ` +
+    ` While your answer goes, the line above the buttons says what it waits on, and Cancel cancels it. Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts; Esc while your answer goes closes this too, and the question's pane then says how it stands. ` +
       (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'In the dialog: i or c edits your answer.'),
     asker || delegate ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
-  showDialog({ kind: 'answer', item, qn, doc, body, comment, el, err, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
+  showDialog({ kind: 'answer', item, qn, who, doc, body, comment, el, err, next, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
     refreshAdvice: () => { if (check) check.draw(); if (panel) panel.refresh(); if (hold) hold.draw(); if (doc) drawBriefing(); }, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
     if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
@@ -3615,6 +3700,15 @@ function openDigest(dg) {
 
 function closeDialog() {
   if (!DLG) return;
+  // Your answer is still going: the page follows it without the dialog, and says how it ends.
+  if (DLG.kind === 'answer' && DLG.busy && DLG.track) {
+    const d = DLG;
+    d.keep();
+    AWAY.add(d);
+    closeIfOpen(d);
+    say(`Q${d.qn.id}: your ${sentWhat(d)} is still on its way; this page says how it ends, and a on Q${d.qn.id} shows how it stands`, 'hold');
+    return;
+  }
   // Dismissed: the page stops following its answer; the console's reply, if it comes, shows on the status line.
   stopFollowing(DLG);
   // A dialog whose closing means something (the plan step's Esc is Queue) does that.
@@ -3659,6 +3753,8 @@ async function submitAnswer(approve, anyway) {
   d.err.textContent = '';
   d.lost = null;
   d.finished = false;
+  d.checking = false;
+  delete NOT_SENT[d.qn.id];
   d.sent = { approve, edited, anyway, text };
   d.sync();
   trackAction(d, null);
@@ -3678,7 +3774,7 @@ function settleAnswer(d, tr, r) {
   if (tr.settled || d.track !== tr) return;
   stopFollowing(d);
   d.busy = false;
-  if (DLG !== d) return;
+  if (DLG !== d) return settledAway(d, r);
   d.progress.textContent = '';
   d.lost = null;
   if (r.ok) return answerDone(d, r, tr.cancelling ? 'Your cancel came too late: your answer went.' : null);
@@ -3686,6 +3782,25 @@ function settleAnswer(d, tr, r) {
   else if (r.state === 'timed-out') d.err.textContent = `${r.output} The board shows whether your answer was recorded; if Q${d.qn.id} is still open, ${retryText(d, true)}`;
   else d.err.textContent = r.error ? r.error : r.output || 'callboard answer failed';
   d.sync();
+}
+
+/**
+ * How an answer ended whose dialog you closed while it went: on the status
+ * line, with the draft kept unless it went. The question's pane says what
+ * is kept (keptRow) for as long as it is.
+ */
+function settledAway(d, r) {
+  const q = `Q${d.qn.id}`;
+  const output = String(r.output || '');
+  if (r.ok && /the advisor checks your body/.test(output)) say(`${q}: the advisor checks your body before the approval goes; with nothing found, it goes at once`, 'hold');
+  else if (r.ok) {
+    dropDraft(d.qn.id);
+    say(`${q}: your ${sentWhat(d)} went.`, 'go');
+  } else {
+    NOT_SENT[d.qn.id] = `${sentWhat(d)} did not go: ${(r.error || output || 'callboard answer failed').replace(/\.?$/, '.')}`;
+    say(`${q}: your ${NOT_SENT[d.qn.id]} It is kept: a on ${q} opens it, to send again.`, 'bad');
+  }
+  redraw();
 }
 
 /**
@@ -3700,9 +3815,16 @@ function replyLost(d, tr) {
   if (tr.cancelConfirmed) return cancelledUnsent(d, tr);
   d.busy = false;
   tr.lost = true;
-  if (DLG !== d) return;
   d.progress.textContent = '';
   d.lost = Date.now();
+  if (DLG !== d) {
+    if (answerState(d) === 'answered') return settleAnswer(d, tr, { ok: true });
+    // Closed while it went: it stays followed, and the dialog says this when you open it again.
+    d.err.textContent = lostText(d);
+    say(`Q${d.qn.id}: the console's reply did not arrive, so this page cannot tell yet whether your ${sentWhat(d)} was recorded. It watches the board, and a on Q${d.qn.id} shows what it knows.`, 'bad');
+    redraw();
+    return;
+  }
   if (answerState(d) === 'answered') return answerDone(d, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
   d.err.textContent = lostText(d);
   d.sync();
@@ -3733,7 +3855,7 @@ function cancelledUnsent(d, tr) {
   stopFollowing(d);
   d.busy = false;
   if (tr.abort) tr.abort();
-  if (DLG !== d) return;
+  if (DLG !== d) return settledAway(d, { ok: false, output: 'cancelled before the console received it' });
   d.progress.textContent = '';
   d.lost = null;
   d.err.textContent = `Cancelled before the console received it: it refuses it if it still comes, so nothing was sent. Your drafts are kept: ${retryText(d)}`;
@@ -3748,6 +3870,7 @@ function forget(id) {
 
 /** The dialog stops following its attempt, however it ended: settled, confirmed by the board, or dismissed. */
 function stopFollowing(d) {
+  AWAY.delete(d);
   const tr = d.track;
   if (!tr) return;
   tr.settled = true;
@@ -3775,6 +3898,39 @@ function answerState(d) {
   if (!t) return 'gone';
   const row = (t.thread || []).find((r) => r.label === `Q${d.qn.id}`);
   return row && row.status ? row.status : 'unknown';
+}
+
+/**
+ * The dialog's question is no longer open, and your own answer is not why:
+ * it says what became of it, and keeps what you wrote. A PR body asked
+ * again: which question it is now, and a button that opens it, your
+ * comment with it (draftFor).
+ */
+function questionGone(d) {
+  const q = `Q${d.qn.id}`;
+  const st = answerState(d);
+  const later = d.doc && st === 'withdrawn' ? B.attention.filter((i) => i.task === d.item.task && i.question && i.question.kind === 'pr-body' && i.question.id > d.qn.id).at(-1) : null;
+  // Only a PR body waits for its review.
+  const waits = d.doc && st === 'withdrawn' && !later ? questionsOf(d.item.task).filter((x) => x.id > d.qn.id && x.status === 'waiting').at(-1) : null;
+  d.next.hidden = !later;
+  if (later || waits) {
+    const to = `Q${later ? later.question.id : waits.id}`;
+    d.err.textContent = `${q} was replaced: ${d.who} asks for this PR body again as ${to}${later ? '' : ', which comes to you once its review converges'}. ` +
+      `Nothing here was recorded${d.comment.value().trim() ? `; your comment goes with you to ${to}` : ''}.` +
+      (d.body.changed() ? ' Your edits to the body stay here: copy what you need before you close this.' : '');
+    d.later = later || null;
+    if (later) d.next.textContent = `Open ${to}`;
+    return;
+  }
+  d.err.textContent = `${q} is no longer open: ${st === 'answered' ? 'it was answered' : st === 'withdrawn' ? 'it was withdrawn' : 'it was answered or its task closed'}. Cancel closes this and keeps your drafts.`;
+}
+
+/** Opens the question that replaced the dialog's. */
+function openNext(d) {
+  closeDialog();
+  focusKey(`att:${d.later.key}`);
+  openDialog(d.later);
+  render();
 }
 
 /** The answer went: the dialog closes, its draft goes, and the asker's session shows in its place; why, when it closes without the reply. */
@@ -4797,7 +4953,9 @@ function closeFinishedConvos() {
 
 /** Drops a conversation once you leave the attention view, its task closes, or the task moves to another stage. */
 function pruneConvos() {
-  if (S.mode !== 'attention' || !B) { if (S.mode !== 'attention') convos.length = 0; return; }
+  if (S.mode !== 'attention') { convos.length = 0; return; }
+  // A board that could not be built says nothing of them: they stay for the next one.
+  if (!B || B.error) return;
   for (const c of [...convos]) {
     const t = task(c.task);
     const pending = B.attention.some((i) => i.key === c.key);
@@ -5612,7 +5770,7 @@ function applyHello(hello) {
 function applyAction(a) {
   a.heard = Date.now();
   if (MINE.has(a.id)) ACTS[a.id] = a;
-  if (DLG && DLG.track && DLG.track.id === a.id) trackAction(DLG, a);
+  for (const d of [DLG, ...AWAY]) if (d && d.track && d.track.id === a.id) trackAction(d, a);
   if (S.mode === 'health' && HEALTH && HEALTH.data) {
     const list = HEALTH.data.actions;
     const i = list.findIndex((x) => x.id === a.id);
@@ -5673,15 +5831,26 @@ function applyBoard(board) {
   if (S.mode === 'ideas') loadIdea(true);
   // A lost reply, and the board shows the answer recorded, though its item has not gone yet.
   if (DLG && DLG.kind === 'answer' && DLG.lost && answerState(DLG) === 'answered') answerDone(DLG, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
+  // The same for one whose dialog you closed; once its question is gone any other way, there is nothing left to follow.
+  for (const d of [...AWAY]) {
+    if (!d.lost) continue;
+    if (answerState(d) === 'answered') settleAnswer(d, d.track, { ok: true });
+    else if (!board.attention.some((i) => i.key === d.item.key)) stopFollowing(d);
+  }
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && DLG.kind === 'answer') {
     const now = board.attention.find((i) => i.key === DLG.item.key);
     if (!now) {
       // Your approval went after the advisor's check found nothing: the question is answered, so no conversation stays open for it.
-      if (DLG.checking && task(DLG.item.task)) {
+      if (DLG.checking && task(DLG.item.task) && answerState(DLG) !== 'withdrawn') {
         const d = DLG;
-        dropDraft(d.qn.id);
-        closeIfOpen(d);
+        d.checking = false;
+        // A comment you wrote since has not been sent: the dialog stays with it.
+        if (d.comment.value().trim() !== d.sent.text) questionGone(d);
+        else {
+          dropDraft(d.qn.id);
+          closeIfOpen(d);
+        }
         say(`Q${d.qn.id}: you approved your edited body, which the advisor's check found nothing in; it went to ${d.item.task}'s author.`, 'go');
       } else if (DLG.lost) {
         // Your answer's reply was lost: closed once the board shows it answered; otherwise it says what the board shows.
@@ -5689,7 +5858,7 @@ function applyBoard(board) {
         else DLG.err.textContent = lostText(DLG);
       } else if (DLG.busy) {
         // Your own answer going in, most likely: its reply, or the console's word on it, says.
-      } else DLG.err.textContent = `Q${DLG.qn.id} is no longer open: it was answered or its task closed. Cancel closes this and keeps your drafts.`;
+      } else questionGone(DLG);
     }
     // The asker's session as it stands now; once the question is gone, no command is offered for it.
     if (DLG && DLG.kind === 'answer') DLG.attach.update(now && now.question ? now.question.attach : { command: null, note: `Q${DLG.qn.id} is no longer open, so its asker's session is not offered here any more` });
