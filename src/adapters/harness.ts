@@ -572,22 +572,29 @@ function chained(chain: string, message: string): string {
  * timestamps of its rollout's user messages (response_item lines). The
  * notify comes only when the turn ends, which can be long after. A message
  * is found by its chain hash, so no text is needed to name it, and the user
- * messages Codex adds itself (the project's instructions) match none. Null
- * for a message the rollout does not show. Checked with Codex 0.172, 0.173,
+ * messages Codex adds itself (the project's instructions) match none. The
+ * search runs back from the latest line up to `at`, the report's time: the
+ * last message reported is the last one taken, while an earlier one with the
+ * same text may be gone from a thread Codex compacted. Null for a message
+ * the rollout does not show. Checked with Codex 0.172, 0.173,
  * and 0.177.4.
  */
-export function takenAt(rollout: string, messages: ThreadMessage[]): (string | null)[] {
-  const out: (string | null)[] = messages.map(() => null);
-  let next = 0;
+export function takenAt(rollout: string, messages: ThreadMessage[], at: number): (string | null)[] {
+  const taken: { at: string; text: string }[] = [];
   for (const l of logLines(rollout, '"role":"user"')) {
     const d = l as { type?: unknown; timestamp?: unknown; payload?: { type?: unknown; role?: unknown; content?: unknown } };
-    if (d.type !== 'response_item' || d.payload?.type !== 'message' || d.payload.role !== 'user' || !Array.isArray(d.payload.content) || typeof d.timestamp !== 'string') continue;
+    if (d.type !== 'response_item' || d.payload?.type !== 'message' || d.payload.role !== 'user' || !Array.isArray(d.payload.content) || typeof d.timestamp !== 'string' || !(Date.parse(d.timestamp) <= at)) continue;
     const text = (d.payload.content as { type?: unknown; text?: unknown }[]).filter((x) => x.type === 'input_text').map((x) => String(x.text)).join('\n');
-    // Past a message the rollout shows otherwise than notify reported it, the next ones still match.
-    const i = messages.findIndex((m, k) => k >= next && chained(messages[k - 1]?.chain ?? '', text) === m.chain);
+    taken.push({ at: d.timestamp, text });
+  }
+  const out: (string | null)[] = messages.map(() => null);
+  let end = messages.length;
+  for (const t of taken.reverse()) {
+    // Past a message the rollout shows otherwise than notify reported it, the ones before it still match.
+    const i = messages.findLastIndex((m, k) => k < end && chained(messages[k - 1]?.chain ?? '', t.text) === m.chain);
     if (i < 0) continue;
-    out[i] = d.timestamp;
-    next = i + 1;
+    out[i] = t.at;
+    end = i;
   }
   return out;
 }
@@ -621,7 +628,8 @@ const LEFT_QUEUE_MS = 10_000;
  * one left the queue (dequeue as a turn ends, just before the hook; remove
  * in mid-turn, just after it). Several queued texts can be taken as one
  * prompt, a line break between them: each typed one's time, in order. Empty
- * for a prompt that did not wait. Checked with Claude Code 2.1.332 to
+ * for a prompt that did not wait. A text that just left the queue may have
+ * been reported already: ingest takes each time once. Checked with Claude Code 2.1.332 to
  * 2.1.351.
  */
 export function queuedAt(transcript: string, prompt: string, at: number): string[] {
@@ -633,8 +641,11 @@ export function queuedAt(transcript: string, prompt: string, at: number): string
       if (typeof d.content === 'string') queue.push({ at: d.timestamp, text: d.content.trim(), left: null });
       continue;
     }
+    const left = Date.parse(d.timestamp);
+    // An operation not known here may have emptied the queue: a text taken for waiting would date a later prompt like it.
+    if (d.operation !== 'dequeue' && d.operation !== 'remove') for (const e of queue) e.left ??= left;
     const x = queue.find((e) => e.left === null && (typeof d.content !== 'string' || e.text === d.content.trim()));
-    if (x) x.left = Date.parse(d.timestamp);
+    if (x) x.left = left;
   }
   const waiting = queue.filter((e) => e.left === null || e.left >= at - LEFT_QUEUE_MS);
   for (let from = 0; from < waiting.length; from++) {

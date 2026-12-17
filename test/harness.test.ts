@@ -317,16 +317,20 @@ test("a Codex launch with a skill off disables it on each skills server Codex re
   assert.ok(cmd.argv.includes('mcp_servers.skills.disabled_tools=["profile-off","technical-prose"]'), cmd.argv.join(' '));
 });
 
-test('a Codex message\'s time is its rollout line\'s, found by hash; one the rollout shows otherwise has none, and the next still match', (t) => {
+test('a Codex message\'s time is its rollout line\'s, found by hash from the latest back; one the rollout shows otherwise has none, and the others still match', (t) => {
   const f = join(tempDir(t), 'rollout.jsonl');
-  const user = (timestamp: string, text: string) => JSON.stringify({ timestamp, type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
+  const T = (s: number) => new Date(Date.UTC(2026, 0, 1) + s * 1000).toISOString();
+  const now = (s: number) => Date.parse(T(s));
+  const user = (s: number, text: string) => JSON.stringify({ timestamp: T(s), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
   writeFileSync(f, [
-    JSON.stringify({ timestamp: 'T0', type: 'session_meta', payload: {} }), user('T1', '# AGENTS.md instructions'), user('T2', 'one'), user('T3', 'two, as the rollout has it'),
-    JSON.stringify({ timestamp: 'T4', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'it said "role":"user" three' }] } }),
-    user('T5', 'three'), user('T6', 'one'), '{"timestamp":"T7","type":"response_item","payload":{"role":"user"',
+    JSON.stringify({ timestamp: T(0), type: 'session_meta', payload: {} }), user(1, '# AGENTS.md instructions'), user(2, 'one'), user(3, 'two, as the rollout has it'),
+    JSON.stringify({ timestamp: T(4), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'it said "role":"user" three' }] } }),
+    user(5, 'three'), user(6, 'one'), '{"timestamp":"2026-01-01T00:00:07.000Z","type":"response_item","payload":{"role":"user"',
   ].join('\n'));
-  assert.deepEqual(takenAt(f, judgeThread(['one', 'two', 'three', 'one', 'four'])), ['T2', null, 'T5', 'T6', null]);
-  assert.deepEqual(takenAt(join(f, 'missing'), judgeThread(['one'])), [null]);
+  assert.deepEqual(takenAt(f, judgeThread(['one', 'two', 'three', 'one', 'four']), now(10)), [T(2), null, T(5), T(6), null]);
+  assert.deepEqual(takenAt(f, judgeThread(['one']), now(10)), [T(6)], 'a compacted thread: the latest with that text');
+  assert.deepEqual(takenAt(f, judgeThread(['one']), now(5)), [T(2)], 'none taken after the report');
+  assert.deepEqual(takenAt(join(f, 'missing'), judgeThread(['one']), now(10)), [null]);
 });
 
 test('a queued Claude prompt\'s time is when it was queued; one that did not wait, or left the queue long ago, has none', (t) => {
@@ -342,4 +346,6 @@ test('a queued Claude prompt\'s time is when it was queued; one that did not wai
   assert.deepEqual(queuedAt(f, `rebase\n${NOTE}\nand push\nnothing`, now(600)), [at(10), at(30)], 'taken together: the notification is not typed');
   assert.deepEqual(queuedAt(f, 'rebase now', now(600)), []);
   assert.deepEqual(queuedAt(join(f, 'missing'), 'rebase', now(600)), []);
+  writeFileSync(f, [op(0, 'enqueue', 'go on'), op(5, 'an-operation-not-known')].join('\n'));
+  assert.deepEqual(queuedAt(f, 'go on', now(600)), [], 'the queue may have been emptied');
 });

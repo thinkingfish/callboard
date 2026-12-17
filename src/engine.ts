@@ -218,8 +218,8 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   const thread = Array.isArray(d['messages']) && launch && session ? turnPrompts(c, launch, session, d['messages'] as ThreadMessage[]) : null;
   if (thread) ({ nonces, typed, internal } = thread.turn);
   // When each was typed, where the harness's own record says: both harnesses can report a prompt long after.
-  const times = !typed ? [] : (thread ? codexTypedTimes(c, launch!, session!, d['messages'] as ThreadMessage[], thread.from) : Array.isArray(d['typed_times']) ? d['typed_times'] as unknown[] : [])
-    .map((x) => (typeof x === 'string' && Number.isFinite(Date.parse(x)) && x <= at ? x : at));
+  const times = !typed ? [] : (thread ? codexTypedTimes(c, launch!, session!, d['messages'] as ThreadMessage[], thread.from, at) : Array.isArray(d['typed_times']) ? d['typed_times'] as unknown[] : [])
+    .map((x) => (typeof x === 'string' && Number.isFinite(Date.parse(x)) && x <= at && !timeReported(c, launchId, name, x) ? x : at));
   // Before the launch's thread is known: whose thread reported this turn end, as its rollout says (ownThread).
   const source = launch && !launch.harness_session && event === 'agent-turn-complete' && session ? threadSource(c, launch, session) : null;
   // The event, the thread's cursor, and the hold commit together: a cursor
@@ -255,11 +255,21 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
 }
 
+/**
+ * Whether an earlier event of the launch already gave this time for a typed
+ * prompt. The time names one entry of the harness's log, so a second prompt
+ * with the same text is another one, whose own time is not known: its
+ * report's stands, and it holds unless a delegate announced it.
+ */
+function timeReported(c: Ctx, launchId: number | null, name: string, time: string): boolean {
+  return !!one(c.db, "SELECT 1 FROM hook_events e, json_each(e.payload, '$.typed_times') t WHERE e.launch_id = ? AND e.spool_name <> ? AND t.value = ?", launchId, name, time);
+}
+
 /** When the session took each typed message of a Codex thread from `from` on, by its rollout: null for one it does not show. */
-function codexTypedTimes(c: Ctx, launch: LaunchRow, session: string, messages: ThreadMessage[], from: number): (string | null)[] {
+function codexTypedTimes(c: Ctx, launch: LaunchRow, session: string, messages: ThreadMessage[], from: number, at: string): (string | null)[] {
   const p = q.participant(c.db, launch.participant_id);
   const rollout = p ? findCodexRollout(resolve(p.profile), session) : null;
-  const taken = rollout && inside(rollout, resolve(p!.profile)) ? takenAt(rollout, messages) : [];
+  const taken = rollout && inside(rollout, resolve(p!.profile)) ? takenAt(rollout, messages, Date.parse(at)) : [];
   return messages.flatMap((m, i) => (i >= from && m.typed ? [taken[i] ?? null] : []));
 }
 

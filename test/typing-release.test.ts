@@ -38,8 +38,8 @@ interface World {
   transcript: (line: Record<string, unknown>) => void;
   /** Codex: the session takes a prompt now, as its rollout records it. */
   takes: (prompt: string) => void;
-  /** Codex: its turn ends now: its notify reports every message it took so far. */
-  turnEnds: () => void;
+  /** Codex: its turn ends now: its notify reports every message it took so far, or those given, as a compacted thread does. */
+  turnEnds: (messages?: string[]) => void;
 }
 
 /** A delivery-on task with one live author session of the harness, with claude-lead delegated own-holds. The clock is frozen: only the test moves it. */
@@ -101,7 +101,7 @@ function world(tc: Cleanup, harness: 'claude' | 'codex'): World {
       taken.push(prompt);
       userItem(prompt);
     },
-    turnEnds: () => assert.equal(spawned(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'thread-1', 'input-messages': taken })]).status, 0),
+    turnEnds: (messages = taken) => assert.equal(spawned(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'thread-1', 'input-messages': messages })]).status, 0),
   };
   // The briefing's turn is over.
   const briefing = '[callboard launch L1]\nYou are the author on Callboard task demo.1 ...';
@@ -359,4 +359,57 @@ test('Codex: confirming a launch drops another thread\'s hold, though the delega
   tick(w.c);
   assert.equal(author(w).harness_session, 'thread-1', 'confirmed');
   assert.equal(typedHold(w.db, author(w)), null);
+});
+
+test('Claude: the developer\'s prompt with the text of one just taken from the queue is not dated by that one, in one pass or two', (t) => {
+  for (const passes of [1, 2]) {
+    const w = world(t, 'claude');
+    announce(w);
+    w.transcript({ type: 'queue-operation', operation: 'enqueue', sessionId: 'thread-1', content: 'continue' });
+    assert.equal(release(w).status, 0);
+    w.advance(25 * MIN);
+    w.transcript({ type: 'queue-operation', operation: 'dequeue', sessionId: 'thread-1' });
+    w.submits('continue');
+    if (passes === 2) {
+      tick(w.c);
+      assert.deepEqual(typedItems(w), []);
+    }
+    w.advance(5 * S);
+    w.submits('continue');
+    tick(w.c);
+    assert.equal(typedItems(w).length, 1, `${passes} pass(es)`);
+    assert.equal(holdCausedBy(w.db, author(w)), null);
+  }
+});
+
+test('Codex: a thread reported shorter dates a message by its latest place in the rollout, and never by one already reported', (t) => {
+  for (const shown of [true, false]) {
+    const w = world(t, 'codex');
+    announce(w);
+    w.takes('continue');
+    assert.equal(release(w).status, 0);
+    w.turnEnds();
+    tick(w.c);
+    assert.deepEqual(typedItems(w), []);
+    w.advance(25 * MIN);
+    // The developer's, the same text, in a compacted thread; the rollout may not show it.
+    if (shown) w.takes('continue');
+    w.advance(MIN);
+    w.turnEnds(['continue']);
+    tick(w.c);
+    assert.equal(typedItems(w).length, 1, shown ? 'in the rollout' : 'not in the rollout');
+    assert.equal(holdCausedBy(w.db, author(w)), null);
+  }
+});
+
+test('Codex: another thread\'s prompt is not taken for the announced one', (t) => {
+  const w = world(t, 'codex');
+  announce(w);
+  assert.equal(spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })], { env: process.env }).status, 0);
+  assert.equal(release(w).status, 0);
+  w.takes('Please rebase onto main.');
+  w.advance(25 * MIN);
+  w.turnEnds();
+  tick(w.c);
+  assert.deepEqual(typedItems(w), []);
 });

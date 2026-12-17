@@ -76,6 +76,17 @@ for this project's tasks only: structure and timestamps, no text.
   first prompt is taken for the announced one, only within 30 s, and only
   when the announced one was not seen. Later than that it holds, as the
   delegate's.
+- **A log entry dates one prompt** (review round 1). Entries are found by
+  text, so the developer's "continue" could take the time of a delegate's
+  released "continue" and not hold: typed within 10 s of the first leaving
+  Claude's queue, or into a Codex thread that compaction shortened. Ingest
+  now uses each time once per launch (`timeReported`), `takenAt` searches
+  back from the report, and a queue operation `queuedAt` does not know ends
+  the wait of all it holds. Where a match is in doubt, the report's time
+  stands, which holds.
+- **Only the session's own thread shows that the announced prompt was seen**
+  (review round 1). A Codex subagent's or title thread's prompt counted too,
+  so a released prompt reported after it still held.
 - **Shown as the delegate's.** `status`, attention's text, the agents view,
   the console's session pane, and the log name the delegate and its release
   command.

@@ -264,11 +264,18 @@ interface ClaimRow {
   released_at: string | null;
 }
 
-/** Whether Callboard has recorded a prompt typed into a participant's session, or a delegate's callboard say, from one time up to, not including, another. */
+/**
+ * Whether Callboard has recorded a prompt typed into a participant's
+ * session, or a delegate's callboard say, from one time up to, not
+ * including, another. Another thread of the launch (a subagent's, Codex's
+ * title generation) is not the session; until the launch is confirmed, a
+ * thread not known to be a subagent's counts, as it does for the hold.
+ */
 function heardBetween(db: DB, participantId: string, from: string, to: string): boolean {
   return all<{ at: string; event: string; payload: string }>(db,
-    `SELECT at, event, payload FROM hook_events WHERE participant_id = ? AND at >= ?
-       AND (event = 'said' OR (json_extract(payload, '$.typed') = 1 AND COALESCE(json_extract(payload, '$.source'), '') <> 'subagent'))`, participantId, from)
+    `SELECT e.at, e.event, e.payload FROM hook_events e LEFT JOIN launches l ON l.id = e.launch_id WHERE e.participant_id = ? AND e.at >= ?
+       AND (e.event = 'said' OR (json_extract(e.payload, '$.typed') = 1 AND COALESCE(json_extract(e.payload, '$.source'), '') <> 'subagent'
+         AND (e.session_id IS NULL OR l.harness_session IS NULL OR e.session_id = l.harness_session)))`, participantId, from)
     .some((e) => ((JSON.parse(e.payload) as { typed_times?: string[] }).typed_times ?? [e.at]).some((x) => x >= from && x < to));
 }
 

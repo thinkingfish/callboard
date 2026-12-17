@@ -1883,8 +1883,10 @@ rollout stamps each message as the session takes it, and Callboard finds
 the message by the chain hash it already keeps (`takenAt`). Claude Code
 queues what is typed while a turn runs and reports it when the session
 takes it; the transcript's `queue-operation` lines say when it was queued
-(`queuedAt`, read by the hook, which passes on only the times). With no
-such record, the time of the report stands. When one report carries a
+(`queuedAt`, read by the hook, which passes on only the times). Each such
+time names one prompt: a second report that finds the same one, by the
+same text, is another prompt, whose time is not known. With no time of
+its own, a prompt takes the report's. When one report carries a
 delegate's prompt and the developer's, the hold is the developer's.
 
 *A release before the report.* The delegate releases when it is done
