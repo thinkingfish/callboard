@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-16
-updated: 2026-12-16
+updated: 2026-12-17
+prs: [143]
+beta_skills: [pr-guide]
 ---
 
 # Make the close --all test wait for the answer to what it typed
@@ -84,14 +86,36 @@ answer, for `typed_at`, or for the agent's exit.
 
 ## Outcome
 
-Open: in review.
+Shipped in PR #143 from the branch `close-all-flake`, in commit aadc766.
+The review converged on that commit in round 1, with no findings; the
+reviewer read the code and the recorded check, and did not repeat the
+forced delays.
+
+Against the decision criterion: with the race forced, the test failed in
+every run before the fix and passed in every run after it (see Evidence).
+
+`callboard check --task callboard.167 --quick` passed on aadc766 on a clean
+tree (9m 31s, measured): typecheck, all 86 unit files, all 31 CLI files, and
+`test/e2e-ack-close-all.test.ts`. The change's scope does not need the full
+check, and it was not run locally.
 
 ## Deferred or Reopen Items
 
 None.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — its rule to report validation at its actual strength
+  put "Load did not reproduce the flake" first in PR #143's validation
+  section, and kept the reviewer's reading of the code apart from the
+  author's forced runs. It also had the body say that the new test passes
+  on the old code, which its name alone would not tell a reviewer.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` — the cause before the fix.
 - `superpowers:test-driven-development` — the forced failure before the fix.
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — PR #143's body.
