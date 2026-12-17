@@ -310,14 +310,15 @@ the prompt text. While the hold stands:
   only `callboard status` shows the hold, on the participant's line.
 
 `callboard release <participant>` clears the hold, and the next pass may
-deliver, subject to the other checks. A prompt typed before the release
-never holds, even if no pass had read its hook event yet. A hold belongs
-to the session that was typed into, so a relaunch of the role starts
-without one, and Codex events from another thread (such as its title
+deliver, subject to the other checks. A prompt the session reported before
+the release never holds, even if no pass had read its hook event yet.
+A hold belongs to the session that was typed into, so a relaunch of the role
+starts without one, and Codex events from another thread (such as its title
 generation) never hold.
 
-Codex reports a prompt only when its turn ends, which is also when the
-session turns idle. Each pass ingests hook events before it delivers, so
+Wait until the Codex turn ends before releasing the session. Codex reports
+the prompt only when the turn ends and the session becomes idle.
+Each pass ingests hook events before it delivers, so
 the hold is in place in the same pass that would otherwise have pasted.
 
 A prompt is pasted with bracketed paste, so newlines cannot submit early,
@@ -2818,12 +2819,49 @@ a plain question to the developer: it pauses the prompt, and the answer
 comes as a prompt of its own (a PR body to approve does count). Those
 prompts are not quoted: they are put back to pending, so delivery's own
 rules send each to the new session once it is idle, and cancel one the
-work has moved past (a review request for a revision since replaced). The
-briefing tells the session to read the note and wait for them, in place
-of "reply only with ready". A launch that fails to start leaves them
-pending and the note unused: the next launch of the role, by `retry` or
-the watcher, gets both, since the previous session is the latest one that
-ran, not the latest launch. Only a note written for the park that ended
+work has moved past (a review request for a revision since replaced).
+
+The briefing's last paragraph says what to check first and whether to wait.
+For a reviewer, it takes the place of "Reply only with the word ready."
+
+**If you are the resumed participant**, read the handoff note and check
+what it names first. If your predecessor left no note, run
+`git status` and `git log`, and read the review thread.
+
+- If the paragraph says "Then stop and wait", end your turn. At least one
+  prompt was pending when Callboard wrote the briefing, either one your
+  predecessor left unfinished or one waiting for your role. Once you're
+  idle, Callboard sends each prompt that still applies. If the work has
+  moved past all of them, none arrives. Stay idle until prompted.
+- If it says "then go on where it left off", no prompt is due. Continue your
+  predecessor's work in the same turn.
+
+**If you are the developer watching the session**, look at its first prompt.
+It contains the briefing or names the file to read if the briefing exceeds
+8,192 bytes. Check the last paragraph of the briefing.
+
+- After "Then stop and wait", expect the session to end its turn after the
+  check so it can receive any prompt that still applies.
+- After "then go on where it left off", expect it to continue immediately.
+  If it stops instead, type into the session to tell it to continue.
+
+After "Then stop and wait", a session can stay idle because no prompt applies
+any more. That is right while another participant has the turn, and
+`callboard attention` does not list it. If it is the session's own turn and no
+work it started is still running, attention lists it as `[stopped]` after
+2 minutes or as an idle turn after 30 (the defaults). Once it is listed, read
+its last reply and type what it should do next. Until then, leave it alone.
+
+If you type into the session, run
+`callboard release <task>.<role>` when you're done so automatic delivery
+can resume. For Codex, wait until its turn ends. An earlier release does
+not clear the hold your message creates.
+
+A launch that fails to start leaves the prompts pending and the note unused.
+The next launch gets both because Callboard looks back to the last session
+that ran. Use `callboard retry <task>.<role>` after a failed launch. The
+watcher starts the retry only if it had to wait for memory or a free
+session slot. Only a note written for the park that ended
 the session counts: one written for a park that was called off is not a
 handoff, and sessions lost without park have none.
 
@@ -2935,11 +2973,14 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
-**Modes and levels.** Seven views, each tab led by the command that opens
-it, set as a key (`:1 workstreams`, `:2 attention`, `:3 agents`,
-`:4 repositories`, `:5 ideas`, `:6 delegated`, `:7 console health`), opened with `:1` to `:7`
-or a click on the tab, and cycled with `Tab`. Agents sits next to attention,
-and delegated last before console health. The order lives in one list, `CONSOLE_VIEWS` in
+**Modes and levels.** Click a tab or use the command on it to open a view
+(`:1 workstreams`, `:2 attention`, `:3 agents`, `:4 repositories`,
+`:5 ideas`, `:6 delegated`, `:7 console health`).
+In Normal mode, which the status line shows as `NORMAL`, `Tab` opens the
+next view and `Shift+Tab` the previous one. Both wrap around. From Agents,
+press `Shift+Tab` to return to Attention.
+
+The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its
 tabs from it, and every text that sends the developer to a view, in the
 page or in the CLI's usage, names the view through `viewKey`, so a
