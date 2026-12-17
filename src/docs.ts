@@ -365,7 +365,7 @@ export function checkScope(db: DB, task: TaskRow, subject: string): CheckRow | n
       const lines = dirty.split('\n');
       what.push(`${lines.length} changed or untracked path${lines.length === 1 ? '' : 's'}: ${lines.slice(0, 5).map((l) => l.slice(3)).join(', ')}${lines.length > 5 ? ', …' : ''}`);
     }
-    if (what.length) problems.push(`${basename(w.repo)} worktree of the ${w.role} at ${w.path}: ${what.join('; ')}`);
+    if (what.length) problems.push(`${basename(w.repo)} worktree of the ${labelOf(db, task, w.role)} at ${w.path}: ${what.join('; ')}`);
   }
   return store(db, task.id, 'scope', subject, problems.length === 0, problems.join('\n'));
 }
@@ -821,7 +821,7 @@ export function docsShow(db: DB, task: TaskRow, full: boolean): string[] {
   out.push(`Tracked: ${tracked.length ? '' : 'none'}`);
   for (const t of tracked) {
     out.push(`  - ${t.repo}${t.rev ? ` @${t.rev}` : ' (default branch)'}${t.pinned ? `, pinned ${t.pinned}` : ', not pinned yet'}${t.paths ? `; paths ${t.paths}` : ''}`);
-    for (const w of trackedWorktreesOf(db, task.id).filter((x) => x.repo === t.repo)) out.push(`      ${w.role}: ${w.path}${w.created ? '' : ' (existed before launch)'}`);
+    for (const w of trackedWorktreesOf(db, task.id).filter((x) => x.repo === t.repo)) out.push(`      ${labelOf(db, task, w.role)}: ${w.path}${w.created ? '' : ' (existed before launch)'}`);
   }
   out.push('Checks:');
   for (const c of all<CheckRow>(db, "SELECT * FROM docs_checks WHERE task_id = ? AND kind != 'comments' ORDER BY at", task.id)) {
