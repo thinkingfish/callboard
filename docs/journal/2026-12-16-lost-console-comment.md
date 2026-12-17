@@ -86,8 +86,10 @@ the page's side.
   random orders against a small model of the console. It found two more
   losses: an edited approval under the advisor's check when the question
   was replaced, and a repeated comment whose added edits
-  `callboard answer` does not record but reports as a success. 8,000
-  seeds then passed; the suite runs 60
+  `callboard answer` does not record but reports as a success. It
+  then picked only steps that can act, since the first version, at the 60
+  seeds the suite runs, missed the losses of round 3. Now 60 seeds fail on
+  the pages of both earlier rounds, and 3,500 pass here
   (`CALLBOARD_TEST_DIALOG_SEEDS`).
 
 ## Outcome

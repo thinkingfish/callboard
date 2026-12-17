@@ -4604,21 +4604,28 @@ async function lostIn(seed: number): Promise<string[]> {
     else if (how === 'timed out') a.reply({ ok: false, state: 'timed-out', output: 'it did not finish within 5 min' });
     else a.reply(r);
   };
-  const steps: Record<string, () => void> = {
-    'write a comment': () => write(1), 'edit the body': () => write(0),
-    'send the comment': () => send('Send comment'), approve: () => send('Approve'),
-    Esc: () => close('Esc'), Cancel: () => close('Cancel'),
-    open: () => { if (!shown() && open) { focusOn(p, 'decision:Q7'); p.run("key('a');"); } },
-    reply: () => serve('reply'), 'reply lost': () => serve('reply lost'), dropped: () => serve('dropped'), 'timed out': () => serve('timed out'),
-    board, 'check clears': () => { if (q.checking && !q.recorded && !q.gone) q.recorded = q.checking; },
-    terminal: () => { if (!q.recorded && !q.gone && rnd() < 0.3) q.recorded = { approve: false, comment: 'from a terminal', body: null }; },
-    'asked again': () => { if (!q.recorded && rnd() < 0.3) q.gone = true; },
+  const idle = () => isQ7() && !areas(p)[1]!.readOnly;
+  const can = (label: string) => isQ7() && !button(p, label)!.disabled;
+  const waiting = () => done < srv.actions.length;
+  const settled = () => !!q.recorded || q.gone;
+  // Each step with when it can do something: a step that cannot is not picked, so a short run goes far.
+  const steps: Record<string, [() => boolean, () => void]> = {
+    'write a comment': [idle, () => write(1)], 'edit the body': [idle, () => write(0)],
+    'send the comment': [() => can('Send comment'), () => send('Send comment')], approve: [() => can('Approve'), () => send('Approve')],
+    Esc: [isQ7, () => close('Esc')], Cancel: [idle, () => close('Cancel')],
+    open: [() => !shown() && open, () => { focusOn(p, 'decision:Q7'); p.run("key('a');"); }],
+    reply: [waiting, () => serve('reply')], 'reply lost': [waiting, () => serve('reply lost')], dropped: [waiting, () => serve('dropped')], 'timed out': [waiting, () => serve('timed out')],
+    board: [() => open && settled(), board], 'check clears': [() => !!q.checking && !settled(), () => { q.recorded = q.checking; }],
+    terminal: [() => !settled() && rnd() < 0.2, () => { q.recorded = { approve: false, comment: 'from a terminal', body: null }; }],
+    'asked again': [() => !settled() && rnd() < 0.2, () => { q.gone = true; }],
   };
-  steps['open']!();
-  for (let i = 0; i < 30; i++) {
-    const step = pick(Object.keys(steps));
+  steps['open']![1]();
+  for (let i = 0; i < 25; i++) {
+    const now = Object.keys(steps).filter((k) => steps[k]![0]());
+    if (!now.length) break;
+    const step = pick(now);
     log.push(step);
-    steps[step]!();
+    steps[step]![1]();
     await settle();
   }
   while (done < srv.actions.length) { serve('dropped'); await settle(); }
