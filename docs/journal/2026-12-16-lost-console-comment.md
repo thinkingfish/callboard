@@ -88,9 +88,18 @@ the page's side.
   was replaced, and a repeated comment whose added edits
   `callboard answer` does not record but reports as a success. It
   then picked only steps that can act, since the first version, at the 60
-  seeds the suite runs, missed the losses of round 3. Now 60 seeds fail on
-  the pages of both earlier rounds, and 3,500 pass here
-  (`CALLBOARD_TEST_DIALOG_SEEDS`).
+  seeds the suite then ran, missed the losses of round 3.
+- **Compared to the character, and one owner at a time.** Round 5: two
+  tries that differed only in a line's indentation were taken for one, and
+  a dialog opened again during the advisor's check was settled both as
+  open and as closed. The page now compares the exact text, and a dialog
+  opened again answers for its text alone until it closes. The
+  random-order test had missed both: its comments never differed only in
+  spaces, and it looked only at text that was sent. It now has such
+  comments, and checks that a dialog which closes by itself holds nothing
+  unrecorded. On the round-5 page 4 of 600 seeds fail, the first of them
+  seed 163, so the suite runs 200 (`CALLBOARD_TEST_DIALOG_SEEDS`); 5,000
+  pass here.
 
 ## Outcome
 

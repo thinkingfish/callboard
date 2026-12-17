@@ -4524,6 +4524,62 @@ test('an edited approval with the advisor when its question is replaced, or answ
   }
 });
 
+test('two tries that differ only in indentation, both replies lost: the first one recorded is not taken for the second', async () => {
+  const code = (pad: string) => `if ok:\n    send()\n${pad}close()`;
+  for (const approve of [false, true]) {
+    for (const recordedPad of ['', '    ']) {
+      const { srv, p } = commenting();
+      for (const [i, pad] of ['', '    '].entries()) {
+        type(areas(p)[1]!, code(pad));
+        button(p, approve ? 'Approve' : 'Send comment')!.fire('click');
+        await settle();
+        srv.actions[i]!.fail(new Error('Failed to fetch'));
+        await settle();
+      }
+      apply(p, qboard(others, [asked('answered', 7, docAnswer({ approve, comment: code(recordedPad), edited: null }))]));
+      const how = JSON.stringify({ approve, recordedPad });
+      assert.equal(dialog(p).hidden, recordedPad !== '', how);
+      if (!recordedPad) assert.equal(areas(p)[1]!.value, code('    '), how);
+    }
+  }
+});
+
+test("a dialog closed and opened again while the advisor checks keeps a comment you type in it when the check clears", async () => {
+  const cleared = qboard(others, [asked('answered', 7, EDITED_APPROVAL)]);
+  for (const closedAgain of [false, true]) {
+    const srv = handConsole();
+    const p = withQuestions({ realActions: true, fetch: srv.fetch });
+    p.run("key('a');");
+    type(areas(p)[0]!, DOC.replace('path', 'file'));
+    button(p, 'Approve')!.fire('click');
+    await settle();
+    srv.actions[0]!.reply({ ok: true, state: 'done', output: 'Q7: the advisor checks your body before it goes to the author (K1).' });
+    await settle();
+    keydown(p, 'Escape', dialog(p).children[0]!);
+    p.run("key('a');");
+    type(areas(p)[1]!, 'One more thing.');
+    if (closedAgain) keydown(p, 'Escape', dialog(p).children[0]!);
+    apply(p, cleared);
+    assert.equal(dialog(p).hidden, closedAgain);
+    if (closedAgain) openLeft(p);
+    assert.equal(areas(p)[1]!.value, 'One more thing.');
+  }
+});
+
+test('another dialog that opens over an answer on its way closes it as Esc does: it is followed, and what it holds is kept', async () => {
+  const { srv, p } = commenting();
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  p.run("showDialog({ kind: 'other', el: h('div', { class: 'dialog' }, 'other'), keep: () => {} });");
+  assert.equal(p.run('AWAY.size'), 1);
+  assert.equal(dialog(p).text, 'other', 'the new dialog shows');
+  srv.actions[0]!.fail(new Error('Failed to fetch'));
+  await settle();
+  assert.equal(dialog(p).text, 'other');
+  p.run('closeDialog(); render();');
+  assert.match(paneOf(p, 'decision:Q7'), /this page cannot tell whether your comment was recorded/);
+});
+
 /** A small seeded generator (mulberry32): the same seed, the same run. */
 const random = (seed: number) => () => {
   seed = (seed + 0x6d2b79f5) | 0;
@@ -4536,8 +4592,9 @@ const random = (seed: number) => () => {
  * One run of the answer dialog in a random order: you type, send, approve,
  * close, and open again; the console records, refuses, loses replies, or runs
  * too long; the advisor's check clears; a terminal answers; the PR body is
- * asked again. Returns what you sent that ended nowhere: not recorded, not
- * on the page, and not shown to you as left before you closed it.
+ * asked again. Returns what ended nowhere. What you sent last is to be
+ * recorded, on the page, or shown to you as left before you closed it; and
+ * a dialog that closes by itself is to hold nothing that was not recorded.
  */
 async function lostIn(seed: number): Promise<string[]> {
   const rnd = random(seed);
@@ -4576,7 +4633,8 @@ async function lostIn(seed: number): Promise<string[]> {
   const write = (i: 0 | 1) => {
     const a = isQ7() ? areas(p)[i]! : undefined;
     if (!a || a.readOnly) return;
-    const text = i ? `comment ${++n}` : `${DOC}edit ${++n}\n`;
+    // Comments that differ only in how far a line is indented: to a reader, not the same.
+    const text = i ? `if ok:\n  send()\n${' '.repeat(++n)}close()` : `${DOC}edit ${++n}\n`;
     wrote[i ? 'comment' : 'body'] = text;
     type(a, text);
   };
@@ -4625,8 +4683,13 @@ async function lostIn(seed: number): Promise<string[]> {
     if (!now.length) break;
     const step = pick(now);
     log.push(step);
+    const before = isQ7() ? areas(p).slice(0, 2).map((x) => x.value).filter((x) => x && x !== DOC) : [];
     steps[step]![1]();
     await settle();
+    if (before.length && !shown() && step !== 'Esc' && step !== 'Cancel') {
+      const gone = before.filter((x) => x !== q.recorded?.comment && x !== q.recorded?.body && x !== q.checking?.body && x !== q.checking?.comment);
+      if (gone.length) return [`seed ${seed}: closed by itself with ${JSON.stringify(gone)} after ${log.join(', ')}`];
+    }
   }
   while (done < srv.actions.length) { serve('dropped'); await settle(); }
   board();
@@ -4648,7 +4711,7 @@ async function lostIn(seed: number): Promise<string[]> {
 
 test('in any order of sends, closes, lost replies, and answers from elsewhere, what you sent is recorded, or still on the page until you have seen it was not', async () => {
   const lost: string[] = [];
-  const seeds = Number(process.env['CALLBOARD_TEST_DIALOG_SEEDS'] ?? 60);
+  const seeds = Number(process.env['CALLBOARD_TEST_DIALOG_SEEDS'] ?? 200);
   for (let seed = 1; seed <= seeds; seed++) lost.push(...await lostIn(seed));
   assert.deepEqual(lost, []);
 });

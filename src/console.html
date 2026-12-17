@@ -3408,6 +3408,8 @@ const sentWhat = (d) => (d.sent && d.sent.approve ? 'approval' : d.doc ? 'commen
 
 /** Shows a dialog: el is its content. */
 function showDialog(d) {
+  // One dialog takes another's place: an answer dialog is closed first, so what it sent or holds is followed and kept.
+  if (DLG && DLG !== d && DLG.kind === 'answer') closeDialog();
   const root = $('dialog');
   root.replaceChildren(d.el);
   root.hidden = false;
@@ -3758,7 +3760,7 @@ function closeDialog() {
   // Dismissed: the page stops following its answer; the console's reply, if it comes, shows on the status line.
   stopFollowing(DLG);
   if (DLG.kind === 'answer') {
-    // You have seen what was not recorded, and its question is gone: its pane goes too.
+    // Its question gone, you have seen here what was not recorded: nothing is left to show.
     if (!onBoard(DLG)) delete NOT_SENT[DLG.qn.id];
     // What you sent did not go, or you wrote more since: the question's pane says so, and once the question is gone, one of its own.
     else if (DLG.sent && !DLG.finished) NOT_SENT[DLG.qn.id] = { d: DLG, why: DLG.failed };
@@ -3859,8 +3861,10 @@ function settledAway(d, r) {
     d.checking = true;
     NOT_SENT[d.qn.id] = { d, why: null };
     say(`${q}: the advisor checks your body before the approval goes; with nothing found, it goes at once`, 'hold');
-  } else if (r.ok && writtenSince(d)) leave(d, `${sentWhat(d)} went, as you sent it. What you wrote since was not recorded.`, true);
-  else if (r.ok) {
+  } else if (r.ok && writtenSince(d)) {
+    d.finished = true;
+    leave(d, `${sentWhat(d)} went, as you sent it. What you wrote since was not recorded.`, true);
+  } else if (r.ok) {
     dropDraft(d.qn.id);
     say(`${q}: your ${sentWhat(d)} went.`, 'go');
   } else leave(d, d.failed);
@@ -3874,6 +3878,7 @@ function settledAway(d, r) {
  */
 function leave(d, why, done) {
   NOT_SENT[d.qn.id] = { d, why };
+  d.failed = why;
   const q = `Q${d.qn.id}`;
   say(`${q}: your ${why}${onBoard(d) && !done ? ` It is kept: a on ${q} opens it, to send again.` : done || leftBehind().some((x) => x.d === d) ? ' What you wrote is kept in a pane here.' : ''}`, 'bad');
 }
@@ -3902,16 +3907,15 @@ const recorded = (d) => (questionsOf(d.item.task).find((x) => x.id === d.qn.id) 
  */
 function recordedMine(d) {
   if (answerState(d) !== 'answered') return null;
-  const flat = (t) => t.replace(/\s+/g, ' ').trim();
   const got = recorded(d);
   if (typeof got !== 'string') return 'unsure';
   const { approve, edited, text } = d.sent;
-  const note = ' A note from the developer: ';
-  const a = flat(got);
-  const mine = flat(text);
-  const ok = !approve ? (edited ? a.startsWith(`${mine} The developer also edited the body: `) : a === mine)
-    : (edited ? a.startsWith('open it. Use the body at ') : a === 'open it' || a.startsWith(`open it${note}`)) && (mine ? a.endsWith(note + mine) : !a.includes(note));
-  return !ok ? 'no' : edited ? 'unsure' : 'yes';
+  // To the character: text that differs only in its spaces or line breaks may be code, or a list, that says something else.
+  const note = text ? `\n\nA note from the developer: ${text}` : '';
+  if (!edited) return got === (approve ? `open it${note}` : text) ? 'yes' : 'no';
+  const ok = approve ? got.startsWith('open it. Use the body at ') && (note ? got.endsWith(note) : !got.includes('\n\nA note from the developer: '))
+    : got.startsWith(`${text}\n\nThe developer also edited the body: `);
+  return ok ? 'unsure' : 'no';
 }
 
 /** What an answered question was answered with, when that is not for sure what the dialog sent. */
@@ -3957,8 +3961,6 @@ function replyLost(d, tr) {
   d.progress.textContent = '';
   d.lost = Date.now();
   if (DLG !== d) {
-    // Another dialog may have taken its place without closing it: followed just the same.
-    AWAY.add(d);
     settleLost(d);
     if (!d.track) return redraw();
     // Closed while it went: it stays followed, and the dialog says this when you open it again.
@@ -4049,6 +4051,8 @@ function answerState(d) {
 
 /** Opens a dialog again on what it holds that was not recorded, as the draft has it now, saying why. */
 function reopen({ d, why }) {
+  // Open, the dialog answers for what it holds; closing it decides again what is left (closeDialog).
+  delete NOT_SENT[d.qn.id];
   const k = loadDraft(d.qn.id);
   d.comment.set(k && typeof k.comment === 'string' ? k.comment : '');
   if (bodyLeft(d)) d.body.set(bodyLeft(d));
