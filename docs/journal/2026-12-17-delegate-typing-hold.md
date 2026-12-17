@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-17
 updated: 2026-12-17
+prs: [146]
+beta_skills: [pr-guide]
 ---
 
 # A delegate's typing hold is shown and released as the delegate's
@@ -97,11 +99,24 @@ guesses at what the rollout states.
 
 ## Outcome
 
-Open until the PR merges. All criteria are met by
+Shipped in #146, which merges the branch `delegate-typing-hold` (commits
+dde9ba6 and 87f7425, and this entry's close). All criteria are met by
 `test/typing-release.test.ts` (unit, both harnesses through the real
-commands and hooks) and `test/e2e-typing-release.test.ts`. On 8fc4cb6, 10
-of its first 13 tests fail, the first with "demo.1.author is not held;
-there is nothing to release"; the 3 that pass pin what must not change.
+commands and hooks) and `test/e2e-typing-release.test.ts` (a fake agent in
+tmux).
+
+- **Failing first (measured).** On 8fc4cb6, 10 of the first 13 unit tests
+  fail, the first with "demo.1.author is not held; there is nothing to
+  release"; the 3 that pass pin what must not change. The end-to-end test
+  was written after the fix and not run on `main`.
+- **Review.** Converged at round 3 on 87f7425. Round 1 had three findings,
+  two of them high: the developer's prompt could take a released prompt's
+  time. Each was reproduced by a failing test before its fix.
+- **Checks (measured).** `npm run check` passed on a clean tree at 87f7425:
+  1112 unit and CLI tests, 164 end-to-end tests, and the leftovers check.
+- **Real logs (measured).** `takenAt` gave every message its own line's
+  time in this project's 114 Codex threads checked, in 29 ms at most per
+  thread.
 
 Not exercised: a live Claude or Codex session after the change.
 
@@ -112,9 +127,26 @@ Not exercised: a live Claude or Codex session after the change.
 - What the developer types between a delegate's announcement and its
   release, in those 10 minutes, or while the delegate's hold is in force, is
   taken for the delegate's, as before, so the delegate's release ends both.
+- When Codex compacts a thread and its messages are judged again, a
+  delegate's old released message holds again, as the developer's. `main`
+  did the same with any typed message.
+- Both readers depend on log formats neither harness documents. When one
+  changes, the report's time stands again; recheck them when a harness
+  updates (`docs/agent-harnesses.md`, section 3).
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its cold read, which checks absolute claims against the
+  exceptions, caught "what you typed after the release still holds", which
+  the 30-second rule contradicts. The body was corrected before approval.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging`
 - `superpowers:test-driven-development`
 - `engineering-journal`
+- `superpowers:receiving-code-review`
+- `review-exchange`
+- `pr-guide` (beta)
