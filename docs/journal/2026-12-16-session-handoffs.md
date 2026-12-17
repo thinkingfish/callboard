@@ -3,7 +3,7 @@ status: shipped
 opened: 2026-12-16
 updated: 2026-12-17
 prs: [149]
-beta_skills: [sharable-artifact]
+beta_skills: [sharable-artifact, pr-guide]
 ---
 
 # Explain when to release a session and when to wait on resume
@@ -77,10 +77,17 @@ typechecking, all 86 unit files and all 31 CLI files.
   passages in Chromium. Neither overflowed at 375 or 1280 pixels in
   light or dark mode.
 
+### pr-guide (beta)
+
+- **Confirmation** — Leading with the problem worked for a docs-only PR.
+  In PR #149, I described how a hold can outlast the conversation and
+  why a resumed participant might wait indefinitely. The next sentence
+  made clear that only the documentation changed.
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` — separate each reader's decisions.
 - `sharable-artifact` (beta) — check the revised HTML in both themes.
 - `engineering-journal` — record the evidence for the two references.
 - `review-exchange` — answer the editor’s findings.
-- `pr-guide` — draft the pull request description.
+- `pr-guide` (beta) — draft the pull request description.
