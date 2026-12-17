@@ -5,9 +5,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from '../src/spawn.ts';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { atPrompt, ROOT, basicInitiative, rows, setup, typeInto, waitForScreen, type Env } from './helpers.ts';
+import { agentDid, atPrompt, ROOT, basicInitiative, openGate, rows, screen, setup, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 /** Adds a task on a new branch with an external reviewer, converged at round 1 unless `converge` is false. */
 function addTask(e: Env, ini: string, branch: string, converge = true): string {
@@ -22,10 +22,13 @@ function addTask(e: Env, ini: string, branch: string, converge = true): string {
 test('close --all lists sessions and worktrees, refuses without --yes when no terminal is attached, and asks on one', async (t) => {
   const e = setup(t);
   // demo.1 has a launched author and an external reviewer that converges it.
-  const task = basicInitiative(e, { profileDir: e.profile('acme', { author: [] }) });
+  const prof = e.profile('acme', { author: [] });
+  const task = basicInitiative(e, { profileDir: prof });
   e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
   e.cb('assign', task, '--role', 'reviewer', '--agent', 'their-reviewer', '--harness', 'codex', '--profile', e.dir);
   e.cb('start', task);
+  // A session just started reads as idle, at its prompt, until it takes in its briefing: wait for that turn to end first.
+  await e.tickUntil("the author's first turn to end", () => agentDid(prof, 'turn-end', { role: 'author' }) > 0);
   await e.tickUntil('the author idle', () => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.author' AND state = 'idle'").length === 1);
   const { adapter_ref: ref, worktree } = rows<{ adapter_ref: string; worktree: string }>(e, "SELECT adapter_ref, worktree FROM participants WHERE id = 'demo.1.author'")[0]!;
   await waitForScreen(e, ref, 'the author at its prompt', atPrompt);
@@ -46,7 +49,8 @@ test('close --all lists sessions and worktrees, refuses without --yes when no te
 
   // A session typed into is not ready to exit: the preview says it would be refused, or killed under --force.
   typeInto(e, ref, 'are you there?');
-  await waitForScreen(e, ref, 'the author to answer the typed prompt', (s) => atPrompt(s) && /● ready/.test(s));
+  // The answer to this prompt, not the briefing's "● ready", which is on the screen before the author reads a key.
+  await waitForScreen(e, ref, 'the author to answer the typed prompt', (s) => atPrompt(s) && /❯ are you there\?\n● ready/.test(s));
   e.cb('tick');
   const held = e.cbRaw({}, 'close', '--all');
   assert.match(held.out, new RegExp(`demo\\.1\\.author \\([^)]*\\): not ready to exit \\(fake-author was typed into at .*callboard release demo\\.1\\.author\\); the close of demo\\.1 is refused unless it changes`));
@@ -80,4 +84,35 @@ test('close --all lists sessions and worktrees, refuses without --yes when no te
   assert.match(yes.out, /closed 2 tasks/);
   assert.equal(e.sessions().length, 0);
   assert.ok(!existsSync(worktree));
+});
+
+test('close --all names the typed hold, not the busy harness, from when the prompt hook arrives', async (t) => {
+  const e = setup(t);
+  // The author stays busy on the typed prompt until the test ends.
+  const prof = e.profile('acme', { author: [{ match: 'are you there', do: [{ gate: 'typed' }] }] });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
+  e.cb('assign', task, '--role', 'reviewer', '--agent', 'their-reviewer', '--harness', 'codex', '--profile', e.dir);
+  e.cb('start', task);
+  await e.tickUntil("the author's first turn to end", () => agentDid(prof, 'turn-end', { role: 'author' }) > 0);
+  await e.tickUntil('the author idle', () => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.author' AND state = 'idle'").length === 1);
+  const ref = rows<{ adapter_ref: string }>(e, "SELECT adapter_ref FROM participants WHERE id = 'demo.1.author'")[0]!.adapter_ref;
+  await waitForScreen(e, ref, 'the author at its prompt', atPrompt);
+  e.git('review-note', '--as', 'their-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/demo', '-m', 'Nothing actionable.');
+
+  // Until the hook that reports the typed prompt arrives, the busy screen is all Callboard can know.
+  const hooksHeld = join(prof, 'author.hooks-held');
+  writeFileSync(hooksHeld, '');
+  typeInto(e, ref, 'are you there?');
+  await waitFor('the author busy on the typed prompt', () => agentDid(prof, 'waiting', { role: 'author' }) > 0, { env: e });
+  assert.match(e.cbRaw({}, 'close', '--all').out, /not ready to exit \(fake-author: harness shows it is working\)/);
+
+  // Once it has, the hold is the reason, though the harness still works: it outlasts the turn, and the developer must release it.
+  rmSync(hooksHeld);
+  await e.tickUntil('the typed hold', () => rows(e, "SELECT 1 FROM participants WHERE id = 'demo.1.author' AND typed_at IS NOT NULL").length === 1);
+  const held = e.cbRaw({}, 'close', '--all');
+  assert.match(screen(e, ref), /esc to interrupt/, 'the author is still busy');
+  assert.match(held.out, /not ready to exit \(fake-author was typed into at .*callboard release demo\.1\.author\); the close of demo\.1 is refused unless it changes/);
+  assert.doesNotMatch(held.out, /harness shows it is working/);
+  openGate(prof, 'typed');
 });

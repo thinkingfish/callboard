@@ -18,7 +18,7 @@ for: ["operator"]
 | Grant | What the delegate can do |
 | --- | --- |
 | ready | `plan` and `start` a **[ready]** task if free memory allows. Use `retry` for a failed launch the delegate started or `launch abandon L12` to give up its launch. No `--force`. |
-| converged | `ack` a converged pair and `close` it after merge. For docs, wait for your `docs helped` response. You approve the PR body and decide who may merge on GitHub. |
+| converged | `ack` a converged pair and `close` it after merge. For docs, neither waits for your `docs helped` response. You approve the PR body and decide who may merge on GitHub. |
 | own-holds | Use `say` to send a tagged message or `typing` before typing by hand. Use `release` to lift the delivery hold the delegate caused. |
 | park | `park` or `resume` a covered task without `--force`. |
 | cleanup | `close` an ended task’s idle sessions. Only a workspace-wide grant allows `cleanup temp PATH` for listed session files in that workspace. |
@@ -26,4 +26,4 @@ for: ["operator"]
 
 Workspace bindings, preference changes, answers, verdicts and grants require the developer.
 
-Source evidence · [callboard@17ba149:src/delegate.ts:18](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/delegate.ts#L18) · [callboard@17ba149:src/view.ts:547](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/view.ts#L547) · [callboard@17ba149:src/cli.ts:433](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L433) · [callboard@17ba149:src/delegate.ts:349](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/delegate.ts#L349) · [callboard@17ba149:src/delegate.ts:655](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/delegate.ts#L655) · [callboard@17ba149:src/delegate.ts:578](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/delegate.ts#L578)
+Source evidence · [callboard@17ba149:src/delegate.ts:18](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/delegate.ts#L18) · [callboard@17ba149:src/view.ts:547](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/view.ts#L547) · [callboard@17ba149:src/cli.ts:433](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L433) · [callboard@8fc4cb6:src/delegate.ts:335](https://github.com/thinkingfish/callboard/blob/8fc4cb69a70dc765aba5eb6a32d2d10c00faf151/src/delegate.ts#L335) · [callboard@17ba149:src/delegate.ts:655](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/delegate.ts#L655) · [callboard@8fc4cb6:src/delegate.ts:563](https://github.com/thinkingfish/callboard/blob/8fc4cb69a70dc765aba5eb6a32d2d10c00faf151/src/delegate.ts#L563)
