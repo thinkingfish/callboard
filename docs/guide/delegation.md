@@ -24,6 +24,6 @@ for: ["operator"]
 | cleanup | `close` an ended task’s idle sessions. Only a workspace-wide grant allows `cleanup temp PATH` for listed session files in that workspace. |
 | tests | Move a covered task’s waiting or next run to the front with `tests first` or undo the request with `--undo` (see [Waiting](waiting.md)). |
 
-Workspace bindings, preference changes, answers, verdicts and grants require the developer.
+Workspace bindings, changes to Callboard settings with `pref set`, answers, verdicts and grants of command authority with `delegate add` require the developer.
 
 Source evidence · [callboard@17ba149:src/delegate.ts:18](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/delegate.ts#L18) · [callboard@17ba149:src/view.ts:547](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/view.ts#L547) · [callboard@17ba149:src/cli.ts:433](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L433) · [callboard@8fc4cb6:src/delegate.ts:335](https://github.com/thinkingfish/callboard/blob/8fc4cb69a70dc765aba5eb6a32d2d10c00faf151/src/delegate.ts#L335) · [callboard@17ba149:src/delegate.ts:655](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/delegate.ts#L655) · [callboard@8fc4cb6:src/delegate.ts:563](https://github.com/thinkingfish/callboard/blob/8fc4cb69a70dc765aba5eb6a32d2d10c00faf151/src/delegate.ts#L563)

@@ -8,9 +8,11 @@ for: ["operator"]
 
 # Resume a lead’s work and audit instructions
 
-Continue with `orchard-lead` from [Grant specific actions to a lead](delegation.md). The fixed delegation authorizes commands such as `start`. A standing instruction (G) records the developer’s direction as a `grant`, `rule`, `preference` or `setup` fact. Adding or ending a G instruction leaves the delegation kinds unchanged.
+Continue with `orchard-lead` from [Grant specific actions to a lead](delegation.md). The delegation you created with `delegate add` authorizes commands such as `start`. A standing instruction (G1, G2, …) records what you told the lead. Use `grant` for permission beyond those commands, `rule` for a requirement, `preference` for what you prefer and `setup` for a fact about your environment. The lead is responsible for following instructions. Callboard enforces delegations. Even adding or ending a `grant` instruction leaves the lead’s command authority unchanged.
 
-Use the same Callboard home in every terminal. Keep `--workspace orchard` when the lead serves several workspaces. Substitute the IDs you get for G1, F1 and Q1.
+Use the same Callboard home in both terminals. Run **Delegate** steps in the lead’s own session, which you started yourself. Callboard treats that terminal as the developer’s shell, so name the lead with `--as orchard-lead`. [Participants launched by Callboard](#who-can-write-the-record) use their assigned identity.
+
+Each workspace keeps separate instructions, notes and handoffs. If the lead serves several, run a handoff in each. Pass `--workspace orchard` to select orchard. If the choice is ambiguous, Callboard refuses the command and lists the workspaces. G, F and Q IDs are unique across workspaces in this home. Substitute your IDs for G1, F1 and Q1.
 
 ## Steps
 
@@ -21,7 +23,7 @@ Use the same Callboard home in every terminal. Keep `--workspace orchard` when t
    callboard instruction change G1 --text "Draft setup briefs and ask before queuing them."
    ```
 
-   Leave G1 unlimited. On add or change, choose at most one limit. With `--until 2d` the instruction expires in two days. With `--tasks harvest.1,harvest.2` it applies only to those existing workspace tasks and ends when both close.
+   Leave G1 unlimited. On add or change, choose at most one limit. With `--until 2d` the instruction expires in two days. With `--tasks harvest.1,harvest.2` it applies only to those existing workspace tasks and ends when every task it names has closed.
 
 2. **Delegate.** Record a baseline. Find G1 under **Standing instructions** with the revised text. On the first recording for this name and workspace, you get all previous answers and no notices about instructions that already stopped.
 
@@ -29,7 +31,7 @@ Use the same Callboard home in every terminal. Keep `--workspace orchard` when t
    callboard delegate handoff --as orchard-lead --workspace orchard
    ```
 
-   In the developer’s shell, draft a brief and report your use of G1. Save a promise with `worknote add`, then use its F number to clarify it.
+   In the lead’s terminal, draft a brief and report your use of G1. Save a promise with `worknote add`, then use its F number to clarify it.
 
    ```sh
    draft=$(mktemp -d)/brief.md
@@ -39,44 +41,48 @@ Use the same Callboard home in every terminal. Keep `--workspace orchard` when t
    callboard worknote change F1 --as orchard-lead --workspace orchard "Check the Node draft against the developer’s answer."
    ```
 
-   Look for `1 use`. You can omit `--note` and optionally name a task with `--task harvest.1`. For a task-limited instruction, you must name one of its tasks.
+   The `instruction use` output ends with `(1 use)`. You can omit `--note` and optionally name a task with `--task harvest.1`. For a task-limited instruction, you must name one of its tasks.
 
    Only the delegate writes working notes. Choose `waiting`, `promise`, `check` or `note` and optionally add `--task harvest.1` when creating one. To update a delegated item’s status, use [`callboard note`](delegation.md) separately.
 
-3. **Delegate, in the same shell.** Ask before a task exists. Repeat `--file` for up to five files. Check the paths in the queue confirmation. Callboard keeps read-only copies as of this request.
+3. **Delegate, in the same shell.** Ask before a task exists. Repeat `--file` for up to five files. The output starts with “question queued for the developer” and names the files Callboard copied. Each read-only copy preserves the file as it was when you asked.
 
    ```sh
    callboard ask --as orchard-lead --workspace orchard --file "$draft" "Should we queue the Node setup check?"
    ```
 
-4. **Developer.** After the next watcher pass (or `callboard tick`), find **Questions for you** in Attention. Open the URL from `callboard console --workspace orchard` if needed. Focus the question and press `a` to read the rendered draft. Enter “Keep it as a draft.” and click **Send answer**. Alternatively, answer in another terminal using the Q number from `callboard attention --workspace orchard`.
+4. **Developer.** After the next watcher pass (or `callboard tick`), open the URL from `callboard console --workspace orchard`. Type `:2` and press Enter for **Attention**. Under **Questions for you**, move to the question with `j` or `k`. Press `a` to read the rendered draft in the answer dialog. Press `i`, type “Keep it as a draft.” and click **Send answer**.
+
+   Alternatively, answer in another terminal using the Q number from `callboard attention --workspace orchard`.
 
    ```sh
    callboard answer Q1 "Keep it as a draft."
    ```
 
-   Callboard records your answer for the handoff without sending it to any session. Use `callboard answered Q1` only if you already replied elsewhere.
+   Callboard saves the reply for the handoff without sending it to any session. If you already replied in the lead’s conversation, record that reply with `callboard answered Q1 --note "Keep it as a draft."` instead. Without `--note`, a fresh session sees only “(answered in the terminal)”.
 
-5. **Developer.** In **Delegated** (`:6`), find the lead’s standing instructions below any held items. Check G1’s use count and last use, the open note count and the handoff preview command. Read the revised promise and audit the instruction.
+5. **Developer.** Type `:6` and press Enter for **Delegated**. Below any held items, find the lead’s **Standing instructions** pane. Check G1’s use count and last use, the open note count and the handoff preview command. In the shell, read the revised promise and check the same usage figures for each instruction in force.
 
    ```sh
    callboard worknote list --agent orchard-lead --workspace orchard
    callboard instruction list --agent orchard-lead --workspace orchard --all --log
    ```
 
-   Only reported uses count toward the total and last use. Recurring grants can suggest future delegation kinds. Callboard never promotes them automatically.
+   Counts and last use reflect only uses the lead reports. Look for recurring grants when deciding which new delegation kinds to propose. Callboard never promotes a grant automatically.
 
-   To withdraw G1, use `:instruction end G1 Drafting is finished` in the console. The reason is optional. On the instructions pane, `a` fills in the **first** instruction’s ID, so check it before pressing Enter. You can also withdraw G1 from the shell. Choose one method.
+   To withdraw G1, type `:instruction end G1 Drafting is finished` in the console and press Enter. The text after the ID is an optional reason. On the instructions pane, `a` fills in the **first** instruction’s ID. Check it before pressing Enter. Alternatively, withdraw G1 in the shell.
 
    ```sh
    callboard instruction end G1 --because "Drafting is finished"
    ```
 
-   Repeat the instruction list. By default it shows instructions in force. `--all` includes G1 as ended and `--log` shows who added, changed and ended it and why.
+   Repeat the instruction list. By default it shows instructions in force. `--all` includes G1 as ended and `--log` shows who made each change and why. You can also give a reason with `--because` on add or change. Otherwise the log says “set by the developer” or “changed by the developer”.
 
-6. **Developer.** Preview with `callboard delegate handoff orchard-lead --workspace orchard`. Look for the answer to Q1, the instruction to stop following G1 and the open promise F1.
+   Ending G1 sends no alert to a running lead. Ask it to preview its handoff to see the withdrawal and your reason.
 
-7. **Delegate.** Start a fresh session in any harness with the same home, workspace and delegate name. Preview, then record twice. Read each result before continuing.
+6. **Developer.** Preview with `callboard delegate handoff orchard-lead --workspace orchard`. Find Q1’s answer under **Questions to the developer**, G1 under **Ended since the last handoff** and F1 under **Working notes**.
+
+7. **Delegate.** Start a fresh session in any harness with the same home, workspace and delegate name. Read the preview before recording. Save anything you’ll need later with `worknote add`. **Normally, record once.** Run the last command here only to see which updates disappear.
 
    ```sh
    callboard delegate handoff --as orchard-lead --workspace orchard --peek
@@ -84,29 +90,39 @@ Use the same Callboard home in every terminal. Keep `--workspace orchard` when t
    callboard delegate handoff --as orchard-lead --workspace orchard
    ```
 
-   Both previews leave the updates for the first normal run. That run shows Q1’s answer and G1’s withdrawal. The second repeats neither. Callboard compares the answered question IDs and stopped instruction IDs it gathered with those in the last recording for this workspace and agent. A change after gathering still appears next time.
+   The table shows what each handoff in steps 6 and 7 displays.
 
-   F1 stays under **Working notes** across both runs. Check that the brief is still a draft, then close the promise and verify it leaves the open list.
+   | Run | Q1’s answer | G1’s withdrawal | Promise F1 |
+   | --- | --- | --- | --- |
+   | Developer preview | Shown | Shown | Shown |
+   | Delegate `--peek` | Shown | Shown | Shown |
+   | First recording after the changes | Shown | Shown | Shown |
+   | Second recording after the changes | Gone | Gone | Shown until marked done |
+
+   Both previews leave the notices for the next recording. Any session recording as `orchard-lead` in `orchard` can consume them. Later handoffs won’t repeat the answer. Callboard compares the IDs of answered questions and stopped instructions it reads with those in the last recording for that name and workspace. Changes made after that read appear next time.
+
+   Check that the brief is still a draft, then close F1 and verify it leaves the open list.
 
    ```sh
    callboard worknote done F1 --as orchard-lead --workspace orchard --note "Kept as a draft."
    callboard worknote list --as orchard-lead --workspace orchard
    ```
 
-## Read the rest of the handoff
+## Find your work in the handoff
 
-- **Delegations** gives the kinds and scope. Check **Standing instructions** for current directions and **Questions to the developer** for open questions.
-- **Items you hold** gives commands for your work. Skip anything under **Back with the developer**. Those items went stale or the developer took them back.
+- **Delegations** gives the kinds and scope. **Standing instructions** lists current directions. Under **Ended since the last handoff**, check which instructions the developer or lead ended, which expired and which stopped because all their tasks closed.
+- **Working notes** groups open notes by kind. **Questions to the developer** lists open questions. Look for new replies under **Answered since the last handoff**.
+- **Items you hold** lists the Attention items your delegation covers and the commands to run. Skip anything under **Back with the developer**. Those items went stale or the developer took them back.
 - **Tasks you follow** gives each task’s stage and why you follow it (an open working note, a held item or a status you posted on an open task in the past seven days). **To resume** gives workspace-specific commands to refresh instructions, notes and held items.
 
 ## Who can write the record?
 
-**Delegate.** For your own add, change or end, use `--as` and quote the developer’s actual words in `--because`. Here the developer asked for short drafts.
+**Delegate.** You can add any kind of instruction for yourself and change or end any active instruction for you, including one the developer added. Use `--as` and quote the developer’s actual words in `--because` each time. The developer can see your changes with `instruction list --log`. Recording a preference or grant leaves Callboard settings and delegations unchanged. Here the developer asked for short drafts.
 
 ```sh
 callboard instruction add --as orchard-lead --workspace orchard --kind preference --topic Length "Use short drafts." --because "Keep drafts short"
 ```
 
-**Participant launched by Callboard.** If you hold a delegation in your workspace, Callboard supplies your identity and workspace for instructions, working notes and handoff. Omit `--as` and `--workspace`. Ask on your own task with `callboard ask --task "$CALLBOARD_TASK" "Should I revise the draft?"`. Only the developer’s shell can ask without a task.
+**Participant launched by Callboard.** Check with `printenv CALLBOARD_PARTICIPANT CALLBOARD_TASK`. A launched session has a participant ID and a task ID. If you hold a delegation in that task’s workspace, Callboard supplies your name and workspace for `instruction`, `worknote` and `delegate handoff`. Omit `--as` and `--workspace`. Callboard refuses a different name or workspace. Ask on your own task with `callboard ask --task "$CALLBOARD_TASK" "Should I revise the draft?"`. Only a terminal Callboard didn’t launch, such as the lead’s own, can ask without a task.
 
-Source evidence · [callboard@0c4e016:src/delegate.ts:17](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/delegate.ts#L17) · [callboard@0c4e016:src/cli.ts:1500](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L1500) · [callboard@0c4e016:src/cli.ts:1619](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L1619) · [callboard@0c4e016:src/core/standing.ts:76](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/core/standing.ts#L76) · [callboard@0c4e016:src/cli.ts:1718](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L1718) · [callboard@0c4e016:src/cli.ts:1811](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L1811) · [callboard@0c4e016:src/console.html:1026](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/console.html#L1026) · [callboard@0c4e016:src/cli.ts:3850](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L3850) · [callboard@0c4e016:src/standing.ts:342](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/standing.ts#L342) · [callboard@0c4e016:src/core/standing.ts:167](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/core/standing.ts#L167)
+Source evidence · [callboard@0c4e016:src/delegate.ts:17](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/delegate.ts#L17) · [callboard@0c4e016:src/cli.ts:1500](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L1500) · [callboard@0c4e016:src/cli.ts:1619](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L1619) · [callboard@0c4e016:src/core/standing.ts:76](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/core/standing.ts#L76) · [callboard@0c4e016:src/cli.ts:1718](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L1718) · [callboard@0c4e016:src/cli.ts:1811](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L1811) · [callboard@0c4e016:src/console.html:1026](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/console.html#L1026) · [callboard@0c4e016:src/cli.ts:3850](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L3850) · [callboard@0c4e016:src/standing.ts:342](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/standing.ts#L342) · [callboard@0c4e016:src/core/standing.ts:167](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/core/standing.ts#L167) · [callboard@0c4e016:src/cli.ts:1249](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/cli.ts#L1249) · [callboard@0c4e016:src/standing.ts:40](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/standing.ts#L40) · [callboard@0c4e016:src/console.html:3588](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/console.html#L3588) · [callboard@0c4e016:src/standing.ts:166](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/standing.ts#L166)
