@@ -19,7 +19,7 @@ for: ["operator"]
 | --- | --- |
 | ready | `plan` and `start` a **[ready]** task if free memory allows. Use `retry` for a failed launch the delegate started or `launch abandon L12` to give up its launch. No `--force`. |
 | converged | `ack` a converged pair and `close` it after merge. For docs, neither waits for your `docs helped` response. You approve the PR body and decide who may merge on GitHub. |
-| own-holds | Use `say` to send a tagged message or `typing` before typing by hand. Use `release` to lift the delivery hold the delegate caused. |
+| own-holds | Use `say` to send a tagged message or `typing` before typing by hand. Use `release` to lift the delivery hold the delegate caused, as soon as it is done typing. |
 | park | `park` or `resume` a covered task without `--force`. |
 | cleanup | `close` an ended task’s idle sessions. Only a workspace-wide grant allows `cleanup temp PATH` for listed session files in that workspace. |
 | tests | Move a covered task’s waiting or next run to the front with `tests first` or undo the request with `--undo` (see [Waiting](waiting.md)). |

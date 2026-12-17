@@ -44,6 +44,7 @@ import { type DB, logEvent, tx } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import { callboardHome, inside } from './paths.ts';
 import { type Ctx, TURN_FAILED, typedHold } from './engine.ts';
+import { holdCausedBy, releaseCommand } from './delegate.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { type HarnessName, findCodexRollout } from './adapters/harness.ts';
 import { type Background, type Procs, backgroundText, duration, idleBackground, lazyProcs } from './background.ts';
@@ -765,7 +766,8 @@ function stateOf(db: DB, p: ParticipantRow, bg: Background | null): { state: Age
   if (p.status === 'ended' || p.status === 'offline' || p.state === 'exited') return { state: 'exited', text: 'exited', since: p.state_at };
   if (p.status !== 'running') return { state: 'starting', text: `starting (${p.status})`, since: q.latestLaunch(db, p.id)?.requested_at ?? null };
   const held = typedHold(db, p);
-  if (held) return { state: 'typed', text: `typed into: yours until you release it (callboard release ${p.id})`, since: p.hold_since ?? held.at };
+  const by = held ? holdCausedBy(db, p) : null;
+  if (held) return { state: 'typed', text: `typed into${by ? ` by ${by}: theirs until they release it` : ': yours until you release it'} (${releaseCommand(db, p)})`, since: p.hold_since ?? held.at };
   if (p.state === 'working') return { state: 'working', text: 'running/working', since: p.state_at };
   if (p.state === 'idle') return bg ? { state: 'background', text: `running/idle · ${backgroundText(bg)}`, since: p.state_at } : { state: 'idle', text: 'running/idle', since: p.state_at };
   if (p.state === 'permission') return { state: 'permission', text: 'waiting for permission', since: p.state_at };
