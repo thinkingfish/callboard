@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-16
 updated: 2026-12-17
-prs: []
+prs: [148]
+beta_skills: [pr-guide]
 ---
 
 # A comment sent from the answer dialog is never lost without a word
@@ -103,10 +104,24 @@ the page's side.
 
 ## Outcome
 
-Open: in review. The tests added to `test/console-page.test.ts`
-fail without the changes they cover and pass here. The page was also run in headless Chromium through two
-paths: closed while sending, then the request failed; and replaced while
-open, then `Open Q9`.
+Shipped in PR #148 from the branch `lost-console-comment`, which merges
+it. What is sent from the answer dialog now reaches the console, or stays
+on the page with a notice until the developer has seen it was not recorded.
+Which path lost the comment on 2026-12-06 is still not known.
+
+The review converged at round 7 on ef41d15, after findings in rounds 1, 3,
+and 5; all eight were fixed. Verified on that commit:
+
+- `callboard check --task callboard.170 --quick` passed on a clean tree:
+  typecheck, 86 unit files, and 31 CLI files. The change's scope needs no
+  end-to-end file. CI on the PR had not finished when this entry closed.
+- The tests added to `test/console-page.test.ts` fail without the changes
+  they cover and pass here. The one added to `test/board.test.ts` was not
+  seen failing first.
+- The page was run in headless Chromium on the first version only
+  (6cc3dbb), through two paths: closed while sending, then the request
+  failed; and replaced while open, then `Open Q9`. The later versions ran
+  only in the tests' stand-in for the browser.
 
 ## Limits
 
@@ -116,6 +131,27 @@ open, then `Open Q9`.
 - Text typed and never sent is a draft. It shows on its question's pane,
   and gets no pane of its own when the question goes.
 
+Reopen, in a new entry, if text is lost in either way in use, or if a send
+is lost again with no notice.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction** — the guide asks for `path:line` citations that state their
+  commit. The body is fixed at approval while later revisions can move
+  lines, so it names functions (`recordedMine`, `closeDialog`, `reopen`)
+  instead.
+- **Confirmation** — "a material limitation belongs in the opening" put
+  the unknown cause of the original loss in the second paragraph, rather
+  than in a limits list at the end.
+
 ## Appendix: Skills Invoked
 
+Compiled after the session's context was compacted, so it may miss one.
+
 - `superpowers:systematic-debugging` — the probes above.
+- `superpowers:receiving-code-review` — the review rounds' findings.
+- `review-exchange` — the author rounds.
+- `pr-guide` (beta) — the body of PR #148.
+- `engineering-journal` — this entry.
