@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-16
-updated: 2026-12-16
-prs: []
+updated: 2026-12-17
+prs: [144]
+beta_skills: [pr-guide]
 ---
 
 # The writer's prompt no longer forbids its own close command
@@ -53,7 +54,35 @@ commands in general.
 
 ## Outcome
 
-`test/writer.test.ts` checks the rule in all three forms of the prompt:
-with an input, without one, and in a lane. Whether Codex's review now
-allows the command shows only in a live writer session, on the first input
-it closes after this merges.
+Shipped: the rule's new wording in `src/core/writer.ts`, and the design
+note's account of it. Branch `writer-close` merges it, as PR #144. The
+review converged in round 1 at `575d25a`.
+
+- The test in `test/writer.test.ts` failed on the old wording ("the rule
+  names the task command callboard answer in full") and passes now. It
+  checks the rule in all three forms of the prompt: with an input, without
+  one, and in a lane.
+- The full check passed on a clean tree at `575d25a`.
+
+Not verified: that Codex's review now allows the command. That shows only
+in a live writer session, on the first input it closes after this merges.
+A further rejection would show as `[writer-waiting]`, and its reason is in
+the session's rollout.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: "A material limitation belongs in the opening when
+  omitting it would make the promised result misleading" put the
+  unconfirmed live behavior above the decisions; the advisor's suggestion
+  for the body had it last, as a verification note.
+
+## Appendix: Skills Invoked
+
+- `superpowers:systematic-debugging`: read both rejections in the rollouts
+  before changing the prompt, which showed that the full command name
+  alone would not do.
+- `superpowers:test-driven-development`: the failing prompt test first.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: the close of this entry.
