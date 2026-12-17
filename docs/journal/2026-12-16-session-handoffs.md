@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-16
 updated: 2026-12-17
+prs: [149]
 beta_skills: [sharable-artifact]
 ---
 
@@ -58,6 +59,14 @@ mid-turn can leave delivery paused when the turn ends
 (`callboard@8fc4cb6:src/engine.ts:321`, `callboard@8fc4cb6:src/engine.ts:345`,
 `callboard@8fc4cb6:src/engine.ts:366`).
 
+## Outcome
+
+PR #149 merges `session-handoffs` into `main`. The two M1 references now
+explain how to return to Attention, release the author after a follow-up
+and decide whether to wait on resume. Reader trials covered all three
+goals. Review converged on `505265c`, where the quick check passed
+typechecking, all 86 unit files and all 31 CLI files.
+
 ## Skill Feedback
 
 ### sharable-artifact (beta)
@@ -74,3 +83,4 @@ mid-turn can leave delivery paused when the turn ends
 - `sharable-artifact` (beta) — check the revised HTML in both themes.
 - `engineering-journal` — record the evidence for the two references.
 - `review-exchange` — answer the editor’s findings.
+- `pr-guide` — draft the pull request description.
