@@ -40,6 +40,18 @@ instructions beside the controls and the resume briefing.
   `callboard@8fc4cb6:src/console.html:5376`). The regression visits all
   seven views (`callboard@8fc4cb6:test/console-page.test.ts:1481`).
 
+## Reader trials
+
+Readers needed a way to keep watching and a concrete release command.
+The conversation now gives the focus key and an author ID
+(`callboard@8fc4cb6:src/console.html:5384`, `callboard@8fc4cb6:src/launch.ts:343`).
+The resume instructions point to the first prompt, account for cancelled
+prompts and identify what to check in Attention
+(`callboard@8fc4cb6:src/launch.ts:777`, `callboard@8fc4cb6:src/engine.ts:1843`,
+`callboard@8fc4cb6:src/view.ts:721`, `callboard@8fc4cb6:src/view.ts:1092`).
+The watcher starts a queued retry when resources allow
+(`callboard@8fc4cb6:src/launch.ts:887`, `callboard@8fc4cb6:src/gate.ts:152`).
+
 ## Skill Feedback
 
 ### sharable-artifact (beta)

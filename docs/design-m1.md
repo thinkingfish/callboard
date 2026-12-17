@@ -2800,23 +2800,32 @@ what it names first. If your predecessor left no note, run
 `git status` and `git log`, and read the review thread.
 
 - If the paragraph says "Then stop and wait", end your turn. At least one
-  prompt is due, either one your predecessor left unfinished or one waiting
-  for your role. Callboard sends each prompt that still applies once you are
-  idle.
+  prompt was pending when Callboard wrote the briefing, either one your
+  predecessor left unfinished or one waiting for your role. Once you're
+  idle, Callboard sends each prompt that still applies. If the work has
+  moved past all of them, none arrives. Stay idle until prompted.
 - If it says "then go on where it left off", no prompt is due. Continue your
   predecessor's work in the same turn.
 
-**If you are the developer watching the session**, find the same paragraph in
-the session's briefing. After "Then stop and wait", expect the session to end
-its turn after the check so it can receive any prompt that still applies.
-If you type into it meanwhile, delivery waits until you release it.
-After "then go on where it left off", expect it to
-continue at once, without a prompt.
+**If you are the developer watching the session**, look at its first prompt.
+It contains the briefing or names the file to read if the briefing exceeds
+8,192 bytes. Check the last paragraph of the briefing.
+
+- After "Then stop and wait", expect the session to end its turn after the
+  check so it can receive any prompt that still applies.
+- After "then go on where it left off", expect it to continue immediately.
+  If it stops instead, type into the session to tell it to continue.
+
+If the session stays idle on its turn, check `callboard attention` for
+`[stopped]` or an idle turn. If you type into the session, run
+`callboard release <task>.<role>` when you're done so automatic delivery
+can resume.
 
 A launch that fails to start leaves the prompts pending and the note unused.
-The next launch of the role, by `retry` or
-the watcher, gets both, since the previous session is the latest one that
-ran, not the latest launch. Only a note written for the park that ended
+The next launch gets both because Callboard looks back to the last session
+that ran. Use `callboard retry <task>.<role>` after a failed launch. The
+watcher starts the retry only if it had to wait for memory or a free
+session slot. Only a note written for the park that ended
 the session counts: one written for a park that was called off is not a
 handoff, and sessions lost without park have none.
 
