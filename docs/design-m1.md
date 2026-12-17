@@ -3213,7 +3213,9 @@ empty file, and one over 64 KiB.
   A question's row in the task's timeline carries the answer recorded, so
   after a lost reply the page counts its own as recorded only when the
   two match; the recorded one may be an approval the advisor had checked,
-  or an answer from elsewhere. What was not recorded, or cannot be told,
+  an earlier try, or an answer from elsewhere. An answer with an edited
+  body is never a sure match, since the recorded text names the body's
+  file and not what it holds. What was not recorded, or cannot be told,
   stays in the dialog, or, with the dialog closed and the question gone,
   in an attention pane of its own until the developer has opened it and
   closed it again.

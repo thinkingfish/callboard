@@ -69,22 +69,41 @@ the page's side.
   status.** Review round 1: with an approval under the advisor's check, a
   comment sent and lost was told as sent, and deleted, once the approval
   answered the question. The timeline row now carries the answer, and the
-  page compares (`recordedMine`). An edited approval that followed one
-  under check stays "cannot tell": the recorded text names the body's
-  file, not its content.
+  page compares (`recordedMine`). An answer with an edited body stays
+  "cannot tell" (round 3): the recorded text names the body's file, not
+  its content, and an earlier try may be the one recorded.
 - **The text boxes are read only while an answer goes** (round 1), and
   text newer than what was sent is never dropped with it (`writtenSince`):
   it can still differ after a lost reply, or from another tab.
 - **What is left of a question that is gone has a pane** (`leftPane`),
   since no item can show it. A moved comment is saved with the new
   question's body (round 1), so it moves on if that one is replaced too.
+  Only the comment moves; a body edited there keeps its pane (round 3).
+- **One rule, tested in random orders.** Rounds 1 and 3 each found more
+  orderings of the same loss. The rule is now that text goes only when the
+  page knows it was recorded, or once a dialog that said it was not is
+  closed. `lostIn` in `test/console-page.test.ts` drives the dialog in
+  random orders against a small model of the console. It found two more
+  losses: an edited approval under the advisor's check when the question
+  was replaced, and a repeated comment whose added edits
+  `callboard answer` does not record but reports as a success. 8,000
+  seeds then passed; the suite runs 60
+  (`CALLBOARD_TEST_DIALOG_SEEDS`).
 
 ## Outcome
 
-Open: in review. Fifteen tests in `test/console-page.test.ts` fail
-without the changes they cover and pass here. The page was also run in headless Chromium through two
+Open: in review. The tests added to `test/console-page.test.ts`
+fail without the changes they cover and pass here. The page was also run in headless Chromium through two
 paths: closed while sending, then the request failed; and replaced while
 open, then `Open Q9`.
+
+## Limits
+
+- What you sent is tracked by the page, so after a reload only the draft
+  is left: its question's pane shows it while the question is open, and
+  nothing shows it once the question is gone.
+- Text typed and never sent is a draft. It shows on its question's pane,
+  and gets no pane of its own when the question goes.
 
 ## Appendix: Skills Invoked
 

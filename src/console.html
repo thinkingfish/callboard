@@ -1127,14 +1127,14 @@ function keptRow(i) {
   const qn = i.question;
   const d = awayFor(qn.id);
   if (d) return row('sending', d.lost ? `this page cannot tell whether your ${sentWhat(d)} was recorded: a shows what it knows` : `your ${sentWhat(d)} is on its way: a shows how it stands`, 'hold');
-  if (NOT_SENT[qn.id]) return row('not sent', `your ${NOT_SENT[qn.id].why} a opens it, to send again`, 'hold');
+  if (NOT_SENT[qn.id] && NOT_SENT[qn.id].why) return row('not sent', `your ${NOT_SENT[qn.id].why} a opens it, to send again`, 'hold');
   // While the advisor checks your body, the comment went with it.
   if (openCheck(qn.id) || !commentIn(draftFor(qn, i.task))) return '';
   return row('not sent', `you wrote ${qn.kind === 'pr-body' ? 'a comment' : 'an answer'} that Callboard has not recorded: a opens it, to send`, 'hold');
 }
 
 /** What did not go, whose question is gone and whose text no other question has taken over: each has a pane (leftPane). */
-const leftBehind = () => Object.values(NOT_SENT).filter(({ d }) => !onBoard(d) && (bodyLeft(d) ||
+const leftBehind = () => Object.values(NOT_SENT).filter(({ d, why }) => why && !onBoard(d) && (bodyLeft(d) ||
   (commentIn(loadDraft(d.qn.id)) && !B.attention.some((i) => i.question && (draftFor(i.question, i.task) || {}).from === d.qn.id))));
 /** The PR body as you edited it, in a question's draft, or null. No other question takes it over. */
 function bodyLeft(d) {
@@ -1155,12 +1155,8 @@ function leftPane({ d, why }) {
     ],
     act: () => {
       d.after = `Your ${why} Copy what you still need before you close this.`;
-      d.comment.set(commentIn(loadDraft(d.qn.id)));
-      if (bodyLeft(d)) d.body.set(bodyLeft(d));
-      showDialog(d);
-      d.sync();
+      reopen({ d, why });
       questionGone(d);
-      d.comment.focus();
     },
   };
 }
@@ -3402,7 +3398,9 @@ const awayFor = (qid) => [...AWAY].find((d) => d.qn.id === qid) || null;
  * What did not go and why, by question, when its dialog was closed by then,
  * as { d, why }: the question's pane and its dialog say so until you send
  * again. Once the question is gone, a pane of its own holds what you wrote
- * (leftPane).
+ * (leftPane). With why null, an approval whose body the advisor checks: it
+ * has not failed, and shows only if the question goes before it does
+ * (settleChecked).
  */
 const NOT_SENT = {};
 /** What a dialog's attempt sends, in a word. */
@@ -3489,6 +3487,8 @@ function openDialog(item) {
     away.el.focus();
     return;
   }
+  // Closed after what it sent did not go: the same dialog again, which knows what it sent.
+  if (NOT_SENT[qn.id]) return reopen(NOT_SENT[qn.id]);
   const doc = qn.kind === 'pr-body' && qn.doc ? qn.doc : null;
   const t = task(item.task);
   const asker = t && qn.asker ? t.sessions.find((s) => s.id === qn.asker) : null;
@@ -3504,9 +3504,15 @@ function openDialog(item) {
     placeholder: doc ? `What ${who} should change. Send comment, and ${who} revises the body and asks you again.` : `Your answer to ${who}.`,
   });
   // Moved, not copied: the question it was written to is gone. Kept as this one's own, with its body, so it moves on if this one is replaced too.
-  if (draft.from) { keep(); dropDraft(draft.from); }
+  // The body you edited there does not move: while that question's dialog or pane still answers for it, its draft keeps it.
+  if (draft.from) {
+    keep();
+    const old = awayFor(draft.from) || (NOT_SENT[draft.from] || {}).d;
+    const left = old ? bodyLeft(old) : null;
+    if (left === null) dropDraft(draft.from);
+    else saveDraft(draft.from, { body: left, comment: '' });
+  }
   const err = h('div', { class: 'err bad', role: 'alert' });
-  if (NOT_SENT[qn.id]) err.textContent = `Your ${NOT_SENT[qn.id].why}`;
   const approve = doc ? h('button', { type: 'button', class: 'primary', onclick: () => submitAnswer(true) }, 'Approve') : null;
   const send = h('button', { type: 'button', class: doc ? '' : 'primary', onclick: () => submitAnswer(false) }, doc ? 'Send comment' : 'Send answer');
   // While your answer goes, Cancel cancels it; otherwise it closes the dialog and keeps your drafts.
@@ -3740,19 +3746,25 @@ function openDigest(dg) {
 
 function closeDialog() {
   if (!DLG) return;
-  // Your answer is still going: the page follows it without the dialog, and says how it ends.
-  if (DLG.kind === 'answer' && DLG.busy && DLG.track) {
+  // Your answer is still going, or nobody can tell yet how it ended: the page follows it without the dialog, and says how it ends.
+  if (DLG.kind === 'answer' && DLG.track && (DLG.busy || (DLG.lost && onBoard(DLG)))) {
     const d = DLG;
     d.keep();
     AWAY.add(d);
     closeIfOpen(d);
-    say(`Q${d.qn.id}: your ${sentWhat(d)} is still on its way; this page says how it ends, and a on Q${d.qn.id} shows how it stands`, 'hold');
+    say(`Q${d.qn.id}: ${d.busy ? `your ${sentWhat(d)} is still on its way` : `this page cannot tell yet whether your ${sentWhat(d)} was recorded`}; it says here how it ends, and a on Q${d.qn.id} shows how it stands`, 'hold');
     return;
   }
   // Dismissed: the page stops following its answer; the console's reply, if it comes, shows on the status line.
   stopFollowing(DLG);
-  // You have seen what was not recorded, and its question is gone: its pane goes too.
-  if (DLG.kind === 'answer' && !onBoard(DLG)) delete NOT_SENT[DLG.qn.id];
+  if (DLG.kind === 'answer') {
+    // You have seen what was not recorded, and its question is gone: its pane goes too.
+    if (!onBoard(DLG)) delete NOT_SENT[DLG.qn.id];
+    // What you sent did not go, or you wrote more since: the question's pane says so, and once the question is gone, one of its own.
+    else if (DLG.sent && !DLG.finished) NOT_SENT[DLG.qn.id] = { d: DLG, why: DLG.failed };
+    else if (DLG.sent && writtenSince(DLG)) NOT_SENT[DLG.qn.id] = { d: DLG, why: `${commentIn(loadDraft(DLG.qn.id)) ? 'comment' : 'edit to the body'} was not sent.` };
+    else if (DLG.checking) NOT_SENT[DLG.qn.id] = { d: DLG, why: null };
+  }
   // A dialog whose closing means something (the plan step's Esc is Queue) does that.
   if (DLG.close) return DLG.close();
   DLG.keep();
@@ -3788,9 +3800,6 @@ async function submitAnswer(approve, anyway) {
   if (anyway) args.push('--anyway');
   // An earlier attempt whose reply was lost: its word no longer counts.
   stopFollowing(d);
-  // An earlier approval that the advisor checks may be recorded while this one goes.
-  const k = openCheck(d.qn.id);
-  const overCheck = k ? k.status === 'waiting' : d.checking;
   const tr = { id: actionId(), sent: Date.now(), cancelling: false, cancelConfirmed: false, settled: false, lost: false, abort: null };
   MINE.add(tr.id);
   d.track = tr;
@@ -3801,7 +3810,7 @@ async function submitAnswer(approve, anyway) {
   d.checking = false;
   delete NOT_SENT[d.qn.id];
   d.after = null;
-  d.sent = { approve, edited, anyway, text, body: d.body ? d.body.value() : null, overCheck };
+  d.sent = { approve, edited, anyway, text, body: d.body ? d.body.value() : null };
   d.sync();
   trackAction(d, null);
   const r = await runAction('answer', args, tr);
@@ -3818,12 +3827,13 @@ async function submitAnswer(approve, anyway) {
  */
 function settleAnswer(d, tr, r) {
   if (tr.settled || d.track !== tr) return;
-  // callboard answer takes a second approval for a repeat of the first, whatever came with it.
-  if (r.ok && d.sent.approve && (d.sent.text || d.sent.edited) && /^Q\d+ was already answered.*: 'open it'$/.test(String(r.output || '').trim())) {
-    r = { ok: false, output: `${r.output.trim()}. What you wrote with this approval was not recorded.` };
+  // callboard answer takes a second approval, or the same comment, for a repeat, whatever came with it.
+  if (r.ok && (d.sent.edited || (d.sent.approve && d.sent.text)) && /^Q\d+ was already answered/.test(String(r.output || ''))) {
+    r = { ok: false, output: `${r.output.trim()}. ${d.sent.approve ? 'What you wrote with this approval was' : 'Your edits to the body were'} not recorded.` };
   }
   stopFollowing(d);
   d.busy = false;
+  if (!r.ok) d.failed = failedText(d, r);
   if (DLG !== d) return settledAway(d, r);
   d.progress.textContent = '';
   d.lost = null;
@@ -3834,6 +3844,9 @@ function settleAnswer(d, tr, r) {
   d.sync();
 }
 
+/** What became of an attempt that failed, after "your": one that ran too long may have been recorded all the same. */
+const failedText = (d, r) => `${sentWhat(d)} ${r.state === 'timed-out' ? 'may not have gone' : 'did not go'}: ${String(r.error || r.output || 'callboard answer failed').replace(/\.?$/, '.')}`;
+
 /**
  * How an answer ended whose dialog you closed while it went: on the status
  * line, with the draft kept unless it went.
@@ -3841,12 +3854,16 @@ function settleAnswer(d, tr, r) {
 function settledAway(d, r) {
   const q = `Q${d.qn.id}`;
   const output = String(r.output || '');
-  if (r.ok && /the advisor checks your body/.test(output)) say(`${q}: the advisor checks your body before the approval goes; with nothing found, it goes at once`, 'hold');
-  else if (r.ok && writtenSince(d)) leave(d, `${sentWhat(d)} went, as you sent it. What you wrote since was not recorded.`, true);
+  if (r.ok && /the advisor checks your body/.test(output)) {
+    d.finished = true;
+    d.checking = true;
+    NOT_SENT[d.qn.id] = { d, why: null };
+    say(`${q}: the advisor checks your body before the approval goes; with nothing found, it goes at once`, 'hold');
+  } else if (r.ok && writtenSince(d)) leave(d, `${sentWhat(d)} went, as you sent it. What you wrote since was not recorded.`, true);
   else if (r.ok) {
     dropDraft(d.qn.id);
     say(`${q}: your ${sentWhat(d)} went.`, 'go');
-  } else leave(d, `${sentWhat(d)} did not go: ${(r.error || output || 'callboard answer failed').replace(/\.?$/, '.')}`);
+  } else leave(d, d.failed);
   redraw();
 }
 
@@ -3871,27 +3888,45 @@ function writtenSince(d) {
   return (!!commentIn(k) && commentIn(k) !== d.sent.text) || (!!bodyLeft(d) && bodyLeft(d) !== d.sent.body);
 }
 
+/** The answer the board shows recorded for the dialog's question, or undefined. */
+const recorded = (d) => (questionsOf(d.item.task).find((x) => x.id === d.qn.id) || {}).answer;
+
 /**
  * Whether the answer the board shows recorded is the one the dialog sent:
  * 'yes', 'no', or 'unsure'; null while the board shows none. Another may
- * have been recorded first: an approval the advisor had checked, or an
- * answer from another tab or a terminal. Callboard composes the recorded
- * text (docAnswer in src/core/document.ts), which names a body you edited
- * without quoting it: an approval that followed one under check may be
- * either.
+ * have been recorded first: an approval the advisor had checked, an earlier
+ * try whose reply was lost too, or an answer from another tab or a
+ * terminal. Callboard composes the recorded text (docAnswer in
+ * src/core/document.ts), which names the file of a body you edited and not
+ * what it holds, so an answer with an edited body is never a sure one.
  */
 function recordedMine(d) {
   if (answerState(d) !== 'answered') return null;
   const flat = (t) => t.replace(/\s+/g, ' ').trim();
-  const got = questionsOf(d.item.task).find((x) => x.id === d.qn.id).answer;
+  const got = recorded(d);
   if (typeof got !== 'string') return 'unsure';
-  const { approve, edited, text, overCheck } = d.sent;
+  const { approve, edited, text } = d.sent;
   const note = ' A note from the developer: ';
   const a = flat(got);
   const mine = flat(text);
   const ok = !approve ? (edited ? a.startsWith(`${mine} The developer also edited the body: `) : a === mine)
     : (edited ? a.startsWith('open it. Use the body at ') : a === 'open it' || a.startsWith(`open it${note}`)) && (mine ? a.endsWith(note + mine) : !a.includes(note));
-  return !ok ? 'no' : approve && edited && overCheck ? 'unsure' : 'yes';
+  return !ok ? 'no' : edited ? 'unsure' : 'yes';
+}
+
+/** What an answered question was answered with, when that is not for sure what the dialog sent. */
+function answeredWith(d) {
+  if (recordedMine(d) === 'no') return 'with another answer';
+  const at = / at (\/\S+) /.exec(recorded(d) || '');
+  return `${at ? `with a body you edited, saved at ${at[1]}` : 'already'}, and this page cannot tell whether that is the version here`;
+}
+
+/** What became of an approval the advisor was checking, whose dialog you closed, once its question is gone. */
+function settleChecked(d) {
+  const st = answerState(d);
+  if (st === 'withdrawn' || recordedMine(d) === 'no') return leave(d, `approval did not go: Q${d.qn.id} was ${st === 'withdrawn' ? 'withdrawn' : 'answered with another answer'} while the advisor checked your body.`);
+  delete NOT_SENT[d.qn.id];
+  if (st === 'answered') dropDraft(d.qn.id);
 }
 
 /** What became of a lost answer whose dialog you closed: once the board settles it, or its question is gone, it is followed no more. */
@@ -3902,10 +3937,9 @@ function settleLost(d) {
   const what = sentWhat(d);
   const q = `Q${d.qn.id}`;
   stopFollowing(d);
-  leave(d, recordedMine(d) === 'no' ? `${what} was not recorded: ${q} was answered with another answer.`
+  leave(d, st === 'answered' ? `${what} ${recordedMine(d) === 'no' ? 'was not' : 'may not have been'} recorded: ${q} was answered ${answeredWith(d)}.`
     : st === 'withdrawn' ? `${what} was not recorded: ${q} was withdrawn.`
-      : st === 'answered' ? `${what} may not have been recorded: ${q} was answered, perhaps by the approval the advisor was checking.`
-        : `${what} may not have been recorded: the console's reply did not arrive, and the board no longer shows ${q}.`);
+      : `${what} may not have been recorded: the console's reply did not arrive, and the board no longer shows ${q}.`);
 }
 
 /**
@@ -3944,7 +3978,7 @@ function lostText(d) {
   const head = 'The console\'s reply did not arrive, so this page cannot tell yet whether your answer was recorded.';
   if (st === 'gone') return `${head} ${d.item.task} is no longer on the board (it may have closed), so the board cannot tell either: your drafts are kept. In a terminal, callboard attention shows whether Q${d.qn.id} still waits for you.`;
   if (st === 'answered') {
-    return `${head} The board shows Q${d.qn.id} answered${recordedMine(d) === 'no' ? ` with another answer, so your ${sentWhat(d)} was not recorded` : `, but this page cannot tell whether by this ${sentWhat(d)} or ${d.sent.overCheck ? 'the one the advisor was checking' : 'another answer'}`}: copy what you still need before you close this.`;
+    return `${head} The board shows Q${d.qn.id} answered ${answeredWith(d)}${recordedMine(d) === 'no' ? `, so your ${sentWhat(d)} was not recorded` : ''}: copy what you still need before you close this.`;
   }
   if (st !== 'open' && st !== 'unknown') return `${head} The board shows Q${d.qn.id} ${st}: your drafts are kept.`;
   return `${head} It watches the board: once the board shows Q${d.qn.id} answered, this closes by itself. If the board still shows it open, ${retryText(d, true)}`;
@@ -3966,7 +4000,9 @@ function cancelledUnsent(d, tr) {
   stopFollowing(d);
   d.busy = false;
   if (tr.abort) tr.abort();
-  if (DLG !== d) return settledAway(d, { ok: false, output: 'cancelled before the console received it' });
+  const r = { ok: false, output: 'cancelled before the console received it' };
+  d.failed = failedText(d, r);
+  if (DLG !== d) return settledAway(d, r);
   d.progress.textContent = '';
   d.lost = null;
   d.err.textContent = `Cancelled before the console received it: it refuses it if it still comes, so nothing was sent. Your drafts are kept: ${retryText(d)}`;
@@ -4011,6 +4047,19 @@ function answerState(d) {
   return row && row.status ? row.status : 'unknown';
 }
 
+/** Opens a dialog again on what it holds that was not recorded, as the draft has it now, saying why. */
+function reopen({ d, why }) {
+  const k = loadDraft(d.qn.id);
+  d.comment.set(k && typeof k.comment === 'string' ? k.comment : '');
+  if (bodyLeft(d)) d.body.set(bodyLeft(d));
+  d.progress.textContent = '';
+  d.err.textContent = why ? `Your ${why}` : '';
+  showDialog(d);
+  d.sync();
+  d.refreshAdvice();
+  d.el.focus();
+}
+
 /**
  * The dialog's question is no longer open, and your own answer is not why:
  * it says what became of it, and keeps what you wrote. A PR body asked
@@ -4034,7 +4083,10 @@ function questionGone(d) {
     if (later) d.next.textContent = `Open ${to}`;
     return;
   }
-  d.err.textContent = `${q} is no longer open: ${st === 'answered' ? 'it was answered' : st === 'withdrawn' ? 'it was withdrawn' : 'it was answered or its task closed'}. ${d.comment.value().trim() ? 'What is written here was not recorded: copy what you still need before you close this.' : 'Cancel closes this.'}`;
+  const unsure = !!d.sent && !d.finished && recordedMine(d) === 'unsure';
+  const holds = !!d.comment.value().trim() || !!(d.body && d.body.changed());
+  d.err.textContent = `${q} is no longer open: ${st === 'answered' ? `it was answered${unsure ? ` ${answeredWith(d)}` : ''}` : st === 'withdrawn' ? 'it was withdrawn' : 'it was answered or its task closed'}. ` +
+    (!holds ? 'Cancel closes this.' : `${unsure ? 'Copy' : 'What is written here was not recorded: copy'} what you still need before you close this.`);
 }
 
 /** Opens the question that replaced the dialog's. */
@@ -5953,16 +6005,25 @@ function applyBoard(board) {
   if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
   // The picked idea's brief, once: the board carries the rest.
   if (S.mode === 'ideas') loadIdea(true);
-  // A lost reply, and the board shows the answer recorded, though its item has not gone yet.
-  if (DLG && DLG.kind === 'answer' && DLG.lost && recordedMine(DLG) === 'yes') answerDone(DLG, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
+  // A lost reply, or a command that ran too long, and the board shows the answer recorded, though its item has not gone yet.
+  if (DLG && DLG.kind === 'answer' && DLG.sent && !DLG.busy && !DLG.finished && recordedMine(DLG) === 'yes') {
+    answerDone(DLG, null, DLG.lost ? 'The console\'s reply was lost, but the board shows your answer recorded.' : 'The board shows your answer recorded after all.');
+  }
   // The same for one whose dialog you closed; once its question is gone any other way, there is nothing left to follow.
   for (const d of [...AWAY]) if (d.lost) settleLost(d);
+  for (const { d, why } of Object.values(NOT_SENT)) {
+    if (why === null && !onBoard(d)) { settleChecked(d); continue; }
+    if (d.finished || recordedMine(d) !== 'yes' || writtenSince(d)) continue;
+    delete NOT_SENT[d.qn.id];
+    dropDraft(d.qn.id);
+    say(`Q${d.qn.id}: your ${sentWhat(d)} went: the board shows it recorded.`, 'go');
+  }
   // The question in the dialog was answered somewhere else, or its task closed.
   if (DLG && DLG.kind === 'answer') {
     const now = board.attention.find((i) => i.key === DLG.item.key);
     if (!now) {
       // Your approval went after the advisor's check found nothing: the question is answered, so no conversation stays open for it.
-      if (DLG.checking && task(DLG.item.task) && answerState(DLG) !== 'withdrawn') {
+      if (DLG.checking && task(DLG.item.task) && answerState(DLG) !== 'withdrawn' && recordedMine(DLG) !== 'no') {
         const d = DLG;
         d.checking = false;
         // A comment you wrote since has not been sent: the dialog stays with it.
@@ -5973,9 +6034,8 @@ function applyBoard(board) {
         }
         say(`Q${d.qn.id}: you approved your edited body, which the advisor's check found nothing in; it went to ${d.item.task}'s author.`, 'go');
       } else if (DLG.lost) {
-        // Your answer's reply was lost: closed once the board shows it answered; otherwise it says what the board shows.
-        if (recordedMine(DLG) === 'yes') answerDone(DLG, null, 'The console\'s reply was lost, but the board shows your answer recorded.');
-        else DLG.err.textContent = lostText(DLG);
+        // Your answer's reply was lost, and the board does not show it recorded for sure: the dialog says what the board shows.
+        DLG.err.textContent = lostText(DLG);
       } else if (DLG.busy) {
         // Your own answer going in, most likely: its reply, or the console's word on it, says.
       } else questionGone(DLG);
