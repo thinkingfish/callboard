@@ -406,25 +406,48 @@ that, it says whether the text was left in the input box. Each message is
 kept (`says`) and logged, so status's `Last` line shows who said what to
 whom. `callboard typing` stays, for a delegate that types by hand.
 
-**Stopped without a signal.** A launched session that goes idle after the
-last prompt it was given, when that prompt was Callboard's or a
-delegate's, and that has sent no signal (a submission, round, question,
-report, PR, or derivation) since the Callboard prompt that asked for one,
-may have asked something in its chat. After `stopped-after` minutes
-(default 2, `callboard config set stopped-after <minutes>`) attention lists
-it as `[stopped]`, with the command that prints its screen without
-attaching (`tmux capture-pane`) and the one to attach and answer. Asking
-for a signal: the author's and the worker's briefings, every handoff but
-`pr-merged`, the answer approving a PR body, and the `push` prompt of
-tasks from before Callboard pushed (which end with "stop"), and a relay; the
-reviewer's briefing asks only for "ready". Not listed while background
-work it waits on runs (a command, or a subagent or task inside its harness
-that still makes progress; see Idle, but waiting on background work), nor
-when the developer typed into it last or holds
-it, since the developer is there. The item is the developer's: no
-delegation covers it. It clears when a signal arrives, a new prompt
-arrives, or the developer types. The 30-minute idle-turn item stays for
-the other cases (`src/speakers.ts`).
+**Stopped without a signal.** A confirmed, running session can owe
+Callboard a signal (a submission, round, question, report, PR or derivation)
+on its own turn or when nobody holds the turn. A resumed author waits
+while the reviewer holds it. If the developer typed last or holds the
+session, Callboard leaves it to the developer.
+
+To find the obligation, look back past a delegate’s prompts, messages
+between tasks and their outcomes. None asks for a signal or cancels an
+earlier obligation. Use the latest remaining Callboard prompt.
+
+- The author’s and worker’s launch briefings request a signal. The
+  reviewer’s asks only for “ready” in chat. A relay requests a signal.
+- Handoffs normally request a signal. `pr-merged` and the old `push`
+  prompt from before Callboard pushed tell the author to stop.
+- An ordinary answer requires no further signal if that participant
+  already sent a round, submission or report after asking. A later
+  question alone doesn’t count. Use the round’s written timestamp
+  when available. A stamp in the same second as the question is too early.
+- Comments on a PR body require another ask even after intervening
+  revisions. Approval tells the author to stop. Callboard publishes.
+
+If the session goes idle after its last prompt without signalling since
+the applicable Callboard prompt, Attention lists `[stopped]` after
+`stopped-after` minutes (default 2, `callboard config set stopped-after <minutes>`).
+Count from the later of the first idle event after the last prompt and
+the watcher’s last observation of live background work (`background_live_at`),
+which can differ from the process exit time. A progressing command,
+subagent or harness task suppresses the item even past `waiting-after`
+(default 120 minutes), when a long wait moves to the idle list. Stale
+work loses that protection. Other idle turns use `idle-after` (default
+30 minutes).
+
+When a provider aborts a Codex turn without a notify, the watcher reads
+the main rollout’s `task_complete` error and records `turn-failed` as idle
+at the event timestamp. Detection can lag by roughly the 30-second read
+interval plus a watcher pass. The same eligibility and grace rules apply.
+
+Only the developer handles this item. It gives commands to read the
+screen without attaching (`tmux capture-pane`) and to attach and answer.
+A signal, new prompt or developer typing clears the item.
+
+Source evidence · [callboard@0c4e016:src/speakers.ts:119](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/speakers.ts#L119) · [callboard@0c4e016:src/speakers.ts:220](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/speakers.ts#L220) · [callboard@0c4e016:src/background.ts:325](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/background.ts#L325) · [callboard@0c4e016:src/agents.ts:69](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/agents.ts#L69) · [callboard@0c4e016:src/agents.ts:440](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/agents.ts#L440) · [callboard@0c4e016:src/engine.ts:1064](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/engine.ts#L1064)
 
 ## Restarts and uncertainty
 

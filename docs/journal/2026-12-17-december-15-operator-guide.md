@@ -1,0 +1,36 @@
+---
+status: open
+opened: 2026-12-17
+updated: 2026-12-17
+---
+
+# Trace held prompts, session stops, hosted checks and publication
+
+## Goal
+
+Help operators decide when to intervene and where to find work that
+has left Attention. Give merge leads a way to check partial reruns and
+developers a way to trace which briefing reached a PR.
+
+## Scope and evidence
+
+The single-PR update on `december-15-operator-guide` covers writer inputs
+W82–W86. The guide links to Callboard at `0c4e016`. In particular,
+`test/e2e-followup.test.ts:221` shows two handoffs but one alert,
+`test/cli-ci.test.ts:83` retains the earlier job’s notice across attempts,
+and `test/cli-publish-briefing.test.ts:190` rules out falling back to an
+older briefing after a failed round.
+
+## Design and outcome
+
+[Attention](../guide/attention.md) follows the answer that holds a prompt
+and distinguishes digest history from unread items. [Waiting](../guide/waiting.md)
+separates a missing workflow signal from a shutdown signal sent to a
+process. The [design notes](../design-m1.md) give the prompt and timing
+rules. [Checks](../guide/checks.md) pairs the merge lead’s decision with
+a workflow example. The guide also connects parking to delegation, docs
+feedback to the writer, and briefing eligibility to publication retries.
+
+## Skills invoked
+
+Technical prose and engineering journal. No software behavior changed.
