@@ -4580,8 +4580,11 @@ turn it on: `callboard pref set --workspace W writer on`.
   `forget`, and `ask` on its own task. Every other task signal (`submit`,
   `pr`, `done`, `derive`, `idea propose`) is refused. It holds no
   delegation: every developer action is refused from its session, even
-  when a delegation names its agent. `writer track`, `untrack`, and
-  `restart` are never delegated. Each signal carries the session it came
+  when a delegation names its agent. Its prompt names each forbidden task
+  command in full, and says in the same rule that `callboard writer close`
+  and `callboard writer task` are its own: Codex's approval review reads
+  the prompt, and rejects a command the rule could cover. `writer track`,
+  `untrack`, and `restart` are never delegated. Each signal carries the session it came
   from: a decision from a session that has since ended decides nothing,
   even for an input a restart gave to the same writer, and a question or a
   note belongs to the input its session was given, from the moment its
