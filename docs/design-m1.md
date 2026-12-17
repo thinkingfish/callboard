@@ -3209,7 +3209,14 @@ empty file, and one over 64 KiB.
   comment in it (a comment left on a withdrawn PR-body question moves to
   the one that replaced it; edits to the old body do not). A comment
   typed while the advisor checks an edited body stays in the dialog when
-  the approval goes.
+  the approval goes. The text boxes are read only while an answer goes.
+  A question's row in the task's timeline carries the answer recorded, so
+  after a lost reply the page counts its own as recorded only when the
+  two match; the recorded one may be an approval the advisor had checked,
+  or an answer from elsewhere. What was not recorded, or cannot be told,
+  stays in the dialog, or, with the dialog closed and the question gone,
+  in an attention pane of its own until the developer has opened it and
+  closed it again.
 - *The conversation afterwards.* Once the dialog submits, the question's
   pane becomes the asker's session pane: the screen mirror and the input
   box, as in the workstreams view, and `a` focuses the input. It keeps

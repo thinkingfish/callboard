@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2026-12-16
-updated: 2026-12-16
+updated: 2026-12-17
 prs: []
 ---
 
@@ -65,10 +65,24 @@ the page's side.
 - **Send stays enabled on a question that is gone.** Callboard decides,
   and its refusal shows.
 
+- **A lost reply is settled by the answer recorded, not by the question's
+  status.** Review round 1: with an approval under the advisor's check, a
+  comment sent and lost was told as sent, and deleted, once the approval
+  answered the question. The timeline row now carries the answer, and the
+  page compares (`recordedMine`). An edited approval that followed one
+  under check stays "cannot tell": the recorded text names the body's
+  file, not its content.
+- **The text boxes are read only while an answer goes** (round 1), and
+  text newer than what was sent is never dropped with it (`writtenSince`):
+  it can still differ after a lost reply, or from another tab.
+- **What is left of a question that is gone has a pane** (`leftPane`),
+  since no item can show it. A moved comment is saved with the new
+  question's body (round 1), so it moves on if that one is replaced too.
+
 ## Outcome
 
-Open: in review. Eight tests in `test/console-page.test.ts` fail on main
-and pass here. The page was also run in headless Chromium through two
+Open: in review. Fourteen tests in `test/console-page.test.ts` fail
+without the changes they cover and pass here. The page was also run in headless Chromium through two
 paths: closed while sending, then the request failed; and replaced while
 open, then `Open Q9`.
 

@@ -170,6 +170,17 @@ test('the board agrees with status and attention: the same stage, next step, ses
   assert.deepEqual(warning.act, { command: null, run: warning.action });
 });
 
+test("an answered question's row carries the answer recorded, which the dialog compares with what it sent; an open one carries none", () => {
+  const row = () => { const r = buildBoard(c).tasks.find((t) => t.id === 'one.1')!.thread.find((x) => x.label === 'Q1')!; return [r.status, r.answer]; };
+  assert.deepEqual(row(), ['open', undefined]);
+  run(db, "UPDATE questions SET status = 'answered', answer = 'per request', answered_via = 'callboard' WHERE id = 1");
+  try {
+    assert.deepEqual(row(), ['answered', 'per request']);
+  } finally {
+    run(db, "UPDATE questions SET status = 'open', answer = NULL, answered_via = NULL WHERE id = 1");
+  }
+});
+
 test('each attention item maps to a console command or to the shell command it needs', () => {
   const item = (kind: string, key: string): AttentionItem => ({ key, kind, initiative: 'I', task: 'x.1', text: '', action: `do ${kind}`, at: null });
   assert.deepEqual(consoleAct(item('decision', 'decision:Q7')), { command: 'answer Q7 ', run: null });
