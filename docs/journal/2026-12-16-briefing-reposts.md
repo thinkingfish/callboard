@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-16
 updated: 2026-12-17
+prs: [147]
+beta_skills: [pr-guide]
 ---
 
 # Post one briefing per PR-body approval, not one per converged round
@@ -64,11 +66,20 @@ Alternatives not taken:
 
 ## Outcome
 
-Open: in review. Tests in `test/cli-publish-briefing.test.ts` (two
+Shipped: the branch `briefing-reposts` merges it, in PR #147. The review
+converged at round 3 (e8e4317), after one finding in round 1 (the approval
+sent by the advisor's check). The full check (`callboard check --task
+callboard.166`: 86 unit, 31 CLI, and 40 end-to-end files) passed on a clean
+tree of e8e4317.
+
+Tests in `test/cli-publish-briefing.test.ts` (two
 catch-ups add no comment; a failed post is not replaced; a newer body posts
 only on its approval) and `test/digest.test.ts` (the link) each failed on
 8fc4cb6 and pass with the change. The test of a catch-up during the
 advisor's check failed on 5022273, the first revision, and passes now.
+
+Not verified: the tests use a fake `gh` and a seeded advisor session. No
+catch-up after a real PR opened has run under the new rule yet.
 
 ## Deferred or Reopen Items
 
@@ -77,9 +88,18 @@ advisor's check failed on 5022273, the first revision, and passes now.
   where a later round's was before. Reopen if it happens in practice.
 - The three comments on PR #140 stay as they are.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "open with the concrete change": the before state was
+  one real PR with its three comments, which states the problem in two
+  sentences. The developer approved the body unchanged.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` — the cause, before the fix.
 - `superpowers:test-driven-development` — the five tests, each seen failing first.
 - `superpowers:receiving-code-review` — review round 1's finding, checked before the fix.
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the PR body.
