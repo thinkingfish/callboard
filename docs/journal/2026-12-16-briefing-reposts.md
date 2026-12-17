@@ -81,6 +81,17 @@ advisor's check failed on 5022273, the first revision, and passes now.
 Not verified: the tests use a fake `gh` and a seeded advisor session. No
 catch-up after a real PR opened has run under the new rule yet.
 
+**A flaky test, fixed in the same PR.** Round 5's full check failed once in
+`test/e2e-agy.test.ts` (`'working' !== 'idle'`), a test this change does not
+touch otherwise. A briefing's `done_at` needs only the session's Stop hook;
+the participant's state also reads the screen, where "working" wins. The
+fake agent redraws after its Stop hook returns, so a pass between the two
+sets `done_at` and still reads `working`. The test now waits for both. Its
+last wait had the same cause behind it: the memory-maker ends on a pass that
+finds it idle, and that wait ran no passes. With the redraw delayed by 4
+seconds the test failed each time before, first at the one and then at the
+other, and passes with both fixed. The delay was for the diagnosis only.
+
 ## Deferred or Reopen Items
 
 - If the branch is rebased after the approval and before the PR opens, the
