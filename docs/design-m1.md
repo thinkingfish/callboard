@@ -2792,15 +2792,26 @@ prompts are not quoted: they are put back to pending, so delivery's own
 rules send each to the new session once it is idle, and cancel one the
 work has moved past (a review request for a revision since replaced).
 
-When you return, follow the briefing's last paragraph. If your predecessor
-left a handoff note, read it and check what it names first. Otherwise,
-inspect the worktree with `git status` and `git log` and read the review
-thread.
+The briefing's last paragraph says what to check first and whether to wait.
+For a reviewer, it takes the place of "Reply only with the word ready."
 
-- If Callboard owes you a prompt from the previous session or one is already
-  waiting, end your turn. Callboard can deliver each prompt that still
-  applies once you're idle.
-- If no prompt is due, continue your predecessor's work in this turn.
+**If you are the resumed participant**, read the handoff note and check
+what it names first. If your predecessor left no note, run
+`git status` and `git log`, and read the review thread.
+
+- If the paragraph says "Then stop and wait", end your turn. At least one
+  prompt is due, either one your predecessor left unfinished or one waiting
+  for your role. Callboard sends each prompt that still applies once you are
+  idle.
+- If it says "then go on where it left off", no prompt is due. Continue your
+  predecessor's work in the same turn.
+
+**If you are the developer watching the session**, find the same paragraph in
+the session's briefing. After "Then stop and wait", expect the session to end
+its turn after the check so it can receive any prompt that still applies.
+If you type into it meanwhile, delivery waits until you release it.
+After "then go on where it left off", expect it to
+continue at once, without a prompt.
 
 A launch that fails to start leaves the prompts pending and the note unused.
 The next launch of the role, by `retry` or
@@ -2919,9 +2930,10 @@ test checks that it does not.
 
 **Modes and levels.** Click a tab or use the command on it to open a view
 (`:1 workstreams`, `:2 attention`, `:3 agents`, `:4 repositories`,
-`:5 ideas`, `:6 delegated`, `:7 console health`). In normal navigation,
-`Tab` opens the next view and `Shift+Tab` the previous one. Both wrap
-around. From Agents, press `Shift+Tab` to return to Attention.
+`:5 ideas`, `:6 delegated`, `:7 console health`).
+In Normal mode, which the status line shows as `NORMAL`, `Tab` opens the
+next view and `Shift+Tab` the previous one. Both wrap around. From Agents,
+press `Shift+Tab` to return to Attention.
 
 The order lives in one list, `CONSOLE_VIEWS` in
 `src/core/views.ts`: the server puts it into the page, which builds its

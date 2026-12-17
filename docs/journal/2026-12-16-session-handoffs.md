@@ -22,13 +22,18 @@ instructions beside the controls and the resume briefing.
   conversation wait for the new hold. Board updates check that hold,
   the question, focus and drafts (`callboard@8fc4cb6:src/console.html:3263`,
   `callboard@8fc4cb6:src/console.html:4759`,
-  `callboard@8fc4cb6:src/console.html:5714`).
+  `callboard@8fc4cb6:src/console.html:5714`). Any session hold blocks
+  automatic closure (`callboard@8fc4cb6:test/console-page.test.ts:1305`).
+  Switching views or changing stages can remove the pane while the
+  hold remains. Attention's `[typed]` action still offers release
+  (`callboard@8fc4cb6:src/console.html:4800`, `callboard@8fc4cb6:src/board.ts:741`).
+  Codex reports a message at turn end (`callboard@8fc4cb6:src/speakers.ts:40`).
 - In `docs/design-m1.md`, separate the first check from the decision to
   end the turn. The note selects the check. Unfinished and waiting prompts
   determine whether to wait (`callboard@8fc4cb6:src/core/prompts.ts:859`).
   Demo 6 illustrates both endings with a note
   (`callboard@8fc4cb6:docs/demo-m1.md:545`).
-- Both references give the normal navigation keys. Agents follows
+- Both references give the Normal mode keys. Agents follows
   Attention (`callboard@8fc4cb6:src/core/views.ts:6`). The keyboard
   handler maps Shift+Tab to a backward step with wraparound
   (`callboard@8fc4cb6:src/console.html:5412`,
@@ -50,3 +55,4 @@ instructions beside the controls and the resume briefing.
 - `technical-prose` — separate each reader's decisions.
 - `sharable-artifact` (beta) — check the revised HTML in both themes.
 - `engineering-journal` — record the evidence for the two references.
+- `review-exchange` — answer the editor’s findings.
