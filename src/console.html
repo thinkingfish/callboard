@@ -1134,8 +1134,13 @@ function keptRow(i) {
 }
 
 /** What did not go, whose question is gone and whose text no other question has taken over: each has a pane (leftPane). */
-const leftBehind = () => Object.values(NOT_SENT).filter(({ d }) => commentIn(loadDraft(d.qn.id)) && !onBoard(d) &&
-  !B.attention.some((i) => i.question && (draftFor(i.question, i.task) || {}).from === d.qn.id));
+const leftBehind = () => Object.values(NOT_SENT).filter(({ d }) => !onBoard(d) && (bodyLeft(d) ||
+  (commentIn(loadDraft(d.qn.id)) && !B.attention.some((i) => i.question && (draftFor(i.question, i.task) || {}).from === d.qn.id))));
+/** The PR body as you edited it, in a question's draft, or null. No other question takes it over. */
+function bodyLeft(d) {
+  const k = loadDraft(d.qn.id);
+  return d.doc && k && typeof k.body === 'string' && k.body !== d.doc.text ? k.body : null;
+}
 
 /** What you wrote to a question that is gone, and that was not recorded: a opens its dialog, to copy it; closing that puts the pane away. */
 function leftPane({ d, why }) {
@@ -1144,12 +1149,14 @@ function leftPane({ d, why }) {
     body: () => [
       h('div', { class: 'v' }, `Your ${why} Q${d.qn.id} is no longer open, so it cannot be sent there.`),
       h('div', { class: 'v you' }, commentIn(loadDraft(d.qn.id))),
+      bodyLeft(d) ? h('div', { class: 'detail' }, 'It holds the body as you edited it.') : '',
       sep(),
       row('act', 'a → open it, to copy what you still need; closing it puts this pane away', 'fx'),
     ],
     act: () => {
       d.after = `Your ${why} Copy what you still need before you close this.`;
       d.comment.set(commentIn(loadDraft(d.qn.id)));
+      if (bodyLeft(d)) d.body.set(bodyLeft(d));
       showDialog(d);
       d.sync();
       questionGone(d);
@@ -3861,7 +3868,7 @@ const onBoard = (d) => !B || !!B.error || B.attention.some((i) => i.key === d.it
 function writtenSince(d) {
   const k = loadDraft(d.qn.id);
   if (!k) return false;
-  return (!!commentIn(k) && commentIn(k) !== d.sent.text) || (!!d.doc && typeof k.body === 'string' && k.body !== d.sent.body && k.body !== d.doc.text);
+  return (!!commentIn(k) && commentIn(k) !== d.sent.text) || (!!bodyLeft(d) && bodyLeft(d) !== d.sent.body);
 }
 
 /**

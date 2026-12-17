@@ -81,7 +81,7 @@ the page's side.
 
 ## Outcome
 
-Open: in review. Fourteen tests in `test/console-page.test.ts` fail
+Open: in review. Fifteen tests in `test/console-page.test.ts` fail
 without the changes they cover and pass here. The page was also run in headless Chromium through two
 paths: closed while sending, then the request failed; and replaced while
 open, then `Open Q9`.

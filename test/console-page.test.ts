@@ -4343,6 +4343,25 @@ test('text that changed in the draft while an answer went is kept when the answe
   assert.match(p.panes().find((e) => e.dataset['key'] === 'left:Q7')!.text, /Your comment went, as you sent it\. What you wrote since was not recorded.*A new thought\./);
 });
 
+test('a body you edited, lost after Esc with its question gone, stays in a pane too', async () => {
+  const srv = handConsole();
+  const p = withQuestions({ realActions: true, fetch: srv.fetch });
+  p.run("key('a');");
+  const edited = `${DOC}More.\n`;
+  type(areas(p)[0]!, edited);
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  keydown(p, 'Escape', dialog(p).children[0]!);
+  srv.actions[0]!.fail(new Error('Failed to fetch'));
+  await settle();
+  apply(p, REASKED);
+  assert.equal(p.run('S.msg'), 'Q7: your approval was not recorded: Q7 was withdrawn. What you wrote is kept in a pane here.');
+  assert.match(p.panes().find((e) => e.dataset['key'] === 'left:Q7')!.text, /Your approval was not recorded: Q7 was withdrawn\..*It holds the body as you edited it\./);
+  p.run("S.focus = panesNow().findIndex((x) => x.key === 'left:Q7'); key('a');");
+  assert.equal(areas(p)[0]!.value, edited);
+  assert.match(dialog(p).text, /Copy what you still need before you close this\./);
+});
+
 test('a comment moved to a PR body asked again moves on when that one is replaced too, across a reload', () => {
   const store = memoryStore();
   const { p } = commenting({ storage: store });
