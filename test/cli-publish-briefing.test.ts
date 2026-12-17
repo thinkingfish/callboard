@@ -10,6 +10,7 @@
 // minutes, and 2 hours, then held until callboard pr retry.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { advance, basicInitiative, clockNow, fakeGh, rows, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
@@ -269,4 +270,37 @@ test('a newer body asked for after a catch-up says its approval posts the latest
   e.cb('answer', `Q${again.id}`, '--approve');
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->', later]);
+});
+
+test("an approval the advisor's clean check sends later posts no briefing that came while it checked", async (t) => {
+  const e = setup(t);
+  const { gh, qn, s, task } = await briefed(e);
+  await approve(e, qn);
+  await e.tickUntil('the briefing posted', () => gh.comments(7).length === 1);
+  // A newer body, which the developer edits and approves while B1 is the latest briefing: the advisor checks it first.
+  const again = s.askPrBody();
+  assert.doesNotMatch(e.cb('attention'), /Approving it also posts/, 'the approval announces no comment');
+  const body = join(e.dir, 'body.md');
+  writeFileSync(body, '## Summary\n\nThe change, in my words.\n');
+  e.cb('pref', 'set', 'advisor', 'on');
+  assert.match(e.cb('answer', `Q${again.id}`, '--approve', '--body', body), /the advisor checks your body before it goes to the author \(K1\)/);
+  e.cb('pref', 'set', 'advisor', 'off');
+  // A catch-up converges and is briefed while the check runs.
+  await catchUp(e, s, gh, 1);
+  assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'nothing more while the check runs');
+  // The check is given to an advisor session, which finds nothing, so the approval goes by itself.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  const at = new Date(clockNow(e)).toISOString();
+  db.prepare("INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', ?)").run(at);
+  db.prepare("INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-acme', 'advisor-acme', ?, 'advisor', '', '', ?)").run(e.home, at);
+  db.prepare("INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme.advisor', 'advisor-acme', 'advisor', 'fake', ?, 'fake-advisor', 'planned')").run(e.home);
+  db.prepare("UPDATE advisor_checks SET status = 'waiting', advisor = 'advisor-acme.advisor' WHERE id = 1").run();
+  db.close();
+  const sent = e.cbRaw({ CALLBOARD_PARTICIPANT: 'advisor-acme.advisor' }, 'advisor', 'checked', 'K1', '--none');
+  assert.equal(sent.status, 0, sent.out);
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM advisor_checks WHERE id = 1 AND status = 'clean' AND decision = 'sent'").length, 1, 'the check found nothing and sent the approval');
+  assert.equal(rows(e, 'SELECT 1 FROM questions WHERE id = ? AND approved_doc IS NOT NULL', again.id).length, 1, 'the approval went');
+  assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'the catch-up, which no approval announced, stays here');
+  assert.match(e.cb('briefing', 'show', task).split('\n')[0]!, /kept here: it came after you approved the PR body/);
 });

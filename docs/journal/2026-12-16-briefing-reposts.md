@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2026-12-16
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # Post one briefing per PR-body approval, not one per converged round
@@ -39,6 +39,12 @@ before the change follow the rule too.
 
 - A briefing created after the approval stays in Callboard, and `briefing
   show` and `status` say so.
+- An edited body's approval goes only once the advisor's check of it finds
+  nothing, so `answered_at` can be later than the developer's approval. The
+  time used is then the check's `advisor_checks.requested_at`. With
+  `answered_at`, a catch-up that converged while the check ran was posted
+  though no approval had announced it (review round 1). An approval given
+  directly, or despite a check (`--anyway`), keeps `answered_at`.
 - If the approved briefing's post fails, a later round does not take its
   place: the retries still post the approved one.
 - When the author asks for approval of a newer body, the question says that
@@ -61,7 +67,8 @@ Alternatives not taken:
 Open: in review. Tests in `test/cli-publish-briefing.test.ts` (two
 catch-ups add no comment; a failed post is not replaced; a newer body posts
 only on its approval) and `test/digest.test.ts` (the link) each failed on
-8fc4cb6 and pass with the change.
+8fc4cb6 and pass with the change. The test of a catch-up during the
+advisor's check failed on 5022273, the first revision, and passes now.
 
 ## Deferred or Reopen Items
 
@@ -73,5 +80,6 @@ only on its approval) and `test/digest.test.ts` (the link) each failed on
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` — the cause, before the fix.
-- `superpowers:test-driven-development` — the four tests, each seen failing first.
+- `superpowers:test-driven-development` — the five tests, each seen failing first.
+- `superpowers:receiving-code-review` — review round 1's finding, checked before the fix.
 - `engineering-journal` — this entry.

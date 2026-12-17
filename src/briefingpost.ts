@@ -38,8 +38,12 @@ export const POST_BACKOFF_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
  */
 export function keptHere(db: DB, b: BriefingRow, approving = false): string | null {
   if (b.audience !== 'pr') return 'it was written for you alone, before Callboard posted briefings on PRs';
+  // When the developer approved each body: for an edited one whose approval the advisor's clean check sent, when they
+  // asked for that check, not when it went (answered_at). What came while the check ran was never shown to them.
   const { first, last } = one<{ first: string | null; last: string | null }>(db,
-    "SELECT MIN(answered_at) AS first, MAX(answered_at) AS last FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", b.task_id)!;
+    `SELECT MIN(at) AS first, MAX(at) AS last FROM (
+       SELECT COALESCE((SELECT MAX(k.requested_at) FROM advisor_checks k WHERE k.question_id = x.id AND k.decision = 'sent'), x.answered_at) AS at
+       FROM questions x WHERE x.task_id = ? AND x.kind = 'pr-body' AND x.approved_doc IS NOT NULL)`, b.task_id)!;
   // Only the briefing the latest approval announced and showed is posted: the task's latest at that time, or now while none is approved.
   const asOf = approving ? null : last;
   if (asOf && b.created_at > asOf) return 'it came after you approved the PR body, and only the briefing that approval showed is posted';
