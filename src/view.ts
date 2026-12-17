@@ -30,7 +30,7 @@ import { bodyDrift, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
-import { type Delegated, delegatedSummary, delegatesOf, isHeld, isYours, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
+import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, latestBriefing, overdueWork } from './advisor.ts';
 import { keptHere } from './briefingpost.ts';
 import { writerItems } from './writer.ts';
@@ -153,7 +153,7 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const state = bg ? `${part.state} · ${backgroundText(bg)}` : part.state;
   const seen = part.status === 'external' ? 'external session' : `${part.status}/${state}, seen ${ago(part.last_seen_at)}`;
   const held = typedHold(db, part);
-  const typed = held ? ` · ${holdWords(db, held, part)}, held until: callboard release ${part.id}` : '';
+  const typed = held ? ` · ${holdWords(db, held, part)}, held until: ${releaseCommand(db, part)}` : '';
   const w = waitOf(db, part.id);
   const task = w ? q.task(db, part.task_id) : undefined;
   const waiting = !w ? ''
@@ -691,7 +691,8 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
 
 /**
  * Whose typing holds a session, in words: "claude-lead's message M3 (callboard
- * say) at <time>", or "typed into at <time> (<event>)".
+ * say) at <time>", or "typed into at <time> (<event>)", with "by
+ * claude-lead" when the delegate announced it (callboard typing).
  */
 export function holdWords(db: DB, held: { at: string; event: string }, part: ParticipantRow): string {
   if (held.event === 'said') {
@@ -699,7 +700,8 @@ export function holdWords(db: DB, held: { at: string; event: string }, part: Par
     const s = m ? one<{ agent: string }>(db, 'SELECT agent FROM says WHERE id = ?', Number(m[1])) : undefined;
     if (s) return `${s.agent} said message M${m![1]} into it with callboard say at ${held.at}`;
   }
-  return `typed into at ${held.at} (${held.event})`;
+  const by = holdCausedBy(db, part);
+  return `typed into at ${held.at} (${held.event})${by ? ` by ${by}` : ''}`;
 }
 
 /**

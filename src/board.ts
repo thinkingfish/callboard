@@ -23,7 +23,7 @@ import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
-import { delegatedSummary, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
+import { delegatedSummary, holdCausedBy, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { type StandingPane, questionFiles, standingPanes } from './standing.ts';
 import { handoffCommand } from './core/standing.ts';
 import { nowIso, nowMs } from './clock.ts';
@@ -101,6 +101,8 @@ export interface SessionView {
   /** Whether the developer can type into it from the console: a running session Callboard launched. */
   canType: boolean;
   typed: { at: string; event: string } | null;
+  /** The delegate whose typing caused that hold; null when it is the developer's, or there is none. */
+  typedBy: string | null;
   /** The console command that releases a typed hold, when one is in force. */
   release: string | null;
 }
@@ -552,6 +554,7 @@ function sessionView(c: Ctx, part: ParticipantRow, p: Prediction | null, questio
     external,
     canType: !external && !!part.adapter_ref && part.status === 'running',
     typed: held,
+    typedBy: held ? holdCausedBy(c.db, part) : null,
     release: held ? `release ${part.id}` : null,
   };
 }

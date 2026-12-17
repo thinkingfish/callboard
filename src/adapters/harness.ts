@@ -1,7 +1,7 @@
 // How each harness is launched under a profile and how Callboard confirms,
 // from evidence the harness itself produced, which session and profile it is.
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { LaunchCommand, Pace } from './types.ts';
@@ -557,9 +557,108 @@ export interface ThreadMessage extends Judgement {
 export function judgeThread(messages: string[]): ThreadMessage[] {
   let chain = '';
   return messages.map((m) => {
-    chain = createHash('sha256').update(chain).update('\0').update(m).digest('hex').slice(0, 16);
+    chain = chained(chain, m);
     return { ...judgeOne(m), chain };
   });
+}
+
+/** The chain hash of a message after those that chain stands for. */
+function chained(chain: string, message: string): string {
+  return createHash('sha256').update(chain).update('\0').update(message).digest('hex').slice(0, 16);
+}
+
+/**
+ * When a Codex session took each message its notify reported, by the
+ * timestamps of its rollout's user messages (response_item lines). The
+ * notify comes only when the turn ends, which can be long after. A message
+ * is found by its chain hash, so no text is needed to name it, and the user
+ * messages Codex adds itself (the project's instructions) match none. The
+ * search runs back from the latest line up to `at`, the report's time: the
+ * last message reported is the last one taken, while an earlier one with the
+ * same text may be gone from a thread Codex compacted. Null for a message
+ * the rollout does not show. Checked with Codex 0.172, 0.173,
+ * and 0.177.4.
+ */
+export function takenAt(rollout: string, messages: ThreadMessage[], at: number): (string | null)[] {
+  const taken: { at: string; text: string }[] = [];
+  for (const l of logLines(rollout, '"role":"user"')) {
+    const d = l as { type?: unknown; timestamp?: unknown; payload?: { type?: unknown; role?: unknown; content?: unknown } };
+    if (d.type !== 'response_item' || d.payload?.type !== 'message' || d.payload.role !== 'user' || !Array.isArray(d.payload.content) || typeof d.timestamp !== 'string' || !(Date.parse(d.timestamp) <= at)) continue;
+    const text = (d.payload.content as { type?: unknown; text?: unknown }[]).filter((x) => x.type === 'input_text').map((x) => String(x.text)).join('\n');
+    taken.push({ at: d.timestamp, text });
+  }
+  const out: (string | null)[] = messages.map(() => null);
+  let end = messages.length;
+  for (const t of taken.reverse()) {
+    // Past a message the rollout shows otherwise than notify reported it, the ones before it still match.
+    const i = messages.findLastIndex((m, k) => k < end && chained(messages[k - 1]?.chain ?? '', t.text) === m.chain);
+    if (i < 0) continue;
+    out[i] = t.at;
+    end = i;
+  }
+  return out;
+}
+
+/** The parsed lines of a transcript or rollout that contain `having`; none when it cannot be read. */
+function* logLines(path: string, having: string): Generator<unknown> {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return;
+  }
+  for (const line of text.split('\n')) {
+    if (!line.includes(having)) continue;
+    try {
+      yield JSON.parse(line);
+    } catch {
+      /* a line still being written */
+    }
+  }
+}
+
+/** How long after a prompt left Claude Code's queue its prompt hook may run (observed: under 2 s). */
+const LEFT_QUEUE_MS = 10_000;
+
+/**
+ * When the text of a prompt Claude Code reports now was typed, if it waited
+ * in the session's queue: Claude Code queues what is typed while a turn
+ * runs, and runs the prompt hook only when the session takes it. The
+ * transcript's queue-operation lines say when each text was queued, and when
+ * one left the queue (dequeue as a turn ends, just before the hook; remove
+ * in mid-turn, just after it). Several queued texts can be taken as one
+ * prompt, a line break between them: each typed one's time, in order. Empty
+ * for a prompt that did not wait. A text that just left the queue may have
+ * been reported already: ingest takes each time once. Checked with Claude Code 2.1.332 to
+ * 2.1.351.
+ */
+export function queuedAt(transcript: string, prompt: string, at: number): string[] {
+  const queue: { at: string; text: string; left: number | null }[] = [];
+  for (const l of logLines(transcript, '"queue-operation"')) {
+    const d = l as { type?: unknown; operation?: unknown; timestamp?: unknown; content?: unknown };
+    if (d.type !== 'queue-operation' || typeof d.timestamp !== 'string') continue;
+    if (d.operation === 'enqueue') {
+      if (typeof d.content === 'string') queue.push({ at: d.timestamp, text: d.content.trim(), left: null });
+      continue;
+    }
+    const left = Date.parse(d.timestamp);
+    // An operation not known here may have emptied the queue: a text taken for waiting would date a later prompt like it.
+    if (d.operation !== 'dequeue' && d.operation !== 'remove') for (const e of queue) e.left ??= left;
+    const x = queue.find((e) => e.left === null && (typeof d.content !== 'string' || e.text === d.content.trim()));
+    if (x) x.left = left;
+  }
+  const waiting = queue.filter((e) => e.left === null || e.left >= at - LEFT_QUEUE_MS);
+  for (let from = 0; from < waiting.length; from++) {
+    const times: string[] = [];
+    let rest = prompt.trim();
+    for (const e of waiting.slice(from)) {
+      if (rest !== e.text && !rest.startsWith(`${e.text}\n`)) break;
+      if (judgeOne(e.text).typed) times.push(e.at);
+      rest = rest.slice(e.text.length).trimStart();
+      if (rest === '') return times;
+    }
+  }
+  return [];
 }
 
 /** How far into a Codex thread Callboard has judged: the messages judged, and the chain hash of the last. */

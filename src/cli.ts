@@ -20,7 +20,7 @@ import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
-import { judgePrompts, judgeThread, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
+import { judgePrompts, judgeThread, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
@@ -61,7 +61,7 @@ import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, 
 import { parseTrack, skillOfTool } from './core/docs.ts';
 import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, parseUntil, UNTIL_USAGE, checkDelegated, claimTyping, delegationsText,
-  isDelegationKind, logDelegated, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
+  isDelegationKind, logDelegated, releaseOwn, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
 } from './delegate.ts';
 import {
   type Self, QUESTION_FILES, addStanding, addWorknote, changeStanding, changeWorknote, delegateWorkspace, delegateWorkspaces, doneWorknote, endStanding,
@@ -477,7 +477,8 @@ Delegation (the developer's; delegates act with --as <agent>)
                                         session is held until callboard release <participant> --as <agent>
                                         (own-holds). The session answers in its chat
   typing <participant> --as <agent>     a delegate is about to type into a session by hand; the hold it
-                                        causes is the delegate's to release (own-holds). Prefer say
+                                        causes is the delegate's to release (own-holds), as soon as
+                                        it is done typing. Prefer say
 
 A delegate's own record, per workspace (from a delegate: --as <agent>, or its launched session)
   instruction add --kind grant|rule|preference|setup --topic "<a line>" "<text>" [--because "<words>"]
@@ -968,6 +969,7 @@ function hookCommand(argv: string[]): void {
       session = payload['session_id'];
       if (payload['prompt'] != null) prompts = [String(payload['prompt'])];
     }
+    const judged = judgePrompts(prompts);
     writeSpool('hook', {
       harness,
       launch: a.values['launch'] ?? process.env['CALLBOARD_LAUNCH'] ?? null,
@@ -983,7 +985,9 @@ function hookCommand(argv: string[]): void {
       // Judged per prompt: a Codex turn can carry a Callboard prompt and a
       // typed one together, and Claude Code submits its own notifications.
       // Only nonces and flags leave the hook, never the text.
-      ...judgePrompts(prompts),
+      ...judged,
+      // Claude Code runs this hook when the session takes a prompt, which can be long after it was typed.
+      ...(harness === 'claude' && judged.typed && typeof transcript === 'string' ? { typed_times: queuedAt(transcript, prompts[0] ?? '', nowMs()) } : {}),
       // Codex reports every message of the thread so far: each one judged,
       // with a chained hash, so ingest judges only those it has not seen.
       ...(harness === 'codex' ? { messages: judgeThread(prompts) } : {}),
@@ -3731,8 +3735,17 @@ export function main(argv: string[], given: CliIo = {}): void {
       const p = q.participant(db, rest[0] ?? '');
       if (!p) die(`usage: release <participant>; no participant ${rest[0] ?? ''}`);
       const before = p.released_at;
-      const was = releaseHold(db, p, byWhom(acting));
-      if (acting) logDelegated(db, acting, `release of ${p.id}`, p.task_id, p.id);
+      const by = acting as Acting | null;
+      if (by) {
+        const r = releaseOwn(db, p.id, by);
+        if ('refuse' in r) die(r.refuse);
+        logDelegated(db, by, `release of ${p.id}`, p.task_id, p.id);
+        say('was' in r
+          ? `${p.id} released (typed into at ${clock(r.was.at)}); the next pass may deliver to it, subject to the usual checks`
+          : `${p.id} released; the next pass will not hold it for what you typed after announcing it at ${clock(r.announced)}, though the session reports it later. Before you type into it again, announce it again: callboard typing ${p.id} --as ${by.agent}`);
+        return;
+      }
+      const was = releaseHold(db, p);
       say(was
         ? `${p.id} released (typed into at ${clock(was.at)}); the next pass may deliver to it, subject to the usual checks`
         : before
