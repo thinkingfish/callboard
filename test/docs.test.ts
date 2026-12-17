@@ -15,7 +15,7 @@ import { briefing, convergedPrompt } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 import { openDb, setSetting, type DB } from '../src/db.ts';
 import { BUILTIN_TEMPLATES, describeTemplate, getTemplate, roleLabel, saveTemplate } from '../src/launch.ts';
-import { checkTextOnly, decideDocs, decisionOf, docsBlocks, hasTypescript, lastChecked, openChecks, recordChecked } from '../src/docs.ts';
+import { checkScope, checkTextOnly, decideDocs, decisionOf, docsBlocks, docsShow, hasTypescript, lastChecked, openChecks, recordChecked } from '../src/docs.ts';
 import { q, run } from '../src/store.ts';
 import { tempDir } from './helpers.ts';
 
@@ -383,6 +383,20 @@ test('deleting the last source file does not switch the check off', (t) => {
   const r = checkTextOnly(w.db, task, w.git('rev-parse', 'HEAD'));
   assert.equal(r.ok, 0);
   assert.match(r.detail, /src\/a\.ts: a deleted source file that had code in it/);
+});
+
+test('a changed tracked worktree is named by the role label its session pane shows: the docs editor, not the reviewer', (t) => {
+  const w = world(t);
+  const task = q.task(w.db, 'd.1')!;
+  const path = join(dirname(w.repo), 'tracked');
+  w.git('worktree', 'add', '-q', '--detach', path, 'main');
+  run(w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name) VALUES ('d.1.reviewer', 'd.1', 'reviewer', 'claude', '', 'claude-reviewer')");
+  run(w.db, 'INSERT INTO tracked (task_id, repo, pinned) VALUES (?, ?, ?)', 'd.1', w.repo, w.git('rev-parse', 'main'));
+  run(w.db, 'INSERT INTO tracked_worktrees (participant_id, repo, path, rev, created) VALUES (?, ?, ?, ?, 1)', 'd.1.reviewer', w.repo, path, w.git('rev-parse', 'main'));
+  writeFileSync(join(path, 'NOTES.md'), 'scratch\n');
+  // The [docs-scope] item prints this detail as it is.
+  assert.equal(checkScope(w.db, task, 'S1')?.detail, `target worktree of the editor at ${path}: 1 changed or untracked path: NOTES.md`);
+  assert.ok(docsShow(w.db, task, true).includes(`      editor: ${path}`), 'docs show lists the worktree under the same name');
 });
 
 test('a docs task that tracks nothing records its convergence, so the developer can record a read', (t) => {
