@@ -3261,9 +3261,10 @@ empty file, and one over 64 KiB.
   time); waiting for the tick lock, naming its holder; running. Cancel
   then cancels it: the console drops a queued action, stops a running
   command, and refuses an id it has not received yet if it comes later.
-  The console stops a command that has run 5 minutes. The dialog can close
-  when the console confirms success. If the reply is lost, the board
-  must show the exact answer sent before the page can confirm success
+  The console stops a command that has run 5 minutes. The dialog closes
+  when the console confirms success, unless you wrote more after sending.
+  If the reply is lost, the board must show the exact answer sent before
+  the page can confirm success
   from the timeline alone. The dialog stays open for text still to copy
   or an uncertain match. A failure or timeout explains how to try again.
 - *Nothing written is lost without a word.* A send goes to the console

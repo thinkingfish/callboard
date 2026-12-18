@@ -34,8 +34,12 @@ show why the operator needs the rollout to diagnose a denial.
 
 ## Outcome
 
-The guide and both design references are ready for editor review.
-Reader trials and the merge decision remain open.
+The first reader trials exposed ambiguity about who can release early
+and where to compare an answer. The console checks the timeline’s answer
+but displays the question and status in the thread pane
+(`src/board.ts:611`, `src/console.html:868`). The guide now directs
+readers to the task log for the recorded text (`src/cli.ts:4414`).
+Editor review and the merge decision remain open.
 
 ## Skill Feedback
 
@@ -48,6 +52,7 @@ Reader trials and the merge decision remain open.
 
 ## Appendix: Skills Invoked
 
+- `review-exchange` for the response to the editor’s reader trials.
 - `technical-prose` for the operator decisions and contributor guidance.
 - `sharable-artifact` (beta) for the design page.
 - `engineering-journal` for this entry.
