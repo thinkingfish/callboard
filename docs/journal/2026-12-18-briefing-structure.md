@@ -162,9 +162,25 @@ each judgment call the briefing lists under Action Items, or behavior
 change, that the body leaves out. So the checking advisor has the list
 wherever it runs (in a lane it reads the item from a file, not with
 `advisor item`), the `pr-body:Q<n>` item (`src/advisor.ts:2516`) carries
-the latest written briefing's Action Items in its `extra` lines, after the
-author's draft, under "The briefing's Action Items (B<n>):". An old
-briefing carries its "Judgment calls" there instead.
+the Action Items of the briefing the developer saw when they approved, in
+its `extra` lines, after the author's draft, under "The briefing's Action
+Items (B<n>), as you saw it when you approved:". An old briefing carries
+its "Judgment calls" there instead.
+
+**Which briefing** (round 1's finding). Not the latest written one: if B1
+was written and B2 failed, the approval showed no briefing (the dialog
+shows the task's latest briefing, `src/board.ts:693-701`), and a B2 written
+while the check waits was never shown. The item takes an as-of time: the
+`requested_at` of the question's check still waiting, if any, else now.
+At that time, the briefing shown is the task's latest by round
+(`created_at` at or before it, ordered as `latestBriefing`, the same cut
+`keptHere` uses, `src/briefingpost.ts:41-51`), and its section is included
+only if it was written by then (`status = 'written'` and `written_at` at or
+before the as-of time). Otherwise the extra says "The approval showed no
+briefing." Both the lane file (`item-K<n>.md`, written by `itemText` at
+`src/advisor.ts:1104`) and a live `advisor item pr-body:Q<n>` go through
+`itemText`, so both read the same selection. A consult on a `pr-body` item
+with no check waiting reads as of now, which is what the dialog shows now.
 
 ### 5. Depth
 
@@ -246,8 +262,14 @@ Unit (`test/advisor.test.ts`, `test/advisor-depth.test.ts`,
    kinds, the readers rule, the short-depth addendum rule, and says the
    briefing posts whole; a docs case gets the docs help; case.md has a
    Readers section, with the declared readers or the "none declared" line.
-7. `checkPrompt` names Action Items; the `pr-body` item carries the
-   briefing's Action Items (and an old briefing's judgment calls).
+7. `checkPrompt` names Action Items. The `pr-body` item, for a check,
+   carries the Action Items of the briefing shown as of the check's
+   request, with distinct judgment calls in each briefing so the test
+   tells them apart: B1 written, then B2 failed, gives "showed no
+   briefing", not B1's; B1 written, check requested, then B2 written,
+   gives B1's, not B2's; an old briefing gives its judgment calls. The
+   same cases hold for the lane file (`item-K<n>.md`) and the live
+   `advisor item pr-body:Q<n>`.
 8. `shownText` at `short` replaces the addendum's body with the pointer;
    at `normal` and `deep`, and for an old briefing, the text is unchanged.
    `showBriefing` at short leaves it out, and with `full` keeps it.
@@ -300,6 +322,10 @@ consider ready.
 ## Evidence
 
 Nothing yet beyond the reading of the code cited above at `d4ab2fe`.
+
+Plan review round 1 (codex-reviewer, at `aeb48b2`): one finding, that the
+check's Action Items must come from the briefing shown at approval, not
+the latest written; section 4 and test 7 now say so.
 
 ## Outcome
 
