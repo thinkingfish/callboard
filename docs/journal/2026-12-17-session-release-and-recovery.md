@@ -39,6 +39,10 @@ and where to compare an answer. The console checks the timeline’s answer
 but displays the question and status in the thread pane
 (`src/board.ts:611`, `src/console.html:868`). The guide now directs
 readers to the task log for the recorded text (`src/cli.ts:4414`).
+Further trials showed that readers needed the link between a new
+approval and a later comment, the editor’s participant ID, and a way
+to locate the writer’s rollout. The guide now gives those steps and the
+harness reference quotes the writer’s rule in full.
 Editor review and the merge decision remain open.
 
 ## Skill Feedback
