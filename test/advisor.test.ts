@@ -57,6 +57,25 @@ test('a line inside a fenced code block is never a heading: it neither ends a se
   assert.deepEqual(missingSections(`${fence(briefing())}`), SECTIONS.map((s) => s.title));
 });
 
+test('a fence opened on a list bullet closes on its indented fence: headings after it still count, and an old briefing still posts without its input for the body', () => {
+  const listFence = '- ```sh\n  npm test\n  ```';
+  // An old briefing with the list in its assurance section: the collaborators section after it is still found, and left out.
+  const old = OLD_CODE.replace('ASSURANCE-OLD', listFence);
+  assert.doesNotMatch(postedText(old), /What collaborators need to know|SUGGESTED-BODY-OPENING/);
+  assert.match(postedText(old), /## Risks and what to watch\nRISKS-OLD/);
+  // A new briefing with the list under Read for yourself: the addendum after it is found, and hidden at short depth.
+  const fresh = briefing({ actions: `**Read for yourself**\n${listFence}\n- AFTER-LIST: read it.` });
+  assert.deepEqual(missingSections(fresh), []);
+  assert.match(sectionText(fresh, 'actions')!, /AFTER-LIST: read it\.$/);
+  assert.doesNotMatch(shownText(fresh, 'short', 'demo.4'), /VALIDATION-NEW/);
+  // Numbered and tilde fences, and a fence in a quote, the same.
+  for (const f of ['1. ~~~\n   # not a heading\n   ~~~', '> ```\n> # not a heading\n> ```', '- - ```\n    # not a heading\n    ```']) {
+    const b = briefing({ actions: `**Read for yourself**\n${f}\n- AFTER: read it.` });
+    assert.deepEqual(missingSections(b), [], f);
+    assert.match(sectionText(b, 'actions')!, /AFTER: read it\.$/, f);
+  }
+});
+
 test('the sections the advisor may ask about are the new ones; an old key still names its section for what was stored', () => {
   assert.deepEqual(SECTIONS.map((s) => s.key), ['tldr', 'why', 'insight', 'audience', 'actions', 'validation']);
   assert.deepEqual(sectionsFor('docs').map((s) => s.title), sectionsFor('code').map((s) => s.title));

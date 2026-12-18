@@ -170,21 +170,27 @@ export const QUESTION_LIMIT = 2000;
 const heading = (line: string) => /^##\s+(.+?)\s*#*\s*$/.exec(line)?.[1] ?? null;
 const norm = (s: string) => s.toLowerCase().replace(/[’']/g, "'").replace(/\s+/g, ' ').trim();
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+/** A fence's opening line: after any indentation, list markers, or quote marks, three or more backticks (with no backtick after them) or tildes. */
+const FENCE_OPEN = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)]|>)[ \t]+)*(?:>[ \t]*)?(`{3,}(?!.*`)|~{3,})/;
+/** A fence's closing line, at any indentation, as a fence in a list item closes, or after quote marks. */
+const FENCE_CLOSE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*$/;
 
 /**
  * Each line's ## heading, or null, and whether it ends a section (a # or ##
  * heading). A line inside a fenced code block is neither: a shell comment
- * there is code, not a heading.
+ * there is code, not a heading. A fence may open on a list item's or a
+ * quote's line, and closes on a line of the same character, at least as
+ * long, at any indentation.
  */
 function outline(lines: readonly string[]): { h: string | null; ends: boolean }[] {
   let open: string | null = null;
   return lines.map((l) => {
-    const f = FENCE.exec(l)?.[1];
     if (open !== null) {
-      if (f && f[0] === open[0] && f.length >= open.length && /^ {0,3}[`~]+\s*$/.test(l)) open = null;
+      const f = FENCE_CLOSE.exec(l)?.[1];
+      if (f && f[0] === open[0] && f.length >= open.length) open = null;
       return { h: null, ends: false };
     }
+    const f = FENCE_OPEN.exec(l)?.[1];
     if (f) {
       open = f;
       return { h: null, ends: false };

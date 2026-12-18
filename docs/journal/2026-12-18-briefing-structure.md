@@ -391,6 +391,17 @@ behavior; …"). Both pass on the revision.
   previous item. Each kind is now an item of the task's (`- Kind:`), its
   items nested under it; the test reads the parsed tree.
 
+### Review round 6
+
+- A fence opened on a list bullet (`- ```sh`) was missed, and its
+  indented closing fence then opened one, hiding every heading after it:
+  an old briefing posted its "What collaborators need to know", and a new
+  one's addendum went missing at submit. `outline` now opens a fence after
+  indentation, list markers, or quote marks, and closes it on a fence line
+  of the same character at any indentation. Tested on the old briefing's
+  posting, on `briefing submit`, and with numbered, nested, tilde, and
+  quoted fences.
+
 ## Outcome
 
 Open: the implementation is under review.

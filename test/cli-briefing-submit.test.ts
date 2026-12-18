@@ -39,5 +39,8 @@ test('briefing submit takes a briefing in the new structure, for a code change a
     const r = submit(body, ...more);
     assert.equal(r.status, 0, `${more.join(' ') || 'no --kind'}: ${r.stderr}`);
   }
+  // A fence opened on a list bullet, closed by its indented fence, hides no heading after it.
+  const listFence = briefing({ actions: '**Read for yourself**\n- ```sh\n  npm test\n  ```\n- Then read it.' });
+  assert.equal(submit(listFence).status, 0, submit(listFence).stderr);
   assert.match(submit(briefing(), '--kind', 'other').stderr, /--kind is code or docs/);
 });
