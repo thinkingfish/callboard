@@ -21,7 +21,7 @@ As developer, run `callboard delegate list` without `--workspace` to see delegat
 Callboard can infer the workspace if the lead holds delegations in only one. If it serves several, follow these rules.
 
 - **Delegate, in a terminal you started yourself.** Include `--workspace orchard` on every Callboard command in your steps, even with a G or F ID. Omitting it lists the workspaces and stops the command. Callboard also refuses an ID from a different workspace.
-- **Developer.** Include `--workspace orchard` on `instruction add --agent orchard-lead` and your `delegate handoff orchard-lead` preview. Omit the flag when changing or ending an instruction by G ID. Never put `--workspace orchard` after `answer Q1`. Callboard saves it as part of your reply. Without the flag, `instruction list` and `worknote list` show records across workspaces.
+- **Developer.** Include `--workspace orchard` on `instruction add --agent orchard-lead` and your `delegate handoff orchard-lead` preview. For your commands that name a G or Q ID, leave off `--workspace`. The ID alone selects the record. `instruction change` and `instruction end` ignore the flag, `answered Q1` rejects it and `answer Q1` saves it as part of your reply. Without the flag, `instruction list` and `worknote list` show records across workspaces.
 
 ## Steps
 
@@ -117,6 +117,8 @@ Callboard can infer the workspace if the lead holds delegations in only one. If 
    | Second recording after the changes | Gone | Gone | Shown until marked done |
 
    Both previews leave the notices for the next recording. Any session recording as `orchard-lead` in `orchard` can consume them. After that recording, no delegate command can retrieve Q1’s answer. Save it with `worknote add` before recording if you’ll need it again. Callboard compares the IDs of answered questions and stopped instructions it reads with those in the last recording for that name and workspace. Changes made after that read appear next time.
+
+   If Q1 shows only “(answered in the terminal)”, Callboard has no reply text for you. Ask again with `callboard ask --as orchard-lead --workspace orchard "Should we queue the Node setup check?"`. Check the new question’s answer with `--peek` before acting.
 
    Check that the brief is still a draft, then close F1 and verify it leaves the open list.
 
