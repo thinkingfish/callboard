@@ -13,6 +13,7 @@ import { run, all } from '../src/store.ts';
 import { setPref } from '../src/prefs.ts';
 import { bodyOf, settleDigests } from '../src/digest.ts';
 import { briefOf, digestMarkdown, flagOf, parseDigestAt, renderDigest, type DigestBody } from '../src/core/digest.ts';
+import { parseMarkdown, type MdBlock, type MdInline } from '../src/core/markdown.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { frozenClock, tempDir, type Cleanup } from './helpers.ts';
@@ -228,7 +229,14 @@ test("what a briefing left for the developer is its Action Items, unless it says
   assert.equal(flagOf('## Why it exists\nWhy.'), null);
 });
 
-test("the digest lists a briefing's Action Items under its task, each kind as a line of its own; a one-line flag stays on the task's line", () => {
+/** A parsed list as plain nested arrays: each item's text, then its nested lists' items. */
+type Tree = (string | Tree)[];
+const words = (c: MdInline[]): string => c.map((x) => ('s' in x ? x.s : 'c' in x ? words(x.c) : '\n')).join('');
+function tree(blocks: MdBlock[]): Tree {
+  return blocks.flatMap((b): Tree => b.t === 'p' ? [words(b.c)] : b.t === 'list' ? [b.items.map(tree)] : []);
+}
+
+test("the digest lists a briefing's Action Items under its task, each kind an item of its own with its items nested under it; a one-line flag stays on the task's line", () => {
   const b: DigestBody = {
     tasks: [
       { id: 'demo.1', title: 'Lanes', outcome: 'converged', merged: true, closed: true, pr: null, docs: null,
@@ -242,14 +250,19 @@ test("the digest lists a briefing's Action Items under its task, each kind as a 
   const at = lines.indexOf('Left for your judgment:');
   assert.deepEqual(lines.slice(at + 1, at + 7), [
     '  demo.1:',
-    '    Review judgment calls:',
-    '    - Three tries. Accept, or overrule.',
-    '    Double-check risks:',
-    '    - Watch retries.',
+    '    - Review judgment calls:',
+    '      - Three tries. Accept, or overrule.',
+    '    - Double-check risks:',
+    '      - Watch retries.',
     '  demo.3: Is three enough?',
   ]);
-  const md = digestMarkdown({ id: 4, client: 'acme', day: '2026-12-15', since: 'a', until: 'b' }, b, {});
-  assert.match(md, /## Left for your judgment\n\n- demo\.1:\n  Review judgment calls:\n  - Three tries\. Accept, or overrule\.\n  Double-check risks:\n  - Watch retries\.\n- demo\.3: Is three enough\?$/);
+  // The console reads the Markdown: each kind is an item of the task's, its items nested under it, not under the kind before.
+  const md = parseMarkdown(digestMarkdown({ id: 4, client: 'acme', day: '2026-12-15', since: 'a', until: 'b' }, b, {}));
+  const h = md.findIndex((x) => x.t === 'h' && words(x.c) === 'Left for your judgment');
+  assert.deepEqual(tree([md[h + 1]!]), [[
+    ['demo.1:', [['Review judgment calls:', [['Three tries. Accept, or overrule.']]], ['Double-check risks:', [['Watch retries.']]]]],
+    ['demo.3: Is three enough?'],
+  ]]);
 });
 
 test('digest.at is a time of day, with a zone or the machine\'s, or off', () => {

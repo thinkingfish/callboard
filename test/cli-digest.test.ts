@@ -69,7 +69,7 @@ test("the day's digest lists the day's merged tasks, each with its PR and its br
   assert.match(shown, /demo\.1 .* merged and closed: PR #7 https:\/\/github\.com\/acme\/demo\/pull\/7/);
   assert.match(shown, /Retries now stop after three tries, and the status line says why\./);
   assert.doesNotMatch(shown, /A second paragraph|Tested\./, 'the briefing in brief: its TL;DR');
-  assert.match(shown, /\n {4}Decide open questions:\n {4}- Should the limit be a preference\? Decide, or leave it for later\./, 'what the briefing left for you: its Action Items');
+  assert.match(shown, /\n {4}- Decide open questions:\n {6}- Should the limit be a preference\? Decide, or leave it for later\./, 'what the briefing left for you: its Action Items, each kind with its items nested under it');
   assert.doesNotMatch(e.cb('attention'), /\[digest\]/, 'read, it leaves attention');
   // The next cut has nothing new: no digest, nothing in attention.
   advance(e, 24 * HOUR);

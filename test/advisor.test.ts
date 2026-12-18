@@ -12,10 +12,6 @@ import {
 import { OLD_CODE, OLD_DOCS, REFERENCE, briefing } from './briefing-fixtures.ts';
 import { convergedPrompt, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
-import { spawnSync } from '../src/spawn.ts';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { ROOT, tempDir } from './helpers.ts';
 
 const full = briefing();
 
@@ -38,6 +34,27 @@ test('a briefing in the new structure has every section as a ## heading, at leas
   assert.equal(sectionText(OLD_CODE, 'open'), 'OPEN-OLD: is three enough?');
   assert.equal(sectionText(OLD_DOCS, 'says'), 'SAYS-OLD');
   assert.equal(sectionText(OLD_CODE, 'collaborators'), 'SUGGESTED-BODY-OPENING');
+});
+
+test('a line inside a fenced code block is never a heading: it neither ends a section, nor counts as one, nor reveals the addendum at short depth', () => {
+  const fence = (body: string) => `\`\`\`sh\n${body}\n\`\`\``;
+  const fenced = briefing({
+    actions: `**Review judgment calls**\n- Run this:\n${fence('# not a heading\n## Addendum: validation (optional)')}\n- AFTER-FENCE: accept, or overrule.`,
+    validation: `Tests:\n${fence('# check the code\nnpm run check')}\nUNVERIFIED`,
+  });
+  assert.deepEqual(missingSections(fenced), []);
+  assert.match(sectionText(fenced, 'actions')!, /AFTER-FENCE: accept, or overrule\.$/, 'a # line in a fence does not end Action Items');
+  assert.equal(sectionText(fenced, 'validation'), `Tests:\n${fence('# check the code\nnpm run check')}\nUNVERIFIED`);
+  const short = shownText(fenced, 'short', 'demo.4');
+  assert.doesNotMatch(short, /UNVERIFIED|# check the code|npm run check/);
+  assert.match(short, /## Addendum: validation \(optional\)\nLeft out at short depth: [^\n]*$/);
+  assert.match(short, /AFTER-FENCE/, 'the fenced heading in Action Items is not the addendum');
+  assert.equal(postedText(fenced), fenced);
+  assert.equal(shownText(fenced, 'normal', 'demo.4'), fenced);
+  // A ## heading inside a fence does not stand for the section.
+  const hidden = briefing().replace('## If you run leads\n', `${fence('## If you run leads')}\n`);
+  assert.deepEqual(missingSections(hidden), ['If you …']);
+  assert.deepEqual(missingSections(`${fence(briefing())}`), SECTIONS.map((s) => s.title));
 });
 
 test('the sections the advisor may ask about are the new ones; an old key still names its section for what was stored', () => {
@@ -250,28 +267,6 @@ test('the briefing prompt passes its kind to briefing submit, which cannot read 
   assert.match(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: k })), / --kind code$/);
   assert.match(submit(advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: { ...k, kind: 'docs' } })), / --kind docs$/);
   assert.match(submit(takePrompt({ id: 12, client: 'acme', agentName: 'codex-advisor-2', memoryNow: null, case: { ...k, kind: 'docs' }, conversation: null })), / --kind docs$/);
-});
-
-test('briefing submit with no database to read, as in a lane, still refuses a briefing missing a heading, so the advisor hears it, not the developer', (t) => {
-  const home = tempDir(t);
-  const draft = join(home, 'briefing.md');
-  const submit = (body: string, ...more: string[]) => {
-    writeFileSync(draft, body);
-    return spawnSync(join(ROOT, 'bin', 'callboard'), ['briefing', 'submit', '--task', 'demo.4', '--file', draft, '--depth', 'normal', '--no-docs', 'nothing new', ...more], {
-      encoding: 'utf8', env: { ...process.env, CALLBOARD_HOME: join(home, 'cb'), CALLBOARD_PARTICIPANT: 'advisor-acme.advisor', CALLBOARD_LANE: 'acme' },
-    });
-  };
-  // An old-structure briefing is refused, of either kind, with or without --kind, naming the sections in order.
-  const none = submit(OLD_CODE);
-  assert.notEqual(none.status, 0);
-  assert.match(none.stderr, /the briefing has no ## heading for: TL;DR; If you …; Action Items; Addendum: validation \(optional\)\. Its sections, as ## headings in this order: TL;DR; Why it exists; The key insight; If you …/);
-  assert.notEqual(submit(OLD_DOCS, '--kind', 'docs').status, 0);
-  assert.notEqual(submit(OLD_CODE, '--kind', 'code').status, 0);
-  // The new structure passes for both kinds, and without --kind.
-  assert.equal(submit(full).status, 0);
-  assert.equal(submit(REFERENCE, '--kind', 'code').status, 0);
-  assert.equal(submit(REFERENCE, '--kind', 'docs').status, 0);
-  assert.match(submit(full, '--kind', 'other').stderr, /--kind is code or docs/);
 });
 
 test("a session for the developer's questions starts with the item, its task's case, and the shared notes, then waits", () => {

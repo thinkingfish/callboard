@@ -119,11 +119,24 @@ function driftFate(d: DigestDrift): string {
   return `${d.status}`;
 }
 
-/** What a briefing left for the developer, under its task: one line on the task's line, or each line of Action Items indented below it, each kind's bold line as "Kind:". */
+/**
+ * What a briefing left for the developer, under its task: one line on the
+ * task's line, or Action Items below it, each kind's bold line an item of
+ * its own ("- Kind:") with that kind's lines nested under it, so the
+ * console's Markdown nests them the same way.
+ */
 function flagLines(task: string, flagged: string): string[] {
-  const lines = flagged.split('\n').map((l) => l.trim()).filter(Boolean);
-  if (lines.length === 1) return [`  ${task}: ${lines[0]}`];
-  return [`  ${task}:`, ...lines.map((l) => `    ${l.replace(/^\*\*(.+?)\*\*:?$/, '$1:')}`)];
+  const lines = flagged.split('\n').filter((l) => l.trim());
+  if (lines.length === 1) return [`  ${task}: ${lines[0]!.trim()}`];
+  let inKind = false;
+  return [`  ${task}:`, ...lines.map((l) => {
+    const kind = /^\s*\*\*(.+?)\*\*:?\s*$/.exec(l)?.[1];
+    if (kind) {
+      inKind = true;
+      return `    - ${kind}:`;
+    }
+    return `    ${inKind ? '  ' : ''}${l.trimEnd()}`;
+  })];
 }
 
 /**

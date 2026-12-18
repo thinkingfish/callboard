@@ -368,6 +368,29 @@ files' fake briefings moved to the new structure, since ingest now
 refuses the old; `e2e-namespace`'s laned check now also asserts that the
 item file carries the shown briefing's Action Items.
 
+Correction (review round 4): `test/advisor.test.ts` failing to load on
+`d4ab2fe` showed nothing about `briefing submit` itself, whose CLI test
+lived in that file. It moved to `test/cli-briefing-submit.test.ts`, which
+imports nothing the old code lacks, as two tests: one input each way. Run
+on `d4ab2fe` (a detached worktree with only that file and
+`test/briefing-fixtures.ts` added), both fail on their assertions: the old
+structure is accepted ("an old code briefing, without --kind"), and the
+new one is refused ("the briefing has no ## heading for: What changed, as
+behavior; …"). Both pass on the revision.
+
+### Review round 4
+
+- A `#` line inside fenced code counted as a heading: a shell comment in
+  the addendum's code block ended the addendum there, so short depth
+  showed the rest of it, and one in Action Items cut that section short.
+  `outline` now skips fenced lines for every heading read
+  (`missingSections`, `sectionText`, `postedText`, `shownText`, and the
+  "for the docs" note).
+- The digest's Action Items gave a kind's line and its items the same
+  indentation, so the console's Markdown put the next kind inside the
+  previous item. Each kind is now an item of the task's (`- Kind:`), its
+  items nested under it; the test reads the parsed tree.
+
 ## Outcome
 
 Open: the implementation is under review.

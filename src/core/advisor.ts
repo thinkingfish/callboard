@@ -170,8 +170,34 @@ export const QUESTION_LIMIT = 2000;
 const heading = (line: string) => /^##\s+(.+?)\s*#*\s*$/.exec(line)?.[1] ?? null;
 const norm = (s: string) => s.toLowerCase().replace(/[’']/g, "'").replace(/\s+/g, ' ').trim();
 
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * Each line's ## heading, or null, and whether it ends a section (a # or ##
+ * heading). A line inside a fenced code block is neither: a shell comment
+ * there is code, not a heading.
+ */
+function outline(lines: readonly string[]): { h: string | null; ends: boolean }[] {
+  let open: string | null = null;
+  return lines.map((l) => {
+    const f = FENCE.exec(l)?.[1];
+    if (open !== null) {
+      if (f && f[0] === open[0] && f.length >= open.length && /^ {0,3}[`~]+\s*$/.test(l)) open = null;
+      return { h: null, ends: false };
+    }
+    if (f) {
+      open = f;
+      return { h: null, ends: false };
+    }
+    return { h: heading(l), ends: /^#{1,2}\s/.test(l) };
+  });
+}
+
+/** A text's ## headings, outside fenced code. */
+const headingList = (text: string) => outline(text.split('\n')).map((o) => o.h).filter((h): h is string => !!h);
+
 function headingsOf(text: string): Set<string> {
-  return new Set(text.split('\n').map(heading).filter((h): h is string => !!h).map(norm));
+  return new Set(headingList(text).map(norm));
 }
 
 const isAudience = (h: string) => /^if you\b/.test(norm(h));
@@ -185,7 +211,7 @@ export function missingSections(text: string, _kind: BriefingKind = 'code'): str
 /** One section's body, without its heading, or null when the briefing has no such section; an old key reads an old briefing's. The audience sections read as one. */
 export function sectionText(text: string, key: StoredSectionKey): string | null {
   if (key === 'audience') {
-    const bodies = [...new Set(text.split('\n').map(heading).filter((h): h is string => !!h && isAudience(h)))].map((h) => bodyUnder(text, h)).filter((b): b is string => !!b);
+    const bodies = [...new Set(headingList(text).filter(isAudience))].map((h) => bodyUnder(text, h)).filter((b): b is string => !!b);
     return bodies.length ? bodies.join('\n\n') : null;
   }
   return bodyUnder(text, sectionTitle(key)!);
@@ -199,13 +225,14 @@ function bodyUnder(text: string, title: string): string | null {
   return body || null;
 }
 
-/** Where a ## section lies, by line: its heading, and the line after its last (the next # or ## heading, or the end). */
+/** Where a ## section lies, by line: its heading, and the line after its last (the next # or ## heading, or the end); headings inside fenced code do not count. */
 function spanOf(lines: readonly string[], title: string): { start: number; end: number } | null {
   const want = norm(title);
-  const start = lines.findIndex((l) => heading(l) !== null && norm(heading(l)!) === want);
+  const o = outline(lines);
+  const start = o.findIndex((x) => x.h !== null && norm(x.h) === want);
   if (start < 0) return null;
-  const end = lines.slice(start + 1).findIndex((l) => /^#{1,2}\s/.test(l));
-  return { start, end: end < 0 ? lines.length : start + 1 + end };
+  const end = o.findIndex((x, i) => i > start && x.ends);
+  return { start, end: end < 0 ? lines.length : end };
 }
 
 /**
