@@ -305,8 +305,7 @@ test('the exchange runs to convergence with both sessions in the customer lane, 
 
 test('the advisor briefs from inside the workspace\'s lane: its session runs in bwrap, drafts in its case, and its signals come through the lane\'s spool', { skip: noBwrap }, async (t) => {
   const { e, custProfile } = twoWorkspaces(t);
-  const sections = ['Why it exists', 'The key insight', 'What changed, as behavior', 'Judgment calls', 'Correctness assurance', 'Risks and what to watch',
-    "Questions the advisor couldn't settle", 'What collaborators need to know'];
+  const sections = ['TL;DR', 'Why it exists', 'The key insight', 'If you run operations', 'Action Items', 'Addendum: validation (optional)'];
   writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([{ match: 'You are the advisor', do: [
     // A test run that writes in the checkout, as the guardrails allow: the lane binds it read-write.
     { write: { file: 'advisor-build.out', text: 'built in the lane' } },
@@ -351,8 +350,7 @@ test('the advisor briefs from inside the workspace\'s lane: its session runs in 
 
 test('a laned advisor checks an edited PR body it reads from the file Callboard writes it, since advisor item is refused in the lane', { skip: noBwrap }, async (t) => {
   const { e, custProfile, custRepo } = twoWorkspaces(t);
-  const sections = ['Why it exists', 'The key insight', 'What changed, as behavior', 'Judgment calls', 'Correctness assurance', 'Risks and what to watch',
-    "Questions the advisor couldn't settle", 'What collaborators need to know'];
+  const sections = ['TL;DR', 'Why it exists', 'The key insight', 'If you run operations', 'Action Items', 'Addendum: validation (optional)'];
   writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([
     { match: 'You are the advisor', do: [
       { write: { file: '{draft}', text: sections.map((h) => `## ${h}\nFrom the lane.`).join('\n') } },
@@ -385,6 +383,8 @@ test('a laned advisor checks an edited PR body it reads from the file Callboard 
   assert.match(h!.prompt, /\/item-K1\.md, which Callboard wrote for you/);
   const [k] = rows<{ findings: string }>(e, 'SELECT findings FROM advisor_checks WHERE id = 1');
   assert.match(k!.findings, /^- \[overstated\] What I read: .*The developer says it is fully tested\..*The author drafted this\./);
+  // The file carries the Action Items of the briefing the approval showed, as advisor item would.
+  assert.match(k!.findings, /The author drafted this\..*The briefing's Action Items \(B1\), as the developer saw it when they approved: From the lane\./);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
 });
 

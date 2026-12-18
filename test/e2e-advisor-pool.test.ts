@@ -14,14 +14,12 @@ import { join } from 'node:path';
 import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, seededConverged, seededPair, setup, typeInto, type Env, type Seeded } from './helpers.ts';
 
 const BRIEFING = [
+  '## TL;DR', 'A failing operation in {task} gives up after three tries. [unverified]',
   '## Why it exists', 'The developer asked for {task}. [author]',
   '## The key insight', 'A retry budget per operation. [checked] draft.md:1',
-  '## What changed, as behavior', 'A failing operation gives up after three tries. [unverified]',
-  '## Judgment calls', 'Three tries, not five. [author]',
-  '## Correctness assurance', 'The reviewer converged. [reviewer]',
-  '## Risks and what to watch', 'Operations that used to succeed on a fifth try.',
-  "## Questions the advisor couldn't settle", 'None.',
-  '## What collaborators need to know', 'Lead with the retry budget for {task}.',
+  '## If you run operations', 'A failing operation gives up after three tries. [unverified]',
+  '## Action Items', '**Review judgment calls**', '- Three tries, not five. [author] Accept, or overrule.',
+  '## Addendum: validation (optional)', 'The reviewer converged. [reviewer]',
 ].join('\n');
 
 const brief = (gate?: string) => [
@@ -66,7 +64,7 @@ test('two briefings run in two advisor sessions at once; one waiting on a held a
   const e = setup(t);
   const prof = profile(e, [
     // demo.1's advisor asks its author; demo.2's briefs at once. Each session reads the rules afresh.
-    { match: 'You are briefing the developer on Callboard task demo\\.1 ', do: [{ cb: ['advisor', 'ask', '--task', '{task}', '--section', 'judgment', 'Why three tries?'] }] },
+    { match: 'You are briefing the developer on Callboard task demo\\.1 ', do: [{ cb: ['advisor', 'ask', '--task', '{task}', '--section', 'actions', 'Why three tries?'] }] },
     { match: 'answered your question A', do: brief() },
     { match: 'You are briefing the developer on Callboard task demo\\.2 ', do: brief() },
   ]);

@@ -13,14 +13,12 @@ import { advance, basicInitiative, clockNow, fakeGh, rows, seededConverged, setu
 const HOUR = 60 * 60_000;
 
 const BRIEFING = [
+  '## TL;DR', 'Retries now stop after three tries, and the status line says why.', '',
   '## Why it exists', 'The developer asked for it.', '',
   '## The key insight', 'One idea.', '',
-  '## What changed, as behavior', 'Retries now stop after three tries, and the status line says why.', '', 'A second paragraph the digest leaves out.', '',
-  '## Judgment calls', 'None.', '',
-  '## Correctness assurance', 'Tested.', '',
-  '## Risks and what to watch', 'Little.', '',
-  "## Questions the advisor couldn't settle", 'Should the limit be a preference?', '',
-  '## What collaborators need to know', 'Body input.',
+  '## If you run the watcher', 'A second paragraph the digest leaves out.', '',
+  '## Action Items', '**Decide open questions**', '- Should the limit be a preference? Decide, or leave it for later.', '',
+  '## Addendum: validation (optional)', 'Tested.',
 ].join('\n');
 
 /** Moves the test's clock to the next 17:00 UTC: an hour before the digest's cut at 18:00 UTC. */
@@ -64,14 +62,14 @@ test("the day's digest lists the day's merged tasks, each with its PR and its br
   advance(e, 2 * HOUR);
   e.cb('tick');
   const item = digestItem(e);
-  assert.match(item, /Your digest for workspace acme for \d{4}-\d{2}-\d{2}: 1 task merged or closed, 1 question a briefing left for you/);
+  assert.match(item, /Your digest for workspace acme for \d{4}-\d{2}-\d{2}: 1 task merged or closed, 1 briefing left action items for you/);
   assert.match(item, /→ callboard digest show D1/);
   const shown = e.cb('digest', 'show', 'D1');
   assert.match(shown, /^Digest D1 for workspace acme, \d{4}-\d{2}-\d{2}/);
   assert.match(shown, /demo\.1 .* merged and closed: PR #7 https:\/\/github\.com\/acme\/demo\/pull\/7/);
   assert.match(shown, /Retries now stop after three tries, and the status line says why\./);
-  assert.doesNotMatch(shown, /A second paragraph/, 'the briefing in brief: its first paragraph');
-  assert.match(shown, /Should the limit be a preference\?/, 'what the briefing left for you');
+  assert.doesNotMatch(shown, /A second paragraph|Tested\./, 'the briefing in brief: its TL;DR');
+  assert.match(shown, /\n {4}Decide open questions:\n {4}- Should the limit be a preference\? Decide, or leave it for later\./, 'what the briefing left for you: its Action Items');
   assert.doesNotMatch(e.cb('attention'), /\[digest\]/, 'read, it leaves attention');
   // The next cut has nothing new: no digest, nothing in attention.
   advance(e, 24 * HOUR);

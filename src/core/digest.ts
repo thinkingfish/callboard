@@ -7,7 +7,8 @@ import { sectionText, type BriefingKind } from './advisor.ts';
 
 /** How long a cut waits for the writer to finish the inputs it had by then. */
 export const WRITER_WAIT_MS = 6 * 60 * 60_000;
-/** The briefing in brief is cut, on a word, at this many characters. */
+/** The briefing in brief is cut, on a word, at this many characters: its TL;DR, or an old briefing's first paragraph of what changed. */
+export const TLDR_CHARS = 800;
 export const BRIEF_CHARS = 400;
 
 export interface DigestAt {
@@ -25,23 +26,25 @@ export function cadenceOf(at: DigestAt): Cadence {
   return { every: 'day', on: null, at: at.minutes, tz: at.tz };
 }
 
-/** The first paragraph of a section, cut on a word at BRIEF_CHARS. */
-function firstParagraph(body: string | null): string | null {
-  const p = (body ?? '').split(/\n\s*\n/)[0]!.replace(/\s+/g, ' ').trim();
+/** Text on one line, cut on a word at chars. */
+function cutOnWord(text: string, chars: number): string | null {
+  const p = text.replace(/\s+/g, ' ').trim();
   if (!p) return null;
-  if (p.length <= BRIEF_CHARS) return p;
-  const cut = p.slice(0, BRIEF_CHARS);
-  return `${cut.slice(0, cut.lastIndexOf(' ') > 0 ? cut.lastIndexOf(' ') : BRIEF_CHARS)}…`;
+  if (p.length <= chars) return p;
+  const cut = p.slice(0, chars);
+  return `${cut.slice(0, cut.lastIndexOf(' ') > 0 ? cut.lastIndexOf(' ') : chars)}…`;
 }
 
-/** The briefing in brief: the first paragraph of what changed (a code change) or of what the docs now say (a docs task). */
+/** The briefing in brief: its TL;DR, whole, cut at TLDR_CHARS; a briefing stored before it had one, the first paragraph of what changed (a code change) or of what the docs now say (a docs task). */
 export function briefOf(text: string, kind: BriefingKind): string | null {
-  return firstParagraph(sectionText(text, kind === 'docs' ? 'says' : 'behavior'));
+  const tldr = sectionText(text, 'tldr');
+  if (tldr) return cutOnWord(tldr, TLDR_CHARS);
+  return cutOnWord((sectionText(text, kind === 'docs' ? 'says' : 'behavior') ?? '').split(/\n\s*\n/)[0]!, BRIEF_CHARS);
 }
 
-/** What a briefing left for the developer's judgment: its questions the advisor could not settle, unless it says there are none. */
+/** What a briefing left for the developer: its Action Items (a briefing stored before them, its questions the advisor could not settle), unless it says there are none. */
 export function flagOf(text: string): string | null {
-  const body = sectionText(text, 'open');
+  const body = sectionText(text, 'actions') ?? sectionText(text, 'open');
   if (!body) return null;
   if (/^(none|nothing|no (open )?questions?)\b/i.test(body.trim())) return null;
   return body.trim();
@@ -96,7 +99,7 @@ export function digestSummary(b: DigestBody): string {
   const flags = b.tasks.filter((t) => t.briefing?.flagged).length;
   return [
     `${plural(b.tasks.length, 'task')} merged or closed`,
-    flags ? `${flags} question${flags === 1 ? '' : 's'} a briefing left for you` : '',
+    flags ? `${plural(flags, 'briefing')} left action items for you` : '',
     b.ideas.length ? `${plural(b.ideas.length, 'docs proposal')}` : '',
     b.drift.length ? `${plural(b.drift.length, 'drift change')}` : '',
   ].filter(Boolean).join(', ');
@@ -116,6 +119,13 @@ function driftFate(d: DigestDrift): string {
   return `${d.status}`;
 }
 
+/** What a briefing left for the developer, under its task: one line on the task's line, or each line of Action Items indented below it, each kind's bold line as "Kind:". */
+function flagLines(task: string, flagged: string): string[] {
+  const lines = flagged.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 1) return [`  ${task}: ${lines[0]}`];
+  return [`  ${task}:`, ...lines.map((l) => `    ${l.replace(/^\*\*(.+?)\*\*:?$/, '$1:')}`)];
+}
+
 /**
  * The digest as the terminal shows it. reads: each docs task's read already
  * recorded, by task. The docs line ends with the one command that records
@@ -132,7 +142,7 @@ export function renderDigest(d: { id: number; client: string; day: string; since
   }
   const flagged = b.tasks.filter((t) => t.briefing?.flagged);
   if (flagged.length) out.push('', 'Left for your judgment:');
-  for (const t of flagged) out.push(`  ${t.id}: ${t.briefing!.flagged!.replace(/\n+/g, ' ')}`);
+  for (const t of flagged) out.push(...flagLines(t.id, t.briefing!.flagged!));
   if (b.ideas.length) out.push('', 'Docs proposals:');
   for (const i of b.ideas) out.push(`  I${i.id} "${i.title}"${i.by ? `, ${i.by}` : ''}: callboard idea show I${i.id}`);
   if (b.drift.length) out.push('', "The writer's drift:");

@@ -7,16 +7,17 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import {
-  briefingEvidence, briefingLine, briefingsOnClose, depthDefault, evidenceText, ingestBriefing, lastLooked, latestBriefing, noteOf, showBriefing, skipBriefing,
+  briefingEvidence, briefingLine, briefingsOnClose, depthDefault, evidenceText, ingestBriefing, itemText, lastLooked, latestBriefing, noteOf, showBriefing, skipBriefing,
 } from '../src/advisor.ts';
-import { DOCS_SECTIONS, FOR_DOCS_SECTIONS, SECTIONS, briefingLines } from '../src/core/advisor.ts';
+import { FOR_DOCS_SECTIONS, briefingLines } from '../src/core/advisor.ts';
+import { OLD_CODE, OLD_DOCS, REFERENCE, briefing } from './briefing-fixtures.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import { tempDir } from './helpers.ts';
 
 const AT = '2026-12-01T10:00:00.000Z';
-const CODE = SECTIONS.map((s) => `## ${s.title}\n${s.key}.`).join('\n\n');
-const DOCS = DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.key}.`).join('\n\n');
+const CODE = briefing();
+const DOCS = REFERENCE;
 const NOTE = `# Explain lanes to new operators\n\n${FOR_DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.title}.`).join('\n\n')}`;
 
 function world(t: { after: (fn: () => void) => void }): { db: DB; c: Ctx } {
@@ -61,13 +62,100 @@ test('a briefing is stored with the depth the advisor chose and its note for the
   assert.deepEqual({ ...b }, { status: 'written', depth: 'deep', docs_note: NOTE, docs_none: null });
 });
 
-test("a docs task's briefing needs the docs sections, not the code change's", (t) => {
+test("a briefing in the old structure is refused, for a code change and a docs task alike; the new structure is stored for both", (t) => {
   const { db, c } = world(t);
+  inProgress(db, 'demo.1');
   inProgress(db, 'demo.2');
-  assert.throws(() => submit(c, 'demo.2', { text: CODE, depth: 'normal', no_docs: 'it documents everything it found' }),
-    /no ## heading for What the docs now say, and for whom, What they were checked against, The reader trials, The text-only and skills checks, What to read yourself/);
+  assert.throws(() => submit(c, 'demo.1', { text: OLD_CODE, depth: 'normal', no_docs: 'n' }), /no ## heading for TL;DR, If you …, Action Items, Addendum: validation \(optional\)/);
+  assert.throws(() => submit(c, 'demo.2', { text: OLD_DOCS, depth: 'normal', no_docs: 'n' }), /no ## heading for TL;DR, Why it exists, The key insight, If you …, Action Items/);
+  submit(c, 'demo.1', { text: CODE, depth: 'normal', no_docs: 'n' });
   submit(c, 'demo.2', { text: DOCS, depth: 'normal', no_docs: 'it documents everything it found' });
-  assert.equal((db.prepare("SELECT docs_none FROM briefings WHERE task_id = 'demo.2'").get() as { docs_none: string }).docs_none, 'it documents everything it found');
+  assert.deepEqual(db.prepare("SELECT task_id, status FROM briefings ORDER BY task_id").all().map((r) => ({ ...r })),
+    [{ task_id: 'demo.1', status: 'written' }, { task_id: 'demo.2', status: 'written' }]);
+});
+
+/** A briefing stored before the new structure: written directly, as ingest no longer takes one. */
+const stored = (db: DB, task: string, round: number, text: string, o: { status?: string; depth?: string; created?: string; written?: string } = {}) =>
+  run(db, `INSERT INTO briefings (task_id, round, commit_sha, client, status, text, depth, created_at, written_at, audience) VALUES (?, ?, 'abcdef1234567', 'acme', ?, ?, ?, ?, ?, 'pr')`,
+    task, round, o.status ?? 'written', o.status && o.status !== 'written' ? null : text, o.depth ?? 'normal', o.created ?? AT, o.status && o.status !== 'written' ? null : (o.written ?? AT)).lastId;
+
+test('a briefing stored in the old structure still shows whole, its questions under old keys still count, and the PR-body prompt quotes none of it', (t) => {
+  const { db } = world(t);
+  const id = stored(db, 'demo.1', 1, OLD_CODE, { depth: 'short' });
+  for (const section of ['judgment', 'open', 'judgment']) {
+    run(db, "INSERT INTO advisor_questions (briefing_id, task_id, section, text, asked_by, asked_at) VALUES (?, 'demo.1', ?, 'q', 'advisor-acme.advisor', ?)", id, section, AT);
+  }
+  const shown = showBriefing(db, 'demo.1', { developer: true });
+  assert.match(shown, /It asked the author 3 questions \(Judgment calls: 2; Questions the advisor couldn't settle: 1\)\./);
+  assert.ok(shown.endsWith(OLD_CODE), 'shown as stored, at short depth too: it has no addendum to leave out');
+  assert.deepEqual(briefingEvidence(db, 'acme').rows.map((r) => [r.task, r.reads, r.asked]), [['demo.1', 1, 3]]);
+  assert.deepEqual(noteOf(latestBriefing(db, 'demo.1')!), { kind: 'ready' });
+});
+
+test("briefing show at short depth leaves the validation addendum out, and --full shows it; normal depth shows it", (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.1');
+  submit(c, 'demo.1', { text: CODE, depth: 'short', no_docs: 'n' });
+  const short = showBriefing(db, 'demo.1', { developer: true });
+  assert.doesNotMatch(short, /VALIDATION-NEW/);
+  assert.match(short, /## Addendum: validation \(optional\)\nLeft out at short depth: `callboard briefing show demo\.1 --full` shows it/);
+  assert.match(showBriefing(db, 'demo.1', { developer: true, full: true }), /VALIDATION-NEW: tested at abc123\.$/);
+  run(db, "UPDATE briefings SET depth = 'normal'");
+  assert.match(showBriefing(db, 'demo.1', { developer: true }), /VALIDATION-NEW: tested at abc123\.$/);
+});
+
+/** demo.1's PR-body question Q<n>, with the author's draft and the developer's edit. */
+function prBody(db: DB): number {
+  const qn = run(db, "INSERT INTO questions (task_id, raised_by, text, status, created_at, kind) VALUES ('demo.1', 'demo.1.author', 'Approve?', 'open', ?, 'pr-body')", AT).lastId;
+  run(db, "INSERT INTO documents (question_id, version, by, path, text, created_at) VALUES (?, 1, 'agent', '/w/b.md', 'The author drafted this.', ?)", qn, AT);
+  run(db, "INSERT INTO documents (question_id, version, by, path, text, created_at) VALUES (?, 2, 'developer', '/w/b2.md', 'The developer edited this.', ?)", qn, AT);
+  return Number(qn);
+}
+const check = (db: DB, qn: number, at: string) =>
+  run(db, "INSERT INTO advisor_checks (client, question_id, task_id, version, status, requested_at) VALUES ('acme', ?, 'demo.1', 2, 'waiting', ?)", qn, at);
+const ROUND1 = briefing({ actions: '**Review judgment calls**\n- ROUND1-CALL: three tries. Accept, or overrule.' });
+const ROUND2 = briefing({ actions: '**Review judgment calls**\n- ROUND2-CALL: five tries. Accept, or overrule.' });
+
+test("the PR body's item carries the Action Items of the briefing shown at approval: as of the check's request, written by then", (t) => {
+  const { db } = world(t);
+  const qn = prBody(db);
+  // Round 1 written; the check is requested; round 2 is written while it waits: the developer saw round 1's.
+  stored(db, 'demo.1', 1, ROUND1, { created: '2026-12-01T09:00:00.000Z', written: '2026-12-01T09:30:00.000Z' });
+  check(db, qn, '2026-12-01T10:00:00.000Z');
+  stored(db, 'demo.1', 2, ROUND2, { created: '2026-12-01T10:05:00.000Z', written: '2026-12-01T10:30:00.000Z' });
+  const item = itemText(db, `pr-body:Q${qn}`);
+  assert.match(item, /The developer edited this\.[\s\S]*The author drafted this\.[\s\S]*The briefing's Action Items \(B1\), as the developer saw it when they approved:\n\n\*\*Review judgment calls\*\*\n- ROUND1-CALL/);
+  assert.doesNotMatch(item, /ROUND2-CALL/);
+});
+
+test("the PR body's item carries no Action Items when the approval showed no briefing: a later round's failed, or was not written by the check", (t) => {
+  const { db } = world(t);
+  const qn = prBody(db);
+  // Round 1 written, round 2 failed: the dialog shows round 2's state, not round 1's text.
+  stored(db, 'demo.1', 1, ROUND1, { created: '2026-12-01T09:00:00.000Z', written: '2026-12-01T09:30:00.000Z' });
+  stored(db, 'demo.1', 2, '', { status: 'failed', created: '2026-12-01T09:40:00.000Z' });
+  check(db, qn, '2026-12-01T10:00:00.000Z');
+  const item = itemText(db, `pr-body:Q${qn}`);
+  assert.match(item, /The approval showed no briefing\./);
+  assert.doesNotMatch(item, /ROUND1-CALL/);
+});
+
+test("the PR body's item carries no Action Items from a briefing still being written when the check was requested, though written since", (t) => {
+  const { db } = world(t);
+  const qn = prBody(db);
+  stored(db, 'demo.1', 1, ROUND1, { created: '2026-12-01T09:00:00.000Z', written: '2026-12-01T10:30:00.000Z' });
+  check(db, qn, '2026-12-01T10:00:00.000Z');
+  assert.match(itemText(db, `pr-body:Q${qn}`), /The approval showed no briefing\./);
+  assert.doesNotMatch(itemText(db, `pr-body:Q${qn}`), /ROUND1-CALL/);
+});
+
+test("the PR body's item: an old briefing gives its judgment calls; with no check waiting it reads as the dialog shows now", (t) => {
+  const { db } = world(t);
+  const qn = prBody(db);
+  stored(db, 'demo.1', 1, OLD_CODE);
+  assert.match(itemText(db, `pr-body:Q${qn}`), /The briefing's judgment calls \(B1\), as the developer sees it beside the body:\n\nJUDGMENT-OLD: three tries, not five\./);
+  stored(db, 'demo.1', 2, ROUND2, { created: '2026-12-01T11:00:00.000Z', written: '2026-12-01T11:30:00.000Z' });
+  assert.match(itemText(db, `pr-body:Q${qn}`), /\(B2\)[\s\S]*ROUND2-CALL/);
 });
 
 test('the default depth is briefing.depth, by initiative, workspace, or for all work', (t) => {
@@ -269,7 +357,7 @@ test('briefing skip lets the PR-body prompt go without the briefing, whether it 
   // What the gate hands the author's prompt, and what the developer sees.
   const note = noteOf(b);
   assert.deepEqual(note, { kind: 'none', reason: 'the developer went on without it' });
-  assert.equal(briefingLines(note as Exclude<typeof note, 'wait'>), 'The advisor did not brief the developer on this change (the developer went on without it), so draft the body without its suggestions.\n');
+  assert.equal(briefingLines(note as Exclude<typeof note, 'wait'>), 'The advisor did not brief the developer on this change (the developer went on without it).\n');
   assert.equal(briefingLine(db, b), 'no briefing: the developer went on without it');
   assert.throws(() => skipBriefing(db, 'demo.1'), /demo\.1 has no briefing waiting to be written/);
   assert.throws(() => skipBriefing(db, 'demo.2'), /demo\.2 has no briefing waiting to be written/);

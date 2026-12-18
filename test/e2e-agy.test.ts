@@ -17,14 +17,12 @@ const kr = keyringStatus();
 const cannot = 'problem' in bw ? `bubblewrap cannot run lanes here: ${bw.problem}` : 'problem' in kr && /xdg-dbus-proxy/.test(kr.problem) ? kr.problem : false;
 
 const BRIEFING = [
+  '## TL;DR', 'A failing operation in {task} gives up after three tries. [unverified]',
   '## Why it exists', 'The developer asked for {task}. [author]',
   '## The key insight', 'A retry budget per operation. [checked] draft.md:1',
-  '## What changed, as behavior', 'A failing operation gives up after three tries. [unverified]',
-  '## Judgment calls', 'Three tries, not five. [author]',
-  '## Correctness assurance', 'The reviewer converged. [reviewer]',
-  '## Risks and what to watch', 'Operations that used to succeed on a fifth try.',
-  "## Questions the advisor couldn't settle", 'None.',
-  '## What collaborators need to know', 'Lead with the retry budget for {task}.',
+  '## If you run operations', 'A failing operation gives up after three tries. [unverified]',
+  '## Action Items', '**Review judgment calls**', '- Three tries, not five. [author] Accept, or overrule.',
+  '## Addendum: validation (optional)', 'The reviewer converged. [reviewer]',
 ].join('\n');
 
 /** The workspace's profile for its fake sessions, which is also agy's here: the advisor's rules are read from it. */

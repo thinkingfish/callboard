@@ -4,10 +4,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DOCS_SECTIONS, FOR_DOCS_SECTIONS, SECTIONS, advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingLines, bySectionOf, checkPrompt, consultPrompt,
-  itemWords, knowsLines, memoryMakerStart, missingSections, parseDocsNote, parseFindings, parseItem, proposalsPrompt, renderMemory, sectionOf, sectionText, takePrompt,
+  ACTION_KINDS, FOR_DOCS_SECTIONS, SECTIONS, advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingLines, bySectionOf, checkPrompt, consultPrompt,
+  itemWords, knowsLines, memoryMakerStart, missingSections, parseDocsNote, parseFindings, parseItem, postedText, proposalsPrompt, renderMemory, sectionOf, sectionText,
+  readersLines, sectionTitle, sectionsFor, shownText, takePrompt,
   type CaseCtx, type Knows,
 } from '../src/core/advisor.ts';
+import { OLD_CODE, OLD_DOCS, REFERENCE, briefing } from './briefing-fixtures.ts';
 import { convergedPrompt, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 import { spawnSync } from '../src/spawn.ts';
@@ -15,16 +17,69 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, tempDir } from './helpers.ts';
 
-const full = SECTIONS.map((s) => `## ${s.title}\n${s.key} text.`).join('\n\n');
+const full = briefing();
 
-test("a briefing needs every section as a ## heading, in any spelling of the apostrophe and case; a section's body ends at the next heading", () => {
+test('a briefing in the new structure has every section as a ## heading, at least one "If you" section per audience; one in the old structure is refused', () => {
+  assert.deepEqual(missingSections(REFERENCE), []);
+  assert.deepEqual(missingSections(REFERENCE, 'docs'), [], 'one structure for both kinds');
   assert.deepEqual(missingSections(full), []);
-  assert.deepEqual(missingSections(full.replace("couldn't", 'couldn’t').replace('## Judgment calls', '## judgment CALLS')), []);
+  assert.deepEqual(missingSections(briefing({ audiences: ['If you are new to Callboard', 'If you run leads across workspaces'] })), []);
+  assert.deepEqual(missingSections(full.replace('## TL;DR', '## tl;dr').replace('## Action Items', '## action items')), [], 'any case');
   assert.deepEqual(missingSections(full.replace(/## The key insight\n/, '### The key insight\n')), ['The key insight']);
-  assert.equal(sectionText(full, 'collaborators'), 'collaborators text.');
-  assert.equal(sectionText(`${full}\n\n# Appendix\nnot this`, 'collaborators'), 'collaborators text.');
-  assert.equal(sectionText(full.replace('collaborators text.', ''), 'collaborators'), null);
-  assert.equal(sectionText('## Why it exists\nx', 'collaborators'), null);
+  assert.deepEqual(missingSections(briefing({ audiences: [] })), ['If you …']);
+  assert.deepEqual(missingSections(OLD_CODE), ['TL;DR', 'If you …', 'Action Items', 'Addendum: validation (optional)']);
+  assert.deepEqual(missingSections(OLD_DOCS, 'docs'), ['TL;DR', 'Why it exists', 'The key insight', 'If you …', 'Action Items', 'Addendum: validation (optional)']);
+  // A section's body ends at the next heading; the audience sections read as one.
+  assert.equal(sectionText(full, 'tldr'), 'TLDR-NEW: the idea and the work.');
+  assert.equal(sectionText(`${full}\n\n# Appendix\nnot this`, 'validation'), 'VALIDATION-NEW: tested at abc123.');
+  assert.equal(sectionText(briefing({ audiences: ['If you a', 'If you b'] }), 'audience'), 'AUDIENCE-NEW for If you a.\n\nAUDIENCE-NEW for If you b.');
+  assert.equal(sectionText(full, 'behavior'), null);
+  // An old briefing's sections still read, by their old keys.
+  assert.equal(sectionText(OLD_CODE, 'open'), 'OPEN-OLD: is three enough?');
+  assert.equal(sectionText(OLD_DOCS, 'says'), 'SAYS-OLD');
+  assert.equal(sectionText(OLD_CODE, 'collaborators'), 'SUGGESTED-BODY-OPENING');
+});
+
+test('the sections the advisor may ask about are the new ones; an old key still names its section for what was stored', () => {
+  assert.deepEqual(SECTIONS.map((s) => s.key), ['tldr', 'why', 'insight', 'audience', 'actions', 'validation']);
+  assert.deepEqual(sectionsFor('docs').map((s) => s.title), sectionsFor('code').map((s) => s.title));
+  assert.notEqual(sectionOf('insight', 'docs')!.help, sectionOf('insight', 'code')!.help, 'a docs briefing has help of its own');
+  assert.equal(sectionOf('judgment'), undefined);
+  assert.equal(sectionOf('says', 'docs'), undefined);
+  assert.equal(sectionTitle('actions'), 'Action Items');
+  assert.equal(sectionTitle('judgment'), 'Judgment calls');
+  assert.equal(sectionTitle('trials'), 'The reader trials');
+  // Questions count by section, new keys first, then old ones, as stored.
+  assert.deepEqual(bySectionOf(['open', 'actions', 'judgment', 'actions', 'says', null]),
+    [['Action Items', 2], ['Judgment calls', 1], ["Questions the advisor couldn't settle", 1], ['What the docs now say, and for whom', 1]]);
+});
+
+test("case.md names the task's declared readers, one audience section each, or says to name the readers the change affects", () => {
+  assert.deepEqual(readersLines(['A lead running several workspaces', 'A new user']), [
+    '## Readers', '',
+    'The task declares these readers; write one "If you …" section for each:', '',
+    '- A lead running several workspaces', '- A new user', '',
+  ]);
+  assert.deepEqual(readersLines([]), ['## Readers', '', 'None declared: name the readers the change affects, and write one "If you …" section for each.', '']);
+});
+
+test('posted on the PR: a new briefing whole, addendum included; an old one without the section it wrote for the body', () => {
+  assert.equal(postedText(REFERENCE), REFERENCE);
+  assert.match(postedText(OLD_CODE), /## Questions the advisor couldn't settle\nOPEN-OLD/);
+  assert.doesNotMatch(postedText(OLD_CODE), /What collaborators need to know|SUGGESTED-BODY-OPENING/);
+});
+
+test("at short depth the developer's copy leaves the validation addendum out, says where it is, and keeps its heading; other depths and old briefings show whole", () => {
+  const short = shownText(full, 'short', 'demo.4');
+  assert.doesNotMatch(short, /VALIDATION-NEW/);
+  assert.match(short, /## Addendum: validation \(optional\)\nLeft out at short depth: `callboard briefing show demo\.4 --full` shows it, and the copy on the PR keeps it\.$/);
+  assert.match(short, /## Action Items\n\*\*Review judgment calls\*\*/);
+  assert.equal(shownText(full, 'normal', 'demo.4'), full);
+  assert.equal(shownText(full, 'deep', 'demo.4'), full);
+  assert.equal(shownText(full, null, 'demo.4'), full);
+  assert.equal(shownText(OLD_CODE, 'short', 'demo.4'), OLD_CODE);
+  // Something after the addendum stays.
+  assert.match(shownText(`${full}\n\n# Appendix\nAfter.`, 'short', 'demo.4'), /--full` shows it, and the copy on the PR keeps it\.\n\n# Appendix\nAfter\.$/);
 });
 
 test("memory reads by kind, each note with its number, and those resting on the developer's words say so; none says so", () => {
@@ -49,8 +104,14 @@ test("the advisor's briefing: its role, its notes, the case, how to ask, the fix
   assert.match(b, /claude-author wrote it and codex-reviewer reviewed it; you are neither/);
   assert.match(b, /- N2 \[tests\] Asks what ran\./);
   assert.match(b, /\/h\/cases\/demo\.4\/diff\.patch/);
-  assert.match(b, /callboard advisor ask --task demo\.4 --section <section> "<question>"\n<section> is one of why, insight, behavior, judgment, assurance, risks, open, collaborators\./);
+  assert.match(b, /callboard advisor ask --task demo\.4 --section <section> "<question>"\n<section> is one of tldr, why, insight, audience, actions, validation\./);
   for (const s of SECTIONS) assert.ok(b.includes(`## ${s.title}\n`), s.title);
+  for (const x of ACTION_KINDS) assert.ok(b.includes(`**${x.title}**`), x.title);
+  assert.match(b, /each item ending with the action you suggest/);
+  assert.match(b, /A kind with no items is left out/);
+  assert.match(b, /case\.md lists the task's readers under "Readers"/);
+  assert.match(b, /Callboard posts the one their approval of the PR body shows, whole, as a comment on the task's PR/);
+  assert.doesNotMatch(b, /all but its last section|What collaborators need to know/);
   assert.match(b, /\[checked\].*\[author\].*\[reviewer\].*\[unverified\]/);
   assert.match(b, /callboard briefing submit --task demo\.4 --file \/h\/advisors\/acme\/briefing-demo\.4\.md --depth <short\|normal\|deep> --docs \/h\/cases\/demo\.4\/for-docs\.md --kind code\n  \(or, with nothing for the docs: --no-docs "<why>" in place of --docs\)/);
   assert.match(b, /callboard advisor propose --task demo\.4 --kind <kind>/);
@@ -109,8 +170,10 @@ test("the memory-maker settles proposals in order, and reads each with who made 
 });
 
 test("the advisor's question reaches the author with its section, and the answer comes back labeled as the author's", () => {
-  const qp = advisorQuestionPrompt({ id: 7, qid: 3, taskId: 'demo.4', advisor: 'codex-advisor', for: { section: 'judgment' }, question: 'Why three?' });
-  assert.match(qp, /^\[callboard handoff H7\]\nThe developer's advisor, codex-advisor, .* \(question A3, for the briefing's section "Judgment calls"\):\nWhy three\?\n/);
+  const qp = advisorQuestionPrompt({ id: 7, qid: 3, taskId: 'demo.4', advisor: 'codex-advisor', for: { section: 'actions' }, question: 'Why three?' });
+  assert.match(qp, /^\[callboard handoff H7\]\nThe developer's advisor, codex-advisor, .* \(question A3, for the briefing's section "Action Items"\):\nWhy three\?\n/);
+  // A question stored under an old key before the change still names its section.
+  assert.match(advisorQuestionPrompt({ id: 7, qid: 3, taskId: 'demo.4', advisor: 'a', for: { section: 'judgment' }, question: 'q' }), /for the briefing's section "Judgment calls"/);
   assert.match(qp, /callboard advisor answer --task demo\.4 --question A3 "<answer>"/);
   const ap = advisorAnswerPrompt({ id: 8, qid: 3, taskId: 'demo.4', author: 'claude-author', question: 'Why three?', answer: 'Old workspace.', for: { section: 'judgment' } });
   assert.match(ap, /^\[callboard handoff H8\]\nclaude-author, the author of task demo\.4, answered your question A3\.\nQuestion: Why three\?\nAnswer: Old workspace\.\nIt is the author's report \(\[author\]\) unless you check it\. Continue the briefing\.$/);
@@ -121,16 +184,16 @@ test("the advisor's question reaches the author with its section, and the answer
   assert.match(advisorAnswerPrompt({ id: 8, qid: 4, taskId: 'demo.4', author: 'a', question: 'q', answer: 'x', for: { consult: 2 } }), /Continue your answer to the developer's question C2\.$/);
 });
 
-test("the PR-body prompt quotes the briefing's suggestion for collaborators, or says why there is none", () => {
+test("the PR-body prompt quotes nothing from the briefing: the author writes the body from its own work", () => {
   const t: TaskCtx = { taskId: 'demo.4', title: 'Retry budget', initiative: 'Demo', goal: '', branch: 'feat/retry', base: 'main', brief: '', prefs: resolvePrefs([]), journal: false };
   const a = { id: 9, round: 5, commit: 'abc123', reviewer: 'codex-reviewer', stage: 'pr-body' as const, journal: 'none' as const, bodyFile: '/w/pr-bodies/x.md' };
-  const ready = convergedPrompt(t, { ...a, briefing: { kind: 'ready', collaborators: 'Lead with the budget.\n\nName the limit.' } });
-  assert.match(ready, /No PR is open yet\.\nThe advisor briefed the developer on this change\. Its suggestion for what collaborators need to know, which you may use for the body's opening and its decisions:\n> Lead with the budget\.\n>\n> Name the limit\.\n\nNext: draft the PR body/);
+  const ready = convergedPrompt(t, { ...a, briefing: { kind: 'ready' } });
+  assert.match(ready, /No PR is open yet\.\nThe advisor briefed the developer on this change; they read it beside your body\. Write the body from your own work\.\n\nNext: draft the PR body/);
+  assert.doesNotMatch(ready, /suggest|collaborators|\n> /);
   assert.match(convergedPrompt(t, { ...a, briefing: { kind: 'none', reason: 'the advisor is turned off for this work' } }),
-    /No PR is open yet\.\nThe advisor did not brief the developer on this change \(the advisor is turned off for this work\), so draft the body without its suggestions\.\n\nNext:/);
+    /No PR is open yet\.\nThe advisor did not brief the developer on this change \(the advisor is turned off for this work\)\.\n\nNext:/);
   assert.equal(convergedPrompt(t, a), convergedPrompt(t, { ...a, briefing: undefined }));
   assert.doesNotMatch(convergedPrompt(t, a), /advisor/);
-  assert.equal(briefingLines({ kind: 'ready', collaborators: null }), 'The advisor briefed the developer on this change; its briefing suggests nothing for collaborators.\n');
 });
 
 test('items are named kind:id; anything else names none', () => {
@@ -167,6 +230,7 @@ test("the check asks for each kind of finding with evidence, never wording, and 
   assert.match(p, /approved the PR body of task demo\.4 \(question Q7\) with edits of their own\. Before the approval goes to claude-author, check the body for correctness \(check K3\)/);
   assert.match(p, /callboard advisor item pr-body:Q7/);
   for (const tag of ['[unsupported]', '[overstated]', '[left out]']) assert.ok(p.includes(`- ${tag}`), tag);
+  assert.match(p, /- \[left out\] each judgment call the briefing they saw lists under Action Items \(the item carries them\), or behavior change, that the body leaves out\./);
   assert.match(p, /Never rewrite for style or suggest wording/);
   assert.match(p, /callboard advisor checked K3 --file \/h\/cases\/demo\.4\/check-K3\.md\n  With nothing to report: callboard advisor checked K3 --none|callboard advisor checked K3 --none/);
   assert.match(p, /With nothing to report, Callboard sends the developer's approval to the author at once/);
@@ -197,17 +261,16 @@ test('briefing submit with no database to read, as in a lane, still refuses a br
       encoding: 'utf8', env: { ...process.env, CALLBOARD_HOME: join(home, 'cb'), CALLBOARD_PARTICIPANT: 'advisor-acme.advisor', CALLBOARD_LANE: 'acme' },
     });
   };
-  const docsFull = DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.key} text.`).join('\n\n');
-  // Without --kind, a briefing complete for neither kind is refused, naming what each lacks.
-  const none = submit('## Nothing');
+  // An old-structure briefing is refused, of either kind, with or without --kind, naming the sections in order.
+  const none = submit(OLD_CODE);
   assert.notEqual(none.status, 0);
-  assert.match(none.stderr, /the briefing has no ## heading for: Why it exists;.*or, for a docs task, /s);
-  // With --kind, it is checked against that kind's sections.
-  const wrong = submit(docsFull, '--kind', 'code');
-  assert.notEqual(wrong.status, 0);
-  assert.match(wrong.stderr, /the briefing has no ## heading for: Why it exists/);
-  assert.equal(submit(full, '--kind', 'code').status, 0);
-  assert.equal(submit(docsFull, '--kind', 'docs').status, 0);
+  assert.match(none.stderr, /the briefing has no ## heading for: TL;DR; If you …; Action Items; Addendum: validation \(optional\)\. Its sections, as ## headings in this order: TL;DR; Why it exists; The key insight; If you …/);
+  assert.notEqual(submit(OLD_DOCS, '--kind', 'docs').status, 0);
+  assert.notEqual(submit(OLD_CODE, '--kind', 'code').status, 0);
+  // The new structure passes for both kinds, and without --kind.
+  assert.equal(submit(full).status, 0);
+  assert.equal(submit(REFERENCE, '--kind', 'code').status, 0);
+  assert.equal(submit(REFERENCE, '--kind', 'docs').status, 0);
   assert.match(submit(full, '--kind', 'other').stderr, /--kind is code or docs/);
 });
 
@@ -228,7 +291,7 @@ test("a session for the developer's questions starts with the item, its task's c
 test("the briefing's depth follows what the developer knows, from the default briefing.depth sets", () => {
   const b = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: { ...k, depth: 'short' } });
   assert.match(b, /case\.md lists it under "What the developer already knows"/);
-  assert.match(b, /Their default is short: only what is new to the developer/);
+  assert.match(b, /Their default is short: TL;DR and Action Items in full, the other sections in a few lines each; write the addendum anyway: Callboard leaves it out of the developer's copy at this depth, and the copy on the PR keeps it\./);
   assert.match(b, /The depths: short \(.*\); normal \(.*\); deep \(.*\)\. They can always ask you for more in the console\./);
   // What case.md says the developer knows: the default and where it is set, their answers, when they last looked, earlier briefings, related notes.
   const knows: Knows = {
@@ -251,22 +314,17 @@ test("the briefing's depth follows what the developer knows, from the default br
     'You briefed them on this task before: round 3, yesterday, not read, with a note for the docs. Brief what changed since. Each note for the docs is proposed at close, so hand over only what is new since.');
 });
 
-test("a docs task's briefing has the docs sections, keeping the open questions and the collaborators' suggestion; questions count by section in order", () => {
+test("a docs task's briefing has the same sections, with help of its own: the reader trials and checks go in the addendum, the developer's own read in Action Items", () => {
   const b = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: { ...k, kind: 'docs' } });
-  for (const s of DOCS_SECTIONS) assert.ok(b.includes(`## ${s.title}\n`), s.title);
-  assert.ok(!b.includes('## Judgment calls'), 'no code sections');
+  for (const s of SECTIONS) assert.ok(b.includes(`## ${s.title}\n`), s.title);
+  for (const s of sectionsFor('docs')) assert.ok(b.includes(s.help[0]!.toUpperCase() + s.help.slice(1)), s.key);
   assert.match(b, /This is a docs task.*The developer's own read is still the final judgment/);
-  assert.match(b, /<section> is one of says, against, trials, checks, yours, open, collaborators\./);
+  assert.match(b, /the reader trials/);
+  assert.match(b, /text-only and skills checks/);
+  assert.match(b, /<section> is one of tldr, why, insight, audience, actions, validation\./);
   assert.match(b, /codex-reviewer edited it/);
   assert.match(b, /only what it left out, such as a gap a reader trial found outside its scope/);
-  const docs = DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.key} text.`).join('\n\n');
-  assert.deepEqual(missingSections(docs, 'docs'), []);
-  assert.equal(missingSections(docs).length, 6, 'a docs briefing lacks the code sections but the last two');
-  assert.equal(sectionText(docs, 'collaborators'), 'collaborators text.');
-  assert.equal(sectionOf('trials', 'code'), undefined);
-  assert.equal(sectionOf('trials', 'docs')!.title, 'The reader trials');
-  assert.deepEqual(bySectionOf(['open', 'trials', 'trials', null], 'docs'), [['The reader trials', 2], ["Questions the advisor couldn't settle", 1]]);
-  assert.deepEqual(bySectionOf(['open', 'why'], 'code'), [['Why it exists', 1], ["Questions the advisor couldn't settle", 1]]);
+  assert.doesNotMatch(b, /What the docs now say|What to read yourself/);
 });
 
 test('the note for the docs is a docs brief: a "# title" line, then its four sections, each with something in it', () => {

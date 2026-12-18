@@ -321,15 +321,56 @@ consider ready.
 
 ## Evidence
 
-Nothing yet beyond the reading of the code cited above at `d4ab2fe`.
-
 Plan review round 1 (codex-reviewer, at `aeb48b2`): one finding, that the
 check's Action Items must come from the briefing shown at approval, not
-the latest written; section 4 and test 7 now say so.
+the latest written; section 4 and test 7 now say so. Round 2 converged on
+the plan at `2be50d5`.
+
+### The implementation, against the plan
+
+- `src/core/advisor.ts`: `SECTIONS` is the one list, each with `help` and,
+  where a docs task needs other words, `docsHelp`; `ACTION_KINDS` the
+  Action Items kinds; `LEGACY_SECTIONS` the old sections, read only from
+  storage. `DOCS_SECTIONS` is gone. `sectionsFor(kind)` resolves each
+  section's help; `sectionOf` finds only the new keys; `sectionTitle`
+  any key. `bySectionOf` lost its `kind` argument: the order no longer
+  depends on it. `missingSections` treats any `## If you…` heading as the
+  audience section; `sectionText(text, 'audience')` joins them all.
+  `postedText` and the new `shownText` share `spanOf`. `readersLines`
+  writes case.md's Readers section.
+- `src/advisor.ts`: `noteOf` returns `{ kind: 'ready' }`; `showBriefing`
+  takes `full`; case.md gets the Readers section; the `pr-body` item gets
+  `shownCalls`, the selection the plan's section 4 describes. With no
+  check waiting, its line says "as the developer sees it beside the body"
+  rather than "when they approved", since nothing was approved yet.
+- `src/cli.ts`: `briefing submit` makes one check (both kinds need the
+  same headings), still refusing a `--kind` that disagrees with the task;
+  `advisor ask --section` takes the new keys; `briefing show --full`.
+- `src/board.ts`: `BriefingView.text` is `shownText`, so the console's
+  briefing pane and PR-body dialog follow with no page change.
+- `src/core/digest.ts`: `briefOf`, `flagOf`, and `flagLines` as planned;
+  `TLDR_CHARS` is 800.
+- `src/view.ts`: the PR-body item's line no longer says the posted
+  briefing leaves out "its input for the PR body".
+
+### Tests first
+
+Each test below was written before its code and failed on `d4ab2fe`:
+`test/advisor.test.ts` failed to load (no `ACTION_KINDS`); in
+`test/advisor-depth.test.ts`, ingest refused the new structure ("the
+briefing has no ## heading for What changed, as behavior, …") and the
+item, `full`, and old-key cases failed on their assertions; in
+`test/digest.test.ts`, the TL;DR, Action Items, and rendering cases; in
+`test/cli-publish-briefing.test.ts`, `briefing show` still showed
+`VALIDATION-NEW` at short depth; in `test/cli-digest.test.ts`, the
+summary had no "1 briefing left action items for you". The six end-to-end
+files' fake briefings moved to the new structure, since ingest now
+refuses the old; `e2e-namespace`'s laned check now also asserts that the
+item file carries the shown briefing's Action Items.
 
 ## Outcome
 
-Open: the plan is under review.
+Open: the implementation is under review.
 
 ## Deferred or Reopen Items
 
@@ -338,3 +379,4 @@ None yet.
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — opened this entry.
+- `superpowers:test-driven-development` — the tests-first order of the implementation.

@@ -1,6 +1,6 @@
 // The advisor's briefing on the PR Callboard opened: each written briefing is
-// posted once, as a comment, without its last section (the advisor's input
-// for the PR body), once the PR's head has the briefing's commit (from the
+// posted once, as a comment, whole (one written before the PR body was the
+// author's own leaves out its input for the body, postedText), once the PR's head has the briefing's commit (from the
 // pass that opens the PR, and on a PR that merged already)
 // (docs/journal/2026-12-15-briefing-digest.md). A briefing written for the
 // developer alone, before briefings were posted (audience NULL), or on a PR
@@ -63,7 +63,7 @@ function commentHeader(db: DB, b: BriefingRow): string {
   ].join('\n');
 }
 
-/** The comment's text: its header, then the briefing without its input for the body. */
+/** The comment's text: its header, then the briefing as posted (postedText). */
 export function commentText(db: DB, b: BriefingRow): string {
   return [commentHeader(db, b), '', postedText(b.text ?? ''), ''].join('\n');
 }
