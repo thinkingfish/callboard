@@ -16,12 +16,12 @@ Use the same [Callboard home](install.md) in every terminal, including a fresh s
 
 Each workspace keeps separate instructions, notes and handoffs. Run a handoff in each. G, F and Q IDs are unique across this home. Substitute your IDs for G1, F1 and Q1.
 
-As developer, run `callboard delegate list` without `--workspace` to see delegations across all workspaces. Look for `orchard-lead`. A row like `orchard-lead  initiative harvest` gives the initiative ID. Run `callboard initiative list` to match each active initiative to its workspace, here `harvest` to `orchard`.
+As developer, run `callboard delegate list` without `--workspace` to see delegations across all workspaces. Look for `orchard-lead`. Workspace and repository rows name the workspace directly. A row like `orchard-lead  initiative harvest` gives the initiative ID. Run `callboard initiative list` to match each active initiative to its workspace, here `harvest` to `orchard`.
 
 Callboard can infer the workspace if the lead holds delegations in only one. If it serves several, follow these rules.
 
 - **Delegate, in a terminal you started yourself.** Include `--workspace orchard` on every Callboard command in your steps, even with a G or F ID. Omitting it lists the workspaces and stops the command. Callboard also refuses an ID from a different workspace.
-- **Developer.** Include `--workspace orchard` on `instruction add --agent orchard-lead` and your `delegate handoff orchard-lead` preview. For your commands that name a G or Q ID, leave off `--workspace`. The ID alone selects the record. `instruction change` and `instruction end` ignore the flag, `answered Q1` rejects it and `answer Q1` saves it as part of your reply. Without the flag, `instruction list` and `worknote list` show records across workspaces.
+- **Developer.** Include `--workspace orchard` on `instruction add --agent orchard-lead` and your `delegate handoff orchard-lead` preview. For your commands that name a G or Q ID, leave off `--workspace`. The ID alone selects the record. `instruction change` and `instruction end` ignore the flag, `answered Q1` rejects it and `answer Q1` saves it as part of your reply. Without the flag, `instruction list` and `worknote list` span workspaces. Each group’s heading names the lead and workspace.
 
 ## Steps
 
@@ -76,7 +76,7 @@ Callboard can infer the workspace if the lead holds delegations in only one. If 
 
    Callboard saves the reply for the handoff without sending it to any session. To alert a running lead, tell it in its conversation to check its handoff. For this walkthrough, ask it to run `callboard delegate handoff --as orchard-lead --workspace orchard --peek` so the notices remain for step 7.
 
-5. **Developer.** Type `:6` and press Enter for **Delegated**. Below any held items, find the **Standing instructions** pane for `orchard-lead` in `orchard`. Check G1’s use count and last use date, the open note count and the handoff preview command. In the shell, read the revised promise and check the same usage figures for each instruction in force. `--all` also lists instructions no longer in force, without usage figures.
+5. **Developer.** Type `:6` and press Enter for **Delegated**. Below any held items, find the **Standing instructions** pane for `orchard-lead` in `orchard`. Check G1’s use count and last use date, the open note count and the handoff preview command. In the shell, read the revised promise and audit usage before ending G1. Once an instruction stops applying, even `--all` omits its usage figures.
 
    ```sh
    callboard worknote list --agent orchard-lead --workspace orchard
@@ -85,7 +85,7 @@ Callboard can infer the workspace if the lead holds delegations in only one. If 
 
    As developer, use `--agent orchard-lead` to select the lead’s records. The lead uses `--as orchard-lead` for both lists, for example `callboard instruction list --as orchard-lead --workspace orchard`.
 
-   The list and console show how many uses the lead reported and the date of the last one, along with the task if the lead named one. For a use with `--task harvest.1`, read its `--note` in `callboard log harvest.1`. The example use names no task, so its note appears in no task log. Look for frequently used `grant` instructions when proposing new delegation kinds. Callboard never turns an instruction into a delegation automatically.
+   The list and console show how many uses the lead reported and the date of the last one, along with the task named in that last report, if any. For a use with `--task harvest.1`, read its `--note` in `callboard log harvest.1`. The example use names no task, so no Callboard command shows its note. Look for frequently used `grant` instructions when proposing new delegation kinds. Callboard never turns an instruction into a delegation automatically.
 
    To withdraw G1 in the console, type `:instruction end G1 Drafting is finished`. The reason after the ID is optional. For a shortcut, move to the lead’s **Standing instructions** pane with the keys from step 4 and press `a`. Navigation selects the whole pane. The shortcut fills the command line with `:instruction end` and the **first** instruction’s ID. Check the ID, edit it if needed and press Enter. Alternatively, withdraw G1 in the shell.
 
@@ -93,7 +93,9 @@ Callboard can infer the workspace if the lead holds delegations in only one. If 
    callboard instruction end G1 --because "Drafting is finished"
    ```
 
-   Repeat the instruction list. By default it shows instructions in force. `--all` includes G1 as ended. The `--log` section shows who made each change and why. It omits individual uses and their notes. You can also give a reason with `--because` on add or change. Otherwise the log says “set by the developer” or “changed by the developer”.
+   Repeat the instruction list. By default it shows instructions in force. With `--all`, look for G1 marked as ended. This view also identifies expired instructions and those whose tasks have all closed.
+
+   With or without `--all`, `--log` shows every add, change and manual end, including who acted and why. Expiry and task closure add no log entry. The log also omits uses and their notes. You can give a reason with `--because` on add or change. Otherwise the log says “set by the developer” or “changed by the developer”.
 
    Ending G1 sends no alert either. For this walkthrough, ask the lead in its conversation to preview again and check the withdrawal and your reason.
 
@@ -118,7 +120,7 @@ Callboard can infer the workspace if the lead holds delegations in only one. If 
 
    Both previews leave the notices for the next recording. Any session recording as `orchard-lead` in `orchard` can consume them. After that recording, no delegate command can retrieve Q1’s answer. Save it with `worknote add` before recording if you’ll need it again. Callboard compares the IDs of answered questions and stopped instructions it reads with those in the last recording for that name and workspace. Changes made after that read appear next time.
 
-   If Q1 shows only “(answered in the terminal)”, Callboard has no reply text for you. Ask again with `callboard ask --as orchard-lead --workspace orchard "Should we queue the Node setup check?"`. Check the new question’s answer with `--peek` before acting.
+   If an earlier session recorded Q1’s answer, Q1 appears in neither the open nor the answered list. If that session didn’t save the reply, or if you see only “(answered in the terminal)”, ask again with `callboard ask --as orchard-lead --workspace orchard "Should we queue the Node setup check?"`. Check the new question’s answer with `--peek` before acting.
 
    Check that the brief is still a draft, then close F1 and verify it leaves the open list.
 
