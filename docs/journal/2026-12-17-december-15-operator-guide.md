@@ -31,6 +31,12 @@ rules. [Checks](../guide/checks.md) pairs the merge lead’s decision with
 a workflow example. The guide also connects parking to delegation, docs
 feedback to the writer, and briefing eligibility to publication retries.
 
+Reader trials exposed a side effect for delegates. Outside a Callboard
+session, opening a written briefing records a developer read
+(`src/cli.ts:3655`). The guide now directs delegates to **On PR** and
+[diagrams the posting decision](../guide/publication.md#which-briefing-reaches-the-pr).
+The diagram rendered in light and dark themes.
+
 ## Skills invoked
 
-Technical prose and engineering journal. No software behavior changed.
+Technical prose, engineering journal, architecture diagram and review exchange. No software behavior changed.

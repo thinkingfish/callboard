@@ -406,11 +406,11 @@ that, it says whether the text was left in the input box. Each message is
 kept (`says`) and logged, so status's `Last` line shows who said what to
 whom. `callboard typing` stays, for a delegate that types by hand.
 
-**Stopped without a signal.** A confirmed, running session can owe
-Callboard a signal (a submission, round, question, report, PR or derivation)
-on its own turn or when nobody holds the turn. A resumed author waits
-while the reviewer holds it. If the developer typed last or holds the
-session, Callboard leaves it to the developer.
+**Stopped without a signal.** Callboard checks a confirmed, running
+session for a signal it still owes (a submission, round, question, report,
+PR or derivation) only on its own turn or when no session holds the turn.
+A resumed author waits while the reviewer holds the turn. If the developer
+typed last or holds the session, Callboard leaves it to the developer.
 
 To find the obligation, look back past a delegate’s prompts, messages
 between tasks and their outcomes. None asks for a signal or cancels an
@@ -434,9 +434,9 @@ Count from the later of the first idle event after the last prompt and
 the watcher’s last observation of live background work (`background_live_at`),
 which can differ from the process exit time. A progressing command,
 subagent or harness task suppresses the item even past `waiting-after`
-(default 120 minutes), when a long wait moves to the idle list. Stale
-work loses that protection. Other idle turns use `idle-after` (default
-30 minutes).
+(default 120 minutes), when a long wait moves to the idle list. Other
+idle turns use `idle-after` (default 30 minutes). Work with no progress
+for longer than `idle-after` counts as stale and loses that protection.
 
 When a provider aborts a Codex turn without a notify, the watcher reads
 the main rollout’s `task_complete` error and records `turn-failed` as idle
@@ -447,7 +447,7 @@ Only the developer handles this item. It gives commands to read the
 screen without attaching (`tmux capture-pane`) and to attach and answer.
 A signal, new prompt or developer typing clears the item.
 
-Source evidence · [callboard@0c4e016:src/speakers.ts:119](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/speakers.ts#L119) · [callboard@0c4e016:src/speakers.ts:220](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/speakers.ts#L220) · [callboard@0c4e016:src/background.ts:325](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/background.ts#L325) · [callboard@0c4e016:src/agents.ts:69](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/agents.ts#L69) · [callboard@0c4e016:src/agents.ts:440](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/agents.ts#L440) · [callboard@0c4e016:src/engine.ts:1064](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/engine.ts#L1064)
+(`src/speakers.ts`, `src/background.ts`, `src/agents.ts`, `src/engine.ts`)
 
 ## Restarts and uncertainty
 

@@ -15,7 +15,7 @@ for: ["operator"]
 
    **To find a parked task**, suppose the developer also ran `callboard delegate add orchard-lead --what park --initiative harvest`. Once the sessions end after either of you parks harvest.1, look in **Workstreams** or on the **Parked** line of `callboard status`. With no news, there’s no **[parked]** in `callboard attention`, `callboard delegated` or the console’s **Delegated** view.
 
-   An unseen review or comment on the open PR or an outstanding advisor question for the author brings **[parked]** back to the covering lead. Unexpected loss stays actionable too. The usual stale and takeover rules apply (step 4). A merge is separate. See [Attention](attention.md) step 7.
+   An unseen review or comment on the open PR, or an advisor question still waiting on the author, brings **[parked]** back to the delegate holding the park grant. Sessions that end unexpectedly also need attention. The stale and takeover rules apply (step 4). A merged PR has its own item. See [Attention](attention.md) step 7.
 3. As developer, open Attention for a PR-body approval or other question. Answering returns follow-up work to the delegate. When the item says it **waits on your merge of PR #N**, the PR is open at the reviewed commit with no conflict, failing check, read error or unread review. If checks are pending, the item mentions them first. This wait suppresses stale reminders. New feedback or failures can require another delegate update.
 4. An actionable item without a status returns to your list after `delegate-stale` (default 30 minutes). To take it back now, use `callboard delegated take harvest.1`. A later delegate status can reclaim it. Revoke the grant with `callboard delegate rm orchard-lead --initiative harvest`.
 
@@ -24,7 +24,7 @@ for: ["operator"]
 | ready | `plan` and `start` a **[ready]** task if free memory allows. Use `retry` for a failed launch the delegate started or `launch abandon L12` to give up its launch. No `--force`. |
 | converged | `ack` a converged pair and `close` it after merge. For docs, neither waits for your `docs helped` response. You approve the PR body and decide who may merge on GitHub. |
 | own-holds | Use `say` to send a tagged message or `typing` before typing by hand. Use `release` to lift the delivery hold the delegate caused, as soon as it is done typing. |
-| park | `park` or `resume` a covered task without `--force`. To restart the sessions in step 2, use `callboard resume harvest.1 --as orchard-lead`. |
+| park | `park` or `resume` a covered task without `--force`. For example, `callboard resume harvest.1 --as orchard-lead` restarts a parked task’s sessions. |
 | cleanup | `close` an ended task’s idle sessions. Only a workspace-wide grant allows `cleanup temp PATH` for listed session files in that workspace. |
 | tests | Move a covered task’s waiting or next run to the front with `tests first` or undo the request with `--undo` (see [Waiting](waiting.md)). |
 
