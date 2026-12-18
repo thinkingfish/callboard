@@ -180,11 +180,13 @@ const FENCE_CLOSE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*$/;
  * heading). A line inside a fenced code block is neither: a shell comment
  * there is code, not a heading. A fence may open on a list item's or a
  * quote's line, and closes on a line of the same character, at least as
- * long, at any indentation.
+ * long, at any indentation. A line's CR, from CRLF line ends, is ignored.
  */
 function outline(lines: readonly string[]): { h: string | null; ends: boolean }[] {
   let open: string | null = null;
-  return lines.map((l) => {
+  // A CRLF text split on LF keeps each line's CR: read each line without it, and leave the text as it is.
+  return lines.map((raw) => {
+    const l = raw.replace(/\r$/, '');
     if (open !== null) {
       const f = FENCE_CLOSE.exec(l)?.[1];
       if (f && f[0] === open[0] && f.length >= open.length) open = null;

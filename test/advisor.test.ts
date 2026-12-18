@@ -76,6 +76,18 @@ test('a fence opened on a list bullet closes on its indented fence: headings aft
   }
 });
 
+test('with CRLF line ends, a fence still closes: an old briefing posts without its input for the body, and a new one keeps its addendum', () => {
+  const crlf = (t: string) => t.replace(/\r?\n/g, '\r\n');
+  const block = '```sh\nnpm test\n```';
+  const old = crlf(OLD_CODE.replace('ASSURANCE-OLD', block));
+  assert.doesNotMatch(postedText(old), /What collaborators need to know|SUGGESTED-BODY-OPENING/);
+  assert.match(postedText(old), /## Risks and what to watch\r\nRISKS-OLD/, 'the text keeps its line ends');
+  const fresh = crlf(briefing({ actions: `**Read for yourself**\n${block}\n- AFTER: read it.` }));
+  assert.deepEqual(missingSections(fresh), []);
+  assert.match(sectionText(fresh, 'actions')!, /AFTER: read it\.$/);
+  assert.doesNotMatch(shownText(fresh, 'short', 'demo.4'), /VALIDATION-NEW/);
+});
+
 test('the sections the advisor may ask about are the new ones; an old key still names its section for what was stored', () => {
   assert.deepEqual(SECTIONS.map((s) => s.key), ['tldr', 'why', 'insight', 'audience', 'actions', 'validation']);
   assert.deepEqual(sectionsFor('docs').map((s) => s.title), sectionsFor('code').map((s) => s.title));

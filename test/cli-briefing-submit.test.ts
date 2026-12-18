@@ -42,5 +42,8 @@ test('briefing submit takes a briefing in the new structure, for a code change a
   // A fence opened on a list bullet, closed by its indented fence, hides no heading after it.
   const listFence = briefing({ actions: '**Read for yourself**\n- ```sh\n  npm test\n  ```\n- Then read it.' });
   assert.equal(submit(listFence).status, 0, submit(listFence).stderr);
+  // With CRLF line ends, a fence still closes.
+  const crlf = briefing({ actions: '**Read for yourself**\n```sh\nnpm test\n```\n- Then read it.' }).replace(/\n/g, '\r\n');
+  assert.equal(submit(crlf).status, 0, submit(crlf).stderr);
   assert.match(submit(briefing(), '--kind', 'other').stderr, /--kind is code or docs/);
 });

@@ -402,6 +402,13 @@ behavior; …"). Both pass on the revision.
   posting, on `briefing submit`, and with numbered, nested, tilde, and
   quoted fences.
 
+### Review round 8
+
+- With CRLF line ends, a line split on LF keeps its CR, so a bare closing
+  fence never matched and the same headings went missing. `outline` reads
+  each line without its CR; the text itself is left as it is. Tested with
+  CRLF fixtures for the old briefing's posting and `briefing submit`.
+
 ## Outcome
 
 Open: the implementation is under review.
