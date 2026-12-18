@@ -409,8 +409,10 @@ whom. `callboard typing` stays, for a delegate that types by hand.
 **Stopped without a signal.** Callboard checks a confirmed, running
 session for a signal it still owes (a submission, round, question, report,
 PR or derivation) only on its own turn or when no session holds the turn.
-A resumed author waits while the reviewer holds the turn. If the developer
-typed last or holds the session, Callboard leaves it to the developer.
+The participant Callboard predicts will act next in the review exchange
+holds the turn. A resumed author can wait idle during the reviewer’s turn
+without triggering `[stopped]`. If the developer typed last or has a
+typing hold on the session, Callboard leaves it to the developer.
 
 To find the obligation, look back past a delegate’s prompts, messages
 between tasks and their outcomes. None asks for a signal or cancels an
@@ -445,7 +447,9 @@ interval plus a watcher pass. The same eligibility and grace rules apply.
 
 Only the developer handles this item. It gives commands to read the
 screen without attaching (`tmux capture-pane`) and to attach and answer.
-A signal, new prompt or developer typing clears the item.
+A signal, new prompt or developer typing clears the item. Even a delegate’s
+`say` message restarts the grace period. The earlier obligation remains,
+but the clock waits for the first idle event after the new prompt.
 
 (`src/speakers.ts`, `src/background.ts`, `src/agents.ts`, `src/engine.ts`)
 
