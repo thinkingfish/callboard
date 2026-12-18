@@ -32,7 +32,7 @@ for: ["operator"]
 
    To find a surviving process, search for a distinctive part of the logged command, for example `pgrep -af 'npm run check'`. The log can shorten commands and several runs can match. Use `TZ=UTC ps -p PID -o pid,lstart,args` to show each candidate’s start time in the log’s time zone. Check that it started before the shutdown entry and that its arguments match the logged command.
 
-   Two tasks can run the same command at the same time. Before ending a run yourself, replace `PID` in `ls -l /proc/PID/cwd` with the candidate’s process ID. Verify that the working directory points into this task’s worktree. If you can’t identify the run, leave it alone.
+   Two tasks can run the same command at the same time. Before ending a run yourself, replace `PID` in `ls -l /proc/PID/cwd` with the candidate’s process ID. Verify that the working directory points into this task’s worktree. If all three checks match, use `kill PID` to request shutdown. It sends the same `SIGTERM` that lets Callboard’s test runner release its queue place. If you can’t identify the run, leave it alone.
 6. **If another watcher blocks startup**, inspect the reported PID with `ps -p PID -o pid,lstart,args`. Confirm the process and its home. Leave a working watcher running or stop the confirmed old watcher and retry `callboard watch`.
 7. **If a tick-lock alert spans midnight**, read the full date. This lock protects one watcher pass. Its file’s modification time marks acquisition. For an older watcher that made a pass during the hold, the latest pass advances the reported start of the stall.
 

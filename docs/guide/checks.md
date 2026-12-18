@@ -27,7 +27,11 @@ for: ["operator"]
 
 ## Set up hosted checks
 
-Callboard matches the workflow’s `name: check` regardless of the file name. In a file such as `.github/workflows/check.yml`, run the repository’s pre-merge checks on GitHub’s default PR merge checkout. This example assumes `make check` runs the full check on the runner. Substitute your setup and check commands.
+Callboard matches the workflow’s `name: check` regardless of the file name. Trigger it on `pull_request`. A `push` run on a PR branch checks out the pushed commit. It can become the latest run on the PR head and fail the example’s two-parent check or name the wrong merge.
+
+If you also trigger on `push`, limit it to your default branch. For `main`, replace `on: pull_request` below with `on: {pull_request: {}, push: {branches: [main]}}`. Guard the merge notice step with `if: github.event_name == 'pull_request'`, or check the event as [Callboard’s script](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/.github/name-checked.sh#L7) does.
+
+In a file such as `.github/workflows/check.yml`, run the repository’s pre-merge checks on GitHub’s default PR merge checkout. This example assumes `make check` runs the full check on the runner. Substitute your setup and check commands.
 
 ```yaml
 name: check
