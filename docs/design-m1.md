@@ -413,6 +413,7 @@ The participant Callboard predicts will act next in the review exchange
 holds the turn. A resumed author can wait idle during the reviewer’s turn
 without triggering `[stopped]`. If the developer typed last or has a
 typing hold on the session, Callboard leaves it to the developer.
+A delegate’s typing hold alone doesn’t suppress `[stopped]`.
 
 To find the obligation, look back past a delegate’s prompts, messages
 between tasks and their outcomes. None asks for a signal or cancels an
@@ -447,9 +448,10 @@ interval plus a watcher pass. The same eligibility and grace rules apply.
 
 Only the developer handles this item. It gives commands to read the
 screen without attaching (`tmux capture-pane`) and to attach and answer.
-A signal, new prompt or developer typing clears the item. Even a delegate’s
-`say` message restarts the grace period. The earlier obligation remains,
-but the clock waits for the first idle event after the new prompt.
+A signal, new prompt or developer typing clears the item. Any new prompt
+restarts the grace period. A delegate’s `say` or a delivered message
+between tasks leaves the earlier obligation in place, but the clock waits
+for the first idle event after that prompt.
 
 (`src/speakers.ts`, `src/background.ts`, `src/agents.ts`, `src/engine.ts`)
 

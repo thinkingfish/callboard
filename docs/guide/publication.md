@@ -15,7 +15,7 @@ for: ["operator"]
 
    Posting can start on the pass that opens the PR once its head includes the briefing’s commit. A PR merged before the next poll can still get its comment. The comment leaves out the advisor’s input for the PR body.
 
-   **If a private name holds the comment**, `briefing show` gives its location in the header (including advisor name and depth) or briefing text. The hold uses no attempt and never expires. If the name must stay private, leave it listed. The briefing stays local. If the name leaves both the global and workspace `privacy.names` lists, Callboard can post on the next pass.
+   **If a private name holds the comment**, `briefing show` gives its location in the header (including advisor name and depth) or briefing text. The hold uses no attempt and never expires. If the name must stay private, leave it listed. **On PR** shows `not posted` while the hold lasts. If the name leaves both the global and workspace `privacy.names` lists, Callboard can post on the next pass.
 
    **If the post failed**, `briefing show` gives the error and retry time. Callboard retries 5 minutes after the first failure, 30 minutes after the second and 2 hours after the third. After a fourth failure, only the developer can request another attempt with `callboard pr retry harvest.1`.
 3. **If the draft returns after more review**, press `d` to inspect the diff. Check that the draft describes the latest reviewed change. Press `i` to edit or comment for a replacement. A new request supersedes the old Q number. Approving an edit can first send it to the advisor to check its claims.
