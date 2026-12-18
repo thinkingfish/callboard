@@ -109,7 +109,7 @@ file was written: every switch went on the command line.
 
 > Never run these task commands: `callboard answer`, `callboard verdict`, `callboard docs helped`, `callboard plan`, `callboard start`, and `callboard close` (it closes a task). Callboard refuses them to you. This rule does not cover `callboard writer close` or `callboard writer task`: they are your own commands, and you are allowed to run them to decide your input. `callboard writer close W<n>` closes a writer input, never a task.
 
-Before this change, Codex 0.177.4’s approval review read the ban on `close` as covering `callboard writer close` and rejected it in [two writer sessions, W20 and W69](journal/2026-12-16-writer-close-rule.md#evidence). In W69 the writer’s notes already included the developer’s permission to close inputs. That permission outside the rule was insufficient. Both denials appear in the rejected calls’ output in the sessions’ [rollouts](#5-transcript).
+Before PR #144 gave the rule this form, Codex 0.177.4’s approval review read the ban on `close` as covering `callboard writer close` and rejected it in [two writer sessions, W20 and W69](journal/2026-12-16-writer-close-rule.md#evidence). In W69 the writer’s notes already included the developer’s permission to close inputs. That permission outside the rule was insufficient. Both denials appear in the rejected calls’ output in the sessions’ [rollouts](#5-transcript).
 
 The [wording test](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/test/writer.test.ts#L833) checks the [rule](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/core/writer.ts#L204) across prompt forms. It cannot guarantee approval.
 
