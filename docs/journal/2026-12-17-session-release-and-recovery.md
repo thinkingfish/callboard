@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-17
-updated: 2026-12-17
-beta_skills: [sharable-artifact]
+updated: 2026-12-18
+prs: [154]
+beta_skills: [sharable-artifact, pr-guide]
 ---
 
 # Hand sessions back and recover answers
@@ -43,7 +44,16 @@ Further trials showed that readers needed the link between a new
 approval and a later comment, the editor’s participant ID, and a way
 to locate the writer’s rollout. The guide now gives those steps and the
 harness reference quotes the writer’s rule in full.
-Editor review and the merge decision remain open.
+
+PR #154 merges the guide, harness reference and design updates from
+`session-release-and-recovery` into `main`. The editor ran reader trials
+for all six goals and converged in round 15 at `a4e6e1c`. The recorded
+quick check passed typechecking, 87 unit files and 31 CLI files.
+
+The delegate trial exposed a limit that still requires coordination.
+While an announcement is open, Callboard can count a developer’s prompt
+as the delegate’s. The guide tells the delegate to leave release to the
+developer if both typed into the session.
 
 ## Skill Feedback
 
@@ -54,9 +64,18 @@ Editor review and the merge decision remain open.
 - **Confirmation** — The stable `pr-body-dialog` anchor gives the recovery
   instructions a home beside the existing keyboard shortcuts.
 
+### pr-guide (beta)
+
+- **Friction** — A summary of the trials as six successes would have
+  hidden the delegate’s remaining risk. The PR body reports coverage
+  and names that limit separately.
+- **Confirmation** — Opening with a release that succeeds too early
+  explains why the guide asks readers to check the last turn’s report.
+
 ## Appendix: Skills Invoked
 
 - `review-exchange` for the response to the editor’s reader trials.
 - `technical-prose` for the operator decisions and contributor guidance.
 - `sharable-artifact` (beta) for the design page.
 - `engineering-journal` for this entry.
+- `pr-guide` (beta) for the PR body.
