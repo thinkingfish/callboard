@@ -6,381 +6,50 @@
 <meta name="referrer" content="no-referrer">
 <title>Callboard Console</title>
 <link rel="icon" href="data:,">
-<style>
-/* A full-height terminal board in the manner of vim windows: tabline, panes in a grid, statusline, command line.
-   Deliberately one dark terminal look, as in docs/board-mock.html. Everything is inline: the page loads nothing else. */
-:root {
-  --bg: #0f1216;
-  --pane: #151a20;
-  --fg: #d5dae1;
-  --dim: #7d8794;
-  --line: #2a313b;
-  --focus: #8fb4ff;
-  --go: #7fd08a;
-  --hold: #f0b45a;
-  --bad: #f07a6b;
-  --sel: #1f2a3a;
-  --well: #0b0e12;
-  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace;
-  color-scheme: dark;
-}
-html, body { height: 100%; margin: 0; }
-body {
-  background: var(--bg);
-  color: var(--fg);
-  font-family: var(--mono);
-  font-size: 13px;
-  line-height: 1.45;
-  padding: 12px max(8px, env(safe-area-inset-right, 0px)) 12px max(8px, env(safe-area-inset-left, 0px));
-  box-sizing: border-box;
-}
-.app { height: 100%; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
-
-.tabline { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
-.tab { background: none; border: 0; color: var(--dim); font: inherit; padding: 3px 12px; cursor: pointer; border-right: 1px solid var(--line); }
-.tab[aria-selected="true"] { background: var(--sel); color: var(--fg); font-weight: 600; }
-.tab:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
-/* The tab's :N is the command that opens it, colored as the help's keys are. */
-.tab .key { color: var(--focus); }
-.crumbs { margin-left: auto; color: var(--dim); padding: 3px 4px; overflow-wrap: anywhere; }
-.crumbs b { color: var(--fg); font-weight: 600; }
-
-/* The grid's tracks, rows, and width come from layoutPanes (src/core/layout.ts), set on the element by renderPanes.
-   The 1px gap shows the background as the line between panes. */
-.panes { flex: 1 1 0; display: grid; gap: 1px; background: var(--line); min-height: 0; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); overflow: auto; }
-.panes > .empty { background: var(--bg); grid-column: 1 / -1; }
-.pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane); cursor: pointer; }
-.pane.focus { box-shadow: inset 0 0 0 1px var(--focus); }
-/* Attention: real space between panes and inside them, and its sections' headings as rows of the grid.
-   Each pane's margin is its share of the space between panes, so the grid's tracks stay as layoutPanes set them. */
-.panes.spaced { gap: 0; background: var(--bg); border-color: transparent; padding: 0 2px 6px; }
-.panes.spaced .pane { margin: 6px; border: 1px solid var(--line); }
-.panes.spaced .pane.focus { border-color: var(--focus); box-shadow: none; }
-.panes.spaced .pane-title { padding: 6px 14px; }
-.panes.spaced .pane-body { padding: 0 14px; border-block-width: 12px; }
-.panes.spaced .pane-body > * + * { margin-top: 6px; }
-.panes.spaced .pane-body .sep { margin: 12px 0; }
-.section-head { grid-column: 1 / -1; display: flex; align-items: flex-end; gap: 6px; padding: 0 8px 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; }
-.section-head .n { color: var(--dim); font-weight: 400; }
-.probe { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
-.banner { border: 1px solid var(--bad); color: var(--bad); background: #24120f; padding: 6px 10px; overflow-wrap: anywhere; }
-.banner b { color: var(--fg); font-weight: 600; }
-.banner button { margin-left: 6px; }
-.dialog .progress { margin-top: 6px; }
-.action { margin: 4px 0; }
-.delegated-bar button { width: 100%; text-align: left; font: inherit; color: var(--dim); background: var(--pane); border: 1px solid var(--line); padding: 2px 10px; cursor: pointer; overflow-wrap: anywhere; }
-.delegated-bar button.hold { color: var(--hold); }
-.delegated-bar button:hover { border-color: var(--focus); }
-.app.lost .panes, .app.lost .tabline, .app.lost .keys, .app.lost .delegated-bar { opacity: 0.45; filter: grayscale(0.7); }
-.pane-title { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
-.pane.focus .pane-title { background: var(--sel); }
-.pane-title .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
-/* A task's pane: its ID never shrinks; its name, set apart in dim, gives way first, then the tag. */
-.pane-title .name.id { flex: none; }
-.pane-title .sub { color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1000 auto; }
-.pane-title .tag { margin-left: auto; font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
-.tname { color: var(--dim); }
-.attach { margin: 2px 0 8px; overflow-wrap: anywhere; }
-.attach .cmd { user-select: all; }
-/* A scroller clips at its padding edge, so a row scrolled under bottom padding runs into the pane's border.
-   The space above and below is a transparent border instead, outside the clip: a cut row stops short of the border.
-   The sides keep padding, so the scrollbar stays at the pane's edge. */
-.pane-body { padding: 0 10px; border-block: 8px solid transparent; overflow: auto; flex: 1; min-height: 0; cursor: auto; }
-.empty { color: var(--dim); padding: 12px; }
-pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
-.row { display: flex; gap: 8px; }
-.row + .row { margin-top: 2px; }
-.k { color: var(--dim); min-width: 7.5ch; flex: none; }
-.v { min-width: 0; overflow-wrap: anywhere; }
-.go { color: var(--go); }
-.hold { color: var(--hold); }
-.bad { color: var(--bad); }
-.dim { color: var(--dim); }
-.fx { color: var(--focus); }
-.sep { border: 0; border-top: 1px dashed var(--line); margin: 8px 0; }
-.h { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin: 8px 0 2px; }
-.warn { border: 1px solid var(--hold); color: var(--hold); padding: 4px 6px; margin: 6px 0; }
-.clickable { cursor: pointer; }
-.clickable:hover .v { text-decoration: underline dotted; }
-.body { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin: 4px 0 6px; max-height: 24em; overflow: auto; }
-.say { display: flex; gap: 6px; margin-top: 8px; }
-.say input { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--well); border: 1px solid var(--line); padding: 4px 6px; }
-.say input:focus { outline: 1px solid var(--focus); border-color: var(--focus); }
-.held { margin-top: 6px; color: var(--hold); }
-button.small { font: inherit; font-size: 12px; background: none; color: var(--hold); border: 1px solid var(--hold); padding: 0 6px; cursor: pointer; margin-left: 6px; }
-.screen { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin-top: 6px; }
-a { color: var(--focus); }
-
-.status { display: flex; flex-wrap: wrap; background: var(--sel); }
-.status span { padding: 2px 10px; white-space: nowrap; }
-.status .mode { background: var(--focus); color: var(--bg); font-weight: 700; }
-.status .mode.insert { background: var(--go); }
-.status .mode.command { background: var(--hold); }
-.status .fill { flex: 1; }
-.cmd { min-height: 1.45em; color: var(--fg); }
-.cmd input { width: 100%; box-sizing: border-box; font: inherit; color: var(--fg); background: none; border: 0; padding: 0; outline: none; }
-.cmd pre { max-height: 30vh; overflow: auto; color: var(--fg); background: var(--well); border: 1px solid var(--line); padding: 4px 8px; margin-top: 4px; }
-
-.keys { display: flex; flex-wrap: wrap; gap: 6px; }
-.keys button { font: inherit; font-size: 12px; background: var(--pane); color: var(--fg); border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; cursor: pointer; }
-.keys button:hover { border-color: var(--focus); }
-.keys button:focus-visible { outline: 1px solid var(--focus); }
-.keys kbd { font: inherit; color: var(--focus); font-weight: 700; }
-
-.help { position: absolute; inset: 8% 10% auto 10%; max-width: 720px; max-height: 80vh; overflow: auto; margin: 0 auto; background: var(--pane); border: 1px solid var(--focus); padding: 12px 16px; z-index: 5; }
-.help h2 { margin: 0 0 8px; font-size: 13px; }
-.help table { border-collapse: collapse; width: 100%; }
-.help td { padding: 2px 8px 2px 0; vertical-align: top; }
-.help td:first-child { color: var(--focus); white-space: nowrap; width: 12ch; }
-
-/* Markdown a question's document renders to (MD below): text only, never markup from the document. */
-.md { overflow-wrap: anywhere; }
-.md > :first-child { margin-top: 0; }
-.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 12px 0 4px; line-height: 1.3; }
-.md h1 { font-size: 17px; }
-.md h2 { font-size: 15px; border-bottom: 1px solid var(--line); padding-bottom: 2px; }
-.md h3 { font-size: 14px; }
-.md h4, .md h5, .md h6 { font-size: 13px; color: var(--dim); }
-.md p { margin: 6px 0; }
-.md ul, .md ol { margin: 4px 0; padding-left: 2.5ch; }
-.md li > p { margin: 0; }
-.md code { background: var(--well); border: 1px solid var(--line); padding: 0 3px; }
-.md pre { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin: 6px 0; overflow: auto; white-space: pre; }
-.md pre code { border: 0; padding: 0; }
-.md blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--dim); }
-.md table { border-collapse: collapse; margin: 6px 0; display: block; overflow: auto; }
-.md th, .md td { border: 1px solid var(--line); padding: 2px 8px; text-align: left; vertical-align: top; }
-.md th { background: var(--sel); }
-.md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
-.detail { font-size: 11px; color: var(--dim); overflow-wrap: anywhere; }
-/* The agents view: one row per session, and a meter for context and quota use. */
-table.agents { border-collapse: collapse; width: 100%; }
-table.agents th { color: var(--dim); font-weight: normal; text-align: left; font-size: 11px; padding: 0 8px 2px 0; white-space: nowrap; }
-table.agents td { padding: 1px 8px 1px 0; vertical-align: top; white-space: nowrap; }
-table.agents td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 18ch; }
-table.agents tr.agent { cursor: pointer; }
-table.agents tr.agent:hover td, table.agents tr.pick td { background: var(--sel); }
-table.agents tr.pick td:first-child { box-shadow: inset 2px 0 0 var(--focus); }
-/* The ideas view: one row per idea; the picked row is the one the pane beside it shows. */
-table.ideas { border-collapse: collapse; width: 100%; }
-table.ideas th { color: var(--dim); font-weight: normal; text-align: left; font-size: 11px; padding: 0 8px 2px 0; white-space: nowrap; }
-table.ideas td { padding: 2px 8px 2px 0; vertical-align: top; }
-table.ideas td.nw { white-space: nowrap; }
-table.ideas td.wrap { overflow-wrap: anywhere; min-width: 12ch; }
-table.ideas tr.idea { cursor: pointer; }
-table.ideas tr.idea:hover td, table.ideas tr.pick td { background: var(--sel); }
-table.ideas tr.pick td:first-child { box-shadow: inset 2px 0 0 var(--focus); }
-table.pivot td.pick { background: var(--sel); box-shadow: inset 0 -2px 0 var(--focus); }
-table.pivot td.cur { box-shadow: inset 2px 0 0 var(--focus); }
-table.pivot td:not(:first-child) { cursor: pointer; }
-table.pivot td.tot { font-weight: bold; }
-/* The usage pane's grand total heads it, set apart from the rows under a rule; across a column, the table's total row is too. */
-.use-total { font-weight: bold; font-size: 15px; padding-left: 2px; }
-.use-total.cur { box-shadow: inset 2px 0 0 var(--focus); cursor: pointer; }
-.use-total .pick { background: var(--sel); box-shadow: inset 0 -2px 0 var(--focus); }
-.sep.rule { border-top-style: solid; }
-table.pivot tr.total td { font-weight: bold; border-bottom: 1px solid var(--line); }
-.crumb { margin-bottom: 4px; }
-.label { border: 1px solid var(--line); padding: 0 4px; margin-right: 3px; font-size: 11px; white-space: nowrap; }
-.meter { display: inline-block; width: 10ch; height: 0.7em; background: var(--line); vertical-align: middle; margin-right: 6px; }
-.meter > i { display: block; height: 100%; background: var(--go); }
-.meter > i.hold { background: var(--hold); }
-.meter > i.bad { background: var(--bad); }
-.meter.none { background: repeating-linear-gradient(90deg, var(--line) 0 2px, transparent 2px 4px); }
-.summary { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* The editor (Editor below) and the answer dialog. */
-.editor { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
-.editor-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.editor-head label { font-weight: 700; }
-.editor-head .grow { flex: 1; }
-.editor textarea { font: inherit; color: var(--fg); background: var(--well); border: 1px solid var(--line); padding: 6px 8px; resize: vertical; width: 100%; box-sizing: border-box; }
-.editor textarea:focus { outline: 1px solid var(--focus); border-color: var(--focus); }
-.diff { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; overflow: auto; max-height: 50vh; white-space: pre-wrap; word-break: break-word; }
-.diff .add { color: var(--go); }
-.diff .del { color: var(--bad); text-decoration: line-through; text-decoration-color: rgba(240, 122, 107, 0.4); }
-.diff .gap { color: var(--dim); font-style: italic; }
-.editor .preview { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 60vh; }
-.editor .preview:focus-visible { outline: 1px solid var(--focus); border-color: var(--focus); }
-.codediff { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; overflow: auto; max-height: 60vh; }
-.codediff .files { margin: 6px 0 10px; }
-.codediff .add, .codediff .del-n { font-variant-numeric: tabular-nums; }
-.codediff .add { color: var(--go); }
-.codediff .del-n { color: var(--bad); }
-.codediff details.file { margin-top: 8px; }
-.codediff details.file > summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
-.codediff .diff { max-height: none; margin-top: 4px; white-space: pre-wrap; }
-.codediff .diff .del { text-decoration: none; }
-.codediff .diff .hdr { color: var(--dim); }
-button.link { font: inherit; background: none; border: 0; padding: 0; color: var(--fg); cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-align: left; overflow-wrap: anywhere; }
-button.link:hover, button.link:focus-visible { color: var(--focus); }
-button.small.fx { color: var(--focus); border-color: var(--focus); }
-button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); }
-.overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 16px; z-index: 10; box-sizing: border-box; overflow: auto; }
-.overlay[hidden] { display: none; }
-.dialog { background: var(--pane); border: 1px solid var(--focus); width: 100%; max-width: 980px; padding: 12px 16px; box-sizing: border-box; }
-.dialog:focus { outline: none; }
-.dialog h2 { margin: 0 0 4px; font-size: 14px; }
-.dialog .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
-.dialog .buttons button { font: inherit; background: var(--pane); color: var(--fg); border: 1px solid var(--line); padding: 3px 12px; cursor: pointer; }
-.dialog .buttons button.primary { border-color: var(--go); color: var(--go); font-weight: 700; }
-.dialog .buttons button:disabled { opacity: 0.5; cursor: default; }
-.dialog .buttons button:focus-visible { outline: 1px solid var(--focus); }
-.dialog .err, .dialog .ask-err { margin-top: 8px; }
-.dialog .help-line { margin-top: 10px; font-size: 12px; color: var(--dim); }
-/* An idea's answers, in its pane and in the dialog that answers it; the brief the dialog shows. */
-.answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px 2ch; }
-.dialog .report { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 60vh; margin-top: 8px; }
-.dialog .report:focus-visible { outline: 1px solid var(--focus); }
-.dialog .brief { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 40vh; margin-top: 6px; }
-.dialog.wide { max-width: 1500px; }
-/* The PR-body dialog's briefing, above the body: capped, so the body stays in reach, and it scrolls on its own. */
-.briefing-top { margin-bottom: 12px; }
-.dialog .briefing-top .report { max-height: 35vh; }
-.no-briefing { margin: 6px 0; }
-.beside { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; align-items: start; }
-.beside > .col { min-width: 0; }
-.ask-panel { margin-top: 6px; }
-.ask-panel .asks { overflow: auto; max-height: 40vh; }
-.hold-block { margin-bottom: 6px; }
-.hold-block ul.read { margin: 0; padding-left: 1.2em; }
-.ask { border-left: 3px solid var(--line); padding: 2px 0 4px 8px; margin: 6px 0; }
-.ask .you { white-space: pre-wrap; }
-.ask .answer { margin: 4px 0; }
-.check { margin-top: 8px; border: 1px solid var(--line); padding: 6px 10px; }
-.check .findings { margin: 6px 0 0; padding-left: 2.5ch; }
-.check .findings .tag { color: var(--hold); font-weight: 700; }
-.check .findings li > .md, .check .findings li > div { display: inline; }
-.change { margin: 6px 0; }
-
-@media (max-width: 1000px) {
-  .beside { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 700px) {
-  .crumbs { margin-left: 0; width: 100%; }
-  .panes.spaced .pane { margin: 4px 2px; }
-  .panes.spaced .pane-title { padding: 5px 10px; }
-  .panes.spaced .pane-body { padding: 0 10px; border-block-width: 10px; }
-}
-</style>
-</head>
-<body>
-<div class="app" id="app">
-  <div class="banner" id="banner" role="alert" hidden></div>
-  <div class="tabline" id="tabs" role="tablist" aria-label="Mode">
-    <span class="crumbs" id="crumbs"></span>
-  </div>
-  <div class="panes" id="panes"><div class="empty">connecting to Callboard…</div></div>
-  <div class="delegated-bar" id="delegated-bar" hidden></div>
-  <div class="status" id="status"></div>
-  <div class="cmd" id="cmd" aria-live="polite"></div>
-  <div class="keys" aria-label="Keys">
-    <button data-key="h"><kbd>h</kbd> left</button>
-    <button data-key="j"><kbd>j</kbd> down</button>
-    <button data-key="k"><kbd>k</kbd> up</button>
-    <button data-key="l"><kbd>l</kbd> right</button>
-    <button data-key="Enter"><kbd>⏎</kbd> zoom in</button>
-    <button data-key="-"><kbd>-</kbd> <kbd>Esc</kbd> zoom out</button>
-    <button data-key="o"><kbd>o</kbd> only</button>
-    <button data-key="Tab"><kbd>Tab</kbd> mode</button>
-    <button data-key="a"><kbd>a</kbd> act</button>
-    <button data-key="b"><kbd>b</kbd> advisor</button>
-    <button data-key="i"><kbd>i</kbd> type</button>
-    <button data-key=":"><kbd>:</kbd> command</button>
-    <button data-key="?"><kbd>?</kbd> keys</button>
-  </div>
-  <div class="overlay" id="dialog" hidden></div>
-  <div class="help" id="help" hidden>
-    <h2>Keys</h2>
-    <table>
-      <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
-      <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
-      <tr><td>} {</td><td>In attention, go to the first item of the next or previous section. Attention lists what needs you under headings for what it asks of you: PR bodies to approve, questions for you, finished work to read, something that looks wrong, and housekeeping, each with its count. Last and dimmed, under waiting on work they started, one pane holds the sessions idle on their turn whose work still makes progress, such as a test run in the queue (a delegated task's count in the delegated banner instead): they need nothing from you yet, and move to something looks wrong, as idle turns, once that work ends or stops making progress, or they have waited longer than waiting-after (callboard config set waiting-after &lt;minutes&gt;).</td></tr>
-      <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
-      <tr><td>- Backspace Esc</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list. It also closes by itself once the question is answered and you have released the session (or never typed into it), unless you are typing in it. Esc first closes what is open on top, one per press: a text box, then a dialog, then search, the command line, or this help.</td></tr>
-      <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
-      <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
-      <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
-      <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
-      <tr><td>Tab, Shift+Tab</td><td>Cycle through the views, forward with Tab and back with Shift+Tab: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
-      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back. When an advisor has already taken in the item's task (it briefed you on it, is briefing it, or answered your questions on it), the question and report dialogs show which advisor holds it, what it has read, and how to ask it, with the ask panel beside; otherwise they say nothing of the advisor and start none. Every dialog you open from an attention item (with a, or b) shows under its heading the command to attach to the item's session, with a copy button, or why there is none.</td></tr>
-      <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, name, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
-      <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/src). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
-      <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog shows your briefing above the body, and when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
-      <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
-      <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
-      <tr><td>?</td><td>This help. Esc closes it.</td></tr>
-    </table>
-    <h2 style="margin-top:12px">Choosing from your ideas (<span class="vk" data-view="ideas">:5</span> ideas)</h2>
-    <table>
-      <tr><td>j k ↓ ↑</td><td>Pick an idea in the table; the pane beside it shows its brief, its tasks, and its stages.</td></tr>
-      <tr><td>q</td><td>Queue a task from the picked idea: the new-task form, with the idea's title and brief, in the repository its initiative uses (:queue I3 REPO names another). The task is linked to the idea; queue again for another task. An idea labeled docs, such as the advisor's note for the docs from a closed task's briefing, starts with the docs template.</td></tr>
-      <tr><td>a x</td><td>Accept a proposed idea (an agent's, listed first), or drop it with a reason, which is kept so it is not proposed again. x drops an open idea too.</td></tr>
-      <tr><td>a</td><td>On an idea that needs you (its blocker is a decision of yours), open a dialog to answer it: the question, the idea with its brief and tasks, and a box for your answer. Answer keeps the answer on the idea, where its pane and callboard idea show list it, and clears the question; Answer and queue then opens the new-task form, as q does; Drop drops the idea with what you wrote as the reason. Esc and Cancel keep your draft.</td></tr>
-      <tr><td>e L s</td><td>Edit the picked idea (title, blocker, source, first discussed, brief, which opens rendered); change its labels; split it into stages, each its own idea under it.</td></tr>
-      <tr><td>D R</td><td>Mark it done (yours to mark: closed tasks never do), or open a done or dropped idea again.</td></tr>
-      <tr><td>A</td><td>Show done and dropped ideas too, or leave them out again (also :ideas all).</td></tr>
-    </table>
-    <h2 style="margin-top:12px">Commands</h2>
-    <table>
-      <tr><td><span class="vk" data-view="streams">:1</span> :streams</td><td>All workstreams side by side (also :ws).</td></tr>
-      <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
-      <tr><td><span class="vk" data-view="agents">:3</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then the test queue: the npm test runs in progress, with about how long each has left; those waiting, in queue order, each with its task, when it can start, how long it has waited, and why, and a first button that moves it to the head of the queue (:tests first); and the quick checks, which run outside the queue, each with how many files it runs at once while the CPU is too busy for more. A workspace's console lists its own tasks' runs and counts the rest. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each workspace with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row opens its task; so does Enter on the picked row, which j and k move while the sessions pane is focused (past the first or last row, they move between panes again). An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
-      <tr><td>:usage [rows=D[,D…]] [cols=D|none] [measure=cost|tokens|calls|coverage] [D=V[,V…]] [clear] [top=N|none] [since=1d|7d|30d|all]</td><td>In agents, what the usage pane shows, as a pivot: rows nested by each dimension in rows (with subtotals), one dimension across in cols (with a total), and the measure. D is one of task, initiative, workspace, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and class (the token class). D=V keeps only those values, as one step that Esc or - backs out; clear drops every filter. top=N keeps the largest N values per level and folds the rest into other. Coverage is, of the turns in each group, the share that invoked the skill: put skill in the rows or columns, or filter on one skill. A turn is one session's work from the prompt that started it (its launch, or a handoff) until the next, and a turn's calls count under each skill invoked in it. Costs are estimates from list prices, not a bill; callboard config show lists the prices. Tab completes settings, dimensions, and the values in the slice. :usage alone goes back to cost by task over the last 7 days.</td></tr>
-      <tr><td>Enter on the usage pane</td><td>Zooms into the pivot: j and k move between rows, h and l between columns (the last is the total), and Enter drills into the cell, adding its row's and column's values as filters; the line above the table shows them. Esc or - backs out the last drill, and leaves the zoom when there is none. m changes the measure; r, c, and f open :usage to change the rows, the column, or the filters. A click on a cell drills into it.</td></tr>
-      <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
-      <tr><td>:filter [task=T] [state=S] [profile=P]</td><td>In agents, list only the sessions of a task, in a state (working, idle, background, permission, typed, exited, …), or on a profile, such as profile=~/.codex. :filter alone lists every session again.</td></tr>
-      <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
-      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: open this view to see the proposed ones and those that need you. When a workspace has a writer, its queue follows the ideas: the docs ideas, drift, and requests it takes in, oldest first, and what it decided on each; a docs idea it took in says so.</td></tr>
-      <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
-      <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
-      <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
-      <tr><td><span class="vk" data-view="delegated">:6</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none, or what it waits on when that is something no delegate does, such as a parked task's resume or your merge, which never comes back to you for want of a status (also :del). The tab's title counts them, and the waiting sessions below, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items comes a pane per delegate with its standing instructions in force (callboard instruction): each one's kind, topic, text, the words of yours it came from, its end, and how often the delegate acted under it, so you see which grants recur; a puts :instruction end on the command line to revoke one. After those, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
-      <tr><td><span class="vk" data-view="health">:7</span> :health</td><td>The console itself: since when it runs and which Callboard, and whether this page came from it (after the console restarts with another, a banner says to reload); the actions you did here, newest first, each with when the console received it, when its command started and ended, how it ended, and what it waited on (an action sent before it on the same item, or the tick lock and who holds it); the requests it serves and the times something held it up so it answered nothing; and the watcher's last pass and the tick lock's holder. It reads again every 2 s while open.</td></tr>
-      <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. Tab completes.</td></tr>
-      <tr><td>:only</td><td>Show only the focused pane.</td></tr>
-      <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
-      <tr><td>:fold [NAME|all]</td><td>Fold a quiet workstream or repository, the focused one or NAME, or all of them (zc, zM).</td></tr>
-      <tr><td>:unfold [NAME|all]</td><td>Show a folded workstream or repository as its own pane, or all of them (zo, zR). One also unfolds by itself when it gets an open task, a session, or something that needs you.</td></tr>
-      <tr><td>:new</td><td>The new-task form for the focused repository, or the marked search results (n).</td></tr>
-      <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same. Beside it, ask the advisor about it.</td></tr>
-      <tr><td>:name [TASK] [WORDS]</td><td>Name a task: two to four words, at most 32 characters, shown beside its ID in every pane, heading, and push (callboard task name). Without WORDS, a box to edit it; saved empty, the name is cleared and the title's first words show.</td></tr>
-      <tr><td>:briefing [TASK]</td><td>The advisor's briefing on a converged task, rendered, with how many questions it asked the author, and the advisor beside it for your follow-ups (b). Opening it records that you read it (callboard briefing read); nothing waits on that. Callboard posts the one your approval of the PR body shows on the PR it opens; later rounds' stay here.</td></tr>
-      <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists: what merged or closed, each with its PR and its briefing in brief, what the briefings left for you, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
-      <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>
-      <tr><td>:advisor free SESSION</td><td>When every advisor session of a workspace is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
-      <tr><td>:memory [WORKSPACE]</td><td>What the workspace's advisor remembers of you and the project, read only, and each change with the proposals behind it, then the proposals declined or waiting. You never edit it: tell an advisor, and it proposes the change as yours, which wins over its own inference. Every advisor session of the workspace reads it; the workspace's memory-maker alone writes it.</td></tr>
-      <tr><td>:title [TASK] [TEXT]</td><td>Set a task's title, a one-sentence tagline of what it does (callboard task title). Without TEXT, a box to edit it.</td></tr>
-      <tr><td>:start [TASK]</td><td>Start a queued or planned task's sessions (callboard start). Asks first.</td></tr>
-      <tr><td>:hold [TASK]</td><td>Hold back a task that has not started (callboard task hold): it is not [ready], and no delegate starts it, until you release it.</td></tr>
-      <tr><td>:unhold [TASK]</td><td>Release a held task (callboard task unhold): it is [ready] once it has nothing left to wait for.</td></tr>
-      <tr><td>:rescan</td><td>Look again for repositories under your roots, for the search.</td></tr>
-      <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer). For a long answer, press a on the question instead.</td></tr>
-      <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
-      <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
-      <tr><td>:verdict [TASK] behavior-change accept|reject</td><td>A docs task that changes behavior (code or configuration), which a docs task normally doesn't: accept the change, or reject it once the editor converges, and the author reverts it.</td></tr>
-      <tr><td>:verdict [TASK] skills accept|return</td><td>A docs task's round that misses a skill its role always uses: let it pass, or send it back once the editor converges.</td></tr>
-      <tr><td>:cap [TASK] N</td><td>Set this task's reviewer-round cap; it overrides review.max-rounds.</td></tr>
-      <tr><td>:ack [TASK]</td><td>You have seen that the task converged, finished, or is a no-go; or you have read a round that changed after Callboard first read it ([round-changed]).</td></tr>
-      <tr><td>:instruction end G&lt;n&gt; [because]</td><td>Revoke a delegate's standing instruction (callboard instruction end): the delegate's next handoff tells it to stop following it, and the change is logged with your reason.</td></tr>
-      <tr><td>:take [TASK|ITEM]</td><td>Take a delegated item back: it is yours, listed in attention, until its delegate posts a status on the task again (callboard delegated take).</td></tr>
-      <tr><td>:release [PARTICIPANT]</td><td>Hand a session you typed into back to Callboard, so it can type into it again.</td></tr>
-      <tr><td>:delivery on|off [WORKSTREAM]</td><td>Turn automatic delivery on or off. Asks first.</td></tr>
-      <tr><td>:park [TASK] [--now] [--reason=TEXT]</td><td>Park a task while its work waits (callboard park): each session writes a handoff note, then ends; the task and its worktrees stay. --now ends them without notes. Asks first.</td></tr>
-      <tr><td>:resume [TASK]</td><td>Start a parked task's sessions again, or those that ended unexpectedly (callboard resume): each starts from its handoff note.</td></tr>
-      <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
-      <tr><td>:tests first TASK|PID [--undo]</td><td>Move a waiting test run (by its pid), or a task's next run, to the head of the test queue (callboard tests first): it starts before earlier waiters once the machine has room. --undo puts it back. The test queue pane in :agents lists the runs, and has a first button on each waiting one.</td></tr>
-      <tr><td colspan="2" class="dim">Each runs the Callboard command of the same name for the focused task, session, or workstream when you leave out the target. Agents' signals (submit, ask, derive, and done for a task) are not available here; :done marks an idea done.</td></tr>
-    </table>
-  </div>
-</div>
 <script>
 'use strict';
 // The page renders the board view model (src/board.ts) that the server pushes
 // over Server-Sent Events. Every piece of agent, thread, or session text goes
 // into the page as a text node, never as markup.
+// The script runs in the head, before the styles and the document: it sets
+// the theme on <html> first, so the first paint is in it, and draws nothing
+// until the document is parsed (init, at the end).
 const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------- the theme
+// Today's dark palette, or Solarized Light or Dark: a set of values for the
+// style sheet's variables (:root[data-theme]), chosen with :theme or T and
+// kept in this browser's localStorage when it allows, for this page only when not.
+
+const THEMES = ['dark', 'solarized-light', 'solarized-dark'];
+const THEME_KEY = 'callboard.theme';
+let THEME = 'dark';
+try {
+  const t = localStorage.getItem(THEME_KEY);
+  if (THEMES.includes(t)) THEME = t;
+} catch {
+  /* no storage here: the default */
+}
+document.documentElement.dataset.theme = THEME;
+
+function setTheme(t) {
+  THEME = t;
+  document.documentElement.dataset.theme = t;
+  try {
+    localStorage.setItem(THEME_KEY, t);
+  } catch {
+    /* kept for this page only */
+  }
+  say(`theme ${t}`);
+}
+
+/** :theme [dark|solarized-light|solarized-dark]. */
+function themeCmd(arg) {
+  if (!arg) return say(`theme ${THEME}. :theme ${THEMES.join('|')} changes it, and T steps through them`);
+  if (!THEMES.includes(arg)) return say(`E475: :theme takes dark, solarized-light, or solarized-dark, not ${arg}`, 'bad');
+  setTheme(arg);
+}
 
 /* @layout: the console puts layoutPanes, SESSION_COLS, VIEWS, and ATTENTION_SECTIONS here */
 /* @version: the console puts PAGE_VERSION here */
@@ -5248,7 +4917,7 @@ function equalize() {
 
 // ---------------------------------------------------------------- commands
 
-const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'fold', 'unfold', 'help', 'q', 'quit',
+const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'theme', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'tests', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
   'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health', 'instruction', 'digest'];
 
@@ -5323,6 +4992,7 @@ function names(head, parts = [head, '']) {
   if (head === 'release') return B.tasks.flatMap((t) => t.sessions.map((s) => s.id));
   if (head === 'answer' || head === 'answered') return B.attention.filter((i) => i.kind === 'decision').map((i) => i.key.split(':')[1]);
   if (head === 'layout') return LAYOUT_RULES;
+  if (head === 'theme') return THEMES;
   if (head === 'sort') return AG_SORTS;
   if (head === 'agents' || head === 'ag') return ['all'];
   if (head === 'usage') return usageCompletions(parts);
@@ -5490,6 +5160,8 @@ function runCommand(line) {
       S.only = true; return;
     case 'layout':
       return layoutCmd(args[0]);
+    case 'theme':
+      return themeCmd(args[0]);
     case 'fold': case 'foldclose':
       return foldCmd('close', args[0] === 'all', args[0] && args[0] !== 'all' ? args[0] : null);
     case 'unfold': case 'foldopen':
@@ -5670,6 +5342,7 @@ function key(k) {
     return;
   }
   if (k === '?') { $('help').hidden = !$('help').hidden; return; }
+  if (k === 'T') { setTheme(THEMES[(THEMES.indexOf(THEME) + 1) % THEMES.length]); render(); return; }
   if (S.mode === 'ideas' && $('help').hidden && ideasKey(k)) {
     render();
     revealPick();
@@ -5753,6 +5426,7 @@ document.addEventListener('keydown', (e) => {
   if (S.cmd !== null) e.preventDefault();
 });
 
+function wireBoard() {
 $('panes').addEventListener('click', (e) => {
   if (e.target.closest('input, button, a, form')) return;
   // A drag that selected text ends in a click; keep the selection rather than move focus.
@@ -5764,14 +5438,16 @@ $('panes').addEventListener('click', (e) => {
 });
 $('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane-title')) key('Enter'); });
 for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
-/** The tabs, one per view in the order of VIEWS, before the crumbs. */
-const TABS = VIEWS.map((v) => h('button', { class: 'tab', role: 'tab', data: { mode: v.mode },
-  onclick: () => { S.mode = v.mode; S.level = 0; S.focus = 0; S.only = false; S.search = null; S.searching = false; say(''); render(); } }, v.label));
 for (const t of TABS) $('tabs').insertBefore(t, $('crumbs'));
 // The help names each view by its number on the tabs.
 for (const el of document.querySelectorAll('.vk')) el.textContent = viewKey(el.dataset.view);
 $('help-cycle').textContent = VIEWS.map((v) => v.label).join(' → ');
 $('help-jump').textContent = `:1 to :${VIEWS.length}`;
+$('panes').addEventListener('mousedown', (e) => { if (e.button === 0) dragFrom = e.target.closest('.pane'); });
+}
+/** The tabs, one per view in the order of VIEWS, before the crumbs. */
+const TABS = VIEWS.map((v) => h('button', { class: 'tab', role: 'tab', data: { mode: v.mode },
+  onclick: () => { S.mode = v.mode; S.level = 0; S.focus = 0; S.only = false; S.search = null; S.searching = false; say(''); render(); } }, v.label));
 
 // ---------------------------------------------------------------- live data
 
@@ -5808,7 +5484,6 @@ function releaseHeld() {
   }
 }
 
-$('panes').addEventListener('mousedown', (e) => { if (e.button === 0) dragFrom = e.target.closest('.pane'); });
 document.addEventListener('mouseup', () => { dragFrom = null; releaseHeld(); });
 document.addEventListener('selectionchange', () => { if (heldBoard || heldScreens.size) releaseHeld(); });
 
@@ -6071,9 +5746,424 @@ function applyBoard(board) {
   if (first) pollScreens();
 }
 
-if (!TOKEN) say('this URL has no token: open the URL that callboard console printed', 'bad');
-render();
-if (TOKEN) connect();
+/** Once the document is parsed: its elements wired, the board drawn, and the connection opened. */
+function init() {
+  wireBoard();
+  if (!TOKEN) say('this URL has no token: open the URL that callboard console printed', 'bad');
+  render();
+  if (TOKEN) connect();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+else init();
 </script>
+<style>
+/* A full-height terminal board in the manner of vim windows: tabline, panes in a grid, statusline, command line.
+   Deliberately one dark terminal look, as in docs/board-mock.html. Everything is inline: the page loads nothing else. */
+:root {
+  --bg: #0f1216;
+  --pane: #151a20;
+  --fg: #d5dae1;
+  --dim: #7d8794;
+  --line: #2a313b;
+  --focus: #8fb4ff;
+  --go: #7fd08a;
+  --hold: #f0b45a;
+  --bad: #f07a6b;
+  --sel: #1f2a3a;
+  --well: #0b0e12;
+  --banner: #24120f;
+  --strike: rgba(240, 122, 107, 0.4);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  color-scheme: dark;
+}
+/* Solarized (ethanschoonover.com/solarized): its base tones and accents, the accents darkened (light) or lifted (dark)
+   in lightness until each is at least 4.5:1 on every surface text is drawn on, --sel included; the test checks it. */
+:root[data-theme="solarized-light"] {
+  --bg: #eee8d5;
+  --pane: #fdf6e3;
+  --fg: #073642;
+  --dim: #51656c;
+  --line: #93a1a1;
+  --focus: #1c669a;
+  --go: #5a6700;
+  --hold: #7a5d00;
+  --bad: #bd2320;
+  --sel: #e6dfca;
+  --well: #fdf6e3;
+  --banner: #fbe4dc;
+  --strike: rgba(189, 35, 32, 0.4);
+  --scrim: rgba(0, 43, 54, 0.3);
+  color-scheme: light;
+}
+:root[data-theme="solarized-dark"] {
+  --bg: #00212a;
+  --pane: #002b36;
+  --fg: #eee8d5;
+  --dim: #93a1a1;
+  --line: #586e75;
+  --focus: #49a1de;
+  --go: #8fa400;
+  --hold: #c29300;
+  --bad: #e87977;
+  --sel: #073642;
+  --well: #00212a;
+  --banner: #2e1f1f;
+  --strike: rgba(232, 121, 119, 0.4);
+  --scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 12px max(8px, env(safe-area-inset-right, 0px)) 12px max(8px, env(safe-area-inset-left, 0px));
+  box-sizing: border-box;
+}
+.app { height: 100%; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+
+.tabline { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.tab { background: none; border: 0; color: var(--dim); font: inherit; padding: 3px 12px; cursor: pointer; border-right: 1px solid var(--line); }
+.tab[aria-selected="true"] { background: var(--sel); color: var(--fg); font-weight: 600; }
+.tab:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+/* The tab's :N is the command that opens it, colored as the help's keys are. */
+.tab .key { color: var(--focus); }
+.crumbs { margin-left: auto; color: var(--dim); padding: 3px 4px; overflow-wrap: anywhere; }
+.crumbs b { color: var(--fg); font-weight: 600; }
+
+/* The grid's tracks, rows, and width come from layoutPanes (src/core/layout.ts), set on the element by renderPanes.
+   The 1px gap shows the background as the line between panes. */
+.panes { flex: 1 1 0; display: grid; gap: 1px; background: var(--line); min-height: 0; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); overflow: auto; }
+.panes > .empty { background: var(--bg); grid-column: 1 / -1; }
+.pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane); cursor: pointer; }
+.pane.focus { box-shadow: inset 0 0 0 1px var(--focus); }
+/* Attention: real space between panes and inside them, and its sections' headings as rows of the grid.
+   Each pane's margin is its share of the space between panes, so the grid's tracks stay as layoutPanes set them. */
+.panes.spaced { gap: 0; background: var(--bg); border-color: transparent; padding: 0 2px 6px; }
+.panes.spaced .pane { margin: 6px; border: 1px solid var(--line); }
+.panes.spaced .pane.focus { border-color: var(--focus); box-shadow: none; }
+.panes.spaced .pane-title { padding: 6px 14px; }
+.panes.spaced .pane-body { padding: 0 14px; border-block-width: 12px; }
+.panes.spaced .pane-body > * + * { margin-top: 6px; }
+.panes.spaced .pane-body .sep { margin: 12px 0; }
+.section-head { grid-column: 1 / -1; display: flex; align-items: flex-end; gap: 6px; padding: 0 8px 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; }
+.section-head .n { color: var(--dim); font-weight: 400; }
+.probe { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
+.banner { border: 1px solid var(--bad); color: var(--bad); background: var(--banner); padding: 6px 10px; overflow-wrap: anywhere; }
+.banner b { color: var(--fg); font-weight: 600; }
+.banner button { margin-left: 6px; }
+.dialog .progress { margin-top: 6px; }
+.action { margin: 4px 0; }
+.delegated-bar button { width: 100%; text-align: left; font: inherit; color: var(--dim); background: var(--pane); border: 1px solid var(--line); padding: 2px 10px; cursor: pointer; overflow-wrap: anywhere; }
+.delegated-bar button.hold { color: var(--hold); }
+.delegated-bar button:hover { border-color: var(--focus); }
+.app.lost .panes, .app.lost .tabline, .app.lost .keys, .app.lost .delegated-bar { opacity: 0.45; filter: grayscale(0.7); }
+.pane-title { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+.pane.focus .pane-title { background: var(--sel); }
+.pane-title .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
+/* A task's pane: its ID never shrinks; its name, set apart in dim, gives way first, then the tag. */
+.pane-title .name.id { flex: none; }
+.pane-title .sub { color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1000 auto; }
+.pane-title .tag { margin-left: auto; font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+.tname { color: var(--dim); }
+.attach { margin: 2px 0 8px; overflow-wrap: anywhere; }
+.attach .cmd { user-select: all; }
+/* A scroller clips at its padding edge, so a row scrolled under bottom padding runs into the pane's border.
+   The space above and below is a transparent border instead, outside the clip: a cut row stops short of the border.
+   The sides keep padding, so the scrollbar stays at the pane's edge. */
+.pane-body { padding: 0 10px; border-block: 8px solid transparent; overflow: auto; flex: 1; min-height: 0; cursor: auto; }
+.empty { color: var(--dim); padding: 12px; }
+pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
+.row { display: flex; gap: 8px; }
+.row + .row { margin-top: 2px; }
+.k { color: var(--dim); min-width: 7.5ch; flex: none; }
+.v { min-width: 0; overflow-wrap: anywhere; }
+.go { color: var(--go); }
+.hold { color: var(--hold); }
+.bad { color: var(--bad); }
+.dim { color: var(--dim); }
+.fx { color: var(--focus); }
+.sep { border: 0; border-top: 1px dashed var(--line); margin: 8px 0; }
+.h { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin: 8px 0 2px; }
+.warn { border: 1px solid var(--hold); color: var(--hold); padding: 4px 6px; margin: 6px 0; }
+.clickable { cursor: pointer; }
+.clickable:hover .v { text-decoration: underline dotted; }
+.body { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin: 4px 0 6px; max-height: 24em; overflow: auto; }
+.say { display: flex; gap: 6px; margin-top: 8px; }
+.say input { flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--well); border: 1px solid var(--line); padding: 4px 6px; }
+.say input:focus { outline: 1px solid var(--focus); border-color: var(--focus); }
+.held { margin-top: 6px; color: var(--hold); }
+button.small { font: inherit; font-size: 12px; background: none; color: var(--hold); border: 1px solid var(--hold); padding: 0 6px; cursor: pointer; margin-left: 6px; }
+.screen { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin-top: 6px; }
+a { color: var(--focus); }
+
+.status { display: flex; flex-wrap: wrap; background: var(--sel); }
+.status span { padding: 2px 10px; white-space: nowrap; }
+.status .mode { background: var(--focus); color: var(--bg); font-weight: 700; }
+.status .mode.insert { background: var(--go); }
+.status .mode.command { background: var(--hold); }
+.status .fill { flex: 1; }
+.cmd { min-height: 1.45em; color: var(--fg); }
+.cmd input { width: 100%; box-sizing: border-box; font: inherit; color: var(--fg); background: none; border: 0; padding: 0; outline: none; }
+.cmd pre { max-height: 30vh; overflow: auto; color: var(--fg); background: var(--well); border: 1px solid var(--line); padding: 4px 8px; margin-top: 4px; }
+
+.keys { display: flex; flex-wrap: wrap; gap: 6px; }
+.keys button { font: inherit; font-size: 12px; background: var(--pane); color: var(--fg); border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; cursor: pointer; }
+.keys button:hover { border-color: var(--focus); }
+.keys button:focus-visible { outline: 1px solid var(--focus); }
+.keys kbd { font: inherit; color: var(--focus); font-weight: 700; }
+
+.help { position: absolute; inset: 8% 10% auto 10%; max-width: 720px; max-height: 80vh; overflow: auto; margin: 0 auto; background: var(--pane); border: 1px solid var(--focus); padding: 12px 16px; z-index: 5; }
+.help h2 { margin: 0 0 8px; font-size: 13px; }
+.help table { border-collapse: collapse; width: 100%; }
+.help td { padding: 2px 8px 2px 0; vertical-align: top; }
+.help td:first-child { color: var(--focus); white-space: nowrap; width: 12ch; }
+
+/* Markdown a question's document renders to (MD below): text only, never markup from the document. */
+.md { overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 12px 0 4px; line-height: 1.3; }
+.md h1 { font-size: 17px; }
+.md h2 { font-size: 15px; border-bottom: 1px solid var(--line); padding-bottom: 2px; }
+.md h3 { font-size: 14px; }
+.md h4, .md h5, .md h6 { font-size: 13px; color: var(--dim); }
+.md p { margin: 6px 0; }
+.md ul, .md ol { margin: 4px 0; padding-left: 2.5ch; }
+.md li > p { margin: 0; }
+.md code { background: var(--well); border: 1px solid var(--line); padding: 0 3px; }
+.md pre { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin: 6px 0; overflow: auto; white-space: pre; }
+.md pre code { border: 0; padding: 0; }
+.md blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--dim); }
+.md table { border-collapse: collapse; margin: 6px 0; display: block; overflow: auto; }
+.md th, .md td { border: 1px solid var(--line); padding: 2px 8px; text-align: left; vertical-align: top; }
+.md th { background: var(--sel); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+.detail { font-size: 11px; color: var(--dim); overflow-wrap: anywhere; }
+/* The agents view: one row per session, and a meter for context and quota use. */
+table.agents { border-collapse: collapse; width: 100%; }
+table.agents th { color: var(--dim); font-weight: normal; text-align: left; font-size: 11px; padding: 0 8px 2px 0; white-space: nowrap; }
+table.agents td { padding: 1px 8px 1px 0; vertical-align: top; white-space: nowrap; }
+table.agents td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 18ch; }
+table.agents tr.agent { cursor: pointer; }
+table.agents tr.agent:hover td, table.agents tr.pick td { background: var(--sel); }
+table.agents tr.pick td:first-child { box-shadow: inset 2px 0 0 var(--focus); }
+/* The ideas view: one row per idea; the picked row is the one the pane beside it shows. */
+table.ideas { border-collapse: collapse; width: 100%; }
+table.ideas th { color: var(--dim); font-weight: normal; text-align: left; font-size: 11px; padding: 0 8px 2px 0; white-space: nowrap; }
+table.ideas td { padding: 2px 8px 2px 0; vertical-align: top; }
+table.ideas td.nw { white-space: nowrap; }
+table.ideas td.wrap { overflow-wrap: anywhere; min-width: 12ch; }
+table.ideas tr.idea { cursor: pointer; }
+table.ideas tr.idea:hover td, table.ideas tr.pick td { background: var(--sel); }
+table.ideas tr.pick td:first-child { box-shadow: inset 2px 0 0 var(--focus); }
+table.pivot td.pick { background: var(--sel); box-shadow: inset 0 -2px 0 var(--focus); }
+table.pivot td.cur { box-shadow: inset 2px 0 0 var(--focus); }
+table.pivot td:not(:first-child) { cursor: pointer; }
+table.pivot td.tot { font-weight: bold; }
+/* The usage pane's grand total heads it, set apart from the rows under a rule; across a column, the table's total row is too. */
+.use-total { font-weight: bold; font-size: 15px; padding-left: 2px; }
+.use-total.cur { box-shadow: inset 2px 0 0 var(--focus); cursor: pointer; }
+.use-total .pick { background: var(--sel); box-shadow: inset 0 -2px 0 var(--focus); }
+.sep.rule { border-top-style: solid; }
+table.pivot tr.total td { font-weight: bold; border-bottom: 1px solid var(--line); }
+.crumb { margin-bottom: 4px; }
+.label { border: 1px solid var(--line); padding: 0 4px; margin-right: 3px; font-size: 11px; white-space: nowrap; }
+.meter { display: inline-block; width: 10ch; height: 0.7em; background: var(--line); vertical-align: middle; margin-right: 6px; }
+.meter > i { display: block; height: 100%; background: var(--go); }
+.meter > i.hold { background: var(--hold); }
+.meter > i.bad { background: var(--bad); }
+.meter.none { background: repeating-linear-gradient(90deg, var(--line) 0 2px, transparent 2px 4px); }
+.summary { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The editor (Editor below) and the answer dialog. */
+.editor { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.editor-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.editor-head label { font-weight: 700; }
+.editor-head .grow { flex: 1; }
+.editor textarea { font: inherit; color: var(--fg); background: var(--well); border: 1px solid var(--line); padding: 6px 8px; resize: vertical; width: 100%; box-sizing: border-box; }
+.editor textarea:focus { outline: 1px solid var(--focus); border-color: var(--focus); }
+.diff { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; overflow: auto; max-height: 50vh; white-space: pre-wrap; word-break: break-word; }
+.diff .add { color: var(--go); }
+.diff .del { color: var(--bad); text-decoration: line-through; text-decoration-color: var(--strike); }
+.diff .gap { color: var(--dim); font-style: italic; }
+.editor .preview { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 60vh; }
+.editor .preview:focus-visible { outline: 1px solid var(--focus); border-color: var(--focus); }
+.codediff { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; overflow: auto; max-height: 60vh; }
+.codediff .files { margin: 6px 0 10px; }
+.codediff .add, .codediff .del-n { font-variant-numeric: tabular-nums; }
+.codediff .add { color: var(--go); }
+.codediff .del-n { color: var(--bad); }
+.codediff details.file { margin-top: 8px; }
+.codediff details.file > summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.codediff .diff { max-height: none; margin-top: 4px; white-space: pre-wrap; }
+.codediff .diff .del { text-decoration: none; }
+.codediff .diff .hdr { color: var(--dim); }
+button.link { font: inherit; background: none; border: 0; padding: 0; color: var(--fg); cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-align: left; overflow-wrap: anywhere; }
+button.link:hover, button.link:focus-visible { color: var(--focus); }
+button.small.fx { color: var(--focus); border-color: var(--focus); }
+button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); }
+.overlay { position: fixed; inset: 0; background: var(--scrim); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 16px; z-index: 10; box-sizing: border-box; overflow: auto; }
+.overlay[hidden] { display: none; }
+.dialog { background: var(--pane); border: 1px solid var(--focus); width: 100%; max-width: 980px; padding: 12px 16px; box-sizing: border-box; }
+.dialog:focus { outline: none; }
+.dialog h2 { margin: 0 0 4px; font-size: 14px; }
+.dialog .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.dialog .buttons button { font: inherit; background: var(--pane); color: var(--fg); border: 1px solid var(--line); padding: 3px 12px; cursor: pointer; }
+.dialog .buttons button.primary { border-color: var(--go); color: var(--go); font-weight: 700; }
+.dialog .buttons button:disabled { opacity: 0.5; cursor: default; }
+.dialog .buttons button:focus-visible { outline: 1px solid var(--focus); }
+.dialog .err, .dialog .ask-err { margin-top: 8px; }
+.dialog .help-line { margin-top: 10px; font-size: 12px; color: var(--dim); }
+/* An idea's answers, in its pane and in the dialog that answers it; the brief the dialog shows. */
+.answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px 2ch; }
+.dialog .report { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 60vh; margin-top: 8px; }
+.dialog .report:focus-visible { outline: 1px solid var(--focus); }
+.dialog .brief { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 40vh; margin-top: 6px; }
+.dialog.wide { max-width: 1500px; }
+/* The PR-body dialog's briefing, above the body: capped, so the body stays in reach, and it scrolls on its own. */
+.briefing-top { margin-bottom: 12px; }
+.dialog .briefing-top .report { max-height: 35vh; }
+.no-briefing { margin: 6px 0; }
+.beside { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; align-items: start; }
+.beside > .col { min-width: 0; }
+.ask-panel { margin-top: 6px; }
+.ask-panel .asks { overflow: auto; max-height: 40vh; }
+.hold-block { margin-bottom: 6px; }
+.hold-block ul.read { margin: 0; padding-left: 1.2em; }
+.ask { border-left: 3px solid var(--line); padding: 2px 0 4px 8px; margin: 6px 0; }
+.ask .you { white-space: pre-wrap; }
+.ask .answer { margin: 4px 0; }
+.check { margin-top: 8px; border: 1px solid var(--line); padding: 6px 10px; }
+.check .findings { margin: 6px 0 0; padding-left: 2.5ch; }
+.check .findings .tag { color: var(--hold); font-weight: 700; }
+.check .findings li > .md, .check .findings li > div { display: inline; }
+.change { margin: 6px 0; }
+
+@media (max-width: 1000px) {
+  .beside { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .crumbs { margin-left: 0; width: 100%; }
+  .panes.spaced .pane { margin: 4px 2px; }
+  .panes.spaced .pane-title { padding: 5px 10px; }
+  .panes.spaced .pane-body { padding: 0 10px; border-block-width: 10px; }
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <div class="banner" id="banner" role="alert" hidden></div>
+  <div class="tabline" id="tabs" role="tablist" aria-label="Mode">
+    <span class="crumbs" id="crumbs"></span>
+  </div>
+  <div class="panes" id="panes"><div class="empty">connecting to Callboard…</div></div>
+  <div class="delegated-bar" id="delegated-bar" hidden></div>
+  <div class="status" id="status"></div>
+  <div class="cmd" id="cmd" aria-live="polite"></div>
+  <div class="keys" aria-label="Keys">
+    <button data-key="h"><kbd>h</kbd> left</button>
+    <button data-key="j"><kbd>j</kbd> down</button>
+    <button data-key="k"><kbd>k</kbd> up</button>
+    <button data-key="l"><kbd>l</kbd> right</button>
+    <button data-key="Enter"><kbd>⏎</kbd> zoom in</button>
+    <button data-key="-"><kbd>-</kbd> <kbd>Esc</kbd> zoom out</button>
+    <button data-key="o"><kbd>o</kbd> only</button>
+    <button data-key="Tab"><kbd>Tab</kbd> mode</button>
+    <button data-key="a"><kbd>a</kbd> act</button>
+    <button data-key="b"><kbd>b</kbd> advisor</button>
+    <button data-key="i"><kbd>i</kbd> type</button>
+    <button data-key=":"><kbd>:</kbd> command</button>
+    <button data-key="?"><kbd>?</kbd> keys</button>
+  </div>
+  <div class="overlay" id="dialog" hidden></div>
+  <div class="help" id="help" hidden>
+    <h2>Keys</h2>
+    <table>
+      <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
+      <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
+      <tr><td>} {</td><td>In attention, go to the first item of the next or previous section. Attention lists what needs you under headings for what it asks of you: PR bodies to approve, questions for you, finished work to read, something that looks wrong, and housekeeping, each with its count. Last and dimmed, under waiting on work they started, one pane holds the sessions idle on their turn whose work still makes progress, such as a test run in the queue (a delegated task's count in the delegated banner instead): they need nothing from you yet, and move to something looks wrong, as idle turns, once that work ends or stops making progress, or they have waited longer than waiting-after (callboard config set waiting-after &lt;minutes&gt;).</td></tr>
+      <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
+      <tr><td>- Backspace Esc</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list. It also closes by itself once the question is answered and you have released the session (or never typed into it), unless you are typing in it. Esc first closes what is open on top, one per press: a text box, then a dialog, then search, the command line, or this help.</td></tr>
+      <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
+      <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
+      <tr><td>zo zc za</td><td>In workstreams and repositories, open the fold under focus, close it, or toggle it. Workstreams with no open task and nothing that needs you, and repositories with no open task and no running session, fold into one pane at the end.</td></tr>
+      <tr><td>zR zM</td><td>Open every fold, or close every fold.</td></tr>
+      <tr><td>Tab, Shift+Tab</td><td>Cycle through the views, forward with Tab and back with Shift+Tab: <span id="help-cycle">workstreams → attention → delegated → repositories → ideas → agents</span>. <span id="help-jump">:1 to :6</span> jump to one.</td></tr>
+      <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back. When an advisor has already taken in the item's task (it briefed you on it, is briefing it, or answered your questions on it), the question and report dialogs show which advisor holds it, what it has read, and how to ask it, with the ask panel beside; otherwise they say nothing of the advisor and start none. Every dialog you open from an attention item (with a, or b) shows under its heading the command to attach to the item's session, with a copy button, or why there is none.</td></tr>
+      <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, name, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
+      <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/src). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
+      <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog shows your briefing above the body, and when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
+      <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
+      <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
+      <tr><td>T</td><td>Change the theme: today's dark, then Solarized Light, then Solarized Dark (:theme names one).</td></tr>
+      <tr><td>?</td><td>This help. Esc closes it.</td></tr>
+    </table>
+    <h2 style="margin-top:12px">Choosing from your ideas (<span class="vk" data-view="ideas">:5</span> ideas)</h2>
+    <table>
+      <tr><td>j k ↓ ↑</td><td>Pick an idea in the table; the pane beside it shows its brief, its tasks, and its stages.</td></tr>
+      <tr><td>q</td><td>Queue a task from the picked idea: the new-task form, with the idea's title and brief, in the repository its initiative uses (:queue I3 REPO names another). The task is linked to the idea; queue again for another task. An idea labeled docs, such as the advisor's note for the docs from a closed task's briefing, starts with the docs template.</td></tr>
+      <tr><td>a x</td><td>Accept a proposed idea (an agent's, listed first), or drop it with a reason, which is kept so it is not proposed again. x drops an open idea too.</td></tr>
+      <tr><td>a</td><td>On an idea that needs you (its blocker is a decision of yours), open a dialog to answer it: the question, the idea with its brief and tasks, and a box for your answer. Answer keeps the answer on the idea, where its pane and callboard idea show list it, and clears the question; Answer and queue then opens the new-task form, as q does; Drop drops the idea with what you wrote as the reason. Esc and Cancel keep your draft.</td></tr>
+      <tr><td>e L s</td><td>Edit the picked idea (title, blocker, source, first discussed, brief, which opens rendered); change its labels; split it into stages, each its own idea under it.</td></tr>
+      <tr><td>D R</td><td>Mark it done (yours to mark: closed tasks never do), or open a done or dropped idea again.</td></tr>
+      <tr><td>A</td><td>Show done and dropped ideas too, or leave them out again (also :ideas all).</td></tr>
+    </table>
+    <h2 style="margin-top:12px">Commands</h2>
+    <table>
+      <tr><td><span class="vk" data-view="streams">:1</span> :streams</td><td>All workstreams side by side (also :ws).</td></tr>
+      <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
+      <tr><td><span class="vk" data-view="agents">:3</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then the test queue: the npm test runs in progress, with about how long each has left; those waiting, in queue order, each with its task, when it can start, how long it has waited, and why, and a first button that moves it to the head of the queue (:tests first); and the quick checks, which run outside the queue, each with how many files it runs at once while the CPU is too busy for more. A workspace's console lists its own tasks' runs and counts the rest. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each workspace with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row opens its task; so does Enter on the picked row, which j and k move while the sessions pane is focused (past the first or last row, they move between panes again). An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
+      <tr><td>:usage [rows=D[,D…]] [cols=D|none] [measure=cost|tokens|calls|coverage] [D=V[,V…]] [clear] [top=N|none] [since=1d|7d|30d|all]</td><td>In agents, what the usage pane shows, as a pivot: rows nested by each dimension in rows (with subtotals), one dimension across in cols (with a total), and the measure. D is one of task, initiative, workspace, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and class (the token class). D=V keeps only those values, as one step that Esc or - backs out; clear drops every filter. top=N keeps the largest N values per level and folds the rest into other. Coverage is, of the turns in each group, the share that invoked the skill: put skill in the rows or columns, or filter on one skill. A turn is one session's work from the prompt that started it (its launch, or a handoff) until the next, and a turn's calls count under each skill invoked in it. Costs are estimates from list prices, not a bill; callboard config show lists the prices. Tab completes settings, dimensions, and the values in the slice. :usage alone goes back to cost by task over the last 7 days.</td></tr>
+      <tr><td>Enter on the usage pane</td><td>Zooms into the pivot: j and k move between rows, h and l between columns (the last is the total), and Enter drills into the cell, adding its row's and column's values as filters; the line above the table shows them. Esc or - backs out the last drill, and leaves the zoom when there is none. m changes the measure; r, c, and f open :usage to change the rows, the column, or the filters. A click on a cell drills into it.</td></tr>
+      <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
+      <tr><td>:filter [task=T] [state=S] [profile=P]</td><td>In agents, list only the sessions of a task, in a state (working, idle, background, permission, typed, exited, …), or on a profile, such as profile=~/.codex. :filter alone lists every session again.</td></tr>
+      <tr><td><span class="vk" data-view="repos">:4</span> :repos</td><td>All repositories side by side (also :r). Each shows its open pull requests in two sections: yours, and those you are asked to review or have reviewed. Others are not shown.</td></tr>
+      <tr><td><span class="vk" data-view="ideas">:5</span> :ideas</td><td>Your ideas, work discussed but not yet scheduled, to choose the next work from: proposed ones first, for you to accept or drop, then newest first discussed. Each shows its labels, status (in progress, with its tasks' progress, while a task of it is open), what it waits for, when it was first discussed, and where it came from. Not in attention: open this view to see the proposed ones and those that need you. When a workspace has a writer, its queue follows the ideas: the docs ideas, drift, and requests it takes in, oldest first, and what it decided on each; a docs idea it took in says so.</td></tr>
+      <tr><td>:filter [status=S] [blocker=K] [label=L]</td><td>In ideas, list only the ideas in a status (proposed, open, in-progress, done, dropped), with a kind of blocker (none, decision, task, idea, outside), or with a label. :filter alone lists them all again.</td></tr>
+      <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
+      <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
+      <tr><td><span class="vk" data-view="delegated">:6</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none, or what it waits on when that is something no delegate does, such as a parked task's resume or your merge, which never comes back to you for want of a status (also :del). The tab's title counts them, and the waiting sessions below, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items comes a pane per delegate with its standing instructions in force (callboard instruction): each one's kind, topic, text, the words of yours it came from, its end, and how often the delegate acted under it, so you see which grants recur; a puts :instruction end on the command line to revoke one. After those, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
+      <tr><td><span class="vk" data-view="health">:7</span> :health</td><td>The console itself: since when it runs and which Callboard, and whether this page came from it (after the console restarts with another, a banner says to reload); the actions you did here, newest first, each with when the console received it, when its command started and ended, how it ended, and what it waited on (an action sent before it on the same item, or the tick lock and who holds it); the requests it serves and the times something held it up so it answered nothing; and the watcher's last pass and the tick lock's holder. It reads again every 2 s while open.</td></tr>
+      <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. Tab completes.</td></tr>
+      <tr><td>:only</td><td>Show only the focused pane.</td></tr>
+      <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
+      <tr><td>:theme dark|solarized-light|solarized-dark</td><td>The page's colors: dark (the default), Solarized Light, or Solarized Dark. T steps through them. This browser remembers your choice.</td></tr>
+      <tr><td>:fold [NAME|all]</td><td>Fold a quiet workstream or repository, the focused one or NAME, or all of them (zc, zM).</td></tr>
+      <tr><td>:unfold [NAME|all]</td><td>Show a folded workstream or repository as its own pane, or all of them (zo, zR). One also unfolds by itself when it gets an open task, a session, or something that needs you.</td></tr>
+      <tr><td>:new</td><td>The new-task form for the focused repository, or the marked search results (n).</td></tr>
+      <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same. Beside it, ask the advisor about it.</td></tr>
+      <tr><td>:name [TASK] [WORDS]</td><td>Name a task: two to four words, at most 32 characters, shown beside its ID in every pane, heading, and push (callboard task name). Without WORDS, a box to edit it; saved empty, the name is cleared and the title's first words show.</td></tr>
+      <tr><td>:briefing [TASK]</td><td>The advisor's briefing on a converged task, rendered, with how many questions it asked the author, and the advisor beside it for your follow-ups (b). Opening it records that you read it (callboard briefing read); nothing waits on that. Callboard posts the one your approval of the PR body shows on the PR it opens; later rounds' stay here.</td></tr>
+      <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists: what merged or closed, each with its PR and its briefing in brief, what the briefings left for you, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
+      <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>
+      <tr><td>:advisor free SESSION</td><td>When every advisor session of a workspace is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
+      <tr><td>:memory [WORKSPACE]</td><td>What the workspace's advisor remembers of you and the project, read only, and each change with the proposals behind it, then the proposals declined or waiting. You never edit it: tell an advisor, and it proposes the change as yours, which wins over its own inference. Every advisor session of the workspace reads it; the workspace's memory-maker alone writes it.</td></tr>
+      <tr><td>:title [TASK] [TEXT]</td><td>Set a task's title, a one-sentence tagline of what it does (callboard task title). Without TEXT, a box to edit it.</td></tr>
+      <tr><td>:start [TASK]</td><td>Start a queued or planned task's sessions (callboard start). Asks first.</td></tr>
+      <tr><td>:hold [TASK]</td><td>Hold back a task that has not started (callboard task hold): it is not [ready], and no delegate starts it, until you release it.</td></tr>
+      <tr><td>:unhold [TASK]</td><td>Release a held task (callboard task unhold): it is [ready] once it has nothing left to wait for.</td></tr>
+      <tr><td>:rescan</td><td>Look again for repositories under your roots, for the search.</td></tr>
+      <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer). For a long answer, press a on the question instead.</td></tr>
+      <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
+      <tr><td>:verdict [TASK] N converged|findings</td><td>Verdict for a reviewer round that has none.</td></tr>
+      <tr><td>:verdict [TASK] behavior-change accept|reject</td><td>A docs task that changes behavior (code or configuration), which a docs task normally doesn't: accept the change, or reject it once the editor converges, and the author reverts it.</td></tr>
+      <tr><td>:verdict [TASK] skills accept|return</td><td>A docs task's round that misses a skill its role always uses: let it pass, or send it back once the editor converges.</td></tr>
+      <tr><td>:cap [TASK] N</td><td>Set this task's reviewer-round cap; it overrides review.max-rounds.</td></tr>
+      <tr><td>:ack [TASK]</td><td>You have seen that the task converged, finished, or is a no-go; or you have read a round that changed after Callboard first read it ([round-changed]).</td></tr>
+      <tr><td>:instruction end G&lt;n&gt; [because]</td><td>Revoke a delegate's standing instruction (callboard instruction end): the delegate's next handoff tells it to stop following it, and the change is logged with your reason.</td></tr>
+      <tr><td>:take [TASK|ITEM]</td><td>Take a delegated item back: it is yours, listed in attention, until its delegate posts a status on the task again (callboard delegated take).</td></tr>
+      <tr><td>:release [PARTICIPANT]</td><td>Hand a session you typed into back to Callboard, so it can type into it again.</td></tr>
+      <tr><td>:delivery on|off [WORKSTREAM]</td><td>Turn automatic delivery on or off. Asks first.</td></tr>
+      <tr><td>:park [TASK] [--now] [--reason=TEXT]</td><td>Park a task while its work waits (callboard park): each session writes a handoff note, then ends; the task and its worktrees stay. --now ends them without notes. Asks first.</td></tr>
+      <tr><td>:resume [TASK]</td><td>Start a parked task's sessions again, or those that ended unexpectedly (callboard resume): each starts from its handoff note.</td></tr>
+      <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
+      <tr><td>:tests first TASK|PID [--undo]</td><td>Move a waiting test run (by its pid), or a task's next run, to the head of the test queue (callboard tests first): it starts before earlier waiters once the machine has room. --undo puts it back. The test queue pane in :agents lists the runs, and has a first button on each waiting one.</td></tr>
+      <tr><td colspan="2" class="dim">Each runs the Callboard command of the same name for the focused task, session, or workstream when you leave out the target. Agents' signals (submit, ask, derive, and done for a task) are not available here; :done marks an idea done.</td></tr>
+    </table>
+  </div>
+</div>
 </body>
 </html>
