@@ -1,9 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-17
-updated: 2026-12-17
-prs: []
-beta_skills: [sharable-artifact]
+updated: 2026-12-18
+prs: [153]
+beta_skills: [sharable-artifact, pr-guide]
 ---
 
 # Resume a lead’s work across harnesses
@@ -33,22 +33,36 @@ can compare it with the one-time notices for G1 and Q1.
 
 ## Outcome
 
+[PR #153](https://github.com/thinkingfish/callboard/pull/153) brings the
+walkthrough, guide links and delegation design notes to main through
+`delegate-handoff-guide`. The editor converged on `e4e06c2` in round 15.
+The quick check passed typechecking, all 87 unit files and all 31 CLI files.
+
 In an isolated test home at `0c4e016`, both previews and the next recorded
-handoff showed the answer and withdrawal. The following recording showed
-only the promise of those three. Editor review remains open.
+handoff showed the answer and withdrawal. The following recording still
+showed the open promise but omitted both notices.
 
 The first reader trials exposed a risk when the developer replies in the
 old conversation. Without `--note`, `answered` saves a placeholder
-(`callboard@0c4e016:src/cli.ts:3855`). The guide now preserves the reply
-and compares previews and recordings in a table.
+(`callboard@0c4e016:src/cli.ts:3855`). The guide shows how to preserve the
+reply and compares previews and recordings in a table.
 
-## Skill feedback
+## Skill Feedback
+
+### sharable-artifact (beta)
 
 The design page already has a delegation section and theme styles. The
 walkthrough links from that section so the page keeps its existing structure.
 
+### pr-guide (beta)
+
+The PR body flags a limitation in step 4. The answer field already has
+focus when the dialog opens, so pressing `i` can insert that character
+into the reply (`callboard@0c4e016:src/console.html:3602`).
+
 ## Appendix: Skills Invoked
 
+- `pr-guide` (beta) for the PR body.
 - `review-exchange` for the response to the editor’s reader trials.
 - `technical-prose` for the developer and delegate instructions.
 - `sharable-artifact` (beta) for the design page.
