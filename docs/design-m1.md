@@ -3074,16 +3074,17 @@ wait, and a warning with the command to start the watcher when the
 watcher has stopped.
 
 **Choosing a theme.** In Insert mode, keystrokes go into the session's
-text box. If the status line shows INSERT, press Esc once to return to
-Normal mode.
+text box. If the statusline shows INSERT, press Esc once to return to
+Normal mode. Esc leaves the text box without releasing the session.
 
-Run `:theme` to see the current theme and all three names on the command
-line. In Normal mode, uppercase `T` cycles from `dark` (the default) to
-`solarized-light`, then `solarized-dark`, then back to `dark`.
+Type `:theme` and press Enter to see the current theme and all three
+names on the command line. In Normal mode, uppercase `T` cycles from
+`dark` (the default) to `solarized-light`, then `solarized-dark`, then
+back to `dark`.
 
 Try `:theme solarized-light` and press Enter. Tab completes theme names.
 Press `T` for Solarized Dark and `T` again for `dark`. To return directly
-to `dark` from any theme, run `:theme dark`.
+to `dark` from any theme, type `:theme dark` and press Enter.
 
 Both `:theme` with a name and `T` save your choice in this browser's
 `localStorage` under `callboard.theme`, separate from the layout settings
@@ -3095,7 +3096,8 @@ gives no warning and the change lasts only until you reload the page.
 The browser keeps a separate choice for each console address (scheme,
 host, and port). Another browser or machine, or a console on another
 port, uses its own saved theme or starts in `dark`. Another open tab
-of the same console keeps its current theme until you reload it.
+of the same console keeps its current theme until you reload it. On
+reload, it shows the last theme saved in any tab at that address.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
 `:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`,

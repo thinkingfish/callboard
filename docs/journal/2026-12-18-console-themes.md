@@ -19,13 +19,16 @@ theme, and understand why a choice might disappear on reload.
 
 The illustration in `docs/design.html` shows INSERT. The caption gives
 Esc first because the session input takes keystrokes until it loses
-focus (`callboard@099b646:src/console.html:5408`). The explanation of
-release stays with the figure.
+focus (`callboard@099b646:src/console.html:5408`). Leaving the text box
+ends Insert mode (`callboard@099b646:src/console.html:499`). The caption
+distinguishes that from releasing the session
+(`callboard@099b646:src/console.html:6099`).
 
 The example in *Modes and levels* starts with a named theme so it works
 whatever the browser remembered. The command and uppercase T follow
 `callboard@099b646:src/console.html:48` and
-`callboard@099b646:src/console.html:5345`. The command line displays the answer at
+`callboard@099b646:src/console.html:5345`. Enter runs the command
+(`callboard@099b646:src/console.html:5283`). The command line displays the answer at
 `callboard@099b646:src/console.html:2836`. Tab completes names at
 `callboard@099b646:src/console.html:4995` and
 `callboard@099b646:src/console.html:5291`. Both controls appear in help at
