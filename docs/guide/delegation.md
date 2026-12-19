@@ -19,7 +19,7 @@ for: ["operator"]
 
    **If a task nobody parked loses a session unexpectedly**, the same delegate gets **[session-ended]** while another session still runs. If none remain, the delegate gets **[parked]** once Callboard parks the task as lost. Use either item’s resume command to restart the lost sessions, for example `callboard resume harvest.2 --as orchard-lead`. The stale and takeover rules in step 4 apply to both items.
 3. As developer, open Attention for a PR-body approval or other question. Answering returns follow-up work to the delegate. When the item says it **waits on your merge of PR #N**, the PR is open at the reviewed commit with no conflict, failing check, read error or unread review. If checks are pending, the item mentions them first. This wait suppresses stale reminders. New feedback or failures can require another delegate update.
-4. An actionable item without a status returns to your list after `delegate-stale` (default 30 minutes). To take it back now, use `callboard delegated take harvest.1`. A later delegate status can reclaim it. Revoke the grant with `callboard delegate rm orchard-lead --initiative harvest`.
+4. An actionable item without a status returns to your list after `delegate-stale` (default 30 minutes). To take it back now, use `callboard delegated take harvest.1`. A later delegate status can reclaim it. To keep working with this lead, [resume its work and audit instructions](delegate-handoff.md). When finished, revoke the grant with `callboard delegate rm orchard-lead --initiative harvest`.
 
 | Grant | What the delegate can do |
 | --- | --- |
@@ -30,7 +30,7 @@ for: ["operator"]
 | cleanup | `close` an ended task’s idle sessions. Only a workspace-wide grant allows `cleanup temp PATH` for listed session files in that workspace. |
 | tests | Move a covered task’s waiting or next run to the front with `tests first` or undo the request with `--undo` (see [Waiting](waiting.md)). |
 
-Workspace bindings, preference changes, answers, verdicts and grants require the developer.
+Workspace bindings, changes to Callboard settings with `pref set`, answers, verdicts and grants of command authority with `delegate add` require the developer.
 
 ### Release your own prompt
 
