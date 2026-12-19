@@ -61,10 +61,11 @@ function world(t: TestContext) {
   let n = 0;
 
   /** A task, closed so many days ago (null: open), its close finished unless said. */
-  const task = (id: string, o: { closedDaysAgo?: number | null; initiative?: string; unfinished?: boolean } = {}) => {
+  const task = (id: string, o: { closedDaysAgo?: number | null; initiative?: string; unfinished?: boolean; untracked?: boolean } = {}) => {
     const closed = o.closedDaysAgo == null ? null : iso(now - o.closedDaysAgo * DAY);
     run(db, `INSERT INTO tasks (id, initiative_id, repo, branch, created_at, closed_at, outcome, close_started_at, close_finished_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, o.initiative ?? 'a', `/r/${id}`, id, iso(now - 90 * DAY), closed, closed ? 'converged' : null, closed, closed && !o.unfinished ? closed : null);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, o.initiative ?? 'a', `/r/${id}`, id, iso(now - 90 * DAY), closed, closed ? 'converged' : null,
+      o.untracked ? null : closed, closed && !o.unfinished && !o.untracked ? closed : null);
   };
 
   const participant = (taskId: string, role: string, harness: string, profile: string, status: string) => {
@@ -475,4 +476,12 @@ test('the agents view and the usage pane say a collected session\'s logs were de
   assert.deepEqual(r.collected, { launches: 1, bytes });
   assert.match(usageText(r), /The logs of 1 session in this range were deleted after its task closed: its use is as Callboard read it before\./);
   assert.deepEqual(usageReport(w.db, { client: 'acme', since: Date.parse('2027-01-15T00:00:00Z') }).collected, { launches: 0, bytes: 0 }, 'none of its calls in range');
+});
+
+test('a task closed before Callboard recorded a close\'s progress is collected once no session of it runs', (t) => {
+  const w = world(t);
+  w.task('a.1', { closedDaysAgo: 40, untracked: true });
+  const l = w.claudeLaunch('a.1');
+  assert.deepEqual(w.sweep().collected.map((x) => x.launch), [l.id]);
+  assert.equal(existsSync(l.path), false);
 });

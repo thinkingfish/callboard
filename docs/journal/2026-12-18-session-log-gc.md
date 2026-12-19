@@ -114,9 +114,13 @@ hold:
   `nowMs()` from `src/clock.ts`. `keep-days` is the task's effective
   `sessions.keep-days` (see Preferences). A task whose value is `off` is
   skipped.
-- The close has finished: `t.close_finished_at IS NOT NULL` and
-  `t.close_finished_at >= t.close_started_at`. A close that left sessions
-  running (`finishLeftCloses`) is not finished.
+- No close is still under way. A close that started (`close_started_at`)
+  must have finished (`close_finished_at >= close_started_at`). A close
+  that left sessions running (`finishLeftCloses`) is not finished. A task
+  closed before Callboard recorded a close's progress has neither time,
+  and is judged by the next rule alone. Requiring `close_finished_at IS
+  NOT NULL`, as the plan first did, would have kept those, the oldest
+  logs, forever (the advisor's note at convergence).
 - No participant of `t` is running. Every participant other than
   `external` has status `ended`, `failed`, `offline`, or `planned`. Also,
   no launch of `t` has an `adapter_ref` among the adapter's live sessions
@@ -431,8 +435,7 @@ off`, not a second key.
 ## Outcome
 
 Open. The plan converged in review round 5. The implementation follows
-it, with the differences below. The full check has not run yet at the time
-of writing; the author round says what ran.
+it, with the differences below. It awaits its own review.
 
 What landed, by file:
 
@@ -470,6 +473,8 @@ Differences from the plan:
 - The strict rollout search is in `src/sessionlogs.ts`
   (`findRollouts`), not beside `findCodexRollout` in
   `src/adapters/harness.ts`. Only the collector uses it.
+- The close-finished rule, corrected as section 1 now says, so a task
+  closed before close progress was recorded is not kept forever.
 - A real interruption is tested too. A CLI test spawns `callboard gc`
   with `CALLBOARD_CRASH_AT=after-log-unlink`, which stops it after the
   sidecar goes, and a second `gc` finishes the launch

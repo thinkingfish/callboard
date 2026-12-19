@@ -430,7 +430,8 @@ export function sweepSessionLogs(c: Ctx, o: SweepOpts = {}): SweepReport {
     const t = q.task(db, id)!;
     const at = logsDueAt(t.closed_at!, keepDaysOf(db, t));
     let block: string | null = null;
-    if (!t.close_finished_at || (t.close_started_at && t.close_finished_at < t.close_started_at)) block = 'its close has not finished';
+    // A close that started and has not finished may still be ending sessions. A task closed before a close's progress was recorded has neither time.
+    if (t.close_started_at && (!t.close_finished_at || t.close_finished_at < t.close_started_at)) block = 'its close has not finished';
     const runs = all<{ id: string; status: string }>(db, "SELECT id, status FROM participants WHERE task_id = ? AND status NOT IN ('ended', 'failed', 'offline', 'planned', 'external')", id);
     if (!block && runs.length) block = `${runs[0]!.id} is ${runs[0]!.status}`;
     const refs = all<{ adapter_ref: string }>(db, 'SELECT l.adapter_ref FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.task_id = ?', id);
