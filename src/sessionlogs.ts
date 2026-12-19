@@ -7,7 +7,7 @@
 // session_logs, and an event in the task's log.
 // docs/journal/2026-12-18-session-log-gc.md.
 import { lstatSync, openSync, readdirSync, readSync, closeSync, realpathSync, rmdirSync, unlinkSync, type BigIntStats } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { readOne } from './agents.ts';
 import { getSetting, logEvent, now, setSetting, type DB } from './db.ts';
 import { nowMs } from './clock.ts';
@@ -141,6 +141,8 @@ function placeDir(root: string, realRoot: string | null, dir: string): Placed {
 
 /** A file named by a launch, as the collector finds it: a regular file reached through real folders under the root, or why not. */
 function classify(root: string, realRoot: string | null, path: string, role: LogRole): Entry {
+  // Before any path arithmetic: relative() and join() collapse "..", which the filesystem would take through a link.
+  if (!isAbsolute(path) || normalize(path) !== path || (path.length > 1 && path.endsWith(sep))) return { state: 'kept', path, role, why: `${path} is not a canonical path` };
   const rel = relative(root, path);
   if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return { state: 'kept', path, role, why: `outside ${root}` };
   const d = placeDir(root, realRoot, dirname(path));
@@ -352,11 +354,12 @@ function newlineAfter(path: string, offset: number, size: number): boolean {
  * and returns the identity it read, or why it could not: a cursor kept from
  * before cannot tell a file rewritten in place from the one it read.
  */
-function readFully(db: DB, l: LaunchRow, p: ParticipantRow, e: Extract<Entry, { state: 'file' }>): { id: Identity } | { why: string } {
+function readFully(db: DB, l: LaunchRow, p: ParticipantRow, e: Extract<Entry, { state: 'file' }>, meta: string | null): { id: Identity } | { why: string } {
   const notRead = (detail: string) => ({ why: `usage not read to the end of ${e.path}: ${detail}` });
   let offset: number | null;
   try {
-    offset = readOne(db, l, p, { path: e.path, main: e.role === 'main' }, { now: true, fromStart: true });
+    // A subagent's meta file only as the inventory found it: a regular file, reached through real folders.
+    offset = readOne(db, l, p, { path: e.path, main: e.role === 'main' }, { now: true, fromStart: true, meta: e.role === 'subagent' ? meta : undefined });
   } catch (err) {
     return notRead(code(err));
   }
@@ -406,7 +409,9 @@ function collectLaunch(c: Ctx, l: LaunchRow, p: ParticipantRow, task: TaskRow, d
       verified.set(f.path, f.id);
       continue;
     }
-    const r = readFully(db, l, p, f);
+    const sidecar = f.role === 'subagent' ? `${f.path.slice(0, -'.jsonl'.length)}.meta.json` : null;
+    const meta = sidecar && files.some((x) => x.path === sidecar && x.role === 'sidecar') ? sidecar : null;
+    const r = readFully(db, l, p, f, meta);
     if ('why' in r) return { wait: r.why };
     verified.set(f.path, r.id);
   }

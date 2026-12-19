@@ -516,8 +516,23 @@ Changed in review round 6 (implementation):
   the others apart, as "Nothing to delete for N sessions". An empty file
   that was deleted counts.
 
+Changed in review round 8:
+
+- **Canonical paths only.** A path the collector is given, from a hook,
+  the reader's cache, or the rollout search, must be absolute and already
+  normalized (`normalize(path) === path`, no trailing separator). Any
+  other path is `kept` before any path arithmetic. `relative()` collapses
+  `..`, but the filesystem takes it through a link, so
+  `projects/link/../x.jsonl` had passed the checks while naming a file
+  outside the profile.
+- **The meta file the inventory verified.** `readOne` takes the
+  subagent's meta file from its caller (`ReadOpts.meta`). The collector
+  passes the sidecar its inventory found as a regular file, or none. It no
+  longer lets the reader open the path beside the transcript, which a link
+  could point anywhere. The watcher's own reads are unchanged.
+
 Tests: `test/sessionlogs.test.ts` (unit) covers criteria 1 to 11, the round 6
-regressions, standing roles, `off`, the watcher's daily and per-pass bounds, and the
+and round 8 regressions, standing roles, `off`, the watcher's daily and per-pass bounds, and the
 view marks. `test/cli-gc.test.ts` covers the dry run's text, the
 interrupted `gc`, and a watcher pass.
 

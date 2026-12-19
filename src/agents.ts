@@ -419,9 +419,10 @@ export function collectUsage(c: Ctx): void {
 }
 
 /** A subagent's type and description, from the meta file beside its transcript; nothing else is read from it. */
-function subagentMeta(path: string): { type: string | null; description: string | null } {
+function subagentMeta(path: string, file: string | null = `${path.slice(0, -'.jsonl'.length)}.meta.json`): { type: string | null; description: string | null } {
+  if (file === null) return { type: null, description: null };
   try {
-    const m = JSON.parse(readFileSync(`${path.slice(0, -'.jsonl'.length)}.meta.json`, 'utf8')) as Record<string, unknown>;
+    const m = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
     return { type: str(m['agentType']), description: str(m['description']) };
   } catch {
     return { type: null, description: null };
@@ -445,6 +446,11 @@ export interface ReadOpts {
   now?: boolean;
   /** Read from the start, the kept cursor discarded, as after an upgrade. */
   fromStart?: boolean;
+  /**
+   * A subagent's meta file, as the caller verified it; null reads none.
+   * Unset, the file beside the transcript, as the watcher reads it.
+   */
+  meta?: string | null;
 }
 
 /**
@@ -505,7 +511,7 @@ export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile,
     }
     // Read until it names a type: the meta file may follow the transcript's first line.
     if (!main && !one(db, 'SELECT 1 FROM usage_subagents WHERE path = ? AND agent_type IS NOT NULL', path)) {
-      const m = subagentMeta(path);
+      const m = subagentMeta(path, o.meta === undefined ? undefined : o.meta);
       run(db, 'INSERT OR REPLACE INTO usage_subagents (path, launch_id, agent_type, description) VALUES (?, ?, ?, ?)', path, l.id, m.type, m.description);
     }
     run(db, `INSERT INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (?, ?, ?, ?, ?, ?)

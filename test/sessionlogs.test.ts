@@ -617,3 +617,37 @@ test('a collection that deleted nothing is not shown as deleted; an empty file t
   assert.match(text, /^Deleted the logs of 1 session \(1 file, 0 B\):/m);
   assert.match(text, /^Nothing to delete for 1 session, recorded so it is not checked again:$/m);
 });
+
+test('a path spelled through a link with .. is never followed: the file it reaches survives, and its usage is not read', (t) => {
+  const w = world(t);
+  mkdirSync(join(w.dir, 'other', 'child'), { recursive: true });
+  symlinkSync(join(w.dir, 'other', 'child'), join(w.claude, 'projects', 'link'));
+  w.task('a.1', { closedDaysAgo: 40 });
+  // The filesystem follows link, then ..: the file is other/unrelated.jsonl, outside the profile.
+  const l = w.claudeLaunch('a.1', { path: `${join(w.claude, 'projects', 'link')}/../unrelated.jsonl` });
+  const reached = join(w.dir, 'other', 'unrelated.jsonl');
+  assert.equal(existsSync(reached), true);
+  const r = w.sweep();
+  assert.equal(existsSync(reached), true, 'the file outside the profile survives');
+  assert.deepEqual(calls(w.db, l.id), [], 'its usage was not read');
+  assert.match(r.collected.flatMap((c) => c.kept.map((k) => k.why)).join('\n'), /is not a canonical path/);
+});
+
+test('a linked meta file is not read, in a dry run or a sweep; the regular one beside another subagent is', (t) => {
+  const w = world(t);
+  w.task('a.1', { closedDaysAgo: 40 });
+  const l = w.claudeLaunch('a.1', { subagents: 2 });
+  const outside = join(w.dir, 'outside-meta.json');
+  writeFileSync(outside, JSON.stringify({ agentType: 'Stolen', description: 'outside the profile' }));
+  const linked = join(l.folder, 'subagents', 'agent-a1.meta.json');
+  unlinkSync(linked);
+  symlinkSync(outside, linked);
+  const types = () => all<{ path: string; agent_type: string | null }>(w.db, 'SELECT path, agent_type FROM usage_subagents ORDER BY path')
+    .map((r) => [r.path.split('/').at(-1), r.agent_type]);
+  w.sweep({ dryRun: true });
+  assert.deepEqual(types(), [['agent-a1.jsonl', null], ['agent-a2.jsonl', 'Explore']], 'the dry run read only the regular meta file');
+  const r = w.sweep();
+  assert.deepEqual(types(), [['agent-a1.jsonl', null], ['agent-a2.jsonl', 'Explore']]);
+  assert.equal(existsSync(outside), true);
+  assert.match(r.collected[0]!.kept.map((k) => k.why).join('\n'), /agent-a1\.meta\.json is a link/);
+});
