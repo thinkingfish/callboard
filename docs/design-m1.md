@@ -1500,7 +1500,11 @@ carries what they would read instead:
 
   For a PR-body check, the file is `item-K<n>.md` beside the findings
   file `check-K<n>.md`. It includes the developer's edited body, the
-  author's draft, and the questions about the item so far.
+  author's draft, the Action Items of the briefing the developer saw
+  when they approved, and the questions about the item so far. That
+  briefing is the task's latest when the developer asked for the check,
+  and only if it was written by then; `advisor item pr-body:Q<n>` reads
+  the same while the check waits, and the briefing shown now otherwise.
 
   To check a delayed consult, the developer finds its `advisor-consult`
   handoff in `callboard handoff list`. Running `callboard handoff show H<n>`
@@ -1511,16 +1515,38 @@ carries what they would read instead:
   command, a successful read returns the item as it stands when the
   advisor runs the command after delivery. Callboard records no time for
   that read, so the developer knows only that it happened after `sent`.
-- **Which sections a briefing needs.** `briefing submit` checks the
-  briefing's `##` headings before it spools, against a code change's
-  sections or a docs task's, which it learns from the task in the
-  database. The briefing prompt, a fresh session's or a standby
-  session's taking the case, passes `--kind code` or `--kind docs`, and
-  in a lane the command checks against that kind. With the database
-  readable, a `--kind` that disagrees with the task is refused. Without
-  `--kind` and without the database, it refuses a briefing that is
-  complete for neither kind; one written for the wrong kind then still
-  reaches ingest, which refuses it for the developer.
+- **Which sections a briefing needs.** A code change's briefing and a
+  docs task's have the same sections, in this order: TL;DR, Why it
+  exists, The key insight, one "If you …" section per audience (the
+  task's declared readers, which case.md lists, or the readers the
+  change affects), Action Items (everything that may call for the
+  developer's action, grouped under kinds such as Review judgment calls
+  and Double-check risks, each item ending with a suggested action), and
+  Addendum: validation (optional). Only each section's help differs by
+  kind. `briefing submit` checks the `##` headings before it spools, and
+  ingest checks them again: any heading starting "If you" counts as the
+  audience section. The briefing prompt, a fresh session's or a standby
+  session's taking the case, still passes `--kind code` or `--kind docs`,
+  and with the database readable a `--kind` that disagrees with the task
+  is refused. `advisor ask --section` takes the new keys (`tldr`, `why`,
+  `insight`, `audience`, `actions`, `validation`).
+- **Briefings stored in the old structure.** A briefing written before
+  this structure (its sections were what changed, judgment calls,
+  correctness assurance, risks, open questions, and what collaborators
+  need to know; a docs task's had its own) is never refused once stored:
+  it still shows, its questions under old section keys still count by
+  section, and it still posts without "What collaborators need to know".
+  The digest quotes its behavior (or "says") section and its open
+  questions, where a new briefing's gives its TL;DR and Action Items.
+- **Short depth.** At `short` depth the advisor writes TL;DR and Action
+  Items in full and the rest in a few lines, and still writes the
+  addendum. The developer's copy (`briefing show`, the console's
+  briefing pane and PR-body dialog) replaces the addendum's body with a
+  line pointing at `briefing show <task> --full`; the comment on the PR
+  keeps it.
+- **The PR body is the author's.** The PR-body request quotes nothing
+  from the briefing: what collaborators need to know is the body's job,
+  and the author writes it from its own work.
 
 The memory needs nothing more. Advisors propose changes with `advisor
 propose`, a signal, and the workspace's memory-maker, which runs in the

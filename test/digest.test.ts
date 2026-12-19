@@ -12,10 +12,12 @@ import { nowMs } from '../src/clock.ts';
 import { run, all } from '../src/store.ts';
 import { setPref } from '../src/prefs.ts';
 import { bodyOf, settleDigests } from '../src/digest.ts';
-import { briefOf, digestMarkdown, flagOf, parseDigestAt, type DigestBody } from '../src/core/digest.ts';
+import { briefOf, digestMarkdown, flagOf, parseDigestAt, renderDigest, type DigestBody } from '../src/core/digest.ts';
+import { parseMarkdown, type MdBlock, type MdInline } from '../src/core/markdown.ts';
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { frozenClock, tempDir, type Cleanup } from './helpers.ts';
+import { OLD_CODE, OLD_DOCS, REFERENCE, REFERENCE_TLDR, briefing } from './briefing-fixtures.ts';
 
 const HOUR = 60 * 60_000;
 
@@ -199,21 +201,68 @@ test("an input created after a delayed cut waits for the next day's digest", (t)
   assert.deepEqual(bodyOf(w.db, d1.id).drift.map((x) => x.input), [later]);
 });
 
-test('the briefing in brief is the first paragraph of what changed, cut on a word at 400 characters', () => {
-  const long = Array.from({ length: 120 }, (_, i) => `word${i}`).join(' ');
-  const code = `## Why it exists\nWhy.\n\n## What changed, as behavior\n${long}\n\nSecond paragraph.\n\n## Judgment calls\nNone.`;
+test("the briefing in brief is its TL;DR, cut on a word at 800 characters; an old briefing's, the first paragraph of what changed, at 400", () => {
+  assert.equal(briefOf(REFERENCE, 'docs'), REFERENCE_TLDR, 'the whole of the reference TL;DR, its pointer at Action Items included');
+  assert.match(briefOf(REFERENCE, 'docs')!, /see Action Items\.$/);
+  assert.equal(briefOf(briefing({ tldr: 'One.\n\nTwo.' }), 'code'), 'One. Two.');
+  const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
+  const cut = briefOf(briefing({ tldr: words(200) }), 'code')!;
+  assert.ok(cut.length <= 801 && cut.length > 700, `${cut.length} characters`);
+  assert.match(cut, /^word0 word1 .* word\d+…$/);
+  // Old briefings, as stored.
+  const code = `## Why it exists\nWhy.\n\n## What changed, as behavior\n${words(120)}\n\nSecond paragraph.\n\n## Judgment calls\nNone.`;
   const brief = briefOf(code, 'code')!;
   assert.ok(brief.length <= 401, `${brief.length} characters`);
   assert.match(brief, /^word0 word1 .* word\d+…$/);
-  assert.equal(briefOf('## What the docs now say, and for whom\nThe guide teaches lanes.\n\nMore.', 'docs'), 'The guide teaches lanes.');
+  assert.equal(briefOf(OLD_CODE, 'code'), 'BEHAVIOR-OLD, the first paragraph.');
+  assert.equal(briefOf(OLD_DOCS, 'docs'), 'SAYS-OLD');
   assert.equal(briefOf('## Why it exists\nWhy.', 'code'), null);
 });
 
-test('what a briefing left for the developer is its unsettled questions, unless it says there are none', () => {
+test("what a briefing left for the developer is its Action Items, unless it says there are none; an old briefing's, its unsettled questions", () => {
+  assert.match(flagOf(REFERENCE)!, /^\*\*Review a mistake in the walkthrough\*\*\n- `delegate-handoff\.md:67`[\s\S]*\*\*Read for yourself\*\*/);
+  assert.doesNotMatch(flagOf(REFERENCE)!, /Addendum|Checked against/);
+  for (const none of ['None.', 'none', 'Nothing.', 'None: nothing needs you.']) assert.equal(flagOf(briefing({ actions: none })), null, none);
+  assert.equal(flagOf(OLD_CODE), 'OPEN-OLD: is three enough?');
   const at = (body: string) => `## Risks and what to watch\nLittle.\n\n## Questions the advisor couldn't settle\n${body}\n\n## What collaborators need to know\nX.`;
-  assert.equal(flagOf(at('Should the limit be a preference?')), 'Should the limit be a preference?');
   for (const none of ['None.', 'none', 'Nothing.', 'None: everything was settled.', 'No open questions.']) assert.equal(flagOf(at(none)), null, none);
   assert.equal(flagOf('## Why it exists\nWhy.'), null);
+});
+
+/** A parsed list as plain nested arrays: each item's text, then its nested lists' items. */
+type Tree = (string | Tree)[];
+const words = (c: MdInline[]): string => c.map((x) => ('s' in x ? x.s : 'c' in x ? words(x.c) : '\n')).join('');
+function tree(blocks: MdBlock[]): Tree {
+  return blocks.flatMap((b): Tree => b.t === 'p' ? [words(b.c)] : b.t === 'list' ? [b.items.map(tree)] : []);
+}
+
+test("the digest lists a briefing's Action Items under its task, each kind an item of its own with its items nested under it; a one-line flag stays on the task's line", () => {
+  const b: DigestBody = {
+    tasks: [
+      { id: 'demo.1', title: 'Lanes', outcome: 'converged', merged: true, closed: true, pr: null, docs: null,
+        briefing: { id: 3, brief: 'TL;DR.', flagged: '**Review judgment calls**\n- Three tries. Accept, or overrule.\n\n**Double-check risks**\n- Watch retries.', url: null } },
+      { id: 'demo.3', title: 'Old', outcome: 'converged', merged: true, closed: true, pr: null, docs: null, briefing: { id: 4, brief: null, flagged: 'Is three enough?', url: null } },
+    ],
+    drift: [], ideas: [], writerWait: [],
+  };
+  const lines = renderDigest({ id: 4, client: 'acme', day: '2026-12-15', since: 'a', until: 'b' }, b, {});
+  assert.match(lines[0]!, /: 2 tasks merged or closed, 2 briefings left action items for you\.$/);
+  const at = lines.indexOf('Left for your judgment:');
+  assert.deepEqual(lines.slice(at + 1, at + 7), [
+    '  demo.1:',
+    '    - Review judgment calls:',
+    '      - Three tries. Accept, or overrule.',
+    '    - Double-check risks:',
+    '      - Watch retries.',
+    '  demo.3: Is three enough?',
+  ]);
+  // The console reads the Markdown: each kind is an item of the task's, its items nested under it, not under the kind before.
+  const md = parseMarkdown(digestMarkdown({ id: 4, client: 'acme', day: '2026-12-15', since: 'a', until: 'b' }, b, {}));
+  const h = md.findIndex((x) => x.t === 'h' && words(x.c) === 'Left for your judgment');
+  assert.deepEqual(tree([md[h + 1]!]), [[
+    ['demo.1:', [['Review judgment calls:', [['Three tries. Accept, or overrule.']]], ['Double-check risks:', [['Watch retries.']]]]],
+    ['demo.3: Is three enough?'],
+  ]]);
 });
 
 test('digest.at is a time of day, with a zone or the machine\'s, or off', () => {
@@ -233,7 +282,7 @@ test('the page reads the digest as Markdown with the same text the terminal prin
   };
   const md = digestMarkdown({ id: 4, client: 'acme', day: '2026-12-15', since: 'a', until: 'b' }, b, { 'demo.2': 'yes' });
   assert.equal(md, [
-    'Digest D4 for workspace acme, 2026-12-15: 2 tasks merged or closed, 1 question a briefing left for you.',
+    'Digest D4 for workspace acme, 2026-12-15: 2 tasks merged or closed, 1 briefing left action items for you.',
     '',
     'It covers a to b.',
     '',

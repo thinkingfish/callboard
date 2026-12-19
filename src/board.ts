@@ -36,8 +36,8 @@ import { type IdeaView, ideaViews } from './ideas.ts';
 import { inputForIdea, writerView } from './writer.ts';
 import { scheduleView, schedulesOf, type ScheduleView } from './schedule.ts';
 import { parseIdeaId } from './core/ideas.ts';
-import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingKind, briefingLine, depthLine, forDocsLine, latestBriefing, questionsOf } from './advisor.ts';
-import { bySectionOf, parseFindings } from './core/advisor.ts';
+import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingLine, depthLine, forDocsLine, latestBriefing, questionsOf } from './advisor.ts';
+import { bySectionOf, parseFindings, shownText } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
 import { digestView, type DigestView } from './digest.ts';
 
@@ -698,9 +698,9 @@ function briefingView(c: Ctx, taskId: string): BriefingView | null {
   const task = q.task(c.db, taskId);
   return {
     id: b.id, round: b.round, commit: b.commit_sha, status: b.status, line: briefingLine(c.db, b),
-    text: b.status === 'written' && !b.deleted_at ? b.text : null,
+    text: b.status === 'written' && !b.deleted_at && b.text !== null ? shownText(b.text, b.depth, taskId) : null,
     questions: qs.length,
-    bySection: bySectionOf(qs.map((a) => a.section), task ? briefingKind(c.db, task) : 'code'),
+    bySection: bySectionOf(qs.map((a) => a.section)),
     written: b.written_at ? ago(b.written_at) : '', read: !!b.read_at, advisor: advisor?.agent_name ?? null,
     depth: b.status === 'written' && b.depth && task ? depthLine(c.db, task, b.depth) : null,
     forDocs: b.status === 'written' && (b.docs_note || b.docs_none) ? forDocsLine(b) : null,

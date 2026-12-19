@@ -43,15 +43,15 @@ import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
 import { harnessLaned } from './lanes.ts';
-import { docsShow, isDocsTask } from './docs.ts';
+import { docsShow, isDocsTask, readersOf } from './docs.ts';
 import { developerTypedLast } from './speakers.ts';
 import { insertProposal, localTime } from './ideas.ts';
 import { ideaId } from './core/ideas.ts';
 import {
   ANSWER_LIMIT, BRIEFING_LIMIT, CONSULT_LIMIT, DOCS_LABEL, DOCS_NOTE_LIMIT, MEMORY_KIND_HEADING, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, TOPIC_LIMIT,
   advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, checkPrompt, consultPrompt, isDepth, isMemoryKind, itemKey, itemWords, knowsLines, memoryMakerStart, missingSections,
-  bySectionOf, parseDocsNote, parseFindings, parseItem, proposalLine, proposalsPrompt, renderMemory, sectionOf, sectionText, sectionsFor, takePrompt,
-  type AskedFor, type BriefingKind, type BriefingNote, type CaseBase, type CaseCtx, type Depth, type Item, type Knows, type MemoryKind, type Note, type ProposalView, type SectionKey,
+  bySectionOf, parseDocsNote, parseFindings, parseItem, proposalLine, proposalsPrompt, readersLines, renderMemory, sectionOf, sectionText, sectionsFor, shownText, takePrompt,
+  type AskedFor, type BriefingKind, type BriefingNote, type CaseBase, type CaseCtx, type Depth, type Item, type Knows, type MemoryKind, type Note, type ProposalView, type StoredSectionKey,
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
@@ -108,7 +108,7 @@ export interface AdvisorQuestionRow {
   id: number;
   briefing_id: number | null;
   task_id: string;
-  section: SectionKey | null;
+  section: StoredSectionKey | null;
   text: string;
   asked_by: string;
   asked_at: string;
@@ -480,7 +480,7 @@ export function briefingGate(c: Ctx, task: TaskRow, round: { n: number; commit: 
 
 /** A briefing's state as the author's prompt tells it, or 'wait' while it is coming. */
 export function noteOf(b: BriefingRow): BriefingNote | 'wait' {
-  if (b.status === 'written') return { kind: 'ready', collaborators: b.text ? sectionText(b.text, 'collaborators') : null };
+  if (b.status === 'written') return { kind: 'ready' };
   if (b.status === 'failed' || b.status === 'off') return { kind: 'none', reason: b.reason ?? b.status };
   return 'wait';
 }
@@ -1273,6 +1273,7 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
       ? qs.map((x) => `Q${x.id}${x.kind ? ` (${x.kind})` : ''}: ${x.text}\nAnswer: ${x.status === 'answered' ? (x.answer ?? '(answered in the terminal)') : '(not answered yet)'}\n`)
       : ['None: the developer was not asked anything on this task.', '']),
     ...(reports.length ? ['## Reports', '', ...reports.flatMap((r) => [`R${r.id} (${r.outcome}):`, r.text.trim(), ''])] : []),
+    ...readersLines(readersOf(db, task.id)),
     '## What the developer already knows',
     '',
     ...knowsLines(knowsOf(db, task, round)).map((l) => `- ${l}`),
@@ -1395,7 +1396,7 @@ const stillWanted = (x: { asked_by: string; bstatus: string | null; cstatus: str
   (x.bstatus === 'briefing' || x.cstatus === 'waiting' || x.kstatus === 'waiting') && x.holder === x.asked_by;
 
 const askedFor = (x: AdvisorQuestionRow): AskedFor =>
-  x.consult_id ? { consult: x.consult_id } : x.check_id ? { check: x.check_id } : { section: (x.section ?? 'open') as SectionKey };
+  x.consult_id ? { consult: x.consult_id } : x.check_id ? { check: x.check_id } : { section: x.section ?? 'open' };
 
 const QUESTION_STATE = `SELECT a.*, b.status AS bstatus, x.status AS cstatus, k.status AS kstatus, COALESCE(b.advisor, x.advisor, k.advisor) AS holder FROM advisor_questions a
   LEFT JOIN briefings b ON b.id = a.briefing_id LEFT JOIN advisor_consults x ON x.id = a.consult_id LEFT JOIN advisor_checks k ON k.id = a.check_id`;
@@ -2000,8 +2001,8 @@ export function briefingLine(db: DB, b: BriefingRow): string {
   }
 }
 
-/** The briefing as the developer reads it. Each read is counted, and the first recorded. */
-export function showBriefing(db: DB, taskId: string, opts: { developer: boolean; id?: number }): string {
+/** The briefing as the developer reads it: at short depth without its validation addendum, unless full. Each read is counted, and the first recorded. */
+export function showBriefing(db: DB, taskId: string, opts: { developer: boolean; id?: number; full?: boolean }): string {
   const task = q.task(db, taskId);
   if (!task) throw new Error(`no task ${taskId}`);
   // The console names the briefing it shows: a newer one may have come since its board was read.
@@ -2017,14 +2018,14 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
   }
   const qs = questionsOf(db, b.id);
   const p = b.advisor ? q.participant(db, b.advisor) : undefined;
-  const bySection = bySectionOf(qs.map((x) => x.section), briefingKind(db, task));
+  const bySection = bySectionOf(qs.map((x) => x.section));
   return [
     `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}${postState(db, b) ? `; ${postState(db, b)}` : ''}.`,
     ...(b.depth ? [`Depth: ${depthLine(db, task, b.depth)}. For more: callboard advisor consult briefing:${taskId} "<question>"`] : []),
     `It asked the author ${plural(qs.length, 'question')}${bySection.length ? ` (${bySection.map(([t, n]) => `${t}: ${n}`).join('; ')})` : ''}.`,
     ...(b.docs_note || b.docs_none ? [forDocsLine(b)] : []),
     '',
-    b.text,
+    opts.full ? b.text : shownText(b.text, b.depth, taskId),
   ].join('\n');
 }
 
@@ -2520,7 +2521,7 @@ export function itemOf(db: DB, ref: string): { item: Item; client: string; task:
       const versions = q.documents(db, qn.id);
       const latest = versions.at(-1);
       if (!latest) throw new Error(`${item.id} carries no body`);
-      const extra = versions.length > 1 ? ['', `The author's draft it started from (v1, ${versions[0]!.path}):`, '', versions[0]!.text] : [];
+      const extra = [...(versions.length > 1 ? ['', `The author's draft it started from (v1, ${versions[0]!.path}):`, '', versions[0]!.text] : []), ...shownCalls(db, qn.id, t.id)];
       return {
         item, client: workspaceOfTask(db, t.id)!, task: t,
         title: `The PR body of ${t.id} for ${item.id}: ${latest.by === 'developer' ? "the developer's" : "the author's"} version v${latest.version} (${latest.path})`,
@@ -2533,6 +2534,25 @@ export function itemOf(db: DB, ref: string): { item: Item; client: string; task:
       return { item, client: x.client, task: null, title: `Idea ${item.id} (${x.status}): ${x.title}`, text: x.brief?.trim() || (x.brief_path ? `Its brief is the document ${x.brief_path}.` : '(no brief)'), extra: [] };
     }
   }
+}
+
+/**
+ * The judgment calls of the briefing the developer saw beside a PR body, for
+ * the advisor's check of their edit: its Action Items (an old briefing's
+ * Judgment calls). With a check waiting, the briefing shown when they asked
+ * for it, the task's latest by then (as keptHere cuts it), only if written by
+ * then; else the one the dialog shows now. The lane's file and advisor item
+ * both read this.
+ */
+function shownCalls(db: DB, question: number, taskId: string): string[] {
+  const asOf = one<{ at: string }>(db, "SELECT requested_at AS at FROM advisor_checks WHERE question_id = ? AND status = 'waiting' ORDER BY id DESC LIMIT 1", question)?.at ?? null;
+  const b = one<BriefingRow>(db, 'SELECT * FROM briefings WHERE task_id = ? AND (? IS NULL OR created_at <= ?) ORDER BY round DESC, id DESC LIMIT 1', taskId, asOf, asOf);
+  const shown = b && b.status === 'written' && b.text && !b.deleted_at && (!asOf || (b.written_at !== null && b.written_at <= asOf)) ? b : null;
+  if (!shown) return ['', asOf ? 'The approval showed no briefing.' : 'No briefing is shown beside the body.'];
+  const actions = sectionText(shown.text!, 'actions');
+  const calls = actions ?? sectionText(shown.text!, 'judgment');
+  const as = asOf ? 'as the developer saw it when they approved' : 'as the developer sees it beside the body';
+  return ['', `The briefing's ${actions || !calls ? 'Action Items' : 'judgment calls'} (B${shown.id}), ${as}:`, '', calls ?? 'None.'];
 }
 
 /** What callboard advisor item prints: the item, where its material is, and the questions asked about it so far. */

@@ -84,8 +84,7 @@ import {
 } from './writer.ts';
 import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
 import {
-  ANSWER_LIMIT, BRIEFING_LIMIT, DEPTHS, DOCS_LABEL, DOCS_SECTIONS, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isDepth, isMemoryKind, missingSections, parseFindings, sectionOf, sectionsFor,
-  type BriefingKind,
+  ANSWER_LIMIT, BRIEFING_LIMIT, DEPTHS, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isDepth, isMemoryKind, missingSections, parseFindings, sectionOf,
 } from './core/advisor.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -309,9 +308,10 @@ Ideas (work discussed but not yet scheduled, to choose the next work from; shown
 Advisor (your coworker: it briefs you on each converged pair task before its PR body is drafted, and answers your questions
 about what you read. Up to advisor.max-sessions sessions per workspace at once, advisor.standby of them kept ready, all reading
 the workspace's one memory, which the workspace's memory-maker alone writes from their proposals)
-  briefing show <task>                  read the advisor's briefing on the task's latest convergence (your first read is recorded).
-                                        Callboard posts the one your approval of the PR body shows, all but its input for the
-                                        body, as a comment on the PR it opens; later rounds' stay here.
+  briefing show <task> [--full]         read the advisor's briefing on the task's latest convergence (your first read is recorded).
+                                        At short depth it leaves the validation addendum out; --full shows it.
+                                        Callboard posts the one your approval of the PR body shows, whole, as a comment on
+                                        the PR it opens; later rounds' stay here.
                                         Its own copy is kept while the task is open and deleted when it closes. Nothing waits on a read
   briefing read <task> [B<n>]           record that you read it (B<n>: that briefing), without printing it (the console's)
   briefing skip <task>                  go on without it: the author drafts the PR body now
@@ -346,7 +346,9 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
             On agy, they run under ~/.gemini, agy's only profile, each in a lane of its own with agy's permission
             checks off, and none is kept on standby: callboard lanes show W says what that lane binds.
             callboard pref set [--workspace W | --initiative I] briefing.depth short|normal|deep (default normal): how
-            deep briefings go by default; the advisor sets each one's depth from what you already know of the change
+            deep briefings go by default; the advisor sets each one's depth from what you already know of the change.
+            At short, TL;DR and Action Items are in full and the rest in a few lines; the validation addendum is left
+            out of your copy (briefing show --full) and kept on the PR
   When a task closes, its briefing is deleted. Before that, the advisor's note for the docs is proposed to you as an
   idea labeled docs (callboard idea list --label docs); queue it, and the task it adds is a docs task.
   Run by the advisor and authors:
@@ -2337,25 +2339,15 @@ function advisorSignal(argv: string[]): void {
     if (!v.task || v.file === undefined) die(usage);
     if (!v.depth || !isDepth(v.depth)) die(`${usage}: --depth is the depth you chose, one of ${DEPTHS.join(', ')}`);
     if (v.kind !== undefined && v.kind !== 'code' && v.kind !== 'docs') die(`${usage}: --kind is code or docs, as your prompt gives it`);
-    // Which sections it needs: a docs task's, or a code change's. In a lane the database cannot be read here, so the prompt passes --kind.
-    let kind: BriefingKind | null = null;
+    // Both kinds have the same sections; --kind, which the prompt passes, is still refused when it is not the task's (in a lane the database cannot be read here).
     advisorOnly(v.task, (rdb) => {
       const t = q.task(rdb, v.task!);
-      kind = t && isDocsTask(rdb, t) ? 'docs' : 'code';
-      return v.kind !== undefined && v.kind !== kind ? `${v.task} is a ${kind === 'docs' ? 'docs task' : 'code change'}, not --kind ${v.kind}: its briefing has the ${kind} sections` : null;
+      const kind = t && isDocsTask(rdb, t) ? 'docs' : 'code';
+      return v.kind !== undefined && v.kind !== kind ? `${v.task} is a ${kind === 'docs' ? 'docs task' : 'code change'}, not --kind ${v.kind}` : null;
     });
-    kind ??= (v.kind as BriefingKind | undefined) ?? null;
     const body = text();
-    const sectionsLine = (k: BriefingKind) => sectionsFor(k).map((x) => x.title).join('; ');
-    if (kind) {
-      const missing = missingSections(body, kind);
-      if (missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${sectionsLine(kind)}`);
-    } else {
-      // Neither the database nor --kind says which: refuse a briefing complete for neither kind, so the advisor hears it here rather than the developer at ingest.
-      const code = missingSections(body, 'code');
-      const docs = missingSections(body, 'docs');
-      if (code.length && docs.length) die(`the briefing has no ## heading for: ${code.join('; ')} (a code change's sections: ${sectionsLine('code')}); or, for a docs task, ${docs.join('; ')} (${sectionsLine('docs')})`);
-    }
+    const missing = missingSections(body);
+    if (missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${SECTIONS.map((x) => x.title).join('; ')} (one "If you …" section per reader)`);
     if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
     let docs: string | null = null;
     if (v.docs !== undefined) {
@@ -2376,7 +2368,7 @@ function advisorSignal(argv: string[]): void {
   }
   if (sub === 'ask') {
     const q0 = text();
-    const keys = [...new Set([...SECTIONS, ...DOCS_SECTIONS].map((x) => x.key))];
+    const keys = SECTIONS.map((x) => x.key);
     const usage = `usage: advisor ask --task T (--section ${keys.join('|')} | --consult C<n> | --check K<n>) "<question>"`;
     const forDev = v.consult ?? v.check;
     if (!v.task || !q0 || [v.section, v.consult, v.check].filter((x) => x !== undefined).length !== 1) die(usage);
@@ -3641,10 +3633,13 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'briefing': {
-      const [sub, task, which] = rest;
-      const usage = 'usage: briefing show <task> | briefing read <task> [B<n>] | briefing skip <task>';
+      // --full: at short depth too, the validation addendum the developer's copy leaves out.
+      const sub = rest[0];
+      const full = sub === 'show' && rest.at(-1) === '--full';
+      const [, task, which] = full ? rest.slice(0, -1) : rest;
+      const usage = 'usage: briefing show <task> [--full] | briefing read <task> [B<n>] | briefing skip <task>';
       if (!task || !['show', 'skip', 'read'].includes(sub ?? '')) die(usage);
-      if (rest.length > (sub === 'read' ? 3 : 2) || (which !== undefined && !/^B\d+$/.test(which))) die(usage);
+      if (rest.length - (full ? 1 : 0) > (sub === 'read' ? 3 : 2) || (which !== undefined && !/^B\d+$/.test(which))) die(usage);
       try {
         if (sub === 'read') {
           // The console's: counts your read of the briefing it shows (B<n>), as show does, without printing it.
@@ -3652,7 +3647,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           say(out.startsWith(`${task}: `) ? out : `${task}: your read of the briefing is recorded`);
           return;
         }
-        say(sub === 'show' ? showBriefing(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'] }) : skipBriefing(db, task));
+        say(sub === 'show' ? showBriefing(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'], full }) : skipBriefing(db, task));
       } catch (e) {
         die((e as Error).message);
       }

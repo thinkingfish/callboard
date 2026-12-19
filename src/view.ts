@@ -768,7 +768,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       // What else the approval publishes, whatever the author's question says: the briefing, as a comment on the PR.
       const b = doc ? latestBriefing(c.db, t.id) : undefined;
       const posts = b && b.audience === 'pr' && b.status !== 'failed' && b.status !== 'off' && !b.posted_url && !keptHere(c.db, b, true)
-        ? ` Approving it also posts the advisor's briefing, all but its input for the PR body, as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${t.id}.`
+        ? ` Approving it also posts the advisor's briefing as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${t.id}.`
         : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
