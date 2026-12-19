@@ -3428,7 +3428,9 @@ context against the model's window, as a number and a bar; the tokens used
 so far in the session; when it was launched and last active; and its
 memory (the resident memory of its process tree, as `callboard resources`
 measures it). Ended, exited, and failed sessions are left out unless asked
-for (`--all`, `:agents all`). Rows sort by task, state (waiting for you
+for (`--all`, `:agents all`). An ended session whose logs were deleted
+(see "Session logs" below) says so, with when and their size: its tokens
+are still counted from what was read before. Rows sort by task, state (waiting for you
 first), profile, context (fullest first), or age, and filter by task,
 state, or profile.
 
@@ -3896,6 +3898,28 @@ a pass sweeps for what Callboard does not track and lists it as
   longer than `idle-after`. `callboard close <task>`.
 
 The findings are stored in `cleanup_findings`, replaced on each sweep.
+
+**Session logs (callboard.180).** The harnesses keep each session's raw
+log: Claude Code's transcripts under `<profile>/projects`, Codex's
+rollouts under `<profile>/sessions`. Callboard deletes those of the
+sessions it launched, `sessions.keep-days` (default 30, global or
+workspace layer; `off` keeps them) after their task closed, once the close
+finished and no session of the task runs. Standing roles (advisors, the
+memory-maker, the writer) never close, so theirs stay, as do external
+sessions and agy's. Only the files a launch names go: the transcripts its
+hooks reported, their subagents' transcripts and meta files, a Codex
+launch's rollout; each a regular file reached from the session folder
+through real folders, never a link, then the folders they leave empty,
+never the session folder itself. Each transcript is read by the usage
+reader from its start to its end just before it goes, and goes only if it
+is still the file that was read. A launch whose files cannot all be read
+waits. The record is `session_logs` and a `logs-collected` event in the
+task's log; a collected launch is never read again, so a later
+`USAGE_VERSION` cannot re-read it, and the usage pane counts the sessions
+in its range this applies to. The watcher sweeps once a day, at most ten
+launches and 256 MB of transcript a pass, until none is left;
+`callboard gc [--dry-run] [--workspace W]` sweeps now. The design and its
+review are in `docs/journal/2026-12-18-session-log-gc.md`.
 `callboard cleanup` removes only what the developer names: a session that
 is named like Callboard's and that this database does not track, or a path strictly inside a
 temp directory that no running session uses. With `--workspace`, attention

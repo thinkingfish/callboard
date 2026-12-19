@@ -52,6 +52,7 @@ import { answerWithDocument, storeVersion } from './documents.ts';
 import { keepBody, privateInBody, prRemote, prTitle, restoreBody, retryPublish } from './publish.ts';
 import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
+import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
 import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
@@ -608,6 +609,10 @@ Resources
   cleanup temp <path>                   remove a temp directory listed under [cleanup]
   cleanup tests                         remove test temp directories untouched for an hour, and their
                                         tmux sessions
+  gc [--dry-run] [--workspace W]        delete the logs (transcripts, rollouts) of the sessions Callboard
+                                        launched for tasks closed sessions.keep-days ago (default 30; off
+                                        keeps them), once their usage is read; --dry-run lists them and the
+                                        space they free. The watcher does this once a day
   thresholds are preferences:           resources.min-available (default 4GiB), resources.max-sessions
                                         (per workspace; default none), resources.max-pressure (default 20%),
                                         resources.reserve (--workspace only: memory other workspaces leave free),
@@ -1091,6 +1096,7 @@ export const LANES: Record<string, LaneEntry> = {
   // The test queue is every workspace's runs: a session sees its own workspace's, and the rest as counts. Moving a run first is the developer's, or a tests delegate's.
   tests: { subs: { first: DEV }, other: READ },
   cleanup: DEV,
+  gc: DEV,
   launch: DEV,
   assign: DEV,
   release: DEV,
@@ -3671,6 +3677,22 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'cleanup': {
       cleanupCommand(c, rest, say);
+      return;
+    }
+    case 'gc': {
+      const a = args(rest, { 'dry-run': { type: 'boolean' }, workspace: { type: 'string' } });
+      if (a.positionals.length) die('usage: gc [--dry-run] [--workspace W]');
+      const client = a.values.workspace ?? null;
+      if (client !== null && !q.client(db, client)) die(`no workspace named ${client}`);
+      // A sweep reads usage and deletes files a pass would read: never beside one.
+      const lock = tickLock(db, 'callboard gc', say);
+      if ('heldBy' in lock) die(`nothing swept. ${notTaken(db, lock.heldBy)}`);
+      try {
+        const dryRun = !!a.values['dry-run'];
+        say(sweepText(sweepSessionLogs(c, { dryRun, unbounded: true, client }), dryRun));
+      } finally {
+        lock.release();
+      }
       return;
     }
     case 'tests': {

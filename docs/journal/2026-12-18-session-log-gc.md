@@ -430,7 +430,55 @@ off`, not a second key.
 
 ## Outcome
 
-Open: the plan awaits review.
+Open. The plan converged in review round 5. The implementation follows
+it, with the differences below. The full check has not run yet at the time
+of writing; the author round says what ran.
+
+What landed, by file:
+
+- `src/sessionlogs.ts`: the strict inventory (`inventory`, `classify`,
+  `placeDir`, `findRollouts`), the full read before deletion
+  (`readFully`), one launch's collection (`collectLaunch`), the sweep
+  (`sweepSessionLogs`), the watcher's step (`sessionLogsStep`), and
+  `callboard gc`'s text (`sweepText`).
+- `src/core/sessionlogs.ts`: the pure rules. The cutoff is decided only in
+  `logsDueAt(closedAt, keep)`, and the sweep's timing only in
+  `sweepDue(lastDoneAt, now)`. A billing-period rule would replace those
+  two functions and nothing else. The module also holds the keep-days
+  parse, the deletion order, the read-to-the-end test, and the directory
+  walk.
+- `src/agents.ts`: `readOne(…, { now, fromStart })` returns the offset it
+  reached, or null. `collectUsage` and `sessionFiles` skip a launch with a
+  finished `session_logs` row. Each agents row carries `logs` and
+  `logsAgo`.
+- `src/usage.ts`: `collected` and `collectedNote` on the report, shown by
+  `callboard usage` and the console's usage pane.
+- `src/db.ts`: `session_logs`. `src/core/prefs.ts`: `sessions.keep-days`
+  (global and workspace layers). `src/engine.ts`: the `session logs` step
+  after `usage`. `src/cli.ts`: `gc`, developer-only. `src/faults.ts`:
+  `CALLBOARD_CRASH_AT=after-log-unlink`.
+
+Differences from the plan:
+
+- The identity a read is checked against is taken with `lstat` (bigint)
+  on the path, before the read in the inventory and again after it. The
+  plan said `fstat` on the descriptor the read used. `readOne` opens the
+  file through `readAppended`, which does not hand its descriptor out.
+  `ctimeNs` moves on any write or replacement, so two equal `lstat`
+  identities around the read show that nothing changed during it, as the
+  `fstat` pair would.
+- The strict rollout search is in `src/sessionlogs.ts`
+  (`findRollouts`), not beside `findCodexRollout` in
+  `src/adapters/harness.ts`. Only the collector uses it.
+- A real interruption is tested too. A CLI test spawns `callboard gc`
+  with `CALLBOARD_CRASH_AT=after-log-unlink`, which stops it after the
+  sidecar goes, and a second `gc` finishes the launch
+  (`test/cli-gc.test.ts`).
+
+Tests: `test/sessionlogs.test.ts` (unit) covers criteria 1 to 11,
+standing roles, `off`, the watcher's daily and per-pass bounds, and the
+view marks. `test/cli-gc.test.ts` covers the dry run's text, the
+interrupted `gc`, and a watcher pass.
 
 ## Deferred or Reopen Items
 
@@ -445,3 +493,5 @@ Open: the plan awaits review.
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: opened this entry.
+- `superpowers:test-driven-development`: each rule's test was written and
+  seen to fail before its code.
