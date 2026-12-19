@@ -8,6 +8,8 @@ for: ["operator"]
 
 # Diagnose a waiting session or watcher
 
+If a message still says **delivering**, [check what holds it up and whether you can withdraw it](attention.md#track-or-withdraw-a-message).
+
 ## Steps
 
 1. **If a session looks idle on its turn**, check **Waiting on work they started** in `callboard attention`. While its work makes progress, it can stay there for up to 120 minutes by default (`waiting-after`), measured from when the session went quiet. After that it moves to the idle list. If it went quiet ten minutes into a run, only 115 minutes count at minute 125.

@@ -3291,10 +3291,11 @@ empty file, and one over 64 KiB.
   then cancels it: the console drops a queued action, stops a running
   command, and refuses an id it has not received yet if it comes later.
   The console stops a command that has run 5 minutes. The dialog closes
-  once the console says the command succeeded, even if the reply is lost;
-  with the reply lost, it closes once the board shows the question
-  answered; a failure or a timeout says what failed and how to send it
-  again.
+  when the console confirms success, unless you wrote more after sending.
+  If the reply is lost, the board must show the exact answer sent before
+  the page can confirm success
+  from the timeline alone. The dialog stays open for text still to copy
+  or an uncertain match. A failure or timeout explains how to try again.
 - *Nothing written is lost without a word.* A send goes to the console
   even when the page cannot redraw itself; the status line then says to
   reload. Esc while an answer goes closes the dialog, and the page still
