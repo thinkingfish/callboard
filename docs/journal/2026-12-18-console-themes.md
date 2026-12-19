@@ -1,0 +1,57 @@
+---
+status: open
+opened: 2026-12-18
+updated: 2026-12-18
+prs: []
+beta_skills: [sharable-artifact]
+---
+
+# Explain how to change and remember the console theme
+
+Callboard task `callboard.179` on `console-themes`.
+
+## Goal
+
+Help a developer choose a readable theme, restore the original dark
+theme and understand why a choice might disappear on reload.
+
+## Decisions and evidence
+
+The illustration in `docs/design.html` shows INSERT. The caption gives
+Esc first because the session input takes keystrokes until it loses
+focus (`callboard@099b646:src/console.html:5408`). The explanation of
+release stays with the figure.
+
+The example in *Modes and levels* starts with a named theme so it works
+whatever the browser remembered. The command and uppercase T follow
+`callboard@099b646:src/console.html:48` and
+`callboard@099b646:src/console.html:5345`. Both appear in help at
+`callboard@099b646:src/console.html:6101` and
+`callboard@099b646:src/console.html:6133`.
+
+Startup and storage handling are at
+`callboard@099b646:src/console.html:25` and
+`callboard@099b646:src/console.html:36`. Layout uses a separate key
+at `callboard@099b646:src/console.html:91`. The startup, cycle and help
+tests start at `callboard@099b646:test/console-page.test.ts:4883`,
+`callboard@099b646:test/console-page.test.ts:4896` and
+`callboard@099b646:test/console-page.test.ts:4933`.
+
+## Verification
+
+The console page tests for themes passed. From Solarized Light, two
+presses of T select Solarized Dark and then dark.
+
+## Skill Feedback
+
+### sharable-artifact (beta)
+
+The caption fit in Chromium at 375 and 1280 pixels in both page themes.
+The existing figure stayed unchanged. This journal keeps the source
+citations so the caption can focus on the keys to press.
+
+## Appendix: Skills Invoked
+
+- `technical-prose` — walk through the example from any starting theme.
+- `sharable-artifact` (beta) — check the caption alongside the figure.
+- `engineering-journal` — record the sources and checks for both pages.

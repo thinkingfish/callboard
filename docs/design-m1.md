@@ -3054,6 +3054,7 @@ the up and down arrows move to the pane below or above; `Enter` zooms in,
 `-`, Backspace, or Esc zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
+Uppercase `T` cycles through the themes.
 Esc closes one layer per press, the top one first: a text box, then a
 dialog, then the search, the command line, or help, then a zoom level; at
 the top level it does nothing. In attention, which has one level, Esc
@@ -3063,7 +3064,7 @@ Command mode (`:`): `:1` to `:7`, `:health`, `:streams` (`:ws`), `:attention`
 (`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:agents`
 (`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
-or the focused workstream), `:help`, and the developer actions below.
+or the focused workstream), `:theme`, `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
 INSERT, or COMMAND, the level, the focused pane, the layout in use (for
 example `grid 3×2` or `columns 3`), and counts of decisions,
@@ -3071,6 +3072,18 @@ items, idle turns, typed holds, and live sessions. It also shows available
 memory, swap, pressure, and Callboard's share, red when a launch would
 wait, and a warning with the command to start the watcher when the
 watcher has stopped.
+
+**Choosing a theme.** Run `:theme` to see the current theme and all three
+options. Try `:theme solarized-light` and press Enter. In Normal mode,
+press `T` for Solarized Dark (`solarized-dark`) and `T` again for the
+original dark theme (`dark`). To return directly to the default, run
+`:theme dark`.
+
+The browser saves your choice in `localStorage` under `callboard.theme`,
+separate from the layout settings in `callboard.view`. On reload, the
+console applies the saved theme before the first paint. If the saved
+value is missing or unrecognized, the console starts in `dark`. If the
+browser blocks storage, a change lasts only until you reload the page.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
 `:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`,
