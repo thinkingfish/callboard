@@ -35,8 +35,9 @@ can compare it with the one-time notices for G1 and Q1.
 
 [PR #153](https://github.com/thinkingfish/callboard/pull/153) brings the
 walkthrough, guide links and delegation design notes to main through
-`delegate-handoff-guide`. The editor converged on `e4e06c2` in round 15.
-The quick check passed typechecking, all 87 unit files and all 31 CLI files.
+`delegate-handoff-guide`. The quick check on `e4e06c2` passed typechecking,
+all 87 unit files and all 31 CLI files. The editor reopened step 4 in
+round 16 after the initial review converged in round 15.
 
 In an isolated test home at `0c4e016`, both previews and the next recorded
 handoff showed the answer and withdrawal. The following recording still
@@ -56,9 +57,11 @@ walkthrough links from that section so the page keeps its existing structure.
 
 ### pr-guide (beta)
 
-The PR body flags a limitation in step 4. The answer field already has
-focus when the dialog opens, so pressing `i` can insert that character
-into the reply (`callboard@0c4e016:src/console.html:3602`).
+Drafting the PR body exposed an error in step 4. The answer box already
+has focus when the dialog opens (`callboard@0c4e016:src/console.html:3602`).
+In Chromium, pressing `i` first inserted that character into the reply.
+Step 4 now says to type directly. I verified that Esc leaves the box,
+`i` returns to it and the handoff shows the intended reply.
 
 ## Appendix: Skills Invoked
 
