@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-18
 updated: 2026-12-18
+prs: [151]
+beta_skills: [pr-guide]
 ---
 
 # Restructure the advisor's briefing: TL;DR, audiences, Action Items, validation addendum
@@ -411,13 +413,56 @@ behavior; …"). Both pass on the revision.
 
 ## Outcome
 
-Open: the implementation is under review.
+Shipped in #151, which merges the branch `briefing-structure` (the plan,
+2be50d5; the implementation, a975546; the review fixes 18db2da, 051b6df,
+and 7f677bc; and this entry's close). Each decision criterion is tested:
+
+1. `test/cli-briefing-submit.test.ts` (the command) and
+   `test/advisor-depth.test.ts` (ingest): the new structure is taken, code
+   and docs, with fenced code and CRLF line ends; the old one is refused,
+   naming the sections it lacks.
+2. `test/advisor.test.ts`, `test/advisor-depth.test.ts`, and
+   `test/cli-publish-briefing.test.ts`: a stored old briefing shows, posts
+   without "What collaborators need to know" (with fenced code and CRLF
+   too), and counts its questions by old section keys.
+3. `test/advisor-depth.test.ts` and `test/e2e-advisor-namespace.test.ts`:
+   the PR-body request says only whether the developer was briefed; the
+   check reads the Action Items of the briefing shown at approval.
+4. `test/digest.test.ts` and `test/cli-digest.test.ts`: TL;DR and nested
+   Action Items for a new briefing, the old sections for an old one.
+5. `test/advisor-depth.test.ts` and `test/cli-publish-briefing.test.ts`:
+   at `short` depth `briefing show` leaves the addendum out, `--full`
+   shows it, and the PR comment keeps it. The console's board calls the
+   same `shownText`; no test reads the board at short depth.
+
+- **Failing first (measured).** The `briefing submit` tests failed on
+  d4ab2fe, taking the old structure and refusing the new one; each fence
+  test failed on the commit before its fix (see Tests first and the review
+  rounds above).
+- **Review.** The plan converged at round 3 on 2be50d5. The implementation
+  had findings at rounds 4, 6, and 8, each about headings that fenced code
+  hid or forged, or the digest's nesting, and converged at round 10 on
+  7f677bc.
+- **Checks (measured).** `npm run check` passed on a clean tree at
+  7f677bc: 1161 unit and CLI tests and 165 end-to-end tests, in 6m 10s.
+- **Not measured.** No real advisor session has written a briefing in the
+  new structure; the end-to-end tests use the fake advisor.
 
 ## Deferred or Reopen Items
 
-None yet.
+None.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — the rule to keep an author report, an observed check,
+  and an independent review apart held: the body states the full check at
+  7f677bc as observed and names the one gap (no real advisor session)
+  instead of claiming the structure works in use.
 
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — opened this entry.
 - `superpowers:test-driven-development` — the tests-first order of the implementation.
+- `pr-guide` (beta) — the body of #151.
