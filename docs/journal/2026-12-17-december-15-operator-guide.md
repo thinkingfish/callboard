@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-17
-updated: 2026-12-17
+updated: 2026-12-18
+prs: [155]
 ---
 
 # Trace held prompts, session stops, hosted checks and publication
@@ -36,6 +37,14 @@ session, opening a written briefing records a developer read
 (`src/cli.ts:3655`). The guide now directs delegates to **On PR** and
 [diagrams the posting decision](../guide/publication.md#which-briefing-reaches-the-pr).
 The diagram rendered in light and dark themes.
+
+## Result
+
+[PR #155](https://github.com/thinkingfish/callboard/pull/155) merges
+`december-15-operator-guide` into `main` with updates to nine guide modules
+and the design notes. Reader trials covered all five reader goals. The
+quick check passed on `f99aaef` with typechecking, 87 unit files and
+31 CLI files. The docs-only change required no end-to-end files.
 
 ## Skills invoked
 
