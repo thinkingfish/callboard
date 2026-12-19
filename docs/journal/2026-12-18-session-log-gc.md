@@ -40,10 +40,24 @@ Added in review round 1:
    same profile, leaves that session's files intact (finding 1).
 8. After an interrupted collection, a remaining file that was appended to,
    or replaced by another of the same size, is read in full before it is
-   deleted (finding 2).
+   deleted (finding 2). Round 3 adds a same-inode rewrite. The test
+   truncates the transcript and rewrites it in place, at the same size
+   with a changed message ID, which keeps the inode deterministically. The
+   new ID must be in `usage_calls` before the file goes.
 9. An unreadable subagents folder defers the whole launch, main
    transcript included. Once access is restored, the next sweep reads the
    subagent's usage and collects the launch (finding 3).
+
+Added in review round 3:
+
+10. An attempt interrupted after the main transcript's `unlink`, with a
+    subagent transcript left and then appended to, has that subagent read
+    to its new end and collected on the retry. The test fakes the
+    interruption by deleting the main transcript by hand with the row's
+    `collected_at` NULL, since children-first order means a real crash
+    cannot leave it.
+11. A subagent with its `.meta.json` is collected: the transcript, the
+    sidecar, and the emptied `subagents/` and session folders all go.
 
 ## Scope
 
@@ -147,8 +161,9 @@ inventory of its own, `logInventory(db, l, p)`, which starts from the
 same sources (the hooks' `transcript_path`s, a known
 `session_usage.path`, or the rollout search) and returns, for each path:
 
-- `file`: a regular file, contained (below), with its identity `{dev, ino,
-  size, mtimeMs}` from `lstat`;
+- `file`: a regular file, contained (below), with its role (`main`,
+  `subagent`, or `sidecar`) and its identity `{dev, ino, size, mtimeNs,
+  ctimeNs}` from `lstat` with `bigint: true`;
 - `missing`: `ENOENT` on the path itself. It is gone, and there is
   nothing to delete;
 - `kept`: deliberately left. The path is outside the trusted root, a
@@ -158,6 +173,23 @@ same sources (the hooks' `transcript_path`s, a known
   component that should be a directory, a `readdir` of `subagents/` that
   fails with anything but `ENOENT`, or a rollout search that fails to read
   a directory).
+
+Subagents are found from the transcript path the hook named, not from
+the main file (round 3, finding 2). For `<dir>/<id>.jsonl`, the inventory
+reads `<dir>/<id>/subagents/` whether or not `<id>.jsonl` still exists.
+Today `sessionFiles` drops a missing main before it looks for children
+(`src/agents.ts:373`), so a crash between unlinks could strand them. The
+strict inventory does not depend on that order.
+
+Two kinds of file come out of it (round 3, finding 3):
+
+- **Transcripts** (`main`, `subagent`): the files usage is read from. Each
+  must pass the read-to-the-end check in section 3.
+- **Sidecars** (`sidecar`): a subagent's `agent-<id>.meta.json`, listed
+  only beside a subagent transcript the inventory found. A sidecar has no
+  `session_usage` cursor. `readOne` reads it into `usage_subagents` under
+  the transcript's path. So it gets only the containment and identity
+  checks, never the cursor check.
 
 Any `error` defers the whole launch: nothing of it is deleted, nothing is
 recorded, and the dry run lists it as "waiting: cannot read <path>:
@@ -201,27 +233,43 @@ eligible launch, in the same process and under the tick lock:
 
 1. It takes the strict inventory (section 2). Any `error` defers the
    launch.
-2. It runs the reader's own per-launch step, `readLaunch(c, l, p)`. That
-   step is `collectUsage`'s loop body, factored out, with the 30-second
-   throttle (`USAGE_EVERY_MS`) skipped. It reads what is left of each file
-   under the current `USAGE_VERSION`. A file last read under an older
-   version is read again from the start, exactly as the backfill would.
-   Reading a subagent file the reader had never listed, such as one whose
-   folder was unreadable before, happens here too.
-3. It takes the inventory again and checks every `file`. A file is read to
-   the end when its `session_usage` row:
-   - exists for (`launch_id`, `path`),
-   - has a state whose `v` equals `USAGE_VERSION`,
-   - has `ino` equal to the inventory's `ino`,
-   - and has no complete line after `offset`. That means `offset ==
-     size`, or the bytes from `offset` to the end hold no newline: a last
-     line the session never finished, which `readAppended` can never
-     read, and which cannot grow because no participant runs.
-4. Only when every file passes, and the two inventories list the same
-   paths, does deletion begin. Each file's identity (`dev`, `ino`,
-   `size`, `mtimeMs`) from step 3 is what was verified. If any file fails,
-   the launch waits for the next sweep, and `--dry-run` lists it as
-   "waiting: usage not read to the end of <file>".
+2. It reads every transcript the inventory lists **from the start to its
+   end**, through the reader's own per-file step, `readOne`, with two
+   options: the 30-second throttle (`USAGE_EVERY_MS`) skipped, and the
+   cursor discarded, as `readOne` already does when `USAGE_VERSION`
+   changes (its `fresh` path). The files come from the inventory, not
+   from `sessionFiles`, so a subagent whose main transcript is already
+   gone is still read. The read records the identity `{dev, ino, size,
+   mtimeNs, ctimeNs}` it read from: one `fstat` on the descriptor it
+   read, before and after the read, which must agree.
+3. A transcript is read to the end when that read ended at its last
+   newline. Either `offset == size`, or the bytes after `offset` hold no
+   newline: a last line the session never finished, which
+   `readAppended` can never read, and which cannot grow because no
+   participant runs.
+4. Only when every transcript passes, the inventory taken again lists the
+   same paths, and each file's identity still equals the one recorded, does
+   deletion begin. Otherwise the launch waits for the next sweep, and
+   `--dry-run` lists it as "waiting: usage not read to the end of <file>".
+
+**Why every collection re-reads from zero (round 3, finding 1).** A
+cursor `(ino, offset)` cannot prove that the bytes before `offset` are
+the bytes that were read. A file deleted and rewritten at the same size
+can get the same inode back. The reviewer reproduced this: both inodes
+were 12069770, and `claude:msg_9` was never read. Re-reading from zero
+proves it directly, and it costs one full read per transcript, once in
+the launch's life. The re-read adds nothing twice: `usage_calls` is
+upserted by call key with `MAX` counts, `skill_uses` and the failed-turn
+events are `INSERT OR IGNORE`, and `session_usage` is replaced. This is
+the same path a `USAGE_VERSION` upgrade already takes for every launch
+the backfill reaches. Once the read is done, `ctimeNs` closes the same-inode
+window up to the `unlink`. A rewrite between the read and the `unlink`
+changes `ctime`, which no user call can set back, so the `unlink` is
+refused.
+
+To bound the read, a pass takes launches until it has read 256 MB
+(`SESSION_LOGS_BYTES_PER_PASS`) as well as at most 10 launches. A single
+launch larger than that goes alone in its own pass.
 
 This makes "usage comes first" one code path (`readOne`), and it avoids a
 wait that never ends. A closed launch is past `KEEP_MS`, so the watcher's
@@ -229,7 +277,7 @@ recent read never covers it again. A collector that only waited could
 wait forever on a file that grew after the backfill passed it.
 
 A launch with no `harness_session` is skipped by `collectUsage` today. The
-collector runs `readLaunch` on it anyway, since its files are named by
+collector reads its inventory's transcripts anyway, since its files are named by
 hooks and not by the session ID.
 
 Once a launch is collected (its record's `collected_at` is set), every
@@ -241,7 +289,8 @@ reader skips it:
 So no pass stats, opens, or logs anything for its files. A launch whose
 collection was interrupted (`collected_at` NULL) is not skipped. Its
 remaining files are read as before, and missing ones are passed over as
-today. A `USAGE_VERSION` bump cannot re-read a collected launch, and its
+today. Deletion goes children first (section 4), so the lenient reader
+still finds any remaining subagent through its main transcript. A `USAGE_VERSION` bump cannot re-read a collected launch, and its
 usage stays as it was read before deletion. The dry run's output,
 `callboard gc`'s output, and the user guide's usage page all say so.
 
@@ -256,7 +305,7 @@ CREATE TABLE IF NOT EXISTS session_logs (
   task_id      TEXT NOT NULL,
   started_at   TEXT NOT NULL,   -- the latest attempt began
   collected_at TEXT,            -- every verified file is gone; NULL while deleting or after an interrupted attempt
-  files        TEXT NOT NULL,   -- JSON [{path, dev, ino, size, mtime, deleted}] as verified before deleting
+  files        TEXT NOT NULL,   -- JSON [{path, role, dev, ino, size, mtime, ctime, deleted}] as verified before deleting
   kept         TEXT NOT NULL DEFAULT '[]', -- JSON [{path, why}] named but left: outside the root, a symlink, not a file
   dirs         TEXT NOT NULL DEFAULT '[]', -- JSON [path] empty directories removed
   bytes        INTEGER NOT NULL -- the sum of the deleted files' sizes
@@ -267,19 +316,22 @@ The order of one attempt:
 
 1. Write the row with `started_at`, `collected_at` NULL, and the verified
    list, every file `deleted: false`.
-2. For each file, `lstat` it again just before the `unlink`, and unlink it
-   only when `dev`, `ino`, `size`, and `mtimeMs` still equal the verified
-   identity. Then mark it `deleted: true`. A file that changed is left
-   alone and the attempt stops: the row keeps `collected_at` NULL.
+2. Delete children first: every sidecar, then every subagent
+   transcript, then the main transcript or the rollout last. For each
+   file, `lstat` it again just before the `unlink` (`bigint: true`), and
+   unlink it only when `dev`, `ino`, `size`, `mtimeNs`, and `ctimeNs`
+   still equal the verified identity. Then mark it `deleted: true`. A file
+   that changed is left alone and the attempt stops: the row keeps
+   `collected_at` NULL.
 3. Remove the emptied directories, then set `collected_at`.
 
-**A retry (round 1, finding 2).** A row with `collected_at` NULL is not
-finished by replaying its list. It is ignored as a plan. The launch goes
-through sections 2 and 3 from the start: a fresh inventory, a fresh
-`readLaunch`, and a fresh check, so a file that was appended to after
-the crash is read to its new end first. A file replaced at the same path,
-even with the same size, has a new `ino`, so `readOne` reads it from the
-start before it can pass. Only then does a new attempt overwrite the
+**A retry (round 1, finding 2; round 3, findings 1 and 2).** A row with
+`collected_at` NULL is not finished by replaying its list. It is ignored
+as a plan. The launch goes through sections 2 and 3 from the start: a
+fresh inventory, which finds the subagents left even if the main
+transcript went, and a fresh full read of each remaining transcript from
+zero. So any content there now is read before it can go, whether
+appended, replaced with a new inode, or rewritten on the same one. Only then does a new attempt overwrite the
 row's list (the files already deleted are `missing` in the new inventory,
 and the earlier list's deleted entries and bytes are carried over). Until
 `collected_at` is set, the readers keep reading the launch's remaining
@@ -299,8 +351,9 @@ checked again, and an event that says nothing was left to delete.
 
 ### 5. What is deleted
 
-Only the files section 2 lists as `file`, and their `.meta.json`
-siblings, each verified as in section 3 and unlinked as in section 4.
+Only the files section 2 lists as `file`: transcripts that passed
+section 3, and sidecars beside a listed subagent transcript, which pass
+only containment and identity. Each is unlinked as in section 4.
 `kept` paths survive. That covers a symlink leaf, a symlinked component,
 and a path outside the root, even one that resolves inside the profile.
 Then each emptied directory is removed with `rmdir`, which refuses a
@@ -312,8 +365,8 @@ is not empty, or at the root, which is never removed.
 
 - **The watcher.** A new step, `session logs`, runs after `usage` in the
   pass list (`src/engine.ts:2031`). A sweep starts at most once a day
-  (setting `session_logs_swept_at`). It then takes at most 10 launches a
-  pass (`SESSION_LOGS_PER_PASS`) on later passes until none is left
+  (setting `session_logs_swept_at`). It then takes at most 10 launches, and
+  at most 256 MB of transcript to read, a pass (section 3) on later passes until none is left
   eligible, and only then records the day's sweep as done. So the first
   sweep after an upgrade works through a backlog without any pass waiting
   on a large delete, and a quiet day costs one query.
@@ -357,16 +410,17 @@ off`, not a second key.
 - `src/sessionlogs.ts`: the eligibility query, the sweep, the deletion,
   and the record, and `callboard gc`.
 - `src/core/sessionlogs.ts`: pure rules. The cutoff from `keep-days`, the
-  read-to-the-end test on (row, stat, tail), the directory walk's stopping
+  read-to-the-end test on (read result, identity, tail), the deletion order, the directory walk's stopping
   rule, and the dry run's render.
-- `src/agents.ts`: `readLaunch` factored out of `collectUsage`, collected
-  launches skipped. `src/adapters/harness.ts`: a strict rollout search
+- `src/agents.ts`: `readOne` gains options to skip the throttle and read
+  from zero, and to report the identity it read; collected launches are
+  skipped. `src/adapters/harness.ts`: a strict rollout search
   that reports read failures.
 - `src/db.ts`: the table. `src/core/prefs.ts`: the key. `src/engine.ts`:
   the step. `src/cli.ts`: `gc`. `src/usage.ts`, `src/console.html`: the
   marks.
 - Tests: `test/sessionlogs.test.ts` (unit, temp database and temp
-  profiles) for criteria 1 to 4 and 6 to 9, standing roles, and `off`.
+  profiles) for criteria 1 to 4 and 6 to 11, standing roles, and `off`.
   Criterion 9 makes a folder unreadable with `chmod 000`, and is skipped
   when the test runs as root, which `chmod` does not stop. `test/agents.test.ts` for criterion 5 and the view's
   mark. A CLI test for `gc --dry-run` text.
