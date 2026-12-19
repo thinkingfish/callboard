@@ -325,8 +325,8 @@ consider ready.
 
 Plan review round 1 (codex-reviewer, at `aeb48b2`): one finding, that the
 check's Action Items must come from the briefing shown at approval, not
-the latest written; section 4 and test 7 now say so. Round 2 converged on
-the plan at `2be50d5`.
+the latest written; section 4 and test 7 now say so. Round 2 was the
+author's revision, and round 3 converged on the plan at `2be50d5`.
 
 ### The implementation, against the plan
 
@@ -425,9 +425,11 @@ and 7f677bc; and this entry's close). Each decision criterion is tested:
    `test/cli-publish-briefing.test.ts`: a stored old briefing shows, posts
    without "What collaborators need to know" (with fenced code and CRLF
    too), and counts its questions by old section keys.
-3. `test/advisor-depth.test.ts` and `test/e2e-advisor-namespace.test.ts`:
-   the PR-body request says only whether the developer was briefed; the
-   check reads the Action Items of the briefing shown at approval.
+3. `test/advisor-depth.test.ts`, `test/e2e-advisor.test.ts` (the PR-body
+   request quotes nothing from the briefing), and `test/e2e-namespace.test.ts`
+   (in a lane): the PR-body request says only whether the developer was
+   briefed; the check reads the Action Items of the briefing shown at
+   approval.
 4. `test/digest.test.ts` and `test/cli-digest.test.ts`: TL;DR and nested
    Action Items for a new briefing, the old sections for an old one.
 5. `test/advisor-depth.test.ts` and `test/cli-publish-briefing.test.ts`:
