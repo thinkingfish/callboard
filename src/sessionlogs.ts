@@ -7,7 +7,7 @@
 // session_logs, and an event in the task's log.
 // docs/journal/2026-12-18-session-log-gc.md.
 import { lstatSync, openSync, readdirSync, readSync, closeSync, realpathSync, rmdirSync, unlinkSync, type BigIntStats } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readOne } from './agents.ts';
 import { getSetting, logEvent, now, setSetting, type DB } from './db.ts';
 import { nowMs } from './clock.ts';
@@ -52,6 +52,8 @@ export interface SweepReport {
   notYet: { task: string; dueAt: string }[];
   /** A bounded pass that left eligible launches for the next. */
   more: boolean;
+  /** The last launch the pass reached: the next pass of the sweep starts after it. */
+  last: number;
 }
 
 export interface SweepOpts {
@@ -61,6 +63,10 @@ export interface SweepOpts {
   unbounded?: boolean;
   /** Only this workspace's tasks. */
   client?: string | null;
+  /** Start after this launch ID: a sweep's later pass. */
+  after?: number;
+  /** The pass's budget; LAUNCHES_PER_PASS and BYTES_PER_PASS by default. */
+  limits?: PassLimits;
 }
 
 /** Whether a launch's logs were collected: an attempt that stopped part way is not. */
@@ -155,9 +161,43 @@ export function sessionRoot(p: ParticipantRow): string {
   return join(resolve(p.profile), p.harness === 'codex' ? 'sessions' : 'projects');
 }
 
-/** The rollouts under root/YYYY/MM/DD whose names end with the thread's ID; a folder that cannot be read is an error, not an absence. */
+/**
+ * The session folder as the collector trusts it: a real folder in the
+ * profile, not a link to one elsewhere, resolving to the same name in the
+ * profile as the filesystem resolves it. ENOENT: nothing there to delete.
+ */
+function rootOf(p: ParticipantRow): { root: string; real: string } | { root: string; state: 'missing' | 'error'; why: string } {
+  const root = sessionRoot(p);
+  let realProfile: string;
+  let st;
+  try {
+    realProfile = realpathSync(resolve(p.profile));
+    st = lstatSync(root);
+  } catch (e) {
+    return code(e) === 'ENOENT' ? { root, state: 'missing', why: `${root} is not there` } : { root, state: 'error', why: `cannot read ${root}: ${code(e)}` };
+  }
+  // A link, or a folder that resolves elsewhere, waits: Callboard deletes nothing through it, and says so each day.
+  if (st.isSymbolicLink()) return { root, state: 'error', why: `${root} is a link: Callboard deletes no log through it` };
+  if (!st.isDirectory()) return { root, state: 'error', why: `${root} is not a folder` };
+  let real: string;
+  try {
+    real = realpathSync(root);
+  } catch (e) {
+    return { root, state: 'error', why: `cannot read ${root}: ${code(e)}` };
+  }
+  if (real !== join(realProfile, basename(root))) return { root, state: 'error', why: `${root} resolves to ${real}, outside its profile` };
+  return { root, real };
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Codex's own name for a thread's rollout: rollout-<YYYY-MM-DDTHH-MM-SS>-<thread>.jsonl. */
+const rolloutName = (thread: string) => new RegExp(`^rollout-\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-${escapeRe(thread)}\\.jsonl$`);
+
+/** The rollouts under root/YYYY/MM/DD named for the thread; a folder that cannot be read is an error, not an absence. */
 function findRollouts(root: string, thread: string): { found: string[]; error: string | null } {
   const found: string[] = [];
+  const named = rolloutName(thread);
   const walk = (dir: string, depth: number): string | null => {
     let names;
     try {
@@ -168,10 +208,10 @@ function findRollouts(root: string, thread: string): { found: string[]; error: s
     for (const n of names) {
       const full = join(dir, n.name);
       if (depth < 3) {
-        if (!n.isDirectory()) continue;
+        if (!n.isDirectory() || n.isSymbolicLink()) continue;
         const err = walk(full, depth + 1);
         if (err) return err;
-      } else if (n.name.endsWith(`${thread}.jsonl`)) found.push(full);
+      } else if (named.test(n.name)) found.push(full);
     }
     return null;
   };
@@ -179,35 +219,81 @@ function findRollouts(root: string, thread: string): { found: string[]; error: s
   return { found, error };
 }
 
+/** The most of a rollout's first line read to find its thread: Codex's session_meta carries the instructions, which can be long. */
+const META_LINE_MAX = 8 * 1024 * 1024;
+
+/** The thread a rollout's first line, its session_meta, names; null when it names none. Throws when the file cannot be read. */
+function rolloutThread(path: string): string | null {
+  const fd = openSync(path, 'r');
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.alloc(64 * 1024);
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, total);
+      if (n <= 0) break;
+      const piece = buf.subarray(0, n);
+      const nl = piece.indexOf(0x0a);
+      chunks.push(Buffer.from(nl < 0 ? piece : piece.subarray(0, nl)));
+      total += n;
+      if (nl >= 0 || total >= META_LINE_MAX) break;
+    }
+    const d = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { type?: unknown; payload?: { id?: unknown } };
+    return d.type === 'session_meta' && typeof d.payload?.id === 'string' ? d.payload.id : null;
+  } catch (e) {
+    if (e instanceof SyntaxError) return null;
+    throw e;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * Every file a launch's logs hold, found strictly: a folder that cannot be
  * read is an error, never an empty one. A subagent is found from the
  * transcript path its launch's hook named, whether or not that transcript
- * is still there.
+ * is still there. A Codex rollout counts only when its name and its
+ * session_meta both name the launch's thread, and only when one does.
  */
 function inventory(db: DB, l: LaunchRow, p: ParticipantRow): Inventory {
-  const root = sessionRoot(p);
-  let realRoot: string | null = null;
+  const r = rootOf(p);
+  const root = r.root;
+  if ('state' in r && r.state === 'error') return { root, entries: [{ state: 'error', path: root, role: 'main', why: r.why }] };
+  const realRoot = 'real' in r ? r.real : null;
   const entries: Entry[] = [];
-  try {
-    realRoot = realpathSync(root);
-  } catch (e) {
-    if (code(e) !== 'ENOENT') return { root, entries: [{ state: 'error', path: root, role: 'main', why: `cannot read ${root}: ${code(e)}` }] };
-  }
   if (p.harness === 'codex') {
-    const known = all<{ path: string }>(db, 'SELECT path FROM session_usage WHERE launch_id = ? ORDER BY path', l.id).map((r) => r.path);
+    const thread = l.harness_session;
+    const known = all<{ path: string }>(db, 'SELECT path FROM session_usage WHERE launch_id = ? ORDER BY path', l.id).map((x) => x.path);
     let paths = known;
-    if (!paths.length && l.harness_session && realRoot) {
-      const r = findRollouts(root, l.harness_session);
-      if (r.error) return { root, entries: [{ state: 'error', path: root, role: 'main', why: r.error }] };
-      paths = r.found;
+    if (thread && realRoot) {
+      const found = findRollouts(root, thread);
+      if (found.error) return { root, entries: [{ state: 'error', path: root, role: 'main', why: found.error }] };
+      paths = [...new Set([...known, ...found.found])].sort();
     }
-    for (const path of paths) entries.push(classify(root, realRoot, path, 'main'));
+    const mine: Entry[] = [];
+    for (const path of paths) {
+      const e = classify(root, realRoot, path, 'main');
+      if (e.state !== 'file') {
+        entries.push(e);
+        continue;
+      }
+      let named: string | null;
+      try {
+        named = thread && rolloutName(thread).test(basename(path)) ? rolloutThread(path) : null;
+      } catch (err) {
+        entries.push({ state: 'error', path, role: 'main', why: `cannot read ${path}: ${code(err)}` });
+        continue;
+      }
+      if (thread && named === thread) mine.push(e);
+      else entries.push({ state: 'kept', path, role: 'main', why: `${path} is not the rollout of ${thread ?? 'a thread Callboard knows'}` });
+    }
+    if (mine.length > 1) return { root, entries: [{ state: 'error', path: root, role: 'main', why: `${mine.length} rollouts name ${thread}: ${mine.map((m) => m.path).join(', ')}; Callboard deletes neither` }] };
+    entries.push(...mine);
     return { root, entries };
   }
   const named = all<{ path: string }>(db,
     "SELECT DISTINCT json_extract(payload, '$.transcript_path') AS path FROM hook_events WHERE launch_id = ? AND json_extract(payload, '$.transcript_path') IS NOT NULL ORDER BY path", l.id)
-    .map((r) => r.path);
+    .map((x) => x.path);
   for (const path of named) {
     if (!path.endsWith('.jsonl')) {
       entries.push({ state: 'kept', path, role: 'main', why: `${path} is not a .jsonl transcript` });
@@ -301,31 +387,34 @@ interface FileRecord extends Identity {
   deleted: boolean;
 }
 
-type Outcome = { done: LaunchLogs; read: number } | { wait: string; read: number };
+type Outcome = { done: LaunchLogs } | { wait: string };
 
-function collectLaunch(c: Ctx, l: LaunchRow, p: ParticipantRow, task: TaskRow, dryRun: boolean): Outcome {
+/** The transcript bytes a launch's collection reads: what the pass's budget is checked against before it starts. */
+function toRead(inv: Inventory): number {
+  return inv.entries.reduce((s, e) => s + (e.state === 'file' && e.role !== 'sidecar' ? e.id.size : 0), 0);
+}
+
+/** One launch, from the inventory the sweep took: read, checked again, then deleted, children first. */
+function collectLaunch(c: Ctx, l: LaunchRow, p: ParticipantRow, task: TaskRow, dryRun: boolean, first: Inventory): Outcome {
   const db = c.db;
-  const first = inventory(db, l, p);
   const bad = first.entries.find((e) => e.state === 'error');
-  if (bad) return { wait: (bad as { why: string }).why, read: 0 };
+  if (bad) return { wait: (bad as { why: string }).why };
   const files = first.entries.filter((e): e is Extract<Entry, { state: 'file' }> => e.state === 'file');
-  let read = 0;
   const verified = new Map<string, Identity>();
   for (const f of files) {
     if (f.role === 'sidecar') {
       verified.set(f.path, f.id);
       continue;
     }
-    read += f.id.size;
     const r = readFully(db, l, p, f);
-    if ('why' in r) return { wait: r.why, read };
+    if ('why' in r) return { wait: r.why };
     verified.set(f.path, r.id);
   }
   // Nothing may have changed since: the same paths, each as it was read.
   const second = inventory(db, l, p);
   const changed = second.entries.find((e) => e.state === 'error' || (e.state === 'file' && !(verified.has(e.path) && sameIdentity(verified.get(e.path)!, e.id))));
   if (changed || second.entries.filter((e) => e.state === 'file').length !== verified.size) {
-    return { wait: `its logs changed during the sweep${changed ? ` (${changed.path})` : ''}`, read };
+    return { wait: `its logs changed during the sweep${changed ? ` (${changed.path})` : ''}` };
   }
   const kept = first.entries.filter((e): e is Extract<Entry, { state: 'kept' }> => e.state === 'kept').map((e) => ({ path: e.path, why: e.why }));
   const order = deletionOrder(files);
@@ -334,7 +423,7 @@ function collectLaunch(c: Ctx, l: LaunchRow, p: ParticipantRow, task: TaskRow, d
     files: order.map((f) => ({ path: f.path, role: f.role, bytes: verified.get(f.path)!.size })), kept, bytes: 0,
   };
   out.bytes = out.files.reduce((s, f) => s + f.bytes, 0);
-  if (dryRun) return { done: out, read };
+  if (dryRun) return { done: out };
 
   // An earlier attempt's deletions stay on record; what it listed and did not delete is this attempt's to find again.
   const prev = one<{ files: string; bytes: number }>(db, 'SELECT files, bytes FROM session_logs WHERE launch_id = ?', l.id);
@@ -358,8 +447,13 @@ function collectLaunch(c: Ctx, l: LaunchRow, p: ParticipantRow, task: TaskRow, d
     if (r.deleted) continue;
     // As it was read, where it was found: otherwise it is left, and the launch starts over at the next sweep.
     const now2 = classify(first.root, rootReal, r.path, r.role);
-    if (now2.state !== 'file' || !sameIdentity(now2.id, r)) return { wait: `${r.path} changed before it could be deleted`, read };
-    unlinkSync(r.path);
+    if (now2.state !== 'file' || !sameIdentity(now2.id, r)) return { wait: `${r.path} changed before it could be deleted` };
+    try {
+      unlinkSync(r.path);
+    } catch (e) {
+      // The record stays unfinished, so the readers go on reading what is left; the next sweep starts the launch over.
+      return { wait: `cannot delete ${r.path}: ${code(e)}` };
+    }
     r.deleted = true;
     save(null);
     crashPoint('after-log-unlink');
@@ -389,7 +483,7 @@ function collectLaunch(c: Ctx, l: LaunchRow, p: ParticipantRow, task: TaskRow, d
   const what = deleted.length ? `${deleted.length} ${deleted.length === 1 ? 'file' : 'files'}, ${formatBytes(total)} deleted` : 'nothing left to delete';
   const keptText = kept.length ? `; ${kept.length} kept: ${kept.map((k) => k.why).join('; ')}` : '';
   logEvent(db, 'logs-collected', `L${l.id} (${p.id}, ${p.harness}): ${what} (task closed ${days}d ago)${keptText}`, { task: task.id, participant: p.id });
-  return { done: out, read };
+  return { done: out };
 }
 
 // ---------------------------------------------------------------- the sweep
@@ -410,17 +504,28 @@ const CANDIDATES = `
     AND p.status <> 'external' AND p.harness <> 'agy'
     AND NOT EXISTS (SELECT 1 FROM session_logs s WHERE s.launch_id = l.id AND s.collected_at IS NOT NULL)
     AND (? IS NULL OR i.client = ?)
-  ORDER BY t.closed_at, l.id`;
+    AND l.id > ?
+  ORDER BY l.id`;
+
+/** A pass's budget: the most launches it tries, and the most transcript bytes it reads. */
+export interface PassLimits {
+  launches: number;
+  bytes: number;
+}
 
 /**
  * One sweep: every launch of a closed task whose keep time is over, its
- * close finished and no session of it running, collected; a bounded pass
- * stops after LAUNCHES_PER_PASS launches or BYTES_PER_PASS read.
+ * close finished and no session of it running, collected. A bounded pass
+ * takes launches in ID order after `after`, and stops before a launch that
+ * would take it past its limits, unless it has taken none yet: a launch
+ * larger than the byte budget goes alone. `last` is the last launch it
+ * reached, for the next pass to start after.
  */
 export function sweepSessionLogs(c: Ctx, o: SweepOpts = {}): SweepReport {
   const db = c.db;
-  const report: SweepReport = { collected: [], waiting: [], notYet: [], more: false };
-  const rows = all<LaunchRow & { task: string }>(db, CANDIDATES, o.client ?? null, o.client ?? null);
+  const limits = o.limits ?? { launches: LAUNCHES_PER_PASS, bytes: BYTES_PER_PASS };
+  const report: SweepReport = { collected: [], waiting: [], notYet: [], more: false, last: o.after ?? 0 };
+  const rows = all<LaunchRow & { task: string }>(db, CANDIDATES, o.client ?? null, o.client ?? null, o.after ?? 0);
   if (!rows.length) return report;
   const live = new Set(c.adapter.sessions().keys());
   const tasks = new Map<string, { t: TaskRow; due: boolean; block: string | null }>();
@@ -446,19 +551,39 @@ export function sweepSessionLogs(c: Ctx, o: SweepOpts = {}): SweepReport {
   let read = 0;
   for (const l of rows) {
     const x = judge(l.task);
-    if (!x.due) continue;
     const p = q.participant(db, l.participant_id)!;
-    if (x.block) {
-      report.waiting.push({ launch: l.id, task: l.task, participant: p.id, why: x.block });
+    if (!x.due) {
+      report.last = l.id;
       continue;
     }
-    if (!o.unbounded && (taken >= LAUNCHES_PER_PASS || (taken > 0 && read >= BYTES_PER_PASS))) {
+    if (x.block) {
+      report.waiting.push({ launch: l.id, task: l.task, participant: p.id, why: x.block });
+      report.last = l.id;
+      continue;
+    }
+    let inv: Inventory;
+    try {
+      inv = inventory(db, l, p);
+    } catch (e) {
+      report.waiting.push({ launch: l.id, task: l.task, participant: p.id, why: `its logs could not be listed: ${code(e)}` });
+      report.last = l.id;
+      continue;
+    }
+    const need = toRead(inv);
+    if (!o.unbounded && taken > 0 && (taken >= limits.launches || read + need > limits.bytes)) {
       report.more = true;
       break;
     }
     taken++;
-    const r = collectLaunch(c, l, p, x.t, !!o.dryRun);
-    read += r.read;
+    read += need;
+    report.last = l.id;
+    let r: Outcome;
+    try {
+      r = collectLaunch(c, l, p, x.t, !!o.dryRun, inv);
+    } catch (e) {
+      // One launch's failure is its own: the sweep goes on with the rest.
+      r = { wait: `its collection failed: ${(e as Error).message.split('\n')[0]}` };
+    }
     if ('done' in r) report.collected.push(r.done);
     else report.waiting.push({ launch: l.id, task: l.task, participant: p.id, why: r.wait });
   }
@@ -466,45 +591,59 @@ export function sweepSessionLogs(c: Ctx, o: SweepOpts = {}): SweepReport {
 }
 
 const SWEPT_AT = 'session_logs_swept_at';
-const SWEEPING = 'session_logs_sweeping';
+/** While a sweep is under way: the last launch its passes reached. Each launch is tried once a sweep. */
+const SWEEP_AFTER = 'session_logs_sweep_after';
 
 /**
  * The watcher's step: a sweep starts when sweepDue says, then continues a
- * bounded pass at a time until nothing eligible is left, and only then
- * counts as done.
+ * bounded pass at a time, each after the last launch the one before
+ * reached, until it reaches the end; only then is it done, and what waited
+ * is tried again in the next. The pass's report, or null when no sweep is
+ * under way or due.
  */
-export function sessionLogsStep(c: Ctx): void {
-  const going = getSetting(c.db, SWEEPING, '') === '1';
-  if (!going && !sweepDue(getSetting(c.db, SWEPT_AT, '') || null, nowMs())) return;
-  const r = sweepSessionLogs(c);
-  if (r.more) setSetting(c.db, SWEEPING, '1');
+export function sessionLogsStep(c: Ctx, limits?: PassLimits): SweepReport | null {
+  const after = Number(getSetting(c.db, SWEEP_AFTER, '0')) || 0;
+  if (!after && !sweepDue(getSetting(c.db, SWEPT_AT, '') || null, nowMs())) return null;
+  const r = sweepSessionLogs(c, { after, limits });
+  if (r.more) setSetting(c.db, SWEEP_AFTER, String(r.last));
   else {
     setSetting(c.db, SWEPT_AT, now());
-    setSetting(c.db, SWEEPING, '0');
+    setSetting(c.db, SWEEP_AFTER, '0');
   }
+  return r;
 }
 
 // ---------------------------------------------------------------- callboard gc
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** callboard gc's report: per task, each launch's files and their size; what waits and why; what is not yet due. */
+/** callboard gc's report: per task, each launch's files and their size; those with nothing to delete; what waits and why; what is not yet due. */
 export function sweepText(r: SweepReport, dryRun: boolean): string {
   const out: string[] = [];
-  const files = r.collected.reduce((s, x) => s + x.files.length, 0);
-  const bytes = r.collected.reduce((s, x) => s + x.bytes, 0);
-  if (!r.collected.length) out.push(dryRun ? 'Nothing to delete.' : 'Nothing deleted.');
-  else out.push(`${dryRun ? 'Would delete' : 'Deleted'} the logs of ${plural(r.collected.length, 'session')} (${plural(files, 'file')}, ${formatBytes(bytes)}):`);
-  const byTask = new Map<string, LaunchLogs[]>();
-  for (const x of r.collected) byTask.set(x.task, [...(byTask.get(x.task) ?? []), x]);
-  for (const [task, ls] of byTask) {
+  const some = r.collected.filter((x) => x.files.length);
+  const none = r.collected.filter((x) => !x.files.length);
+  const files = some.reduce((s, x) => s + x.files.length, 0);
+  const bytes = some.reduce((s, x) => s + x.bytes, 0);
+  const byTask = (ls: LaunchLogs[]) => {
+    const m = new Map<string, LaunchLogs[]>();
+    for (const x of ls) m.set(x.task, [...(m.get(x.task) ?? []), x]);
+    return m;
+  };
+  const kept = (x: LaunchLogs) => x.kept.map((k) => `    kept: ${k.why}`);
+  if (!some.length) out.push(dryRun ? 'Nothing to delete.' : 'Nothing deleted.');
+  else out.push(`${dryRun ? 'Would delete' : 'Deleted'} the logs of ${plural(some.length, 'session')} (${plural(files, 'file')}, ${formatBytes(bytes)}):`);
+  for (const [task, ls] of byTask(some)) {
     const days = Math.floor((nowMs() - Date.parse(ls[0]!.closedAt)) / DAY_MS);
     out.push(`${task} (closed ${days}d ago): ${formatBytes(ls.reduce((s, x) => s + x.bytes, 0))}`);
     for (const x of ls) {
-      out.push(`  L${x.launch} ${x.participant} (${x.harness}): ${x.files.length ? `${plural(x.files.length, 'file')}, ${formatBytes(x.bytes)}` : 'nothing left to delete'}`);
+      out.push(`  L${x.launch} ${x.participant} (${x.harness}): ${plural(x.files.length, 'file')}, ${formatBytes(x.bytes)}`);
       for (const f of x.files) out.push(`    ${f.path}`);
-      for (const k of x.kept) out.push(`    kept: ${k.why}`);
+      out.push(...kept(x));
     }
+  }
+  if (none.length) {
+    out.push('', `Nothing to delete for ${plural(none.length, 'session')}, ${dryRun ? 'which a sweep records' : 'recorded'} so ${none.length === 1 ? 'it is' : 'they are'} not checked again:`);
+    for (const x of none) out.push(`  L${x.launch} ${x.participant} (${x.harness})`, ...kept(x));
   }
   if (r.waiting.length) {
     out.push('', 'Waiting:');

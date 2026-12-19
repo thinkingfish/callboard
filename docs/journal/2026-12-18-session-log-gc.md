@@ -480,8 +480,44 @@ Differences from the plan:
   sidecar goes, and a second `gc` finishes the launch
   (`test/cli-gc.test.ts`).
 
-Tests: `test/sessionlogs.test.ts` (unit) covers criteria 1 to 11,
-standing roles, `off`, the watcher's daily and per-pass bounds, and the
+Changed in review round 6 (implementation):
+
+- **Linked session folder.** The session folder (`<profile>/projects`,
+  `<profile>/sessions`) must be a real folder that resolves to the same
+  name in the resolved profile. When it is a link, or resolves anywhere
+  else, its launches wait, and the dry run says why each day. Nothing is
+  deleted or recorded for them. Before, a link to a folder outside the
+  profile was trusted, because containment was checked only below it.
+- **Codex rollouts by identity.** A rollout counts only when its name is
+  Codex's own (`rollout-<YYYY-MM-DDTHH-MM-SS>-<thread>.jsonl`) and its
+  first line, the `session_meta`, names the launch's thread. This holds
+  for a path the usage reader cached and for one the search found. Any
+  other file is `kept`. Two that both pass leave the launch waiting, with
+  both files left. Before, any file whose name ended with the thread ID
+  was deleted.
+- **One try per launch per sweep.** The watcher's passes walk the
+  candidates in launch-ID order, each pass starting after the last launch
+  the one before reached. A sweep ends when it reaches the end, and what
+  waited is tried again in the next day's sweep. Before, each pass
+  restarted from the oldest candidate, so ten launches that waited could
+  hold back every later one indefinitely.
+- **A failed delete is the launch's own.** An `unlink` that fails leaves
+  that launch's record unfinished and its wait reported. So does any other
+  error in one launch's collection. The sweep goes on with the rest.
+- **The byte budget comes before the read.** A pass takes the inventory's
+  transcript bytes before reading, and stops before a launch that would
+  take it past 256 MB. The exception is the pass's first launch, which
+  goes alone however large it is. `sessionLogsStep(c, limits)` takes the
+  budget, so a test can make it small.
+- **Deleted means deleted.** A collection that deleted nothing (every
+  file kept, or already gone) still gets its finished record, so it is
+  not checked again. But the agents view, the usage pane, and `callboard
+  gc`'s totals count only collections that deleted a file. `gc` lists
+  the others apart, as "Nothing to delete for N sessions". An empty file
+  that was deleted counts.
+
+Tests: `test/sessionlogs.test.ts` (unit) covers criteria 1 to 11, the round 6
+regressions, standing roles, `off`, the watcher's daily and per-pass bounds, and the
 view marks. `test/cli-gc.test.ts` covers the dry run's text, the
 interrupted `gc`, and a watcher pass.
 

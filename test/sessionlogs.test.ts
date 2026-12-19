@@ -3,13 +3,13 @@
 // docs/journal/2026-12-18-session-log-gc.md names each rule.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { agentRows, agentsText, collectUsage, sessionFiles } from '../src/agents.ts';
 import { usageReport, usageText } from '../src/usage.ts';
 import { useClockSource } from '../src/clock.ts';
 import { openDb, type DB } from '../src/db.ts';
-import { isCollected, sessionLogsStep, sweepSessionLogs } from '../src/sessionlogs.ts';
+import { isCollected, sessionLogsStep, sweepSessionLogs, sweepText } from '../src/sessionlogs.ts';
 import { setPref } from '../src/prefs.ts';
 import { all, one, q, run, type LaunchRow } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
@@ -484,4 +484,136 @@ test('a task closed before Callboard recorded a close\'s progress is collected o
   const l = w.claudeLaunch('a.1');
   assert.deepEqual(w.sweep().collected.map((x) => x.launch), [l.id]);
   assert.equal(existsSync(l.path), false);
+});
+
+test('a session folder that is itself a link is never swept, for Claude or Codex', (t) => {
+  const w = world(t);
+  // Each profile's session folder moved out of the profile and linked back.
+  for (const [profile, name] of [[w.claude, 'projects'], [w.codex, 'sessions']] as const) {
+    const out = join(w.dir, `moved-${name}`);
+    renameSync(join(profile, name), out);
+    symlinkSync(out, join(profile, name));
+  }
+  w.task('a.1', { closedDaysAgo: 40 });
+  const l = w.claudeLaunch('a.1', { subagents: 1 });
+  const x = w.codexLaunch('a.1');
+  const r = w.sweep();
+  assert.equal(existsSync(join(w.dir, 'moved-projects', 'w', `s-${l.id}.jsonl`)), true, 'the Claude transcript stays');
+  assert.equal(existsSync(join(w.dir, 'moved-projects', 'w', `s-${l.id}`, 'subagents', 'agent-a1.jsonl')), true);
+  assert.equal(existsSync(x.path), true, 'the Codex rollout stays');
+  assert.deepEqual(r.collected, [], 'nothing collected, nothing recorded');
+  assert.deepEqual(all(w.db, 'SELECT * FROM session_logs'), []);
+  const why = r.waiting.map((v) => v.why).join('\n');
+  assert.match(why, /projects is a link: Callboard deletes no log through it/);
+  assert.match(why, /sessions is a link: Callboard deletes no log through it/);
+});
+
+test('a Codex rollout goes only when its name and its session_meta name the launch\'s thread; a copy, a stranger, or two candidates stay', (t) => {
+  const w = world(t);
+  w.task('a.1', { closedDaysAgo: 40 });
+  const x = w.codexLaunch('a.1');
+  const thread = `thread-${x.id}`;
+  const copy = join(x.folder, `copy-${thread}.jsonl`);
+  writeFileSync(copy, rollout('another'));
+  const stranger = join(x.folder, `rollout-2027-01-01T09-00-00-${thread}.jsonl`);
+  writeFileSync(stranger, rollout('someone-else'));
+  w.sweep();
+  assert.equal(existsSync(x.path), false, 'the launch\'s own rollout goes');
+  assert.equal(existsSync(copy), true, 'a file that only ends with the thread ID stays');
+  assert.equal(existsSync(stranger), true, 'a rollout whose session_meta names another thread stays');
+
+  // The reader's cached path may name the copy: it stays, and the real rollout still goes.
+  w.task('a.2', { closedDaysAgo: 40 });
+  const y = w.codexLaunch('a.2');
+  const ycopy = join(y.folder, `copy-thread-${y.id}.jsonl`);
+  writeFileSync(ycopy, rollout('another'));
+  run(w.db, "INSERT INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (?, ?, 0, 0, '{}', '2027-01-01T00:00:00.000Z')", y.id, ycopy);
+  w.sweep();
+  assert.equal(existsSync(ycopy), true);
+  assert.equal(existsSync(y.path), false);
+
+  // Two rollouts that both pass: neither is known to be the launch's, so both stay, and the launch waits.
+  w.task('a.3', { closedDaysAgo: 40 });
+  const z = w.codexLaunch('a.3');
+  const twin = join(z.folder, `rollout-2027-01-01T09-30-00-thread-${z.id}.jsonl`);
+  writeFileSync(twin, rollout(`thread-${z.id}`));
+  const r = w.sweep();
+  assert.equal(existsSync(z.path), true);
+  assert.equal(existsSync(twin), true);
+  assert.match(r.waiting.find((v) => v.launch === z.id)!.why, /2 rollouts name thread-\d+/);
+});
+
+test('launches that wait do not hold back the rest: each is tried once a sweep, and again the next day', (t) => {
+  if (process.getuid?.() === 0) return t.skip('root reads a file chmod 000 leaves unreadable');
+  const w = world(t);
+  w.task('a.1', { closedDaysAgo: 40 });
+  const stuck = Array.from({ length: 10 }, () => w.claudeLaunch('a.1'));
+  for (const l of stuck) chmodSync(l.path, 0o000);
+  t.after(() => { for (const l of stuck) if (existsSync(l.path)) chmodSync(l.path, 0o600); });
+  const free = w.claudeLaunch('a.1');
+  assert.equal(sessionLogsStep(w.c)!.waiting.length, 10, 'the first pass tries the ten that wait');
+  assert.deepEqual(sessionLogsStep(w.c)!.collected.map((x) => x.launch), [free.id], 'the second takes the readable one after them');
+  assert.equal(existsSync(free.path), false);
+  assert.equal(sessionLogsStep(w.c), null, 'the day\'s sweep is done: no third try');
+  for (const l of stuck) chmodSync(l.path, 0o600);
+  w.advance(DAY);
+  sessionLogsStep(w.c);
+  for (const l of stuck) assert.equal(existsSync(l.path), false, 'the next day they go');
+});
+
+test('a file that cannot be deleted defers its launch only; the sweep goes on, and the launch goes once it can', (t) => {
+  if (process.getuid?.() === 0) return t.skip('root deletes in a folder chmod 0555 leaves read-only');
+  const w = world(t);
+  w.task('a.1', { closedDaysAgo: 40 });
+  const l = w.claudeLaunch('a.1');
+  const x = w.codexLaunch('a.1');
+  const folder = dirname(l.path);
+  chmodSync(folder, 0o555);
+  t.after(() => { if (existsSync(folder)) chmodSync(folder, 0o755); });
+  const r = w.sweep();
+  assert.equal(existsSync(x.path), false, 'the Codex launch after it still went');
+  assert.equal(existsSync(l.path), true);
+  assert.match(r.waiting.find((v) => v.launch === l.id)!.why, /cannot delete .*s-\d+\.jsonl: EACCES/);
+  assert.equal(isCollected(w.db, l.id), false, 'its record stays unfinished');
+  chmodSync(folder, 0o755);
+  assert.deepEqual(w.sweep().collected.map((c) => c.launch), [l.id]);
+  assert.equal(existsSync(l.path), false);
+});
+
+test('a pass reads no more than its byte budget, checked before each read; a launch larger than the budget goes alone', (t) => {
+  const w = world(t);
+  w.task('a.1', { closedDaysAgo: 40 });
+  const a = w.claudeLaunch('a.1');
+  const b = w.claudeLaunch('a.1');
+  const big = w.claudeLaunch('a.1');
+  appendFileSync(big.path, Array.from({ length: 10 }, (_, i) => claudeLine(`msg_big_${i}`)).join(''));
+  const size = statSync(a.path).size;
+  const limits = { launches: 10, bytes: size + size / 2 };
+  const left = () => [a, b, big].filter((l) => existsSync(l.path)).map((l) => l.id);
+  sessionLogsStep(w.c, limits);
+  assert.deepEqual(left(), [b.id, big.id], 'a and b together are over the budget: a alone');
+  sessionLogsStep(w.c, limits);
+  assert.deepEqual(left(), [big.id], 'b, and not the big one after it');
+  sessionLogsStep(w.c, limits);
+  assert.deepEqual(left(), [], 'the big one, alone');
+});
+
+test('a collection that deleted nothing is not shown as deleted; an empty file that was deleted is', (t) => {
+  const w = world(t);
+  w.task('a.1', { closedDaysAgo: 40 });
+  const outside = w.claudeLaunch('a.1', { path: join(w.dir, 'elsewhere', 'x.jsonl') });
+  w.task('a.2', { closedDaysAgo: 40 });
+  const empty = w.claudeLaunch('a.2', { path: join(w.claude, 'projects', 'w', 'empty.jsonl') });
+  writeFileSync(empty.path, '');
+  const r = w.sweep();
+  assert.equal(isCollected(w.db, outside.id), true, 'it is not checked again');
+  assert.equal(existsSync(outside.path), true);
+  assert.equal(existsSync(empty.path), false);
+  const rows = agentRows(w.c);
+  assert.equal(rows.find((x) => x.id === outside.participant)!.logs, null);
+  assert.deepEqual(rows.find((x) => x.id === empty.participant)!.logs, { collectedAt: '2027-02-01T12:00:00.000Z', bytes: 0 });
+  assert.deepEqual(usageReport(w.db, { client: 'acme' }).collected.launches, 0, 'the empty one made no call');
+  const text = sweepText(r, false);
+  assert.match(text, /^Deleted the logs of 1 session \(1 file, 0 B\):/m);
+  assert.match(text, /^Nothing to delete for 1 session, recorded so it is not checked again:$/m);
 });

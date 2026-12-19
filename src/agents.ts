@@ -827,7 +827,7 @@ export function agentRows(c: Ctx, client?: string | null, procs: () => Procs = l
     const lastHook = launch ? one<{ at: string | null }>(c.db, 'SELECT MAX(at) AS at FROM hook_events WHERE launch_id = ?', launch.id)?.at ?? null : null;
     const lastAt = [lastHook, usage?.at ?? null, status?.at ?? null].filter((x): x is string => !!x).sort().at(-1) ?? null;
     const launchedAt = launch ? launch.started_at ?? launch.requested_at : null;
-    const collected = launch ? one<{ collected_at: string; bytes: number }>(c.db, 'SELECT collected_at, bytes FROM session_logs WHERE launch_id = ? AND collected_at IS NOT NULL', launch.id) : undefined;
+    const collected = launch ? one<{ collected_at: string; bytes: number }>(c.db, 'SELECT collected_at, bytes FROM session_logs WHERE launch_id = ? AND collected_at IS NOT NULL AND json_array_length(files) > 0', launch.id) : undefined;
     let rss: number | null = null;
     if (!done && p.adapter_ref) {
       const pr = procs();

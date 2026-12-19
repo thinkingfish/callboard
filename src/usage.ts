@@ -304,7 +304,7 @@ function collectedIn(db: DB, o: UsageQuery): { launches: number; bytes: number }
     `SELECT COUNT(*) AS n, SUM(s.bytes) AS bytes FROM session_logs s
      JOIN launches l ON l.id = s.launch_id JOIN participants p ON p.id = l.participant_id
      JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
-     WHERE s.collected_at IS NOT NULL AND (? IS NULL OR i.client = ?)
+     WHERE s.collected_at IS NOT NULL AND json_array_length(s.files) > 0 AND (? IS NULL OR i.client = ?)
        AND EXISTS (SELECT 1 FROM usage_calls c WHERE c.launch_id = s.launch_id AND (? IS NULL OR c.at >= ?) AND (? IS NULL OR c.at < ?))`,
     o.client ?? null, o.client ?? null, iso(o.since), iso(o.since), iso(o.until), iso(o.until));
   return { launches: r?.n ?? 0, bytes: r?.bytes ?? 0 };
