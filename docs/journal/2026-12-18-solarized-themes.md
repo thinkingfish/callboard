@@ -1,14 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-18
 updated: 2026-12-18
-prs: []
+prs: [152]
+beta_skills: [pr-guide]
 ---
 
 # Solarized Light and Dark themes for the web console
 
-Callboard task `callboard.178`, on the branch `solarized-themes`.
-Single-PR lifecycle.
+Callboard task `callboard.178`. Single-PR lifecycle: the branch
+`solarized-themes` merges it, as PR #152.
 
 ## Goal
 
@@ -84,3 +85,55 @@ may want different themes.
 - Headless Chromium: `test/layout.chromium.ts` passes. A screenshot
   script confirmed the theme was already on `<html>` when `<body>` first
   appeared, in all three themes, with no page errors.
+
+## Outcome
+
+Shipped in PR #152 on the branch `solarized-themes`, reviewed commit
+0d64582. All four decision criteria hold:
+
+1. The theme blocks are the only place colors are written. A test fails
+   on a color literal anywhere else.
+2. Every text color in both Solarized themes is at least 4.5:1, unrounded,
+   on every surface it is drawn on, `--sel` included. The lowest pair is
+   4.601:1 in each theme. The default palette is unchanged, and its one
+   existing shortfall (`--dim` on `--sel`, 3.97:1) is the only exception the
+   test names.
+3. `T` and `:theme` are in the help. The choice is kept in
+   `localStorage` (`callboard.theme`) and set on `<html>` before `<body>`
+   exists (observed in headless Chromium).
+4. The diff touches only `src/console.html`, `test/console-page.test.ts`
+   and this entry. The scope rule gave the quick check with no end-to-end
+   file, which passed on 0d64582 on a clean tree, as recorded by
+   `callboard check --quick`.
+
+The reviewer, `codex-reviewer`, raised two findings on the plan in round 1:
+`--sel` contrast and the second script. Both were fixed, and the review
+converged in round 3 on 0d64582.
+
+## Deferred or Reopen Items
+
+- The default palette's `--dim` on `--sel` (3.97:1) stays as it is. It
+  would need its own change if the default palette is ever brought up to
+  the same rule.
+- Following the OS's light or dark setting (`:theme auto`) was left out.
+  Add it if the developer asks.
+- Checked in headless Chromium only, with synthetic boards. Not checked in
+  other browsers.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Friction:** the developer prefers PR bodies under about 400 words,
+  and the guide says not to impose a fixed word count. The first draft
+  came to 544 words. I trimmed it to 450 by cutting the explanation that
+  repeated the journal and keeping the decisions and the place to check.
+- **Confirmation:** "Direct review attention" put the script's move into
+  `<head>` near the opening as the part most worth checking, with
+  commit-pinned line references. That is the change with the widest reach
+  in the diff.
+
+## Appendix: Skills Invoked
+
+- `pr-guide` (beta): drafted the PR body.
+- `engineering-journal`: closed this entry.
