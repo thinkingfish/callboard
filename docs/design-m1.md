@@ -3073,17 +3073,29 @@ memory, swap, pressure, and Callboard's share, red when a launch would
 wait, and a warning with the command to start the watcher when the
 watcher has stopped.
 
-**Choosing a theme.** Run `:theme` to see the current theme and all three
-options. Try `:theme solarized-light` and press Enter. In Normal mode,
-press `T` for Solarized Dark (`solarized-dark`) and `T` again for the
-original dark theme (`dark`). To return directly to the default, run
-`:theme dark`.
+**Choosing a theme.** In Insert mode, keystrokes go into the session's
+text box. If the status line shows INSERT, press Esc once to return to
+Normal mode.
 
-The browser saves your choice in `localStorage` under `callboard.theme`,
-separate from the layout settings in `callboard.view`. On reload, the
-console applies the saved theme before the first paint. If the saved
-value is missing or unrecognized, the console starts in `dark`. If the
-browser blocks storage, a change lasts only until you reload the page.
+Run `:theme` to see the current theme and all three names on the command
+line. In Normal mode, uppercase `T` cycles from `dark` (the default) to
+`solarized-light`, then `solarized-dark`, then back to `dark`.
+
+Try `:theme solarized-light` and press Enter. Tab completes theme names.
+Press `T` for Solarized Dark and `T` again for `dark`. To return directly
+to `dark` from any theme, run `:theme dark`.
+
+Both `:theme` with a name and `T` save your choice in this browser's
+`localStorage` under `callboard.theme`, separate from the layout settings
+in `callboard.view`. On reload, the console applies the saved theme
+before the first paint. If the saved value is missing or unrecognized,
+the console starts in `dark`. If the browser blocks storage, the console
+gives no warning and the change lasts only until you reload the page.
+
+The browser keeps a separate choice for each console address (scheme,
+host, and port). Another browser or machine, or a console on another
+port, uses its own saved theme or starts in `dark`. Another open tab
+of the same console keeps its current theme until you reload it.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
 `:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`,

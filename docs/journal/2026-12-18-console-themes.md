@@ -12,8 +12,8 @@ Callboard task `callboard.179` on `console-themes`.
 
 ## Goal
 
-Help a developer choose a readable theme, restore the original dark
-theme and understand why a choice might disappear on reload.
+Help a developer choose a readable theme, restore the default dark
+theme, and understand why a choice might disappear on reload.
 
 ## Decisions and evidence
 
@@ -25,14 +25,17 @@ release stays with the figure.
 The example in *Modes and levels* starts with a named theme so it works
 whatever the browser remembered. The command and uppercase T follow
 `callboard@099b646:src/console.html:48` and
-`callboard@099b646:src/console.html:5345`. Both appear in help at
+`callboard@099b646:src/console.html:5345`. The command line displays the answer at
+`callboard@099b646:src/console.html:2836`. Tab completes names at
+`callboard@099b646:src/console.html:4995` and
+`callboard@099b646:src/console.html:5291`. Both controls appear in help at
 `callboard@099b646:src/console.html:6101` and
 `callboard@099b646:src/console.html:6133`.
 
 Startup and storage handling are at
 `callboard@099b646:src/console.html:25` and
 `callboard@099b646:src/console.html:36`. Layout uses a separate key
-at `callboard@099b646:src/console.html:91`. The startup, cycle and help
+at `callboard@099b646:src/console.html:91`. The startup, cycle, and help
 tests start at `callboard@099b646:test/console-page.test.ts:4883`,
 `callboard@099b646:test/console-page.test.ts:4896` and
 `callboard@099b646:test/console-page.test.ts:4933`.
@@ -54,4 +57,5 @@ citations so the caption can focus on the keys to press.
 
 - `technical-prose` — walk through the example from any starting theme.
 - `sharable-artifact` (beta) — check the caption alongside the figure.
+- `review-exchange` — address the editor’s reader trial findings.
 - `engineering-journal` — record the sources and checks for both pages.
