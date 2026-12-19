@@ -8,7 +8,7 @@ From the source checkout with Node 22.18 or later:
 npm install && export PATH="$PWD/bin:$PATH"
 ```
 
-[Read the user guide](docs/guide/README.md) to connect your accounts and run your first task through merge.
+[Read the user guide](docs/guide/README.md) to connect your accounts and run your first task through merge. If you work with a lead, [resume its work and audit instructions](docs/guide/delegate-handoff.md).
 
 ## License
 
