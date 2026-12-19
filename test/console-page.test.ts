@@ -150,10 +150,12 @@ interface LoadOpts {
   version?: { commit: string; changed: boolean; page: string; id: string };
   /** Actions go through the page's own runAction, to the fetch above, rather than being captured. */
   realActions?: boolean;
+  /** Stop after the script ran in the head, before the document is parsed (DOMContentLoaded). */
+  beforeReady?: boolean;
 }
 
 /** Loads the page script; actions are captured instead of posted, and answered by reply. */
-function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[] } {
+function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[]; ready: () => void } {
   El.content = {};
   const html = pageSource(o.version ?? null);
   const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!;
@@ -161,9 +163,11 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[] } {
   const fetched: string[] = [];
   const doc = new El();
   const selection: Page['selection'] = { isCollapsed: true, anchorNode: null, focusNode: null };
+  // The script runs in the head, as in a browser: until the document is parsed, <html> is all there is.
   const document = {
+    readyState: 'loading', documentElement: new El(),
     getSelection: () => selection,
-    getElementById: (id: string) => (byId[id] ??= new El()), createElement: (tag: string) => Object.assign(new El(), { tagName: tag.toUpperCase() }),
+    getElementById: (id: string) => (document.readyState === 'loading' ? null : (byId[id] ??= new El())), createElement: (tag: string) => Object.assign(new El(), { tagName: tag.toUpperCase() }),
     createTextNode: (t: string) => Object.assign(new El(), { tagName: '#text', textContent: String(t) }),
     querySelector: () => null, querySelectorAll: () => [], addEventListener: (t: string, fn: (e: unknown) => void) => doc.addEventListener(t, fn), activeElement: null, visibilityState: o.visible ? 'visible' : 'hidden',
   };
@@ -179,6 +183,8 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[] } {
     Object.defineProperty(ctx, 'localStorage', { get: () => { throw new Error('SecurityError: storage is blocked'); } });
   } else if (o.storage) ctx['localStorage'] = o.storage;
   vm.runInContext(script, ctx);
+  const ready = () => { document.readyState = 'interactive'; doc.fire('DOMContentLoaded'); };
+  if (!o.beforeReady) ready();
   const sent: Page['sent'] = [];
   // Copied into this realm, so deepEqual compares plain arrays.
   ctx['capture'] = (cmd: string, args: string[]) => {
@@ -186,7 +192,7 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[] } {
     return Promise.resolve(o.reply ?? { ok: true, output: 'done' });
   };
   if (!o.realActions) vm.runInContext('runAction = (cmd, args) => capture(cmd, args);', ctx);
-  return { run: (code) => vm.runInContext(code, ctx), sent, fetched, selection, doc, timers, panes: () => byId['panes']!.children.filter((e) => e.className !== 'section-head'), byId: (id) => (byId[id] ??= new El()) };
+  return { run: (code) => vm.runInContext(code, ctx), ready, sent, fetched, selection, doc, timers, panes: () => byId['panes']!.children.filter((e) => e.className !== 'section-head'), byId: (id) => (byId[id] ??= new El()) };
 }
 
 const session = (id: string, role: string) => ({ id, role, agent: `fake-${role}`, harness: 'fake', model: '', profile: '', status: 'running', state: 'idle', line: '', waiting: '', ref: `ref-${id}`, attach: null, external: false, canType: true, typed: null, release: null });
@@ -4854,4 +4860,131 @@ test(':digest opens the digest attention lists, and :digest skip D<n> leaves it 
   p.run('closeDialog();');
   p.run("runCommand(':digest skip D4');");
   assert.deepEqual(p.sent.at(-1), { cmd: 'digest', args: ['skip', 'D4'] });
+});
+
+// ---------------------------------------------------------------- themes
+
+const html = () => readFileSync(PAGE_PATH, 'utf8');
+const themeOf = (p: Page) => p.run('document.documentElement.dataset.theme');
+
+test('the page script runs in the head, before the styles, and touches no element until the document is parsed', () => {
+  const page = html();
+  const head = page.slice(0, page.indexOf('</head>'));
+  assert.ok(head.includes('<script>'), 'the script is in the head');
+  assert.ok(head.indexOf('<script>') < head.indexOf('<style>'), 'before the styles, so the theme is set before the first paint');
+  assert.equal(page.split('<script>').length, 2, 'one script, the one the server gives its nonce');
+  // In the head, getElementById finds nothing (the harness returns null): any element the script reached for would throw here.
+  const p = loadPage({ beforeReady: true, storage: memoryStore() });
+  assert.equal(p.byId('tabs').children.length, 0, 'the tabs wait for the document');
+  p.ready();
+  assert.ok(p.byId('tabs').children.length > 0, 'and are drawn once it is parsed');
+});
+
+test('the theme you chose is set on <html> before the document is parsed', () => {
+  const store = memoryStore();
+  store.setItem('callboard.theme', 'solarized-light');
+  const p = loadPage({ beforeReady: true, storage: store });
+  assert.equal(themeOf(p), 'solarized-light');
+  // Nothing stored, something unknown stored, or storage blocked: the default.
+  assert.equal(themeOf(loadPage({ beforeReady: true, storage: memoryStore() })), 'dark');
+  const odd = memoryStore();
+  odd.setItem('callboard.theme', 'neon');
+  assert.equal(themeOf(loadPage({ beforeReady: true, storage: odd })), 'dark');
+  assert.equal(themeOf(loadPage({ beforeReady: true, storage: 'throws' })), 'dark');
+});
+
+test(':theme and T change the theme, and this browser remembers the choice', () => {
+  const store = memoryStore();
+  const p = loadPage({ storage: store });
+  p.run(`B = ${JSON.stringify(BOARD)}; render();`);
+  p.run("runCommand(':theme');");
+  assert.match(String(p.run('S.msg')), /^theme dark\b.*solarized-light.*solarized-dark/);
+
+  p.run("runCommand(':theme solarized-light');");
+  assert.equal(themeOf(p), 'solarized-light');
+  assert.equal(store.data.get('callboard.theme'), 'solarized-light');
+  p.run("runCommand(':theme neon');");
+  assert.match(String(p.run('S.msg')), /^E475: :theme takes dark, solarized-light, or solarized-dark, not neon/);
+  assert.equal(themeOf(p), 'solarized-light', 'an unknown name changes nothing');
+
+  // T steps through the three in turn.
+  p.run("key('T');");
+  assert.equal(themeOf(p), 'solarized-dark');
+  assert.match(String(p.run('S.msg')), /theme solarized-dark/);
+  p.run("key('T');");
+  assert.equal(themeOf(p), 'dark');
+  p.run("key('T');");
+  assert.equal(themeOf(p), 'solarized-light');
+  assert.equal(store.data.get('callboard.theme'), 'solarized-light');
+
+  assert.equal(p.run("complete('theme sol')"), 'theme solarized-');
+  assert.equal(p.run("complete('theme solarized-d')"), 'theme solarized-dark ');
+  assert.equal(p.run("complete('the')"), 'theme ');
+
+  // Another page in this browser starts with it; with storage blocked, the theme still changes for this page.
+  assert.equal(themeOf(loadPage({ storage: store })), 'solarized-light');
+  const blocked = loadPage({ storage: 'throws' });
+  blocked.run("runCommand(':theme solarized-dark');");
+  assert.equal(themeOf(blocked), 'solarized-dark');
+  blocked.run("key('T');");
+  assert.equal(themeOf(blocked), 'dark');
+});
+
+test('the help lists T and :theme', () => {
+  const page = html();
+  assert.match(page, /<tr><td>T<\/td><td>[^<]*theme/);
+  assert.match(page, /<tr><td>:theme dark\|solarized-light\|solarized-dark<\/td>/);
+});
+
+/** The page's style sheet: each theme's variables, and the rest of it. */
+function themes(): { blocks: Record<string, Record<string, string>>; rest: string } {
+  const css = /<style>([\s\S]*?)<\/style>/.exec(html())![1]!;
+  const blocks: Record<string, Record<string, string>> = {};
+  const rest = css.replace(/:root(?:\[data-theme="([a-z-]+)"\])?\s*\{([^}]*)\}/g, (_m, name: string | undefined, body: string) => {
+    const vars: Record<string, string> = {};
+    for (const [, k, v] of body.matchAll(/--([a-z-]+):\s*([^;]+);/g)) if (k !== 'mono') vars[k!] = v!.trim();
+    blocks[name ?? 'dark'] = vars;
+    return '';
+  });
+  return { blocks, rest };
+}
+
+test('every color is a theme variable, and each theme sets the same variables', () => {
+  const { blocks, rest } = themes();
+  assert.deepEqual(Object.keys(blocks).sort(), ['dark', 'solarized-dark', 'solarized-light']);
+  const literal = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(/g;
+  assert.deepEqual(rest.match(literal) ?? [], [], 'no color written outside the theme blocks');
+  const names = Object.keys(blocks['dark']!).sort();
+  for (const v of ['banner', 'strike', 'scrim']) assert.ok(names.includes(v), `--${v} is a variable`);
+  for (const [t, vars] of Object.entries(blocks)) assert.deepEqual(Object.keys(vars).sort(), names, `${t} sets every variable`);
+});
+
+/** WCAG contrast of two #rrggbb colors, unrounded. */
+function contrast(a: string, b: string): number {
+  const lum = (hex: string) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * bl!;
+  };
+  const [x, y] = [lum(a), lum(b)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+test('in every theme, text is at least 4.5:1 on every surface it is drawn on', () => {
+  const { blocks } = themes();
+  // Text in each of these colors is drawn on each of these backgrounds: panes, the page, wells (screens, editors, diffs), and
+  // --sel (the status bar, a selected tab, a focused pane's title, picked table rows); the banner's text on its tint; and the
+  // status bar's mode, and a pressed button, in --bg on an accent.
+  const pairs: [string, string][] = [];
+  for (const fg of ['fg', 'dim', 'focus', 'go', 'hold', 'bad']) for (const bg of ['bg', 'pane', 'well', 'sel']) pairs.push([fg, bg]);
+  pairs.push(['bad', 'banner'], ['fg', 'banner'], ['bg', 'focus'], ['bg', 'go'], ['bg', 'hold']);
+  // Today's dark palette is kept as it is, with its one shortfall.
+  const known = new Set(['dark: dim on sel']);
+  const low: string[] = [];
+  for (const [t, v] of Object.entries(blocks)) {
+    for (const [fg, bg] of pairs) {
+      const r = contrast(v[fg]!, v[bg]!);
+      if (r < 4.5 && !known.has(`${t}: ${fg} on ${bg}`)) low.push(`${t}: ${fg} on ${bg} is ${r.toFixed(3)}:1`);
+    }
+  }
+  assert.deepEqual(low, []);
 });
