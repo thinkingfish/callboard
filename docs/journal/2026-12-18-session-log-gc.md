@@ -34,6 +34,17 @@ From the brief, each one a test that fails before the change:
 5. After collection, a pass logs no error for the missing files.
 6. `callboard gc --dry-run` deletes nothing.
 
+Added in review round 1:
+
+7. A subagents folder that links to another session's folder, inside the
+   same profile, leaves that session's files intact (finding 1).
+8. After an interrupted collection, a remaining file that was appended to,
+   or replaced by another of the same size, is read in full before it is
+   deleted (finding 2).
+9. An unreadable subagents folder defers the whole launch, main
+   transcript included. Once access is restored, the next sweep reads the
+   subagent's usage and collects the launch (finding 3).
+
 ## Scope
 
 In scope: the files `sessionFiles` (`src/agents.ts:360`) names for a
@@ -102,7 +113,8 @@ hold:
   already implied, because those tasks never close, but it is stated in
   the query so that a later change to standing tasks cannot make them
   eligible by accident.
-- `l` has no record in `session_logs` (below).
+- `l` has no finished record in `session_logs` (`collected_at` set;
+  section 4). An interrupted attempt is retried from the start.
 
 What "closed" means for each lifecycle:
 
@@ -123,28 +135,92 @@ Callboard never resumes a harness session from its log (no `--resume` in
 `src/adapters/` or `src/launch.ts`), so collection takes nothing a reopen
 needs.
 
-### 2. How the reader and the collector agree a launch is read to the end
+### 2. The inventory: which files a launch has, found strictly
+
+The usage reader's discovery is lenient by design. `inside()` returns
+false on any `realpath` error, `subagentFiles` returns `[]` on any
+`readdir` error, and `findCodexRollout` treats a failed directory read as
+no match. For reading usage that is right, but for deletion it is not: a
+failure would look like an empty folder (round 1, finding 3). So the
+collector does not reuse `sessionFiles` as it is. It takes a strict
+inventory of its own, `logInventory(db, l, p)`, which starts from the
+same sources (the hooks' `transcript_path`s, a known
+`session_usage.path`, or the rollout search) and returns, for each path:
+
+- `file`: a regular file, contained (below), with its identity `{dev, ino,
+  size, mtimeMs}` from `lstat`;
+- `missing`: `ENOENT` on the path itself. It is gone, and there is
+  nothing to delete;
+- `kept`: deliberately left. The path is outside the trusted root, a
+  component below the root is a symlink, or the leaf is not a regular
+  file. The reason is recorded;
+- `error`: any other failure (`EACCES`, `EIO`, `ELOOP`, `ENOTDIR` on a
+  component that should be a directory, a `readdir` of `subagents/` that
+  fails with anything but `ENOENT`, or a rollout search that fails to read
+  a directory).
+
+Any `error` defers the whole launch: nothing of it is deleted, nothing is
+recorded, and the dry run lists it as "waiting: cannot read <path>:
+<code>". The next sweep takes a fresh inventory, so restoring access lets
+it read and collect the launch. The rollout search used here reports read
+failures instead of swallowing them, as a strict variant beside
+`findCodexRollout`. The lenient one stays for the reader.
+
+**Containment (round 1, finding 1).** The trusted root is the profile's
+session folder: `<profile>/projects` for Claude and the fake harness,
+`<profile>/sessions` for Codex. Its realpath `R` is taken once per
+launch. A path `P` is contained only when all of these hold:
+
+- `P` is lexically under the root, i.e. `relative(root, P)` neither starts
+  with `..` nor is absolute;
+- every component from the root down to `P`'s directory is a real
+  directory: `lstat` says directory, not symlink;
+- `realpath(dirname(P)) === join(R, dirname(rel))`, which catches a
+  symlink anywhere below the root;
+- `lstat(P)` is a regular file.
+
+Subagent enumeration applies the same check to `<session>/` and
+`<session>/subagents/` before it reads the directory. So a `subagents`
+that links to another session's folder is `kept`, not listed, and
+nothing inside it is reached. The `.meta.json` beside each listed subagent
+transcript goes through the same check. Directory cleanup removes only
+directories that pass it. This is stricter than `inside(f, profile)`,
+which only bounds where a path resolves. It does not say that the path
+is the file the launch named.
+
+A residual race remains between the check and the `unlink`: a component
+replaced by a symlink in that window. The window is one `lstat` and one
+`unlink` per file, on the developer's own machine, under the developer's
+own user. I accept it and say so here. Node has no `unlinkat` relative to
+a held directory descriptor, which would close it.
+
+### 3. How the reader and the collector agree a launch is read to the end
 
 The collector does not decide for itself what has been read. For each
 eligible launch, in the same process and under the tick lock:
 
-1. It runs the reader's own per-launch step, `readLaunch(c, l, p)`. That
+1. It takes the strict inventory (section 2). Any `error` defers the
+   launch.
+2. It runs the reader's own per-launch step, `readLaunch(c, l, p)`. That
    step is `collectUsage`'s loop body, factored out, with the 30-second
    throttle (`USAGE_EVERY_MS`) skipped. It reads what is left of each file
    under the current `USAGE_VERSION`. A file last read under an older
    version is read again from the start, exactly as the backfill would.
-2. It checks every file `sessionFiles` names that still exists. A file is
-   read to the end when its `session_usage` row:
+   Reading a subagent file the reader had never listed, such as one whose
+   folder was unreadable before, happens here too.
+3. It takes the inventory again and checks every `file`. A file is read to
+   the end when its `session_usage` row:
    - exists for (`launch_id`, `path`),
    - has a state whose `v` equals `USAGE_VERSION`,
-   - has `ino` equal to the file's inode,
+   - has `ino` equal to the inventory's `ino`,
    - and has no complete line after `offset`. That means `offset ==
      size`, or the bytes from `offset` to the end hold no newline: a last
      line the session never finished, which `readAppended` can never
      read, and which cannot grow because no participant runs.
-3. Only when every file passes are the files deleted. If any file fails
-   (a read error, or a file that changed between the read and the check),
-   the launch waits for the next sweep. `--dry-run` lists it as
+4. Only when every file passes, and the two inventories list the same
+   paths, does deletion begin. Each file's identity (`dev`, `ino`,
+   `size`, `mtimeMs`) from step 3 is what was verified. If any file fails,
+   the launch waits for the next sweep, and `--dry-run` lists it as
    "waiting: usage not read to the end of <file>".
 
 This makes "usage comes first" one code path (`readOne`), and it avoids a
@@ -156,18 +232,20 @@ A launch with no `harness_session` is skipped by `collectUsage` today. The
 collector runs `readLaunch` on it anyway, since its files are named by
 hooks and not by the session ID.
 
-Once a launch is collected, every reader skips it by its record:
+Once a launch is collected (its record's `collected_at` is set), every
+reader skips it:
 
-- `collectUsage`'s two queries and the backfill exclude launches with a
-  `session_logs` row.
-- `sessionFiles` returns `[]` for a collected launch.
+- `collectUsage`'s two queries and the backfill exclude it.
+- `sessionFiles` returns `[]` for it.
 
-So no pass stats, opens, or logs anything for its files. A
-`USAGE_VERSION` bump cannot re-read a collected launch, and its usage stays
-as it was read before deletion. The dry run's output, `callboard gc`'s
-output, and the user guide's usage page all say so.
+So no pass stats, opens, or logs anything for its files. A launch whose
+collection was interrupted (`collected_at` NULL) is not skipped. Its
+remaining files are read as before, and missing ones are passed over as
+today. A `USAGE_VERSION` bump cannot re-read a collected launch, and its
+usage stays as it was read before deletion. The dry run's output,
+`callboard gc`'s output, and the user guide's usage page all say so.
 
-### 3. The record
+### 4. The record, and an interrupted collection
 
 A new table:
 
@@ -176,52 +254,61 @@ A new table:
 CREATE TABLE IF NOT EXISTS session_logs (
   launch_id    INTEGER PRIMARY KEY REFERENCES launches(id),
   task_id      TEXT NOT NULL,
-  started_at   TEXT NOT NULL,   -- the collection began: files listed below
-  collected_at TEXT,            -- every listed file is gone; NULL while deleting
-  files        TEXT NOT NULL,   -- JSON [{path, bytes}] deleted
-  kept         TEXT NOT NULL DEFAULT '[]', -- JSON [{path, why}] named but left: outside the profile, a link
+  started_at   TEXT NOT NULL,   -- the latest attempt began
+  collected_at TEXT,            -- every verified file is gone; NULL while deleting or after an interrupted attempt
+  files        TEXT NOT NULL,   -- JSON [{path, dev, ino, size, mtime, deleted}] as verified before deleting
+  kept         TEXT NOT NULL DEFAULT '[]', -- JSON [{path, why}] named but left: outside the root, a symlink, not a file
   dirs         TEXT NOT NULL DEFAULT '[]', -- JSON [path] empty directories removed
-  bytes        INTEGER NOT NULL
+  bytes        INTEGER NOT NULL -- the sum of the deleted files' sizes
 );
 ```
 
-The row is written with `started_at` and the file list before anything is
-deleted, then updated with `collected_at`. A crash in between leaves a
-row the next sweep finishes. Its files are deleted again, and a missing
-one counts as gone. Readers treat any row as collected, so a half-done
-collection is never read again as if whole.
+The order of one attempt:
 
-Each collection also logs an event on the task, so `callboard log <task>`
-shows it:
+1. Write the row with `started_at`, `collected_at` NULL, and the verified
+   list, every file `deleted: false`.
+2. For each file, `lstat` it again just before the `unlink`, and unlink it
+   only when `dev`, `ino`, `size`, and `mtimeMs` still equal the verified
+   identity. Then mark it `deleted: true`. A file that changed is left
+   alone and the attempt stops: the row keeps `collected_at` NULL.
+3. Remove the emptied directories, then set `collected_at`.
+
+**A retry (round 1, finding 2).** A row with `collected_at` NULL is not
+finished by replaying its list. It is ignored as a plan. The launch goes
+through sections 2 and 3 from the start: a fresh inventory, a fresh
+`readLaunch`, and a fresh check, so a file that was appended to after
+the crash is read to its new end first. A file replaced at the same path,
+even with the same size, has a new `ino`, so `readOne` reads it from the
+start before it can pass. Only then does a new attempt overwrite the
+row's list (the files already deleted are `missing` in the new inventory,
+and the earlier list's deleted entries and bytes are carried over). Until
+`collected_at` is set, the readers keep reading the launch's remaining
+files (section 3). An interrupted attempt therefore never hides unread
+content.
+
+Each finished collection logs an event on the task, so `callboard log
+<task>` shows it:
 
 ```
-2027-01-18T03:00:00Z  logs-collected       L1018 (callboard.180.author, claude): 3 files, 41.2 MB deleted (task closed 30d ago); 1 kept: link out of the profile
+2027-01-18T03:00:00Z  logs-collected       L1018 (callboard.180.author, claude): 3 files, 41.2 MB deleted (task closed 30d ago); 1 kept: subagents/ is a symlink
 ```
 
-A launch whose files were all already gone (removed by hand) gets a row
-with no files, so it is not checked again, and an event that says nothing
-was left to delete.
+A launch whose files were all already gone (removed by hand), and whose
+inventory has no `error`, gets a finished row with no files, so it is not
+checked again, and an event that says nothing was left to delete.
 
-### 4. What is deleted, and the guards
+### 5. What is deleted
 
-For each file `sessionFiles` names (the `inside(f, profile)` guard is kept
-there), plus each subagent transcript's `.meta.json`, the collector
-deletes it only when:
+Only the files section 2 lists as `file`, and their `.meta.json`
+siblings, each verified as in section 3 and unlinked as in section 4.
+`kept` paths survive. That covers a symlink leaf, a symlinked component,
+and a path outside the root, even one that resolves inside the profile.
+Then each emptied directory is removed with `rmdir`, which refuses a
+non-empty directory. The collector walks up from the file's directory,
+checking containment at each step, and stops at the first directory that
+is not empty, or at the root, which is never removed.
 
-- `lstat` says it is a regular file. A symlink is never followed and never
-  removed, even one that points inside the profile.
-- `inside(path, profile)` still holds, checked again just before the
-  `unlink`.
-
-A `.meta.json` is a sibling of a subagent transcript that already passed
-the guard, and it gets the same two checks. Then each emptied directory is
-removed with `rmdir`, which refuses a non-empty directory. The collector
-walks up from the file's directory and stops at the first directory that
-is not empty, or at the profile's session folder (`<profile>/projects`,
-`<profile>/sessions`), which is never removed. Nothing is removed outside
-the realpath of that folder.
-
-### 5. When it runs
+### 6. When it runs
 
 - **The watcher.** A new step, `session logs`, runs after `usage` in the
   pass list (`src/engine.ts:2031`). A sweep starts at most once a day
@@ -242,7 +329,7 @@ the realpath of that folder.
   per-pass bound and no once-a-day wait, under the tick lock, and prints
   each launch as it goes.
 
-### 6. Preferences
+### 7. Preferences
 
 One key, `sessions.keep-days`: a whole number of days (at least 1) after
 a task closes before its sessions' logs are deleted, or `off` to keep
@@ -251,7 +338,7 @@ layers (`ONLY_ON`, as `digest.at` is), because a task's logs live in its
 workspace's profiles. Off is a value of the same key, as with `digest.at
 off`, not a second key.
 
-### 7. What the agents view and the usage pane show
+### 8. What the agents view and the usage pane show
 
 - **Agents view** (`agentRows`). `AgentRow` gains `logs: { collectedAt,
   bytes } | null` for the row's latest launch. The CLI text and the
@@ -265,7 +352,7 @@ off`, not a second key.
   task closed; their use is as Callboard read it before." There is no
   per-row change: calls stay in `usage_calls`.
 
-### 8. Files
+### 9. Files
 
 - `src/sessionlogs.ts`: the eligibility query, the sweep, the deletion,
   and the record, and `callboard gc`.
@@ -273,13 +360,15 @@ off`, not a second key.
   read-to-the-end test on (row, stat, tail), the directory walk's stopping
   rule, and the dry run's render.
 - `src/agents.ts`: `readLaunch` factored out of `collectUsage`, collected
-  launches skipped.
+  launches skipped. `src/adapters/harness.ts`: a strict rollout search
+  that reports read failures.
 - `src/db.ts`: the table. `src/core/prefs.ts`: the key. `src/engine.ts`:
   the step. `src/cli.ts`: `gc`. `src/usage.ts`, `src/console.html`: the
   marks.
 - Tests: `test/sessionlogs.test.ts` (unit, temp database and temp
-  profiles) for criteria 1 to 4 and 6, the crash-resume row, standing
-  roles, and `off`. `test/agents.test.ts` for criterion 5 and the view's
+  profiles) for criteria 1 to 4 and 6 to 9, standing roles, and `off`.
+  Criterion 9 makes a folder unreadable with `chmod 000`, and is skipped
+  when the test runs as root, which `chmod` does not stop. `test/agents.test.ts` for criterion 5 and the view's
   mark. A CLI test for `gc --dry-run` text.
 - Docs: `docs/guide/usage.md` (retention, and usage fixed after
   deletion), the agents view's section, and the operator preferences
