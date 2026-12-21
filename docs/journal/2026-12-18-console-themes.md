@@ -27,8 +27,10 @@ distinguishes that from releasing the session
 The example in *Modes and levels* starts with a named theme so it works
 whatever the browser remembered. The command and uppercase T follow
 `callboard@099b646:src/console.html:48` and
-`callboard@099b646:src/console.html:5345`. Enter runs the command
-(`callboard@099b646:src/console.html:5283`). The command line displays the answer at
+`callboard@099b646:src/console.html:5345`. Enter clears Command mode and
+runs the theme command (`callboard@099b646:src/console.html:5283`).
+The statusline then shows NORMAL (`callboard@099b646:src/console.html:2772`).
+The command line displays the answer at
 `callboard@099b646:src/console.html:2836`. Tab completes names at
 `callboard@099b646:src/console.html:4995` and
 `callboard@099b646:src/console.html:5291`. Both controls appear in help at
