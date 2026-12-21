@@ -3078,14 +3078,14 @@ text box. If the statusline shows INSERT, press Esc once to return to
 Normal mode. Esc leaves the text box without releasing the session.
 
 Type `:theme` and press Enter to see the current theme and all three
-names on the command line. In Normal mode, uppercase `T` cycles from
-`dark` (the default) to `solarized-light`, then `solarized-dark`, then
-back to `dark`.
+names on the command line. With or without a theme name, Enter runs
+`:theme` and returns you to Normal mode. There, uppercase `T` cycles
+from `dark` (the default) to `solarized-light`, then `solarized-dark`,
+then back to `dark`.
 
-Try `:theme solarized-light` and press Enter, which runs the command and
-returns you to Normal mode. Tab completes theme names. Press `T` for
-Solarized Dark and `T` again for `dark`. To return directly to `dark`
-from any theme, type `:theme dark` and press Enter.
+Try `:theme solarized-light` and press Enter. Tab completes theme names.
+Press `T` for Solarized Dark and `T` again for `dark`. To return directly
+to `dark` from any theme, type `:theme dark` and press Enter.
 
 Both `:theme` with a name and `T` save your choice in this browser's
 `localStorage` under `callboard.theme`, separate from the layout settings
