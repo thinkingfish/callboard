@@ -30,6 +30,12 @@ the check’s writing deadline from posting. Posting selects a round by
 creation time and looks for written text on each pass
 (`callboard@df89c64:src/briefingpost.ts:49`, `callboard@df89c64:src/briefingpost.ts:122`).
 
+Further trials prompted explicit keyboard steps for sending an answer and
+a warning to save evidence before the next convergence. The latest round
+changes before the advisor writes its briefing
+(`callboard@df89c64:src/advisor.ts:439`). The publication guide also
+explains how to act on findings without losing an edited body.
+
 ## Appendix: Skills Invoked
 
 - technical-prose for the operator and advisor instructions

@@ -275,12 +275,15 @@ text. Change it here, not in a harness-specific copy.
   `{{until}}`, `{{previous}}`), and the merge of an auto-merge run's PR;
   `src/core/schedule.ts` holds the cadences and due times, the brief's
   placeholders, and the briefing's section.
-- `src/briefingpost.ts` checks which briefing the PR-body approval
-  selected (`keptHere`) and handles the private-name check, posting and
-  retries on PRs Callboard opened. Developer-only briefings stay local.
-  For eligible comments, `postedText` in `src/core/advisor.ts` keeps the
-  whole briefing including validation, even at short depth. For older
-  eligible briefings it omits “What collaborators need to know”.
+- `src/briefingpost.ts` decides which briefing may post on a PR Callboard
+  opened and handles the private-name check, posting and retries.
+  `keptHere` keeps a briefing local if the PR-body approval didn’t select
+  it, if the advisor wrote it for the developer alone under the old
+  instructions, or if the PR’s first approval predates briefing comments.
+  Briefings in the old section structure can still post. For those
+  briefings, `postedText` in `src/core/advisor.ts` omits “What collaborators
+  need to know”. It keeps current briefings whole, including validation
+  even at short depth.
   `briefing show` reports posting status.
 - `src/digest.ts` is the daily digest (`callboard digest`): at each
   workspace's `digest.at`, once the writer has worked through the inputs
