@@ -3109,6 +3109,7 @@ the up and down arrows move to the pane below or above; `Enter` zooms in,
 `-`, Backspace, or Esc zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
+Uppercase `T` cycles through the themes.
 Esc closes one layer per press, the top one first: a text box, then a
 dialog, then the search, the command line, or help, then a zoom level; at
 the top level it does nothing. In attention, which has one level, Esc
@@ -3118,7 +3119,7 @@ Command mode (`:`): `:1` to `:7`, `:health`, `:streams` (`:ws`), `:attention`
 (`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:agents`
 (`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
-or the focused workstream), `:help`, and the developer actions below.
+or the focused workstream), `:theme`, `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
 INSERT, or COMMAND, the level, the focused pane, the layout in use (for
 example `grid 3×2` or `columns 3`), and counts of decisions,
@@ -3126,6 +3127,33 @@ items, idle turns, typed holds, and live sessions. It also shows available
 memory, swap, pressure, and Callboard's share, red when a launch would
 wait, and a warning with the command to start the watcher when the
 watcher has stopped.
+
+**Choosing a theme.** In Insert mode, keystrokes go into the session's
+text box. If the statusline shows INSERT, press Esc once to return to
+Normal mode. Esc leaves the text box without releasing the session.
+
+Type `:theme` and press Enter to see the current theme and all three
+names on the command line. With or without a theme name, Enter runs
+`:theme` and returns you to Normal mode, with the answer still showing.
+In Normal mode, uppercase `T` cycles from `dark` (the default) to
+`solarized-light`, then `solarized-dark`, then back to `dark`.
+
+Try `:theme solarized-light` and press Enter. Tab completes theme names.
+Press `T` for Solarized Dark and `T` again for `dark`. To return directly
+to `dark` from any theme, type `:theme dark` and press Enter.
+
+Both `:theme` with a name and `T` save your choice in this browser's
+`localStorage` under `callboard.theme`, separate from the layout settings
+in `callboard.view`. On reload, the console applies the saved theme
+before the first paint. If the saved value is missing or unrecognized,
+the console starts in `dark`. If the browser blocks storage, the console
+gives no warning and the change lasts only until you reload the page.
+
+The browser keeps a separate choice for each console address (scheme,
+host, and port). Another browser or machine, or a console on another
+port, uses its own saved theme or starts in `dark`. Another open tab
+of the same console keeps its current theme until you reload it. On
+reload, it shows the last theme saved in any tab at that address.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
 `:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`,
