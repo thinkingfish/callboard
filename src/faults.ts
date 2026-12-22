@@ -6,6 +6,9 @@
 //                                   types it.
 // CALLBOARD_CRASH_AT=after-send     exits right after the adapter accepts a
 //                                   prompt, before Callboard records it.
+// CALLBOARD_CRASH_AT=after-log-unlink exits right after the session-log
+//                                   sweep deletes a file, before the rest
+//                                   of its launch's files go.
 // CALLBOARD_CRASH_ROLE=<role>       limits the crash to one role.
 // And pause points, for reproducing a race inside one command:
 // CALLBOARD_PAUSE_AT=close-checked  with CALLBOARD_PAUSE_DIR=<dir>: a close
@@ -16,7 +19,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type CrashPoint = 'after-launch' | 'before-send' | 'after-send';
+export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink';
 
 export function crashPoint(point: CrashPoint, role?: string): void {
   if (process.env['CALLBOARD_CRASH_AT'] !== point) return;

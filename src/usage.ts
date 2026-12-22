@@ -10,7 +10,7 @@
 import { resolve } from 'node:path';
 import { type DB, getSetting, logEvent, setSetting } from './db.ts';
 import { nowIso } from './clock.ts';
-import { all, q, type TaskRow } from './store.ts';
+import { all, one, q, type TaskRow } from './store.ts';
 import { labelOf } from './docs.ts';
 import { profileName, tokens } from './agents.ts';
 import {
@@ -281,6 +281,10 @@ export interface UsageReport {
   pricesAsOf: string;
   /** When the watcher last read the sessions' files. */
   readAt: string | null;
+  /** Launches with calls in the report whose logs were deleted after their task closed: their use is as it was read before. */
+  collected: { launches: number; bytes: number };
+  /** That, in words, for the pane and the text; null when there are none. */
+  collectedNote: string | null;
 }
 
 /** The rows a query asks for: rows, or by, after the period when per is set; task when it names none. */
@@ -292,6 +296,24 @@ export function rowDims(o: UsageQuery): Dimension[] {
 /** Why a query cannot be answered, in words; null when it can. */
 export function queryError(o: UsageQuery): string | null {
   return specError({ rows: rowDims(o), cols: o.cols ?? null, measure: o.measure ?? 'cost', top: o.top ?? null, where: o.where ?? {}, skill: o.skill ?? null });
+}
+
+/** The launches with a call in the query's range and workspace whose logs were deleted (src/sessionlogs.ts). */
+function collectedIn(db: DB, o: UsageQuery): { launches: number; bytes: number } {
+  const r = one<{ n: number; bytes: number | null }>(db,
+    `SELECT COUNT(*) AS n, SUM(s.bytes) AS bytes FROM session_logs s
+     JOIN launches l ON l.id = s.launch_id JOIN participants p ON p.id = l.participant_id
+     JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
+     WHERE s.collected_at IS NOT NULL AND json_array_length(s.files) > 0 AND (? IS NULL OR i.client = ?)
+       AND EXISTS (SELECT 1 FROM usage_calls c WHERE c.launch_id = s.launch_id AND (? IS NULL OR c.at >= ?) AND (? IS NULL OR c.at < ?))`,
+    o.client ?? null, o.client ?? null, iso(o.since), iso(o.since), iso(o.until), iso(o.until));
+  return { launches: r?.n ?? 0, bytes: r?.bytes ?? 0 };
+}
+
+/** The note on a report that counts sessions whose logs were deleted. */
+export function collectedText(c: { launches: number }): string | null {
+  if (!c.launches) return null;
+  return `The logs of ${c.launches} ${c.launches === 1 ? 'session' : 'sessions'} in this range were deleted after ${c.launches === 1 ? 'its task' : 'their tasks'} closed: ${c.launches === 1 ? 'its' : 'their'} use is as Callboard read it before.`;
 }
 
 export function usageReport(db: DB, o: UsageQuery): UsageReport {
@@ -323,6 +345,7 @@ export function usageReport(db: DB, o: UsageQuery): UsageReport {
   const anySkill = spec.measure === 'coverage' && [...spec.rows, spec.cols].includes('skill');
   const byProfile = pivot(calls, turns, table, { ...spec, rows: ['profile'], cols: anySkill ? 'skill' : null, top: null });
   const models = [...new Set(calls.map((c) => c.attrs.model))].sort();
+  const collected = collectedIn(db, o);
   const used = models.map((m) => {
     const e = priceFor(table, m);
     return { model: m, entry: e?.model ?? null, price: e?.price ?? null, source: e?.source ?? null };
@@ -336,6 +359,8 @@ export function usageReport(db: DB, o: UsageQuery): UsageReport {
     noPrice: spec.measure === 'coverage' ? [] : used.filter((x) => !x.entry).map((x) => x.model),
     prices: used, pricesAsOf: PRICES_AS_OF,
     readAt: all<{ at: string | null }>(db, 'SELECT MAX(read_at) AS at FROM session_usage')[0]?.at ?? null,
+    collected,
+    collectedNote: collectedText(collected),
   };
 }
 
@@ -408,6 +433,7 @@ export function usageText(r: UsageReport): string {
   out.push(parts.join(' · '));
   if (m === 'cost') out.push('Costs are estimates from list prices per token class, not a bill: callboard config show lists the prices, and callboard config set price changes one.');
   else if (m === 'coverage') out.push('Of the turns in each group, the share that invoked the skill. A turn runs from the prompt that started it (a launch or a handoff) until the next; a turn with no call and no skill is left out.');
+  if (r.collectedNote) out.push(r.collectedNote);
   const empty = m === 'coverage' ? !r.total.turns : !r.total.calls;
   if (empty) {
     out.push('');
