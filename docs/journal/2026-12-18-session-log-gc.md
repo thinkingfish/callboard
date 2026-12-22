@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-18
-updated: 2026-12-18
+updated: 2026-12-22
+prs: [156]
 ---
 
 # Delete Callboard-launched session logs after their task closes
@@ -434,8 +435,25 @@ off`, not a second key.
 
 ## Outcome
 
-Open. The plan converged in review round 5. The implementation follows
-it, with the differences below. It awaits its own review.
+Shipped in PR #156, which merges the branch `session-log-gc`. Callboard
+now deletes the logs of the sessions it launched 30 days after their task
+closes, or after `sessions.keep-days` days, or never when that is `off`.
+The watcher sweeps once a day, and `callboard gc` sweeps on request.
+
+- **Review.** Ten rounds. The plan converged in round 5. The
+  implementation converged in round 10 on 6a3e5e4, after seven findings
+  in round 6 and two in round 8, all resolved below.
+- **Check (measured).** `npm run check` passed on a clean tree of 6a3e5e4
+  in 5m 57s, recorded by `callboard check`.
+- **Criteria.** All eleven are covered by tests, listed at the end of this
+  section.
+- **Not measured.** How much disk a sweep frees on this machine.
+  `callboard gc --dry-run` reports it per task.
+- **Known limit.** A file replaced between the last identity check and its
+  `unlink` would still be deleted. The tests cover static links and
+  interrupted sweeps, not that race.
+
+The implementation follows the plan, with the differences below.
 
 What landed, by file:
 
@@ -542,12 +560,15 @@ interrupted `gc`, and a watcher pass.
   every launch's log forever under this rule, because their tasks never
   close, and they start a new launch per case. A later rule could collect
   a standing role's launch some days after a later launch of the same
-  participant superseded it. To propose as an idea.
+  participant superseded it. Proposed as idea I318.
 - `<session>/tool-results/` beside each Claude transcript is not named by
-  `sessionFiles` and stays. To propose as an idea.
+  `sessionFiles` and stays. Proposed as idea I319.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal`: opened this entry.
+The author's session was replaced on 2026-12-21, so this list may be
+incomplete.
+
+- `engineering-journal`: opened and closed this entry.
 - `superpowers:test-driven-development`: each rule's test was written and
   seen to fail before its code.
