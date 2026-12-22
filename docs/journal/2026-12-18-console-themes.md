@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-18
-updated: 2026-12-18
-prs: []
+updated: 2026-12-22
+prs: [157]
 beta_skills: [sharable-artifact]
 ---
 
@@ -44,6 +44,13 @@ at `callboard@099b646:src/console.html:91`. The startup, cycle, and help
 tests start at `callboard@099b646:test/console-page.test.ts:4883`,
 `callboard@099b646:test/console-page.test.ts:4896` and
 `callboard@099b646:test/console-page.test.ts:4933`.
+
+## Outcome
+
+PR #157 brings the documentation changes into main from `console-themes`.
+The caption identifies dark as the default and points to uppercase `T`.
+The reference shows how to choose a theme, restore dark, and tell when
+the browser will remember the choice across reloads.
 
 ## Verification
 
