@@ -521,7 +521,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
 
 <section id="delegation" class="col">
   <h2>Delegation</h2>
-  <p>You can let a named agent, such as your lead agent <code>claude-lead</code>, take some of your actions for one workspace, initiative, or repository: <code>callboard delegate add claude-lead --what converged,ready,own-holds,cleanup --initiative callboard</code>. The kinds are a fixed list:</p>
+  <p>You can let a named agent, such as your lead agent <code>claude-lead</code>, take some of your actions for one workspace, initiative, or repository: <code>callboard delegate add claude-lead --what converged,ready,own-holds,cleanup --initiative callboard</code>. Here are four of the fixed delegation kinds.</p>
   <div class="table-wrap">
     <table>
       <thead><tr><th>Kind</th><th>The delegate may</th></tr></thead>
@@ -533,6 +533,8 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       </tbody>
     </table>
   </div>
+  <p>These fixed delegations authorize commands. A standing instruction records your direction for a delegate in one workspace. Adding or ending one leaves the delegate’s authority in Callboard unchanged, even when you label the instruction a <code>grant</code>.</p>
+  <p>In <b>Delegated</b> (<code>:6</code>), look below the held items for instructions in force, reported uses and last use, the open working note count and a handoff preview command. Your preview and the delegate’s <code>--peek</code> leave new answers and withdrawals for the next recorded handoff. Only the delegate’s run without <code>--peek</code> records what it saw. See <a href="guide/delegate-handoff.md">Resume a lead’s work and audit instructions</a>.</p>
   <ul>
     <li><b>Yours, always.</b> Delivery on or off, workspace and profile settings, preferences, answers to a task's question, verdicts, a docs task's readers and your read of it, whether a private name may be published, your read of review on a PR, delegations themselves, and another workspace's work. A converged docs task stays yours until you record whether it helped its readers.</li>
     <li><b>Attention.</b> An item a delegation covers leaves attention, which keeps one line for all of them: &ldquo;4 delegated to claude-lead: see callboard delegated&rdquo;. <code>callboard delegated</code> (or <code>attention --delegated</code>) lists them by delegate, each with the delegate's latest status (<code>callboard note &lt;task&gt; "&lt;text&gt;" --as claude-lead</code>), the command it would run, and the minutes until it comes back to you. After 30 minutes with no update it does come back, labeled with how long it has gone quiet. The console's <code>:6 delegated</code> tab shows one pane per item; its title counts them, with ⚠ when one comes back to you within a few minutes.</li>
@@ -664,7 +666,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       </div>
       <div class="st"><span class="md">INSERT</span><span class="x">SESSIONS</span><span>reviewer · fake-reviewer</span><span class="fl"></span><span class="h">1 waiting for you to release</span><span class="d">● 2 live</span><span class="g">⇅ live</span><span>pane 2/3</span></div>
     </div>
-    <figcaption>A task zoomed in, drawn from a run against the fake harness. The developer typed into the reviewer from the console, so Callboard stops typing into that session until the developer hands it back with <b>release</b>. The console keeps one dark terminal look in either page theme.</figcaption>
+    <figcaption>A task zoomed in, drawn from a run against the fake harness. The developer typed into the reviewer from the console, so Callboard stops typing into that session until the developer hands it back with <b>release</b>. The illustration shows the default dark theme. In the live console, press <kbd>Esc</kbd> once to leave Insert mode, then uppercase <kbd>T</kbd> to change the theme. Esc does not release the session.</figcaption>
   </figure>
   <div class="col">
     <ul>

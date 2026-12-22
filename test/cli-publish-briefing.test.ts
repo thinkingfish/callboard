@@ -1,8 +1,8 @@
 // The advisor's briefing on the PR Callboard opens, with no session: the task
 // converges seeded (seededConverged), with fake gh and a bare origin, and a
 // written briefing on the converged round. Once the developer approves the
-// body, Callboard opens the PR and posts the briefing as a comment, without
-// its last section (the advisor's input for the body), behind the same
+// body, Callboard opens the PR and posts the briefing as a comment, whole
+// (one stored in the old structure without its input for the body), behind the same
 // private-name check as the body. A briefing written for the developer alone
 // (before briefings were posted), or a PR whose body was approved before,
 // gets no comment. A comment GitHub took though gh failed is found by its
@@ -13,8 +13,10 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { briefing } from './briefing-fixtures.ts';
 import { advance, basicInitiative, clockNow, fakeGh, rows, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
+/** A briefing stored in the old structure, before the PR body was the author's own: it posts without its input for the body. */
 const BRIEFING = [
   '## Why it exists', 'The developer asked for it.', '',
   '## The key insight', 'One idea.', '',
@@ -27,7 +29,7 @@ const BRIEFING = [
 ].join('\n');
 
 /** demo.1 converged at round 1 with its PR-body question open, a briefing written on that round, and fake gh. */
-async function briefed(e: Env, o: { audience?: 'pr' | null; text?: string } = {}): Promise<{ task: string; gh: FakeGh; qn: number; s: Seeded }> {
+async function briefed(e: Env, o: { audience?: 'pr' | null; text?: string; depth?: string } = {}): Promise<{ task: string; gh: FakeGh; qn: number; s: Seeded }> {
   const gh = fakeGh(e);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
@@ -35,9 +37,9 @@ async function briefed(e: Env, o: { audience?: 'pr' | null; text?: string } = {}
   const commit = e.git('rev-parse', 'feat/demo');
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
   db.prepare(`INSERT INTO briefings (task_id, round, commit_sha, client, status, text, created_at, written_at, depth, audience)
-    VALUES (?, 1, ?, 'acme', 'written', ?, '2026-12-01T09:00:00.000Z', '2026-12-01T09:30:00.000Z', 'normal', ?)
-    ON CONFLICT (task_id, round) DO UPDATE SET status = 'written', reason = NULL, text = excluded.text, written_at = excluded.written_at, depth = 'normal', audience = excluded.audience`)
-    .run(task, commit, o.text ?? BRIEFING, o.audience === undefined ? 'pr' : o.audience);
+    VALUES (?, 1, ?, 'acme', 'written', ?, '2026-12-01T09:00:00.000Z', '2026-12-01T09:30:00.000Z', ?, ?)
+    ON CONFLICT (task_id, round) DO UPDATE SET status = 'written', reason = NULL, text = excluded.text, written_at = excluded.written_at, depth = excluded.depth, audience = excluded.audience`)
+    .run(task, commit, o.text ?? BRIEFING, o.depth ?? 'normal', o.audience === undefined ? 'pr' : o.audience);
   db.close();
   await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length === 1);
   const qn = rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'")[0]!.id;
@@ -68,6 +70,20 @@ test('a PR Callboard opens carries the briefing as a comment, without the sectio
   assert.match(e.cb('briefing', 'show', task), new RegExp(`posted on PR #7: ${c!.url.replace(/[#/.]/g, '\\$&')}`));
   for (let i = 0; i < 2; i++) e.cb('tick');
   assert.equal(gh.comments(7).length, 1, 'posted once');
+});
+
+test('a briefing in the new structure, written at short depth, posts whole with its validation addendum; briefing show leaves the addendum out, and --full shows it', async (t) => {
+  const e = setup(t);
+  const { task, gh, qn } = await briefed(e, { text: briefing(), depth: 'short' });
+  const shown = e.cb('briefing', 'show', task);
+  assert.doesNotMatch(shown, /VALIDATION-NEW/);
+  assert.match(shown, /## Addendum: validation \(optional\)\nLeft out at short depth: `callboard briefing show demo\.1 --full` shows it, and the copy on the PR keeps it\./);
+  assert.match(e.cb('briefing', 'show', task, '--full'), /## Addendum: validation \(optional\)\nVALIDATION-NEW: tested at abc123\./);
+  await approve(e, qn);
+  await e.tickUntil('the briefing posted', () => gh.comments(7).length === 1);
+  const [c] = gh.comments(7);
+  assert.match(c!.body, /at short depth, and posted by Callboard\./);
+  assert.match(c!.body, /## TL;DR\nTLDR-NEW[\s\S]*## Action Items\n\*\*Review judgment calls\*\*[\s\S]*## Addendum: validation \(optional\)\nVALIDATION-NEW: tested at abc123\.\n$/);
 });
 
 test('a briefing that holds a name marked private is not posted, and the developer is told where, never what', async (t) => {
@@ -169,7 +185,7 @@ test("the terminal's PR-body question says that approving it posts the briefing 
   const e = setup(t);
   const { task } = await briefed(e);
   const shown = e.cb('attention');
-  assert.match(shown, new RegExp(`Approving it also posts the advisor's briefing, all but its input for the PR body, as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${task.replace('.', '\\.')}`));
+  assert.match(shown, new RegExp(`Approving it also posts the advisor's briefing as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${task.replace('.', '\\.')}`));
 });
 
 test('a briefing that stays here is not announced with the PR-body question', async (t) => {

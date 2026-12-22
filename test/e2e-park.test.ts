@@ -517,18 +517,16 @@ for (const sentFirst of [false, true]) {
       reviewer: [noteRule('reviewer')],
     });
     const briefingText = [
+      '## TL;DR', 'A failing operation in {task} gives up after three tries. [unverified]',
       '## Why it exists', 'The developer asked for {task}. [author]',
       '## The key insight', 'A retry budget per operation. [checked] draft.md:1',
-      '## What changed, as behavior', 'A failing operation gives up after three tries. [unverified]',
-      '## Judgment calls', 'Three tries, not five. [developer]',
-      '## Correctness assurance', 'The reviewer converged. [reviewer]',
-      '## Risks and what to watch', 'Operations that used to succeed on a fifth try.',
-      "## Questions the advisor couldn't settle", 'None.',
-      '## What collaborators need to know', 'Lead with the retry budget for {task}.',
+      '## If you run operations', 'A failing operation gives up after three tries. [unverified]',
+      '## Action Items', '**Review judgment calls**', '- Three tries, not five. [developer] Accept, or overrule.',
+      '## Addendum: validation (optional)', 'The reviewer converged. [reviewer]',
     ].join('\n');
     writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify([
       // It asks only once the test opens the gate, by when the task is parked.
-      { match: 'You are briefing the developer', do: [{ gate: 'ask' }, { cb: ['advisor', 'ask', '--task', '{task}', '--section', 'judgment', 'Why three tries?'] }] },
+      { match: 'You are briefing the developer', do: [{ gate: 'ask' }, { cb: ['advisor', 'ask', '--task', '{task}', '--section', 'actions', 'Why three tries?'] }] },
       { match: 'answered your question A', do: [
         { write: { file: '{draft}', text: briefingText } },
         { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },

@@ -406,25 +406,54 @@ that, it says whether the text was left in the input box. Each message is
 kept (`says`) and logged, so status's `Last` line shows who said what to
 whom. `callboard typing` stays, for a delegate that types by hand.
 
-**Stopped without a signal.** A launched session that goes idle after the
-last prompt it was given, when that prompt was Callboard's or a
-delegate's, and that has sent no signal (a submission, round, question,
-report, PR, or derivation) since the Callboard prompt that asked for one,
-may have asked something in its chat. After `stopped-after` minutes
-(default 2, `callboard config set stopped-after <minutes>`) attention lists
-it as `[stopped]`, with the command that prints its screen without
-attaching (`tmux capture-pane`) and the one to attach and answer. Asking
-for a signal: the author's and the worker's briefings, every handoff but
-`pr-merged`, the answer approving a PR body, and the `push` prompt of
-tasks from before Callboard pushed (which end with "stop"), and a relay; the
-reviewer's briefing asks only for "ready". Not listed while background
-work it waits on runs (a command, or a subagent or task inside its harness
-that still makes progress; see Idle, but waiting on background work), nor
-when the developer typed into it last or holds
-it, since the developer is there. The item is the developer's: no
-delegation covers it. It clears when a signal arrives, a new prompt
-arrives, or the developer types. The 30-minute idle-turn item stays for
-the other cases (`src/speakers.ts`).
+**Stopped without a signal.** Callboard checks a confirmed, running
+session for a signal it still owes (a submission, round, question, report,
+PR or derivation) only on its own turn or when no session holds the turn.
+The participant Callboard predicts will act next in the review exchange
+holds the turn. A resumed author can wait idle during the reviewer’s turn
+without triggering `[stopped]`. If the developer typed last or has a
+typing hold on the session, Callboard leaves it to the developer.
+A delegate’s typing hold alone doesn’t suppress `[stopped]`.
+
+To find the obligation, look back past a delegate’s prompts, messages
+between tasks and their outcomes. None asks for a signal or cancels an
+earlier obligation. Use the latest remaining Callboard prompt.
+
+- The author’s and worker’s launch briefings request a signal. The
+  reviewer’s asks only for “ready” in chat. A relay requests a signal.
+- Handoffs normally request a signal. `pr-merged` and the old `push`
+  prompt from before Callboard pushed tell the author to stop.
+- An ordinary answer requires no further signal if that participant
+  already sent a round, submission or report after asking. A later
+  question alone doesn’t count. Use the round’s written timestamp
+  when available. A stamp in the same second as the question is too early.
+- Comments on a PR body require another ask even after intervening
+  revisions. Approval tells the author to stop. Callboard publishes.
+
+If the session goes idle after its last prompt without signalling since
+the applicable Callboard prompt, Attention lists `[stopped]` after
+`stopped-after` minutes (default 2, `callboard config set stopped-after <minutes>`).
+Count from the later of the first idle event after the last prompt and
+the watcher’s last observation of live background work (`background_live_at`),
+which can differ from the process exit time. A progressing command,
+subagent or harness task suppresses the item even past `waiting-after`
+(default 120 minutes), when a long wait moves to the idle list. Other
+idle turns use `idle-after` (default 30 minutes). Work with no progress
+for longer than `idle-after` counts as stale and loses that protection.
+
+When a provider aborts a Codex turn without a notify, the watcher reads
+the main rollout’s `task_complete` error and records `turn-failed` as idle
+at the event timestamp. Detection can lag by roughly the 30-second read
+interval plus a watcher pass. The same eligibility and grace rules apply.
+
+Only the developer handles this item. It gives commands to read the
+screen without attaching (`tmux capture-pane`) and to attach and answer.
+A signal, new prompt or developer typing clears the item. Any new prompt
+restarts the grace period. A delegate’s `say` or a delivered message
+between tasks leaves the earlier obligation in place, but the clock waits
+for the first idle event after that prompt.
+
+(`src/speakers.ts`, `src/background.ts`, `src/agents.ts`, `src/engine.ts`)
 
 ## Restarts and uncertainty
 
@@ -1471,7 +1500,11 @@ carries what they would read instead:
 
   For a PR-body check, the file is `item-K<n>.md` beside the findings
   file `check-K<n>.md`. It includes the developer's edited body, the
-  author's draft, and the questions about the item so far.
+  author's draft, the Action Items of the briefing the developer saw
+  when they approved, and the questions about the item so far. That
+  briefing is the task's latest when the developer asked for the check,
+  and only if it was written by then; `advisor item pr-body:Q<n>` reads
+  the same while the check waits, and the briefing shown now otherwise.
 
   To check a delayed consult, the developer finds its `advisor-consult`
   handoff in `callboard handoff list`. Running `callboard handoff show H<n>`
@@ -1482,16 +1515,38 @@ carries what they would read instead:
   command, a successful read returns the item as it stands when the
   advisor runs the command after delivery. Callboard records no time for
   that read, so the developer knows only that it happened after `sent`.
-- **Which sections a briefing needs.** `briefing submit` checks the
-  briefing's `##` headings before it spools, against a code change's
-  sections or a docs task's, which it learns from the task in the
-  database. The briefing prompt, a fresh session's or a standby
-  session's taking the case, passes `--kind code` or `--kind docs`, and
-  in a lane the command checks against that kind. With the database
-  readable, a `--kind` that disagrees with the task is refused. Without
-  `--kind` and without the database, it refuses a briefing that is
-  complete for neither kind; one written for the wrong kind then still
-  reaches ingest, which refuses it for the developer.
+- **Which sections a briefing needs.** A code change's briefing and a
+  docs task's have the same sections, in this order: TL;DR, Why it
+  exists, The key insight, one "If you …" section per audience (the
+  task's declared readers, which case.md lists, or the readers the
+  change affects), Action Items (everything that may call for the
+  developer's action, grouped under kinds such as Review judgment calls
+  and Double-check risks, each item ending with a suggested action), and
+  Addendum: validation (optional). Only each section's help differs by
+  kind. `briefing submit` checks the `##` headings before it spools, and
+  ingest checks them again: any heading starting "If you" counts as the
+  audience section. The briefing prompt, a fresh session's or a standby
+  session's taking the case, still passes `--kind code` or `--kind docs`,
+  and with the database readable a `--kind` that disagrees with the task
+  is refused. `advisor ask --section` takes the new keys (`tldr`, `why`,
+  `insight`, `audience`, `actions`, `validation`).
+- **Briefings stored in the old structure.** A briefing written before
+  this structure (its sections were what changed, judgment calls,
+  correctness assurance, risks, open questions, and what collaborators
+  need to know; a docs task's had its own) is never refused once stored:
+  it still shows, its questions under old section keys still count by
+  section, and it still posts without "What collaborators need to know".
+  The digest quotes its behavior (or "says") section and its open
+  questions, where a new briefing's gives its TL;DR and Action Items.
+- **Short depth.** At `short` depth the advisor writes TL;DR and Action
+  Items in full and the rest in a few lines, and still writes the
+  addendum. The developer's copy (`briefing show`, the console's
+  briefing pane and PR-body dialog) replaces the addendum's body with a
+  line pointing at `briefing show <task> --full`; the comment on the PR
+  keeps it.
+- **The PR body is the author's.** The PR-body request quotes nothing
+  from the briefing: what collaborators need to know is the body's job,
+  and the author writes it from its own work.
 
 The memory needs nothing more. Advisors propose changes with `advisor
 propose`, a signal, and the workspace's memory-maker, which runs in the
@@ -3054,6 +3109,7 @@ the up and down arrows move to the pane below or above; `Enter` zooms in,
 `-`, Backspace, or Esc zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
+Uppercase `T` cycles through the themes.
 Esc closes one layer per press, the top one first: a text box, then a
 dialog, then the search, the command line, or help, then a zoom level; at
 the top level it does nothing. In attention, which has one level, Esc
@@ -3063,7 +3119,7 @@ Command mode (`:`): `:1` to `:7`, `:health`, `:streams` (`:ws`), `:attention`
 (`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:agents`
 (`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
-or the focused workstream), `:help`, and the developer actions below.
+or the focused workstream), `:theme`, `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
 INSERT, or COMMAND, the level, the focused pane, the layout in use (for
 example `grid 3×2` or `columns 3`), and counts of decisions,
@@ -3071,6 +3127,33 @@ items, idle turns, typed holds, and live sessions. It also shows available
 memory, swap, pressure, and Callboard's share, red when a launch would
 wait, and a warning with the command to start the watcher when the
 watcher has stopped.
+
+**Choosing a theme.** In Insert mode, keystrokes go into the session's
+text box. If the statusline shows INSERT, press Esc once to return to
+Normal mode. Esc leaves the text box without releasing the session.
+
+Type `:theme` and press Enter to see the current theme and all three
+names on the command line. With or without a theme name, Enter runs
+`:theme` and returns you to Normal mode, with the answer still showing.
+In Normal mode, uppercase `T` cycles from `dark` (the default) to
+`solarized-light`, then `solarized-dark`, then back to `dark`.
+
+Try `:theme solarized-light` and press Enter. Tab completes theme names.
+Press `T` for Solarized Dark and `T` again for `dark`. To return directly
+to `dark` from any theme, type `:theme dark` and press Enter.
+
+Both `:theme` with a name and `T` save your choice in this browser's
+`localStorage` under `callboard.theme`, separate from the layout settings
+in `callboard.view`. On reload, the console applies the saved theme
+before the first paint. If the saved value is missing or unrecognized,
+the console starts in `dark`. If the browser blocks storage, the console
+gives no warning and the change lasts only until you reload the page.
+
+The browser keeps a separate choice for each console address (scheme,
+host, and port). Another browser or machine, or a console on another
+port, uses its own saved theme or starts in `dark`. Another open tab
+of the same console keeps its current theme until you reload it. On
+reload, it shows the last theme saved in any tab at that address.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
 `:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`,
