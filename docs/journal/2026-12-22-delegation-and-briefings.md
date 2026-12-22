@@ -24,8 +24,15 @@ Attention guide shows how two kinds of action count as one briefing
 (`callboard@df89c64:src/core/digest.ts:99`). These are documentation
 changes only, checked against the pinned implementation and its tests.
 
+Reader trials exposed missing steps for retiring a note, reporting a
+blocked check and saving validation before close. The guide now separates
+the check’s writing deadline from posting. Posting selects a round by
+creation time and looks for written text on each pass
+(`callboard@df89c64:src/briefingpost.ts:49`, `callboard@df89c64:src/briefingpost.ts:122`).
+
 ## Appendix: Skills Invoked
 
 - technical-prose for the operator and advisor instructions
 - sharable-artifact for the design page
 - engineering-journal for this entry
+- review-exchange for the response to the editor’s findings

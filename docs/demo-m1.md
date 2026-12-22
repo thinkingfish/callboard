@@ -442,7 +442,7 @@ whose path the handoff gives. Choose `short` when little of the change is
 new to the developer. Keep TL;DR and Action Items in full. Condense the
 other sections to a few lines each. Use the handoff’s headings, with an
 “If you …” heading for each affected reader. Still write the validation
-addendum. “Optional” means the developer can [choose whether to read
+addendum and keep it terse. “Optional” means the developer can [choose whether to read
 the evidence](guide/advisor.md) (step 2).
 Choose a deeper level as more of the change needs explaining. Pass the
 chosen depth with `--depth`. Here demo-a.2 adds one retry example, and N4
