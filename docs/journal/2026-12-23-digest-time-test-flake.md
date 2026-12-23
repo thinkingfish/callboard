@@ -76,6 +76,12 @@ so those tests are unchanged. Leaving `[digest]` out of each assertion was
 the alternative; it would have to be repeated in every test, and remembered
 in each new one.
 
+Setting the preference makes the home's database, which a test home did not
+have before its first command. One test relied on that: the full check at
+1a4353f failed in `test/e2e-cleanup.test.ts`, which makes a stand-in
+`launches` table by hand ("table launches already exists"). It now replaces
+the table `setup` made.
+
 The new test in `test/cli-digest.test.ts` freezes its clock at the next
 17:59, closes a task, and advances five minutes. It advances ten seconds
 before the close because a digest's window leaves out the instant it starts:
