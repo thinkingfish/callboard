@@ -1,13 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-23
 updated: 2026-12-23
+prs: [160]
+beta_skills: [pr-guide]
 ---
 
 # Keep the daily digest out of tests that are not about it
 
-Callboard task `callboard.183`, branch `digest-time-test-flake`, single-PR
-lifecycle.
+Callboard task `callboard.183`. Single-PR lifecycle: the branch
+`digest-time-test-flake` merges it, as PR #160.
 
 ## Goal
 
@@ -89,7 +91,28 @@ with the clock frozen and no advance, the test passed before the fix.
 
 ## Outcome
 
-Open until the PR merges.
+Shipped in PR #160. No test home made with `setup(t)` gets a digest it did
+not ask for, whatever time the run starts at.
+
+- The new test failed before the fix with the unexpected `[digest]` item, and
+  passes after it.
+- `callboard check` passed at 678f13e: `npm run check` on a clean tree, in
+  13m 30s. The review converged on that commit in round 1, with no findings.
+- One quick check at 678f13e failed in `test/ticklock.test.ts`, which does not
+  use `setup(t)`; its rerun and the full check passed. That flake is idea
+  I154.
+
+## Deferred or Reopen Items
+
+- Whether the simulator can meet the same digest was not examined.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to publish only what helps the reviewer kept the
+  body to the cause, one consequence outside the diff's obvious reading (every
+  test home now has a database), and the validation with its gaps.
 
 ## Appendix: Skills Invoked
 
@@ -97,3 +120,4 @@ The author's first session was ended by a park; skills it invoked are not
 recorded here.
 
 - `engineering-journal` — this entry.
+- `pr-guide` (beta) — the PR body.
