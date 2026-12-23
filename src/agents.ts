@@ -57,7 +57,7 @@ import { writerWorkspace } from './writer.ts';
 import { codexSkillCall } from './core/docs.ts';
 import { laneDirName } from './core/lanes.ts';
 import { fmt, viewOf } from './gate.ts';
-import { type Tokens, UNKNOWN_MODEL, claudeTokens, codexTokens, noTokens, sumTokens, CLASSES } from './core/usage.ts';
+import { type Tokens, PRICE_PAGES, UNKNOWN_MODEL, claudeTokens, codexTokens, noTokens, sumTokens, CLASSES } from './core/usage.ts';
 
 // ---------------------------------------------------------------- reading a session's usage
 
@@ -393,12 +393,13 @@ const MODELS_SETTING = 'usage_models_filled';
 /** Once, after an upgrade: the models of every call kept so far, so one whose sessions have ended is checked for a price too. */
 function fillModels(db: DB): void {
   if (one(db, 'SELECT 1 FROM settings WHERE key = ?', MODELS_SETTING)) return;
+  const priced = Object.keys(PRICE_PAGES);
   tx(db, () => {
     const at = nowIso();
     run(db, `INSERT OR IGNORE INTO usage_models (client, model, profile, harness, seen_at)
       SELECT i.client, c.model, p.profile, p.harness, ? FROM usage_calls c JOIN launches l ON l.id = c.launch_id
         JOIN participants p ON p.id = l.participant_id JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
-      GROUP BY i.client, c.model`, at);
+      WHERE p.harness IN (${priced.map(() => '?').join(', ')}) GROUP BY i.client, c.model`, at, ...priced);
     run(db, 'INSERT INTO settings (key, value) VALUES (?, ?)', MODELS_SETTING, at);
   });
 }
@@ -520,7 +521,8 @@ export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile,
       const t = x.tokens;
       run(db, UPSERT_CALL, key, l.id, path, x.main ? 1 : 0, x.at ?? at, x.model, t.input, t.cacheRead, t.cacheWrite, t.cacheWrite1h, t.output, t.reasoning);
     }
-    for (const model of new Set(calls.map((x) => x.model))) {
+    // Only a harness whose provider publishes prices: a fake session must not take a model's one row from a real one.
+    for (const model of PRICE_PAGES[p.harness] ? new Set(calls.map((x) => x.model)) : []) {
       run(db, `INSERT OR IGNORE INTO usage_models (client, model, profile, harness, seen_at)
         SELECT i.client, ?, ?, ?, ? FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?`, model, p.profile, p.harness, at, p.task_id);
     }

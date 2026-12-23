@@ -712,6 +712,31 @@ test('a call that names no model, and the fake harness, raise no [price] item', 
   assert.deepEqual(priceItemsOf(w), []);
 });
 
+test('a fake session that reports a model first does not hide the real session on it: read as they run, or filled in after an upgrade', (t) => {
+  const w = world(t);
+  const fake = join(w.dir, 'fake');
+  participant(w, 'a.1.fake', 'a.1', 'fake', fake);
+  const real = join(w.dir, 'claude');
+  const next = (id: string) => reply(id, '2026-11-30T09:31:00.000Z', 'claude-next-9', { input_tokens: 10, output_tokens: 5 });
+  session(w, 41, 'a.1.fake', fake, 'claude', '2026-11-30T09:30:00.000Z', next('msg_fake'));
+  collectUsage(w.c);
+  assert.equal(all(w.db, "SELECT 1 FROM usage_calls WHERE model = 'claude-next-9'").length, 1, 'the fake session\'s call is counted');
+  session(w, 42, 'a.1.author', real, 'claude', '2026-11-30T09:40:00.000Z', next('msg_real'));
+  w.setNow('2026-11-30T12:30:00Z');
+  collectUsage(w.c);
+  const check = (what: string) => {
+    const items = priceItemsOf(w, 'acme').filter((i) => i.key === 'price:claude-next-9');
+    assert.equal(items.length, 1, what);
+    assert.ok(items[0]!.text.includes(`on profile ${real}. Anthropic publishes`), `${what}: ${items[0]!.text}`);
+  };
+  check('read as they run');
+  // As an earlier version left it: both calls kept, no models recorded.
+  run(w.db, 'DELETE FROM usage_models');
+  run(w.db, "DELETE FROM settings WHERE key = 'usage_models_filled'");
+  collectUsage(w.c);
+  check('filled in after an upgrade');
+});
+
 test('models whose calls were kept before Callboard recorded models raise their [price] item after the upgrade', (t) => {
   const w = world(t);
   // As an earlier version left it: a call kept, its session ended long ago and never read again.

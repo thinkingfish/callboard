@@ -1278,6 +1278,7 @@ CREATE INDEX IF NOT EXISTS usage_calls_launch ON usage_calls (launch_id);
 -- model however many calls, sessions, or profiles: what attention checks for
 -- a price on every pass, in place of usage_calls. profile is one the model
 -- was seen on, the first read, which need not be the first that used it.
+-- Only harnesses whose provider publishes prices are here (PRICE_PAGES).
 CREATE TABLE IF NOT EXISTS usage_models (
   client  TEXT NOT NULL,
   model   TEXT NOT NULL,

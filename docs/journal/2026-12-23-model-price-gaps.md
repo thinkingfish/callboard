@@ -113,7 +113,9 @@ model ID a price could be set for.
   model, and the item says the model was seen on it, not that it was the
   first to use it: sessions are not read in the order they ran (review
   round 1, finding 1). It records every model, priced or not, so the reader makes no price
-  decision, and a price the developer later unsets shows as a gap again.
+  decision, and a price the developer later unsets shows as a gap again. It
+  records only harnesses with a pricing page, so a fake session cannot take
+  a model's one row from a real one (review round 3, finding 1).
 - **Deciding.** `priceItems(db, client)` in `src/usage.ts`, called from
   `attention()`, lists the recorded models that `priceFor(prices(db), …)`
   does not match and that are not dismissed. The item is derived on each
