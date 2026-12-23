@@ -178,6 +178,15 @@ gpt-6.3-astra, `attention` listed no `[price]` item (`[]` where
 `price:gpt-6-astra-mini` was due), and the section, delegation, and command
 were not there.
 
+The checks for this change also failed twice, under load, on
+`test/cli-db-lock.test.ts`, which this change does not touch. The cause was
+the test's lock holder (`test/lock-holder.ts`): nothing referred to its
+database connection once it said "ready", so a garbage collection closed the
+connection and let the lock go. Forcing a collection in a scratch copy
+released the lock every time the connection was unreferenced and never when
+it was referenced. The holder now keeps a reference. Eight copies of the file
+at a time failed 2 of 24 runs before the fix and 0 of 48 after.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
