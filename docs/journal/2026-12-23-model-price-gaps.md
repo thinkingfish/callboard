@@ -79,7 +79,7 @@ on 2026-12-23 from <https://developers.openai.com/api/docs/pricing> and
 - A line that names no model is recorded as `unknown` (`src/agents.ts:170`
   and `:249`).
 
-## Design and Implementation (plan, for review)
+## Design and Implementation
 
 ### 1. The attention item: `[price]`, under "Something looks wrong"
 
@@ -91,10 +91,11 @@ set, as `[profile]` is. Its key is `price:<model>`. For example:
 ```
 - [price] Model prices · -
    gpt-6.4-astra has no price, so callboard usage shows its tokens with no
-   cost. Workspace acme first used it on profile /home/me/.codex-acme. OpenAI
-   publishes its prices at https://developers.openai.com/api/docs/pricing.
+   cost. It was seen in workspace acme on profile ~/.codex-acme. OpenAI
+   publishes its prices at https://developers.openai.com/api/docs/pricing
    → callboard config set price gpt-6.4-astra input=… output=… (dollars per
-   million tokens; also cache-read=…, cache-write=…, reasoning=…); or leave
+   million tokens; also cache-read=…, cache-write=…, cache-write-1h=…,
+   reasoning=…); or leave
    it with no price: callboard price dismiss gpt-6.4-astra
 ```
 
@@ -107,9 +108,11 @@ model ID a price could be set for.
 
 - **Recording.** `readOne` adds each batch's distinct models to a new table
   in the transaction that keeps the calls:
-  `usage_models (client, model, profile, harness, first_at, PRIMARY KEY (client, model))`,
-  with `INSERT OR IGNORE`. The row keeps the first profile that used the
-  model. It records every model, priced or not, so the reader makes no price
+  `usage_models (client, model, profile, harness, seen_at, PRIMARY KEY (client, model))`,
+  with `INSERT OR IGNORE`. The row keeps the first profile read for the
+  model, and the item says the model was seen on it, not that it was the
+  first to use it: sessions are not read in the order they ran (review
+  round 1, finding 1). It records every model, priced or not, so the reader makes no price
   decision, and a price the developer later unsets shows as a gap again.
 - **Deciding.** `priceItems(db, client)` in `src/usage.ts`, called from
   `attention()`, lists the recorded models that `priceFor(prices(db), …)`
@@ -129,7 +132,7 @@ model ID a price could be set for.
 - In a workspace's view, only its own rows count, so it sees neither the
   models nor the profiles of another workspace.
 - In the developer's unscoped view, which pushes also read, the rows of
-  one model become one item naming each workspace with its first profile.
+  one model become one item naming each workspace with its profile.
   The key is the same, so a second workspace pushes nothing new.
 - Model IDs are compared as recorded: two dated IDs of one unpriced model
   are two items until a price for the undated ID covers both.
@@ -161,14 +164,19 @@ table's date today; the tests in `test/usage.test.ts` do.
 - `test/usage.test.ts`: criteria 1 to 7, with transcripts read by
   `collectUsage`.
 - `test/attention-sections.test.ts`: `[price]` is placed.
-- A CLI file: `price dismiss`, its refusals, and `config set price`
+- `test/cli-price.test.ts`: `price dismiss`, its refusals, and `config set price`
   clearing the item in `callboard attention`.
 
 The schema change needs the full check.
 
 ## Outcome
 
-Open: the plan awaits review.
+Open: implemented, awaiting review. Review round 1 accepted the plan but for
+the word "first" about the profile, now "seen". Before the change, the new
+tests failed for the missing behavior: `priceFor` gave no entry for
+gpt-6.3-astra, `attention` listed no `[price]` item (`[]` where
+`price:gpt-6-astra-mini` was due), and the section, delegation, and command
+were not there.
 
 ## Appendix: Skills Invoked
 

@@ -57,7 +57,7 @@ import { writerWorkspace } from './writer.ts';
 import { codexSkillCall } from './core/docs.ts';
 import { laneDirName } from './core/lanes.ts';
 import { fmt, viewOf } from './gate.ts';
-import { type Tokens, claudeTokens, codexTokens, noTokens, sumTokens, CLASSES } from './core/usage.ts';
+import { type Tokens, UNKNOWN_MODEL, claudeTokens, codexTokens, noTokens, sumTokens, CLASSES } from './core/usage.ts';
 
 // ---------------------------------------------------------------- reading a session's usage
 
@@ -167,7 +167,7 @@ export function claudeLine(u: Usage, line: string, onCall?: OnCall, main = true)
     // A sidechain line in a session's own transcript (Claude Code before subagents had files of their own) is a subagent's.
     const own = main && d['isSidechain'] !== true;
     const t = claudeTokens(us, own);
-    if (sumTokens(t) > 0) onCall({ id: id && `claude:${id}`, at, model: model ?? 'unknown', tokens: t, main: own });
+    if (sumTokens(t) > 0) onCall({ id: id && `claude:${id}`, at, model: model ?? UNKNOWN_MODEL, tokens: t, main: own });
   }
   // A subagent's messages use tokens, but not the session's context.
   if (d['isSidechain'] === true) return;
@@ -246,7 +246,7 @@ export function codexLine(u: Usage, line: string, onCall?: OnCall): void {
       // Each count with new tokens is one call, named by its place in the rollout: the same on every read, and
       // distinct after a reset, however the totals repeat. A repeated count (a rate-limit update) adds nothing.
       u.counts = (u.counts ?? 0) + 1;
-      onCall?.({ id: `codex:${u.counts}`, at, model: u.model ?? 'unknown', tokens: t, main: true });
+      onCall?.({ id: `codex:${u.counts}`, at, model: u.model ?? UNKNOWN_MODEL, tokens: t, main: true });
     }
     u.prevTokens = classes;
     const last = info['last_token_usage'] as Record<string, unknown> | undefined;
@@ -387,6 +387,22 @@ const BACKFILL_PER_PASS = 5;
 /** Per version: after an upgrade that reads more, every older launch is read once again. */
 const BACKFILL_SETTING = `usage_backfill_launch_v${USAGE_VERSION}`;
 
+/** Set once usage_models holds the models of the calls kept before it existed. */
+const MODELS_SETTING = 'usage_models_filled';
+
+/** Once, after an upgrade: the models of every call kept so far, so one whose sessions have ended is checked for a price too. */
+function fillModels(db: DB): void {
+  if (one(db, 'SELECT 1 FROM settings WHERE key = ?', MODELS_SETTING)) return;
+  tx(db, () => {
+    const at = nowIso();
+    run(db, `INSERT OR IGNORE INTO usage_models (client, model, profile, harness, seen_at)
+      SELECT i.client, c.model, p.profile, p.harness, ? FROM usage_calls c JOIN launches l ON l.id = c.launch_id
+        JOIN participants p ON p.id = l.participant_id JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
+      GROUP BY i.client, c.model`, at);
+    run(db, 'INSERT INTO settings (key, value) VALUES (?, ?)', MODELS_SETTING, at);
+  });
+}
+
 /**
  * The watcher's step: reads what was appended to each recent launch's files
  * since the last read, at most every USAGE_EVERY_MS for a file, and keeps the
@@ -396,6 +412,7 @@ const BACKFILL_SETTING = `usage_backfill_launch_v${USAGE_VERSION}`;
  * before Callboard kept them.
  */
 export function collectUsage(c: Ctx): void {
+  fillModels(c.db);
   const since = new Date(nowMs() - KEEP_MS).toISOString();
   const launches = all<LaunchRow>(c.db,
     `SELECT l.* FROM launches l JOIN participants p ON p.id = l.participant_id
@@ -502,6 +519,10 @@ export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile,
       const key = x.id ? (p.harness === 'codex' ? `${x.id}@${path}` : x.id) : `line:${path}@${x.at ?? ''}`;
       const t = x.tokens;
       run(db, UPSERT_CALL, key, l.id, path, x.main ? 1 : 0, x.at ?? at, x.model, t.input, t.cacheRead, t.cacheWrite, t.cacheWrite1h, t.output, t.reasoning);
+    }
+    for (const model of new Set(calls.map((x) => x.model))) {
+      run(db, `INSERT OR IGNORE INTO usage_models (client, model, profile, harness, seen_at)
+        SELECT i.client, ?, ?, ?, ? FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?`, model, p.profile, p.harness, at, p.task_id);
     }
     for (const x of skills) recordObservedSkill(db, p.id, l.id, x.skill, x.source, x.at ?? at);
     // Once per turn: a file read again from the start finds the same ones.

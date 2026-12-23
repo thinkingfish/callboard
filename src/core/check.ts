@@ -236,7 +236,7 @@ export function confirmPr(number: number, head: string, baseRef: string): string
 }
 
 /** A word as a shell reads it: what githubRefPath leaves unencoded may still hold a quote, a parenthesis, or a *. */
-function shq(s: string): string {
+export function shq(s: string): string {
   return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
 }
 

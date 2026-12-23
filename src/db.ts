@@ -1274,6 +1274,26 @@ CREATE TABLE IF NOT EXISTS usage_calls (
 CREATE INDEX IF NOT EXISTS usage_calls_at ON usage_calls (at);
 CREATE INDEX IF NOT EXISTS usage_calls_launch ON usage_calls (launch_id);
 
+-- The models each workspace's sessions used, one row per workspace and
+-- model however many calls, sessions, or profiles: what attention checks for
+-- a price on every pass, in place of usage_calls. profile is one the model
+-- was seen on, the first read, which need not be the first that used it.
+CREATE TABLE IF NOT EXISTS usage_models (
+  client  TEXT NOT NULL,
+  model   TEXT NOT NULL,
+  profile TEXT NOT NULL,
+  harness TEXT NOT NULL,
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY (client, model)
+);
+
+-- Models the developer said to leave with no price (callboard price
+-- dismiss), in every workspace, as a price covers every workspace.
+CREATE TABLE IF NOT EXISTS price_dismissals (
+  model TEXT PRIMARY KEY,
+  at    TEXT NOT NULL
+);
+
 -- A Claude Code subagent's transcript, read beside its session's: what
 -- agent-*.meta.json names it (its type, and the description its session
 -- gave it).

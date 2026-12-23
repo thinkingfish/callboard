@@ -42,7 +42,7 @@ import { bridgeVersion, readThread, readThreadCounts } from './core/thread.ts';
 import { startConsole } from './console.ts';
 import { AGENT_SORTS, AGENT_STATES, type AgentSort, agentsText, statuslineCommand } from './agents.ts';
 import {
-  type UsageQuery, EXPORT_CALL_COLUMNS, EXPORT_TURN_COLUMNS, missingReport, missingText, prices, priceText, pricesText, queryError, setPrice, toCsv,
+  type UsageQuery, EXPORT_CALL_COLUMNS, EXPORT_TURN_COLUMNS, dismissPrice, missingReport, missingText, prices, priceText, pricesText, queryError, setPrice, toCsv,
   unsetPrice, usageExport, usageReport, usageText,
 } from './usage.ts';
 import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, dimensionName, MEASURES, PERIODS, parsePrice, parseWhen, parseWhere, priceFor } from './core/usage.ts';
@@ -205,6 +205,8 @@ Setup
                                         million tokens; it replaces the model's whole entry (a class left
                                         out has no price). <model> also covers IDs that add a -suffix
   config unset price <model>            back to the published list price, or none
+  price dismiss <model>                 leave a model with no price: its [price] item clears and does not come back,
+                                        in any workspace
   config show
 
 Sessions
@@ -1148,6 +1150,7 @@ export const LANES: Record<string, LaneEntry> = {
   // scoped reads open the database to write, so it checks itself that --task is the session's own.
   'private-check': { lane: 'read', scope: 'none' },
   'private-name': DEV,
+  price: DEV,
   // Reads a repository's docs/journal/, never Callboard's database, so it shows no workspace's data.
   journal: { lane: 'read', scope: 'none' },
   // An agent reads its own workspace's ideas and proposes one from its own task; the rest is the developer's.
@@ -4245,6 +4248,13 @@ export function main(argv: string[], given: CliIo = {}): void {
       }
       logEvent(db, 'private-name-dismissed', `the developer said the private name found in ${plural(r.changes, 'checked commit')} may be published`, { task: t.id });
       say(`${t.id}: the private name may be published. If its review has converged, the author's next step goes out on the next pass.`);
+      return;
+    }
+    case 'price': {
+      const model = rest[1];
+      if (rest[0] !== 'dismiss' || !model || rest.length > 2) die('usage: price dismiss <model>');
+      if (!dismissPrice(db, model)) die(`${model} has no [price] item: callboard attention lists the models with no price`);
+      say(`${model} stays with no price: callboard usage shows its tokens with no cost, and attention does not list it again. To price it later: callboard config set price`);
       return;
     }
     case 'signal': {

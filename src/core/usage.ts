@@ -85,23 +85,42 @@ export interface PriceEntry {
 }
 
 /** When the built-in prices were read from the providers' published list prices. */
-export const PRICES_AS_OF = '2026-11-30';
+export const PRICES_AS_OF = '2026-12-23';
 
 /**
  * Published list prices, per million tokens, for the models Callboard's
  * sessions use, as of PRICES_AS_OF. Standard tier and the shortest context
  * tier: Claude Haiku 5.5 bills prompts over 100k tokens at $0.50 / $2.50,
- * which this does not model. Codex's reasoning is billed as output.
- * `callboard config set price` overrides any of them.
+ * and OpenAI bills a request over 272K input tokens at higher rates, which
+ * this does not model. OpenAI's cache write is its 30-minute one; it also
+ * lists a 12-hour write at twice that, which this does not model either.
+ * Its page does not say how reasoning tokens are billed: they are assumed
+ * to bill as output. `callboard config set price` overrides any of them. A
+ * model with no entry never takes a related model's price: the developer is
+ * told it has none (priceItems in src/usage.ts).
  */
 export const DEFAULT_PRICES: Record<string, Price> = {
   'claude-fable-5-2': { input: 8, cacheRead: 0.2, cacheWrite: 10, cacheWrite1h: 16, output: 40 },
   'claude-fable-5-1': { input: 10, cacheRead: 0.25, cacheWrite: 12.5, cacheWrite1h: 20, output: 50 },
+  'claude-opus-5-6': { input: 4, cacheRead: 0.2, cacheWrite: 5, cacheWrite1h: 8, output: 20 },
   'claude-opus-5-5': { input: 4, cacheRead: 0.2, cacheWrite: 5, cacheWrite1h: 8, output: 20 },
+  'claude-sonnet-5-6': { input: 2, cacheRead: 0.1, cacheWrite: 2.5, cacheWrite1h: 4, output: 10 },
   'claude-sonnet-5-5': { input: 2, cacheRead: 0.1, cacheWrite: 2.5, cacheWrite1h: 4, output: 10 },
   'claude-haiku-5-5': { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, cacheWrite1h: 0.2, output: 0.5 },
+  'gpt-6.3-astra': { input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40, reasoning: 40 },
+  'gpt-6.2-astra': { input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40, reasoning: 40 },
+  'gpt-6.2-sol': { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10, reasoning: 10 },
   'gpt-6-astra': { input: 10, cacheRead: 1, cacheWrite: 12.5, output: 50, reasoning: 50 },
 };
+
+/** Where each harness's provider publishes its prices. A harness not here has no published prices, and its models are never flagged. */
+export const PRICE_PAGES: Record<string, { provider: string; url: string }> = {
+  claude: { provider: 'Anthropic', url: 'https://platform.claude.com/docs/en/about-claude/pricing' },
+  codex: { provider: 'OpenAI', url: 'https://developers.openai.com/api/docs/pricing' },
+};
+
+/** The model of a call whose line names none. */
+export const UNKNOWN_MODEL = 'unknown';
 
 /** The flag names `config set price` takes, by class. */
 export const PRICE_FLAGS: Record<string, TokenClass> = {

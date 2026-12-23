@@ -177,6 +177,6 @@ test('a merged PR\'s item is the converged delegate\'s, a docs task\'s too', (t)
   const unread = [merged()];
   markDelegated(db, unread);
   assert.equal(unread[0]!.delegated?.agent, 'claude-lead');
-  for (const argv of [['private-name', 'dismiss', 'demo.1'], ['pr', 'seen', 'demo.1']]) assert.ok(neverDelegated(argv), argv.join(' '));
+  for (const argv of [['private-name', 'dismiss', 'demo.1'], ['pr', 'seen', 'demo.1'], ['price', 'dismiss', 'gpt-x']]) assert.ok(neverDelegated(argv), argv.join(' '));
   assert.equal(neverDelegated(['pr', '--task', 'demo.1']), null, 'the author\'s pr signal is not a developer action');
 });

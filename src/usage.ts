@@ -10,15 +10,16 @@
 import { resolve } from 'node:path';
 import { type DB, getSetting, logEvent, setSetting } from './db.ts';
 import { nowIso } from './clock.ts';
-import { all, one, q, type TaskRow } from './store.ts';
+import { all, one, q, run, type TaskRow } from './store.ts';
 import { labelOf } from './docs.ts';
 import { profileName, tokens } from './agents.ts';
 import {
   type Call, type Cell, type Dimension, type Measure, type Period, type PhaseMark, type PivotRow, type Price, type PriceEntry, type Turn, type TurnEnd,
-  type TurnSpan, type TurnStart, type Where, CALL_ONLY, CLASSES, CLASS_KEY, CLASS_LABEL, NONE, OTHER, PRICES_AS_OF,
+  type TurnSpan, type TurnStart, type Where, CALL_ONLY, CLASSES, CLASS_KEY, CLASS_LABEL, NONE, OTHER, PRICES_AS_OF, PRICE_PAGES, UNKNOWN_MODEL,
   classShares, costOf, measureOf, missingTurns, noTokens, pct, periodOf, phaseAt, phaseTimeline, pivot, priceFor, priceTable, spanAt, specError, sumTokens,
   turnSpans, usd,
 } from './core/usage.ts';
+import { shq } from './core/check.ts';
 
 const PRICES_SETTING = 'usage_prices';
 
@@ -50,6 +51,51 @@ export function unsetPrice(db: DB, model: string): boolean {
   delete all[model];
   setSetting(db, PRICES_SETTING, JSON.stringify(all));
   logEvent(db, 'price-unset', `price for ${model} unset`);
+  return true;
+}
+
+interface ModelRow {
+  client: string;
+  model: string;
+  profile: string;
+  harness: string;
+  seen_at: string;
+}
+
+/** The models sessions used (a workspace's, or every one's) that no price covers and the developer has not dismissed, by model. */
+function unpricedModels(db: DB, client?: string): Map<string, ModelRow[]> {
+  const table = prices(db);
+  const out = new Map<string, ModelRow[]>();
+  for (const r of all<ModelRow>(db, `SELECT * FROM usage_models WHERE model NOT IN (SELECT model FROM price_dismissals) ${client ? 'AND client = ?' : ''} ORDER BY seen_at, client, model`, ...(client ? [client] : []))) {
+    if (r.model === UNKNOWN_MODEL || !PRICE_PAGES[r.harness] || priceFor(table, r.model)) continue;
+    out.set(r.model, [...(out.get(r.model) ?? []), r]);
+  }
+  return out;
+}
+
+/**
+ * The [price] items: one per model that sessions used and no price covers.
+ * Derived on each read, so a price, the developer's or a later built-in
+ * one, clears it. The key names the model alone, so a second workspace on
+ * it raises nothing new in the unscoped view, which pushes read.
+ */
+export function priceItems(db: DB, client?: string): { key: string; kind: string; initiative: string; task: string; at: string; text: string; action: string }[] {
+  return [...unpricedModels(db, client)].map(([model, rows]) => {
+    const page = PRICE_PAGES[rows[0]!.harness]!;
+    const seen = rows.map((r) => `in workspace ${r.client} on profile ${profileName(r.profile)}`).join(', and ');
+    return {
+      key: `price:${model}`, kind: 'price', initiative: 'Model prices', task: '-', at: rows[0]!.seen_at,
+      text: `${model} has no price, so callboard usage shows its tokens with no cost. It was seen ${seen}. ${page.provider} publishes its prices at ${page.url}`,
+      action: `callboard config set price ${shq(model)} input=… output=… (dollars per million tokens; also cache-read=…, cache-write=…, cache-write-1h=…, reasoning=…); or leave it with no price: callboard price dismiss ${shq(model)}`,
+    };
+  });
+}
+
+/** price dismiss <model>: its [price] item never comes back. False when it has none. */
+export function dismissPrice(db: DB, model: string): boolean {
+  if (!unpricedModels(db).has(model)) return false;
+  run(db, 'INSERT INTO price_dismissals (model, at) VALUES (?, ?)', model, nowIso());
+  logEvent(db, 'price-dismissed', `the developer left ${model} with no price`);
   return true;
 }
 
