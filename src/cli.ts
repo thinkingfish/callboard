@@ -62,7 +62,7 @@ import { addTracked, decideDocs, docsShow, isDocsTask, lastChecked, recordRead, 
 import { parseTrack, skillOfTool } from './core/docs.ts';
 import {
   DELEGATION_KINDS, KIND_HELP, STALE_SETTING, type Acting, addDelegation, addNote, byWhom, parseUntil, UNTIL_USAGE, checkDelegated, claimTyping, delegationsText,
-  isDelegationKind, logDelegated, releaseOwn, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, type DelegationKind,
+  isDelegationKind, logDelegated, releaseOwn, removeDelegation, scopeOf as delegationScope, staleAfterMinutes, takeBack, taskScope, type DelegationKind,
 } from './delegate.ts';
 import {
   type Self, QUESTION_FILES, addStanding, addWorknote, changeStanding, changeWorknote, delegateWorkspace, delegateWorkspaces, doneWorknote, endStanding,
@@ -521,7 +521,8 @@ Preferences (the developer's settings; agents never set them)
                                         keys: ${PREF_KEYS.map((k) => k.key).join(', ')}
 
 Views
-  status [--all] [--workspace W]        every initiative and participant
+  status [<task>] [--all] [--workspace W]
+                                        every initiative and participant; with a task, open or closed, that task alone
   agents [--workspace W] [--all] [--task T] [--state S] [--profile P] [--sort task|state|profile|context|age]
                                         each session Callboard launched: harness, model, effort, profile,
                                         state, tokens in context, age, and memory; and each profile's quota
@@ -547,7 +548,8 @@ Views
                                         how consistently skills are invoked: of the turns in each group,
                                         the share that invoked the skill (skill in the rows or columns, or
                                         one skill=NAME in --where). --list-missing SKILL lists the turns in
-                                        the slice that did not invoke it: task, role, phase, round, when
+                                        the slice that did not invoke it: task, role, phase, round, when;
+                                        --where, --since, and --until choose the slice, not --rows or --cols
   usage export --csv|--json [--turns] [--where D=V…] [--since WHEN] [--until WHEN] [--workspace W]
                                         the rows under the pivot: one per call and token class, with every
                                         attribute and its estimated cost; --turns, one per turn with the
@@ -613,10 +615,14 @@ Resources
   cleanup temp <path>                   remove a temp directory listed under [cleanup]
   cleanup tests                         remove test temp directories untouched for an hour, and their
                                         tmux sessions
-  gc [--dry-run] [--workspace W]        delete the logs (transcripts, rollouts) of the sessions Callboard
+  gc [--dry-run] [--workspace W] [--as <agent>]
+                                        delete the logs (transcripts, rollouts) of the sessions Callboard
                                         launched for tasks closed sessions.keep-days ago (default 30; off
                                         keeps them), once their usage is read; --dry-run lists them and the
-                                        space they free. The watcher does this once a day
+                                        space they free. Every workspace's, unless you name one: callboard
+                                        gc --dry-run --workspace W. A delegate only lists: gc --dry-run
+                                        --as <agent> covers the workspaces where it holds a delegation, and a
+                                        launched session's its own. The watcher does this once a day
   thresholds are preferences:           resources.min-available (default 4GiB), resources.max-sessions
                                         (per workspace; default none), resources.max-pressure (default 20%),
                                         resources.reserve (--workspace only: memory other workspaces leave free),
@@ -667,6 +673,26 @@ function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: str
   } catch (e) {
     die((e as Error).message);
   }
+}
+
+/** An argument a view does not use, refused with what does what was asked: never dropped, which would show something else than was asked for. */
+function unusedArg(view: string, arg: string, instead: string): never {
+  die(`${view} takes no ${arg}. ${instead}`);
+}
+
+/** The arguments of a read-only view. It refuses, naming what to run instead, a flag it does not have and any word past the first `words`. */
+function viewArgs<const O extends NonNullable<ParseArgsConfig['options']>>(view: string, argv: string[], options: O, instead: string, words = 0) {
+  let a;
+  try {
+    a = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+  } catch (e) {
+    const flag = (e as NodeJS.ErrnoException).code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ? /'(-[^']*)'/.exec((e as Error).message)?.[1] : undefined;
+    if (flag) unusedArg(view, flag, instead);
+    die((e as Error).message);
+  }
+  const extra = a.positionals[words];
+  if (extra !== undefined) unusedArg(view, `"${extra}"`, instead);
+  return a;
 }
 
 function roleOpt(r: string | undefined): TemplateRole[] | undefined {
@@ -1060,6 +1086,7 @@ export interface LaneSpec {
   scope?: 'none' | Scope;
 }
 
+/** A command's lane, or one per subcommand. A key that starts with -- is a flag, which counts wherever it stands. */
 type LaneEntry = LaneSpec | { subs: Record<string, LaneSpec>; other: LaneSpec };
 
 const READ: LaneSpec = { lane: 'read' };
@@ -1100,7 +1127,8 @@ export const LANES: Record<string, LaneEntry> = {
   // The test queue is every workspace's runs: a session sees its own workspace's, and the rest as counts. Moving a run first is the developer's, or a tests delegate's.
   tests: { subs: { first: DEV }, other: READ },
   cleanup: DEV,
-  gc: DEV,
+  // Listing the logs due is a view, scoped to the session's workspace; deleting them is the developer's.
+  gc: { subs: { '--dry-run': { lane: 'read', scope: gcScope } }, other: DEV },
   launch: DEV,
   assign: DEV,
   release: DEV,
@@ -1117,7 +1145,7 @@ export const LANES: Record<string, LaneEntry> = {
   'handoff-note': SIGNAL,
   handoff: DEV,
   signal: DEV,
-  status: READ,
+  status: { lane: 'read', scope: statusScope },
   agents: READ,
   usage: READ,
   console: DEV,
@@ -1228,13 +1256,18 @@ export function laneOf(argv: string[]): { spec: LaneSpec; words: number } | unde
   if (!e) return undefined;
   if (!('subs' in e)) return { spec: e, words: 1 };
   const sub = argv[1];
-  return sub !== undefined && Object.hasOwn(e.subs, sub) ? { spec: e.subs[sub]!, words: 2 } : { spec: e.other, words: 1 };
+  if (sub !== undefined && Object.hasOwn(e.subs, sub)) return { spec: e.subs[sub]!, words: 2 };
+  const end = argv.indexOf('--');
+  const flag = argv.slice(1, end < 0 ? undefined : end).find((t) => t.startsWith('--') && Object.hasOwn(e.subs, t));
+  return { spec: flag ? e.subs[flag]! : e.other, words: 1 };
 }
 
 /** The command as a refusal names it: the command, and its subcommand when the next word is one. */
 function commandWords(argv: string[]): string {
   return argv.slice(0, /^[a-z][a-z-]*$/.test(argv[1] ?? '') ? 2 : 1).join(' ');
 }
+
+const USAGE_INSTEAD = 'One task: callboard usage --where task=T. One workspace: callboard usage --workspace W. Every flag: callboard help';
 
 /** Every value given for --name, as --name V or --name=V, up to a bare --. */
 function flagValues(tokens: string[], name: string): string[] {
@@ -1275,6 +1308,8 @@ export function resolveCaller(db?: DB): Caller {
   return { ...who, task: row.task_id, initiative: row.initiative_id, client: row.client };
 }
 
+const STATUS_OPTIONS = { all: { type: 'boolean' }, workspace: { type: 'string' } } as const;
+
 /** The default scope: the agent's own workspace, and never another's. */
 const workspaceScope: Scope = (args, who) => {
   const named = flagValues(args, 'workspace');
@@ -1283,6 +1318,25 @@ const workspaceScope: Scope = (args, who) => {
   }
   return named.length ? args : ['--workspace', who.client, ...args];
 };
+
+/** status: the agent's workspace, and a task only when it is that workspace's; another's is refused just as one that does not exist. */
+function statusScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+  const scoped = workspaceScope(args, who, db);
+  if ('refuse' in scoped) return scoped;
+  const tasks = parseArgs({ args, options: STATUS_OPTIONS, allowPositionals: true, strict: false }).positionals;
+  if (tasks.some((t) => taskScope(db, t)?.client !== who.client)) {
+    return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard status ${who.task}` };
+  }
+  return scoped;
+}
+
+/** gc --dry-run: the agent's workspace. --as adds nothing for a session, whose name Callboard knows, so it may name only that. */
+function gcScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+  const { rest, as } = withoutAs(args);
+  const me = q.participant(db, who.participant)?.agent_name;
+  if (as.some((a) => a !== me)) return { refuse: `this session acts only as ${me}, its own agent name` };
+  return workspaceScope(rest, who, db);
+}
 
 /** pref show: the agent's workspace, initiative, or task; never another workspace's, and no repository layer. */
 function prefShowScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
@@ -2003,8 +2057,9 @@ function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
       return;
     }
     case 'list': {
-      const a = args(more, { workspace: { type: 'string' }, status: { type: 'string' }, all: { type: 'boolean' }, label: { type: 'string' } });
-      if (a.positionals.length) die('usage: idea list [--workspace W] [--status S[,S...]] [--label L] [--all]');
+      const a = viewArgs('idea list', more, { workspace: { type: 'string' }, status: { type: 'string' }, all: { type: 'boolean' }, label: { type: 'string' } },
+        'One idea: callboard idea show I<n>. Some of them: callboard idea list [--workspace W] [--status S[,S...]] [--label L] [--all]');
+      if (a.values.all && a.values.status !== undefined) die('idea list --status lists the ideas of the statuses you name, done and dropped ones too: leave out --all');
       let status: IdeaStatus[] | undefined;
       if (a.values.status !== undefined) {
         const ss = a.values.status.split(',').map((x) => x.trim()).filter(Boolean);
@@ -2012,7 +2067,7 @@ function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
         if (bad.length || !ss.length) die(`--status is one or more of ${IDEA_STATUSES.join(', ')}, not ${bad.join(', ') || '(none)'}`);
         status = ss as IdeaStatus[];
       }
-      const f = { client: a.values.workspace, status, all: !!a.values.all && !status, label: a.values.label };
+      const f = { client: a.values.workspace, status, all: !!a.values.all, label: a.values.label };
       say(ideaListText(ideaViews(db, f), f));
       return;
     }
@@ -2273,7 +2328,7 @@ function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void
       return;
     }
     case 'list': {
-      const a = args(rest.slice(1), { workspace: { type: 'string' } });
+      const a = viewArgs('schedule list', rest.slice(1), { workspace: { type: 'string' } }, 'One schedule: callboard schedule show <name>. One workspace\'s: callboard schedule list --workspace W');
       say(scheduleListText(db, workspaceOpt(a.values)));
       return;
     }
@@ -3678,10 +3733,21 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'gc': {
-      const a = args(rest, { 'dry-run': { type: 'boolean' }, workspace: { type: 'string' } });
-      if (a.positionals.length) die('usage: gc [--dry-run] [--workspace W]');
-      const client = a.values.workspace ?? null;
-      if (client !== null && !q.client(db, client)) die(`no workspace named ${client}`);
+      const a = viewArgs('gc', rest, { 'dry-run': { type: 'boolean' }, workspace: { type: 'string' }, as: { type: 'string', multiple: true } },
+        'It covers whole workspaces: callboard gc --dry-run --workspace W lists one\'s logs. What it deleted of one task: callboard log <task>');
+      const named = a.values.workspace;
+      let client: string | string[] | null = named ?? null;
+      // From a terminal, a delegate is known only by --as, which the gate lets through with --dry-run alone. A session's --as ends at the gate.
+      const as = a.values.as;
+      if (as) {
+        if (as.length > 1 || !as[0]) die('--as names one agent');
+        const held = delegateWorkspaces(db, as[0]);
+        if (!held.length) die(`gc: ${as[0]} holds no delegation in any workspace, so there is nothing for it to list`);
+        // In the same words whether or not the workspace exists.
+        if (named !== undefined && !held.includes(named)) die(`gc: ${as[0]} holds no delegation in a workspace named ${named}`);
+        client = named ?? held;
+      }
+      if (named !== undefined && !q.client(db, named)) die(`no workspace named ${named}`);
       // A sweep reads usage and deletes files a pass would read: never beside one.
       const lock = tickLock(db, 'callboard gc', say);
       if ('heldBy' in lock) die(`nothing swept. ${notTaken(db, lock.heldBy)}`);
@@ -4264,12 +4330,28 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'status': {
-      const a = args(rest, { all: { type: 'boolean' }, workspace: { type: 'string' } });
-      say(statusText(c, { all: a.values.all, client: a.values.workspace }));
+      const a = viewArgs('status', rest, STATUS_OPTIONS, 'One task: callboard status <task>. One workspace: callboard status --workspace W', Infinity);
+      const [id, ...more] = a.positionals;
+      const ws = a.values.workspace;
+      if (id === undefined) {
+        say(statusText(c, { all: a.values.all, client: ws }));
+        return;
+      }
+      if (more.length) die(`status shows one task at a time, not ${a.positionals.join(', ')}; for all of a workspace's: callboard status --workspace W`);
+      if (a.values.all) die(`status ${id} shows the task whether it is open or closed: leave out --all`);
+      const t = q.task(db, id);
+      const ini = t && q.initiative(db, t.initiative_id);
+      if (!t || !ini || (ws !== undefined && ini.client !== ws)) {
+        die(ws === undefined ? `no task ${id}; callboard status --all lists every task` : `no task ${id} in workspace ${ws}; callboard status --all --workspace ${ws} lists its tasks`);
+      }
+      // The advisor's and the writer's own tasks only hold their sessions; status lists neither.
+      if (ini.lifecycle === 'advisor' || ini.lifecycle === 'writer') die(`${id} is where the ${ini.lifecycle}'s session lives, not a task status shows: callboard ${ini.lifecycle} status --workspace ${ini.client}`);
+      say(statusText(c, { task: t }));
       return;
     }
     case 'agents': {
-      const a = args(rest, { workspace: { type: 'string' }, all: { type: 'boolean' }, task: { type: 'string' }, state: { type: 'string' }, profile: { type: 'string' }, sort: { type: 'string' } });
+      const a = viewArgs('agents', rest, { workspace: { type: 'string' }, all: { type: 'boolean' }, task: { type: 'string' }, state: { type: 'string' }, profile: { type: 'string' }, sort: { type: 'string' } },
+        'One task\'s sessions: callboard agents --task T. One workspace\'s: callboard agents --workspace W');
       const own = agentWorkspace(db);
       if (own !== undefined && a.values.workspace !== undefined && a.values.workspace !== own) die("a session Callboard launched sees only its own workspace's agents; run callboard agents without --workspace");
       if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
@@ -4280,14 +4362,19 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'usage': {
-      const a = args(rest, {
+      // export is a word, not a flag: the lane gate may put --workspace before it.
+      const a = viewArgs('usage', rest, {
         rows: { type: 'string', multiple: true }, by: { type: 'string', multiple: true }, cols: { type: 'string' }, where: { type: 'string', multiple: true },
         measure: { type: 'string' }, top: { type: 'string' }, 'list-missing': { type: 'string' }, per: { type: 'string' },
         since: { type: 'string' }, until: { type: 'string' }, workspace: { type: 'string' }, json: { type: 'boolean' }, csv: { type: 'boolean' }, turns: { type: 'boolean' },
-      });
-      // export is a word, not a flag: the lane gate may put --workspace before it.
+      }, USAGE_INSTEAD, Infinity);
       const exporting = a.positionals[0] === 'export';
-      if (a.positionals.length > (exporting ? 1 : 0)) die(`usage: usage [--rows D[,D…]] [--cols D] [--where D=V[,V…]]… [--measure ${MEASURES.join('|')}] … | usage export --csv|--json (see callboard help)`);
+      const extra = a.positionals[exporting ? 1 : 0];
+      if (extra !== undefined) unusedArg(exporting ? 'usage export' : 'usage', `"${extra}"`, USAGE_INSTEAD);
+      // The pivot's flags mean nothing to a list of calls or turns.
+      const list = exporting ? 'usage export' : a.values['list-missing'] !== undefined ? 'usage --list-missing' : null;
+      const unused = list && (['rows', 'by', 'cols', 'per', 'top', ...(exporting ? ['measure', 'list-missing'] as const : [])] as const).find((f) => a.values[f] !== undefined);
+      if (unused) unusedArg(list, `--${unused}`, `It lists ${exporting ? 'the calls, or with --turns the turns,' : 'turns'} one by one: --where D=V, --since, and --until choose which`);
       const own = agentWorkspace(db);
       if (own !== undefined && a.values.workspace !== undefined && a.values.workspace !== own) die("a session Callboard launched sees only its own workspace's usage; run callboard usage without --workspace");
       if (a.values.workspace !== undefined && !q.client(db, a.values.workspace)) die(`no workspace ${a.values.workspace}`);
@@ -4360,7 +4447,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'attention': {
-      const a = args(rest, { workspace: { type: 'string' }, delegated: { type: 'boolean' } });
+      const a = viewArgs('attention', rest, { workspace: { type: 'string' }, delegated: { type: 'boolean' } }, 'One task: callboard status <task>. One workspace\'s items: callboard attention --workspace W');
       say(attentionText(c, a.values.workspace, { delegated: a.values.delegated }));
       return;
     }
@@ -4374,7 +4461,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         r.lines.forEach((l) => say(l));
         return;
       }
-      const a = args(rest, { workspace: { type: 'string' } });
+      const a = viewArgs('delegated', rest, { workspace: { type: 'string' } }, 'One task: callboard status <task>. One workspace\'s items: callboard delegated --workspace W');
       say(attentionText(c, a.values.workspace, { delegated: true }));
       return;
     }

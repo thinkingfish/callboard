@@ -52,13 +52,15 @@ To preview dates from `off`, run `callboard pref set --workspace orchard session
 
 **Choose when to sweep.** To avoid delaying the watcher, run neither the preview nor the manual sweep. Let the watcher clear the backlog in small passes. It starts a new sweep once 24 hours have passed since the previous sweep finished. It saves its place between passes, processing up to 10 launches and 256 MiB of transcripts per pass. An oversized launch runs alone. The watcher skips waiting launches and retries them next sweep.
 
-For manual cleanup, check all workspaces for pending handoffs with `callboard status` first. Preview and deletion both hold the tick lock, which stops watcher passes until the command ends. Neither has the watcher’s pass limits, so a large backlog can delay handoffs. Both can update usage by rereading eligible transcripts from the start. Omitting `--workspace orchard` covers **all workspaces**. If either command reports `nothing swept` because the lock is busy, retry later.
+For manual cleanup, check all workspaces for pending handoffs with `callboard status` first. Preview and deletion both hold the tick lock, which stops watcher passes until the command ends. Neither has the watcher’s pass limits, so a large backlog can delay handoffs. Both can update usage by rereading eligible transcripts from the start. Without `--workspace`, your own `callboard gc` covers **all workspaces**, so name the one you mean: `callboard gc --dry-run --workspace orchard`. If either command reports `nothing swept` because the lock is busy, retry later.
 
 **Preview from a developer shell.** Preview deletes nothing and marks no launch complete.
 
 ```sh
 callboard gc --dry-run --workspace orchard
 ```
+
+**From a lead or a launched session**, only the preview is available. A lead in a terminal you started runs `callboard gc --dry-run --as orchard-lead`, which lists the workspaces where it holds a delegation. Without `--as`, Callboard takes the lead for you and lists every workspace. A session Callboard launched sees its own workspace. Deleting logs stays yours.
 
 | Preview | What to check |
 | --- | --- |
