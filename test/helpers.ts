@@ -436,6 +436,11 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
     },
     tickUntil: (what, pred, opts = {}) => waitFor(what, pred, { ...opts, env: e, tick: true }),
   };
+  // No daily digest: left at its default, 18:00 in the machine's zone, a run
+  // that crosses it (or a test's own advance) would write one for whatever the
+  // test closed, and attention would list it. A test about the digest sets
+  // digest.at on its workspace, which wins over this.
+  cb('pref', 'set', 'digest.at', 'off');
   addTime('setup', performance.now() - began);
   return e;
 }

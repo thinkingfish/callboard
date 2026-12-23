@@ -6,8 +6,10 @@
 // (quiet days, the writer's wait, drift) are in digest.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { clockText } from '../src/clock.ts';
 import { advance, basicInitiative, clockNow, fakeGh, rows, seededConverged, setup, type Env } from './helpers.ts';
 
 const HOUR = 60 * 60_000;
@@ -126,4 +128,21 @@ test('a digest the developer skips leaves attention unread', async (t) => {
   assert.match(e.cb('digest', 'skip', 'D1'), /D1: skipped/);
   assert.doesNotMatch(e.cb('attention'), /\[digest\]/);
   assert.match(e.cb('digest', 'list', '--workspace', 'acme'), /D1 +\d{4}-\d{2}-\d{2} +1 task +skipped/);
+});
+
+test("a test that is not about the digest gets none, though its clock crosses the default digest.at, 18:00 in the machine's zone", (t) => {
+  const e = setup(t);
+  // Frozen at the next 17:59: the crossing is the test's own advance, whatever time the run starts at.
+  const start = new Date(clockNow(e));
+  start.setHours(17, 59, 0, 0);
+  if (start.getTime() < clockNow(e)) start.setDate(start.getDate() + 1);
+  writeFileSync(e.clock!, clockText({ offset: 0, frozenAt: start.getTime() }));
+  const { task } = seededConverged(e);
+  // As real time does: a digest's window leaves out the very instant it starts, here the home's making.
+  advance(e, 10_000);
+  e.cb('close', task);
+  advance(e, 5 * 60_000);
+  e.cb('tick');
+  assert.match(e.cb('attention'), /^Nothing needs your attention/);
+  assert.equal(rows(e, 'SELECT 1 FROM digests').length, 0);
 });

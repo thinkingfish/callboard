@@ -192,10 +192,10 @@ test('on a shared default server, a test\'s cleanup ends its sessions in its dir
   const own = `${e.tag}x-1-author-L1`;
   const ended = `${e.tag}x-2-author-L2`;
   const real = `${e.tag}demo-1-author-L1`;
-  // The test home launched `ended`, which has since exited ...
-  mkdirSync(e.home, { recursive: true });
+  // The test home launched `ended`, which has since exited ... Cleanup reads only the ref,
+  // so a table of refs alone stands in for the one setup made.
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
-  db.exec('CREATE TABLE launches (adapter_ref TEXT)');
+  db.exec('DROP TABLE launches; CREATE TABLE launches (adapter_ref TEXT)');
   db.prepare('INSERT INTO launches VALUES (?)').run(ended);
   db.close();
   const elsewhere = tempDir(t);
