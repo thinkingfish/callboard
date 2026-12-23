@@ -83,6 +83,22 @@ test('status refuses a task it does not know, one outside --workspace, and more 
   refused(e, {}, ['status', 'orchard.1', '--all'], /leave out --all/);
 });
 
+test('status <task> says a task of another workspace it waits for is only that, and sends the advisor\'s and writer\'s tasks to their own status', (t) => {
+  const { e, db } = world(t);
+  const at = new Date().toISOString();
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at) VALUES ('orchard.4', 'orchard', ?, 'orchard-b4', 'later', ?)", e.repo, at);
+  run(db, "INSERT INTO task_after (task_id, after, at) VALUES ('orchard.4', 'quarry.1', ?)", at);
+  assert.match(e.cb('status'), /queued after quarry\.1/);
+  const out = e.cb('status', 'orchard.4');
+  assert.match(out, /queued after /);
+  assert.doesNotMatch(out, BIRCH);
+  for (const who of ['advisor', 'writer']) {
+    run(db, 'INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES (?, ?, ?, ?, ?)', who, who, 'acme', who, at);
+    run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES (?, ?, ?, ?, ?)', `${who}.1`, who, e.repo, `${who}-b`, at);
+    refused(e, {}, ['status', `${who}.1`], new RegExp(`callboard ${who} status --workspace acme`));
+  }
+});
+
 test('a launched session reads the status of its own workspace\'s tasks only', (t) => {
   const { e } = world(t);
   const out = e.cbRaw(ACME, 'status', 'orchard.2');

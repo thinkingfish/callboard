@@ -55,7 +55,7 @@ Before the change, with two workspaces in a test home:
 ## Tests
 
 `test/cli-scoped-views.test.ts`: two workspaces, each with an open and two
-closed tasks. Seven of its eight tests failed before the change; the
-eighth, that the developer's `gc --dry-run` lists both workspaces, holds
+closed tasks. Eight of its nine tests failed before the change; the
+other, that the developer's `gc --dry-run` lists both workspaces, holds
 before and after. `test/cli-lanes.test.ts` counts `gc --dry-run` among the
 reads that show a session nothing of another workspace.
