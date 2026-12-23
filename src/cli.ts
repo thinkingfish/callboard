@@ -680,7 +680,7 @@ function unusedArg(view: string, arg: string, instead: string): never {
   die(`${view} takes no ${arg}. ${instead}`);
 }
 
-/** The arguments of a read-only view. It refuses, naming what to run instead, a flag it does not have and any word past the first `words`. */
+/** The arguments of a read-only view. It refuses, naming what to run instead, a flag it does not have and any word past the first `words`; and a flag given an empty value, which would read as no flag and show everything. */
 function viewArgs<const O extends NonNullable<ParseArgsConfig['options']>>(view: string, argv: string[], options: O, instead: string, words = 0) {
   let a;
   try {
@@ -690,6 +690,9 @@ function viewArgs<const O extends NonNullable<ParseArgsConfig['options']>>(view:
     if (flag) unusedArg(view, flag, instead);
     die((e as Error).message);
   }
+  // --as says for itself that it names an agent: a delegate that left it out would see every workspace.
+  const empty = Object.entries(a.values).find(([k, v]) => k !== 'as' && [v].flat().includes(''))?.[0];
+  if (empty) die(`${view}: --${empty} was given no value: name one, or leave out --${empty}`);
   const extra = a.positionals[words];
   if (extra !== undefined) unusedArg(view, `"${extra}"`, instead);
   return a;
@@ -1308,6 +1311,7 @@ export function resolveCaller(db?: DB): Caller {
   return { ...who, task: row.task_id, initiative: row.initiative_id, client: row.client };
 }
 
+const GC_OPTIONS = { 'dry-run': { type: 'boolean' }, workspace: { type: 'string' }, as: { type: 'string', multiple: true } } as const;
 const STATUS_OPTIONS = { all: { type: 'boolean' }, workspace: { type: 'string' } } as const;
 
 /** The default scope: the agent's own workspace, and never another's. */
@@ -1332,10 +1336,18 @@ function statusScope(args: string[], who: Agent & { client: string }, db: DB): s
 
 /** gc --dry-run: the agent's workspace. --as adds nothing for a session, whose name Callboard knows, so it may name only that. */
 function gcScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
-  const { rest, as } = withoutAs(args);
+  let as: string[] | undefined;
+  try {
+    as = parseArgs({ args, options: GC_OPTIONS, allowPositionals: true, strict: true }).values.as;
+  } catch {
+    // Arguments that do not parse: gc reads them the same way, and says what is wrong.
+    return workspaceScope(args, who, db);
+  }
+  if (!as) return workspaceScope(args, who, db);
+  if (as.length > 1) return { refuse: '--as names one agent' };
   const me = q.participant(db, who.participant)?.agent_name;
-  if (as.some((a) => a !== me)) return { refuse: `this session acts only as ${me}, its own agent name` };
-  return workspaceScope(rest, who, db);
+  if (as[0] !== me) return { refuse: `this session acts only as ${me}, its own agent name` };
+  return workspaceScope(withoutAs(args).rest, who, db);
 }
 
 /** pref show: the agent's workspace, initiative, or task; never another workspace's, and no repository layer. */
@@ -3733,7 +3745,7 @@ export function main(argv: string[], given: CliIo = {}): void {
       return;
     }
     case 'gc': {
-      const a = viewArgs('gc', rest, { 'dry-run': { type: 'boolean' }, workspace: { type: 'string' }, as: { type: 'string', multiple: true } },
+      const a = viewArgs('gc', rest, GC_OPTIONS,
         'It covers whole workspaces: callboard gc --dry-run --workspace W lists one\'s logs. What it deleted of one task: callboard log <task>');
       const named = a.values.workspace;
       let client: string | string[] | null = named ?? null;

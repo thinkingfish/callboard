@@ -148,6 +148,9 @@ test('a launched session\'s gc --dry-run lists only its own workspace, with or w
   own();
   own('--as', 'orchard-author');
   refused(e, ACME, ['gc', '--dry-run', '--as', 'acme-lead'], /this session acts only as orchard-author/);
+  // The same --as mistakes a terminal is told of.
+  refused(e, ACME, ['gc', '--dry-run', '--as'], /--as <value>' argument missing/);
+  refused(e, ACME, ['gc', '--dry-run', '--as', 'orchard-author', '--as', 'orchard-author'], /--as names one agent/);
 });
 
 test('deleting logs stays the developer\'s: a delegate and a launched session may only list them', (t) => {
@@ -178,4 +181,19 @@ test('a view refuses an argument it does not use, and names what does what was a
   ] as [string[], RegExp][]) refused(e, {}, args, why);
   // From a launched session too, where the lane puts --workspace first.
   refused(e, ACME, ['attention', 'orchard.1'], /attention takes no "orchard\.1"/);
+});
+
+test('a view refuses a flag given an empty value, as an unset variable in a script gives it, rather than showing everything', (t) => {
+  const { e } = world(t);
+  const views = [['status'], ['attention'], ['delegated'], ['agents'], ['usage'], ['idea', 'list'], ['schedule', 'list'], ['gc', '--dry-run']];
+  const widened: string[] = [];
+  for (const args of [...views.flatMap((v) => [[...v, '--workspace='], [...v, '--workspace', '']]), ['agents', '--all', '--task='], ['agents', '--profile='], ['idea', 'list', '--label=']]) {
+    const r = e.cbRaw({}, ...args);
+    const flag = args.findLast((x) => x.startsWith('--'))!.replace('=', '');
+    if (r.status !== 2 || !r.out.includes(`${flag} was given no value: name one, or leave out ${flag}`)) widened.push(`${args.join(' ')}: ${r.status} ${r.out.slice(0, 80)}`);
+    assert.ok(r.status === 0 || !BIRCH.test(r.out), r.out);
+  }
+  assert.deepEqual(widened, []);
+  refused(e, {}, ['gc', '--dry-run', '--as='], /--as names one agent/);
+  refused(e, {}, ['status', ''], /no task/);
 });
