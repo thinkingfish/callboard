@@ -42,12 +42,17 @@ Use a **developer shell**. Launched sessions and delegates can’t configure pri
 **Remove an override after an upgrade.** An override hides the built-in entry for the same ID. You can’t see both in `callboard config show`.
 
 1. Run `callboard config show` and save the override’s rates.
-2. Run `callboard config unset price MODEL` with the override’s ID. The result names the built-in or other matching entry now in use, or says the model has no price.
+2. Run `callboard config unset price MODEL` with the override’s ID. The command prints the matching entry’s ID, source and rates, whether it falls back to a built-in price or another override. If nothing matches, it says the model has no price.
 3. Compare the result with your saved rates and the provider’s pricing page. To restore the override, set its rates again.
 4. Repeat for each override you want to remove. Removing `cedar` leaves an override for `cedar-20261101` in place.
-5. Repeat `callboard usage --rows model --cols class` to check the estimate. A recorded ID that loses its last match returns to Attention unless you dismissed it.
+5. Repeat `callboard usage --rows model --cols class` to check the estimate. Run `callboard usage --rows model --json` again to see which `entry` each recorded ID now uses. A recorded ID that loses its last match returns to Attention unless you dismissed it.
 
-**Dismiss a reminder permanently.** If you want to stop reminders for just one ID, run `callboard price dismiss MODEL` with the exact ID of a current **[price]** item. Dismissing `cedar-20261101` leaves `cedar-20261201` alone. A later matching price still counts toward estimates. Removing the last match leaves tokens unpriced again without restoring the reminder.
+**Dismiss a reminder permanently.** Dismissal takes effect across all workspaces without asking for confirmation. No command undoes it.
+
+1. Find the exact ID in `callboard attention`. From a developer shell, run `callboard price dismiss MODEL` with that ID.
+2. Look for `stays with no price` in the reply. If the ID has no current **[price]** item in any workspace, Callboard refuses the command. This includes IDs already priced or dismissed and IDs no session has used.
+
+Dismissing `cedar-20261101` leaves `cedar-20261201` alone. A later matching price still counts toward estimates. Removing the last match leaves tokens unpriced again without restoring the reminder.
 
 ## Manage session logs
 
