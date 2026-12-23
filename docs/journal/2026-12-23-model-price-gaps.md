@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-23
 updated: 2026-12-23
+prs: [161]
+beta_skills: [pr-guide]
 ---
 
 # Refresh the built-in model prices and flag a model with none
@@ -173,12 +175,27 @@ The schema change needs the full check.
 
 ## Outcome
 
-Open: implemented, awaiting review. Review round 1 accepted the plan but for
-the word "first" about the profile, now "seen". Before the change, the new
-tests failed for the missing behavior: `priceFor` gave no entry for
-gpt-6.3-astra, `attention` listed no `[price]` item (`[]` where
-`price:gpt-6-astra-mini` was due), and the section, delegation, and command
-were not there.
+Shipped in PR #161, which merges the branch `price-table-refresh`. The
+built-in table has the five new models at their 2026-12-23 list prices, and
+a model that sessions use and no price covers raises one `[price]` item.
+
+- **Review.** `codex-reviewer` converged in round 5 on 13ace97. It raised one
+  finding on the plan (the item credited a profile with the first use) and
+  two on the implementation (a fake session could hide a real one on the
+  same model; the guide implied that dismissing an item completes the
+  estimate). All three are fixed.
+- **Check (measured).** `npm run check` passed on a clean tree of 13ace97 in
+  8m 58s, recorded by `callboard check`.
+- **Criteria.** Tests in `test/usage.test.ts` and `test/cli-price.test.ts`
+  cover all seven, with two limits. For 4, a model with a built-in entry is
+  shown to raise nothing; an entry added by a later version is not
+  simulated. For 5, a dismissed model is shown to stay quiet through another
+  pass and a price set and unset, but not through a later session.
+- **Failing first.** Before the change, `priceFor` gave no entry for
+  gpt-6.3-astra, `attention` listed no `[price]` item (`[]` where
+  `price:gpt-6-astra-mini` was due), and the section, delegation, and
+  command were not there.
+- **Not checked.** The item in the web console, in a browser.
 
 The checks for this change also failed twice, under load, on
 `test/cli-db-lock.test.ts`, which this change does not touch. The cause was
@@ -189,6 +206,27 @@ released the lock every time the connection was unreferenced and never when
 it was referenced. The holder now keeps a reference. Eight copies of the file
 at a time failed 2 of 24 runs before the fix and 0 of 48 after.
 
+## Deferred or Reopen Items
+
+- Long-context rates and OpenAI's 12-hour cache write are not modeled.
+  Reopen if sessions often send requests over 272,000 input tokens, or use
+  the 12-hour write.
+- Reasoning tokens are assumed to bill as output. Reopen if OpenAI's page
+  says otherwise.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to name the gaps that affect the claims kept
+  "nobody has looked at the item in the web console" in the PR body, beside
+  the passing checks.
+
 ## Appendix: Skills Invoked
 
+The effort ran in two sessions; the first one's list may be incomplete.
+
 - `engineering-journal`: this entry.
+- `review-exchange`: the rounds with the reviewer.
+- `superpowers:receiving-code-review`: checking round 1's finding.
+- `pr-guide` (beta): the PR body.
