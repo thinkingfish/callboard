@@ -23,10 +23,11 @@ time sessions use a model that has no price.
 
 Each one is a test that fails before the change, except where noted:
 
-1. gpt-6.3-astra, gpt-6.2-astra, claude-opus-5-6, and claude-sonnet-5-6
-   each resolve through `priceFor` to an entry of their own, with the
-   figures below. gpt-6.2-astra does not resolve to gpt-6-astra (a guard:
-   it already does not).
+1. gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, claude-opus-5-6, and
+   claude-sonnet-5-6 each resolve through `priceFor` to an entry of their
+   own, with the figures below. Three guards, which already hold:
+   gpt-6.2-astra does not resolve to gpt-6-astra, and in a table that has
+   only one of gpt-6.2-sol and gpt-6.2-astra, the other has no price.
 2. Usage read for a model with no price raises one attention item, which
    names the model, the profile, the command that adds a price, and the
    provider's pricing page.
@@ -41,7 +42,8 @@ Each one is a test that fails before the change, except where noted:
 
 ## Scope
 
-In scope: the four entries, `PRICES_AS_OF`, the comment above the table,
+In scope: the five entries (the lead added gpt-6.2-sol, which sessions
+already use, to the brief's four), `PRICES_AS_OF`, the comment above the table,
 the attention item, its dismissal, and the docs that describe prices.
 
 Out of scope, from the brief: downloading prices, long-context and 12-hour
@@ -59,14 +61,17 @@ on 2026-12-23 from <https://developers.openai.com/api/docs/pricing> and
 |---|---|---|---|---|---|
 | gpt-6.3-astra | 8 | 0.40 | 10 (30-minute) | not listed | 40 |
 | gpt-6.2-astra | 8 | 0.40 | 10 (30-minute) | not listed | 40 |
+| gpt-6.2-sol | 2 | 0.10 | 2.50 (30-minute) | not listed | 10 |
 | claude-opus-5-6 | 4 | 0.20 | 5 | 8 | 20 |
 | claude-sonnet-5-6 | 2 | 0.10 | 2.50 | 4 | 10 |
 
-- Both pages match the brief's table; nothing changed.
+- Both pages match the brief's table and the lead's figures for
+  gpt-6.2-sol; nothing changed.
 - The six existing entries match the pages too, so `PRICES_AS_OF` can move
   to 2026-12-23 for the whole table. gpt-6-astra's cache write is $12.50,
   the page's 30-minute write.
-- OpenAI also lists a 12-hour write ($20 for the two new models) and higher
+- OpenAI also lists a 12-hour write ($20 for gpt-6.3-astra and
+  gpt-6.2-astra, $5 for gpt-6.2-sol) and higher
   rates for a request over 272,000 input tokens. Its page does not say how
   reasoning tokens are billed.
 - `readOne` (`src/agents.ts:461`) is the only writer of `usage_calls`. It
@@ -141,7 +146,7 @@ price is set and later unset.
 
 ### 5. The price table
 
-The four entries go in, `PRICES_AS_OF` becomes 2026-12-23, and the comment
+The five entries go in, `PRICES_AS_OF` becomes 2026-12-23, and the comment
 gains the unmodeled 12-hour write, the 272K threshold, and the assumption
 that reasoning bills as output. There is no fallback to a related model.
 
