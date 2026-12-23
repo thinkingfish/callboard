@@ -247,8 +247,10 @@ text. Change it here, not in a harness-specific copy.
   read in the console (`advisor consult`, items named `kind:id`), and checks
   a PR body the developer edited before the approval goes. Each briefing's
   depth follows what the developer already knows (`briefing.depth` is the
-  default); a docs task's briefing has sections of its own; at close, the
-  briefing's note for the docs becomes a proposed idea labeled `docs`; and
+  default). Code and docs briefings share sections
+  with guidance tailored to each kind (`sectionsFor` in `src/core/advisor.ts`).
+  The PR-body prompt quotes none of the briefing. The author drafts the body.
+  At close, the docs note becomes a proposed idea labeled `docs`.
   `advisor briefings` shows how often each briefing was read and questioned. `advisorHold`
   names the advisor that has taken in a task, for the attention dialogs. It holds the
   briefings, the questions and checks and the session serving each, the
@@ -273,10 +275,16 @@ text. Change it here, not in a harness-specific copy.
   `{{until}}`, `{{previous}}`), and the merge of an auto-merge run's PR;
   `src/core/schedule.ts` holds the cadences and due times, the brief's
   placeholders, and the briefing's section.
-- `src/briefingpost.ts` posts the briefing the PR-body approval showed,
-  without its input for the PR body, as a comment on the PR Callboard
-  opened, behind the private-name check, with its retries; later rounds'
-  briefings stay in Callboard, and `briefing show` says where one stands.
+- `src/briefingpost.ts` decides which briefing may post on a PR Callboard
+  opened and handles the private-name check, posting and retries.
+  `keptHere` keeps a briefing local if the PR-body approval didn’t select
+  it, if the advisor wrote it for the developer alone under the old
+  instructions, or if the PR’s first approval predates briefing comments.
+  Briefings in the old section structure can still post. For those
+  briefings, `postedText` in `src/core/advisor.ts` omits “What collaborators
+  need to know”. It keeps current briefings whole, including validation
+  even at short depth.
+  `briefing show` reports posting status.
 - `src/digest.ts` is the daily digest (`callboard digest`): at each
   workspace's `digest.at`, once the writer has worked through the inputs
   it had by then (at most six hours), one digest of what merged or closed

@@ -1817,11 +1817,12 @@ whose lane is on.
 the delegate, the kind, and the delegate's latest status line. A
 `[decision]` is never marked: a question is the developer's own decision,
 including an author's `--kind pr-body` question about a task whose
-converged follow-up is delegated. A converged docs task asks for the
-developer's read ("did it help?", `callboard docs helped`), so its
-`[converged]` item stays the developer's, and a delegate may not `ack`
-or `close` the task, until that read is recorded for the converged
-round.
+converged follow-up is delegated. A converged docs task’s `[converged]`
+item goes to the delegate with a covering grant. The delegate may `ack`
+it and `close` it after merge without waiting for the developer’s read.
+Only the developer can record whether it helped (`callboard docs helped`).
+(`callboard@df89c64:src/delegate.ts:421`, `callboard@df89c64:test/delegate.test.ts:149`)
+
 `callboard attention` lists only the developer's items, then one line
 for the items delegates hold (callboard.36, requested on 2026-11-29: "I
 think Delegated should be a separate tab"):
