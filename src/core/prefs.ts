@@ -3,6 +3,7 @@
 // Adding a key is a change to PREF_KEYS, so it goes through review.
 import { checkLaneEnv, checkLanePaths, checkScratchRoot, maskLaneEnv } from './lanes.ts';
 import { parseDailyTime } from './schedule.ts';
+import { parseKeepDays } from './sessionlogs.ts';
 
 /** Kinds of work a skills.<work> preference names a skill for, with the words briefings use. */
 export const SKILL_WORK = {
@@ -53,6 +54,7 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'lanes.env': { layers: ['client'], why: 'the variables only one workspace\'s lane gets: callboard pref set --workspace <workspace> lanes.env NAME=value' },
   'lanes.scratch': { layers: ['global'], why: 'every lane\'s scratch lies under one directory: callboard pref set lanes.scratch <dir>' },
   'delivery.default': { layers: ['global', 'client'], why: "it is read once, when an initiative is added, so it belongs to you or a workspace: callboard pref set [--workspace <workspace>] delivery.default shadow; an initiative's own delivery changes with callboard delivery on|off <initiative>" },
+  'sessions.keep-days': { layers: ['global', 'client'], why: "a task's session logs are in its workspace's profiles, so how long they stay is yours or a workspace's: callboard pref set [--workspace <workspace>] sessions.keep-days 30" },
   'digest.at': { layers: ['global', 'client'], why: 'the daily digest is written per workspace, so its time is yours or a workspace\'s: callboard pref set [--workspace <workspace>] digest.at 18:00' },
   'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a workspace, or an initiative: callboard pref set [--workspace <workspace> | --initiative <id>] briefing.depth short' },
 };
@@ -288,6 +290,12 @@ export const PREF_KEYS: readonly PrefKey[] = [
       if (!(BRIEFING_DEPTHS as readonly string[]).includes(s)) throw new Error(`briefing.depth is ${BRIEFING_DEPTHS.join(', ')}, not "${v}"`);
       return s;
     },
+  },
+  {
+    key: 'sessions.keep-days',
+    help: "days after a task closes before Callboard deletes the logs of the sessions it launched for it (Claude Code's transcripts, Codex's rollouts), once their usage is read; off keeps them. A later upgrade of the usage reader cannot read a deleted log again",
+    default: '30',
+    check: (v) => String(parseKeepDays(v)),
   },
   {
     key: 'digest.at',

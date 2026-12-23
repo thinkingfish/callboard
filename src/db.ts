@@ -1300,6 +1300,23 @@ CREATE TABLE IF NOT EXISTS background_cpu (
   PRIMARY KEY (participant_id, pid, started)
 );
 
+-- A launch whose session logs Callboard deleted, some days after its task
+-- closed (src/sessionlogs.ts). Written before the first file goes, with the
+-- files as verified; collected_at is set once every one is gone. A row with
+-- collected_at NULL is an attempt that stopped part way: the next sweep
+-- starts that launch over, and until then the usage reader reads what is
+-- left of it.
+CREATE TABLE IF NOT EXISTS session_logs (
+  launch_id    INTEGER PRIMARY KEY REFERENCES launches(id),
+  task_id      TEXT NOT NULL,
+  started_at   TEXT NOT NULL,             -- the latest attempt began
+  collected_at TEXT,                      -- every verified file is gone
+  files        TEXT NOT NULL,             -- JSON [{path, role, dev, ino, size, mtime, ctime, deleted}]
+  kept         TEXT NOT NULL DEFAULT '[]', -- JSON [{path, why}] named but left
+  dirs         TEXT NOT NULL DEFAULT '[]', -- JSON [path] empty directories removed
+  bytes        INTEGER NOT NULL           -- the deleted files' sizes, summed
+);
+
 -- Signals sent by agents (ask, submit, derive, done) that failed validation.
 CREATE TABLE IF NOT EXISTS rejected_signals (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,

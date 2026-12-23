@@ -3110,6 +3110,7 @@ the up and down arrows move to the pane below or above; `Enter` zooms in,
 `-`, Backspace, or Esc zooms out, `o` shows only the focused pane, `=` makes
 every pane the same size, `zo`/`zc`/`za`/`zR`/`zM` fold workstreams, `a`
 runs the focused pane's action, `i` types into a session, `?` shows help.
+Uppercase `T` cycles through the themes.
 Esc closes one layer per press, the top one first: a text box, then a
 dialog, then the search, the command line, or help, then a zoom level; at
 the top level it does nothing. In attention, which has one level, Esc
@@ -3119,7 +3120,7 @@ Command mode (`:`): `:1` to `:7`, `:health`, `:streams` (`:ws`), `:attention`
 (`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:agents`
 (`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
-or the focused workstream), `:help`, and the developer actions below.
+or the focused workstream), `:theme`, `:help`, and the developer actions below.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
 INSERT, or COMMAND, the level, the focused pane, the layout in use (for
 example `grid 3×2` or `columns 3`), and counts of decisions,
@@ -3127,6 +3128,33 @@ items, idle turns, typed holds, and live sessions. It also shows available
 memory, swap, pressure, and Callboard's share, red when a launch would
 wait, and a warning with the command to start the watcher when the
 watcher has stopped.
+
+**Choosing a theme.** In Insert mode, keystrokes go into the session's
+text box. If the statusline shows INSERT, press Esc once to return to
+Normal mode. Esc leaves the text box without releasing the session.
+
+Type `:theme` and press Enter to see the current theme and all three
+names on the command line. With or without a theme name, Enter runs
+`:theme` and returns you to Normal mode, with the answer still showing.
+In Normal mode, uppercase `T` cycles from `dark` (the default) to
+`solarized-light`, then `solarized-dark`, then back to `dark`.
+
+Try `:theme solarized-light` and press Enter. Tab completes theme names.
+Press `T` for Solarized Dark and `T` again for `dark`. To return directly
+to `dark` from any theme, type `:theme dark` and press Enter.
+
+Both `:theme` with a name and `T` save your choice in this browser's
+`localStorage` under `callboard.theme`, separate from the layout settings
+in `callboard.view`. On reload, the console applies the saved theme
+before the first paint. If the saved value is missing or unrecognized,
+the console starts in `dark`. If the browser blocks storage, the console
+gives no warning and the change lasts only until you reload the page.
+
+The browser keeps a separate choice for each console address (scheme,
+host, and port). Another browser or machine, or a console on another
+port, uses its own saved theme or starts in `dark`. Another open tab
+of the same console keeps its current theme until you reload it. On
+reload, it shows the last theme saved in any tab at that address.
 
 **Developer actions run the CLI.** `:answer`, `:answered`, `:verdict`,
 `:cap`, `:ack`, `:take` (`delegated take`), `:release`, `:delivery on|off`, `:close`,
@@ -3484,7 +3512,9 @@ context against the model's window, as a number and a bar; the tokens used
 so far in the session; when it was launched and last active; and its
 memory (the resident memory of its process tree, as `callboard resources`
 measures it). Ended, exited, and failed sessions are left out unless asked
-for (`--all`, `:agents all`). Rows sort by task, state (waiting for you
+for (`--all`, `:agents all`). An ended session whose logs were deleted
+(see "Session logs" below) says so, with when and their size: its tokens
+are still counted from what was read before. Rows sort by task, state (waiting for you
 first), profile, context (fullest first), or age, and filter by task,
 state, or profile.
 
@@ -3952,6 +3982,28 @@ a pass sweeps for what Callboard does not track and lists it as
   longer than `idle-after`. `callboard close <task>`.
 
 The findings are stored in `cleanup_findings`, replaced on each sweep.
+
+**Session logs (callboard.180).** The harnesses keep each session's raw
+log: Claude Code's transcripts under `<profile>/projects`, Codex's
+rollouts under `<profile>/sessions`. Callboard deletes those of the
+sessions it launched, `sessions.keep-days` (default 30, global or
+workspace layer; `off` keeps them) after their task closed, once the close
+finished and no session of the task runs. Standing roles (advisors, the
+memory-maker, the writer) never close, so theirs stay, as do external
+sessions and agy's. Only the files a launch names go: the transcripts its
+hooks reported, their subagents' transcripts and meta files, a Codex
+launch's rollout; each a regular file reached from the session folder
+through real folders, never a link, then the folders they leave empty,
+never the session folder itself. Each transcript is read by the usage
+reader from its start to its end just before it goes, and goes only if it
+is still the file that was read. A launch whose files cannot all be read
+waits. The record is `session_logs` and a `logs-collected` event in the
+task's log; a collected launch is never read again, so a later
+`USAGE_VERSION` cannot re-read it, and the usage pane counts the sessions
+in its range this applies to. The watcher sweeps once a day, at most ten
+launches and 256 MB of transcript a pass, until none is left;
+`callboard gc [--dry-run] [--workspace W]` sweeps now. The design and its
+review are in `docs/journal/2026-12-18-session-log-gc.md`.
 `callboard cleanup` removes only what the developer names: a session that
 is named like Callboard's and that this database does not track, or a path strictly inside a
 temp directory that no running session uses. With `--workspace`, attention

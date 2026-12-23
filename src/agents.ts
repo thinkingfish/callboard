@@ -359,6 +359,8 @@ export function subagentFiles(transcript: string): string[] {
  */
 export function sessionFiles(db: DB, l: LaunchRow, p: ParticipantRow): SessionFile[] {
   if (p.harness === 'agy') return [];
+  // Its logs were deleted (src/sessionlogs.ts): its usage is as it was read before.
+  if (one(db, COLLECTED, l.id)) return [];
   const profile = resolve(p.profile);
   const under = (f: string) => f.endsWith('.jsonl') && inside(f, profile);
   if (p.harness === 'codex') {
@@ -375,6 +377,10 @@ export function sessionFiles(db: DB, l: LaunchRow, p: ParticipantRow): SessionFi
     ...subagentFiles(path).filter(under).map((s) => ({ path: s, main: false })),
   ]);
 }
+
+/** A launch whose logs Callboard deleted once its task had closed (src/sessionlogs.ts). An attempt that stopped part way is not one. */
+const COLLECTED = 'SELECT 1 FROM session_logs WHERE launch_id = ? AND collected_at IS NOT NULL';
+const NOT_COLLECTED = 'NOT EXISTS (SELECT 1 FROM session_logs s WHERE s.launch_id = l.id AND s.collected_at IS NOT NULL)';
 
 /** Launches read by the backfill in one pass: those older than a week, read once after an upgrade. */
 const BACKFILL_PER_PASS = 5;
@@ -393,11 +399,11 @@ export function collectUsage(c: Ctx): void {
   const since = new Date(nowMs() - KEEP_MS).toISOString();
   const launches = all<LaunchRow>(c.db,
     `SELECT l.* FROM launches l JOIN participants p ON p.id = l.participant_id
-     WHERE l.harness_session IS NOT NULL AND (l.requested_at >= ? OR p.status = 'running') ORDER BY l.id`, since);
+     WHERE l.harness_session IS NOT NULL AND (l.requested_at >= ? OR p.status = 'running') AND ${NOT_COLLECTED} ORDER BY l.id`, since);
   const done = Number(one<{ value: string }>(c.db, 'SELECT value FROM settings WHERE key = ?', BACKFILL_SETTING)?.value ?? 0);
   const older = all<LaunchRow>(c.db,
     `SELECT l.* FROM launches l JOIN participants p ON p.id = l.participant_id
-     WHERE l.harness_session IS NOT NULL AND l.id > ? AND l.requested_at < ? AND p.status <> 'running' ORDER BY l.id LIMIT ?`, done, since, BACKFILL_PER_PASS);
+     WHERE l.harness_session IS NOT NULL AND l.id > ? AND l.requested_at < ? AND p.status <> 'running' AND ${NOT_COLLECTED} ORDER BY l.id LIMIT ?`, done, since, BACKFILL_PER_PASS);
   for (const l of [...launches, ...older]) {
     const p = q.participant(c.db, l.participant_id);
     if (!p || p.status === 'external') continue;
@@ -413,9 +419,10 @@ export function collectUsage(c: Ctx): void {
 }
 
 /** A subagent's type and description, from the meta file beside its transcript; nothing else is read from it. */
-function subagentMeta(path: string): { type: string | null; description: string | null } {
+function subagentMeta(path: string, file: string | null = `${path.slice(0, -'.jsonl'.length)}.meta.json`): { type: string | null; description: string | null } {
+  if (file === null) return { type: null, description: null };
   try {
-    const m = JSON.parse(readFileSync(`${path.slice(0, -'.jsonl'.length)}.meta.json`, 'utf8')) as Record<string, unknown>;
+    const m = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
     return { type: str(m['agentType']), description: str(m['description']) };
   } catch {
     return { type: null, description: null };
@@ -434,19 +441,36 @@ const UPSERT_CALL = `INSERT INTO usage_calls (key, launch_id, path, main, at, mo
     main = CASE WHEN excluded.at < at OR (excluded.at = at AND excluded.main > main) THEN excluded.main ELSE main END,
     at = MIN(at, excluded.at)`;
 
-function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void {
+export interface ReadOpts {
+  /** Read now, however recently the file was read (USAGE_EVERY_MS). */
+  now?: boolean;
+  /** Read from the start, the kept cursor discarded, as after an upgrade. */
+  fromStart?: boolean;
+  /**
+   * A subagent's meta file, as the caller verified it; null reads none.
+   * Unset, the file beside the transcript, as the watcher reads it.
+   */
+  meta?: string | null;
+}
+
+/**
+ * Reads what a file of a launch holds past its cursor and keeps it. Returns
+ * the offset the read reached, or null when it did not read: too soon
+ * after the last read, or the file is not there.
+ */
+export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile, o: ReadOpts = {}): number | null {
   const { path, main } = f;
   const row = one<UsageRow>(db, 'SELECT * FROM session_usage WHERE launch_id = ? AND path = ?', l.id, path);
-  if (row && nowMs() - Date.parse(row.read_at) < USAGE_EVERY_MS) return;
+  if (!o.now && row && nowMs() - Date.parse(row.read_at) < USAGE_EVERY_MS) return null;
   let st;
   try {
     st = statSync(path);
   } catch {
-    return; // not written yet, or removed
+    return null; // not written yet, or removed
   }
   const kept = row ? (JSON.parse(row.state) as Usage) : null;
   // A replaced or truncated file, or one read by an earlier version, is read again from the start.
-  const fresh = !row || !kept || kept.v !== USAGE_VERSION || row.ino !== st.ino || st.size < row.offset;
+  const fresh = !!o.fromStart || !row || !kept || kept.v !== USAGE_VERSION || row.ino !== st.ino || st.size < row.offset;
   const u: Usage = fresh ? newUsage() : kept;
   const from = fresh ? 0 : row.offset;
   const calls: CallRecord[] = [];
@@ -487,13 +511,14 @@ function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile): void 
     }
     // Read until it names a type: the meta file may follow the transcript's first line.
     if (!main && !one(db, 'SELECT 1 FROM usage_subagents WHERE path = ? AND agent_type IS NOT NULL', path)) {
-      const m = subagentMeta(path);
+      const m = subagentMeta(path, o.meta === undefined ? undefined : o.meta);
       run(db, 'INSERT OR REPLACE INTO usage_subagents (path, launch_id, agent_type, description) VALUES (?, ?, ?, ?)', path, l.id, m.type, m.description);
     }
     run(db, `INSERT INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT (launch_id, path) DO UPDATE SET ino = excluded.ino, offset = excluded.offset, state = excluded.state, read_at = excluded.read_at`,
     l.id, path, st.ino, offset, JSON.stringify(u), at);
   });
+  return offset;
 }
 
 /** A launch's usage: its latest reading, and the tokens its calls used. */
@@ -744,6 +769,10 @@ export interface AgentRow {
    * advisor status tells it, or the workspace's writer. Null for any other.
    */
   standing: AdvisorStanding | { kind: 'writer'; client: string } | null;
+  /** Its latest launch's logs, deleted once its task had closed (src/sessionlogs.ts); null while they are kept. */
+  logs: { collectedAt: string; bytes: number } | null;
+  /** When they were deleted, in words: "3d ago". */
+  logsAgo: string;
 }
 
 export type AgentSort = 'task' | 'state' | 'profile' | 'context' | 'age';
@@ -804,6 +833,7 @@ export function agentRows(c: Ctx, client?: string | null, procs: () => Procs = l
     const lastHook = launch ? one<{ at: string | null }>(c.db, 'SELECT MAX(at) AS at FROM hook_events WHERE launch_id = ?', launch.id)?.at ?? null : null;
     const lastAt = [lastHook, usage?.at ?? null, status?.at ?? null].filter((x): x is string => !!x).sort().at(-1) ?? null;
     const launchedAt = launch ? launch.started_at ?? launch.requested_at : null;
+    const collected = launch ? one<{ collected_at: string; bytes: number }>(c.db, 'SELECT collected_at, bytes FROM session_logs WHERE launch_id = ? AND collected_at IS NOT NULL AND json_array_length(files) > 0', launch.id) : undefined;
     let rss: number | null = null;
     if (!done && p.adapter_ref) {
       const pr = procs();
@@ -822,6 +852,8 @@ export function agentRows(c: Ctx, client?: string | null, procs: () => Procs = l
       rss, done,
       attach: !done && p.adapter_ref ? c.adapter.attachCommand(p.adapter_ref) : null,
       standing: standingOf(c, p),
+      logs: collected ? { collectedAt: collected.collected_at, bytes: collected.bytes } : null,
+      logsAgo: collected ? ago(collected.collected_at) : '',
     };
   });
 }
@@ -1079,6 +1111,7 @@ export function agentsText(c: Ctx, f: AgentFilter = {}): string {
     out.push(`    state    ${r.stateText}${r.since ? ` · since ${r.sinceAgo}` : ''}`);
     out.push(`    context  ${contextText(r)} · ${tokens(r.used)} tokens used in the session`);
     out.push(`    age      launched ${r.launchedAgo || 'never'} · last active ${r.lastAgo || 'never'}${r.rss !== null ? ` · memory ${fmt(r.rss)}` : ''}`);
+    if (r.logs) out.push(`    logs     deleted ${r.logsAgo} (${fmt(r.logs.bytes)}), after its task closed: its use is as Callboard read it`);
     if (r.attach) out.push(`    open     ${r.attach}`);
   }
   if (v.sessions.length && v.hidden) out.push(`  ${v.hidden} ended session${v.hidden === 1 ? '' : 's'} not shown: callboard agents --all`);

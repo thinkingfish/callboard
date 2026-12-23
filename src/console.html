@@ -1701,7 +1701,8 @@ function agentTr(r, picked) {
   h('td', null, h('div', null, `${r.task} ${r.label}`), h('div', { class: 'dim' }, nameOf(r.task) ? `${nameOf(r.task)} · ${r.agent}` : r.agent)),
   h('td', null, h('div', null, `${r.harness} · ${r.model}`), h('div', { class: 'dim' }, `effort ${r.effort}`)),
   h('td', { class: 'dim' }, r.profile),
-  h('td', { class: 'wrap' }, h('div', { class: agTone(r.state) }, r.stateText), r.sinceAgo ? h('div', { class: 'dim' }, `since ${r.sinceAgo}`) : ''),
+  h('td', { class: 'wrap' }, h('div', { class: agTone(r.state) }, r.stateText), r.sinceAgo ? h('div', { class: 'dim' }, `since ${r.sinceAgo}`) : '',
+    r.logs ? h('div', { class: 'dim', title: 'deleted after its task closed (sessions.keep-days); its use is as Callboard read it' }, `logs deleted ${r.logsAgo}, ${fmtBytes(r.logs.bytes)}`) : ''),
   h('td', null, ctx),
   h('td', null, fmtTokens(r.used)),
   h('td', null, h('div', null, r.launchedAgo || '—'), h('div', { class: 'dim' }, r.lastAgo ? `active ${r.lastAgo}` : 'no activity yet')),
@@ -2118,6 +2119,7 @@ function usagePane() {
       m === 'coverage'
         ? h('div', { class: 'hold' }, 'Of the turns in each group, the share that invoked the skill. A turn runs from the prompt that started it (a launch or a handoff) until the next; a turn with no call and no skill is left out. callboard usage --list-missing <skill> lists where it was skipped.')
         : h('div', { class: 'hold' }, 'Costs are estimates from list prices per token class, not a bill. callboard config show lists the prices; callboard config set price changes one.'),
+      R && R.collectedNote ? h('div', { class: 'dim' }, R.collectedNote) : '',
       R && R.perSkill ? h('div', { class: 'dim' }, 'A turn\'s calls count under each skill invoked in it, so the skills add up to more than the total.') : '',
       R && R.noPrice.length ? h('div', { class: 'dim' }, `No price for ${R.noPrice.join(', ')}: their tokens show, with no cost.`) : '',
       h('div', { class: 'dim' }, zoomed
