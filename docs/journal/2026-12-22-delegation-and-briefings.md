@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-22
-updated: 2026-12-22
-prs: []
+updated: 2026-12-23
+prs: [158]
 ---
 
 # Recover delegated work and follow a briefing through approval
@@ -36,9 +36,22 @@ changes before the advisor writes its briefing
 (`callboard@df89c64:src/advisor.ts:439`). The publication guide also
 explains how to act on findings without losing an edited body.
 
+## Outcome
+
+The `delegation-and-briefings` branch brings the revised guides, design
+notes, demo and contributor instructions to main through
+[PR #158](https://github.com/thinkingfish/callboard/pull/158).
+Review converged on `d0f04b0`. The quick check passed typechecking,
+87 unit files and 32 CLI files. In Chromium, keyboard submission reached
+a local handler for plain and delegate questions, including the extra
+Tab stop when an advisor panel was present. An in-memory SQLite check
+confirmed that a briefing selected at request time could qualify for
+posting even if the advisor finished writing it later.
+
 ## Appendix: Skills Invoked
 
 - technical-prose for the operator and advisor instructions
 - sharable-artifact for the design page
 - engineering-journal for this entry
 - review-exchange for the response to the editor’s findings
+- pr-guide for the PR description
