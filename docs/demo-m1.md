@@ -439,11 +439,18 @@ instruction reads “Work for you, from standby.” Check the change in the case
 briefing headings, its draft path, and the configured default depth (here,
 `normal`). Choose `short`, `normal` or `deep` using your notes and `case.md`,
 whose path the handoff gives. Choose `short` when little of the change is
-new to the developer. It covers that material in a few lines per section.
+new to the developer. Keep TL;DR and Action Items in full. Condense the
+other sections to a few lines each. Use the handoff’s headings, with an
+“If you …” heading for each affected reader. Still write the validation
+addendum and keep it terse. “Optional” means the developer can [choose whether to read
+the evidence](guide/advisor.md) (step 2).
 Choose a deeper level as more of the change needs explaining. Pass the
 chosen depth with `--depth`. Here demo-a.2 adds one retry example, and N4
 says the developer knows backoff. A short briefing can spend its lines on
 what consumes the budget.
+(`callboard@df89c64:src/core/advisor.ts:159`,
+`callboard@df89c64:src/core/advisor.ts:479`,
+`callboard@df89c64:src/cli.ts:2349`)
 
 Write the briefing to the handoff’s draft path. Either docs option is valid
 for demo-a.2. Choose one based on what you read in the case. If readers
