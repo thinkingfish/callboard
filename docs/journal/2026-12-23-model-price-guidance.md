@@ -22,7 +22,9 @@ while `src/usage.ts:95` dismisses an exact ID. The same two fictional dates
 in [Attention](../guide/attention.md) and [Usage](../guide/usage.md#check-the-model-price)
 show why one rate can cover two reminders while one dismissal cannot.
 The procedure also checks the report because `src/core/usage.ts:189` counts
-unpriced classes even when the model matches.
+unpriced classes even when the model matches. The seven-day example can
+miss older calls that raised a reminder. Verification therefore groups all
+recorded calls by model and token class (callboard@a17e10a:src/usage.ts:197).
 
 ## Outcome
 
@@ -32,3 +34,4 @@ The guide changes await review. No pricing behavior changes.
 
 - `technical-prose` — separate the estimate example from the pricing procedure.
 - `engineering-journal` — record the evidence and the scope of the correction.
+- `review-exchange` — check the editor’s findings against the pricing and reporting code.
