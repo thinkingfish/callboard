@@ -55,7 +55,9 @@ text. Change it here, not in a harness-specific copy.
   if a test leaves a directory, tmux session, or tmux server behind. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
   or `setup(t)` from `test/helpers.ts`, which remove it when the test
-  ends. Each home takes no real home's tag, and its sessions run on a
+  ends. `setup(t)` turns the daily digest off, so no run that crosses
+  its default time gets one; a test about the digest sets `digest.at` on
+  its workspace. Each home takes no real home's tag, and its sessions run on a
   tmux server of its own (`e.server`, `e.tmux(...)`), never the developer's.
   Cleanup kills a test's own server by name and touches the default
   server only under `CALLBOARD_TEST_SHARED_TMUX=1`, and there only the
