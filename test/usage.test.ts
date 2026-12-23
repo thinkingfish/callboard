@@ -21,12 +21,33 @@ import {
 import {
   EXPORT_CALL_COLUMNS, EXPORT_TURN_COLUMNS, costText, missingReport, missingText, prices, setPrice, toCsv, totalText, unsetPrice, usageData, usageExport, usageReport, usageText,
 } from '../src/usage.ts';
+import { attention, type AttentionItem } from '../src/view.ts';
 import { recordObservedSkill } from '../src/docs.ts';
 import { tempDir } from './helpers.ts';
 
 const T = (iso: string) => Date.parse(iso);
 const tok = (t: Partial<Tokens>): Tokens => ({ ...noTokens(), ...t });
 const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < 1e-12, `${what}: ${a} is not ${b}`);
+
+test('built-in prices: each model sessions use today has an entry of its own, and no model borrows a related one\'s', () => {
+  const table = priceTable({});
+  const astra = { input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40, reasoning: 40 };
+  const want: Record<string, Partial<Tokens>> = {
+    'gpt-6.3-astra': astra, 'gpt-6.2-astra': astra,
+    'gpt-6.2-sol': { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10, reasoning: 10 },
+    'claude-opus-5-6': { input: 4, cacheRead: 0.2, cacheWrite: 5, cacheWrite1h: 8, output: 20 },
+    'claude-sonnet-5-6': { input: 2, cacheRead: 0.1, cacheWrite: 2.5, cacheWrite1h: 4, output: 10 },
+  };
+  for (const [model, price] of Object.entries(want)) {
+    const e = priceFor(table, model);
+    assert.equal(e?.model, model, `${model} has an entry of its own`);
+    assert.deepEqual(e!.price, price, model);
+  }
+  // With one of two related models missing from the table, it has no price: never the other's.
+  for (const [a, b] of [['gpt-6.2-astra', 'gpt-6-astra'], ['gpt-6.2-astra', 'gpt-6.2-sol'], ['gpt-6.2-sol', 'gpt-6.2-astra']]) {
+    assert.equal(priceFor(table.filter((x) => x.model !== a), a!), null, `${a} is not ${b}`);
+  }
+});
 
 test('a Claude response\'s classes: the transcript\'s cache write split, or 1-hour in a session and 5-minute in a subagent', () => {
   const split = { input_tokens: 5, cache_read_input_tokens: 40000, cache_creation_input_tokens: 3000, output_tokens: 300,
@@ -46,7 +67,7 @@ test('Codex\'s classes: cached input and cache writes come out of input, reasoni
 
 test('prices: published by default, the developer\'s replace a model whole, a dated ID matches its model, and a class or model with no price is counted apart', () => {
   const table = priceTable({ 'gpt-6-astra': { price: { input: 5, output: 25 }, at: '2026-11-30T09:00:00.000Z' } });
-  assert.equal(priceFor(table, 'claude-opus-5-5')!.source, 'published list price as of 2026-11-30');
+  assert.equal(priceFor(table, 'claude-opus-5-5')!.source, 'published list price as of 2026-12-23');
   assert.equal(priceFor(table, 'claude-opus-5-5-20261101')!.model, 'claude-opus-5-5');
   assert.equal(priceFor(table, 'claude-opus-5-5[1m]')!.model, 'claude-opus-5-5');
   assert.equal(priceFor(table, 'gpt-6-astra-mini'), null, 'another model with the same start is not this one');
@@ -596,4 +617,132 @@ test('the report across a column: token class across, filters, each measure; and
     assert.throws(() => usageExport(w.db, { where: { [d]: ['x'] } }, 'turns'), new RegExp(`a turn has no ${d}: leave model, subagent, class out of the filters`));
   }
   assert.equal(toCsv(['a'], [{ a: 'x,"y"' }]), 'a\n"x,""y"""');
+});
+
+// ---------------------------------------------------------------- a model with no price
+
+/** The [price] items, as attention lists them for a workspace, or for the developer's unscoped view. */
+const priceItemsOf = (w: World, client?: string): AttentionItem[] => attention(w.c, client).filter((i) => i.kind === 'price');
+
+/** One more session of a participant, launched at a time, whose transcript or rollout holds these lines. */
+function session(w: World, launch: number, participant: string, profile: string, harness: 'claude' | 'codex', at: string, lines: string): void {
+  const id = `more-${launch}`;
+  const dir = harness === 'claude' ? join(profile, 'projects', '-w') : join(profile, 'sessions', '2026', '11', '30');
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, harness === 'claude' ? `${id}.jsonl` : `rollout-2026-11-30T09-00-00-${id}.jsonl`);
+  writeFileSync(path, lines);
+  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at, started_at) VALUES (?, ?, 'confirmed', ?, ?, ?, ?)", launch, participant, `ref-${launch}`, id, at, at);
+  if (harness === 'claude') run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, harness, event, payload) VALUES (?, ?, ?, 'claude', 'SessionStart', ?)", `h${launch}`, at, launch, JSON.stringify({ transcript_path: path }));
+}
+
+/** Another author on task a.1's workspace, with a profile of its own. */
+function participant(w: World, id: string, task: string, harness: string, profile: string): void {
+  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, state, state_at, adapter_ref)
+    VALUES (?, ?, 'helper', ?, '/w', ?, ?, 'running', 'idle', '2026-11-30T09:00:00.000Z', ?)`, id, task, harness, `${harness}-${id}`, profile, `ref-${id}`);
+}
+
+const MINI = [turn('2026-11-30T11:20:00.000Z', 'gpt-6-astra-mini'), count('2026-11-30T11:21:00.000Z', { input_tokens: 900, output_tokens: 10, total_tokens: 910 })].join('');
+
+test('a model with no price raises one [price] item, which names the model, the profile, the command, and where its provider publishes prices; a price clears it', (t) => {
+  const w = world(t);
+  assert.deepEqual(priceItemsOf(w), [], 'nothing read yet');
+  collectUsage(w.c);
+  const items = priceItemsOf(w, 'acme');
+  assert.deepEqual(items.map((i) => i.key), ['price:gpt-6-astra-mini'], 'the models with a price raise nothing');
+  const i = items[0]!;
+  assert.equal(i.section, 'wrong');
+  assert.match(i.text, /gpt-6-astra-mini has no price/);
+  assert.ok(i.text.includes(join(w.dir, 'codex')), `names the profile: ${i.text}`);
+  assert.match(i.text, /https:\/\/developers\.openai\.com\/api\/docs\/pricing/);
+  assert.match(i.action, /callboard config set price gpt-6-astra-mini input=… output=…/);
+  assert.match(i.action, /callboard price dismiss gpt-6-astra-mini/);
+  setPrice(w.db, 'gpt-6-astra-mini', { input: 1, output: 4 });
+  assert.deepEqual(priceItemsOf(w), [], 'priced');
+  unsetPrice(w.db, 'gpt-6-astra-mini');
+  assert.deepEqual(priceItemsOf(w).map((x) => x.key), ['price:gpt-6-astra-mini'], 'a gap again once the price is unset');
+});
+
+test('one [price] item per model: more calls, a second session, and a second profile, whichever is read first, raise no other and keep its key', (t) => {
+  const w = world(t);
+  const second = join(w.dir, 'codex-2');
+  participant(w, 'a.1.helper', 'a.1', 'codex', second);
+  // Launched before the reviewer's session but listed after it, with an earlier call: read later.
+  session(w, 11, 'a.1.helper', second, 'codex', '2026-11-30T08:00:00.000Z', MINI.replaceAll('T11:2', 'T08:2'));
+  collectUsage(w.c);
+  const before = priceItemsOf(w, 'acme');
+  assert.deepEqual(before.map((i) => i.key), ['price:gpt-6-astra-mini']);
+  assert.doesNotMatch(before[0]!.text, /first used/, 'the profile is one the model was seen on: sessions are not read in the order they ran');
+  session(w, 12, 'a.1.reviewer', join(w.dir, 'codex'), 'codex', '2026-11-30T11:15:00.000Z', MINI);
+  w.setNow('2026-11-30T12:30:00Z');
+  collectUsage(w.c);
+  assert.deepEqual(priceItemsOf(w, 'acme'), before, 'the same item, word for word');
+  assert.equal(priceItemsOf(w).length, 1);
+});
+
+test('[price] items stay with the workspace whose sessions used the model; the unscoped view has one item for all of them', (t) => {
+  const w = world(t);
+  const other = join(w.dir, 'claude-other');
+  session(w, 21, 'o.1.author', other, 'claude', '2026-11-30T09:30:00.000Z', reply('msg_new', '2026-11-30T09:31:00.000Z', 'claude-next-9', { input_tokens: 10, output_tokens: 5 }));
+  collectUsage(w.c);
+  assert.deepEqual(priceItemsOf(w, 'acme').map((i) => i.key), ['price:gpt-6-astra-mini']);
+  const theirs = priceItemsOf(w, 'other');
+  assert.deepEqual(theirs.map((i) => i.key), ['price:claude-next-9']);
+  assert.match(theirs[0]!.text, /https:\/\/platform\.claude\.com\/docs\/en\/about-claude\/pricing/);
+  assert.ok(!theirs[0]!.text.includes('acme'));
+  // Both workspaces on one model.
+  const codexOther = join(w.dir, 'codex-other');
+  participant(w, 'o.1.helper', 'o.1', 'codex', codexOther);
+  session(w, 22, 'o.1.helper', codexOther, 'codex', '2026-11-30T11:15:00.000Z', MINI);
+  w.setNow('2026-11-30T12:30:00Z');
+  collectUsage(w.c);
+  const scoped = priceItemsOf(w, 'other').find((i) => i.key === 'price:gpt-6-astra-mini')!;
+  assert.ok(scoped.text.includes(codexOther) && !scoped.text.includes('acme') && !scoped.text.includes(join(w.dir, 'codex') + ' '), scoped.text);
+  const all = priceItemsOf(w).filter((i) => i.key === 'price:gpt-6-astra-mini');
+  assert.equal(all.length, 1);
+  assert.match(all[0]!.text, /acme[\s\S]*other/);
+});
+
+test('a call that names no model, and the fake harness, raise no [price] item', (t) => {
+  const w = world(t);
+  session(w, 31, 'a.1.author', join(w.dir, 'claude'), 'claude', '2026-11-30T11:15:00.000Z',
+    line({ type: 'assistant', timestamp: '2026-11-30T11:16:00.000Z', message: { id: 'msg_none', role: 'assistant', content: [], usage: { input_tokens: 9, output_tokens: 9 } } }));
+  run(w.db, "UPDATE participants SET harness = 'fake' WHERE id = 'a.1.reviewer'");
+  collectUsage(w.c);
+  assert.ok(all(w.db, "SELECT 1 FROM usage_calls WHERE model = 'unknown'").length > 0, 'the call is counted');
+  assert.deepEqual(priceItemsOf(w), []);
+});
+
+test('a fake session that reports a model first does not hide the real session on it: read as they run, or filled in after an upgrade', (t) => {
+  const w = world(t);
+  const fake = join(w.dir, 'fake');
+  participant(w, 'a.1.fake', 'a.1', 'fake', fake);
+  const real = join(w.dir, 'claude');
+  const next = (id: string) => reply(id, '2026-11-30T09:31:00.000Z', 'claude-next-9', { input_tokens: 10, output_tokens: 5 });
+  session(w, 41, 'a.1.fake', fake, 'claude', '2026-11-30T09:30:00.000Z', next('msg_fake'));
+  collectUsage(w.c);
+  assert.equal(all(w.db, "SELECT 1 FROM usage_calls WHERE model = 'claude-next-9'").length, 1, 'the fake session\'s call is counted');
+  session(w, 42, 'a.1.author', real, 'claude', '2026-11-30T09:40:00.000Z', next('msg_real'));
+  w.setNow('2026-11-30T12:30:00Z');
+  collectUsage(w.c);
+  const check = (what: string) => {
+    const items = priceItemsOf(w, 'acme').filter((i) => i.key === 'price:claude-next-9');
+    assert.equal(items.length, 1, what);
+    assert.ok(items[0]!.text.includes(`on profile ${real}. Anthropic publishes`), `${what}: ${items[0]!.text}`);
+  };
+  check('read as they run');
+  // As an earlier version left it: both calls kept, no models recorded.
+  run(w.db, 'DELETE FROM usage_models');
+  run(w.db, "DELETE FROM settings WHERE key = 'usage_models_filled'");
+  collectUsage(w.c);
+  check('filled in after an upgrade');
+});
+
+test('models whose calls were kept before Callboard recorded models raise their [price] item after the upgrade', (t) => {
+  const w = world(t);
+  // As an earlier version left it: a call kept, its session ended long ago and never read again.
+  run(w.db, "UPDATE participants SET status = 'ended'");
+  run(w.db, "UPDATE launches SET requested_at = '2026-01-01T00:00:00.000Z', harness_session = NULL");
+  run(w.db, "INSERT INTO usage_calls (key, launch_id, path, main, at, model, input) VALUES ('old', 2, '/gone.jsonl', 1, '2026-01-01T00:00:00.000Z', 'gpt-old-1', 5)");
+  collectUsage(w.c);
+  assert.deepEqual(priceItemsOf(w, 'acme').map((i) => i.key), ['price:gpt-old-1']);
 });

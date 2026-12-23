@@ -10,6 +10,8 @@ for: ["operator", "newcomer"]
 
 If **[profile]** appears under **Something looks wrong** for a planned or failed role, correct the [binding](accounts.md), then plan and start again.
 
+If **[price]** appears there, sessions used a model Callboard has no price for. Nothing waits on it, but cost estimates leave that model out until you [set its price](usage.md). Dismissing the item only stops the reminder, in every workspace: the estimates still leave the model out.
+
 ## Steps
 
 1. Run `callboard attention --workspace orchard` or open the local URL printed by `callboard console --workspace orchard`. Use **Workstreams** for a task and **Attention** for the decisions that need you. In `callboard status` match **Next** to the role.

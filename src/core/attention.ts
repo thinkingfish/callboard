@@ -29,7 +29,7 @@ const FINISHED = new Set(['converged', 'finished', 'no-go', 'merged', 'digest'])
 const WRONG = new Set([
   'watcher', 'lock', 'stopped', 'idle', 'signal-rejected', 'profile', 'session-ended', 'submission-warning', 'round-changed',
   'close-left', 'memory', 'advisor-waiting', 'advisor-full', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish',
-  'schedule-error', 'schedule-skipped', 'schedule-merge',
+  'schedule-error', 'schedule-skipped', 'schedule-merge', 'price',
 ]);
 
 /** Routine steps that keep work moving: a prompt to relay, a session to hand back, a task to start or resume, space to free. */

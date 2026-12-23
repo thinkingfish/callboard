@@ -37,6 +37,7 @@ import { writerItems } from './writer.ts';
 import { messageItems } from './message.ts';
 import { digestItems } from './digest.ts';
 import { openDelegateQuestions, questionFiles } from './standing.ts';
+import { priceItems } from './usage.ts';
 import { scheduleItems, taskScheduleLines } from './schedule.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
 import { DEFERRED, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
@@ -937,6 +938,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   }
   // Schedules: a run that could not be queued, due times skipped in a row, an auto-merge run's PR that needs you.
   items.push(...scheduleItems(c, client));
+  // Models sessions used that no price covers, until you set one or dismiss it.
+  items.push(...priceItems(c.db, client));
   // Every advisor session of a workspace is busy and work waits for one: said at once, so you can free one or allow more.
   for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
     const f = advisorsFull(c.db, cl.name);

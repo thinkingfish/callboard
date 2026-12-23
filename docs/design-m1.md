@@ -3731,7 +3731,16 @@ the queries in `src/usage.ts`.
   `config show`). A model's entry also covers its IDs with a date or
   version after it. A class or model with no price shows its tokens and
   "no price", and is left out of the cost. Every cost is labeled an
-  estimate.
+  estimate. A model never takes a related model's price: prices within a
+  family differ. The first time sessions use a model that no entry
+  covers, a `[price]` attention item names it, a profile it was seen on,
+  the provider's pricing page, and the command that sets a price. The
+  watcher keeps each workspace's models in `usage_models` as it reads
+  calls (once from the calls already kept, after an upgrade), and the item
+  is derived from that table and the prices on each read, so any price
+  clears it. There is one item per model; a workspace's view has only the
+  models its own sessions used. `callboard price dismiss <model>` quiets
+  one in every workspace (`price_dismissals`).
 - *Phases.* From the task's submissions and reviewer rounds:
   implementation until the first submission; each submission starts the
   next review round (the reviewer reviewing, the author answering its

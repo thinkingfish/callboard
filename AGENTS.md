@@ -237,7 +237,8 @@ text. Change it here, not in a harness-specific copy.
 - `src/usage.ts` is `callboard usage` and the agents view's usage pane:
   a pivot of use, estimated cost, and skill coverage over any of task,
   role, model, phase, turn, skill, token class, and the rest, and its
-  export; `src/core/usage.ts` holds its pure rules (token classes, the
+  export, and the `[price]` attention items, one per model sessions used
+  that has no price; `src/core/usage.ts` holds its pure rules (token classes, the
   price table, a task's phases, turns, the pivot).
 - `src/advisor.ts` is the advisor: a pool of up to `advisor.max-sessions`
   sessions per workspace, each slot a participant in a task of its own in the

@@ -20,6 +20,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { TICK_LOCK, acquire } from '../src/ticklock.ts';
 import { callboardHome } from '../src/paths.ts';
 
+/** Keeps the process, and the connection its lock lives in, until it is killed: a connection nothing refers to is closed when it is collected, and its lock goes with it. */
+const keep = (db: DatabaseSync) => setInterval(() => db.isOpen, 60_000);
+
 const [mode, marker, violations] = process.argv.slice(2) as [string, string, string];
 if (mode === 'crash') {
   while ('heldBy' in acquire(TICK_LOCK, 'a crasher'));
@@ -35,10 +38,10 @@ if (mode === 'crash') {
   db.exec('BEGIN EXCLUSIVE');
   db.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('lock-holder', 'held')");
   process.stdout.write('ready\n');
-  setInterval(() => {}, 60_000);
+  keep(db);
 } else if (mode === 'kernel') {
   const db = new DatabaseSync(join(callboardHome(), `${TICK_LOCK}.db`), { timeout: 0 });
   db.exec('BEGIN EXCLUSIVE');
   process.stdout.write('ready\n');
-  setInterval(() => {}, 60_000);
+  keep(db);
 }
