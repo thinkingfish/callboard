@@ -27,6 +27,7 @@ import { delegatedSummary, holdCausedBy, isHeld, isYours, notesOf, yoursLabel } 
 import { type StandingPane, questionFiles, standingPanes } from './standing.ts';
 import { handoffCommand } from './core/standing.ts';
 import { nowIso, nowMs } from './clock.ts';
+import { workspaceColors } from './colors.ts';
 import { type Procs, backgroundText, idleBackground, lazyProcs } from './background.ts';
 import { type AgentsView, agentsView } from './agents.ts';
 import { type TestQueueView, testQueueView } from './testqueue.ts';
@@ -325,6 +326,8 @@ export function attachOf(c: Ctx, participantId: string | null, who: string): Att
 }
 
 export interface AttentionView extends AttentionItem {
+  /** The workspace it is in, for the dialogs opened from it; null for an item of none, such as a machine-wide warning. */
+  workspace: string | null;
   ago: string;
   /** An idle turn (idleTurns), not an item of attention's own: listed under what looks wrong, after its items. */
   idle: boolean;
@@ -465,6 +468,8 @@ export interface TemplateView {
 /** A workspace and the profile each harness launches under, as workspace set bound them. */
 export interface WorkspaceView {
   name: string;
+  /** The color the page shows it in (workspace.color, or the one picked for it), which the page's style sheet gives its value. */
+  color: string;
   profiles: { harness: string; profile: string }[];
 }
 
@@ -846,12 +851,23 @@ function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs, 
   const listed = attention(c, client);
   const held = listed.filter(isHeld);
   const seen = new Map<string, AttachView>();
+  const taskClient = new Map<string, string | null>();
+  const workspaceOf = (i: AttentionItem, digest: DigestView | null): string | null => {
+    if (digest) return digest.client;
+    if (i.task === '-') {
+      const m = /^decision:Q(\d+)$/.exec(i.key);
+      return (m ? one<{ client: string | null }>(c.db, 'SELECT client FROM questions WHERE id = ?', Number(m[1]))?.client : null) ?? client ?? null;
+    }
+    if (!taskClient.has(i.task)) taskClient.set(i.task, one<{ client: string }>(c.db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', i.task)?.client ?? null);
+    return taskClient.get(i.task)!;
+  };
   const view = (i: AttentionItem, idle: boolean): AttentionView => {
+    const digest = i.kind === 'digest' ? digestView(c.db, Number(i.key.slice('digest:D'.length))) : null;
     const question = questionView(c, i);
     const report = itemReport(c, i);
     return {
-      ...i, ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i), question, report,
-      digest: i.kind === 'digest' ? digestView(c.db, Number(i.key.slice('digest:D'.length))) : null,
+      ...i, workspace: workspaceOf(i, digest), ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i), question, report,
+      digest,
       attach: itemAttach(c, i, question, report, seen), delegatedLabel: yoursLabel(i),
       notes: isHeld(i) && i.task !== '-'
         ? notesOf(c.db, i.task).filter((n) => n.agent === i.delegated!.agent).slice(-NOTES_SHOWN).reverse().map((n) => ({ text: n.text, ago: ago(n.at) }))
@@ -1184,6 +1200,7 @@ function build(c: Ctx, o: BoardOpts): Board {
   const repos = repoViews(c, inis, draft, o.client, o.prs);
   const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
   const sessions = tasks.flatMap((t) => t.sessions);
+  const colors = workspaceColors(c.db);
   // Not in attention: ideas are a list to choose from, not something waiting on the developer.
   const ideas = ideaViews(c.db, { client: o.client, all: true }).map((i) => ({ ...i, brief: null, writer: inputForIdea(c.db, parseIdeaId(i.id) ?? 0) }));
   return {
@@ -1229,6 +1246,7 @@ function build(c: Ctx, o: BoardOpts): Board {
       .filter((x) => !o.client || x.name === o.client)
       .map((x) => ({
         name: x.name,
+        color: colors.get(x.name)!,
         profiles: ([['claude', x.claude_profile], ['codex', x.codex_profile], ['fake', x.fake_profile]] as const)
           .filter(([, p]) => p).map(([harness, profile]) => ({ harness, profile: profile! })),
       })),

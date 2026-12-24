@@ -273,7 +273,7 @@ test('from the repositories view: a pair task is added, planned, and started, an
     repos: { path: string; defaultBranch: string; quiet: boolean }[];
   };
   assert.ok(board.templates.some((x) => x.name === 'fakepair' && x.shape === 'pair'));
-  assert.deepEqual(board.clients, [{ name: 'acme', profiles: [{ harness: 'fake', profile: join(e.dir, 'profile-acme') }] }]);
+  assert.deepEqual(board.clients, [{ name: 'acme', color: 'blue', profiles: [{ harness: 'fake', profile: join(e.dir, 'profile-acme') }] }]);
   assert.deepEqual(board.repos.map((r) => [r.path, r.defaultBranch, r.quiet]), [[e.repo, 'main', false]]);
 
   // The branch: named from the title, and checked to be free.

@@ -1,0 +1,65 @@
+---
+status: open
+opened: 2026-12-24
+updated: 2026-12-24
+prs: []
+---
+
+# Show which workspace a console is for
+
+Callboard task `callboard.187` on `workspace-banner`.
+
+## Goal
+
+The developer runs one console per workspace, each in a browser tab. Every
+tab had the same title and an empty icon, and only a dim word in the status
+line told the pages apart. Make the workspace obvious at a glance, above all
+in the dialogs that act.
+
+## Decisions
+
+**The color is kept, not derived.** A color worked out from the sorted
+names, or from a hash with probing, changes when a workspace is added. The
+pick is stored in a new column, `clients.color`, when `workspace set` adds
+the workspace; opening an older database fills it in, oldest workspace
+first.
+
+**The pick never reads a name.** It takes the first palette color no
+workspace has or shows. A hash would let a workspace's color confirm a guess
+at another's name. In order, it says at most how many came before. A
+workspace's board carries its own color only.
+
+**An override does not move the others.** If the developer sets a color
+another workspace has, both show it, and `pref set` says so without naming
+the other. Moving the other would break "the same after every restart". A
+new workspace avoids both the overriding color and the one kept under it.
+
+**One value per color in every theme.** The tab's icon sits in the browser's
+own bar, whatever the page's theme, and a workspace should not change color
+with `T`. Each fill is dark enough for white text; the lowest is 5.4:1.
+
+**Eight colors.** Red is left out because the page uses it for what is
+wrong, and it sits too close to orange. Indigo sits too close to blue.
+
+**Dialogs.** Each dialog object says its workspace (`ws`), and `showDialog`
+draws the strip, so a new dialog without one reads "Workspace not known" in
+an all-workspaces console rather than nothing. In a workspace's console the
+strip is always the console's. Attention items now carry their workspace,
+since a closed task is not on the board and a delegate's question names no
+task. The strip sticks to the top while a long dialog scrolls. Close, start,
+park, and delivery ask `y/n` on the command line, so the name goes before
+the question there.
+
+## Verification
+
+`test/workspace-color.test.ts`, `test/cli-workspace-color.test.ts`,
+`test/board.test.ts`, and `test/console-page.test.ts` cover the pick, the
+upgrade of an older database, the override and its refusal, the title and
+icon, the all-workspaces console, the dialogs, and contrast over the palette
+and the themes. The layout was checked in headless Chromium at 1280 and 360
+pixels wide, in all three themes, with a name too long for two lines.
+
+## Limits
+
+Safari before SVG icons shows no icon in the tab; the title still names the
+workspace.

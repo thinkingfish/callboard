@@ -7,6 +7,8 @@ export interface WorkspaceRow {
   claude_profile: string | null;
   codex_profile: string | null;
   fake_profile: string | null;
+  /** The console's color picked for it (src/colors.ts). */
+  color: string | null;
 }
 
 export interface InitiativeRow {

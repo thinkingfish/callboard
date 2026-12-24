@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { PAGE_PATH, pageSource } from '../src/console.ts';
+import { WORKSPACE_COLORS } from '../src/core/colors.ts';
 import { docAnswer } from '../src/core/document.ts';
 
 class Node {}
@@ -174,6 +175,8 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[]; ready: () 
   const timers: (() => void)[] = [];
   FakeEvents.all = [];
   const ctx = vm.createContext({
+    // The style of <html>, as far as the page reads it: the theme's variables.
+    getComputedStyle: () => ({ getPropertyValue: (k: string) => themes().blocks[document.documentElement.dataset['theme'] ?? 'dark']![k.slice(2)] ?? '' }),
     document, Node, URLSearchParams, CSS: { escape: (s: string) => s }, navigator: {}, location: { search: o.search ?? '' },
     setInterval: () => 0, setTimeout: (fn: () => void) => { timers.push(fn); return timers.length; }, clearTimeout: () => {}, EventSource: FakeEvents, console, AbortController,
     fetch: (url: string, init?: { method?: string; body?: string; signal?: AbortSignal }) => { fetched.push(String(url)); return o.fetch ? o.fetch(String(url), init) : Promise.reject(new Error('no network in tests')); },
@@ -2652,7 +2655,7 @@ test('a opens the answer dialog only on an open idea that needs you: the questio
   p.run("key('a');");
   assert.equal(p.run('DLG.kind'), 'idea-answer');
   const text = dialog(p).text;
-  assert.match(text, /^I3 · needs you: which tableKeeps ideas in Callboardfirst discussed 2026-11-10 · soonNo task from it yet\.briefThe brief is the document at \/w\/design\.md\./);
+  assert.match(text, /^acme workspaceI3 · needs you: which tableKeeps ideas in Callboardfirst discussed 2026-11-10 · soonNo task from it yet\.briefThe brief is the document at \/w\/design\.md\./);
   // Your answer, and beside it the advisor's box for a question about the idea.
   assert.equal(areas(p).length, 2);
   assert.equal(areas(p)[1]!.attrs['data-ask'], 'idea:I3');
@@ -2731,7 +2734,7 @@ test('the answer dialog waits for a written brief and renders it, with the tasks
   await settle(); await settle(); await settle();
   assert.equal(p.run('DLG.kind'), 'idea-answer');
   const d = dialog(p);
-  assert.match(d.text, /^I4 · needs you: which order/);
+  assert.match(d.text, /^acme workspaceI4 · needs you: which order/);
   assert.match(d.text, /tasks so far \(2\)demo\.1Shows ideas · mergedShows ideas in the consoledemo\.2Filters · running/);
   assert.match(d.text, /your answers \(1\)2026-11-29 10:00you were asked: which tab it goes afterAfter repositories\.\nBefore agents\./);
   assert.ok(d.all().some((e) => e.tagName === 'H1' && e.text === 'Ideas tab'), 'the brief is rendered');
@@ -2748,7 +2751,7 @@ test('the answer dialog waits for a written brief and renders it, with the tasks
   assert.equal(p.sent.length, 0, 'a stale answer or drop is never sent');
   button(p, 'Cancel')!.fire('click');
   p.run("key('a');");
-  assert.match(dialog(p).text, /^I4 · needs you: which tab it goes after/, 'a opens it again with the new question');
+  assert.match(dialog(p).text, /^acme workspaceI4 · needs you: which tab it goes after/, 'a opens it again with the new question');
   assert.equal(areas(p)[0]!.value, 'By age.');
   // Answered somewhere else: the same.
   p.run("applyBoard({ ...B, ideas: B.ideas.map((x) => (x.id === 'I4' ? { ...x, blockerKind: 'none', blocker: null } : x)) });");
@@ -2835,11 +2838,11 @@ test(':accept, :done, :drop, :reopen, :label, :split, and :e I<n> do what the id
   assert.equal(p.run('S.ideas.all'), true);
   // Without text, the dialogs the keys open.
   p.run("runCommand(':split I3');");
-  assert.match(p.byId('dialog').text, /^I3 · split into stages/);
+  assert.match(p.byId('dialog').text, /^acme workspaceI3 · split into stages/);
   p.run("closeDialog(); runCommand(':label I4');");
-  assert.match(p.byId('dialog').text, /^I4 · labels/);
+  assert.match(p.byId('dialog').text, /^acme workspaceI4 · labels/);
   p.run("closeDialog(); runCommand(':drop');");
-  assert.match(p.byId('dialog').text, /^I4 · drop/, 'no idea named: the one picked last, by :label I4');
+  assert.match(p.byId('dialog').text, /^acme workspaceI4 · drop/, 'no idea named: the one picked last, by :label I4');
   p.run("closeDialog(); runCommand(':e I3');");
   await settle(); await settle();
   assert.equal(p.run('DLG.kind'), 'idea-edit');
@@ -3194,7 +3197,7 @@ test('b on a [converged] item opens the briefing, rendered with its round and qu
   p.run("key('b');");
   assert.equal(p.run('DLG.kind'), 'briefing');
   const d = dialog(p);
-  assert.match(d.text, /^demo\.2 · your briefing from the advisor/);
+  assert.match(d.text, /^acme workspacedemo\.2 · your briefing from the advisor/);
   assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'round2 · commit abcdef1234'));
   assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'questionsit asked the author 2 questions: Judgment calls 2'));
   assert.deepEqual(d.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['demo.2 · your briefing from the advisor', 'Why it exists', 'The key insight']);
@@ -3579,7 +3582,7 @@ test(':memory shows what the advisor remembers, by kind, and each change with wh
   assert.deepEqual(Array.from(p.run('asked') as string[]), ['/api/memory?workspace=acme']);
   assert.equal(p.run('DLG.kind'), 'memory');
   const d = dialog(p);
-  assert.match(d.text, /^acme · what the advisor remembers/);
+  assert.match(d.text, /^acme workspaceacme · what the advisor remembers/);
   assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'N1[retries] Asks how a limit was chosen.'));
   const changes = d.all().filter((e) => e.className === 'change').map((e) => e.text);
   assert.equal(changes.length, 2);
@@ -4176,7 +4179,7 @@ test('a PR body asked again while its dialog is open: the dialog says so, keeps 
   assert.equal(areas(p)[1]!.value, 'Use a timestamp.');
 
   button(p, 'Open Q9')!.fire('click');
-  assert.match(dialog(p).text, /^Q9 · approve the PR body/);
+  assert.match(dialog(p).text, /^acme workspaceQ9 · approve the PR body/);
   assert.match(dialog(p).text, /Your comment is from Q7, which this question replaced: it was not recorded\./);
   assert.equal(areas(p)[1]!.value, 'Use a timestamp.');
   assert.equal(store.data.has('callboard.answer.Q7'), false, 'moved, not copied');
@@ -4582,10 +4585,10 @@ test('another dialog that opens over an answer on its way closes it as Esc does:
   await settle();
   p.run("showDialog({ kind: 'other', el: h('div', { class: 'dialog' }, 'other'), keep: () => {} });");
   assert.equal(p.run('AWAY.size'), 1);
-  assert.equal(dialog(p).text, 'other', 'the new dialog shows');
+  assert.equal(dialog(p).text, 'Workspace not knownother', 'the new dialog shows');
   srv.actions[0]!.fail(new Error('Failed to fetch'));
   await settle();
-  assert.equal(dialog(p).text, 'other');
+  assert.equal(dialog(p).text, 'Workspace not knownother');
   p.run('closeDialog(); render();');
   assert.match(paneOf(p, 'decision:Q7'), /this page cannot tell whether your comment was recorded/);
 });
@@ -4837,7 +4840,7 @@ test('a on a [digest] item opens the digest, which records your read; Record sen
   p.run("key('a');");
   assert.equal(p.run('DLG.kind'), 'digest');
   const d = dialog(p);
-  assert.match(d.text, /^D4 · your digest for acme, 2026-12-15/);
+  assert.match(d.text, /^acme workspaceD4 · your digest for acme, 2026-12-15/);
   assert.deepEqual(d.all().find((e) => e.className === 'md')!.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['Merged or closed', 'Did the docs help?']);
   assert.deepEqual(p.sent, [{ cmd: 'digest', args: ['read', 'D4'] }], 'opening it is your read');
   const record = button(p, 'Record')!;
@@ -4987,4 +4990,160 @@ test('in every theme, text is at least 4.5:1 on every surface it is drawn on', (
     }
   }
   assert.deepEqual(low, []);
+});
+
+test('in every theme, each workspace color and the neutral one carry their text at 4.5:1 or more', () => {
+  const { blocks } = themes();
+  for (const [t, v] of Object.entries(blocks)) {
+    const fills = Object.keys(v).filter((k) => k.startsWith('ws-') && k !== 'ws-text').map((k) => k.slice(3));
+    assert.deepEqual(fills.sort(), [...WORKSPACE_COLORS, 'neutral'].sort(), `${t} has the palette's colors and no other`);
+    for (const x of fills) {
+      const r = contrast(v['ws-text']!, v[`ws-${x}`]!);
+      assert.ok(r >= 4.5, `${t}: text on ${x} is ${r.toFixed(2)}:1`);
+    }
+  }
+  // Each fill is a class of its own, and its text always the color checked here, never one dimmed.
+  const css = /<style>([\s\S]*?)<\/style>/.exec(html())![1]!;
+  for (const x of [...WORKSPACE_COLORS, 'neutral']) assert.match(css, new RegExp(`\\.ws-${x} \\{ background: var\\(--ws-${x}\\); \\}`));
+  assert.match(css, /\.ws \{ color: var\(--ws-text\);/);
+});
+
+// ---------------------------------------------------------------- which workspace this console is for
+
+const WS_CLIENTS = [{ name: 'acme', color: 'teal', profiles: [] }, { name: 'globex', color: 'orange', profiles: [] }];
+/** Every workspace's console: demo is acme's, other is globex's. */
+const ALL_WS = {
+  ...BOARD, clients: WS_CLIENTS,
+  streams: [BOARD.streams[0], { ...BOARD.streams[0], id: 'other', name: 'Other', client: 'globex', tasks: ['other.1'] }],
+  tasks: [...BOARD.tasks, { ...taskView('other.1'), initiative: 'other', ownTitle: 'T', ownName: '', brief: 'b' }],
+};
+const ONE_WS = { ...BOARD, client: 'acme', clients: [WS_CLIENTS[0]] };
+const onBoard = (board: unknown, o: LoadOpts = {}) => { const p = loadPage(o); p.run(`applyBoard(${JSON.stringify(board)});`); return p; };
+const iconOf = (p: Page) => decodeURIComponent(p.byId('icon').attrs['href']!.replace('data:image/svg+xml,', ''));
+const has = (e: El, cls: string) => e.className.split(' ').includes(cls);
+const strip = (p: Page) => p.byId('dialog').querySelector('.dialog-ws')!;
+
+test('the banner, the tab title, and the icon name the workspace, in its color', () => {
+  const p = onBoard(ONE_WS);
+  const b = p.byId('workspace');
+  assert.match(b.text, /^acme/);
+  assert.ok(has(b, 'ws') && has(b, 'ws-teal'), b.className);
+  assert.equal(p.run('document.title'), 'acme · Callboard');
+  const icon = iconOf(p);
+  assert.ok(icon.includes(`fill="${themes().blocks['dark']!['ws-teal']}"`), icon);
+  assert.match(icon, />A<\/text>/);
+  // A color changed with workspace.color shows with the next board.
+  p.run(`applyBoard(${JSON.stringify({ ...ONE_WS, clients: [{ ...WS_CLIENTS[0], color: 'pink' }] })});`);
+  assert.ok(has(b, 'ws-pink') && !has(b, 'ws-teal'), b.className);
+  assert.ok(iconOf(p).includes(themes().blocks['dark']!['ws-pink']!));
+});
+
+test('a console for every workspace says so, in the neutral color', () => {
+  const p = onBoard(ALL_WS);
+  assert.equal(p.byId('workspace').text, 'All workspaces');
+  assert.ok(has(p.byId('workspace'), 'ws-neutral'));
+  assert.equal(p.run('document.title'), 'All workspaces · Callboard');
+  assert.ok(iconOf(p).includes(themes().blocks['dark']!['ws-neutral']!));
+  assert.doesNotMatch(iconOf(p), /<text/, 'no letter, which would read as a workspace\'s');
+});
+
+test('the banner stays through every view, a lost connection, and a board that could not be built', () => {
+  const p = onBoard(ONE_WS);
+  const said = () => { assert.match(p.byId('workspace').text, /^acme/); assert.equal(p.run('document.title'), 'acme · Callboard'); };
+  for (const v of p.run('VIEWS.map((x) => x.mode)') as string[]) { p.run(`S.mode = '${v}'; S.level = 0; render();`); said(); }
+  p.run("setConn('reconnecting');"); said();
+  p.run("applyBoard({ error: 'no' });"); said();
+});
+
+test('a workspace name is text wherever it goes, whatever it holds, and an unknown color is the neutral one', () => {
+  const name = '<b>&"x';
+  const p = onBoard({ ...ONE_WS, client: name, clients: [{ name, color: 'plaid', profiles: [] }] });
+  assert.ok(p.byId('workspace').text.startsWith(name));
+  assert.ok(has(p.byId('workspace'), 'ws-neutral'));
+  assert.match(iconOf(p), />&lt;<\/text>/);
+  // A console started for a workspace nobody set up still says which it was asked for.
+  assert.match(onBoard({ ...ONE_WS, client: 'nobody', clients: [] }).byId('workspace').text, /^nobody/);
+});
+
+test('a dialog that acts says the workspace it acts in, in its color', () => {
+  const one = onBoard(ONE_WS);
+  one.run("openTitle('demo.1');");
+  assert.match(strip(one).text, /^acme/);
+  assert.ok(has(strip(one), 'ws-teal'));
+  assert.equal((one.run('DLG.el') as El).attrs['aria-describedby'], strip(one).attrs['id'], 'and it is read out with the dialog');
+
+  // In every workspace's console, the workspace of what the dialog is about.
+  const all = onBoard(ALL_WS);
+  for (const [id, name, color] of [['demo.1', 'acme', 'teal'], ['other.1', 'globex', 'orange']] as const) {
+    for (const open of ['openTitle', 'openName', 'openBrief']) {
+      all.run(`${open}('${id}');`);
+      assert.match(strip(all).text, new RegExp(`^${name}`), `${open} ${id}`);
+      assert.ok(has(strip(all), `ws-${color}`));
+      all.run('closeDialog();');
+    }
+  }
+});
+
+test('the approval, report, idea, message, and digest dialogs each name their workspace in an all-workspaces console', () => {
+  const p = onBoard(ALL_WS);
+  const named = (code: string) => {
+    p.run(code);
+    const s = strip(p);
+    assert.match(s.text, /^globex/, code);
+    assert.ok(has(s, 'ws-orange'), code);
+    p.run("if (DLG) { DLG = null; $('dialog').replaceChildren(); }");
+  };
+  const at = { command: null, note: '' };
+  // A question's item carries its workspace: its task may be closed, or none at all.
+  named(`openDialog(${JSON.stringify({ ...item('decision', 'decision:Q1', '-', null), workspace: 'globex', question: { id: 1, kind: 'plain', title: '', text: 'q', asker: null, delegate: 'lead', handoff: 'x', files: [], doc: null, attach: at } })});`);
+  named(`openReport(${JSON.stringify({ id: 1, task: 'other.1', outcome: 'done', markdown: '', text: '', attach: at })});`);
+  named(`messageDialog(${JSON.stringify({ id: 1, from: 'other.1.author', to: 'other.1.reviewer', toAgent: 'x', toState: 'idle', text: 't' })});`);
+  named(`openDigest(${JSON.stringify({ id: 1, client: 'globex', day: 'd', docs: [], markdown: '' })});`);
+  for (const f of ['dropIdeaDialog', 'labelIdeaDialog', 'splitIdeaDialog', 'editIdea', 'openIdeaAnswer', 'openIdeaAsk']) {
+    named(`${f}(${JSON.stringify({ id: 'I3', client: 'globex', title: 't', labels: [], tasks: [], answers: [], firstDiscussed: '2026-12-01', status: 'open', hasBrief: false, blocker: 'b', blockerKind: 'decision' })});`);
+  }
+});
+
+test('a y/n question about a close, a start, a park, or delivery says the workspace beside it', () => {
+  const p = onBoard(ALL_WS);
+  for (const c of [':close other.1', ':start other.1', ':park other.1', ':delivery on other']) {
+    p.run(`runCommand('${c}'); renderCmd();`);
+    const chip = p.byId('cmd').querySelector('.ws');
+    assert.ok(chip, c);
+    assert.equal(chip.text, 'globex', c);
+    assert.ok(has(chip, 'ws-orange'), c);
+    p.run('S.confirm = null;');
+  }
+  const one = onBoard(ONE_WS);
+  one.run("runCommand(':close demo.1'); renderCmd();");
+  assert.equal(one.byId('cmd').querySelector('.ws')!.text, 'acme');
+});
+
+test('the new-task form says the workspace its initiative gives, and changes with it', () => {
+  const p = onBoard({ ...ALL_WS, templates: NEW_BOARD.templates, repos: [] });
+  p.run("openNewTask([{ name: 'r', path: '/r', key: 'r', initiatives: [] }]);");
+  assert.ok(has(strip(p), 'ws-neutral'));
+  assert.match(strip(p).text, /choose the initiative/i);
+  p.run("DLG.fields.ini.value = 'other'; DLG.fields.ini.fire('change');".replace(/fire\('change'\)/, "fire('change', {})"));
+  assert.match(strip(p).text, /^globex/);
+  assert.ok(has(strip(p), 'ws-orange'));
+});
+
+test('where an all-workspaces view names a workspace, it is in that workspace\'s color; a workspace\'s own console repeats it in plain text', () => {
+  const p = onBoard(ALL_WS);
+  p.run("S.mode = 'streams'; S.level = 0; render();");
+  const chips = p.panes().map((e) => e.querySelector('.ws')).filter((e) => e !== null);
+  assert.deepEqual(chips.map((e) => [e.text, e.className]), [['acme', 'ws ws-chip ws-teal'], ['globex', 'ws ws-chip ws-orange']]);
+  // The usage pane's rows by workspace; "other" is several, so it has no color.
+  assert.equal((p.run("useLabelEl('workspace', 'globex')") as El).className, 'ws ws-chip ws-orange');
+  assert.equal(p.run("useLabelEl('workspace', 'other')"), 'other');
+  // A pane titled with a workspace: its name in the title, once.
+  p.run("panesNow = () => [{ key: 'x', kind: 'item', title: 'writer · globex', ws: 'globex', body: () => [] }]; renderPanes();");
+  const name = p.panes()[0]!.querySelector('.name')!;
+  assert.equal(name.text, 'writer · globex');
+  assert.equal(name.querySelector('.ws')!.text, 'globex');
+  const one = onBoard(ONE_WS);
+  one.run("S.mode = 'streams'; S.level = 0; render();");
+  assert.equal(one.panes()[0]!.querySelector('.ws'), null);
+  assert.match(one.panes()[0]!.text, /acme · delivery ON/);
 });
