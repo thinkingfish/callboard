@@ -1,14 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-24
 updated: 2026-12-24
-prs: []
+prs: [164]
+beta_skills: [pr-guide]
 ---
 
 # Count a background task the session stopped itself as ended
 
 Callboard task `callboard.190`. Single-PR lifecycle: the branch
-`lost-background` merges it. Fixes report I302.
+`lost-background` merges it, as PR #164. Fixes report I302.
 
 ## Goal
 
@@ -53,3 +54,33 @@ minutes), in any session that stopped a task and then stopped itself.
 `test/speakers.test.ts` replays the incident's lines to a `[stopped]` item.
 `test/inharness.test.ts` covers the watcher's read, a refused stop, and a
 stop after `/clear`. All three failed before the fix.
+
+## Outcome
+
+Shipped in PR #164, which merges the branch `lost-background`. A successful
+`TaskStop` ends the background task it names, so a session that then stops
+on its turn is listed as `[stopped]`.
+
+- `callboard check` passed at 4a18c9e: `npm run check` on a clean tree, in
+  18m 32s.
+- Replaying the incident's own transcript through the new reader leaves no
+  open work.
+- `codex-reviewer` converged in round 1 on 4a18c9e.
+- The shape of the result was observed in Claude Code 2.1.332 to 2.1.358. If
+  a later version changes it, a stopped task shows as running again until it
+  goes stale.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to report validation with its limits put the
+  dependence on Claude Code's result format in the PR body.
+
+## Appendix: Skills Invoked
+
+- `superpowers:systematic-debugging`: traced the entry to `TaskStop`, not the
+  API error.
+- `superpowers:test-driven-development`: the three failing tests first.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: closing this entry.
