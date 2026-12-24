@@ -1,14 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-24
 updated: 2026-12-24
-prs: []
+prs: [169]
+beta_skills: [pr-guide]
 ---
 
 # Finish closing a task whose sessions were being parked
 
 Callboard task `callboard.191`. Single-PR lifecycle: the branch
-`close-mid-park` merges it. Fixes report I327.
+`close-mid-park` merges it, as PR #169. Fixes report I327.
 
 ## Goal
 
@@ -49,8 +50,8 @@ causes, each in the code:
   for at most `park-timeout`, the time a park gives the same turn. A turn
   that never ends is still reported.
 - **The note is kept** when a park asked that same launch for it. A session
-  started since was not asked, and neither was one tmux refused to type into. Rejecting it
-  would raise an item about an answer Callboard had asked for.
+  started since was not asked, and neither was one tmux refused to type
+  into. Rejecting the answer Callboard asked for would raise an item about it.
 
 ## Tests
 
@@ -59,3 +60,42 @@ causes, each in the code:
 - `test/close-left.test.ts`: an idle left session is ended; `/exit` is typed
   once, and again after a reopen; a failed `/exit` is retried; a late note
   is kept only from the launch that was asked.
+
+The three end-to-end tests and the first three unit tests failed on
+2f98ef0's source. The two about late notes failed on 7c36020, before the
+review's finding was fixed.
+
+## Outcome
+
+Shipped in PR #169, which merges the branch `close-mid-park`. The watcher
+ends a session its close left working once that session is idle, and then
+finishes the close.
+
+- `callboard check` passed at 345ea4c: `npm run check` on a clean tree, in
+  12m 37s, with 1225 unit and CLI tests and 168 end-to-end tests.
+- `codex-reviewer` had one finding in round 1: the exception for a late note
+  matched the role, not the launch that was asked. It was fixed in 345ea4c,
+  where the reviewer converged in round 3.
+- The tests use the fake harness and close with `--abandon`. Live Claude Code
+  and Codex sessions were not exercised.
+
+## Deferred or Reopen Items
+
+- `callboard reopen` leaves a park's times on the task, so a task closed
+  while parked appears to come back parked. Read in the code, not
+  reproduced; proposed as an idea.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to rank by the consequence of a missed defect
+  put the watcher typing into closed tasks' sessions first in the PR body.
+
+## Appendix: Skills Invoked
+
+- `superpowers:systematic-debugging`: traced the three causes before the fix.
+- `superpowers:test-driven-development`: the failing tests first.
+- `superpowers:receiving-code-review`: checked the finding against the code.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: closing this entry.
