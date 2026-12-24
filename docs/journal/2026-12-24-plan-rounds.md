@@ -58,7 +58,8 @@ This section is the plan, under review; nothing is implemented yet.
   converges, everything goes as today.
 - If the branch moved during the plan's review, the catch-up review comes
   first, as today. If the author submitted the implementation before the
-  plan's verdict, the convergence that follows is the implementation's.
+  plan's verdict, that catch-up request carries the submission's note and
+  inputs, and the convergence that follows is the implementation's.
 - The author's prompt says that a plan goes to the reviewer through
   `callboard submit --plan`, never the harness's own plan view, and that
   the author does not wait for the developer to approve it.
@@ -76,21 +77,33 @@ This section is the plan, under review; nothing is implemented yet.
    `first-review`. Today it would be a `re-review`, whose prompt says "the
    author answered in round 0" and leaves out the `--note`, which is where
    the failing-first evidence goes.
-5. `src/core/prompts.ts`: the author's prompt, as above; the review requests
+5. `src/core/predict.ts` and `composePrompt` in `src/engine.ts`: a catch-up
+   turn names the latest submission made since the reviewer's previous
+   round, when it is not of the commit reviewed. Its prompt then gives that
+   submission's commit, note, and inputs. The commit to review stays the
+   branch's tip, so `handoffCommit` reads a catch-up's tip before any
+   submission. Today the turn carries no submission, and the note and inputs
+   are lost. This holds for every catch-up, plan or not.
+6. `src/core/prompts.ts`: the author's prompt, as above; the review requests
    (first, re-review, and catch-up) say when the revision is a plan and what
    converging on it does; the `implement` prompt, which also covers work the
    author has already implemented.
-6. `src/view.ts` and `src/board.ts`: the author is "implementing the
+7. `src/view.ts` and `src/board.ts`: the author is "implementing the
    reviewed plan", and a plan's submission is labeled as one.
-7. `AGENTS.md` and `docs/design-m1.md`.
+8. `AGENTS.md` and `docs/design-m1.md`.
 
 ### Tests, failing first
 
 - In a CLI file, with no session: a `--plan` submission and a converged
   round queue `implement`, with no `pr-body` handoff, `[converged]` item, or
   briefing row. Then the implementation converges and gets all three.
-- `predict`: findings on a plan and then convergence, a catch-up, an open
-  question, and an implementation submitted before the plan's verdict.
+- In the same file, the early submission: the reviewer has plan A, the
+  author submits implementation B with a note and an input, and the reviewer
+  signs convergence on A with the tip at B, all before the next pass. The
+  catch-up request asks for a review of B and shows B's note and input, and
+  convergence on B queues `pr-body`, never `implement`.
+- `predict`: findings on a plan and then convergence, a catch-up with and
+  without a newer submission, and an open question.
 - The prompts, the flag, and the migration. The simulator's
   `converged-stays` and `turn-carries-prompt` properties cover plans.
 - The change touches the engine and the schema, so it needs the full check
@@ -105,8 +118,11 @@ Open: the plan is under review.
 - `callboard usage` counts the work after the first convergence as
   follow-up, so a planned task's implementation can be counted there. To be
   proposed as an idea.
+- A re-review request gives a submission's inputs but not its note, with or
+  without a plan. To be proposed as an idea.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: the failing test before the change.
 - `engineering-journal`: opening this entry.
+- `superpowers:receiving-code-review` and `review-exchange`: answering round 1.
