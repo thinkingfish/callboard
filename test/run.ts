@@ -399,7 +399,10 @@ const finish = () => {
 process.once('exit', finish);
 let stopping = false;
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(sig, () => {
+  // Kept installed: a signal that comes while the run stops changes nothing, and must neither end the runner before
+  // its tests nor start a second stop, which would find node --test gone and wait for nothing.
+  process.on(sig, () => {
+    if (stopping) return;
     stopping = true;
     // Only this process may have been signalled (kill <pid>), and the tests
     // run in their own process group: stop them, wait, then sweep and release.

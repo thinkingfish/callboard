@@ -49,6 +49,20 @@ test('a stopped runner waits for a test process that outlives node --test\'s, an
   assert.ok(!existsSync(join(dir, `callboard-test-run-${r.child.pid}.lock`)), 'its place is freed');
 });
 
+for (const again of ['SIGINT', 'SIGTERM'] as const) {
+  test(`a runner sent ${again} while it stops still waits for its test processes, then removes its directory`, async (t) => {
+    const dir = testDir(t);
+    const r = runner(t, dir, 'a', machine(t, dir).env, 'slow-stop.ts');
+    await until('the test runs', () => r.testPid() !== null);
+    r.child.kill('SIGTERM');
+    await until('the test process cleans up', () => existsSync(join(dir, 'probe-a', 'cleaning')));
+    r.child.kill(again);
+    assert.equal(await r.exited, 130);
+    assert.ok(existsSync(join(dir, 'probe-a', 'cleaned')), 'the test process ended its cleanup before the runner exited');
+    assert.deepEqual(readdirSync(dir).filter((n) => n.startsWith('cb-run-')), [], 'the run directory is gone');
+  });
+}
+
 test('a quick check with no files named runs the typecheck and every unit and CLI file, and no end-to-end file', async (t) => {
   const dir = testDir(t);
   const q = await quick(t, dir, []);
