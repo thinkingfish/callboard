@@ -1,0 +1,14 @@
+❯ Call the AskUserQuestion tool now with one question, "Which one?", header "Pick", options First and Second. Do nothing else.
+
+
+────────────────────────────────────────────────────────────
+  Ask · Pick
+
+  Which one?
+  ❯ 1. First
+       Choose the first option
+    2. Second
+       Choose the second option
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

@@ -75,7 +75,7 @@ const BUSY = [/esc to interrupt/i, /^\s*[\u2800-\u28ff]\s+\S.*(?:\.\.\.|…)\s*$
 const DIALOG = [
   agyQuestion('Run this command\\?'),
   agyQuestion('Do you trust the contents of this project\\?'),
-  /^\s*[❯›>]\s*1\.\s/m, // numbered selection menu: permission, trust, theme
+  /^\s*[❯›>]\s*\d+\.\s/m, // numbered selection menu, the cursor on any option: permission, trust, theme, update, question
   /Do you want to proceed\?/,
   /Would you like to run the following command\?/,
   /Trust this folder\?/,
@@ -95,28 +95,59 @@ export function stripSgr(s: string): string {
 const RULE = /^\s*─{3,}\s*$/;
 
 /**
- * Text in the harness's input box, or null when no input box is visible.
- * The input box is the last line that starts with ❯ (Claude Code) or ›
- * (Codex), or with > right below a rule (agy, whose submitted prompts above
- * start with > too, and whose replies may quote with one); earlier such
- * lines are submitted messages. Dim text is a placeholder, not a draft
+ * The line of the harness's input box, or -1 when none is visible: the last
+ * line that starts with ❯ (Claude Code) or › (Codex), or with > right below
+ * a rule (agy, whose submitted prompts above start with > too, and whose
+ * replies may quote with one); earlier such lines are submitted messages.
+ * lines are plain text, without colours.
+ */
+function inputBoxLine(lines: string[]): number {
+  return lines.findLastIndex((l, i) => /^\s*[❯›]/.test(l) || (/^\s*>/.test(l) && i > 0 && RULE.test(lines[i - 1]!)));
+}
+
+/** The line of the rule that closes the input box at line at, or -1 when the box is not drawn between two rules. A rule in a draft is indented. */
+function boxEnd(lines: string[], at: number): number {
+  return at > 0 && RULE.test(lines[at - 1]!) ? lines.findIndex((l, i) => i > at && /^─{3,}\s*$/.test(l)) : -1;
+}
+
+/**
+ * The part of the screen where a dialog can be: from the input box down.
+ * What is above it is the transcript, which may quote any dialog's words or
+ * menu; a dialog takes the input box's place, so then the last marked line
+ * is a prompt sent earlier, above the dialog, or an option of its menu.
+ * An input box starts its line. Between two rules, as the harnesses draw it
+ * now, what it holds is a draft, whatever it says. Without them, a numbered
+ * line may be a menu's option, so the whole screen counts. It counts too
+ * when the last marked line is indented, as is the box Codex 0.179.0 draws
+ * for notes under a question's options.
+ */
+function dialogPart(screen: string): string {
+  const lines = screen.split('\n');
+  const at = inputBoxLine(lines);
+  if (at < 0 || !/^[❯›>]/.test(lines[at]!)) return screen;
+  const end = boxEnd(lines, at);
+  if (end >= 0) return lines.slice(end).join('\n');
+  return /^.\s*\d+\.\s/.test(lines[at]!) ? screen : lines.slice(at).join('\n');
+}
+
+/**
+ * Text in the harness's input box (inputBoxLine), or null when no input box
+ * is visible: its first line that is not blank, read up to the box's closing
+ * rule when it has one. Dim text is a placeholder, not a draft
  * (observed in Codex 0.164.0), and so is agy's grey mode hint ("Auto mode:
  * … (shift+tab to cycle)", colour 246, observed in agy 1.5.25).
  */
 export function composerDraft(raw: string): string | null {
   const lines = raw.split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!;
-    const plain = stripSgr(line);
-    const m = /^\s*[❯›]/.exec(plain) ?? (/^\s*>/.test(plain) && i > 0 && RULE.test(stripSgr(lines[i - 1]!)) ? /^\s*>/.exec(plain) : null);
-    if (!m) continue;
-    // Drop dim spans (SGR 2 ... reset) and agy's grey hint, then the marker, then remaining codes.
-    const undimmed = line.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
-      .replace(/\x1b\[38;5;246m[\s\S]*?(?=\x1b\[(?:0|39)?m|$)/g, '');
-    const text = stripSgr(undimmed).replace(/^\s*[❯›>]/, '').replace(/[\s\u00a0]+/g, ' ').trim();
-    return text;
-  }
-  return null;
+  const plain = lines.map(stripSgr);
+  const at = inputBoxLine(plain);
+  if (at < 0) return null;
+  const box = lines.slice(at, Math.max(boxEnd(plain, at), at + 1)).join('\n');
+  // Drop dim spans (SGR 2 ... reset) and agy's grey hint, then the marker, then remaining codes.
+  const undimmed = box.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
+    .replace(/\x1b\[38;5;246m[\s\S]*?(?=\x1b\[(?:0|39)?m|$)/g, '');
+  const text = stripSgr(undimmed).replace(/^\s*[❯›>]/, '').split('\n').map((l) => l.replace(/[\s\u00a0]+/g, ' ').trim());
+  return text.find((l) => l !== '') ?? '';
 }
 
 /**
@@ -363,7 +394,8 @@ export class TmuxAdapter implements RuntimeAdapter {
   screenLooksIdle(info: SessionInfo): { idle: boolean; why: string } {
     if (!info.alive) return { idle: false, why: 'session exited' };
     for (const re of BUSY) if (re.test(info.screen)) return { idle: false, why: 'harness shows it is working' };
-    for (const re of DIALOG) if (re.test(info.screen)) return { idle: false, why: 'harness shows a dialog or permission prompt' };
+    const part = dialogPart(info.screen);
+    for (const re of DIALOG) if (re.test(part)) return { idle: false, why: 'harness shows a dialog or permission prompt' };
     const draft = composerDraft(info.rawScreen);
     if (draft === null) return { idle: false, why: 'no input prompt visible' };
     // Not what it says: the reason is stored (a held handoff, the event log), and a draft is the developer's until they submit it.
