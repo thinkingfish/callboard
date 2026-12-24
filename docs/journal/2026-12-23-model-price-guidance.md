@@ -3,6 +3,7 @@ status: shipped
 opened: 2026-12-23
 updated: 2026-12-24
 prs: [162]
+beta_skills: [pr-guide]
 ---
 
 # Explain how to resolve a missing model price
@@ -38,9 +39,18 @@ At `a141422`, `npm run check:quick` passed typechecking, 88 unit files and
 the old example left three million tokens unpriced. The revised example
 covered all five classes at its fictional rates.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — The instruction to report what each check established
+  helped me explain why the example changed. The PR body reports that the old
+  command left three million tokens unpriced and the revised one covered all
+  five classes.
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` — separate the estimate example from the pricing procedure.
 - `engineering-journal` — record the evidence and the scope of the correction.
 - `review-exchange` — check the editor’s findings against the pricing and reporting code.
-- `pr-guide` — draft the PR body and summarize verification.
+- `pr-guide` (beta) — draft the PR body and summarize verification.
