@@ -23,13 +23,14 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
 1. Run `callboard attention --workspace orchard` or open the local URL printed by `callboard console --workspace orchard`. Use **Workstreams** for a task and **Attention** for the decisions that need you. In `callboard status` match **Next** to the role.
 
-   **For one task**, run `callboard status harvest.1`. To check that it belongs to orchard, run `callboard status harvest.1 --workspace orchard`. Either command shows one task block under its initiative heading, even after closure. Read **Closed** for the outcome. The view omits **Goal**, **Lane**, **Progress** and **Scope**. If **queued after** names “a task of another workspace”, the dependency is outside this workspace. Watcher warnings can still appear.
+   Names usually combine harness and role, such as **claude-author**. With `callboard assign` you supply a name. If two roles share it, status adds the role, as in **helper (reviewer)**. A docs reviewer’s row is labeled **editor**. Run `callboard probe harvest.1.reviewer` and use the printed **open it** command to attach to that launch.
 
-   **If the lookup fails**, leave off `--all` with an ID. Check the ID and workspace together. An unknown ID or a workspace mismatch fails. In a session Callboard launched, an unknown ID gets the same refusal as an ID outside the session’s workspace. For an internal session task, follow the suggested command, `callboard advisor status --workspace orchard` or `callboard writer status --workspace orchard`.
+   **For one task**, run `callboard status harvest.1`. To check that it belongs to orchard, run `callboard status harvest.1 --workspace orchard`. Either command shows one task block under its initiative heading, even after closure. For a closed task, the **Closed** line gives the outcome, when it closed and any recorded reason. The view omits **Goal**, **Lane**, **Progress** and **Scope**. If **queued after** names “a task of another workspace”, the dependency is outside this workspace. Watcher warnings can still appear.
+
+   **If the lookup fails**, check that the ID exists and belongs to the workspace you named. Don’t combine an ID with `--all`. If the task only holds the advisor’s or writer’s session, follow the error’s suggestion and run `callboard advisor status --workspace orchard` or `callboard writer status --workspace orchard`. Inside a session Callboard launched, the refusal is the same for an ID that doesn’t exist and one in another workspace.
 
    **For multiple tasks**, run `callboard status --workspace orchard`. Add `--all` to include closed tasks. See [how to fix rejected view arguments](delegation.md#fix-rejected-view-arguments).
 
-   Names usually combine harness and role, such as **claude-author**. With `callboard assign` you supply a name. If two roles share it, status adds the role, as in **helper (reviewer)**. A docs reviewer’s row is labeled **editor**. Run `callboard probe harvest.1.reviewer` and use the printed **open it** command to attach to that launch.
 2. For standing sessions, open **Agents**, select a row and press Enter. An idle advisor may still serve a case (a task or item) or be on standby (ready for new work). A typed hold means someone took over the session and automatic delivery paused. Use the displayed attach command for the terminal, `a` to open an available task, `b` for its reading dialog, and Esc to return. An ended slot directs you to pool status.
 
    For **[stopped]**, [inspect the last reply](waiting.md) (step 2) before typing.
