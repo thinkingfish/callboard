@@ -1,14 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-24
 updated: 2026-12-24
+prs: [167]
 beta_skills: [pr-guide]
 ---
 
 # Read a quoted list, menu, or dialog text as text, not as a permission dialog
 
 Callboard task `callboard.192`, from idea I293. Single-PR lifecycle: the
-branch `quoted-list` merges it.
+branch `quoted-list` merges it, as PR #167.
 
 ## Goal
 
@@ -93,9 +94,15 @@ for fear of the notes box. The capture replaced that with the column test.
 
 ## Outcome
 
-Open until the PR merges. Each revision's new tests failed before its change
-with `harness shows a dialog or permission prompt`, or for the notes box
-because the screen was not read as a dialog, and pass after it.
+Shipped in PR #167. Text quoted above an input box no longer reads as a dialog,
+and every dialog captured or recorded here still does. A draft with a blank
+first line, which main could take for an empty input box, now reads as unsent
+text.
+
+- The tests for quoted text, drafts, and the notes box failed before their
+  changes and pass after them. The test of the real menus passed throughout.
+- `callboard check` passed at 24e86d3: `npm run check` on a clean tree, in
+  30m 18s. The review converged on that commit in round 6.
 
 ## Deferred or Reopen Items
 
