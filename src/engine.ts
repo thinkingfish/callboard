@@ -50,7 +50,7 @@ import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, note
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, sendMessageHandoffs, settleMessages } from './message.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
-import { closeMerged, finishLeftCloses } from './close.ts';
+import { closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
@@ -359,8 +359,9 @@ function isPromptEvent(harness: string, event: string): boolean {
 function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, event: string, session: string | null, times: string[]): void {
   const p = q.participant(c.db, launch.participant_id);
   if (!p || !isPromptEvent(p.harness, event)) return;
-  // callboard close types /exit itself, and nothing is delivered to a closed task.
-  if (q.task(c.db, p.task_id)?.closed_at) return;
+  // On a closed task, a prompt after a close typed /exit may be that /exit, and Callboard types nothing more. Before
+  // that, the watcher still has to end the session (finishLeftCloses), and not while someone uses it.
+  if (q.task(c.db, p.task_id)?.closed_at && exitTyped(c.db, p, launch.id)) return;
   // A hold belongs to the session that was typed into, not an older launch of the role.
   if (q.latestLaunch(c.db, p.id)?.id !== launch.id) return;
   // Another thread of the same harness, such as Codex's title generation or a subagent the session spawned.
@@ -632,8 +633,9 @@ function ingestDone(c: Ctx, d: Record<string, unknown>): void {
 function ingestNote(c: Ctx, d: Record<string, unknown>): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`handoff-note names unknown task "${d['task']}"`);
-  refuseClosed(task, 'handoff-note');
   const by = resolveParticipant(c, task, d);
+  // A session a park asked for its note may deliver it after the task closed: kept, not refused.
+  if (!by || !one(c.db, 'SELECT 1 FROM handoffs WHERE to_participant = ? AND kind = ? AND sending_at IS NOT NULL', by.id, PARK_NOTE)) refuseClosed(task, 'handoff-note');
   if (!by || by.task_id !== task.id) throw new Error(`a handoff note for ${task.id} must come from one of that task's sessions`);
   const text = String(d['text'] ?? '');
   if (!text.trim()) throw new Error(`handoff-note for ${task.id} is empty`);

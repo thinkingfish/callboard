@@ -16,7 +16,7 @@ import { execFileSync } from '../src/spawn.ts';
 import { openDb, type DB } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
-import { closeTask, finishLeftCloses } from '../src/close.ts';
+import { closeTask, finishLeftCloses, leftoverSessions, reopenTask } from '../src/close.ts';
 import { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { frozenClock, tempDir } from './helpers.ts';
 
@@ -25,16 +25,16 @@ const AT = '2026-12-01T10:00:00.000Z';
 /** What tmux says of the author's session: live, a dead pane, no session, or nothing (it could not be asked). */
 type Look = 'live' | 'dead' | 'gone' | 'unreachable';
 
-interface Fake { ctx: Ctx; db: DB; killed: string[]; authorWorktree: string; reviewerWorktree: string; out: string[] }
+interface Fake { ctx: Ctx; db: DB; killed: string[]; typed: string[]; authorWorktree: string; reviewerWorktree: string; out: string[] }
 
 /**
  * demo.1 on feat/x in a real repository, with a launched author (L1, ref
  * r1) and a launched reviewer (L2, ref r2). `closed`: the task was closed,
- * the reviewer's session ended, and the author's left running (offline);
- * the reviewer's worktree path holds a clean checkout of main made since,
+ * the reviewer's session ended, and the author's left running (offline, or
+ * running and idle with `running`); the reviewer's worktree path holds a clean checkout of main made since,
  * which is not the reviewer's. Otherwise the task is open and both run.
  */
-function pair(t: { after: (fn: () => void) => void }, o: { closed: boolean; author: Look; afterExit?: Look; deliver?: boolean }): Fake {
+function pair(t: { after: (fn: () => void) => void }, o: { closed: boolean; author: Look; running?: boolean; afterExit?: Look; deliver?: boolean }): Fake {
   const dir = tempDir(t);
   frozenClock(t, dir);
   const was = process.env['CALLBOARD_HOME'];
@@ -64,7 +64,7 @@ function pair(t: { after: (fn: () => void) => void }, o: { closed: boolean; auth
   run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.1', 'demo', ?, 'feat/x', 'main', '', ?)", repo, AT);
   if (o.closed) run(db, "UPDATE tasks SET closed_at = ?, outcome = 'converged', close_started_at = ?, close_progress_at = ?, close_finished_at = ? WHERE id = 'demo.1'", AT, AT, AT, AT);
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref, verified, harness_session, adapter_tag, worktree_created) VALUES ('demo.1.author', 'demo.1', 'author', 'claude', ?, 'claude-author', ?, 'r1', 1, 's1', 't', 1)",
-    authorWorktree, o.closed ? 'offline' : 'running');
+    authorWorktree, o.closed && !o.running ? 'offline' : 'running');
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref, verified, harness_session, adapter_tag, worktree_created) VALUES ('demo.1.reviewer', 'demo.1', 'reviewer', 'claude', ?, 'claude-reviewer', ?, 'r2', 1, 's2', 't', 1)",
     reviewerWorktree, o.closed ? 'ended' : 'running');
   run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (1, 'demo.1.author', 'confirmed', 'r1', ?, ?)", AT, AT);
@@ -74,7 +74,7 @@ function pair(t: { after: (fn: () => void) => void }, o: { closed: boolean; auth
   }
 
   const out: string[] = [];
-  const f: Fake = { ctx: undefined as never, db, killed: [], authorWorktree, reviewerWorktree, out };
+  const f: Fake = { ctx: undefined as never, db, killed: [], typed: [], authorWorktree, reviewerWorktree, out };
   let exited = false;
   const author = (): Look => (exited && o.afterExit ? o.afterExit : o.author);
   const look = (ref: string): object | null => {
@@ -94,6 +94,7 @@ function pair(t: { after: (fn: () => void) => void }, o: { closed: boolean; auth
     kill: (ref: string) => void f.killed.push(ref),
     deliver: (_ref: string, text: string) => {
       if (o.deliver === false) return { accepted: false, detail: "tmux load-buffer: can't connect" };
+      f.typed.push(text);
       if (text === '/exit') exited = true;
       return { accepted: true, detail: '' };
     },
@@ -192,6 +193,40 @@ test('a left session still running keeps the close unfinished', (t) => {
   finishLeftCloses(f.ctx);
   assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'offline');
   assert.deepEqual(f.killed, []);
+});
+
+test('a left session that is idle again takes /exit on the next pass, which finishes its close', (t) => {
+  const f = pair(t, { closed: true, author: 'live', running: true, afterExit: 'dead' });
+  finishLeftCloses(f.ctx);
+  assert.deepEqual(f.typed, ['/exit']);
+  assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'ended', f.out.join('\n'));
+  assert.ok(!existsSync(f.authorWorktree), 'its clean, merged worktree is removed');
+});
+
+test('a left session that ignores /exit is typed into once, then left to the developer, until a reopened task is closed again', (t) => {
+  const f = pair(t, { closed: true, author: 'live', running: true });
+  finishLeftCloses(f.ctx);
+  finishLeftCloses(f.ctx);
+  assert.deepEqual(f.typed, ['/exit']);
+  assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
+  assert.ok(existsSync(f.authorWorktree));
+  assert.deepEqual(f.killed, [], 'never killed without --force');
+  assert.match(events(f, 'session-left').at(-1)!.detail, /\/exit typed; no exit within 15s; left running/);
+  assert.deepEqual(leftoverSessions(f.ctx).map((l) => l.pending), [false]);
+
+  reopenTask(f.db, q.task(f.db, 'demo.1')!);
+  run(f.db, "UPDATE tasks SET closed_at = ? WHERE id = 'demo.1'", AT);
+  finishLeftCloses(f.ctx);
+  assert.deepEqual(f.typed, ['/exit', '/exit']);
+});
+
+test('a left session /exit could not be typed into is tried again on the next pass', (t) => {
+  const f = pair(t, { closed: true, author: 'live', running: true, deliver: false });
+  finishLeftCloses(f.ctx);
+  finishLeftCloses(f.ctx);
+  assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
+  assert.deepEqual(leftoverSessions(f.ctx).map((l) => l.pending), [true]);
+  assert.equal(events(f, 'close-waits').length, 1, 'said once');
 });
 
 test("the watcher's close keeps the task open when /exit cannot be typed into a ready session, and leaves nothing over", (t) => {

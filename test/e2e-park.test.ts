@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { MEMORY_MAKER, advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, tempDir, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
+import { MEMORY_MAKER, advance, agentDid, atPrompt, basicInitiative, cbPaused, fakeGh, openGate, rows, seededConverged, setup, tempDir, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
 import { DEFERRED } from '../src/park.ts';
 import { flockHeld, ticketName, waitersIn } from '../src/testqueue.ts';
 
@@ -574,3 +574,79 @@ for (const sentFirst of [false, true]) {
     assert.equal(rows<{ hold_reason: string }>(e, "SELECT hold_reason FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", task)[0]?.hold_reason, DEFERRED);
   });
 }
+
+/**
+ * A pair task whose close checked both sessions, found them ready for /exit,
+ * and then met its park: the author has the note request and works on it,
+ * held at the gate `noting`, when the close comes to end it.
+ */
+async function closedMidPark(e: Env): Promise<{ task: string; prof: string; author: P }> {
+  const note = noteRule('author');
+  const prof = e.profile('acme', { author: [{ ...note, do: [{ gate: 'noting' }, ...note.do] }], reviewer: [noteRule('reviewer')] });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('start', task);
+  await e.tickUntil('both sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
+  const author = part(e, `${task}.author`);
+  await waitForScreen(e, author.adapter_ref!, 'the author at its prompt', atPrompt);
+
+  const close = cbPaused(e, 'close-checked', 'close', task, '--abandon', '--reason', 'merged by hand');
+  await close.reached('the close to find both sessions ready for /exit');
+  e.cb('park', task, '--reason', 'restart on newer models');
+  await e.tickUntil('the author writing its note', () => agentDid(prof, 'waiting', { role: 'author', detail: 'noting' }));
+  await e.tickUntil('the reviewer done with its note', () => part(e, `${task}.reviewer`).state === 'idle' && rows(e, 'SELECT 1 FROM handoff_notes').length === 1);
+  close.open();
+  const r = await close.done;
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /demo\.1\.author \([^)]*\): not ended: fake-author is working/);
+  assert.ok(e.sessions().includes(author.adapter_ref!), 'the working author is left alone');
+  return { task, prof, author };
+}
+
+test('a task closed while its author writes the park\'s note: once the note is in, the next pass ends the session and finishes the close, with no [close-left]', async (t) => {
+  const e = setup(t);
+  const { task, prof, author } = await closedMidPark(e);
+  e.cb('tick');
+  assert.ok(e.sessions().includes(author.adapter_ref!), 'still working: not ended');
+
+  openGate(prof, 'noting');
+  await waitFor('the author done with its note', () => agentDid(prof, 'turn-end', { role: 'author', detail: /parking task/ }), { env: e });
+  await waitForScreen(e, author.adapter_ref!, 'the author at its prompt', atPrompt);
+  e.cb('tick');
+  assert.equal(part(e, author.id).status, 'ended', 'the pass ends the session it left');
+  assert.equal(e.sessions().length, 0);
+  assert.ok(!existsSync(author.worktree), 'its clean worktree is removed, as by any close');
+  assert.match(e.cb('log', task), /session-ended[^\n]*L1 author[^\n]*\/exit typed/);
+  assert.match(rows<{ text: string }>(e, 'SELECT text FROM handoff_notes WHERE participant_id = ?', author.id)[0]?.text ?? '', /NOTE-author/, 'the note it was asked for is kept, not refused');
+  assert.deepEqual(kindsFor(e.cb('attention'), task), []);
+  assert.doesNotMatch(e.cb('attention'), /close-left|signal-rejected/);
+});
+
+test('a left session of a closed task that never ends its turn is listed as [close-left] once park-timeout has passed', async (t) => {
+  const e = setup(t);
+  const { task } = await closedMidPark(e);
+  e.cb('tick');
+  assert.deepEqual(kindsFor(e.cb('attention'), task), [], 'nothing for the developer to do while it finishes its turn');
+  advance(e, 601_000);
+  e.cb('tick');
+  const att = e.cb('attention').replace(/\n\s+/g, ' ');
+  assert.match(att, /\[close-left\][^→]*demo\.1 is closed, but fake-author is still running \(fake-author is working\)\. Callboard ends it once it is idle/);
+});
+
+test('a session a close left running that the developer types into is not ended until they release it', async (t) => {
+  const e = setup(t);
+  const { task, prof, author } = await closedMidPark(e);
+  openGate(prof, 'noting');
+  await waitFor('the author done with its note', () => agentDid(prof, 'turn-end', { role: 'author', detail: /parking task/ }), { env: e });
+  await waitForScreen(e, author.adapter_ref!, 'the author at its prompt', atPrompt);
+  typeInto(e, author.adapter_ref!, 'what did you leave out?');
+  await waitFor('the author to answer the developer', () => agentDid(prof, 'prompt', { role: 'author', detail: 'typed' }) > 0 && agentDid(prof, 'turn-end', { role: 'author' }) === 3, { env: e });
+  await waitForScreen(e, author.adapter_ref!, 'the author at its prompt', atPrompt);
+  e.cb('tick');
+  assert.ok(e.sessions().includes(author.adapter_ref!), 'the developer is using it');
+  assert.match(e.cb('attention').replace(/\n\s+/g, ' '), /\[close-left\][^→]*was typed into[^→]*callboard release demo\.1\.author/);
+  e.cb('release', author.id);
+  e.cb('tick');
+  assert.equal(part(e, author.id).status, 'ended');
+  assert.deepEqual(kindsFor(e.cb('attention'), task), []);
+});

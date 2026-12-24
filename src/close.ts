@@ -9,7 +9,7 @@ import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
 import { readSpool } from './spool.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
-import { deliverable, isSolo, taskSnapshot, type Ctx } from './engine.ts';
+import { deliverable, isSolo, taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
 import { ackedAt, endingAck, endingOf, endingText } from './view.ts';
@@ -22,7 +22,7 @@ import { briefingFile } from './paths.ts';
 import { isScratchPath } from './lanes.ts';
 import { ADVISOR_LIFECYCLE, briefingsOnClose } from './advisor.ts';
 import { WRITER_LIFECYCLE } from './writer.ts';
-import { parkState } from './park.ts';
+import { parkState, parkTimeout } from './park.ts';
 import { type LeftRunning, leftRunning, stopLeftRunning, stoppedText } from './background.ts';
 import { pausePoint } from './faults.ts';
 
@@ -112,6 +112,7 @@ export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   }
   if (o.force) return out;
   for (const { l, why } of notReadyToExit(c, task)) {
+    if (o.only && !o.only.includes(l.p.id)) continue;
     out.push(`${l.p.id} (${l.launch.adapter_ref}) is not ready to exit: ${why}. Callboard types /exit only into a session it would deliver to. ` +
       `Finish in ${c.adapter.attachCommand(l.launch.adapter_ref)} and close again, or pass --force to kill the session.`);
   }
@@ -205,14 +206,27 @@ export function closeMerged(c: Ctx): void {
 }
 
 /**
- * Finishes each close that left sessions running, once one of them has
- * exited or is gone and none still runs or is unknown (tmux could not be
- * asked): as callboard close on the closed
+ * Whether a close typed /exit into this launch's session since the task was
+ * last reopened. The watcher types it once: a session that took it and
+ * stayed is the developer's to end.
+ */
+export function exitTyped(db: DB, p: ParticipantRow, launchId: number): boolean {
+  return !!one(db, `SELECT 1 FROM events WHERE participant_id = ? AND kind = 'exit-typed' AND detail LIKE ?
+    AND id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = ? AND kind = 'reopen'), 0)`, p.id, `L${launchId} %`, p.task_id);
+}
+
+/**
+ * Finishes each close that left sessions running. First, a live session no
+ * close has typed /exit into (it was working when its turn came, as one
+ * asked for a park's note is) takes it once it is ready, by the checks any
+ * close makes, so never while it works or the developer has typed into it.
+ * Then, once a session has exited or is gone and none still runs or is
+ * unknown (tmux could not be asked): as callboard close on the closed
  * task would, for those sessions only, it kills each dead tmux session and
  * removes each of their worktrees whose removal loses nothing. A close
- * still under way, a live session (which only the developer ends, or
- * --force), and a session that carries another launch are left alone.
- * Run by the watcher.
+ * still under way, a live session that took /exit and stayed (which only
+ * the developer ends, or --force), and a session that carries another
+ * launch are left alone. Run by the watcher.
  */
 export function finishLeftCloses(c: Ctx): void {
   const tasks = all<TaskRow>(c.db,
@@ -221,6 +235,15 @@ export function finishLeftCloses(c: Ctx): void {
      ORDER BY t.closed_at, t.id`);
   for (const task of tasks) {
     if (closeInProgress(c.db, task)) continue;
+    for (const l of launchedParticipants(c.db, task)) {
+      if (l.p.status === 'ended' || sessionState(c, l.launch) !== 'live' || exitTyped(c.db, l.p, l.launch.id) || !deliverable(c, l.p, { settle: false }).ok) continue;
+      try {
+        const res = closeTask(c, task, { only: [l.p.id], waitReady: true });
+        if (!res.refused.length && !res.leftRunning.length) c.out(`${task.id}: ended ${l.p.id} (${l.p.agent_name}), which its close had left running`);
+      } catch (e) {
+        c.out(`${task.id}: ending ${l.p.id} failed: ${(e as Error).message.split('\n')[0]}`);
+      }
+    }
     const left = launchedParticipants(c.db, task).filter((l) => l.p.status !== 'ended');
     const states = left.map((l) => sessionState(c, l.launch));
     // A session tmux could not be asked about may still run: nothing is finished until tmux says.
@@ -375,6 +398,8 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
     logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, ended: false, line: `${who}: ${how}` };
   }
+
+  logEvent(c.db, 'exit-typed', `L${launch.id} ${p.role}: /exit typed into ${ref}`, { task: p.task_id, participant: p.id });
 
   let hookAt: number | null = null;
   let deadAt: number | null = null;
@@ -718,7 +743,10 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
   for (const id of endedIds) lines.push(...removeTracked(c.db, task, q.participant(c.db, id)!));
   // The task's briefings are the developer's only while it is open; the advisor's checkout and case go with them.
   lines.push(...briefingsOnClose(c, task));
-  if (leftRunning.length) lines.push(`${leftRunning.length} session(s) left running; listed in callboard attention until they end`);
+  const pending = launchedParticipants(c.db, task).filter((l) => leftRunning.includes(l.p.id) && sessionState(c, l.launch) === 'live' && !exitTyped(c.db, l.p, l.launch.id));
+  if (pending.length) lines.push(`${pending.map((l) => l.p.id).join(', ')}: the watcher ends ${pending.length === 1 ? 'it' : 'them'} once idle; nothing to do`);
+  const others = leftRunning.length - pending.length;
+  if (others) lines.push(`${others} session(s) left running; listed in callboard attention until they end`);
   return { refused: [], lines, leftRunning };
 }
 
@@ -865,16 +893,36 @@ export function closeInProgress(db: DB, task: TaskRow): boolean {
   return nowMs() - last <= (closeGrace(db) + CLOSE_STALL_MARGIN_S) * 1000;
 }
 
+/** A session of a closed task that a finished close left running. */
+export interface Leftover {
+  task: TaskRow;
+  p: ParticipantRow;
+  launch: LaunchRow;
+  exited: boolean;
+  /** Live, and no close has typed /exit into it: the watcher does once it is ready (finishLeftCloses). */
+  pending: boolean;
+}
+
+/**
+ * Whether a leftover needs nothing from the developer yet: the watcher ends
+ * it once its turn is over, nobody typed into it, and the close is no older
+ * than the time a park gives a session to write its note.
+ */
+export function endsByItself(db: DB, l: Leftover): boolean {
+  return l.pending && ['working', 'idle'].includes(l.p.state) && !typedHold(db, l.p)
+    && nowMs() - Date.parse(l.task.closed_at!) <= parkTimeout(db) * 1000;
+}
+
 /** Sessions of closed tasks that a finished close left running, for attention. */
-export function leftoverSessions(c: Ctx): { task: TaskRow; p: ParticipantRow; launch: LaunchRow; exited: boolean }[] {
-  const out: { task: TaskRow; p: ParticipantRow; launch: LaunchRow; exited: boolean }[] = [];
+export function leftoverSessions(c: Ctx): Leftover[] {
+  const out: Leftover[] = [];
   for (const task of all<TaskRow>(c.db, 'SELECT * FROM tasks WHERE closed_at IS NOT NULL ORDER BY closed_at')) {
     // A close still ending sessions has left nothing over yet.
     if (closeInProgress(c.db, task)) continue;
     for (const l of launchedParticipants(c.db, task)) {
       if (l.p.status === 'ended') continue;
       const s = sessionState(c, l.launch);
-      if (s === 'live' || s === 'dead') out.push({ task, ...l, exited: s === 'dead' });
+      if (s === 'live' || s === 'dead') out.push({ task, ...l, exited: s === 'dead', pending: s === 'live' && !exitTyped(c.db, l.p, l.launch.id) });
     }
   }
   return out;
