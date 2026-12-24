@@ -286,6 +286,45 @@ test("agy's screens: its spinner is busy, its command and trust questions are di
   assert.equal(look(`● agy asks "Run this command?" before a command.\n────\n${E}[39m❯ \n────`).idle, true);
 });
 
+const fixture = (name: string) => readFileSync(join(import.meta.dirname, 'fixtures', name), 'utf8');
+const looks = (screen: string) => new TmuxAdapter().screenLooksIdle({ tag: 't', launchId: 1, alive: true, exitStatus: null, screen, rawScreen: screen });
+const DIALOG_SHOWN = { idle: false, why: 'harness shows a dialog or permission prompt' };
+
+test('a numbered list quoted above an idle input box is text, not a dialog', () => {
+  // Captured from Claude Code 2.1.358: a submitted prompt quotes a list.
+  const claude = fixture('claude-quoted-list.txt');
+  assert.match(claude, /^ {2}> 1\. first/m);
+  assert.equal(looks(claude).idle, true, looks(claude).why);
+  // As an earlier Claude Code drew a quote in a reply, and as Codex and agy may.
+  const rule = '─'.repeat(20);
+  const quote = '● The plan:\n\n  >   1. text\n  >   2. more';
+  assert.equal(looks(`${quote}\n\n${rule}\n❯\u00a0\n${rule}`).idle, true);
+  assert.equal(looks(`${quote}\n\n› `).idle, true);
+  assert.equal(looks(`> 1. text\n> 2. more\n\n${rule}\n>\n${rule}`).idle, true);
+  assert.deepEqual(looks(`${quote}\n\n${rule}\n❯ a draft\n${rule}`), { idle: false, why: 'input box holds unsent text' });
+});
+
+test("each harness's numbered menu is a dialog, with or without a quoted list above it", () => {
+  const claude = fixture('claude-permission.txt');
+  const codex = fixture('codex-update-menu.txt');
+  const quote = '❯ earlier prompt\n  > 1. text\n  > 2. more\n';
+  const menus = {
+    'Claude Code 2.1.358, a permission': claude,
+    'Claude Code, its numbered options alone': claude.replace('Do you want to proceed?', '').replace(/esc to cancel/g, ''),
+    'Claude Code 2.1.332, its exit confirmation': fixture('claude-exit-confirm.txt'),
+    'Codex 0.179.0, its update menu': codex,
+    'Codex, a command': 'Would you like to run the following command?\n\n  $ touch f\n\n› 1. Yes, proceed (y)\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel',
+    // Codex may draw a notes box, › and dim text, below a question's options.
+    'Codex, options above a notes box': '› 1. First\n  2. Second\n\n› ',
+    'agy, a command': 'echo hi\nRun this command?\n> 1. Yes, run command\n  4. No, cancel',
+    'agy, a menu of another question': 'Pick one\n> 1. First\n  2. Second\n↑/↓ Navigate',
+  };
+  for (const [name, screen] of Object.entries(menus)) {
+    assert.deepEqual(looks(screen), DIALOG_SHOWN, name);
+    assert.deepEqual(looks(quote + screen), DIALOG_SHOWN, `${name}, below a quoted list`);
+  }
+});
+
 test("a task's switches reach the launch: Claude's flag settings turn each skill and plugin off, Codex disables each skill, and none leaves the command as it was", () => {
   const spec = {
     launchId: 15, participantId: 't.1.author', taskId: 't.1', model: '', permissionMode: '', worktree: '/w', repoRoot: '/r', sessionId: 's',

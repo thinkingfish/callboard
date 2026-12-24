@@ -1,0 +1,44 @@
+❯ Without using any tool, reply with exactly this Markdown and nothing else:
+
+  Here is the list:
+
+  > 1. first quoted item
+  > 2. second quoted item
+
+  Done.
+
+● Here is the list:
+
+  ▎ 1. first quoted item
+  ▎ 2. second quoted item
+
+  Done.
+
+✻ Sautéed for 3s · done 9:18 AM
+
+❯ Use the Bash tool to run exactly: touch cb192-probe-file
+
+● Creating empty file cb192-probe-file in the working directory
+  ⎿  $ touch cb192-probe-file
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────
+ Bash command
+ Create empty file cb192-probe-file in the working directory
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch cb192-probe-file
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /w from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel

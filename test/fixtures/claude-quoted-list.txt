@@ -1,0 +1,44 @@
+❯ Without using any tool, reply with exactly this Markdown and nothing else:
+
+  Here is the list:
+
+  > 1. first quoted item
+  > 2. second quoted item
+
+  Done.
+
+● Here is the list:
+
+  ▎ 1. first quoted item
+  ▎ 2. second quoted item
+
+  Done.
+
+✻ Sautéed for 3s · done 9:18 AM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────
+  ⏸ manual mode on · ? for shortcuts

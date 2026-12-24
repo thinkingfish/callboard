@@ -75,7 +75,7 @@ const BUSY = [/esc to interrupt/i, /^\s*[\u2800-\u28ff]\s+\S.*(?:\.\.\.|…)\s*$
 const DIALOG = [
   agyQuestion('Run this command\\?'),
   agyQuestion('Do you trust the contents of this project\\?'),
-  /^\s*[❯›>]\s*1\.\s/m, // numbered selection menu: permission, trust, theme
+  /^\s*[❯›]\s*1\.\s/m, // numbered selection menu of Claude Code or Codex: permission, trust, theme, update (agy's: plainMenu)
   /Do you want to proceed\?/,
   /Would you like to run the following command\?/,
   /Trust this folder\?/,
@@ -95,28 +95,43 @@ export function stripSgr(s: string): string {
 const RULE = /^\s*─{3,}\s*$/;
 
 /**
- * Text in the harness's input box, or null when no input box is visible.
- * The input box is the last line that starts with ❯ (Claude Code) or ›
- * (Codex), or with > right below a rule (agy, whose submitted prompts above
- * start with > too, and whose replies may quote with one); earlier such
- * lines are submitted messages. Dim text is a placeholder, not a draft
+ * The line of the harness's input box, or -1 when none is visible: the last
+ * line that starts with ❯ (Claude Code) or › (Codex), or with > right below
+ * a rule (agy, whose submitted prompts above start with > too, and whose
+ * replies may quote with one); earlier such lines are submitted messages.
+ * lines are plain text, without colours.
+ */
+function inputBoxLine(lines: string[]): number {
+  return lines.findLastIndex((l, i) => /^\s*[❯›]/.test(l) || (/^\s*>/.test(l) && i > 0 && RULE.test(lines[i - 1]!)));
+}
+
+/**
+ * Whether the screen shows a numbered menu marked with >, as agy draws one.
+ * A quoted list ("> 1. text") in a prompt or a reply, any harness's, reads
+ * the same, so what tells them apart is the input box: agy's menu takes its
+ * place, and a quote has it, or a later prompt, below. ❯ and › mark no
+ * quote, so a menu with one of those is a dialog whatever is below it.
+ */
+function plainMenu(screen: string): boolean {
+  const lines = screen.split('\n');
+  const menu = lines.findLastIndex((l) => /^\s*>\s*1\.\s/.test(l));
+  return menu >= 0 && inputBoxLine(lines) <= menu;
+}
+
+/**
+ * Text in the harness's input box (inputBoxLine), or null when no input box
+ * is visible. Dim text is a placeholder, not a draft
  * (observed in Codex 0.164.0), and so is agy's grey mode hint ("Auto mode:
  * … (shift+tab to cycle)", colour 246, observed in agy 1.5.25).
  */
 export function composerDraft(raw: string): string | null {
   const lines = raw.split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!;
-    const plain = stripSgr(line);
-    const m = /^\s*[❯›]/.exec(plain) ?? (/^\s*>/.test(plain) && i > 0 && RULE.test(stripSgr(lines[i - 1]!)) ? /^\s*>/.exec(plain) : null);
-    if (!m) continue;
-    // Drop dim spans (SGR 2 ... reset) and agy's grey hint, then the marker, then remaining codes.
-    const undimmed = line.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
-      .replace(/\x1b\[38;5;246m[\s\S]*?(?=\x1b\[(?:0|39)?m|$)/g, '');
-    const text = stripSgr(undimmed).replace(/^\s*[❯›>]/, '').replace(/[\s\u00a0]+/g, ' ').trim();
-    return text;
-  }
-  return null;
+  const at = inputBoxLine(lines.map(stripSgr));
+  if (at < 0) return null;
+  // Drop dim spans (SGR 2 ... reset) and agy's grey hint, then the marker, then remaining codes.
+  const undimmed = lines[at]!.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
+    .replace(/\x1b\[38;5;246m[\s\S]*?(?=\x1b\[(?:0|39)?m|$)/g, '');
+  return stripSgr(undimmed).replace(/^\s*[❯›>]/, '').replace(/[\s\u00a0]+/g, ' ').trim();
 }
 
 /**
@@ -363,7 +378,7 @@ export class TmuxAdapter implements RuntimeAdapter {
   screenLooksIdle(info: SessionInfo): { idle: boolean; why: string } {
     if (!info.alive) return { idle: false, why: 'session exited' };
     for (const re of BUSY) if (re.test(info.screen)) return { idle: false, why: 'harness shows it is working' };
-    for (const re of DIALOG) if (re.test(info.screen)) return { idle: false, why: 'harness shows a dialog or permission prompt' };
+    if (plainMenu(info.screen) || DIALOG.some((re) => re.test(info.screen))) return { idle: false, why: 'harness shows a dialog or permission prompt' };
     const draft = composerDraft(info.rawScreen);
     if (draft === null) return { idle: false, why: 'no input prompt visible' };
     // Not what it says: the reason is stored (a held handoff, the event log), and a draft is the developer's until they submit it.
