@@ -1,13 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-24
 updated: 2026-12-24
+prs: [165]
+beta_skills: [pr-guide]
 ---
 
 # Send the author on to implement when a plan converges
 
 Callboard task `callboard.189`. Single-PR lifecycle: the branch
-`plan-rounds` carries this entry and the change. Fixes idea I310.
+`plan-rounds` merges it, as PR #165. Fixes idea I310.
 
 ## Goal
 
@@ -113,7 +115,16 @@ written; what differs or was added is under Outcome.
 
 ## Outcome
 
-Open: implemented, and its review is under way.
+Shipped on the branch `plan-rounds`, as PR #165. A plan submitted with
+`--plan` that converges sends its author on to implement it, and the PR
+body, `[converged]`, and the briefing wait for the implementation.
+
+- The review converged on the implementation at `6a1cd34` in round 4, with
+  no findings. `npm run check` passed there on a clean tree: 1,226 unit and
+  CLI tests and 165 end-to-end tests. The reviewer also checked that a
+  submission recorded before the change migrates with `plan` 0.
+- No test runs a plan through live sessions: the CLI tests check the
+  queued prompts.
 
 - The tests failed before the change and pass after it: both in
   `test/cli-plan.test.ts`, four of the five added to `test/predict.test.ts`
@@ -128,13 +139,22 @@ Open: implemented, and its review is under way.
 ## Deferred or Reopen Items
 
 - `callboard usage` counts the work after the first convergence as
-  follow-up, so a planned task's implementation can be counted there. To be
-  proposed as an idea.
+  follow-up, so a planned task's implementation can be counted there.
+  Proposed as an idea.
 - A re-review request gives a submission's inputs but not its note, with or
-  without a plan. To be proposed as an idea.
+  without a plan. Proposed as an idea.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to report validation at its actual strength
+  changed a line of the PR body from "the new tests failed before the
+  change" to eight of the nine, since one guards a hold that already worked.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: the failing test before the change.
-- `engineering-journal`: opening this entry.
+- `engineering-journal`: opening, updating, and closing this entry.
 - `superpowers:receiving-code-review` and `review-exchange`: answering round 1.
+- `pr-guide` (beta): the PR body.
