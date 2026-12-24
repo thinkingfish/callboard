@@ -29,8 +29,19 @@ Only the implementation path reaches completion. The figure reflects
 `src/core/predict.ts:354–405` at the pinned revision and needs manual
 review if the turn rules change.
 
+## Reader trials
+
+The editor’s trials exposed an exception to the usual plan reply. If the
+author submitted the implementation before plan findings arrived, the
+latest submission determines the review type, but the reply supplies the
+commit (`callboard@045e1ae:src/engine.ts:1425–1450`). The guide now tells
+the author to repeat the note and input paths. It also distinguishes
+author and developer commands and qualifies the completion step in
+[First pair](../guide/first-pair.md).
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the operator steps and role instructions.
 - `architecture-diagram` for the review flow in Figure 1.
+- `review-exchange` for the response to the editor.
 - `engineering-journal` for this entry.
