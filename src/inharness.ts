@@ -20,6 +20,9 @@
 //   task-notification), and later a user line with the text. A notification
 //   with no status, or status running, is progress (a persistent monitor's
 //   event).
+// - Work the session stops itself, with TaskStop, ends with no notification
+//   (2.1.332 to 2.1.358): only the call's result says so, its toolUseResult
+//   naming the task_id. A refused stop's toolUseResult is an error text.
 // - A background subagent writes its own transcript beside the session's,
 //   <session>/subagents/agent-<agentId>.jsonl; its last write is its progress.
 //
@@ -77,6 +80,8 @@ export interface Work {
 export interface WorkState {
   /** Claude Code: tool calls that may start background work, by tool use ID, until their result says whether they did. */
   asked: Record<string, { kind: WorkKind; what: string; command?: string }>;
+  /** Claude Code: TaskStop calls, by tool use ID, until their result says whether the task was stopped. */
+  stops?: Record<string, true>;
   /** By task, agent, or thread ID. */
   work: Record<string, Work>;
   /**
@@ -131,16 +136,17 @@ export function notifications(text: string): { id: string; status: string | null
   return out;
 }
 
+/** Work that ended: forgotten, or, when it started in another file of the launch, kept as ended. */
+function endWork(s: WorkState, id: string, at: string | null): void {
+  if (s.work[id]) delete s.work[id];
+  else (s.ended ??= {})[id] = at ?? '';
+}
+
 function notified(s: WorkState, text: string, at: string | null): void {
   for (const n of notifications(text)) {
     const w = s.work[n.id];
-    const ended = !!n.status && n.status !== 'running';
-    if (!w) {
-      if (ended) (s.ended ??= {})[n.id] = at ?? '';
-      continue;
-    }
-    if (ended) delete s.work[n.id];
-    else w.progress = at ?? w.progress;
+    if (n.status && n.status !== 'running') endWork(s, n.id, at);
+    else if (w) w.progress = at ?? w.progress;
   }
 }
 
@@ -181,6 +187,7 @@ export function claudeWorkLine(s: WorkState, line: string): void {
       if (b['type'] !== 'tool_use' || typeof b['id'] !== 'string') continue;
       const asked = askedOf(String(b['name'] ?? ''), (b['input'] ?? {}) as Record<string, unknown>);
       if (asked) s.asked[b['id']] = asked;
+      else if (b['name'] === 'TaskStop') (s.stops ??= {})[b['id']] = true;
     }
     return;
   }
@@ -189,6 +196,12 @@ export function claudeWorkLine(s: WorkState, line: string): void {
   const r = d['toolUseResult'];
   for (const b of results) {
     const id = b['tool_use_id'] as string;
+    if (s.stops?.[id]) {
+      delete s.stops[id];
+      const stopped = results.length === 1 && b['is_error'] !== true && r && typeof r === 'object' ? str((r as Record<string, unknown>)['task_id']) : null;
+      if (stopped) endWork(s, stopped, at);
+      continue;
+    }
     const asked = s.asked[id];
     if (!asked) continue;
     delete s.asked[id];

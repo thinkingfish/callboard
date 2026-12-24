@@ -3804,8 +3804,10 @@ session spawned (`subagent: reader_trial, 4m 10s`, `background task: npm
 run check`, `monitor: wait for CI`). It need not show in the process tree,
 so the watcher reads it from the session's own transcript or rollout, the
 files it reads for usage, and from each Codex subagent's rollout under the
-session's profile (src/inharness.ts names the record shapes). A task the
-tree also shows counts once. Work with no progress for longer than the
+session's profile (src/inharness.ts names the record shapes). It ends on
+its notification, or, for work the session stopped itself with `TaskStop`,
+which Claude Code sends no notification for, on that call's result. A task
+the tree also shows counts once. Work with no progress for longer than the
 idle-after setting shows how long it has been quiet ("no progress for
 45m 00s") and no longer holds back `[stopped]`, so a hung subagent does
 not hide a stuck session. Codex runs its notify program at the end of a
