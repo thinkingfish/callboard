@@ -94,6 +94,7 @@ test('failing checks prompt once per head; review activity goes to the developer
   gh.pr(1, { head: '@refs/remotes/origin/feat/demo', review: 'CHANGES_REQUESTED' });
   await e.tickUntil('the [pr-review] item', () => /\[pr-review\]/.test(e.cb('attention')));
   assert.match(e.cb('attention', '--workspace', 'acme'), /\[pr-review\] Initiative demo · demo\.1[^\n]*\n {3}PR #1: changes are requested \(https:\/\/github\.com\/acme\/demo\/pull\/1\)\. The comments are not forwarded to the author\./);
+  e.cb('workspace', 'set', 'other', '--fake', e.profile('other'));
   assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /pr-review/);
   assert.match(e.cb('status'), /changes requested/);
   for (let i = 0; i < 2; i++) e.cb('tick');
@@ -123,6 +124,7 @@ test('a merge tells its author to stop and asks the developer to close; the othe
     && rows(e, "SELECT 1 FROM participants WHERE id = ? AND state = 'idle'", `${one}.author`).length === 1);
   const att = e.cb('attention', '--workspace', 'acme');
   assert.match(att, /\[merged\] Initiative demo · demo\.1[^\n]*\n {3}PR #1 \(https:\/\/github\.com\/acme\/demo\/pull\/1\) merged as [0-9a-f]{10}\. Its author was told the work is done\. Callboard closes demo\.1 once nothing waits on its close: it waits on your acknowledgment of round 1 \(callboard ack demo\.1\)\.\n {3}→ callboard ack demo\.1; Callboard then closes it, or close it now: callboard close demo\.1/);
+  e.cb('workspace', 'set', 'other', '--fake', e.profile('other'));
   assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /merged/);
   assert.match(e.cb('status'), /PR\s+PR #1 merged as [0-9a-f]{10}/);
   assert.equal(rows(e, 'SELECT closed_at FROM tasks WHERE id = ?', one)[0]!['closed_at' as never], null, 'Callboard does not close it before the developer acknowledges it');

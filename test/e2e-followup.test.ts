@@ -143,6 +143,7 @@ test('privacy.names holds the push of a public repository until the name is gone
   const scoped = e.cb('attention', '--workspace', 'acme');
   assert.match(scoped, /\[private-name\]/);
   assert.doesNotMatch(scoped, /Zanzibar/);
+  e.cb('workspace', 'set', 'other', '--fake', e.profile('other'));
   assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /private-name/);
   // An agent's own views are scoped to its workspace (agent lanes): the item, never the name.
   const agent = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1', CALLBOARD_LAUNCH: '1' };

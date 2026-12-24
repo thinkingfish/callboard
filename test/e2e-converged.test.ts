@@ -46,6 +46,7 @@ test('a converged task shows [converged] until acked, and again after it reopens
   assert.match(att, /fake-reviewer converged at round 3 \(commit [0-9a-f]{10}\) after 2 reviewer rounds; no input from you\./);
   assert.match(att, /→ callboard ack demo\.1/);
   assert.match(e.cb('attention', '--workspace', 'acme'), /\[converged\]/);
+  e.cb('workspace', 'set', 'other', '--fake', e.profile('other'));
   assert.match(e.cb('attention', '--workspace', 'other'), /Nothing needs your attention/);
   e.cb('tick');
   await waitFor('the converged push', () => n.lines().some((l) => l.kind === 'converged'), { env: e });

@@ -45,6 +45,11 @@ developer's lists. `schedule show` is left out: it refuses the name, but from
 inside a `try`, which the in-process test run cannot follow. A workspace that
 exists and is empty still reads as empty.
 
+The first full check, at 88ba327, failed six tests in five files. Each showed
+that an item stays out of another workspace's `attention` by reading a
+workspace that was never created, so they passed because of this bug. Each now
+creates that workspace first.
+
 ## Deferred or Reopen Items
 
 - `ack --all` and `close --all` take an unknown `--workspace` as one with

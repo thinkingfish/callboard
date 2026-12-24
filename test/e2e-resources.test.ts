@@ -149,6 +149,7 @@ test('the sweep lists what Callboard does not track, with sizes and commands, an
   assert.match(att, new RegExp(`${join(tmp, 'big')}: a temp directory Callboard did not create, last modified \\d+s ago \\(2 MiB on disk\\)\\.\\n {3}→ if you do not need it: callboard cleanup temp ${join(tmp, 'big')}`));
   assert.match(att, /1 test temp directory \(cb-e2e-\*, cb-test-\*, cb-run-\*\) left by test runs \(2 MiB on disk\)\.\n {3}→ callboard cleanup tests/);
   assert.match(e.cb('resources'), /test temp space 2 MiB in 1 directory under /);
+  e.cb('workspace', 'set', 'acme-none', '--fake', e.profile('acme-none'));
   assert.doesNotMatch(e.cb('attention', '--workspace', 'acme-none') ?? '', /\[cleanup\]/);
 
   // Only what is named, and only what Callboard does not track.
