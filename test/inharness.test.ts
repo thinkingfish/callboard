@@ -274,3 +274,29 @@ test('after /clear, work started in the earlier transcript ends on a notificatio
   collectUsage(w.c);
   assert.deepEqual(pendingWork(w.db, q.participant(w.db, 'a.1.author')!).map((x) => x.id), ['bk1', 'bm1']);
 });
+
+/** A Claude Code TaskStop call and its result, as 2.1.332 to 2.1.358 write them: no <task-notification> follows. */
+const taskStop = (use: string, id: string, at: string, refused = false) => [
+  { type: 'assistant', timestamp: at, message: { role: 'assistant', content: [{ type: 'tool_use', id: use, name: 'TaskStop', input: { task_id: id } }] } },
+  refused
+    ? { type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: use, content: 'Error', is_error: true }] }, toolUseResult: `Error: could not stop ${id}` }
+    : { type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: use, content: 'ok' }] }, toolUseResult: { message: `Successfully stopped task: ${id} (x)`, task_id: id, task_type: 'local_bash', command: 'x' } },
+].map((l) => `${JSON.stringify(l)}\n`).join('');
+
+test('a background task the session stopped itself (TaskStop) has ended, though no notification says so; one it could not stop still runs (I302)', (t) => {
+  const w = world(t);
+  appendFileSync(w.transcript, taskStop('toolu_S1', 'bk1', '2026-11-30T11:56:00.000Z') + taskStop('toolu_S2', 'bm1', '2026-11-30T11:56:10.000Z', true));
+  collectUsage(w.c);
+  assert.deepEqual(pendingWork(w.db, q.participant(w.db, 'a.1.author')!).map((x) => x.id), ['a1b2c3', 'bm1']);
+});
+
+test('after /clear, a task started in the earlier transcript ends when the session stops it in the new one (I302)', (t) => {
+  const w = world(t);
+  collectUsage(w.c);
+  const next = join(w.claude, 'projects', 'w', 's-2.jsonl');
+  writeFileSync(next, taskStop('toolu_S1', 'bk1', '2026-11-30T12:00:05.000Z'));
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, harness, event, payload) VALUES ('h2', '2026-11-30T12:00:01.000Z', 1, 'claude', 'SessionStart', ?)", JSON.stringify({ transcript_path: next }));
+  w.at(Date.parse('2026-11-30T12:00:31Z'));
+  collectUsage(w.c);
+  assert.deepEqual(pendingWork(w.db, q.participant(w.db, 'a.1.author')!).map((x) => x.id), ['a1b2c3', 'bm1']);
+});
