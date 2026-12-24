@@ -10,12 +10,17 @@ import { join } from 'node:path';
 import type { FakeMachine } from './admission.ts';
 import { meminfo, pressureFile, ROOT, tempDir } from './helpers.ts';
 
+/** Whether a process runs: it exists and is not a zombie, which has ended and waits for init to reap it. */
 export const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
+  }
+  try {
+    return !/^\d+ \(.*\) [ZX] /s.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+  } catch {
+    return process.platform !== 'linux'; // on Linux, gone since the signal
   }
 };
 

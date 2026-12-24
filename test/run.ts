@@ -143,18 +143,65 @@ function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
 }
 
 /**
+ * Whether a process of the group still runs. A zombie has ended: it runs
+ * nothing and holds no file, and one whose parent is gone is left until
+ * init, or whatever stands in for it, reaps it. Without /proc, whether the
+ * group has any process.
+ */
+function groupRuns(pgid: number): boolean {
+  if (process.platform !== 'linux') {
+    try {
+      process.kill(-pgid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return readdirSync('/proc').some((n) => {
+    if (!/^\d+$/.test(n)) return false;
+    try {
+      // pid (comm) state ppid pgrp ...; comm may hold spaces and parentheses.
+      const stat = readFileSync(`/proc/${n}/stat`, 'utf8');
+      const [state, , pgrp] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      return Number(pgrp) === pgid && state !== 'Z' && state !== 'X';
+    } catch {
+      return false; // exited since the listing
+    }
+  });
+}
+
+/** Waits until no process of the group runs; false when one still does after ms. */
+async function groupEnded(pgid: number, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (groupRuns(pgid)) {
+    if (Date.now() >= end) return false;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return true;
+}
+
+/**
  * Stops the running test processes: the signal first, so each test's
  * cleanup runs (test/helpers.ts handles SIGINT and SIGTERM), then SIGKILL
- * for whatever is left after the grace time.
+ * for whatever is left after the grace time. node --test exits at the
+ * signal, while its files' processes still clean up, so they have a grace
+ * time of their own after it: a short one, as a file in the middle of
+ * synchronous tests reads no signal until they end. Then it waits for the
+ * whole group to end, as a process sent SIGKILL ends a moment later: the
+ * caller removes the run's directory and frees its place, so none may
+ * still run.
  */
-async function stopTests(sig: NodeJS.Signals, graceMs = 15000): Promise<void> {
+async function stopTests(sig: NodeJS.Signals, graceMs = 15000, filesGraceMs = 5000): Promise<void> {
   const a = active;
   if (!a) return;
+  const pgid = a.child.pid!;
   signalGroup(a.child, sig);
-  const timedOut = await Promise.race([a.exited.then(() => false), new Promise<boolean>((r) => setTimeout(() => r(true), graceMs))]);
-  // The leader may exit before its file processes do: end the whole group either way.
+  let timer: NodeJS.Timeout | undefined;
+  const exited = await Promise.race([a.exited.then(() => true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), graceMs)))]);
+  clearTimeout(timer);
+  if (exited && (await groupEnded(pgid, filesGraceMs))) return;
   signalGroup(a.child, 'SIGKILL');
-  if (timedOut) await a.exited;
+  if (!(await groupEnded(pgid, 5000))) process.stderr.write(`test processes of group ${pgid} still run 5s after SIGKILL\n`);
 }
 
 /** Runnable processes per core, from /proc/stat. */
@@ -352,7 +399,10 @@ const finish = () => {
 process.once('exit', finish);
 let stopping = false;
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(sig, () => {
+  // Kept installed: a signal that comes while the run stops changes nothing, and must neither end the runner before
+  // its tests nor start a second stop, which would find node --test gone and wait for nothing.
+  process.on(sig, () => {
+    if (stopping) return;
     stopping = true;
     // Only this process may have been signalled (kill <pid>), and the tests
     // run in their own process group: stop them, wait, then sweep and release.
