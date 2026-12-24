@@ -333,6 +333,22 @@ test("a dialog's words and menu quoted above an idle input box are text, not a d
   }
 });
 
+test("a draft that starts with a number, or quotes a list or a dialog's words, is unsent text, not a dialog", () => {
+  const rule = '─'.repeat(20);
+  const boxes: Record<string, (draft: string) => string> = {
+    claude: (d) => fixture('claude-quoted-list.txt').replace(/^❯\u00a0$/m, `❯\u00a0${d}`),
+    codex: (d) => stripSgr(fixture('codex-quoted-dialog.txt')).replace('› Ask Codex to do anything', `› ${d}`),
+    agy: (d) => `● ok\n${rule}\n> ${d}\n${rule}\n? for shortcuts`,
+  };
+  for (const [harness, box] of Object.entries(boxes)) {
+    for (const draft of ['1. do this', '2. revise the plan', 'as you said:\n  > 1. text\n  Esc to cancel']) {
+      const screen = box(draft);
+      assert.ok(screen.includes(draft), harness);
+      assert.deepEqual(looks(screen), { idle: false, why: 'input box holds unsent text' }, `${harness}: ${draft}`);
+    }
+  }
+});
+
 test("each harness's numbered menu is a dialog, with or without a quoted list above it", () => {
   const quote = '❯ earlier prompt\n  > 1. text\n  > 2. more\n';
   for (const [name, screen] of Object.entries(menus)) {

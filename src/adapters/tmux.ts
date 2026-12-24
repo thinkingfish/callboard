@@ -110,14 +110,19 @@ function inputBoxLine(lines: string[]): number {
  * What is above it is the transcript, which may quote any dialog's words or
  * menu; a dialog takes the input box's place, so then the last marked line
  * is a prompt sent earlier, above the dialog, or an option of its menu.
- * An input box starts its line and holds no numbered option. When the last
- * marked line is anything else, the whole screen counts: the box Codex
- * 0.179.0 draws for notes under a question's options is indented.
+ * An input box starts its line. Between two rules, as the harnesses draw it
+ * now, what it holds is a draft, whatever it says. Without them, a numbered
+ * line may be a menu's option, so the whole screen counts. It counts too
+ * when the last marked line is indented, as is the box Codex 0.179.0 draws
+ * for notes under a question's options.
  */
 function dialogPart(screen: string): string {
   const lines = screen.split('\n');
   const at = inputBoxLine(lines);
-  return at >= 0 && /^[❯›>](?!\s*\d+\.\s)/.test(lines[at]!) ? lines.slice(at).join('\n') : screen;
+  if (at < 0 || !/^[❯›>]/.test(lines[at]!)) return screen;
+  const end = at > 0 && RULE.test(lines[at - 1]!) ? lines.findIndex((l, i) => i > at && RULE.test(l)) : -1;
+  if (end >= 0) return lines.slice(end).join('\n');
+  return /^.\s*\d+\.\s/.test(lines[at]!) ? screen : lines.slice(at).join('\n');
 }
 
 /**

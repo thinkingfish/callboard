@@ -2,6 +2,7 @@
 status: open
 opened: 2026-12-24
 updated: 2026-12-24
+beta_skills: [pr-guide]
 ---
 
 # Read a quoted list, menu, or dialog text as text, not as a permission dialog
@@ -62,9 +63,13 @@ agy's dialogs were not captured again; their tests use the text recorded in
 
 All three harnesses draw a dialog in place of the input box. So the patterns
 are matched from the input box down (`dialogPart`). The input box is the last
-marked line, when it starts at column 0 and holds no numbered option. When the
-last marked line is anything else, such as a menu option or Codex's notes box,
-the whole screen counts.
+marked line, when it starts at column 0. Between two rules, as all three
+harnesses draw it, its text is a draft and is skipped too. Without rules, a
+numbered line may be a menu option, so the whole screen counts. It counts too
+when the last marked line is indented, as Codex's notes box is.
+
+Review round 2 found that 81d91f6 read a draft such as `2. revise the plan` as
+a dialog, which raises a false `[permission]` item. The rules fixed that.
 
 The menu pattern now takes the cursor on any option, not only the first. With
 Codex's notes box open under its second option, the screen read as idle before.
@@ -88,15 +93,25 @@ because the screen was not read as a dialog, and pass after it.
 
 ## Deferred or Reopen Items
 
-- A draft that starts with a number, such as `2. text`, reads as a menu option,
-  so the whole screen counts. The session is held either way: it holds a draft.
+- A numbered draft in an input box drawn without rules still reads as a menu
+  option. No harness version checked here draws one.
 - The busy markers still match anywhere on the screen, so a reply that quotes
   the interrupt hint reads as working.
 - A harness that draws an input box at column 0 below a dialog would be read as
   idle. Recheck this when a harness updates.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to put a material limitation in the opening moved
+  the assumption about where harnesses draw dialogs to the body's second
+  paragraph.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` — the cause, and the captures.
 - `superpowers:test-driven-development` — the failing test first.
+- `pr-guide` (beta) — the PR body.
+- `receiving-code-review` (superpowers), `review-exchange` — review round 2.
 - `engineering-journal` — this entry.
