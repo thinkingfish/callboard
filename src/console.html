@@ -194,13 +194,13 @@ function taskWs(id) {
   const b = wsBoard();
   if (!b) return null;
   if (b.client) return b.client;
-  const t = task(id);
-  const s = t ? stream(t.initiative) : null;
+  const t = (b.tasks || []).find((x) => x.id === id);
+  const s = t ? b.streams.find((x) => x.id === t.initiative) : null;
   if (s) return s.client;
   const i = (b.attention || []).find((x) => x.task === id && x.workspace);
   return i ? i.workspace : null;
 }
-const streamWs = (id) => (stream(id) || {}).client || null;
+const streamWs = (id) => (((wsBoard() || {}).streams || []).find((s) => s.id === id) || {}).client || null;
 
 /**
  * The strip at the top of a dialog, which stays in view while the dialog
@@ -4072,7 +4072,7 @@ function openNewTask(targets, from) {
   const clients = [...new Set(choices.map((s) => s.client))];
   const manyWorkspaces = clients.length > 1;
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const NT = { repos, busy: false, ids: [], names: {}, plans: [], branchEdited: !!saved.branchEdited, check: 0 };
+  const NT = { repos, busy: false, ids: [], names: {}, plans: [], ws: '', branchEdited: !!saved.branchEdited, check: 0 };
 
   // Initiative: picked for you only when one initiative uses the repository. Never across workspaces.
   const iniOpts = [['', manyWorkspaces ? 'choose: the initiative decides the workspace and its profiles' : 'choose the initiative'],
@@ -4123,7 +4123,8 @@ function openNewTask(targets, from) {
     tpl: tpl.value, swap: swap.checked, title: title.value, tname: tname.value, branch: branch.value, branchEdited: NT.branchEdited, base: base.value, after: after.value,
   });
   const iniId = () => (ini.value === '+new' ? newId.value.trim() : ini.value);
-  const workspaceNow = () => (ini.value === '+new' ? newWorkspace.value : (B.streams.find((s) => s.id === ini.value) || {}).client || '');
+  // From the choices the form offers, not the board, which by now may lack the workstream or be only its error.
+  const workspaceNow = () => (ini.value === '+new' ? newWorkspace.value : (choices.find((s) => s.id === ini.value) || {}).client || '');
   const docs = () => !!(template() && template().docs);
   const targetsNow = () => (docs() ? [first] : repos);
 
@@ -4131,6 +4132,8 @@ function openNewTask(targets, from) {
     newBox.hidden = ini.value !== '+new';
     const c = workspaceNow();
     if (DLG && DLG.kind === 'new') drawDialogWs(DLG);
+    // Once sent, the tasks go where the form said then: what decides that waits for a refusal.
+    for (const x of [ini, newId, newWorkspace]) x.disabled = NT.busy;
     binds.textContent = c ? `Its sessions run as workspace ${c}, under: ${profilesOf(c)}. callboard workspace set changes that, never this form.` : '';
     const t = template();
     swapBox.hidden = !t || t.shape !== 'pair';
@@ -4187,6 +4190,11 @@ function openNewTask(targets, from) {
     const p = problem();
     if (p) { err.textContent = p; return; }
     NT.busy = true;
+    // What is sent, and the workspace it goes to, as the form says now: the plan step says the same.
+    NT.ws = workspaceNow();
+    let id = ini.value;
+    const isNew = id === '+new';
+    if (isNew) id = newId.value.trim();
     err.textContent = 'checking the branch…';
     sync();
     const taken = await checkBranch();
@@ -4197,10 +4205,8 @@ function openNewTask(targets, from) {
       return;
     }
     err.textContent = '';
-    let id = ini.value;
-    if (id === '+new') {
-      id = newId.value.trim();
-      const r = await runAction('initiative', ['add', id, `--workspace=${newWorkspace.value}`, `--name=${newName.value.trim()}`,
+    if (isNew) {
+      const r = await runAction('initiative', ['add', id, `--workspace=${NT.ws}`, `--name=${newName.value.trim()}`,
         ...(newGoal.value.trim() ? [`--goal=${newGoal.value.trim()}`] : []), `--repo=${first.path}`]);
       if (!r || !r.ok) return fail(r, 'callboard initiative add failed');
     }
@@ -4269,7 +4275,7 @@ function openNewTask(targets, from) {
         `Discard removes ${ids.length === 1 ? 'it' : 'them'}: no session has started. Esc is Queue.`,
         failed.length ? ` The plan failed for ${failed.map((x) => x.id).join(', ')}: Start now waits until it plans; fix what it says with callboard plan, or Discard.` : ''));
     NT.step = { startBtn, queueBtn, holdBtn, discardBtn, said };
-    showDialog({ kind: 'plan', ws: workspaceNow(), el, keep: () => {}, ids, close: () => finish('queue') });
+    showDialog({ kind: 'plan', ws: NT.ws, el, keep: () => {}, ids, close: () => finish('queue') });
     el.focus();
   }
 
@@ -4353,7 +4359,7 @@ function openNewTask(targets, from) {
     h('div', { class: 'help-line' },
       'Add and plan adds the task held (callboard task add --hold) and shows its launch plan (callboard plan); nothing starts, and no delegate starts it, until you choose. ',
       'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief, p shows it rendered (a brief you start from opens that way, with the focus on it), and t the title.'));
-  showDialog({ kind: 'new', ws: workspaceNow, el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
+  showDialog({ kind: 'new', ws: () => (NT.busy ? NT.ws : workspaceNow()), el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
     if (e.key === 't') { e.preventDefault(); title.focus(); return true; }

@@ -50,6 +50,12 @@ task. The strip sticks to the top while a long dialog scrolls. Close, start,
 park, and delivery ask `y/n` on the command line, so the name goes before
 the question there.
 
+**The new-task form settles its workspace when it is sent.** The plan step
+used to read the form's selectors again, so a choice changed while the tasks
+were being added labeled them with the wrong workspace (review round 1).
+Now the initiative and workspace are taken as the form is sent and shown on
+the plan, and their selectors stay locked until it ends.
+
 ## Verification
 
 `test/workspace-color.test.ts`, `test/cli-workspace-color.test.ts`,

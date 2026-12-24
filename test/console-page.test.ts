@@ -5127,6 +5127,54 @@ test('the new-task form says the workspace its initiative gives, and changes wit
   p.run("DLG.fields.ini.value = 'other'; DLG.fields.ini.fire('change');".replace(/fire\('change'\)/, "fire('change', {})"));
   assert.match(strip(p).text, /^globex/);
   assert.ok(has(strip(p), 'ws-orange'));
+  // A restarted console whose first board fails, with the form open: the error shows, and the form keeps its workspace.
+  p.run("applyBoard({ error: 'no' });");
+  assert.match(strip(p).text, /^globex/);
+  assert.ok(has(strip(p), 'ws-orange'));
+  // Its workstream gone from the board since: the choice still says whose it is.
+  p.run(`applyBoard(${JSON.stringify({ ...ALL_WS, streams: [ALL_WS.streams[0]], tasks: BOARD.tasks })});`);
+  assert.match(strip(p).text, /^globex/);
+});
+
+for (const [what, failed] of [['a plan', false], ['a plan after a task that failed to add', true]] as const) {
+  test(`${what} says the workspace its tasks were added in, whatever the form's selectors say by then`, async () => {
+    const p = withRepos({ board: { ...NEW_BOARD, clients: WS_CLIENTS, streams: [NEW_BOARD.streams[0], ALL_WS.streams[1]] } });
+    p.run(`applyBoard(B); openNewTask([{ name: 'app', path: '/w/app', key: 'app', initiatives: [] }, { name: 'lib', path: '/w/lib', key: 'lib', initiatives: [] }]);`);
+    p.run("DLG.fields.ini.value = 'demo'; DLG.fields.tpl.value = 'pair'; DLG.fields.brief.set('Do it.'); DLG.fields.title.value = 'A task'; DLG.fields.branch.value = 'feat-x'; DLG.NT.branchEdited = true; DLG.fields.ini.fire('change', {});");
+    // Each command waits until the test lets it go.
+    p.run(`globalThis.held = []; globalThis.ran = []; runAction = (cmd, args) => { ran.push([cmd, ...args].join(' ')); return new Promise((ok) => held.push(ok)); };`);
+    p.run('DLG.submit();');
+    const locked = () => p.run('[DLG.fields.ini, DLG.fields.newId, DLG.fields.newWorkspace].map((x) => x.disabled).join()');
+    assert.equal(locked(), 'true,true,true', 'the choice of workspace cannot change from the submit on, the branch check included');
+    await settle(); await settle();
+    // Even set some other way, the strip and the plan stay with what was sent.
+    p.run("DLG.fields.ini.value = 'other'; DLG.fields.ini.fire('change', {});");
+    assert.match(strip(p).text, /^acme/);
+    const next = async (r: unknown) => { p.run(`held.shift()(${JSON.stringify(r)});`); await settle(); await settle(); };
+    await next({ ok: true, output: 'task demo.3 added in /w/app' });
+    await next({ ok: true, output: 'the plan' });
+    await next(failed ? { ok: false, error: 'no such branch' } : { ok: true, output: 'task demo.4 added in /w/lib' });
+    if (!failed) await next({ ok: true, output: 'the plan' });
+    assert.equal(p.run('DLG.kind'), 'plan');
+    assert.match(strip(p).text, /^acme/);
+    assert.ok(has(strip(p), 'ws-teal'));
+    for (const c of (p.run('ran.join("\\n")') as string).split('\n').filter((x) => x.startsWith('task add'))) assert.match(c, /^task add demo /);
+  });
+}
+
+test('a new initiative goes to the workspace chosen when the form was sent, and a refusal gives the choice back', async () => {
+  const p = withRepos({ board: { ...NEW_BOARD, clients: WS_CLIENTS } });
+  p.run(`applyBoard(B); openNewTask([{ name: 'app', path: '/w/app', key: 'app', initiatives: [] }]);`);
+  p.run("DLG.fields.ini.value = '+new'; DLG.fields.newId.value = 'hub'; DLG.fields.newName.value = 'Hub'; DLG.fields.newWorkspace.value = 'globex'; DLG.fields.tpl.value = 'pair'; DLG.fields.brief.set('Do it.'); DLG.fields.title.value = 'A task'; DLG.fields.branch.value = 'feat-x'; DLG.NT.branchEdited = true;");
+  p.run(`globalThis.held = []; globalThis.ran = []; runAction = (cmd, args) => { ran.push([cmd, ...args].join(' ')); return new Promise((ok) => held.push(ok)); };`);
+  p.run("DLG.submit(); DLG.fields.newWorkspace.value = 'acme';");
+  await settle(); await settle();
+  assert.match(String(p.run('ran[0]')), /^initiative add hub --workspace=globex /);
+  p.run("held.shift()({ ok: false, error: 'no' });");
+  await settle(); await settle();
+  assert.equal(p.run('DLG.kind'), 'new');
+  assert.equal(p.run('DLG.fields.ini.disabled || DLG.fields.newWorkspace.disabled'), false);
+  assert.match(strip(p).text, /^acme/, 'and the strip follows it again');
 });
 
 test('where an all-workspaces view names a workspace, it is in that workspace\'s color; a workspace\'s own console repeats it in plain text', () => {
