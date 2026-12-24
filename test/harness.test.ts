@@ -341,7 +341,8 @@ test("a draft that starts with a number, or quotes a list or a dialog's words, i
     agy: (d) => `● ok\n${rule}\n> ${d}\n${rule}\n? for shortcuts`,
   };
   for (const [harness, box] of Object.entries(boxes)) {
-    for (const draft of ['1. do this', '2. revise the plan', 'as you said:\n  > 1. text\n  Esc to cancel']) {
+    // The last three start with a blank line, as Claude Code 2.1.358 and Codex 0.179.0 were seen to draw one.
+    for (const draft of ['1. do this', '2. revise the plan', 'as you said:\n  > 1. text\n  Esc to cancel', '\n  > 1. text\n  Esc to cancel', '\n\n  plain words', '\n  ─────\n  below a drawn line']) {
       const screen = box(draft);
       assert.ok(screen.includes(draft), harness);
       assert.deepEqual(looks(screen), { idle: false, why: 'input box holds unsent text' }, `${harness}: ${draft}`);

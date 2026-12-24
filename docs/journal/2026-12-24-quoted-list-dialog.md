@@ -71,6 +71,12 @@ when the last marked line is indented, as Codex's notes box is.
 Review round 2 found that 81d91f6 read a draft such as `2. revise the plan` as
 a dialog, which raises a false `[permission]` item. The rules fixed that.
 
+Round 4 found that skipping the box's text let a draft with a blank first line
+read as idle, because `composerDraft` read only the marker's line. Claude Code
+2.1.358 and Codex 0.179.0, given such a paste, both draw it that way. Main had
+the same gap for a draft with no dialog text in it. `composerDraft` now returns
+the first line that is not blank, up to the closing rule.
+
 The menu pattern now takes the cursor on any option, not only the first. With
 Codex's notes box open under its second option, the screen read as idle before.
 
@@ -113,5 +119,5 @@ because the screen was not read as a dialog, and pass after it.
 - `superpowers:systematic-debugging` — the cause, and the captures.
 - `superpowers:test-driven-development` — the failing test first.
 - `pr-guide` (beta) — the PR body.
-- `receiving-code-review` (superpowers), `review-exchange` — review round 2.
+- `receiving-code-review` (superpowers), `review-exchange` — review rounds 2 and 4.
 - `engineering-journal` — this entry.

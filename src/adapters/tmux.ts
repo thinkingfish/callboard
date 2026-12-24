@@ -105,6 +105,11 @@ function inputBoxLine(lines: string[]): number {
   return lines.findLastIndex((l, i) => /^\s*[❯›]/.test(l) || (/^\s*>/.test(l) && i > 0 && RULE.test(lines[i - 1]!)));
 }
 
+/** The line of the rule that closes the input box at line at, or -1 when the box is not drawn between two rules. A rule in a draft is indented. */
+function boxEnd(lines: string[], at: number): number {
+  return at > 0 && RULE.test(lines[at - 1]!) ? lines.findIndex((l, i) => i > at && /^─{3,}\s*$/.test(l)) : -1;
+}
+
 /**
  * The part of the screen where a dialog can be: from the input box down.
  * What is above it is the transcript, which may quote any dialog's words or
@@ -120,25 +125,29 @@ function dialogPart(screen: string): string {
   const lines = screen.split('\n');
   const at = inputBoxLine(lines);
   if (at < 0 || !/^[❯›>]/.test(lines[at]!)) return screen;
-  const end = at > 0 && RULE.test(lines[at - 1]!) ? lines.findIndex((l, i) => i > at && RULE.test(l)) : -1;
+  const end = boxEnd(lines, at);
   if (end >= 0) return lines.slice(end).join('\n');
   return /^.\s*\d+\.\s/.test(lines[at]!) ? screen : lines.slice(at).join('\n');
 }
 
 /**
  * Text in the harness's input box (inputBoxLine), or null when no input box
- * is visible. Dim text is a placeholder, not a draft
+ * is visible: its first line that is not blank, read up to the box's closing
+ * rule when it has one. Dim text is a placeholder, not a draft
  * (observed in Codex 0.164.0), and so is agy's grey mode hint ("Auto mode:
  * … (shift+tab to cycle)", colour 246, observed in agy 1.5.25).
  */
 export function composerDraft(raw: string): string | null {
   const lines = raw.split('\n');
-  const at = inputBoxLine(lines.map(stripSgr));
+  const plain = lines.map(stripSgr);
+  const at = inputBoxLine(plain);
   if (at < 0) return null;
+  const box = lines.slice(at, Math.max(boxEnd(plain, at), at + 1)).join('\n');
   // Drop dim spans (SGR 2 ... reset) and agy's grey hint, then the marker, then remaining codes.
-  const undimmed = lines[at]!.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
+  const undimmed = box.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
     .replace(/\x1b\[38;5;246m[\s\S]*?(?=\x1b\[(?:0|39)?m|$)/g, '');
-  return stripSgr(undimmed).replace(/^\s*[❯›>]/, '').replace(/[\s\u00a0]+/g, ' ').trim();
+  const text = stripSgr(undimmed).replace(/^\s*[❯›>]/, '').split('\n').map((l) => l.replace(/[\s\u00a0]+/g, ' ').trim());
+  return text.find((l) => l !== '') ?? '';
 }
 
 /**
