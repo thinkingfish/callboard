@@ -75,7 +75,7 @@ const BUSY = [/esc to interrupt/i, /^\s*[\u2800-\u28ff]\s+\S.*(?:\.\.\.|…)\s*$
 const DIALOG = [
   agyQuestion('Run this command\\?'),
   agyQuestion('Do you trust the contents of this project\\?'),
-  /^\s*[❯›]\s*1\.\s/m, // numbered selection menu of Claude Code or Codex: permission, trust, theme, update (agy's: plainMenu)
+  /^\s*[❯›>]\s*\d+\.\s/m, // numbered selection menu, the cursor on any option: permission, trust, theme, update, question
   /Do you want to proceed\?/,
   /Would you like to run the following command\?/,
   /Trust this folder\?/,
@@ -106,16 +106,18 @@ function inputBoxLine(lines: string[]): number {
 }
 
 /**
- * Whether the screen shows a numbered menu marked with >, as agy draws one.
- * A quoted list ("> 1. text") in a prompt or a reply, any harness's, reads
- * the same, so what tells them apart is the input box: agy's menu takes its
- * place, and a quote has it, or a later prompt, below. ❯ and › mark no
- * quote, so a menu with one of those is a dialog whatever is below it.
+ * The part of the screen where a dialog can be: from the input box down.
+ * What is above it is the transcript, which may quote any dialog's words or
+ * menu; a dialog takes the input box's place, so then the last marked line
+ * is a prompt sent earlier, above the dialog, or an option of its menu.
+ * An input box starts its line and holds no numbered option. When the last
+ * marked line is anything else, the whole screen counts: the box Codex
+ * 0.179.0 draws for notes under a question's options is indented.
  */
-function plainMenu(screen: string): boolean {
+function dialogPart(screen: string): string {
   const lines = screen.split('\n');
-  const menu = lines.findLastIndex((l) => /^\s*>\s*1\.\s/.test(l));
-  return menu >= 0 && inputBoxLine(lines) <= menu;
+  const at = inputBoxLine(lines);
+  return at >= 0 && /^[❯›>](?!\s*\d+\.\s)/.test(lines[at]!) ? lines.slice(at).join('\n') : screen;
 }
 
 /**
@@ -378,7 +380,8 @@ export class TmuxAdapter implements RuntimeAdapter {
   screenLooksIdle(info: SessionInfo): { idle: boolean; why: string } {
     if (!info.alive) return { idle: false, why: 'session exited' };
     for (const re of BUSY) if (re.test(info.screen)) return { idle: false, why: 'harness shows it is working' };
-    if (plainMenu(info.screen) || DIALOG.some((re) => re.test(info.screen))) return { idle: false, why: 'harness shows a dialog or permission prompt' };
+    const part = dialogPart(info.screen);
+    for (const re of DIALOG) if (re.test(part)) return { idle: false, why: 'harness shows a dialog or permission prompt' };
     const draft = composerDraft(info.rawScreen);
     if (draft === null) return { idle: false, why: 'no input prompt visible' };
     // Not what it says: the reason is stored (a held handoff, the event log), and a draft is the developer's until they submit it.

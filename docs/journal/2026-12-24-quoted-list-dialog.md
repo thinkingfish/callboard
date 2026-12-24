@@ -4,7 +4,7 @@ opened: 2026-12-24
 updated: 2026-12-24
 ---
 
-# Read a quoted numbered list as text, not as a permission dialog
+# Read a quoted list, menu, or dialog text as text, not as a permission dialog
 
 Callboard task `callboard.192`, from idea I293. Single-PR lifecycle: the
 branch `quoted-list` merges it.
@@ -17,6 +17,11 @@ handoff to the session was held, though its hooks said idle. Read the quote as
 text without missing a real menu: a missed menu would let Callboard type into
 it.
 
+The first revision (36de8ac) fixed the quoted list alone. The author's own
+summary of it then quoted a menu marker and a cancel footer, and Callboard took
+that session for one showing a dialog (09:37 on 2026-12-24). The lead widened
+the task: no text above an idle input box counts as a dialog.
+
 ## Decision Criteria
 
 Written after the cause was known, before the fix. A screen with a quoted list
@@ -26,60 +31,69 @@ quoted list above it.
 
 ## Scope
 
-In: the numbered-menu pattern in `src/adapters/tmux.ts`. Out: the dialogs known
-by their words, and the engine's order of hooks and screen.
+In: how `src/adapters/tmux.ts` finds a dialog on the screen. Out: the busy
+markers, and the engine's order of hooks and screen.
 
 ## Evidence
 
-The pattern `/^\s*[❯›>]\s*1\.\s/m` matched any such line on the screen. Screens
-captured on 2026-12-24, in tmux:
+The dialog patterns matched anywhere on the screen. Screens captured on
+2026-12-24, in tmux, are the tests' fixtures (`test/fixtures/`):
 
-- Claude Code 2.1.358 draws a quote in a reply with `▎`, which never matched.
-  It still shows a quote in a submitted prompt as `  > 1. …`, so the bug
-  remained (`test/fixtures/claude-quoted-list.txt`).
-- Its permission menu is ` ❯ 1. Yes`, with the footer `esc to cancel` in lower
-  case (`test/fixtures/claude-permission.txt`). Its exit confirmation, captured
-  earlier from 2.1.332, indents `❯ 1.` by two spaces.
-- Codex 0.179.0's update menu is `› 1. Update now …` with the footer `enter
-  continue · esc skip` (`test/fixtures/codex-update-menu.txt`). Only the
-  numbered-menu pattern recognizes it.
-- agy marks its menus with `>` (`docs/agent-harnesses.md`), and draws them in
-  place of its input box.
+- Claude Code 2.1.358 draws a quote in a reply with `▎`, which never matched,
+  but shows one in a submitted prompt as `  > 1. …` (`claude-quoted-list.txt`).
+- The author's reply at 09:37 (`claude-quoted-dialog.txt`). It was captured
+  minutes later: its input box is the one drawn then, and the mode line is
+  written without its interrupt hint.
+- Claude Code's permission menu and question menu are indented by one and two
+  spaces and end `esc to cancel` (`claude-permission.txt`,
+  `claude-question.txt`).
+- Codex 0.179.0, against a local server with scripted replies: it draws a quote
+  as `  > 1. …` and a code block with no marks, so a quoted menu looks real
+  (`codex-quoted-dialog.txt`). Its update and command menus start at column 0
+  (`codex-update-menu.txt`, `codex-command.txt`).
+- Codex draws a notes box, `› Add notes` with dim text between two rules, under
+  a question's options (`codex-question-notes.txt`). It looks like an empty
+  input box, but is indented by two spaces.
 
-Codex's and agy's command dialogs were not captured again; their tests use the
-text already recorded in this repository. How Codex and agy draw a quote was
-not observed either.
+agy's dialogs were not captured again; their tests use the text recorded in
+`docs/agent-harnesses.md`.
 
 ## Design and Implementation
 
-`❯ 1.` and `› 1.` are a dialog wherever they are, as before. `> 1.` is a dialog
-only when no input box is below it (`plainMenu`). `composerDraft` and
-`plainMenu` find the input box with the same function.
+All three harnesses draw a dialog in place of the input box. So the patterns
+are matched from the input box down (`dialogPart`). The input box is the last
+marked line, when it starts at column 0 and holds no numbered option. When the
+last marked line is anything else, such as a menu option or Codex's notes box,
+the whole screen counts.
 
-The report's other proposals:
+The menu pattern now takes the cursor on any option, not only the first. With
+Codex's notes box open under its second option, the screen read as idle before.
 
-- No indentation before the marker: real menus are indented.
+Not done, from the report:
+
+- No indentation before the marker: Claude Code's real menus are indented.
 - A cancel footer: the Codex update menu has none.
 - A second option nearby: a quoted list has one too.
-- Trusting `idle_prompt` over the screen: not needed for this case, and the
-  screen is the only sign of a dialog no hook reports.
+- Trusting `idle_prompt` over the screen: not needed, and the screen is the
+  only sign of a dialog no hook reports.
 
-`❯ 1.` and `› 1.` stay strict even above an input box, because Codex may draw a
-notes box, itself marked `›`, under a question's options. That Codex layout was
-not captured. The cost is that a menu copied into a reply still reads as a
-dialog.
+The first revision kept menus marked `❯` or `›` strict even above an input box,
+for fear of the notes box. The capture replaced that with the column test.
 
 ## Outcome
 
-Open until the PR merges. The new test failed before the fix with `harness
-shows a dialog or permission prompt` and passes after it; the test of the real
-menus passed before and after.
+Open until the PR merges. Each revision's new tests failed before its change
+with `harness shows a dialog or permission prompt`, or for the notes box
+because the screen was not read as a dialog, and pass after it.
 
 ## Deferred or Reopen Items
 
-- A reply that quotes a dialog's words, such as "Do you want to proceed?" or
-  "Esc to cancel", or a copied `❯ 1.` menu, still reads as a dialog. Proposed
-  as an idea.
+- A draft that starts with a number, such as `2. text`, reads as a menu option,
+  so the whole screen counts. The session is held either way: it holds a draft.
+- The busy markers still match anywhere on the screen, so a reply that quotes
+  the interrupt hint reads as working.
+- A harness that draws an input box at column 0 below a dialog would be read as
+  idle. Recheck this when a harness updates.
 
 ## Appendix: Skills Invoked
 

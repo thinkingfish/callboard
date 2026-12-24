@@ -1,0 +1,15 @@
+● I've submitted the fix for review at 36de8ac. A quoted numbered list no longer reads as a permission dialog, and real menus still do. The quick and full checks both passed on that commit.
+
+  - Still a bug on main: Claude Code 2.1.358 now draws quotes in replies with ▎. A quoted list in a submitted prompt still shows as > 1., and that triggered the false dialog.
+  - Fix: > 1. counts as a menu only when there is no input box below it. ❯ 1. and › 1. always count as a dialog, because Claude Code and Codex mark their real menus that way.
+  - Tests: the quoted-list test failed before the fix and passes now. A second test covers menus from Claude Code, Codex and agy, each alone and below a quoted list.
+  - Not captured live: the command dialogs for Codex and agy use text already recorded in this repo. I also didn't observe how those two draw quotes.
+
+  Remaining gap: a reply that quotes a dialog's own words, such as "Esc to cancel", or copies a ❯ 1. menu can still hold handoffs. I proposed that as a separate idea.
+
+✻ Worked for 14s · done 9:37 AM
+
+────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
