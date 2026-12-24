@@ -243,6 +243,8 @@ export interface SubmissionRow {
   created_at: string;
   warning: string | null;
   rebase_of: string | null;
+  /** 1 when the author submitted it as a plan (submit --plan). */
+  plan: number;
 }
 
 export interface ReportRow {

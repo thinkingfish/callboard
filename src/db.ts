@@ -292,7 +292,8 @@ CREATE TABLE IF NOT EXISTS submissions (
   by_participant TEXT,
   created_at     TEXT NOT NULL,
   warning        TEXT,              -- accepted, but not on the task's branch: shown in attention
-  rebase_of      TEXT               -- submit --rebase-of: the head this revision rebases
+  rebase_of      TEXT,              -- submit --rebase-of: the head this revision rebases
+  plan           INTEGER NOT NULL DEFAULT 0  -- submit --plan: the revision is a plan, not yet implemented
 );
 
 -- Rounds as Callboard observed them, with a content hash so an edited round
@@ -1420,6 +1421,7 @@ function setUp(db: DB): void {
   relaxQuestions(db);
   addColumn(db, 'submissions', 'warning', 'TEXT');
   addColumn(db, 'submissions', 'rebase_of', 'TEXT');
+  addColumn(db, 'submissions', 'plan', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
   for (const t of ['launches', 'launch_waits']) for (const col of ['requested_by', 'requested_agent']) addColumn(db, t, col, 'TEXT');

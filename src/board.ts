@@ -587,10 +587,10 @@ function itemReport(c: Ctx, i: AttentionItem): ReportView | null {
 /** Submissions, handoffs, rounds, questions, and reports of a task, in the order they happened. */
 function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>['rounds']): ThreadRow[] {
   const rows: ThreadRow[] = [];
-  for (const s of all<{ id: number; revision: string; commit_sha: string; inputs_json: string; note: string; created_at: string; warning: string | null }>(c.db,
-    'SELECT id, revision, commit_sha, inputs_json, note, created_at, warning FROM submissions WHERE task_id = ? ORDER BY id', t.id)) {
+  for (const s of all<{ id: number; revision: string; commit_sha: string; inputs_json: string; note: string; created_at: string; warning: string | null; plan: number }>(c.db,
+    'SELECT id, revision, commit_sha, inputs_json, note, created_at, warning, plan FROM submissions WHERE task_id = ? ORDER BY id', t.id)) {
     const n = (JSON.parse(s.inputs_json) as string[]).length;
-    const text = `submitted ${s.commit_sha.slice(0, 10)}, ${n} input${n === 1 ? '' : 's'}${s.note ? `: ${s.note}` : ''}${s.warning ? `; warning: ${s.warning}` : ''}`;
+    const text = `submitted ${s.plan ? 'a plan at ' : ''}${s.commit_sha.slice(0, 10)}, ${n} input${n === 1 ? '' : 's'}${s.note ? `: ${s.note}` : ''}${s.warning ? `; warning: ${s.warning}` : ''}`;
     rows.push({ label: `S${s.id}`, text, tone: s.warning ? 'hold' : 'dim', at: s.created_at });
   }
   for (const h of all<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? ORDER BY id', t.id)) {

@@ -242,9 +242,11 @@ Signals (run by agents)
                                         runs; refused when the change needs the full check. The change is measured
                                         against BRANCH, else the task's base as its session has it
                                         (CALLBOARD_CHECK_BASE), else origin's default branch
-  submit --task T --revision REV [--input PATH]... [--note TEXT] [--rebase-of OLD] [--as NAME]
+  submit --task T --revision REV [--input PATH]... [--note TEXT] [--plan] [--rebase-of OLD] [--as NAME]
                                         REV is resolved in the current checkout (HEAD is your worktree's HEAD).
                                         Prints what the commit's change needs and the recorded check that covers it.
+                                        --plan: REV is a plan, not yet implemented; when the reviewer converges on it, its author
+                                        is sent on to implement it, and submits the implementation without --plan
                                         --rebase-of: REV rebases the branch that was at OLD; the reviewer compares the two
   pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh.
                                         A pair task's PR is opened by Callboard once you approve its body
@@ -2703,7 +2705,7 @@ export function main(argv: string[], given: CliIo = {}): void {
 
   // Agent signals go through the spool so a sandboxed agent never opens the database.
   if (cmd === 'submit') {
-    const a = args(rest, { task: { type: 'string' }, revision: { type: 'string' }, input: { type: 'string', multiple: true }, note: { type: 'string' }, 'rebase-of': { type: 'string' }, as: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, revision: { type: 'string' }, input: { type: 'string', multiple: true }, note: { type: 'string' }, plan: { type: 'boolean' }, 'rebase-of': { type: 'string' }, as: { type: 'string' } });
     if (!a.values.task || !a.values.revision) die('submit needs --task and --revision');
     // HEAD, @, HEAD~1, and the like mean what they mean in the sender's
     // checkout, so the revision is resolved here, not where Callboard runs.
@@ -2719,12 +2721,12 @@ export function main(argv: string[], given: CliIo = {}): void {
       die(`cannot count the review rounds before this submission: ${(e as Error).message}; fix that, then submit again`);
     }
     const name = writeSpool('submit', {
-      task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '', rebase_of: rebaseOf,
+      task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '', plan: a.values.plan ?? false, rebase_of: rebaseOf,
       thread_rounds: threadRounds,
       participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, cwd: process.cwd(),
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
-    process.stdout.write(`submission of ${shown} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
+    process.stdout.write(`submission of ${shown}${a.values.plan ? ' as a plan' : ''} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
     const nv = needView(process.cwd(), at.commit, defaultBase(process.cwd()));
     process.stdout.write(`${submitCheckLine(at.commit, standingWith(process.cwd(), at.commit, nv), checkCommandAt(process.cwd(), at.commit), nv, a.values.task)}\n`);
     return;

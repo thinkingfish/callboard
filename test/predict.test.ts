@@ -259,3 +259,48 @@ test('a reason names the submitted commit, with the revision as typed when it wa
   const after = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'findings' }), round(2, 'author')], submission: { ...sub('HEAD'), roundsBefore: 2 } });
   assert.equal(after.reason, 'author submitted 3f2a9c1e07 (HEAD) for review after round 2');
 });
+
+// ---------------------------------------------------------------- plans (submit --plan)
+
+const planned = { id: 1, revision: 'A', commit: 'A', roundsBefore: 0, plan: true };
+
+test('a review that converges on a plan is the author\'s turn to implement it', () => {
+  const r1 = round(1, 'reviewer', { verdict: 'converged', commit: 'A' });
+  const p = predict({ ...base, rounds: [r1], submission: planned });
+  assert.ok(p.next === 'author' && p.kind === 'implement' && p.trigger === 'round:1:implement' && p.round === r1, JSON.stringify(p));
+  assert.equal(p.reason, 'reviewer round 1 converged on the plan at A; the author implements it');
+  assert.equal(predict({ ...base, rounds: [r1], submission: { ...planned, plan: false } }).next, 'converged');
+});
+
+test('an answer to findings on a plan is still the plan', () => {
+  const rounds = [round(1, 'reviewer', { verdict: 'findings', commit: 'A' }), round(2, 'author', { commit: 'B', repliesTo: 1 }), round(3, 'reviewer', { verdict: 'converged', commit: 'B' })];
+  const p = predict({ ...base, rounds, submission: planned });
+  assert.ok(p.next === 'author' && p.kind === 'implement' && p.trigger === 'round:3:implement', JSON.stringify(p));
+});
+
+test('the implementation of a converged plan gets a first review with its submission, and then converges as a change', () => {
+  const built = { id: 2, revision: 'B', commit: 'B', roundsBefore: 1 };
+  const r1 = round(1, 'reviewer', { verdict: 'converged', commit: 'A' });
+  const subs = { submission: built, submissions: [planned, built] };
+  const p = predict({ ...base, ...subs, rounds: [r1] });
+  assert.ok(p.next === 'reviewer' && p.kind === 'first-review' && p.submission === built, JSON.stringify(p));
+  const again = predict({ ...base, ...subs, rounds: [r1, round(2, 'reviewer', { verdict: 'findings', commit: 'B' }), round(3, 'author', { commit: 'C' })] });
+  assert.ok(again.next === 'reviewer' && again.kind === 're-review', JSON.stringify(again));
+  assert.equal(predict({ ...base, ...subs, rounds: [r1, round(2, 'reviewer', { verdict: 'converged', commit: 'B' })] }).next, 'converged');
+});
+
+test('a catch-up names the submission made during the review, and none when only commits came', () => {
+  const built = { id: 2, revision: 'B', commit: 'B', roundsBefore: 0 };
+  const r1 = round(1, 'reviewer', { verdict: 'converged', commit: 'A', tip: 'B' });
+  const p = predict({ ...base, rounds: [r1], submission: built, submissions: [planned, built] });
+  assert.ok(p.next === 'reviewer' && p.kind === 'catch-up' && p.reviewed === 'A' && p.submission === built, JSON.stringify(p));
+  const done = predict({ ...base, rounds: [r1, round(2, 'reviewer', { verdict: 'converged', commit: 'B', tip: 'B' })], submission: built, submissions: [planned, built] });
+  assert.equal(done.next, 'converged', 'the implementation was submitted before the plan converged, so there is nothing left to implement');
+  const commits = predict({ ...base, rounds: [r1], submission: planned });
+  assert.ok(commits.next === 'reviewer' && commits.kind === 'catch-up' && commits.submission === null, JSON.stringify(commits));
+});
+
+test('an open question holds the turn to implement a plan', () => {
+  const p = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'A' })], submission: planned, openQuestions: [{ id: 4, text: 'which?' }] });
+  assert.ok(p.next === 'waiting-on-yao' && p.why === 'question');
+});

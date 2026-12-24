@@ -748,7 +748,7 @@ export interface Seeded {
   /** Commits a file in the author's worktree, as the author; returns the commit. */
   commit: (file: string, text: string, message?: string) => string;
   /** Submits the author's HEAD as the author (no tick); returns the commit. */
-  submit: (opts?: { inputs?: string[]; rebaseOf?: string }) => string;
+  submit: (opts?: { inputs?: string[]; rebaseOf?: string; plan?: boolean; note?: string }) => string;
   /** Signs the reviewer's next round at the branch's head, after a pass takes in what came before, then runs a pass. */
   review: (verdict: 'converged' | 'findings', body?: string) => void;
   /** Signs the author's reply to the reviewer's last round, then runs a pass. */
@@ -835,7 +835,7 @@ export function seededPair(e: Env, taskId?: string): Seeded {
     },
     submit(o = {}) {
       const head = wtGit('rev-parse', 'HEAD');
-      asAuthor('submit', '--task', task, '--revision', head, ...(o.inputs ?? []).flatMap((i) => ['--input', i]), ...(o.rebaseOf ? ['--rebase-of', o.rebaseOf] : []));
+      asAuthor('submit', '--task', task, '--revision', head, ...(o.inputs ?? []).flatMap((i) => ['--input', i]), ...(o.rebaseOf ? ['--rebase-of', o.rebaseOf] : []), ...(o.plan ? ['--plan'] : []), ...(o.note ? ['--note', o.note] : []));
       return head;
     },
     review(verdict, body = verdict === 'converged' ? 'Nothing actionable.' : 'Findings\n1. draft.md:1 wrong') {

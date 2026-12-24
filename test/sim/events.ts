@@ -23,8 +23,8 @@ export type Ev =
   | { kind: 'start' }
   /** The author commits; the branch tip moves. */
   | { kind: 'commit' }
-  /** callboard submit of the branch tip, with or without --input files. */
-  | { kind: 'submit'; inputs: boolean }
+  /** callboard submit of the branch tip, with or without --input files, or as a plan (--plan). */
+  | { kind: 'submit'; inputs: boolean; plan?: true }
   /** The author rebases (the tip moves to a new commit) and submits it with --rebase-of. */
   | { kind: 'rebase' }
   /** git review-note --role author, signed at the branch tip. */
@@ -55,6 +55,7 @@ export const ALPHABET: readonly Ev[] = [
   { kind: 'commit' },
   { kind: 'submit', inputs: false },
   { kind: 'submit', inputs: true },
+  { kind: 'submit', inputs: false, plan: true },
   { kind: 'rebase' },
   { kind: 'author-round' },
   { kind: 'review', verdict: 'converged' },
@@ -76,7 +77,7 @@ export const ALPHABET: readonly Ev[] = [
 /** Short names for sequences in reports, such as "start submit review:findings". */
 export function evName(e: Ev): string {
   switch (e.kind) {
-    case 'submit': return e.inputs ? 'submit+inputs' : 'submit';
+    case 'submit': return e.plan ? 'submit+plan' : e.inputs ? 'submit+inputs' : 'submit';
     case 'review': return `review:${e.verdict ?? 'none'}${e.named ? '@named' : ''}`;
     case 'verdict': return `verdict:${e.verdict}`;
     case 'typed':
@@ -224,9 +225,9 @@ function round(w: World, role: RoleName, verdict: Verdict | null, named = false)
   });
 }
 
-function submit(w: World, inputs: boolean, rebaseOf: string | null): World {
+function submit(w: World, inputs: boolean, rebaseOf: string | null, plan = false): World {
   const id = w.submissions.length + 1;
-  const s: Submission = { id, revision: sha(w.head).slice(0, 12), commit: sha(w.head), roundsBefore: w.rounds.length, inputs, rebaseOf };
+  const s: Submission = { id, revision: sha(w.head).slice(0, 12), commit: sha(w.head), roundsBefore: w.rounds.length, plan, inputs, rebaseOf };
   return { ...w, submissions: [...w.submissions, s] };
 }
 
@@ -235,7 +236,7 @@ export function apply(w: World, e: Ev): World {
   switch (e.kind) {
     case 'start': return { ...w, started: true };
     case 'commit': return { ...w, head: w.head + 1 };
-    case 'submit': return submit(w, e.inputs, null);
+    case 'submit': return submit(w, e.inputs, null, !!e.plan);
     case 'rebase': return submit({ ...w, head: w.head + 1 }, true, sha(w.head));
     case 'author-round': return { ...w, rounds: [...w.rounds, round(w, 'author', null)] };
     case 'review': return { ...w, rounds: [...w.rounds, round(w, 'reviewer', e.verdict, !!e.named)] };
@@ -266,7 +267,7 @@ export function predictInput(w: World, rounds: readonly Round[] = w.rounds): Pre
     const o = w.overrides[r.n];
     return o && r.verdict === null && r.role === 'reviewer' ? Object.freeze({ ...r, verdict: o }) : r;
   });
-  const subs: SubmissionRef[] = w.submissions.map((s) => ({ id: s.id, revision: s.revision, commit: s.commit, roundsBefore: s.roundsBefore }));
+  const subs: SubmissionRef[] = w.submissions.map((s) => ({ id: s.id, revision: s.revision, commit: s.commit, roundsBefore: s.roundsBefore, plan: s.plan }));
   return {
     rounds: effective,
     author: w.config.author ? AUTHOR : null,
