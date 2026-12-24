@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { LANES } from '../src/cli.ts';
 import { openDb } from '../src/db.ts';
 import { all, run } from '../src/store.ts';
 import { setup, type Env } from './helpers.ts';
@@ -196,4 +197,28 @@ test('a view refuses a flag given an empty value, as an unset variable in a scri
   assert.deepEqual(widened, []);
   refused(e, {}, ['gc', '--dry-run', '--as='], /--as names one agent/);
   refused(e, {}, ['status', ''], /no task/);
+});
+
+test('a view refuses a workspace Callboard does not know, rather than showing it as an empty one', (t) => {
+  const { e } = world(t);
+  // Every read the lane limits with --workspace, so a view added later is held to this too; then those with a scope of their own, and the developer's.
+  const scoped = Object.entries(LANES).flatMap(([cmd, entry]) => 'subs' in entry
+    ? [...Object.entries(entry.subs).map(([sub, spec]) => [[cmd, sub], spec] as const), [[cmd], entry.other] as const]
+    : [[[cmd], entry] as const]).filter(([, spec]) => spec.lane === 'read' && spec.scope === undefined).map(([words]) => words);
+  assert.ok(scoped.some((w) => w.join(' ') === 'idea list') && scoped.some((w) => w.join(' ') === 'attention'), JSON.stringify(scoped));
+  const views = [
+    // schedule show reads one schedule by name, and refuses from inside a try, which an in-process run cannot follow.
+    ...scoped.filter((w) => w.join(' ') !== 'schedule show'),
+    ['status'], ['status', '--all'], ['status', 'orchard.1'], ['attention', '--delegated'], ['resources'], ['gc', '--dry-run'], ['pref', 'show'],
+    ['digest', 'list'], ['delegate', 'list'], ['instruction', 'list'], ['worknote', 'list'], ['advisor', 'briefings'],
+  ];
+  const accepted: string[] = [];
+  for (const args of views) {
+    const r = e.cbRaw({}, ...args, '--workspace', 'acmee');
+    if (r.status !== 2 || !/^callboard: no workspace (named )?acmee$/m.test(r.out)) accepted.push(`${args.join(' ')}: ${r.status} ${r.out.slice(0, 80)}`);
+  }
+  assert.deepEqual(accepted, []);
+  // One it knows, with nothing in it, still reads as empty.
+  e.cb('workspace', 'set', 'cedar', '--claude', e.dir);
+  assert.match(e.cb('attention', '--workspace', 'cedar'), /Nothing needs your attention/);
 });
