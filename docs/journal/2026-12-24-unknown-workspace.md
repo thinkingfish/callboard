@@ -1,14 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-24
 updated: 2026-12-24
-prs: []
+prs: [166]
+beta_skills: [pr-guide]
 ---
 
 # Refuse an unknown workspace name in the read-only views
 
-Callboard task `callboard.193`, branch `unknown-workspace`. Single-PR
-lifecycle: the branch merges this entry. Fixes idea I332, which
+Callboard task `callboard.193`. Single-PR lifecycle: the branch
+`unknown-workspace` merges it, as PR #166. Fixes idea I332, which
 [the scoped views entry](2026-12-23-scoped-views.md) deferred.
 
 ## Goal
@@ -50,7 +51,33 @@ that an item stays out of another workspace's `attention` by reading a
 workspace that was never created, so they passed because of this bug. Each now
 creates that workspace first.
 
+## Outcome
+
+Shipped in 88ba327 (the fix and its test) and cf4f03b (the six scoping
+tests).
+
+- The new test failed on `main`'s code for the five commands above, and
+  passes with the fix.
+- `callboard check` passed at cf4f03b: `npm run check` on a clean tree, in
+  23m 26s, with 88 unit, 35 CLI, and 41 end-to-end files.
+- The review converged on that commit in round 1 with no findings. It reused
+  the recorded check, and did not exercise `schedule show` itself.
+
 ## Deferred or Reopen Items
 
 - `ack --all` and `close --all` take an unknown `--workspace` as one with
   nothing to do. They are actions, not views, so they are proposed as an idea.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to separate an observed check from an
+  independent review made the PR body say that the reviewer relied on the
+  recorded run rather than repeating it.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development`: the failing test before the fix.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: closing this entry.
