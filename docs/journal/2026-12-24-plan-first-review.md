@@ -39,6 +39,12 @@ the author to repeat the note and input paths. It also distinguishes
 author and developer commands and qualifies the completion step in
 [First pair](../guide/first-pair.md).
 
+A second trial showed that reviewers needed a signal independent of the
+author’s reply. Every plan request includes `This revision is a plan`.
+The watcher’s validation delay affects when operators see a submission,
+but authors can correct an omitted flag even after a verdict
+(`callboard@045e1ae:src/core/predict.ts:316–345`).
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the operator steps and role instructions.
