@@ -2129,6 +2129,18 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   the name belongs to the other role.
 - **After convergence.** An author round that follows a converged review
   is held. A new `callboard submit` reopens the review.
+- **Plans** (callboard.189). `callboard submit --plan` marks a revision as
+  a plan (`submissions.plan`). The latest submission made before a reviewer
+  round says what the round reviewed, so an answer to findings on a plan is
+  still the plan. An accepted convergence on a plan is the author's turn
+  (`implement`, trigger `round:<n>:implement`), not the task's convergence:
+  no PR-body request, `[converged]` item, briefing, or push. The
+  implementation is submitted without the flag, and its first review is a
+  `first-review`, with the submission's note. The flag is the only signal:
+  Callboard does not guess from the diff.
+- **A submission during a review.** A catch-up names the submission the
+  author made while the reviewer worked, and its request carries that
+  submission's note and inputs; the commit to review stays the branch's tip.
 
 ## Relays in shadow mode
 

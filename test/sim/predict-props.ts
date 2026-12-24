@@ -138,6 +138,9 @@ function reviewState(input: PredictInput): { accepted: Set<number>; unconverged:
   return { accepted, unconverged };
 }
 
+/** Whether the round at index i reviewed a plan: the submission it followed most closely was made with --plan. */
+const reviewedPlan = (input: PredictInput, i: number): boolean => !!(input.submissions ?? []).filter((s) => s.roundsBefore <= i).at(-1)?.plan;
+
 /**
  * The events after which a superseded trigger may come back: the
  * developer's own decisions. "start review:findings cap-1 cap+1" and
@@ -207,7 +210,7 @@ export const PROPERTIES: readonly Property[] = [
   },
   {
     name: 'converged-stays',
-    why: 'A converged review is done: Callboard reports it converged and prompts nobody, unless the developer must act or commits went unreviewed.',
+    why: 'A converged review is done: Callboard reports it converged and prompts nobody, unless the developer must act, commits went unreviewed, or the review was of a plan, which the author then implements.',
     check: ({ input, p }) => {
       // As the task brief stated it: after a converged round with no later
       // submission, converged, unless a question is open or the cap is
@@ -222,6 +225,9 @@ export const PROPERTIES: readonly Property[] = [
       if (input.submission && input.submission.roundsBefore >= last.n) return null;
       if (input.openQuestions.length) return null;
       const review = reviewState(input);
+      if (review.accepted.has(last.n) && reviewedPlan(input, input.rounds.length - 1)) {
+        return p.next === 'author' && p.kind === 'implement' && p.round === last ? null : `round ${last.n} converged on a plan, but the prediction is ${describe(p)}: ${p.reason}`;
+      }
       if (review.accepted.has(last.n)) {
         return p.next === 'converged' && p.round === last ? null : `round ${last.n} covers every commit handed to the reviewer, but the prediction is ${describe(p)}: ${p.reason}`;
       }
@@ -277,16 +283,22 @@ export const PROPERTIES: readonly Property[] = [
     why: 'composePrompt reads the round or submission a turn names (p.round!, p.submission!); a turn without them crashes the pass that delivers it.',
     check: ({ input, p }) => {
       if (!isTurn(p) || !p.trigger) return null;
-      const firstReview = !input.rounds.some((r) => r.role === 'reviewer');
+      // The review of an implementation starts afresh after its plan converged.
+      const { accepted } = reviewState(input);
+      const plan = input.rounds.findLastIndex((r, i) => accepted.has(r.n) && reviewedPlan(input, i));
+      const firstReview = !input.rounds.slice(plan + 1).some((r) => r.role === 'reviewer');
       switch (p.kind) {
         case 'findings':
           return p.round && p.round.verdict === 'findings' ? null : 'a findings turn without a findings round';
         case 'catch-up':
-          return p.round && p.reviewed ? null : 'a catch-up without its round and reviewed commit';
+          if (!p.round || !p.reviewed) return 'a catch-up without its round and reviewed commit';
+          return p.submission && p.submission.commit === p.reviewed ? 'a catch-up that names the submission already reviewed' : null;
+        case 'implement':
+          return p.round && p.round.verdict === 'converged' ? null : 'an implement turn without the round that converged';
         case 'first-review':
         case 're-review':
           if (!p.round && !p.submission) return `a ${p.kind} with neither a round nor a submission`;
-          if ((p.kind === 'first-review') !== firstReview) return `kind ${p.kind}, but ${firstReview ? 'no' : 'a'} reviewer round exists`;
+          if ((p.kind === 'first-review') !== firstReview) return `kind ${p.kind}, but ${firstReview ? 'no' : 'a'} reviewer round of this work exists`;
           return null;
         default:
           return `a turn with trigger ${p.trigger} and kind ${String(p.kind)}`;

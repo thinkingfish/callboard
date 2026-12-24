@@ -431,6 +431,13 @@ convention.
 - `callboard submit --task <task> --revision <rev> [--input <path>]... [--note <text>]`:
   the author submits a revision for review with the named inputs and a
   note the reviewer reads with them.
+  Add `--plan` when the revision is a plan and holds no implementation: put
+  the plan in a file on the branch (here, its journal entry), never in your
+  harness's own plan view, and do not wait for the developer to approve it.
+  When the reviewer converges on a plan, Callboard sends its author on to
+  implement it; submit the implementation without `--plan`. The PR body,
+  the `[converged]` item, and the advisor's briefing wait for the
+  implementation to converge.
 - `callboard ask --task <task> --kind pr-body --title "<title>" --file <body> "<question>"`:
   the author asks the developer to approve a PR's title and body. On
   approval Callboard pushes the branch and opens the PR with them, and

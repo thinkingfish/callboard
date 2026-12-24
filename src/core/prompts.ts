@@ -318,6 +318,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
       `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...]\n` +
       `Run it in your worktree: the revision is resolved there, so --revision HEAD means your worktree's HEAD.\n` +
       `Name exactly the files the reviewer should read besides the diff. Callboard forwards only those; nothing from this conversation reaches the reviewer.\n` +
+      PLAN_LINE(t) +
       AUTHOR_CHECK +
       CHECK_LINE(t) +
       `When review findings arrive, Callboard will prompt you here. Answer them with git review-note --role author --replies-to <round>.\n` +
@@ -346,6 +347,18 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
   );
 }
 
+/** Where a plan goes, for an author whose task asks for one first: to the reviewer, not to a view of the harness's that nobody reads. */
+const PLAN_LINE = (t: TaskCtx) =>
+  `If the task asks for a plan before any code, commit the plan and submit it the same way with --plan: callboard submit --task ${t.taskId} --revision <commit> --plan --input <path>\n` +
+  `The reviewer reviews the plan. Put it in a file on this branch, never in your harness's own plan view (a plan mode, or a plan file it shows beside the session): nobody reads that. ` +
+  `Do not wait for the developer to approve the plan: once the reviewer converges on it, Callboard tells you here to implement it.\n`;
+
+/** What a review request says of a revision submitted with --plan. */
+const planLine = (plan: boolean | undefined): string =>
+  plan
+    ? `This revision is a plan: the author has not implemented it yet. Review the design, and do not report the code and tests it only describes as missing. --verdict converged sends the author on to implement it, and the implementation then comes to you for a review of its own.\n`
+    : '';
+
 export interface FirstReviewArgs {
   id: number;
   revision: string;
@@ -354,6 +367,8 @@ export interface FirstReviewArgs {
   note: string;
   verdictRule?: boolean;
   rebase?: RebaseOf;
+  /** The revision was submitted as a plan (submit --plan). */
+  plan?: boolean;
   /** The recorded check of the commit; left out, the request says nothing about one. */
   check?: CheckStanding;
 }
@@ -389,6 +404,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
   return (
     `${handoffNonce(a.id)}\n` +
     `Review request for task ${t.taskId}: branch ${t.branch} at ${a.revision === a.commit ? `commit ${a.commit}` : `revision ${a.revision} (commit ${a.commit})`}, base ${t.base}.\n` +
+    planLine(a.plan) +
     (a.inputs.length
       ? `The author supplied these inputs for review. They are the only context from the author:\n${a.inputs.map((i) => `- ${i}`).join('\n')}\n`
       : `The author supplied no inputs beyond the diff.\n`) +
@@ -405,11 +421,12 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
 export function reReviewPrompt(
   t: TaskCtx,
   p: PartCtx,
-  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; inputs: string[]; rebase?: RebaseOf; check?: CheckStanding },
+  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; inputs: string[]; rebase?: RebaseOf; plan?: boolean; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `${a.author} answered in round ${a.round}${a.repliesTo ? ` (replying to round ${a.repliesTo})` : ''} on ${t.branch}, now at commit ${a.commit}.\n` +
+    planLine(a.plan) +
     (a.inputs.length ? `Inputs the author named with this revision:\n${a.inputs.map((i) => `- ${i}`).join('\n')}\n` : '') +
     rebaseLine(t, a.rebase) +
     reviewCheckLine(t, a.commit, a.check) +
@@ -425,8 +442,11 @@ export function reReviewPrompt(
 export function catchUpPrompt(
   t: TaskCtx,
   p: PartCtx,
-  /** named: the round named the commit it reviewed (reviewed), and recorded the tip beside it; else the bridge stamped it with the tip. */
-  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; check?: CheckStanding },
+  /**
+   * named: the round named the commit it reviewed (reviewed), and recorded the tip beside it; else the bridge stamped it with the tip.
+   * submitted: the submission the author made during that review, whose note and inputs no other request carries.
+   */
+  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; plan?: boolean; submitted?: { commit: string; note: string; inputs: string[] }; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
@@ -434,6 +454,12 @@ export function catchUpPrompt(
       ? `Your round ${a.round} on ${t.branch} has verdict converged for commit ${a.reviewed}, the commit it names, but the branch was at ${a.tip} when you signed it. `
       : `Your round ${a.round} on ${t.branch} has verdict converged for commit ${a.reviewed}, but the branch was at ${a.tip} when you signed it, so the bridge recorded ${a.tip}. `) +
     `The commits in between have not been reviewed.\n` +
+    planLine(a.plan) +
+    (a.submitted
+      ? `The author submitted commit ${a.submitted.commit} while you reviewed.\n` +
+        (a.submitted.inputs.length ? `Inputs the author named with it:\n${a.submitted.inputs.map((i) => `- ${i}`).join('\n')}\n` : '') +
+        (a.submitted.note ? `Author's note: ${a.submitted.note}\n` : '')
+      : '') +
     reviewCheckLine(t, a.tip, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.tip}\n` +
@@ -456,6 +482,21 @@ export function findingsPrompt(
     `3. Commit your fixes, run the check your repository asks of an author round, then sign one round:\n` +
     `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round}${bridgeBase(t)} -F <file>\n` +
     `Signing the round returns the work to the same reviewer.\n` +
+    SIGNALS(t)
+  );
+}
+
+/** To the author once the reviewer converges on a revision submitted with --plan. */
+export function implementPrompt(t: TaskCtx, a: { id: number; round: number; commit: string; reviewer: string }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `${a.reviewer} converged on your plan for ${t.branch} in review round ${a.round} (commit ${a.commit}).\n` +
+    `\nNext: implement it. Do not wait for the developer, and do not draft a PR body yet: Callboard asks for one once the implementation converges.\n` +
+    `1. Implement the plan on ${t.branch}, and commit it. If you already have, go on to step 2.\n` +
+    `2. Run the check your repository asks of an author round, then submit the implementation, without --plan:\n` +
+    `   callboard submit --task ${t.taskId} --revision HEAD --input <path> --note "<what the reviewer should know>"\n` +
+    `   Submit it, rather than sign an author round: only a submission starts its review.\n` +
+    `If the plan has to change in a way the reviewer should see before you build it, submit the new plan with --plan instead.\n` +
     SIGNALS(t)
   );
 }

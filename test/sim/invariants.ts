@@ -77,7 +77,7 @@ export interface Violation {
   text: string;
 }
 
-const REVIEW_KINDS = new Set(['first-review', 're-review', 'findings', 'catch-up', 'docs-return']);
+const REVIEW_KINDS = new Set(['first-review', 're-review', 'findings', 'catch-up', 'docs-return', 'implement']);
 const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
 
 /**
@@ -377,14 +377,14 @@ function predictionHistory(w: World): Violation[] {
   if (w.predictionChecked === key) return [];
   w.predictionChecked = key;
   const snap = taskSnapshot(w.ctx, task);
-  const rows = all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(w.db,
-    'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id);
+  const rows = all<{ id: number; revision: string; commit_sha: string; rounds_before: number; plan: number }>(w.db,
+    'SELECT id, revision, commit_sha, rounds_before, plan FROM submissions WHERE task_id = ? ORDER BY id', task.id);
   const rejected = new Set(all<{ spool_name: string }>(w.db, 'SELECT spool_name FROM rejected_signals').map((r) => r.spool_name));
   const seen = w.submits.filter((s) => !existsSync(join(spoolDir(), s.spool)) && !rejected.has(s.spool));
   if (seen.length !== rows.length) {
     return [{ inv: 'prediction-history', text: `Callboard holds ${rows.length} submission(s) for ${task.id}, but the authors' ${seen.length} ingested submit(s) were accepted` }];
   }
-  const truth: SubmissionRef[] = rows.map((r, i) => ({ id: r.id, revision: r.revision, commit: seen[i]!.commit, roundsBefore: seen[i]!.roundsBefore }));
+  const truth: SubmissionRef[] = rows.map((r, i) => ({ id: r.id, revision: r.revision, commit: seen[i]!.commit, roundsBefore: seen[i]!.roundsBefore, plan: !!r.plan }));
   const author = snap.parts.find((p) => p.role === 'author');
   const reviewer = snap.parts.find((p) => p.role === 'reviewer');
   const as = (p: typeof author) => (p ? { participantId: p.id, agentName: p.agent_name, profile: p.profile, harness: p.harness } : null);

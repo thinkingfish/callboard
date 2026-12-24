@@ -43,7 +43,9 @@ Templates get no plan step, and Callboard does not guess from the diff.
 
 ## Design and Implementation
 
-This section is the plan, under review; nothing is implemented yet.
+The reviewer converged on this plan in round 3 (`8098e63`), after round 1
+found that an early submission's note would be lost. It is implemented as
+written; what differs or was added is under Outcome.
 
 ### Behavior
 
@@ -111,7 +113,17 @@ This section is the plan, under review; nothing is implemented yet.
 
 ## Outcome
 
-Open: the plan is under review.
+Open: implemented, and its review is under way.
+
+- The tests failed before the change and pass after it: both in
+  `test/cli-plan.test.ts`, four of the five added to `test/predict.test.ts`
+  (an open question already held the turn), and the two added to
+  `test/check-rules.test.ts`.
+- The simulator's enumeration has a new event, `submit+plan`. All its
+  properties hold on 2,221,862 sequences of up to 6 events. It does not
+  reach the engine's simulator: its authors never submit a plan.
+- The `implement` prompt tells the author to submit rather than sign an
+  author round, since a round after a convergence is held.
 
 ## Deferred or Reopen Items
 

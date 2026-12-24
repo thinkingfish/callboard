@@ -491,21 +491,22 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   const thread = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch) : [];
   const atIngest = thread.length;
   const rounds = roundsAtSubmit(task, d, atIngest);
+  const plan = d['plan'] === true;
   const rebaseOf = d['rebase_of'] == null ? null : String(d['rebase_of']);
   if (rebaseOf !== null && (!/^[0-9a-f]{40,64}$/.test(rebaseOf) || gitOut(task.repo, ['cat-file', '-e', `${rebaseOf}^{commit}`]) === null)) {
     throw new Error(`submit for ${task.id}: --rebase-of ${rebaseOf.slice(0, 12)} is not a commit in ${task.repo}`);
   }
   const r = run(
     c.db,
-    'INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, note, rounds_before, by_participant, created_at, warning, rebase_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, note, rounds_before, by_participant, created_at, warning, rebase_of, plan) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     // When the author sent it, not when this pass read it: a receipt compares it with a handoff's send.
-    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, String(d['at'] ?? now()), warning, rebaseOf,
+    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, String(d['at'] ?? now()), warning, rebaseOf, plan ? 1 : 0,
   );
   // The rounds signed after it, by number: a round abandoned under its claim leaves a gap in the numbers, not in the count.
   const signed = thread.slice(rounds).map((r) => r.n);
   const later = signed.length ? `; submitted before round${signed.length > 1 ? `s ${signed.join(', ')}` : ` ${signed[0]}`}, signed before this pass read it` : '';
   const checked = standingWords(standingWith(task.repo, commit, needView(task.repo, commit, task.base)));
-  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}; ${checked}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
+  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${plan ? ', as a plan' : ''}${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}; ${checked}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   // A private name in what this revision would publish is raised now; the push it would lead to is held at convergence.
   try {
     checkCommit(c.db, task, commit);
@@ -1272,7 +1273,7 @@ export function holdingQuestions(db: DB, taskId: string): { id: number; text: st
 
 /**
  * cap: the reviewer-round cap in effect, and where it came from; null for a solo task, which has no review.
- * converged: the converged round of the latest submission, whatever question is open; null while a review is under way.
+ * converged: the converged round of the latest submission, whatever question is open; null while a review is under way, and once one converged on a plan.
  */
 export interface TaskSnapshot { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean; cap: RoundCap | null; converged: Round | null }
 
@@ -1354,9 +1355,9 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
     if (r && r.verdict === null && r.role === 'reviewer') r.verdict = o.verdict as 'converged' | 'findings';
   }
   const sub = q.latestSubmission(c.db, task.id);
-  const submissions = all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(c.db,
-    'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id)
-    .map((x) => ({ id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before }));
+  const submissions = all<{ id: number; revision: string; commit_sha: string; rounds_before: number; plan: number }>(c.db,
+    'SELECT id, revision, commit_sha, rounds_before, plan FROM submissions WHERE task_id = ? ORDER BY id', task.id)
+    .map((x) => ({ id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before, plan: x.plan === 1 }));
   // Only a template that carries docs checks or skills can hold a convergence.
   const tpl = templateOfTask(c.db, task);
   const docs = tpl?.docs || tpl?.skills ? docsBlocks(c.db, task, rounds, submissions) : [];
@@ -1366,7 +1367,7 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
     docs,
     author: assigned(parts.find((p) => p.role === 'author'), parts),
     reviewer: assigned(parts.find((p) => p.role === 'reviewer'), parts),
-    submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
+    submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before, plan: sub.plan === 1 } : null,
     submissions,
     openQuestions: holdingQuestions(c.db, task.id),
     cap: cap.cap,
@@ -1410,6 +1411,9 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   if (p.kind === 'findings') {
     return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
   }
+  if (p.kind === 'implement') {
+    return P.implementPrompt(t, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
+  }
   if (p.kind === 'docs-return') {
     const blocks = p.docs ?? [];
     const kind = blocks.some((b) => b.kind === 'behavior-change') ? 'behavior-change' : 'skills';
@@ -1417,18 +1421,22 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
     const note = blocks.map((b) => b.note).filter(Boolean).join('; ') || null;
     return `${P.handoffNonce(id)}\n${docsReturnText({ kind, detail, note }, target.role, { taskId: task.id, branch: task.branch }, target.agent_name)}`;
   }
-  const inputs = p.submission ? (JSON.parse(q.latestSubmission(c.db, task.id)!.inputs_json) as string[]) : [];
+  const latest = q.latestSubmission(c.db, task.id);
+  // The latest submission says what is under review: an answer to findings on a plan is still the plan.
+  const plan = latest?.plan === 1;
+  const inputs = p.submission ? (JSON.parse(latest!.inputs_json) as string[]) : [];
   if (p.kind === 'catch-up') {
     const tip = tipOf(p.round!);
     const at = atCommit(t, task, tip);
-    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null) });
+    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null), plan,
+      submitted: p.submission ? { commit: p.submission.commit, note: latest!.note, inputs } : undefined });
   }
   const rebase = rebaseOf(c, task, p.submission);
   if (p.kind === 'first-review' && p.submission) {
     const sub = one<{ inputs_json: string; note: string }>(c.db, 'SELECT inputs_json, note FROM submissions WHERE id = ?', p.submission.id)!;
     const at = atCommit(t, task, p.submission!.commit);
     return P.firstReviewPrompt(at, pc, {
-      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note, rebase,
+      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note, rebase, plan,
       check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
     });
   }
@@ -1438,7 +1446,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const at = atCommit(t, task, commit);
   return P.reReviewPrompt(at, pc, {
     id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
-    author: p.round?.agent ?? 'the author', inputs, rebase, check: standingWith(task.repo, commit, at.need ?? null),
+    author: p.round?.agent ?? 'the author', inputs, rebase, plan, check: standingWith(task.repo, commit, at.need ?? null),
   });
 }
 
@@ -1480,11 +1488,10 @@ function revive(c: Ctx, task: TaskRow, h: HandoffRow, hold: string | null, commi
   logEvent(c.db, 'handoff-revived', `H${h.id} is pending again: ${h.trigger_key} is current again`, { task: task.id, participant: h.to_participant });
 }
 
-/** The commit a handoff asks its recipient to act on: the submission's, a catch-up's tip, else the round's. */
+/** The commit a handoff asks its recipient to act on: a catch-up's tip, whatever submission goes with it; the submission's; else the round's. */
 function handoffCommit(p: Turn): string | null {
-  if (p.submission) return p.submission.commit;
-  if (!p.round) return null;
-  return p.kind === 'catch-up' ? tipOf(p.round) : p.round.commit;
+  if (p.kind === 'catch-up') return tipOf(p.round!);
+  return p.submission?.commit ?? p.round?.commit ?? null;
 }
 
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {

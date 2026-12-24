@@ -72,6 +72,7 @@ export function stage(rounds: Round[], p: Prediction, solo: boolean): string {
   if (solo) return p.next === 'finished' ? `solo: ${p.report.outcome === 'no-go' ? 'no-go' : 'finished'}, report R${p.report.id} ${ago(p.report.at)}` : 'solo: no review; the worker reports when it is done';
   const reviewerRounds = rounds.filter((r) => r.role === 'reviewer').length;
   if (p.next === 'converged') return `review converged at round ${p.round.n} (commit ${p.round.commit.slice(0, 10)})`;
+  if (p.next === 'author' && p.kind === 'implement') return `plan converged at round ${p.round!.n} (commit ${p.round!.commit.slice(0, 10)}); implementation`;
   if (rounds.length === 0) return p.next === 'reviewer' ? 'submitted; awaiting first review' : 'implementation';
   return `agent review: ${rounds.length} round(s), ${reviewerRounds} by the reviewer`;
 }
@@ -113,11 +114,12 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     if (sent && !sent.acted_at && receiptOverdue(db, sent)) return `H${sent.id} (${sent.kind}) was typed in ${ago(sent.sending_at)}, with no sign yet that it arrived; see callboard attention`;
     if (sent && !sent.acted_at) return `working on H${sent.id} (${sent.kind}${sent.read_at ? ', round read' : ''})`;
     if (p.kind === 'docs-return') return 'fixing what you sent back';
+    if (p.kind === 'implement') return 'implementing the reviewed plan';
     return part.role === 'author' ? 'working on the next revision' : 'its turn to review';
   }
   const other = task ? labelOf(db, task, part.role === 'reviewer' ? 'author' : 'reviewer') : part.role === 'reviewer' ? 'author' : 'reviewer';
   return part.role === 'reviewer'
-    ? (p.next === 'author' && !p.trigger ? `waiting for the ${other} to submit` : `waiting for the ${other}'s reply`)
+    ? (p.next === 'author' && (!p.trigger || p.kind === 'implement') ? `waiting for the ${other} to submit` : `waiting for the ${other}'s reply`)
     : `waiting for the ${other}`;
 }
 
