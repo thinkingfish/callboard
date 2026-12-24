@@ -10,11 +10,37 @@ for: ["operator"]
 
 ## Steps
 
-1. In status, match **Next** to the participant and its role. Each session uses the assigned `--as` name from its launch prompt. The author commits and runs `callboard submit --task harvest.1 --revision HEAD` with any explicit `--input` paths and review note. The reviewer reads the request in its detached checkout.
-2. The reviewer follows the request’s exact `git review-note` command, including `--branch` and, on format 4, `--commit`. Use `git review-feedback --as NAME --branch BRANCH --peek` for inspection without advancing a participant’s read position. A round with an open question or a finding takes `--verdict findings`. A clean review takes `--verdict converged`. An author reply names the round with `--replies-to`.
-3. If the branch moves, the reviewer still signs for the commit reviewed. Format 4 records it and the branch tip in the round header. A converged round on an older commit sends the newer commits back to the reviewer for a **catch-up**. Findings go to the author as usual. A recorded check belongs to the commit it ran on.
+1. In `callboard status harvest.1`, match **Next** to the participant and role. Each session uses the assigned `--as` name from its launch prompt. For an implementation, the author commits the change and runs `callboard submit --task harvest.1 --revision HEAD` with any `--input` paths and a `--note` for the reviewer.
+
+   **Optional plan first.** As author, commit `plan.md` on the task branch so the reviewer can read it. The harness’s private plan view stays in the author’s session. The `--plan` flag marks the submission as a plan.
+
+   ```sh
+   callboard submit --task harvest.1 --revision HEAD --plan --input plan.md
+   ```
+
+   Look for `, as a plan` in `callboard log harvest.1` or `submitted a plan at` followed by the short commit ID in the console thread.
+2. As reviewer, check the submitted change in your detached checkout. **For a plan, review the design.** Code and tests the plan proposes are still to come. Use `git review-feedback --as NAME --branch BRANCH --peek` to inspect the thread without advancing a participant’s read position.
+
+   Sign with the request’s exact `git review-note` command, including `--branch` and, on format 4, `--commit`. Use `--verdict findings` for any open question or finding. The author replies with `git review-note` and `--replies-to` naming the round. A reply to plan findings keeps the revision in design review.
+
+   Use `--verdict converged` for a clean review. If the branch has moved, follow step 3. Otherwise, once any questions and docs or skills holds are clear, check what converged. **Implementation convergence** then puts `[converged]` in Attention and starts the briefing if enabled.
+
+   **Plan convergence** sends the author an `implement` handoff. Status shows `plan converged at round N (commit …); implementation`, the author “implementing the reviewed plan” and the reviewer waiting for the author to submit. There’s no developer plan approval to wait for. The `[converged]` item, briefing, PR-body prompt and push all wait for implementation review to converge.
+
+   As author, implement the plan, commit the change and run the repository’s author-round check. Submit without `--plan`. For example, include the reviewed plan for reference.
+
+   ```sh
+   callboard submit --task harvest.1 --revision HEAD --input plan.md --note "Compare the implementation with plan.md."
+   ```
+
+   The reviewer gets a `first-review` request for the implementation with its inputs and note. Callboard holds an author `git review-note` after accepted convergence. If the design needs another review before implementation, commit the revised plan and repeat step 1 with `--plan`.
+3. **If the branch moves during any review**, sign for the commit you reviewed. Format 4 records it and the branch tip at signing. Findings still go to the author. Convergence behind that tip sends the reviewer a **catch-up**, subject to the round limit in step 5. Check the tip recorded at signing. A recorded check covers only the commit it ran on.
+
+   If the latest submission during review names a different commit from the one reviewed, the catch-up includes that submission’s commit, named inputs and note. A branch move alone adds none of these.
+
+   Suppose the author submits the implementation before the reviewer signs off on the plan. With the implementation at the tip, the reviewer checks it in the catch-up and can converge directly on the change. The earlier plan verdict neither sends the author back to implement nor resets the reviewer count.
 4. If the verdict is missing, inspect the round and record `callboard verdict harvest.1 1 findings` or substitute `converged`. The number identifies the reviewer round. [Docs checks](writer.md) use a check name instead.
-5. By default the exchange pauses after ten reviewer rounds without convergence (`review.max-rounds`). Inspect `callboard cap harvest.1` before raising it with, for example, `callboard cap harvest.1 12`. After you resolve a hold, check **Next** to see whose turn resumes.
+5. By default the exchange pauses after ten reviewer rounds without accepted convergence (`review.max-rounds`). Accepted convergence, including on a plan, resets the reviewer count to zero. Round numbers continue and the configured limit stays the same. Inspect `callboard cap harvest.1` before raising it with, for example, `callboard cap harvest.1 12`. After you resolve a hold, check **Next** to see whose turn resumes.
 6. If the bridge format changed, check VERSION as in [Install](install.md). If the store reverted to format 3, omit `--commit` from a prepared command. Format 4 accepts a command without it.
 7. If the review store is unreadable, a listing failure stops submission immediately. An unreadable branch thread can cause the watcher to reject a queued submission. Read Attention and the task log, restore read access to the named path and submit again.
 
@@ -23,16 +49,19 @@ flowchart TD
   A[Author submits or replies] --> R[Reviewer signs round]
   R --> T{Next action}
   T -->|Findings| A
-  T -->|Converged behind tip| C[Reviewer checks newer commits]
-  T -->|Hold| D[Answer question, set verdict or cap, or decide docs check]
-  D --> N[Follow Next for the resumed turn]
-  T -->|Converged at tip and clear| G[Review complete]
+  T -->|Converged behind tip| C[Reviewer checks tip at signing] --> R
+  T -->|Hold| D[Resolve hold and follow Next]
+  T -->|Converged at tip and clear| S{What converged?}
+  S -->|Plan| I[Author implements and commits] -->|Submit without --plan| A
+  S -->|Implementation| G[Review complete]
   G --> B[Briefing if enabled] --> P[Author drafts PR body for approval]
   G --> K[Read and acknowledge]
 ```
 
-**Figure 1. Who acts after review.** Findings return to the author. Convergence behind the branch tip requires further review. A missing verdict, round limit, open question or unresolved docs check can pause the exchange. Your answer goes to the asker. Other decisions can resume either role or allow convergence. Once clear, the author can draft after the briefing while you read the change. Acknowledgment is needed for automatic close after merge.
+**Figure 1. Who acts after review.** Findings return to the author. Convergence behind the tip sends the reviewer back for a catch-up. A missing verdict, round limit, open question or unresolved docs or skills check can pause the exchange. Once clear, a plan accepted at the tip goes to the author to implement and submit for review. Only implementation convergence completes review. You can read and acknowledge the change while the author waits for any briefing and drafts the PR body. Automatic close after merge requires acknowledgment.
 
-Suppose review converges while the author’s Q3 on harvest.1 is open. With automatic delivery, your answer goes to that author before the same task’s PR-body prompt. The prompt waits while the author works. If a new submission supersedes that convergence, Callboard cancels the old prompt. [Trace a held prompt to its answer](attention.md) in step 6.
+Suppose implementation review converges while the author’s Q3 on harvest.1 is open. With automatic delivery, your answer goes to that author before the same task’s PR-body prompt. The prompt waits while the author works. If a new submission supersedes that convergence, Callboard cancels the old prompt. [Trace a held prompt to its answer](attention.md) in step 6.
 
 Source evidence · [callboard@17ba149:bridge/install.sh:16](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/bridge/install.sh#L16) · [callboard@17ba149:src/core/prompts.ts:366](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/core/prompts.ts#L366) · [callboard@17ba149:src/cli.ts:394](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L394) · [callboard@17ba149:src/core/predict.ts:282](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/core/predict.ts#L282) · [callboard@17ba149:src/core/predict.ts:322](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/core/predict.ts#L322) · [callboard@17ba149:src/core/predict.ts:366](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/core/predict.ts#L366) · [callboard@17ba149:src/engine.ts:1597](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/engine.ts#L1597) · [callboard@17ba149:src/core/predict.ts:346](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/core/predict.ts#L346) · [callboard@0c4e016:src/engine.ts:1865](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/engine.ts#L1865) · [callboard@0c4e016:test/e2e-followup.test.ts:221](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/test/e2e-followup.test.ts#L221)
+
+Plan and catch-up evidence · [callboard@045e1ae:src/cli.ts:245](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/cli.ts#L245) · [callboard@045e1ae:src/core/prompts.ts:350](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/core/prompts.ts#L350) · [callboard@045e1ae:src/engine.ts:509](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/engine.ts#L509) · [callboard@045e1ae:src/board.ts:593](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/board.ts#L593) · [callboard@045e1ae:test/predict.test.ts:275](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/test/predict.test.ts#L275) · [callboard@045e1ae:src/view.ts:75](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/view.ts#L75) · [callboard@045e1ae:src/view.ts:117](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/view.ts#L117) · [callboard@045e1ae:src/core/predict.ts:354](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/core/predict.ts#L354) · [callboard@045e1ae:src/core/prompts.ts:489](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/core/prompts.ts#L489) · [callboard@045e1ae:src/core/predict.ts:419](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/core/predict.ts#L419) · [callboard@045e1ae:src/engine.ts:1435](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/engine.ts#L1435) · [callboard@045e1ae:src/core/predict.ts:215](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/core/predict.ts#L215) · [callboard@045e1ae:src/engine.ts:1428](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/engine.ts#L1428) · [callboard@045e1ae:src/core/prompts.ts:447](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/src/core/prompts.ts#L447) · [callboard@045e1ae:test/cli-plan.test.ts:43](https://github.com/thinkingfish/callboard/blob/045e1ae93499de12fb7b00a34619274cb66e2a9a/test/cli-plan.test.ts#L43)
