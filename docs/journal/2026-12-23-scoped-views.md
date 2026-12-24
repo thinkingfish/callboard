@@ -1,14 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-23
-updated: 2026-12-23
-prs: []
+updated: 2026-12-24
+prs: [163]
+beta_skills: [pr-guide]
 ---
 
 # Show only the task or workspace asked for in status and gc
 
-Callboard task `callboard.186`, branch `scoped-views`. Fixes ideas I331 and
-I325.
+Callboard task `callboard.186`. Single-PR lifecycle: the branch
+`scoped-views` merges it, as PR #163. Fixes ideas I331 and I325.
 
 ## Goal
 
@@ -59,7 +60,48 @@ Before the change, with two workspaces in a test home:
 ## Tests
 
 `test/cli-scoped-views.test.ts`: two workspaces, each with an open and two
-closed tasks. Nine of its ten tests failed before the change; the
-other, that the developer's `gc --dry-run` lists both workspaces, holds
-before and after. `test/cli-lanes.test.ts` counts `gc --dry-run` among the
+closed tasks. On `main`, eight of its first nine tests failed; the other,
+that the developer's `gc --dry-run` lists both workspaces, holds before and
+after. The tenth, on empty values, came with review round 1 and failed at
+972e589. Test 3, on a wait for another workspace's task and on the advisor's
+and writer's tasks, was written after the code and then run against `main`.
+`test/cli-lanes.test.ts` counts `gc --dry-run` among the
 reads that show a session nothing of another workspace.
+
+## Outcome
+
+Shipped in 111bc05, 972e589, and af264e9.
+
+- `callboard check` passed at af264e9: `npm run check` on a clean tree, in
+  7m 53s, with all ten tests of `test/cli-scoped-views.test.ts`.
+- Review round 1 had two findings, both fixed in af264e9: the empty flag
+  value, and a launched session's `gc --dry-run --as` accepted with the name
+  missing or repeated. The review converged on that commit in round 3.
+- The assertion that a repeated `--as` is refused was not seen failing by
+  itself: before the fix, its test stopped at the missing name.
+
+## Deferred or Reopen Items
+
+- A misspelled `--workspace` reads as an empty workspace in `status`,
+  `attention`, `delegated`, and `idea list`. It shows too little, not too
+  much.
+- `resources`, `derive list`, `initiative list`, `workspace list`,
+  `delegate list`, `template list`, `message list`, `config show`,
+  `instruction list`, and `worknote list` still drop an extra word.
+- A delegate in a terminal without `--as` still sees every workspace. Reopen
+  if Callboard gains a way to tell it from the developer.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to name the gaps that affect the claims kept the
+  delegate without `--as` in the PR body, beside what the change scopes.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development`: the tests before the change.
+- `superpowers:receiving-code-review`: checking round 1's findings.
+- `review-exchange`: the round that answered them.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: closing this entry.
