@@ -61,8 +61,8 @@ export interface SweepOpts {
   dryRun?: boolean;
   /** No per-pass bound: callboard gc. */
   unbounded?: boolean;
-  /** Only this workspace's tasks. */
-  client?: string | null;
+  /** Only this workspace's tasks, or these workspaces'; null or left out, every workspace's. */
+  client?: string | string[] | null;
   /** Start after this launch ID: a sweep's later pass. */
   after?: number;
   /** The pass's budget; LAUNCHES_PER_PASS and BYTES_PER_PASS by default. */
@@ -508,7 +508,7 @@ const CANDIDATES = `
     AND i.lifecycle NOT IN ('advisor', 'writer')
     AND p.status <> 'external' AND p.harness <> 'agy'
     AND NOT EXISTS (SELECT 1 FROM session_logs s WHERE s.launch_id = l.id AND s.collected_at IS NOT NULL)
-    AND (? IS NULL OR i.client = ?)
+    AND (? IS NULL OR i.client IN (SELECT value FROM json_each(?)))
     AND l.id > ?
   ORDER BY l.id`;
 
@@ -530,7 +530,8 @@ export function sweepSessionLogs(c: Ctx, o: SweepOpts = {}): SweepReport {
   const db = c.db;
   const limits = o.limits ?? { launches: LAUNCHES_PER_PASS, bytes: BYTES_PER_PASS };
   const report: SweepReport = { collected: [], waiting: [], notYet: [], more: false, last: o.after ?? 0 };
-  const rows = all<LaunchRow & { task: string }>(db, CANDIDATES, o.client ?? null, o.client ?? null, o.after ?? 0);
+  const clients = o.client == null ? null : JSON.stringify([o.client].flat());
+  const rows = all<LaunchRow & { task: string }>(db, CANDIDATES, clients, clients, o.after ?? 0);
   if (!rows.length) return report;
   const live = new Set(c.adapter.sessions().keys());
   const tasks = new Map<string, { t: TaskRow; due: boolean; block: string | null }>();

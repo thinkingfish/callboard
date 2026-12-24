@@ -4012,7 +4012,10 @@ task's log; a collected launch is never read again, so a later
 in its range this applies to. The watcher sweeps once a day, at most ten
 launches and 256 MB of transcript a pass, until none is left;
 `callboard gc [--dry-run] [--workspace W]` sweeps now. The design and its
-review are in `docs/journal/2026-12-18-session-log-gc.md`.
+review are in `docs/journal/2026-12-18-session-log-gc.md`. Deleting is the
+developer's; `gc --dry-run` is also a read, limited to its own workspace
+from a launched session, and with `--as <agent>` to the workspaces where
+that agent holds a delegation.
 `callboard cleanup` removes only what the developer names: a session that
 is named like Callboard's and that this database does not track, or a path strictly inside a
 temp directory that no running session uses. With `--workspace`, attention

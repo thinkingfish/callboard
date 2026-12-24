@@ -163,11 +163,19 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
 }
 
-export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}): string {
+/**
+ * callboard status: every active initiative and its open tasks, with
+ * opts.all the closed ones and other initiatives too. With opts.task, that
+ * one task, open or closed, under its initiative's name: the initiative's
+ * goal and progress are left out, since they can name other tasks.
+ */
+export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?: TaskRow } = {}): string {
+  const only = opts.task;
+  if (only) opts = { ...opts, client: q.initiative(c.db, only.initiative_id)!.client };
   const out: string[] = [];
   const procs = lazyProcs(c);
   const waiting = waitingTurns(c, opts.client, procs);
-  const inis = all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? "WHERE lifecycle NOT IN ('advisor', 'writer')" : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
+  const inis = only ? [q.initiative(c.db, only.initiative_id)!] : all<InitiativeRow>(c.db, `SELECT * FROM initiatives ${opts.all ? "WHERE lifecycle NOT IN ('advisor', 'writer')" : "WHERE lifecycle = 'active'"} ORDER BY created_at`)
     .filter((i) => !opts.client || i.client === opts.client);
   const v = viewOf(c.db, opts.client);
   const health = watcherHealth(c.db, v.client);
@@ -176,21 +184,25 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string } = {}
   else if (health.stale) out.push(`! ${watcherLine(health, v)}\n  To ${watcherAction(health)}\n`);
   if (inis.length === 0) out.push('No initiatives tracked.');
   const laned = new Set<string>();
-  for (const ini of inis) {
-    out.push(`■ ${ini.name} [${ini.id}]  workspace ${ini.client} · ${ini.delivery ? 'delivery ON' : 'shadow (predict only)'}${ini.lifecycle !== 'active' ? ` · ${ini.lifecycle}` : ''}`);
-    out.push(`  Goal      ${ini.goal || '(not set)'}`);
+  const initiativeLines = (ini: InitiativeRow) => {
+    const lines = [`  Goal      ${ini.goal || '(not set)'}`];
     // One line per workspace, under its first initiative: whether its sessions run in a namespaced lane.
     if (!laned.has(ini.client)) {
       laned.add(ini.client);
-      out.push(`  Lane      ${laneStatusLine(c.db, ini.client)}`);
+      lines.push(`  Lane      ${laneStatusLine(c.db, ini.client)}`);
     }
-    if (ini.progress) out.push(`  Progress  ${ini.progress} (noted ${ago(ini.progress_at)})`);
+    if (ini.progress) lines.push(`  Progress  ${ini.progress} (noted ${ago(ini.progress_at)})`);
     const scope = scopeOf(c.db, ini.id);
-    if (scope.length) out.push(`  Scope     ${scope.join(', ')} (derived tasks start without asking)`);
-    for (const t of q.tasksOf(c.db, ini.id)) {
+    if (scope.length) lines.push(`  Scope     ${scope.join(', ')} (derived tasks start without asking)`);
+    return lines;
+  };
+  for (const ini of inis) {
+    out.push(`■ ${ini.name} [${ini.id}]  workspace ${ini.client} · ${ini.delivery ? 'delivery ON' : 'shadow (predict only)'}${ini.lifecycle !== 'active' ? ` · ${ini.lifecycle}` : ''}`);
+    if (!only) out.push(...initiativeLines(ini));
+    for (const t of only ? [only] : q.tasksOf(c.db, ini.id)) {
       if (t.closed_at) {
-        // Hidden unless --all, where it shows how it ended.
-        if (!opts.all) continue;
+        // Hidden unless --all or named, where it shows how it ended.
+        if (!opts.all && !only) continue;
         out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
         if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
         if (switchesText(parseSwitches(t))) out.push(`    Off     ${switchesText(parseSwitches(t))} (this task's sessions only)`);

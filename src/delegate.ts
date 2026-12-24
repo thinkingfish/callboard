@@ -724,6 +724,8 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       if (!d) return none(`${agent} holds no cleanup delegation for workspace ${found.client}`);
       return { agent, kind: 'cleanup', tasks: [] };
     }
+    case 'gc':
+      return { refuse: `gc: deleting session logs stays the developer's; a delegate only lists the logs: callboard gc --dry-run --as ${agent}` };
     case 'tests': {
       if (rest[0] !== 'first') return none('of tests, only tests first is a delegate\'s; tests alone is a read: run it without --as');
       const ref = positionals(rest.slice(1))[0];
