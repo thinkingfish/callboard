@@ -2754,7 +2754,7 @@ some sessions ended, and nothing stored would say a close had begun.
 A closed task stops ticking. It gets no predictions or handoffs; its
 pending handoffs are cancelled; and a `submit`, `ask`, `derive`, or
 `done` for it is rejected as a signal. A `handoff-note` is kept when a park
-asked that session for one, and rejected otherwise. Once a close has typed
+asked that same launch for one, and rejected otherwise. Once a close has typed
 `/exit` into a closed task's session, a prompt the session reports does not
 set a typed-prompt hold, so `/exit` never looks like your typing. Before
 that, a prompt you type holds the session as on an open task, and the

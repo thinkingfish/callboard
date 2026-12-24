@@ -48,7 +48,8 @@ causes, each in the code:
 - **`[close-left]` is quiet while the watcher waits for the turn to end**,
   for at most `park-timeout`, the time a park gives the same turn. A turn
   that never ends is still reported.
-- **The note is kept** when a park asked that session for it. Rejecting it
+- **The note is kept** when a park asked that same launch for it. A session
+  started since was not asked, and neither was one tmux refused to type into. Rejecting it
   would raise an item about an answer Callboard had asked for.
 
 ## Tests
@@ -56,4 +57,5 @@ causes, each in the code:
 - `test/e2e-park.test.ts`: the report's sequence; a turn that never ends; a
   session the developer types into after the close.
 - `test/close-left.test.ts`: an idle left session is ended; `/exit` is typed
-  once, and again after a reopen; a failed `/exit` is retried.
+  once, and again after a reopen; a failed `/exit` is retried; a late note
+  is kept only from the launch that was asked.

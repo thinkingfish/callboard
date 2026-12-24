@@ -15,7 +15,9 @@ import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { openDb, type DB } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
-import type { Ctx } from '../src/engine.ts';
+import { ingestSpool, type Ctx } from '../src/engine.ts';
+import { parkPass, parkTask } from '../src/park.ts';
+import { writeSpool } from '../src/spool.ts';
 import { closeTask, finishLeftCloses, leftoverSessions, reopenTask } from '../src/close.ts';
 import { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { frozenClock, tempDir } from './helpers.ts';
@@ -237,4 +239,33 @@ test("the watcher's close keeps the task open when /exit cannot be typed into a 
   assert.deepEqual(r.leftRunning, []);
   assert.deepEqual(events(f, 'session-left'), []);
   assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
+});
+
+/** The launches whose handoff notes are kept, after a note from launch `n` of the author is ingested. */
+const noteFrom = (f: Fake, n: number) => {
+  writeSpool('handoff-note', { task: 'demo.1', text: `from L${n}`, participant: 'demo.1.author', launch: String(n), as: null, at: AT });
+  ingestSpool(f.ctx);
+  return (f.db.prepare('SELECT launch_id FROM handoff_notes ORDER BY id').all() as { launch_id: number }[]).map((r) => r.launch_id);
+};
+const refusals = (f: Fake) => (f.db.prepare('SELECT reason FROM rejected_signals ORDER BY id').all() as { reason: string }[]).map((r) => r.reason);
+
+test('a closed task keeps a late note only from the launch a park asked for one, not from one started since', (t) => {
+  const f = pair(t, { closed: true, author: 'live', running: true });
+  run(f.db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, launch_id, created_at, sending_at, sent_at) VALUES ('demo.1', 'k', 'park-note', 'demo.1.author', 'feat/x', 0, '', 'sent', 1, ?, ?, ?)", AT, AT, AT);
+  run(f.db, "UPDATE launches SET status = 'ended' WHERE id = 1");
+  run(f.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, started_at) VALUES (3, 'demo.1.author', 'confirmed', 'r3', ?, ?)", AT, AT);
+  assert.deepEqual(noteFrom(f, 3), []);
+  assert.match(refusals(f).join('\n'), /^handoff-note for demo\.1, which is closed/);
+  assert.deepEqual(noteFrom(f, 1), [1], 'the launch that was asked may answer late');
+  assert.equal(refusals(f).length, 1);
+});
+
+test('a park request tmux refused to type asked nobody: a note after the close is rejected', (t) => {
+  const f = pair(t, { closed: false, author: 'live', deliver: false });
+  parkTask(f.ctx, q.task(f.db, 'demo.1')!);
+  parkPass(f.ctx, q.task(f.db, 'demo.1')!);
+  assert.match((f.db.prepare("SELECT hold_reason FROM handoffs WHERE to_participant = 'demo.1.author'").get() as { hold_reason: string }).hold_reason, /^adapter refused/);
+  closeTask(f.ctx, q.task(f.db, 'demo.1')!, { abandon: true, reason: 'test' });
+  assert.deepEqual(noteFrom(f, 1), []);
+  assert.match(refusals(f).join('\n'), /^handoff-note for demo\.1, which is closed/);
 });

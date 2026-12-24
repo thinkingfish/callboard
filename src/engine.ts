@@ -634,17 +634,17 @@ function ingestNote(c: Ctx, d: Record<string, unknown>): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`handoff-note names unknown task "${d['task']}"`);
   const by = resolveParticipant(c, task, d);
-  // A session a park asked for its note may deliver it after the task closed: kept, not refused.
-  if (!by || !one(c.db, 'SELECT 1 FROM handoffs WHERE to_participant = ? AND kind = ? AND sending_at IS NOT NULL', by.id, PARK_NOTE)) refuseClosed(task, 'handoff-note');
   if (!by || by.task_id !== task.id) throw new Error(`a handoff note for ${task.id} must come from one of that task's sessions`);
-  const text = String(d['text'] ?? '');
-  if (!text.trim()) throw new Error(`handoff-note for ${task.id} is empty`);
-  const size = Buffer.byteLength(text);
-  if (size > P.NOTE_LIMIT) throw new Error(`handoff-note for ${task.id} is ${size} bytes; the limit is ${P.NOTE_LIMIT}`);
   // The note belongs to the session that wrote it, which a relaunch since may have replaced.
   const named = Number(d['launch'] ?? NaN);
   const own = Number.isInteger(named) ? one<LaunchRow>(c.db, 'SELECT * FROM launches WHERE id = ? AND participant_id = ?', named, by.id) : undefined;
   const launch = own ?? q.latestLaunch(c.db, by.id);
+  // The session a park asked for its note may deliver it after the task closed: kept, not refused. One started since was not asked.
+  if (!launch || !one(c.db, 'SELECT 1 FROM handoffs WHERE to_participant = ? AND kind = ? AND launch_id = ?', by.id, PARK_NOTE, launch.id)) refuseClosed(task, 'handoff-note');
+  const text = String(d['text'] ?? '');
+  if (!text.trim()) throw new Error(`handoff-note for ${task.id} is empty`);
+  const size = Buffer.byteLength(text);
+  if (size > P.NOTE_LIMIT) throw new Error(`handoff-note for ${task.id} is ${size} bytes; the limit is ${P.NOTE_LIMIT}`);
   const r = run(c.db, 'INSERT INTO handoff_notes (task_id, participant_id, launch_id, text, at) VALUES (?, ?, ?, ?, ?)', task.id, by.id, launch?.id ?? null, text, String(d['at'] ?? now()));
   logEvent(c.db, 'handoff-note', `N${r.lastId}: ${by.agent_name} wrote a handoff note (${size} bytes)${launch ? ` in L${launch.id}` : ''}`, { task: task.id, participant: by.id });
   c.out(`handoff note N${r.lastId} recorded for ${by.id}`);
@@ -1932,7 +1932,8 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   const sentAt = now();
   crashPoint('after-send', target.role);
   if (!res.accepted) {
-    run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ? WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
+    // Nothing was typed: no launch has it.
+    run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ?, sending_at = NULL, launch_id = NULL WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
     return false;
   }
   // Whether the prompt arrived is not judged here, from the screen a moment
