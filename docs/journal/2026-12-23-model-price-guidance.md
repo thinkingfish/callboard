@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-23
-updated: 2026-12-23
+updated: 2026-12-24
+prs: [162]
 ---
 
 # Explain how to resolve a missing model price
@@ -28,10 +29,18 @@ recorded calls by model and token class (callboard@a17e10a:src/usage.ts:197).
 
 ## Outcome
 
-The guide changes await review. No pricing behavior changes.
+PR #162 on `model-price-guidance` explains how to verify a model’s rates
+after removing an override and why a dismissed ID can still contribute to
+an estimate. The change affects only documentation.
+
+At `a141422`, `npm run check:quick` passed typechecking, 88 unit files and
+34 CLI files. With one million tokens in each of the five Codex classes,
+the old example left three million tokens unpriced. The revised example
+covered all five classes at its fictional rates.
 
 ## Appendix: Skills Invoked
 
 - `technical-prose` — separate the estimate example from the pricing procedure.
 - `engineering-journal` — record the evidence and the scope of the correction.
 - `review-exchange` — check the editor’s findings against the pricing and reporting code.
+- `pr-guide` — draft the PR body and summarize verification.
