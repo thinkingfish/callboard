@@ -701,6 +701,12 @@ function viewArgs<const O extends NonNullable<ParseArgsConfig['options']>>(view:
   return a;
 }
 
+/** The workspace a view was asked for, if any. One Callboard does not know is refused: it would read as a workspace with nothing in it. */
+function knownWorkspace(db: DB, name: string | undefined): string | undefined {
+  if (name !== undefined && !q.client(db, name)) die(`no workspace ${name}`);
+  return name;
+}
+
 function roleOpt(r: string | undefined): TemplateRole[] | undefined {
   if (r === undefined) return undefined;
   if (r !== 'author' && r !== 'reviewer' && r !== 'worker') die(`--role must be author, reviewer, or worker, not ${r}`);
@@ -2082,7 +2088,7 @@ function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
         if (bad.length || !ss.length) die(`--status is one or more of ${IDEA_STATUSES.join(', ')}, not ${bad.join(', ') || '(none)'}`);
         status = ss as IdeaStatus[];
       }
-      const f = { client: a.values.workspace, status, all: !!a.values.all, label: a.values.label };
+      const f = { client: knownWorkspace(db, a.values.workspace), status, all: !!a.values.all, label: a.values.label };
       say(ideaListText(ideaViews(db, f), f));
       return;
     }
@@ -4357,7 +4363,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     case 'status': {
       const a = viewArgs('status', rest, STATUS_OPTIONS, 'One task: callboard status <task>. One workspace: callboard status --workspace W', Infinity);
       const [id, ...more] = a.positionals;
-      const ws = a.values.workspace;
+      const ws = knownWorkspace(db, a.values.workspace);
       if (id === undefined) {
         say(statusText(c, { all: a.values.all, client: ws }));
         return;
@@ -4473,7 +4479,7 @@ export function main(argv: string[], given: CliIo = {}): void {
     }
     case 'attention': {
       const a = viewArgs('attention', rest, { workspace: { type: 'string' }, delegated: { type: 'boolean' } }, 'One task: callboard status <task>. One workspace\'s items: callboard attention --workspace W');
-      say(attentionText(c, a.values.workspace, { delegated: a.values.delegated }));
+      say(attentionText(c, knownWorkspace(db, a.values.workspace), { delegated: a.values.delegated }));
       return;
     }
     case 'delegated': {
@@ -4487,7 +4493,7 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       const a = viewArgs('delegated', rest, { workspace: { type: 'string' } }, 'One task: callboard status <task>. One workspace\'s items: callboard delegated --workspace W');
-      say(attentionText(c, a.values.workspace, { delegated: true }));
+      say(attentionText(c, knownWorkspace(db, a.values.workspace), { delegated: true }));
       return;
     }
     case 'docs': {
@@ -4561,9 +4567,10 @@ export function main(argv: string[], given: CliIo = {}): void {
       const [sub, x] = rest;
       if (sub === 'list') {
         const a = args(rest.slice(1), { workspace: { type: 'string' } });
+        const ws = knownWorkspace(db, a.values.workspace);
         const rows = all<DerivationRow & { client: string }>(db,
           `SELECT d.*, i.client FROM derivations d JOIN tasks t ON t.id = d.source_task JOIN initiatives i ON i.id = t.initiative_id
-           ${a.values.workspace ? 'WHERE i.client = ?' : ''} ORDER BY d.id`, ...(a.values.workspace ? [a.values.workspace] : []));
+           ${ws !== undefined ? 'WHERE i.client = ?' : ''} ORDER BY d.id`, ...(ws !== undefined ? [ws] : []));
         for (const d of rows) say(`D${d.id} ${d.at} ${d.source_task} → ${d.branch} in ${d.remote ?? d.repo}: ${d.status}${d.task_id ? ` as ${d.task_id}` : ''}${d.reason ? ` (${d.reason})` : ''}`);
         if (!rows.length) say('no derived tasks');
         return;

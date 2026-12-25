@@ -32,6 +32,7 @@ test('a PR closed without merging goes to the developer only; a failing gh is sh
   await e.tickUntil('the [pr-closed] item', () => /\[pr-closed\]/.test(e.cb('attention')));
   assert.doesNotMatch(e.cb('attention'), /pr-watch/);
   assert.match(e.cb('attention', '--workspace', 'acme'), /\[pr-closed\] Initiative demo · demo\.1[^\n]*\n {3}PR #5 \(https:\/\/github\.com\/acme\/demo\/pull\/5\) was closed without merging\. Its author has not been told\./);
+  e.cb('workspace', 'set', 'other', '--fake', e.profile('other'));
   assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /pr-closed/);
   assert.equal(rows(e, `SELECT 1 FROM handoffs WHERE kind IN ${FOLLOW_UPS}`).length, 0, 'the author is told nothing');
   assert.match(e.cb('status'), /PR\s+PR #5 closed without merging/);
