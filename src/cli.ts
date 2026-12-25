@@ -34,7 +34,8 @@ import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/p
 import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
 import { branchEntries, commonDir } from './followup.ts';
-import { chainForTask, deliveryDefault, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
+import { assignColors, workspaceColors } from './colors.ts';
+import { chainForTask, deliveryDefault, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, shellWord, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { stdinLines } from './stdin.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -2962,6 +2963,7 @@ export function main(argv: string[], given: CliIo = {}): void {
                ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
                codex_profile = COALESCE(excluded.codex_profile, codex_profile), fake_profile = COALESCE(excluded.fake_profile, fake_profile)`,
         name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
+      assignColors(db);
       say(`workspace ${name} saved`);
       return;
     }
@@ -3261,6 +3263,13 @@ export function main(argv: string[], given: CliIo = {}): void {
           say(`What the lane binds now: callboard lanes show${scope.layer === 'client' ? ` ${scope.scope}` : ''}`);
           return;
         }
+        if (key === 'workspace.color') {
+          const colors = workspaceColors(db);
+          const mine = colors.get(scope.scope);
+          say(`The console shows workspace ${scope.scope} in ${mine} from its next refresh.`);
+          if ([...colors].some(([w, x]) => w !== scope.scope && x === mine)) say(`Another workspace is ${mine} too: callboard pref set --workspace ${shellWord(scope.scope)} workspace.color <color> tells them apart.`);
+          return;
+        }
         say(key === 'review.max-rounds'
           ? 'Callboard applies it on its next pass to every task it reaches that has no cap of its own (callboard cap).'
           : 'New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
@@ -3294,7 +3303,9 @@ export function main(argv: string[], given: CliIo = {}): void {
         // lanes.env may hold tokens: its values are shown only to the developer, for one workspace.
         const raw = unscoped || (e.key === 'lanes.env' && scope.layer === 'client' && !process.env['CALLBOARD_PARTICIPANT']);
         const [first, ...cont] = (e.value === null ? '-' : raw ? e.value : maskedValue(e.key, e.value)).split('\n');
-        say(`  ${e.key.padEnd(width)}  ${first}${e.from ? `  (${e.from})` : ''}`);
+        // The color picked for a workspace that has none set, once the view is of one workspace.
+        const auto = e.key === 'workspace.color' && e.value === null && chain.client !== undefined ? workspaceColors(db).get(chain.client) : undefined;
+        say(`  ${e.key.padEnd(width)}  ${auto ?? first}${auto ? '  (picked automatically)' : e.from ? `  (${e.from})` : ''}`);
         for (const l of cont) say(`  ${''.padEnd(width)}  ${l}`);
       }
       say('New sessions get these in their briefing. A change reaches a session already running only through its next handoff prompt.');

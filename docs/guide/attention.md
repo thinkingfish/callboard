@@ -23,6 +23,8 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
 1. Run `callboard attention --workspace orchard` or open the local URL printed by `callboard console --workspace orchard`. Use **Workstreams** for a task and **Attention** for the decisions that need you. In `callboard status` match **Next** to the role.
 
+   With several consoles open, **check the banner before you act**. It names the workspace in large text on that workspace's color. The browser tab starts with the same name, and its icon has the color and first letter. Dialogs and `y/n` questions repeat the name. A console opened without `--workspace` says **All workspaces** in gray, and its dialogs name the workspace they act in. To change a color, see [Sign in and bind workspace profiles](accounts.md#tell-workspaces-apart).
+
    Names usually combine harness and role, such as **claude-author**. With `callboard assign` you supply a name. If two roles share it, status adds the role, as in **helper (reviewer)**. A docs reviewer’s row is labeled **editor**. Run `callboard probe harvest.1.reviewer` and use the printed **open it** command to attach to that launch.
 2. For standing sessions, open **Agents**, select a row and press Enter. An idle advisor may still serve a case (a task or item) or be on standby (ready for new work). A typed hold means someone took over the session and automatic delivery paused. Use the displayed attach command for the terminal, `a` to open an available task, `b` for its reading dialog, and Esc to return. An ended slot directs you to pool status.
 

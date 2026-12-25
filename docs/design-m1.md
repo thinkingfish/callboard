@@ -3055,6 +3055,28 @@ line that `status` or `attention` also prints comes from their code
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
 
+**Which workspace.** A banner across the top of every view names the
+console's workspace on that workspace's color, and stays while panes
+scroll. The browser tab's title starts with the name (`acme · Callboard`),
+and its icon is the color with the name's first letter. Each dialog has the
+same strip at its top, and a `y/n` question has the name before it. The
+color never stands alone: the name is always there as text, at 4.5:1 or
+more in every theme. The style sheet gives a color the same value in every
+theme, so a workspace looks the same whichever one is on.
+
+Callboard picks each workspace's color when the workspace is set up, and
+keeps it (`clients.color`), so restarts and later workspaces do not change
+it. The pick is the first of blue, orange, green, pink, teal, brown,
+purple, and olive that no other workspace has or shows. Past eight
+workspaces, colors repeat. `callboard pref set --workspace W
+workspace.color <color>` overrides it, and `pref unset` goes back to the
+picked one. The pick follows the order workspaces were added and never
+reads their names, and a workspace's board carries only its own color.
+
+A console started without `--workspace` says "All workspaces" in gray. Its
+dialogs show the workspace of what they act on, and where a view names a
+workspace, the name is on that workspace's color.
+
 **Modes and levels.** Click a tab or use the command on it to open a view
 (`:1 workstreams`, `:2 attention`, `:3 agents`, `:4 repositories`,
 `:5 ideas`, `:6 delegated`, `:7 console health`).

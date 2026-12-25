@@ -128,6 +128,12 @@ test('with a workspace, the board carries nothing of another workspace', () => {
   const b = buildBoard(c, { client: 'acme' });
   const json = JSON.stringify(b);
   for (const secret of ['hush', 'Hush', 'globex']) assert.ok(!json.includes(secret), `the acme board names ${secret}`);
+  // Its own color, and nothing that says how many others there are, or theirs.
+  assert.deepEqual(b.clients.map((x) => [x.name, x.color]), [['acme', 'blue']]);
+  assert.deepEqual(buildBoard(c).clients.map((x) => [x.name, x.color]), [['acme', 'blue'], ['globex', 'orange']]);
+  assert.ok(!json.includes('orange'), "nor the other's color");
+  // Each item says its workspace, for the dialog that acts on it.
+  assert.deepEqual([...new Set(b.attention.map((i) => i.workspace))], ['acme']);
   assert.deepEqual(b.streams.map((s) => s.id), ['one', 'two']);
   const r = b.repos[0]!;
   assert.deepEqual(r.initiatives, ['one', 'two']);

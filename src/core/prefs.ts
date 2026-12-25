@@ -1,6 +1,7 @@
 // Developer preferences: the one list of keys, how each value is checked,
 // how layers resolve, and the "Developer preferences" text agents receive.
 // Adding a key is a change to PREF_KEYS, so it goes through review.
+import { isWorkspaceColor, WORKSPACE_COLORS } from './colors.ts';
 import { checkLaneEnv, checkLanePaths, checkScratchRoot, maskLaneEnv } from './lanes.ts';
 import { parseDailyTime } from './schedule.ts';
 import { parseKeepDays } from './sessionlogs.ts';
@@ -39,6 +40,7 @@ export function layerName(layer: Layer): string {
 export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'resources.reserve': { layers: ['client'], why: 'it keeps memory free for one workspace: callboard pref set --workspace <workspace> resources.reserve <size>' },
   'repos.roots': { layers: ['global', 'client'], why: 'the directories the console searches for repositories are yours or one workspace\'s: callboard pref set [--workspace <workspace>] repos.roots ~/src' },
+  'workspace.color': { layers: ['client'], why: 'it tells one workspace from the others in the console: callboard pref set --workspace <workspace> workspace.color <color>' },
   'privacy.names': { layers: ['global', 'client'], why: 'names are private to a workspace or to everyone: callboard pref set [--workspace <workspace>] privacy.names <name>,<name>' },
   advisor: { layers: ['global', 'client', 'initiative'], why: 'the advisor briefs on every convergence of a workspace or an initiative: callboard pref set [--workspace <workspace> | --initiative <id>] advisor off' },
   'advisor.harness': { layers: ['global', 'client'], why: "a workspace's advisors run under that workspace's profile: callboard pref set [--workspace <workspace>] advisor.harness codex" },
@@ -326,6 +328,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
       if (!roots.length) throw new Error('repos.roots is one or more directories, comma-separated, such as ~/src');
       for (const r of roots) if (!/^(~|\/)/.test(r)) throw new Error(`repos.roots: ${r} is not an absolute path or one under ~`);
       return roots.join(',');
+    },
+  },
+  {
+    key: 'workspace.color',
+    help: `the color the console shows the workspace in (its banner, its browser tab's icon, and its dialogs): ${WORKSPACE_COLORS.join(', ')}. Unset, Callboard picks one that no other workspace has while there are enough. Set only with --workspace`,
+    default: null,
+    check: (v) => {
+      const s = v.trim();
+      if (!isWorkspaceColor(s)) throw new Error(`workspace.color is ${WORKSPACE_COLORS.join(', ')}, not "${v}"`);
+      return s;
     },
   },
   {

@@ -3,6 +3,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { nowIso } from './clock.ts';
+import { assignColors } from './colors.ts';
 import { approvedBefore } from './core/document.ts';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -49,7 +50,8 @@ CREATE TABLE IF NOT EXISTS clients (
   name           TEXT PRIMARY KEY,
   claude_profile TEXT,
   codex_profile  TEXT,
-  fake_profile   TEXT
+  fake_profile   TEXT,
+  color          TEXT              -- the console's color picked for it, kept (src/colors.ts); workspace.color goes before it
 );
 
 CREATE TABLE IF NOT EXISTS initiatives (
@@ -1426,6 +1428,9 @@ function setUp(db: DB): void {
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
   for (const t of ['launches', 'launch_waits']) for (const col of ['requested_by', 'requested_agent']) addColumn(db, t, col, 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
+  // Workspaces from before they had colors get one each, the oldest first.
+  addColumn(db, 'clients', 'color', 'TEXT');
+  assignColors(db);
   addColumn(db, 'handoffs', 'launch_id', 'INTEGER');
   addColumn(db, 'handoffs', 'received_at', 'TEXT');
   addColumn(db, 'handoffs', 'receipt', 'TEXT');
