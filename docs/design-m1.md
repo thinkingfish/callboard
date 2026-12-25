@@ -2785,11 +2785,11 @@ Read the reason in `[close-left]` to decide what to do.
   Callboard leaves the new session and the old participant’s worktree
   alone (`src/close.ts:247`, `src/close.ts:363`).
 
-If a park asked a launch for a note, Callboard keeps a valid late note
-from that launch even after close and logs it as `handoff-note`. A
-replacement launch cannot answer the earlier request. A request tmux
-refused to type does not qualify either. In both cases Callboard rejects
-the late note. The rejection leaves no entry in the task log. To see
+After close, Callboard keeps a valid late note only if a park asked
+that same launch for one. It logs the note as `handoff-note`. Callboard
+rejects notes from any launch that no park asked. A replacement launch
+cannot answer the earlier request, and a request tmux refused to type
+does not count. The rejection leaves no entry in the task log. To see
 `[signal-rejected]`, run `callboard attention` without `--workspace`.
 A view limited to one workspace omits rejected notes
 (`callboard@9a268e0:src/engine.ts:634`, `src/engine.ts:199`,

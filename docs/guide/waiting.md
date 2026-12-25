@@ -42,7 +42,7 @@ If a message still says **delivering**, [check what holds it up and whether you 
 
    For Callboard’s runner, allow several seconds, then check `callboard tests` again. The runner ignores repeat signals while stopping and escalates internally if its tests persist. The waits can total about 25 seconds, followed by cleanup. Check that the runner PID has gone and the listing has disappeared.
 
-   If someone killed the runner outright, tests can keep running unlisted. A later sweep removes the run directory and the run’s tmux servers. It sends no signal to surviving Node tests. Use `pgrep -af 'node.*test'` to find candidates. Check each PID’s start time, arguments and working directory as in step 5. Other runs can share the worktree. Run `kill PID` only if you can tie that process to the stopped run.
+   If someone killed the runner outright, tests can keep running unlisted. A later sweep removes the run directory and the run’s tmux servers. It sends no signal to surviving Node tests. Use `pgrep -af 'node.*test'` to find candidates. Check each PID’s start time, arguments and working directory as described above. Other runs can share the worktree. Run `kill PID` only if you can tie that process to the stopped run.
 6. **If another watcher blocks startup**, inspect the reported PID with `ps -p PID -o pid,lstart,args`. Confirm the process and its home. Leave a working watcher running or stop the confirmed old watcher and retry `callboard watch`.
 7. **If a tick-lock alert spans midnight**, read the full date. This lock protects one watcher pass. Its file’s modification time marks acquisition. For an older watcher that made a pass during the hold, the latest pass advances the reported start of the stall.
 
