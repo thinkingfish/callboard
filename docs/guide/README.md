@@ -12,6 +12,8 @@ Callboard runs local coding agents and keeps track of whose turn it is. Start wi
 | Manage session logs and diagnose cleanup | [Set retention and preview cleanup](usage.md#manage-session-logs) |
 | Share coordination or add a service | [Grant specific actions to a lead](delegation.md), [Resume a lead’s work and audit instructions](delegate-handoff.md), [Read a briefing and correct an advisor](advisor.md), [Follow a docs request from writer to editor](writer.md) |
 | Follow an active task | [Read a review round and its verdict](review.md), [Find the participant who can act](attention.md) |
+| Tell which workspace a console is for | [Tell workspaces apart](accounts.md#tell-workspaces-apart) |
+| Decide what to do with a session left after close | [Resolve a PR alert or a task left after merge](publication.md#steps), step 12 |
 | Diagnose a wait | [Diagnose a waiting session or watcher](waiting.md), [Decide whether a passing check covers this PR](checks.md), [Resolve a PR alert or a task left after merge](publication.md) |
 
 ## Selecting modules for a tutorial

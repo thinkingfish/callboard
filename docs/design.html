@@ -338,6 +338,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </figure>
   <div class="col">
     <h3>What releases each hold</h3>
+    <p>Once no hold remains, Callboard predicts the next turn from the current history. For example, if a question is open when a plan converges, the author implements the plan after you answer.</p>
     <div class="table-wrap">
       <table>
         <thead><tr><th>Hold</th><th>You release it with</th></tr></thead>
@@ -347,7 +348,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
           <tr><td>Signature mismatch</td><td>The round's <code>agent</code> or <code>role</code> does not match the assignment, including a name that belongs to the other role. Fix the assignment or the round.</td></tr>
           <tr><td>Round cap</td><td>10 reviewer rounds without convergence by default, set with <code>callboard pref set review.max-rounds &lt;n&gt;</code> on any layer; <code>callboard cap &lt;task&gt; &lt;n&gt;</code> sets one task's own cap. The hold stays if the author replies or submits again. Catch-up rounds count, and only an accepted convergence restarts the count.</td></tr>
           <tr><td>Missing role</td><td>A task that has started lacks a role it needs, such as a submission with no reviewer. <code>callboard plan &lt;task&gt; --role R</code> and <code>start</code>, or <code>callboard assign</code> for a session started elsewhere. A task that has not started is queued or planned, not held.</td></tr>
-          <tr><td>After convergence</td><td>A new <code>callboard submit</code> from the author.</td></tr>
+          <tr><td>Author round after convergence</td><td>Convergence alone creates no hold. If the author writes another round after an accepted convergence, the author must follow it with a new <code>callboard submit</code> to reopen review.</td></tr>
         </tbody>
       </table>
     </div>

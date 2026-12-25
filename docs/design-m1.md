@@ -2749,13 +2749,21 @@ A session can start writing a park note after the initial readiness check.
 `callboard close` can then finish with a live session still waiting for
 `/exit`. When close says “the watcher ends it once idle”, wait. Each pass
 checks each pending session for delivery readiness. A failed send leaves
-the session eligible for retry. In the log, `session-left` with “not ended”
-means close left the session without sending `/exit`. Later passes add
-no shutdown entry while it stays busy. `close-waits` means a pass tried
-to end it but the final readiness check or send failed. A later pass
-will retry. `exit-typed` confirms a successful
-send. The harness may still be running (`callboard@9a268e0:src/close.ts:231`,
-`src/close.ts:402`, `src/close.ts:694`).
+the session eligible for retry.
+
+`callboard log` is the developer’s command. An agent in a lane asks the
+developer to read the task log. Look for these entries.
+
+- `session-left` with “not ended” means close left the session without
+  sending `/exit`. Later passes add no shutdown entry while it stays busy.
+- `close-waits` means a pass tried to end it but the final readiness
+  check or send failed. A later pass will retry.
+- `exit-typed` confirms a successful send. If `session-left` then reports
+  “/exit typed” and “no exit within”, the session outlasted the grace
+  period.
+
+See `callboard@9a268e0:src/close.ts:231`, `src/close.ts:402`,
+`src/close.ts:450` and `src/close.ts:694`.
 
 Read the reason in `[close-left]` to decide what to do.
 
@@ -2780,8 +2788,10 @@ If a park asked a launch for a note, Callboard keeps a valid late note
 from that launch even after close and logs it as `handoff-note`. A
 replacement launch cannot answer the earlier request. A request tmux
 refused to type does not qualify either. In both cases Callboard rejects
-the late note and lists it as `[signal-rejected]`
-(`callboard@9a268e0:src/engine.ts:634`). For holds and
+the late note. The rejection appears as `[signal-rejected]` in
+`callboard attention` and leaves no entry in the task log
+(`callboard@9a268e0:src/engine.ts:634`, `src/engine.ts:199`,
+`src/view.ts:982`). For holds and
 attention see `src/engine.ts:359`, `src/close.ts:911` and `src/view.ts:913`
 at the same revision.
 
