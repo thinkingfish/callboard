@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-24
-updated: 2026-12-24
-prs: []
+updated: 2026-12-25
+prs: [171]
+beta_skills: [pr-guide]
 ---
 
 # Show which workspace a console is for
@@ -69,3 +70,39 @@ pixels wide, in all three themes, with a name too long for two lines.
 
 Safari before SVG icons shows no icon in the tab; the title still names the
 workspace.
+
+## Outcome
+
+Shipped in PR #171, which merges the branch `workspace-banner`. Each console
+names its workspace on that workspace's color in a banner, the browser tab,
+and every dialog; `workspace.color` overrides the color picked.
+
+- **Review.** `codex-reviewer` raised two findings in round 1: the launch plan
+  could name the wrong workspace, and an open new-task form failed on a board
+  that was only an error. Both are fixed, each with a test that failed first.
+  The review converged on f132906.
+- **Check (measured).** `npm run check` passed on a clean tree of f132906 in
+  20m 47s, recorded by `callboard check`: 1,227 unit and CLI tests and 165
+  end-to-end tests.
+- **Not verified.** Safari was not checked. No automated test covers layout.
+  The browser check came before the new-task form fix, which only the page
+  tests cover.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Direct review attention" asks where a missed defect
+  would cost most. That put the dialog naming the wrong workspace, which
+  review had found once, in a section of its own.
+
+## Appendix: Skills Invoked
+
+The session's context was compacted during the work, so this list may be
+incomplete.
+
+- `test-driven-development` — failing tests before the change and the fixes.
+- `receiving-code-review` — checking the round 1 findings before fixing them.
+- `review-exchange` — the author round.
+- `pr-guide` (beta) — the PR body.
+- `engineering-journal` — closing this entry.
