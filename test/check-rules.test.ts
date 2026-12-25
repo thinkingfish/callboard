@@ -43,3 +43,21 @@ test("AGENTS.md: every round runs what the change's scope gives, the docs and co
   const scripts = (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts;
   assert.equal(scripts['check:quick'], 'node --disable-warning=ExperimentalWarning test/run.ts --quick');
 });
+
+test('the author is told that a plan goes to the reviewer with submit --plan, never the harness\'s plan view, and waits for no approval of it', () => {
+  const text = briefing(t, part('author'));
+  assert.match(text, /plan before any code[^\n]*callboard submit --task demo\.1 --revision <commit> --plan/);
+  assert.match(text, /never in your harness's own plan view/);
+  assert.match(text, /Do not wait for the developer to approve the plan/);
+});
+
+test('every kind of review request says when the revision is a plan', () => {
+  const p = part('reviewer');
+  const requests = (plan: boolean) => [
+    firstReviewPrompt(t, p, { id: 1, revision: 'c0ffee', commit: 'c0ffee', inputs: [], note: '', plan }),
+    reReviewPrompt(t, p, { id: 2, round: 3, repliesTo: 2, commit: 'c0ffee', priorRounds: [2], author: 'a', inputs: [], plan }),
+    catchUpPrompt(t, p, { id: 3, round: 4, reviewed: 'c0ffee', tip: 'decade', plan }),
+  ];
+  for (const text of requests(true)) assert.match(text, /This revision is a plan: [^\n]*--verdict converged sends the author on to implement it/);
+  for (const text of requests(false)) assert.doesNotMatch(text, /is a plan/);
+});

@@ -9,11 +9,12 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homeId, openDb, now } from '../src/db.ts';
+import { nowIso, nowMs } from '../src/clock.ts';
 import { run } from '../src/store.ts';
 import { FIRST_TTL_MS, ORDER_FORMAT, arrivedBefore, firstFor, inOrder, parseRequest, placeOf, requestsFor, taskKey, usualTook, waitForNew, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
 import { moveFirst, readQueueFiles, testQueueView, testsText, waitingRunTask } from '../src/testqueue.ts';
 import { announce, queue, quickWhy, runSession, type Waiter } from './admission.ts';
-import { tempDir } from './helpers.ts';
+import { frozenClock, tempDir } from './helpers.ts';
 
 const T0 = 1_000_000_000;
 const w = (pid: number, arrived: number, more: Partial<Waiter> = {}): Waiter => ({ pid, arrived, e2e: true, e2eRuns: 2, format: ORDER_FORMAT, cwd: `/w/${pid}`, ...more });
@@ -166,6 +167,15 @@ const pidOf = () => nextPid++;
 
 function world(t: TestContext) {
   const dir = tempDir(t);
+  const savedHome = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = dir; // the test clock applies only to a home inside the run's temp root
+  t.after(() => {
+    if (savedHome === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = savedHome;
+  });
+  // Frozen: an age or a time left reads exactly what the test's files say, however long the machine takes between
+  // writing them and the view. Two moves are at different times only when the test advances the clock between them.
+  const clock = frozenClock(t, dir);
   const q = join(dir, 'queue');
   mkdirSync(q);
   const wt = (name: string) => {
@@ -208,29 +218,29 @@ function world(t: TestContext) {
     return release;
   };
   const ticket = (pid: number, agoMs: number, more: object = {}) =>
-    put(`callboard-test-wait-${pid}.ticket`, { pid, arrived: Date.now() - agoMs, e2e: true, e2eRuns: 2, format: ORDER_FORMAT, cost: 8, named: 0, ...more });
+    put(`callboard-test-wait-${pid}.ticket`, { pid, arrived: nowMs() - agoMs, e2e: true, e2eRuns: 2, format: ORDER_FORMAT, cost: 8, named: 0, ...more });
   /** A run's session: one of this home's, unless another is named. */
   const session = (participant: string, h = home) => ({ session: { task: participant.replace(/\.[^.]*$/, ''), home: h, participant } });
   const view = (more: { client?: string } = {}) => testQueueView(db, { dir: q, ...more });
   const move = (ref: string, by: string, more: { undo?: boolean; waitS?: number } = {}) => moveFirst(db, ref, by, { dir: q, ...more });
-  return { dir, q, db, home, author, reviewer, other, put, ticket, session, view, move, task, part };
+  return { clock, dir, q, db, home, author, reviewer, other, put, ticket, session, view, move, task, part };
 }
 
 test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees alike; a workspace sees other workspaces\' runs as counts', async (t) => {
   e2eRunsSetting(t, undefined);
   const { q, author, reviewer, other, put, ticket, session, view } = world(t);
   const [r1, w1, w2, w3, w4] = [pidOf(), pidOf(), pidOf(), pidOf(), pidOf()];
-  const nowMs = Date.now();
-  await put(`callboard-test-run-${r1}.lock`, { pid: r1, started: nowMs - 120_000, arrived: nowMs - 600_000, cost: 8, e2e: true, e2eRuns: 2, cwd: reviewer, commit: 'abcdef1234567', named: 0 });
+  const at = nowMs();
+  await put(`callboard-test-run-${r1}.lock`, { pid: r1, started: at - 120_000, arrived: at - 600_000, cost: 8, e2e: true, e2eRuns: 2, cwd: reviewer, commit: 'abcdef1234567', named: 0 });
   await ticket(w1, 300_000, { cwd: other });
   await ticket(w2, 200_000, { cwd: author, cost: 2, named: 2 });
-  writeFileSync(join(q, `callboard-test-wait-${w2}.why`), JSON.stringify({ at: nowMs, why: 'CPU 13.0 of 16 cores busy, 1 run in progress, 1 earlier run waiting first' }));
+  writeFileSync(join(q, `callboard-test-wait-${w2}.why`), JSON.stringify({ at, why: 'CPU 13.0 of 16 cores busy, 1 run in progress, 1 earlier run waiting first' }));
   await ticket(w3, 100_000, { e2e: false, cwd: '/nowhere/known', cost: 4 });
   // Started from demo.1's reviewer session, in a directory no task owns: the session decides.
   await ticket(w4, 50_000, { e2e: false, cwd: '/nowhere/else', cost: 4, ...session('demo.1.reviewer') });
   // A ticket whose lock nobody holds is a dead waiter's, even with a live pid: this process's.
-  writeFileSync(join(q, `callboard-test-wait-${process.pid}.ticket`), JSON.stringify({ pid: process.pid, arrived: nowMs, format: ORDER_FORMAT }));
-  writeFileSync(join(q, 'callboard-test-runs.log'), `${new Date().toISOString()} finished pid=1 took=900s cost=8 baseline=alone\n`);
+  writeFileSync(join(q, `callboard-test-wait-${process.pid}.ticket`), JSON.stringify({ pid: process.pid, arrived: at, format: ORDER_FORMAT }));
+  writeFileSync(join(q, 'callboard-test-runs.log'), `${nowIso()} finished pid=1 took=900s cost=8 baseline=alone\n`);
   const stop = await announce(q, { cwd: author, commit: 'fedcba9876543', named: 1, e2e: true });
   t.after(stop);
 
@@ -284,7 +294,7 @@ test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees al
 test('with both end-to-end places taken, a unit-only waiter behind a full one is shown as next, and the full one as held by the limit', async (t) => {
   const { author, other, put, ticket, view } = world(t);
   const [r1, r2, w1, w2] = [pidOf(), pidOf(), pidOf(), pidOf()];
-  for (const r of [r1, r2]) await put(`callboard-test-run-${r}.lock`, { pid: r, started: Date.now(), e2e: true, e2eRuns: 2, cwd: other, cost: 8 });
+  for (const r of [r1, r2]) await put(`callboard-test-run-${r}.lock`, { pid: r, started: nowMs(), e2e: true, e2eRuns: 2, cwd: other, cost: 8 });
   await ticket(w1, 200_000, { cwd: other });
   await ticket(w2, 100_000, { cwd: author, e2e: false, cost: 0.5, named: 1 });
   const v = view().runs.filter((r) => r.state === 'waiting');
@@ -297,8 +307,8 @@ test('a new run\'s wait follows the end-to-end limit runs record, or the one the
   e2eRunsSetting(t, undefined);
   const { q, other, put, view } = world(t);
   const r1 = pidOf();
-  await put(`callboard-test-run-${r1}.lock`, { pid: r1, started: Date.now() - 300_000, e2e: true, e2eRuns: 1, cwd: other, cost: 8 });
-  writeFileSync(join(q, 'callboard-test-runs.log'), `${new Date().toISOString()} finished pid=1 took=900s cost=8 baseline=alone\n`);
+  await put(`callboard-test-run-${r1}.lock`, { pid: r1, started: nowMs() - 300_000, e2e: true, e2eRuns: 1, cwd: other, cost: 8 });
+  writeFileSync(join(q, 'callboard-test-runs.log'), `${nowIso()} finished pid=1 took=900s cost=8 baseline=alone\n`);
   const wait = view().newWaitMs!;
   assert.ok(wait > 595_000 && wait <= 600_000, `one place, taken for 10 more minutes: ${wait}`);
   process.env['CALLBOARD_TEST_E2E_RUNS'] = '2';
@@ -306,7 +316,7 @@ test('a new run\'s wait follows the end-to-end limit runs record, or the one the
 });
 
 test('tests first moves a waiting run, or a task\'s next run, to the head, and says who moved it; --undo puts it back', async (t) => {
-  const { q, home, author, other, ticket, view, move } = world(t);
+  const { clock, q, home, author, other, ticket, view, move } = world(t);
   const [w1, w2, w3, old] = [pidOf(), pidOf(), pidOf(), pidOf()];
   await ticket(w1, 300_000, { cwd: other });
   await ticket(w2, 200_000, { cwd: other });
@@ -328,6 +338,7 @@ test('tests first moves a waiting run, or a task\'s next run, to the head, and s
   assert.throws(() => move('999999999', 'developer'), /no test run with pid 999999999 is waiting/);
   assert.throws(() => move('nope.1', 'developer'), /no task nope\.1/);
 
+  clock.advance(1000); // later than demo.1's move
   assert.match(move(String(w2), 'developer'), /moved to the head of the test queue/);
   assert.deepEqual(order(), [w2, w3, w1, old, late], 'the run moved later goes first');
   assert.match(move(String(w2), 'developer', { undo: true }), /goes back to its place/);
@@ -390,7 +401,7 @@ test('a run of another Callboard home\'s session is no task of this home: not sh
   // Of a task with the same ID as this home's demo.1, in demo.1's reviewer worktree.
   await ticket(foreign, 200_000, { cwd: reviewer, ...session('demo.1.reviewer', elsewhere) });
   // Its own home asked for its task's next run.
-  const req = taskReq('demo.1', Date.now(), elsewhere);
+  const req = taskReq('demo.1', nowMs(), elsewhere);
   writeFileSync(join(q, `callboard-test-first-${req.key}.json`), JSON.stringify({ at: req.at, by: 'developer', task: 'demo.1', home: elsewhere }));
   const v = view();
   assert.deepEqual(v.runs.map((r) => [r.pid, r.task, r.workspace, r.first?.task ?? null]), [[foreign, null, null, 'demo.1']], 'moved by its own home\'s request, but none of this home\'s tasks');
@@ -485,7 +496,7 @@ test('a reader that cannot write the queue\'s directory, or finds the admission 
   assert.deepEqual([empty.runs, readdirSync(q)], [[], []], 'an empty queue: no admission lock is made');
   const [r1, w1] = [pidOf(), pidOf()];
   writeFileSync(join(q, 'callboard-test-admit.lock'), '');
-  await put(`callboard-test-run-${r1}.lock`, { pid: r1, started: Date.now(), e2e: true, e2eRuns: 2, cwd: author, cost: 8 });
+  await put(`callboard-test-run-${r1}.lock`, { pid: r1, started: nowMs(), e2e: true, e2eRuns: 2, cwd: author, cost: 8 });
   await ticket(w1, 100_000, { cwd: author });
   const listed = [[r1, 'running'], [w1, 'waiting']];
   // Read-only, as a sandbox binds it: the files can be opened to read, never to write.

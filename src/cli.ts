@@ -34,7 +34,8 @@ import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/p
 import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
 import { branchEntries, commonDir } from './followup.ts';
-import { chainForTask, deliveryDefault, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
+import { assignColors, workspaceColors } from './colors.ts';
+import { chainForTask, deliveryDefault, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, shellWord, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { stdinLines } from './stdin.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -242,9 +243,11 @@ Signals (run by agents)
                                         runs; refused when the change needs the full check. The change is measured
                                         against BRANCH, else the task's base as its session has it
                                         (CALLBOARD_CHECK_BASE), else origin's default branch
-  submit --task T --revision REV [--input PATH]... [--note TEXT] [--rebase-of OLD] [--as NAME]
+  submit --task T --revision REV [--input PATH]... [--note TEXT] [--plan] [--rebase-of OLD] [--as NAME]
                                         REV is resolved in the current checkout (HEAD is your worktree's HEAD).
                                         Prints what the commit's change needs and the recorded check that covers it.
+                                        --plan: REV is a plan, not yet implemented; when the reviewer converges on it, its author
+                                        is sent on to implement it, and submits the implementation without --plan
                                         --rebase-of: REV rebases the branch that was at OLD; the reviewer compares the two
   pr --task T --url URL [--as NAME]     the task's pull request is open at URL; Callboard watches it with gh.
                                         A pair task's PR is opened by Callboard once you approve its body
@@ -2709,7 +2712,7 @@ export function main(argv: string[], given: CliIo = {}): void {
 
   // Agent signals go through the spool so a sandboxed agent never opens the database.
   if (cmd === 'submit') {
-    const a = args(rest, { task: { type: 'string' }, revision: { type: 'string' }, input: { type: 'string', multiple: true }, note: { type: 'string' }, 'rebase-of': { type: 'string' }, as: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, revision: { type: 'string' }, input: { type: 'string', multiple: true }, note: { type: 'string' }, plan: { type: 'boolean' }, 'rebase-of': { type: 'string' }, as: { type: 'string' } });
     if (!a.values.task || !a.values.revision) die('submit needs --task and --revision');
     // HEAD, @, HEAD~1, and the like mean what they mean in the sender's
     // checkout, so the revision is resolved here, not where Callboard runs.
@@ -2725,12 +2728,12 @@ export function main(argv: string[], given: CliIo = {}): void {
       die(`cannot count the review rounds before this submission: ${(e as Error).message}; fix that, then submit again`);
     }
     const name = writeSpool('submit', {
-      task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '', rebase_of: rebaseOf,
+      task: a.values.task, revision: a.values.revision, commit: at.commit, git_common_dir: at.commonDir, inputs: a.values.input ?? [], note: a.values.note ?? '', plan: a.values.plan ?? false, rebase_of: rebaseOf,
       thread_rounds: threadRounds,
       participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, as: a.values.as ?? null, cwd: process.cwd(),
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
-    process.stdout.write(`submission of ${shown} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
+    process.stdout.write(`submission of ${shown}${a.values.plan ? ' as a plan' : ''} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
     const nv = needView(process.cwd(), at.commit, defaultBase(process.cwd()));
     process.stdout.write(`${submitCheckLine(at.commit, standingWith(process.cwd(), at.commit, nv), checkCommandAt(process.cwd(), at.commit), nv, a.values.task)}\n`);
     return;
@@ -2966,6 +2969,7 @@ export function main(argv: string[], given: CliIo = {}): void {
                ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
                codex_profile = COALESCE(excluded.codex_profile, codex_profile), fake_profile = COALESCE(excluded.fake_profile, fake_profile)`,
         name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
+      assignColors(db);
       say(`workspace ${name} saved`);
       return;
     }
@@ -3265,6 +3269,13 @@ export function main(argv: string[], given: CliIo = {}): void {
           say(`What the lane binds now: callboard lanes show${scope.layer === 'client' ? ` ${scope.scope}` : ''}`);
           return;
         }
+        if (key === 'workspace.color') {
+          const colors = workspaceColors(db);
+          const mine = colors.get(scope.scope);
+          say(`The console shows workspace ${scope.scope} in ${mine} from its next refresh.`);
+          if ([...colors].some(([w, x]) => w !== scope.scope && x === mine)) say(`Another workspace is ${mine} too: callboard pref set --workspace ${shellWord(scope.scope)} workspace.color <color> tells them apart.`);
+          return;
+        }
         say(key === 'review.max-rounds'
           ? 'Callboard applies it on its next pass to every task it reaches that has no cap of its own (callboard cap).'
           : 'New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
@@ -3298,7 +3309,9 @@ export function main(argv: string[], given: CliIo = {}): void {
         // lanes.env may hold tokens: its values are shown only to the developer, for one workspace.
         const raw = unscoped || (e.key === 'lanes.env' && scope.layer === 'client' && !process.env['CALLBOARD_PARTICIPANT']);
         const [first, ...cont] = (e.value === null ? '-' : raw ? e.value : maskedValue(e.key, e.value)).split('\n');
-        say(`  ${e.key.padEnd(width)}  ${first}${e.from ? `  (${e.from})` : ''}`);
+        // The color picked for a workspace that has none set, once the view is of one workspace.
+        const auto = e.key === 'workspace.color' && e.value === null && chain.client !== undefined ? workspaceColors(db).get(chain.client) : undefined;
+        say(`  ${e.key.padEnd(width)}  ${auto ?? first}${auto ? '  (picked automatically)' : e.from ? `  (${e.from})` : ''}`);
         for (const l of cont) say(`  ${''.padEnd(width)}  ${l}`);
       }
       say('New sessions get these in their briefing. A change reaches a session already running only through its next handoff prompt.');

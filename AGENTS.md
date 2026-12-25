@@ -200,6 +200,12 @@ text. Change it here, not in a harness-specific copy.
   and the keyring reached through `xdg-dbus-proxy` (`keyringStatus`);
   `src/core/lanes.ts` builds the bwrap command, and the shell that starts
   the keyring proxy beside it, and checks the `lanes.*` preferences.
+- `src/colors.ts` holds each workspace's color in the console: one is picked
+  when the workspace is set up and kept with it, and the `workspace.color`
+  preference goes before it; `src/core/colors.ts` holds the palette's names
+  and the pick, which never reads a workspace's name. The page's style sheet
+  gives each color its value (`--ws-<color>`), and `test/console-page.test.ts`
+  checks its contrast in every theme.
 - `src/ideas.ts` keeps the developer's ideas (`callboard idea`): work
   discussed but not yet scheduled, the tasks queued from each, the
   developer's answers to those that need them, and an agent's proposals;
@@ -431,6 +437,13 @@ convention.
 - `callboard submit --task <task> --revision <rev> [--input <path>]... [--note <text>]`:
   the author submits a revision for review with the named inputs and a
   note the reviewer reads with them.
+  Add `--plan` when the revision is a plan and holds no implementation: put
+  the plan in a file on the branch (here, its journal entry), never in your
+  harness's own plan view, and do not wait for the developer to approve it.
+  When the reviewer converges on a plan, Callboard sends its author on to
+  implement it; submit the implementation without `--plan`. The PR body,
+  the `[converged]` item, and the advisor's briefing wait for the
+  implementation to converge.
 - `callboard ask --task <task> --kind pr-body --title "<title>" --file <body> "<question>"`:
   the author asks the developer to approve a PR's title and body. On
   approval Callboard pushes the branch and opens the PR with them, and

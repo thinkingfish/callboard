@@ -22,6 +22,7 @@ import { checkDelegated, holdCausedBy, isYours } from '../src/delegate.ts';
 import { attention, idleTurns } from '../src/view.ts';
 import { awaitSay, promptsOf, say, sayRefusal, sayText, unsignalledStop } from '../src/speakers.ts';
 import { type Procs, backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
+import { claudeWorkLine, newWorkState } from '../src/inharness.ts';
 import { frozenClock, tempDir, type Cleanup } from './helpers.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
@@ -491,6 +492,27 @@ test('a Codex turn its provider ended with an error, which runs no notify, is a 
   assert.equal(more.length, 0);
   assert.match(item!.text, /^codex-author stopped on its turn at .* after Callboard's prompt H8 \(findings\)/);
   assert.match(item!.text, /Its provider ended the turn with an error, so it did not finish what was asked: ".*This content can't be shown/);
+});
+
+test('a session whose turn an API error ended is listed as stopped, not as waiting on a background task it had stopped itself (I302)', (t) => {
+  const w = world(t);
+  // The transcript as the watcher reads it: a background command, stopped two seconds later (Claude Code writes no
+  // notification for that), then the API error that ended the turn.
+  const at = new Date(nowMs()).toISOString();
+  const work = newWorkState();
+  const line = (type: string, content: unknown[], more: object = {}) => claudeWorkLine(work, JSON.stringify({ type, timestamp: at, message: { role: type, content }, ...more }));
+  line('assistant', [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'sleep 240; echo done', run_in_background: true } }]);
+  line('user', [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Command running in background with ID: bk1.' }], { toolUseResult: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bk1' } });
+  assert.deepEqual(Object.keys(work.work), ['bk1'], 'running until it is stopped');
+  line('assistant', [{ type: 'tool_use', id: 'toolu_2', name: 'TaskStop', input: { task_id: 'bk1' } }]);
+  line('user', [{ type: 'tool_result', tool_use_id: 'toolu_2', content: 'ok' }], { toolUseResult: { message: 'Successfully stopped task: bk1 (sleep 240; echo done)', task_id: 'bk1', task_type: 'local_bash', command: 'sleep 240; echo done' } });
+  line('assistant', [{ type: 'text', text: 'API Error: No response from API (waited 3m, then 10m on the retry).' }], { isApiErrorMessage: true });
+  run(w.db, "INSERT INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (1, '/p/s-1.jsonl', 1, 0, ?, ?)", JSON.stringify({ work }), at);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  minutes(w, 5);
+  assert.equal(idleBackground(lazyProcs(w.c), author(w.db)), null, 'it waits on nothing');
+  assert.match(stopped(w)[0]?.text ?? '', /^codex-author stopped on its turn .* after Callboard's briefing/);
 });
 
 test('a Codex subagent\'s turn end is not the session\'s; [stopped] waits while its subagent makes progress, and is listed once it goes quiet', (t) => {

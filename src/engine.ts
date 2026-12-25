@@ -50,7 +50,7 @@ import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, note
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, sendMessageHandoffs, settleMessages } from './message.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
-import { closeMerged, finishLeftCloses } from './close.ts';
+import { closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
@@ -359,8 +359,9 @@ function isPromptEvent(harness: string, event: string): boolean {
 function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, event: string, session: string | null, times: string[]): void {
   const p = q.participant(c.db, launch.participant_id);
   if (!p || !isPromptEvent(p.harness, event)) return;
-  // callboard close types /exit itself, and nothing is delivered to a closed task.
-  if (q.task(c.db, p.task_id)?.closed_at) return;
+  // On a closed task, a prompt after a close typed /exit may be that /exit, and Callboard types nothing more. Before
+  // that, the watcher still has to end the session (finishLeftCloses), and not while someone uses it.
+  if (q.task(c.db, p.task_id)?.closed_at && exitTyped(c.db, p, launch.id)) return;
   // A hold belongs to the session that was typed into, not an older launch of the role.
   if (q.latestLaunch(c.db, p.id)?.id !== launch.id) return;
   // Another thread of the same harness, such as Codex's title generation or a subagent the session spawned.
@@ -491,21 +492,22 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   const thread = bridgeVersion(task.repo) > 0 ? readThread(task.repo, task.branch) : [];
   const atIngest = thread.length;
   const rounds = roundsAtSubmit(task, d, atIngest);
+  const plan = d['plan'] === true;
   const rebaseOf = d['rebase_of'] == null ? null : String(d['rebase_of']);
   if (rebaseOf !== null && (!/^[0-9a-f]{40,64}$/.test(rebaseOf) || gitOut(task.repo, ['cat-file', '-e', `${rebaseOf}^{commit}`]) === null)) {
     throw new Error(`submit for ${task.id}: --rebase-of ${rebaseOf.slice(0, 12)} is not a commit in ${task.repo}`);
   }
   const r = run(
     c.db,
-    'INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, note, rounds_before, by_participant, created_at, warning, rebase_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, note, rounds_before, by_participant, created_at, warning, rebase_of, plan) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     // When the author sent it, not when this pass read it: a receipt compares it with a handoff's send.
-    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, String(d['at'] ?? now()), warning, rebaseOf,
+    task.id, revision, commit, JSON.stringify(resolved), String(d['note'] ?? ''), rounds, by?.id ?? (d['as'] as string) ?? null, String(d['at'] ?? now()), warning, rebaseOf, plan ? 1 : 0,
   );
   // The rounds signed after it, by number: a round abandoned under its claim leaves a gap in the numbers, not in the count.
   const signed = thread.slice(rounds).map((r) => r.n);
   const later = signed.length ? `; submitted before round${signed.length > 1 ? `s ${signed.join(', ')}` : ` ${signed[0]}`}, signed before this pass read it` : '';
   const checked = standingWords(standingWith(task.repo, commit, needView(task.repo, commit, task.base)));
-  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}; ${checked}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
+  logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${plan ? ', as a plan' : ''}${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}; ${checked}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   // A private name in what this revision would publish is raised now; the push it would lead to is held at convergence.
   try {
     checkCommit(c.db, task, commit);
@@ -632,17 +634,18 @@ function ingestDone(c: Ctx, d: Record<string, unknown>): void {
 function ingestNote(c: Ctx, d: Record<string, unknown>): void {
   const task = q.task(c.db, String(d['task'] ?? ''));
   if (!task) throw new Error(`handoff-note names unknown task "${d['task']}"`);
-  refuseClosed(task, 'handoff-note');
   const by = resolveParticipant(c, task, d);
   if (!by || by.task_id !== task.id) throw new Error(`a handoff note for ${task.id} must come from one of that task's sessions`);
-  const text = String(d['text'] ?? '');
-  if (!text.trim()) throw new Error(`handoff-note for ${task.id} is empty`);
-  const size = Buffer.byteLength(text);
-  if (size > P.NOTE_LIMIT) throw new Error(`handoff-note for ${task.id} is ${size} bytes; the limit is ${P.NOTE_LIMIT}`);
   // The note belongs to the session that wrote it, which a relaunch since may have replaced.
   const named = Number(d['launch'] ?? NaN);
   const own = Number.isInteger(named) ? one<LaunchRow>(c.db, 'SELECT * FROM launches WHERE id = ? AND participant_id = ?', named, by.id) : undefined;
   const launch = own ?? q.latestLaunch(c.db, by.id);
+  // The session a park asked for its note may deliver it after the task closed: kept, not refused. One started since was not asked.
+  if (!launch || !one(c.db, 'SELECT 1 FROM handoffs WHERE to_participant = ? AND kind = ? AND launch_id = ?', by.id, PARK_NOTE, launch.id)) refuseClosed(task, 'handoff-note');
+  const text = String(d['text'] ?? '');
+  if (!text.trim()) throw new Error(`handoff-note for ${task.id} is empty`);
+  const size = Buffer.byteLength(text);
+  if (size > P.NOTE_LIMIT) throw new Error(`handoff-note for ${task.id} is ${size} bytes; the limit is ${P.NOTE_LIMIT}`);
   const r = run(c.db, 'INSERT INTO handoff_notes (task_id, participant_id, launch_id, text, at) VALUES (?, ?, ?, ?, ?)', task.id, by.id, launch?.id ?? null, text, String(d['at'] ?? now()));
   logEvent(c.db, 'handoff-note', `N${r.lastId}: ${by.agent_name} wrote a handoff note (${size} bytes)${launch ? ` in L${launch.id}` : ''}`, { task: task.id, participant: by.id });
   c.out(`handoff note N${r.lastId} recorded for ${by.id}`);
@@ -1272,7 +1275,7 @@ export function holdingQuestions(db: DB, taskId: string): { id: number; text: st
 
 /**
  * cap: the reviewer-round cap in effect, and where it came from; null for a solo task, which has no review.
- * converged: the converged round of the latest submission, whatever question is open; null while a review is under way.
+ * converged: the converged round of the latest submission, whatever question is open; null while a review is under way, and once one converged on a plan.
  */
 export interface TaskSnapshot { rounds: Round[]; prediction: Prediction; bridge: number; parts: ParticipantRow[]; submissions: SubmissionRef[]; solo: boolean; cap: RoundCap | null; converged: Round | null }
 
@@ -1354,9 +1357,9 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
     if (r && r.verdict === null && r.role === 'reviewer') r.verdict = o.verdict as 'converged' | 'findings';
   }
   const sub = q.latestSubmission(c.db, task.id);
-  const submissions = all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(c.db,
-    'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id)
-    .map((x) => ({ id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before }));
+  const submissions = all<{ id: number; revision: string; commit_sha: string; rounds_before: number; plan: number }>(c.db,
+    'SELECT id, revision, commit_sha, rounds_before, plan FROM submissions WHERE task_id = ? ORDER BY id', task.id)
+    .map((x) => ({ id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before, plan: x.plan === 1 }));
   // Only a template that carries docs checks or skills can hold a convergence.
   const tpl = templateOfTask(c.db, task);
   const docs = tpl?.docs || tpl?.skills ? docsBlocks(c.db, task, rounds, submissions) : [];
@@ -1366,7 +1369,7 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
     docs,
     author: assigned(parts.find((p) => p.role === 'author'), parts),
     reviewer: assigned(parts.find((p) => p.role === 'reviewer'), parts),
-    submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
+    submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before, plan: sub.plan === 1 } : null,
     submissions,
     openQuestions: holdingQuestions(c.db, task.id),
     cap: cap.cap,
@@ -1410,6 +1413,9 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   if (p.kind === 'findings') {
     return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
   }
+  if (p.kind === 'implement') {
+    return P.implementPrompt(t, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
+  }
   if (p.kind === 'docs-return') {
     const blocks = p.docs ?? [];
     const kind = blocks.some((b) => b.kind === 'behavior-change') ? 'behavior-change' : 'skills';
@@ -1417,18 +1423,22 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
     const note = blocks.map((b) => b.note).filter(Boolean).join('; ') || null;
     return `${P.handoffNonce(id)}\n${docsReturnText({ kind, detail, note }, target.role, { taskId: task.id, branch: task.branch }, target.agent_name)}`;
   }
-  const inputs = p.submission ? (JSON.parse(q.latestSubmission(c.db, task.id)!.inputs_json) as string[]) : [];
+  const latest = q.latestSubmission(c.db, task.id);
+  // The latest submission says what is under review: an answer to findings on a plan is still the plan.
+  const plan = latest?.plan === 1;
+  const inputs = p.submission ? (JSON.parse(latest!.inputs_json) as string[]) : [];
   if (p.kind === 'catch-up') {
     const tip = tipOf(p.round!);
     const at = atCommit(t, task, tip);
-    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null) });
+    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null), plan,
+      submitted: p.submission ? { commit: p.submission.commit, note: latest!.note, inputs } : undefined });
   }
   const rebase = rebaseOf(c, task, p.submission);
   if (p.kind === 'first-review' && p.submission) {
     const sub = one<{ inputs_json: string; note: string }>(c.db, 'SELECT inputs_json, note FROM submissions WHERE id = ?', p.submission.id)!;
     const at = atCommit(t, task, p.submission!.commit);
     return P.firstReviewPrompt(at, pc, {
-      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note, rebase,
+      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note, rebase, plan,
       check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
     });
   }
@@ -1438,7 +1448,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const at = atCommit(t, task, commit);
   return P.reReviewPrompt(at, pc, {
     id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
-    author: p.round?.agent ?? 'the author', inputs, rebase, check: standingWith(task.repo, commit, at.need ?? null),
+    author: p.round?.agent ?? 'the author', inputs, rebase, plan, check: standingWith(task.repo, commit, at.need ?? null),
   });
 }
 
@@ -1480,11 +1490,10 @@ function revive(c: Ctx, task: TaskRow, h: HandoffRow, hold: string | null, commi
   logEvent(c.db, 'handoff-revived', `H${h.id} is pending again: ${h.trigger_key} is current again`, { task: task.id, participant: h.to_participant });
 }
 
-/** The commit a handoff asks its recipient to act on: the submission's, a catch-up's tip, else the round's. */
+/** The commit a handoff asks its recipient to act on: a catch-up's tip, whatever submission goes with it; the submission's; else the round's. */
 function handoffCommit(p: Turn): string | null {
-  if (p.submission) return p.submission.commit;
-  if (!p.round) return null;
-  return p.kind === 'catch-up' ? tipOf(p.round) : p.round.commit;
+  if (p.kind === 'catch-up') return tipOf(p.round!);
+  return p.submission?.commit ?? p.round?.commit ?? null;
 }
 
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
@@ -1930,7 +1939,8 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   const sentAt = now();
   crashPoint('after-send', target.role);
   if (!res.accepted) {
-    run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ? WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
+    // Nothing was typed: no launch has it.
+    run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ?, sending_at = NULL, launch_id = NULL WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
     return false;
   }
   // Whether the prompt arrived is not judged here, from the screen a moment

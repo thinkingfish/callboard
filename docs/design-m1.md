@@ -2129,6 +2129,18 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   the name belongs to the other role.
 - **After convergence.** An author round that follows a converged review
   is held. A new `callboard submit` reopens the review.
+- **Plans** (callboard.189). `callboard submit --plan` marks a revision as
+  a plan (`submissions.plan`). The latest submission made before a reviewer
+  round says what the round reviewed, so an answer to findings on a plan is
+  still the plan. An accepted convergence on a plan is the author's turn
+  (`implement`, trigger `round:<n>:implement`), not the task's convergence:
+  no PR-body request, `[converged]` item, briefing, or push. The
+  implementation is submitted without the flag, and its first review is a
+  `first-review`, with the submission's note. The flag is the only signal:
+  Callboard does not guess from the diff.
+- **A submission during a review.** A catch-up names the submission the
+  author made while the reviewer worked, and its request carries that
+  submission's note and inputs; the commit to review stays the branch's tip.
 
 ## Relays in shadow mode
 
@@ -2734,6 +2746,17 @@ step it records progress before waits longer than that. After that, the
 sessions it did not end are `[close-left]`. `close --all` and `initiative
 archive --close-tasks` close each task the same way.
 
+A session can turn busy after the close checked it, for example when a
+pass types a park's request for a handoff note. The close leaves that
+session running without typing `/exit`, and the watcher finishes the job:
+on each pass, a left session that no close has typed `/exit` into takes it
+once it would take a delivery. `/exit` is typed once (an `exit-typed`
+event). A session that ignores it stays the developer's to end, and the
+watcher never kills one. `[close-left]` leaves out a session the watcher
+will end this way while its turn runs, for at most `park-timeout` after
+the close. After that, or at once when it shows a dialog or someone typed
+into it, the item says what it waits on.
+
 Recording the task as closed only after its sessions ended would also keep
 the alarm away, but the watcher would keep ticking the task while `/exit`
 is typed: it would predict, and with delivery on could type a handoff into
@@ -2742,9 +2765,12 @@ some sessions ended, and nothing stored would say a close had begun.
 
 A closed task stops ticking. It gets no predictions or handoffs; its
 pending handoffs are cancelled; and a `submit`, `ask`, `derive`, or
-`done` for it is rejected as a signal. A prompt a closed task's session reports
-does not set a typed-prompt hold, so `/exit` never looks like
-your typing. `status` and `attention` hide the task. `status --all` shows
+`done` for it is rejected as a signal. A `handoff-note` is kept when a park
+asked that same launch for one, and rejected otherwise. Once a close has typed
+`/exit` into a closed task's session, a prompt the session reports does not
+set a typed-prompt hold, so `/exit` never looks like your typing. Before
+that, a prompt you type holds the session as on an open task, and the
+watcher does not end it until you release it. `status` and `attention` hide the task. `status --all` shows
 its outcome, and `attention` still shows a session the close left
 running. `callboard reopen <task>` makes the task active again and plans
 its ended participants again. `callboard start` then launches fresh
@@ -3028,6 +3054,28 @@ line that `status` or `attention` also prints comes from their code
 (`stage`, `waitingFor`, `sessionLine`, `attention`, `idleTurns`,
 `describePrediction`), so the console cannot disagree with them; a unit
 test checks that it does not.
+
+**Which workspace.** A banner across the top of every view names the
+console's workspace on that workspace's color, and stays while panes
+scroll. The browser tab's title starts with the name (`acme · Callboard`),
+and its icon is the color with the name's first letter. Each dialog has the
+same strip at its top, and a `y/n` question has the name before it. The
+color never stands alone: the name is always there as text, at 4.5:1 or
+more in every theme. The style sheet gives a color the same value in every
+theme, so a workspace looks the same whichever one is on.
+
+Callboard picks each workspace's color when the workspace is set up, and
+keeps it (`clients.color`), so restarts and later workspaces do not change
+it. The pick is the first of blue, orange, green, pink, teal, brown,
+purple, and olive that no other workspace has or shows. Past eight
+workspaces, colors repeat. `callboard pref set --workspace W
+workspace.color <color>` overrides it, and `pref unset` goes back to the
+picked one. The pick follows the order workspaces were added and never
+reads their names, and a workspace's board carries only its own color.
+
+A console started without `--workspace` says "All workspaces" in gray. Its
+dialogs show the workspace of what they act on, and where a view names a
+workspace, the name is on that workspace's color.
 
 **Modes and levels.** Click a tab or use the command on it to open a view
 (`:1 workstreams`, `:2 attention`, `:3 agents`, `:4 repositories`,
@@ -3804,8 +3852,10 @@ session spawned (`subagent: reader_trial, 4m 10s`, `background task: npm
 run check`, `monitor: wait for CI`). It need not show in the process tree,
 so the watcher reads it from the session's own transcript or rollout, the
 files it reads for usage, and from each Codex subagent's rollout under the
-session's profile (src/inharness.ts names the record shapes). A task the
-tree also shows counts once. Work with no progress for longer than the
+session's profile (src/inharness.ts names the record shapes). It ends on
+its notification, or, for work the session stopped itself with `TaskStop`,
+which Claude Code sends no notification for, on that call's result. A task
+the tree also shows counts once. Work with no progress for longer than the
 idle-after setting shows how long it has been quiet ("no progress for
 45m 00s") and no longer holds back `[stopped]`, so a hung subagent does
 not hide a stuck session. Codex runs its notify program at the end of a

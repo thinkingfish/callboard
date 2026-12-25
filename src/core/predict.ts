@@ -17,6 +17,8 @@ export interface SubmissionRef {
   revision: string;
   commit: string;
   roundsBefore: number;
+  /** Submitted as a plan (submit --plan); left out, it is not one. */
+  plan?: boolean;
 }
 
 /** A worker's report (callboard done) that a reopen has not superseded. */
@@ -93,12 +95,16 @@ interface TurnFields {
   trigger: string | null;
   /** For catch-up: the commit the converged round covers (the one it names, else the one handed); its tip is where the catch-up goes. */
   reviewed?: string;
-  /** catch-up: a converged round signed after the branch moved past the commit under review. */
-  kind: 'first-review' | 're-review' | 'findings' | 'catch-up' | 'docs-return' | null;
+  /**
+   * catch-up: a converged round signed after the branch moved past the commit under review.
+   * implement: the review converged on a plan, which the author now implements.
+   */
+  kind: 'first-review' | 're-review' | 'findings' | 'catch-up' | 'docs-return' | 'implement' | null;
   /** docs-return: the failed checks the developer sent back to this role. */
   docs?: DocsBlock[];
   target: Assigned | null;
   round: Round | null;
+  /** The submission under review. For catch-up: the one made during the review, if any, whose note and inputs go with the request. */
   submission: SubmissionRef | null;
   reason: string;
 }
@@ -189,6 +195,28 @@ function acceptedConvergence(rounds: Round[], submissions: SubmissionRef[], r: R
   if (r.role !== 'reviewer' || r.verdict !== 'converged') return false;
   const reviewed = reviewedCommit(rounds, submissions, r);
   return reviewed === null || reviewed === tipOf(r);
+}
+
+/** Whether the round at index i reviewed a plan: the latest submission made before it was one. An author's answer to findings on a plan is still the plan. */
+function reviewedPlan(submissions: SubmissionRef[], i: number): boolean {
+  return submissions.filter((s) => s.roundsBefore <= i).at(-1)?.plan === true;
+}
+
+/**
+ * Whether the next review is the first of its work: no reviewer round yet, or
+ * none since the review converged on the plan that the work implements.
+ */
+function isFirstReview(rounds: Round[], submissions: SubmissionRef[]): boolean {
+  const plan = rounds.findLastIndex((r, i) => reviewedPlan(submissions, i) && acceptedConvergence(rounds, submissions, r));
+  return !rounds.slice(plan + 1).some((r) => r.role === 'reviewer');
+}
+
+/** The submission the author made while the reviewer worked on round `last`: the latest since the reviewer's previous round, unless it is of the commit reviewed. */
+function submittedMeanwhile(rounds: Round[], submissions: SubmissionRef[], last: Round, reviewed: string): SubmissionRef | null {
+  const i = rounds.indexOf(last);
+  const prev = rounds.slice(0, i).findLastIndex((r) => r.role === 'reviewer');
+  const s = submissions.filter((x) => x.roundsBefore > prev && x.roundsBefore <= i).at(-1);
+  return s && s.commit !== reviewed ? s : null;
 }
 
 /** Reviewer rounds since the last accepted convergence: the rounds the cap counts. */
@@ -304,7 +332,7 @@ export function predict(input: PredictInput): Prediction {
     // asks for review of that revision.
     if (!reviewer) return hold('missing-role', last, `revision ${submitted(submission)} is submitted but no reviewer is assigned`);
     if (capped) return capped;
-    const first = !rounds.some((r) => r.role === 'reviewer');
+    const first = isFirstReview(rounds, submissions);
     return {
       next: 'reviewer',
       trigger: `submission:${submission.id}`,
@@ -335,7 +363,7 @@ export function predict(input: PredictInput): Prediction {
           kind: 'catch-up',
           target: reviewer,
           round: last,
-          submission: null,
+          submission: submittedMeanwhile(rounds, submissions, last, handed),
           reviewed: handed,
           reason: `reviewer round ${last.n} converged on ${short(handed)}, but the branch was at ${short(tip)} when it was signed; the newer commits need review`,
         };
@@ -361,6 +389,18 @@ export function predict(input: PredictInput): Prediction {
           reason: `the developer sent back ${back.map((b) => (b.kind === 'behavior-change' ? `the behavior changes in ${short(b.subject)}` : `${b.subject.replace(':', ' ')}, which misses a skill`)).join(' and ')}`,
         } as Turn;
       }
+      if (reviewedPlan(submissions, rounds.length - 1)) {
+        if (!author) return hold('missing-role', last, `reviewer round ${last.n} converged on a plan, but no author is assigned to implement it`);
+        return {
+          next: 'author',
+          trigger: `round:${last.n}:implement`,
+          kind: 'implement',
+          target: author,
+          round: last,
+          submission: null,
+          reason: `reviewer round ${last.n} converged on the plan at ${short(tip)}; the author implements it`,
+        };
+      }
       return { next: 'converged', round: last, reason: `reviewer round ${last.n} has verdict converged` };
     }
     if (capped) return capped;
@@ -383,7 +423,7 @@ export function predict(input: PredictInput): Prediction {
   }
   if (!reviewer) return hold('missing-role', last, `author round ${last.n} needs a reviewer but none is assigned`);
   if (capped) return capped;
-  const first = !rounds.some((r) => r.role === 'reviewer');
+  const first = isFirstReview(rounds, submissions);
   // A submission of a different commit after the author's round is a newer
   // event with its own trigger. The same commit stays with the round.
   if (submission && submissionIsLatest && submission.commit !== last.commit) {

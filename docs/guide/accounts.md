@@ -20,6 +20,14 @@ A profile is the directory a harness uses for its login and settings. Binding a 
 
 4. **If workspaces need filesystem isolation**, enable [lanes](lanes.md) before the first session starts. For grove, run `callboard pref set --workspace grove lanes.enabled on` and check `callboard lanes show grove` for **lane on**, blocked prerequisites and shared paths. Resolve any **BLOCKED** message before starting a session. Check that no bound path includes orchard’s profiles. If grove already has sessions, apply the same restart procedure as in step 3.
 
+## Tell workspaces apart
+
+Callboard gives each workspace a color for its console's banner, dialogs and browser tab. No two workspaces share one until you have more than eight. A workspace keeps its color when you restart the console or add other workspaces.
+
+Run `callboard pref show --workspace orchard` and look for **workspace.color**. To choose another, run `callboard pref set --workspace orchard workspace.color teal`. You can use `blue`, `orange`, `green`, `pink`, `teal`, `brown`, `purple` or `olive`. If another workspace shows that color, the command says so. `callboard pref unset --workspace orchard workspace.color` returns to the automatic color.
+
+## What a binding covers
+
 Workspace profiles separate harness logins. When Callboard publishes a pair’s PR, it uses the GitHub CLI login of the shell running `callboard watch` for every workspace. Check `gh auth status` in that shell. Binding grove to another harness account does not switch the publisher. Git uses the repository’s push credentials.
 
 In each new repository where a task will have a reviewer or editor, [install the review bridge](install.md) as in step 4. Worktrees of the same repository share the bridge.

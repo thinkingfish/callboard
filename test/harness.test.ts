@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { EXIT_CONFIRM_KEY, buildLaunch, confirmStartup, exitConfirmation, extractNonces, isHarnessInternal, judgePrompts, judgeThread, profileSelection, queuedAt, rolloutSource, sessionTempDir, takenAt, unjudgedFrom } from '../src/adapters/harness.ts';
-import { TMUX_COMMAND_MAX, TmuxAdapter } from '../src/adapters/tmux.ts';
+import { TMUX_COMMAND_MAX, TmuxAdapter, stripSgr } from '../src/adapters/tmux.ts';
 import { briefingFileOf } from '../src/core/prompts.ts';
 import { tempDir } from './helpers.ts';
 
@@ -284,6 +284,88 @@ test("agy's screens: its spinner is busy, its command and trust questions are di
   // The same words in a reply, any harness's, above an empty input box, are not a dialog.
   assert.equal(look(`● agy asks "Run this command?" before a command, and "Do you trust the contents of this project?" in a new folder.\n${box}`).idle, true);
   assert.equal(look(`● agy asks "Run this command?" before a command.\n────\n${E}[39m❯ \n────`).idle, true);
+});
+
+const fixture = (name: string) => readFileSync(join(import.meta.dirname, 'fixtures', name), 'utf8');
+const looks = (screen: string) => new TmuxAdapter().screenLooksIdle({ tag: 't', launchId: 1, alive: true, exitStatus: null, screen: stripSgr(screen), rawScreen: screen });
+const permission = fixture('claude-permission.txt');
+/** Real dialogs, captured unless said otherwise. */
+const menus = {
+  'Claude Code 2.1.358, a permission': permission,
+  'Claude Code, its numbered options alone': permission.replace('Do you want to proceed?', '').replace(/esc to cancel/g, ''),
+  'Claude Code 2.1.358, a question': fixture('claude-question.txt'),
+  'Claude Code 2.1.332, its exit confirmation': fixture('claude-exit-confirm.txt'),
+  'Codex 0.179.0, its update menu': fixture('codex-update-menu.txt'),
+  'Codex 0.179.0, a command': fixture('codex-command.txt'),
+  // Recorded in docs/agent-harnesses.md, not captured.
+  'agy, a command': 'echo hi\nRun this command?\n> 1. Yes, run command\n  4. No, cancel',
+  'agy, a menu of another question': 'Pick one\n> 1. First\n  2. Second\n↑/↓ Navigate',
+};
+const DIALOG_SHOWN = { idle: false, why: 'harness shows a dialog or permission prompt' };
+
+test('a numbered list quoted above an idle input box is text, not a dialog', () => {
+  // Captured from Claude Code 2.1.358: a submitted prompt quotes a list.
+  const claude = fixture('claude-quoted-list.txt');
+  assert.match(claude, /^ {2}> 1\. first/m);
+  assert.equal(looks(claude).idle, true, looks(claude).why);
+  // As an earlier Claude Code drew a quote in a reply, and as Codex and agy may.
+  const rule = '─'.repeat(20);
+  const quote = '● The plan:\n\n  >   1. text\n  >   2. more';
+  assert.equal(looks(`${quote}\n\n${rule}\n❯\u00a0\n${rule}`).idle, true);
+  assert.equal(looks(`${quote}\n\n› `).idle, true);
+  assert.equal(looks(`> 1. text\n> 2. more\n\n${rule}\n>\n${rule}`).idle, true);
+  assert.deepEqual(looks(`${quote}\n\n${rule}\n❯ a draft\n${rule}`), { idle: false, why: 'input box holds unsent text' });
+});
+
+test("a dialog's words and menu quoted above an idle input box are text, not a dialog", () => {
+  // Captured from Claude Code 2.1.358, a reply Callboard took for a dialog; its input box is as drawn when the session was next captured.
+  const claude = fixture('claude-quoted-dialog.txt');
+  assert.match(claude, /Esc to cancel/);
+  assert.equal(looks(claude).idle, true, looks(claude).why);
+  // Captured from Codex 0.179.0: a reply with a quoted list, a menu in a code block, and the words of its dialogs.
+  const codex = fixture('codex-quoted-dialog.txt');
+  assert.equal(looks(codex).idle, true, looks(codex).why);
+  // Every dialog's text, above each harness's input box.
+  const rule = '─'.repeat(20);
+  const boxes = { claude: `${rule}\n❯\u00a0\n${rule}`, codex: '› ', agy: `${rule}\n>\n${rule}` };
+  for (const [harness, box] of Object.entries(boxes)) {
+    for (const [name, screen] of Object.entries(menus)) assert.equal(looks(`● It showed:\n${screen}\n${box}`).idle, true, `${name}, above ${harness}'s input box`);
+  }
+});
+
+test("a draft that starts with a number, or quotes a list or a dialog's words, is unsent text, not a dialog", () => {
+  const rule = '─'.repeat(20);
+  const boxes: Record<string, (draft: string) => string> = {
+    claude: (d) => fixture('claude-quoted-list.txt').replace(/^❯\u00a0$/m, `❯\u00a0${d}`),
+    codex: (d) => stripSgr(fixture('codex-quoted-dialog.txt')).replace('› Ask Codex to do anything', `› ${d}`),
+    agy: (d) => `● ok\n${rule}\n> ${d}\n${rule}\n? for shortcuts`,
+  };
+  for (const [harness, box] of Object.entries(boxes)) {
+    // The last three start with a blank line, as Claude Code 2.1.358 and Codex 0.179.0 were seen to draw one.
+    for (const draft of ['1. do this', '2. revise the plan', 'as you said:\n  > 1. text\n  Esc to cancel', '\n  > 1. text\n  Esc to cancel', '\n\n  plain words', '\n  ─────\n  below a drawn line']) {
+      const screen = box(draft);
+      assert.ok(screen.includes(draft), harness);
+      assert.deepEqual(looks(screen), { idle: false, why: 'input box holds unsent text' }, `${harness}: ${draft}`);
+    }
+  }
+});
+
+test("each harness's numbered menu is a dialog, with or without a quoted list above it", () => {
+  const quote = '❯ earlier prompt\n  > 1. text\n  > 2. more\n';
+  for (const [name, screen] of Object.entries(menus)) {
+    assert.deepEqual(looks(screen), DIALOG_SHOWN, name);
+    assert.deepEqual(looks(quote + screen), DIALOG_SHOWN, `${name}, below a quoted list`);
+  }
+});
+
+test("the notes box Codex draws under a question's options is not its input box, whichever option has the cursor", () => {
+  // Captured from Codex 0.179.0: the box is between rules and holds a dim placeholder, as its input box does, but is indented.
+  const notes = fixture('codex-question-notes.txt');
+  assert.match(stripSgr(notes), /^ {2}› Add notes/m);
+  assert.deepEqual(looks(notes), DIALOG_SHOWN);
+  const second = stripSgr(notes).replace('› 1. First', '  1. First').replace('  2. Second', '› 2. Second').replace('› Add notes', '› ');
+  assert.match(second, /^ *› 2\. Second/m);
+  assert.deepEqual(looks(second), DIALOG_SHOWN, 'the cursor on the second option');
 });
 
 test("a task's switches reach the launch: Claude's flag settings turn each skill and plugin off, Codex disables each skill, and none leaves the command as it was", () => {

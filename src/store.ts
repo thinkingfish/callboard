@@ -7,6 +7,8 @@ export interface WorkspaceRow {
   claude_profile: string | null;
   codex_profile: string | null;
   fake_profile: string | null;
+  /** The console's color picked for it (src/colors.ts). */
+  color: string | null;
 }
 
 export interface InitiativeRow {
@@ -243,6 +245,8 @@ export interface SubmissionRow {
   created_at: string;
   warning: string | null;
   rebase_of: string | null;
+  /** 1 when the author submitted it as a plan (submit --plan). */
+  plan: number;
 }
 
 export interface ReportRow {

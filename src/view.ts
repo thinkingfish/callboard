@@ -10,10 +10,10 @@ import {
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { describePrediction, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { composerDraft } from './adapters/tmux.ts';
 import { handoffNonce } from './core/prompts.ts';
-import { closeInProgress, leftoverSessions, mergedCloseWaits } from './close.ts';
+import { closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
@@ -72,6 +72,7 @@ export function stage(rounds: Round[], p: Prediction, solo: boolean): string {
   if (solo) return p.next === 'finished' ? `solo: ${p.report.outcome === 'no-go' ? 'no-go' : 'finished'}, report R${p.report.id} ${ago(p.report.at)}` : 'solo: no review; the worker reports when it is done';
   const reviewerRounds = rounds.filter((r) => r.role === 'reviewer').length;
   if (p.next === 'converged') return `review converged at round ${p.round.n} (commit ${p.round.commit.slice(0, 10)})`;
+  if (p.next === 'author' && p.kind === 'implement') return `plan converged at round ${p.round!.n} (commit ${p.round!.commit.slice(0, 10)}); implementation`;
   if (rounds.length === 0) return p.next === 'reviewer' ? 'submitted; awaiting first review' : 'implementation';
   return `agent review: ${rounds.length} round(s), ${reviewerRounds} by the reviewer`;
 }
@@ -113,11 +114,12 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     if (sent && !sent.acted_at && receiptOverdue(db, sent)) return `H${sent.id} (${sent.kind}) was typed in ${ago(sent.sending_at)}, with no sign yet that it arrived; see callboard attention`;
     if (sent && !sent.acted_at) return `working on H${sent.id} (${sent.kind}${sent.read_at ? ', round read' : ''})`;
     if (p.kind === 'docs-return') return 'fixing what you sent back';
+    if (p.kind === 'implement') return 'implementing the reviewed plan';
     return part.role === 'author' ? 'working on the next revision' : 'its turn to review';
   }
   const other = task ? labelOf(db, task, part.role === 'reviewer' ? 'author' : 'reviewer') : part.role === 'reviewer' ? 'author' : 'reviewer';
   return part.role === 'reviewer'
-    ? (p.next === 'author' && !p.trigger ? `waiting for the ${other} to submit` : `waiting for the ${other}'s reply`)
+    ? (p.next === 'author' && (!p.trigger || p.kind === 'implement') ? `waiting for the ${other} to submit` : `waiting for the ${other}'s reply`)
     : `waiting for the ${other}`;
 }
 
@@ -908,18 +910,25 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   }
   // A closed task is hidden, except for a session its close left running, in any initiative.
   const leftover = leftoverSessions(c);
-  for (const { task: t, p: part, launch: l, exited } of leftover) {
+  for (const x of leftover) {
+    if (endsByItself(c.db, x)) continue; // The watcher ends it once its turn is over.
+    const { task: t, p: part, launch: l, exited, pending } = x;
     const ini = q.initiative(c.db, t.initiative_id)!;
     if (client && ini.client !== client) continue;
-    const why = one<{ detail: string }>(c.db, "SELECT detail FROM events WHERE participant_id = ? AND kind = 'session-left' ORDER BY id DESC LIMIT 1", part.id)?.detail ?? 'not ended by callboard close';
+    const left = () => one<{ detail: string }>(c.db, "SELECT detail FROM events WHERE participant_id = ? AND kind = 'session-left' ORDER BY id DESC LIMIT 1", part.id)?.detail ?? 'not ended by callboard close';
+    // One the watcher still ends: what it waits on now, not what the close met.
+    const ready = pending ? deliverable(c, part, { settle: false }) : null;
+    const info = ready?.ok ? c.adapter.inspect(l.adapter_ref) : null;
+    const why = !ready ? left() : ready.ok ? (info ? c.adapter.screenLooksIdle(info).why : left()) : ready.why;
     // The watcher finishes the close once none of the task's sessions runs (finishLeftCloses).
     const running = leftover.filter((x) => x.task.id === t.id && !x.exited).map((x) => sessionName(c.db, x.p));
+    const ends = !pending ? '' : typedHold(c.db, part) ? ' Callboard ends it once you release it.' : ' Callboard ends it once it is idle.';
     items.push({
       key: `close-left:${part.id}:L${l.id}`, kind: 'close-left', initiative: ini.name, task: t.id, at: t.closed_at, participant: part.id,
       text: exited
         ? `${t.id} is closed; ${sessionName(c.db, part)} has since exited. Callboard finishes the close ${running.length ? `once ${running.join(' and ')} exits too` : 'on its next pass'}: it removes the tmux session, and the worktree when that loses nothing.`
-        : `${t.id} is closed, but ${sessionName(c.db, part)} is still running (${why}).`,
-      action: exited ? `nothing; or finish the close now: callboard close ${t.id}` : `exit it in ${c.adapter.attachCommand(l.adapter_ref)}; Callboard then finishes the close. Or: callboard close ${t.id} --force`,
+        : `${t.id} is closed, but ${sessionName(c.db, part)} is still running (${why}).${ends}`,
+      action: exited ? `nothing; or finish the close now: callboard close ${t.id}` : pending && typedHold(c.db, part) ? `when you are done there: ${releaseCommand(c.db, part)}` : `exit it in ${c.adapter.attachCommand(l.adapter_ref)}; Callboard then finishes the close. Or: callboard close ${t.id} --force`,
     });
   }
   // A task being parked, or parked: nothing of its sessions is left to clean up, and nothing starts before the resume.
