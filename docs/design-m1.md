@@ -2730,8 +2730,13 @@ for the task, in three steps.
 A participant recorded with `callboard assign` is never touched. The close
 names it as yours to close, and its worktree is left alone.
 
-Ordinary close records the outcome before ending sessions. Callboard
-records the start of shutdown, progress as each session starts to close,
+`callboard close` records the outcome before ending sessions. When the
+watcher closes a task whose PR merged, it records the outcome only after
+each live session it manages has taken `/exit`. If one is unready or a
+send fails, the task stays open for another pass
+(`callboard@9a268e0:src/close.ts:193`, `src/close.ts:677`).
+
+Callboard records the start of shutdown, progress as each session starts to close,
 and the finish even on failure. Ordinary status hides closed tasks.
 Use `callboard status <task>` or `callboard status --all` to see whether
 close is still ending sessions.
@@ -2741,11 +2746,14 @@ recorded progress. The same rules apply to `close --all` and
 `initiative archive --close-tasks`.
 
 A session can start writing a park note after the initial readiness check.
-An ordinary close can then complete with a live session still waiting for
+`callboard close` can then finish with a live session still waiting for
 `/exit`. When close says “the watcher ends it once idle”, wait. Each pass
 checks each pending session for delivery readiness. A failed send leaves
-the session eligible for retry. In the log, `close-waits` means the watcher
-will retry readiness on a later pass. `exit-typed` confirms a successful
+the session eligible for retry. In the log, `session-left` with “not ended”
+means close left the session without sending `/exit`. Later passes add
+no shutdown entry while it stays busy. `close-waits` means a pass tried
+to end it but the final readiness check or send failed. A later pass
+will retry. `exit-typed` confirms a successful
 send. The harness may still be running (`callboard@9a268e0:src/close.ts:231`,
 `src/close.ts:402`, `src/close.ts:694`).
 
@@ -2753,29 +2761,33 @@ Read the reason in `[close-left]` to decide what to do.
 
 - **Pending send.** Through `park-timeout` (default 10 minutes from close),
   attention omits a live pending session recorded as working or idle with
-  no typed-prompt hold. A visible dialog alone need not change that state.
+  no typed-prompt hold. When the watcher recognizes a dialog, it records
+  `permission` and the item appears on that pass (`src/engine.ts:1144`).
+  A busy screen can mask a dialog (`src/adapters/tmux.ts:396`).
   The timeout limits silence only. The watcher keeps checking readiness.
   A qualifying prompt report can still put that launch on hold. When
   done, use the release command the item gives.
 - **Sent and still running after shutdown grace.** Attach and exit when
   safe. The watcher never resends or kills the session. Later prompt
   reports cannot create a typed-prompt hold on that closed launch.
-- **Exited pane.** Wait for cleanup. The watcher checks that remaining
-  sessions are gone or exited before removing panes and eligible worktrees.
-  An unreadable session or a reused name cannot confirm exit.
+- **Exited pane.** Wait for cleanup. The watcher removes panes and
+  eligible worktrees once no remaining session of the task is live or
+  unreadable. A name now used by another launch does not delay the others.
+  Callboard leaves the new session and the old participant’s worktree
+  alone (`src/close.ts:247`, `src/close.ts:363`).
 
-A valid late `handoff-note` survives close without a `[signal-rejected]`
-item if the park asked that launch for a note. A replacement launch
-cannot use the earlier request. A request tmux refused to type does
-not qualify (`callboard@9a268e0:src/engine.ts:634`). For holds and
+If a park asked a launch for a note, Callboard keeps a valid late note
+from that launch even after close and logs it as `handoff-note`. A
+replacement launch cannot answer the earlier request. A request tmux
+refused to type does not qualify either. In both cases Callboard rejects
+the late note and lists it as `[signal-rejected]`
+(`callboard@9a268e0:src/engine.ts:634`). For holds and
 attention see `src/engine.ts:359`, `src/close.ts:911` and `src/view.ts:913`
 at the same revision.
 
-Recording the task as closed only after its sessions ended would also keep
-the alarm away, but the watcher would keep ticking the task while `/exit`
-is typed: it would predict, and with delivery on could type a handoff into
-a session that is exiting. A crash midway would leave an open task with
-some sessions ended, and nothing stored would say a close had begun.
+Recording the outcome first keeps the watcher from sending a handoff
+while a manual close types `/exit`. If the command crashes midway, the
+task stays closed and its progress record survives.
 
 A closed task stops ticking. It gets no predictions or handoffs; its
 pending handoffs are cancelled; and a `submit`, `ask`, `derive`, or
@@ -4248,11 +4260,13 @@ cleanup. Linux excludes zombies from the group check. The combined wait
 budget is about 25 seconds. It sets no deadline for the runner to exit.
 
 The runner sweeps its directory, releases any admission and removes its
-listing. Killing the runner outright skips these steps. A later run can
+listing. Killing the runner outright releases its queue lock but skips
+the sweep. SIGKILL to the runner alone never reaches the tests, which
+run in their own process group and can continue. A later run can
 sweep an orphaned directory once the owner's lock is free. For legacy
 directories it checks both PID disappearance and inactivity
 (`callboard@9a268e0:test/run.ts:151`, `test/run.ts:389`,
-`test/admission.ts:728`).
+`test/run.ts:129`, `test/admission.ts:457`, `test/admission.ts:728`).
 
 **Test admission (decided with Yao).** Until 2026-11-29 a run took one of
 `CALLBOARD_TEST_SLOTS` machine-wide slots, default 1. That ended the

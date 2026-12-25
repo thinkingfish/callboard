@@ -281,7 +281,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </div>
   <figure>
     <div class="diagram">
-      <svg viewBox="0 0 960 402" style="min-width: 840px" role="img" aria-label="Holds take priority. The author submits for review. Findings return to the author for a reply round or new submission. On convergence behind the signing tip, the reviewer first reviews up to that tip, including any intervening implementation. At the tip, the latest submission before the verdict decides the turn. With --plan the author implements and submits without --plan for first review. Only implementation convergence leads to [converged], a briefing if enabled and the PR body.">
+      <svg viewBox="0 0 960 402" style="min-width: 840px" role="img" aria-label="Holds take priority. The author submits for review. The signing tip is the branch tip when the reviewer signs. Findings return to the author for a reply round or new submission. On convergence behind the signing tip, the reviewer first reviews up to that tip, including any intervening implementation. At the tip, the latest submission before the verdict decides the turn. With --plan the author implements and submits without --plan for first review. Only implementation convergence leads to [converged], a briefing if enabled and the PR body.">
         <defs>
           <marker id="t-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
           <marker id="t-arrow-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-hold"/></marker>
@@ -299,8 +299,8 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
           <text class="tb" x="480" y="96">Reviewer's turn</text>
           <text class="tm" x="480" y="115">first review or re-review</text>
           <path class="edge-accent" d="M435 68 V20 H525 V66" marker-end="url(#t-arrow-a)"/>
-          <text class="ta" x="690" y="24">Converged behind tip → review to signing tip</text>
-          <text class="tm" x="690" y="43">Include any implementation submitted meanwhile</text>
+          <text class="ta" x="735" y="24">Converged behind the branch tip → catch-up review</text>
+          <text class="tm" x="735" y="43">Include any implementation submitted meanwhile</text>
 
           <rect class="box" x="16" y="228" width="210" height="66" rx="16"/>
           <text class="tb" x="121" y="256">Author answers findings</text>
@@ -334,7 +334,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
         </g>
       </svg>
     </div>
-    <figcaption>Holds come first. After any catch-up, the latest submission before the verdict decides the next turn. The author answers findings in an author round. Once a plan converges, the author implements it and submits without <code>--plan</code> for first review. Only implementation convergence triggers <code>[converged]</code>, a briefing if enabled and the PR-body request.</figcaption>
+    <figcaption>Holds come first. Once convergence covers the branch tip at signing, the latest submission before that verdict decides the next turn. An author round answering findings leaves the submission type unchanged, so a revised plan is still a plan. Once a plan converges, the author implements it and submits without <code>--plan</code> for first review. Only implementation convergence triggers <code>[converged]</code>, a briefing if enabled and the PR-body request.</figcaption>
   </figure>
   <div class="col">
     <h3>What releases each hold</h3>
@@ -352,8 +352,8 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       </table>
     </div>
     <h3>Which commit a verdict covers</h3>
-    <p>When the round records a separate branch tip, Callboard compares the reviewer’s explicit <code>--commit</code> with that tip at signing. Otherwise the round’s commit gives the signing tip. Callboard infers the earliest commit the reviewer could have received since the previous review, considering its outstanding catch-up tip, author replies to an unaccepted review and submissions. With no candidate it falls back to the preceding round’s tip, if any.</p>
-    <p>If the reviewed commit differs from the signing tip, the reviewer gets the diff up to that tip. Catch-up counts toward the round cap. If the latest submission since the previous review (or since the start for a first review) names a different commit from the one reviewed, its note and inputs travel with the request. An implementation submitted during plan review can therefore converge directly on catch-up, without a turn asking the author to implement it again. See <code>callboard@9a268e0:src/core/predict.ts:166</code> and <code>src/engine.ts:1428</code>.</p>
+    <p>The signing tip is the branch’s tip when the reviewer signs. When the round records a separate tip, Callboard uses the reviewer’s explicit <code>--commit</code> as the commit reviewed. Otherwise the round records only the signing tip. In that case Callboard assumes the reviewer saw the earliest commit it could have received since its previous review. Candidates include an outstanding catch-up tip, an author round answering that review and any submission. With no candidate it uses the preceding round’s tip, if any.</p>
+    <p>If the reviewed commit differs from the signing tip, the reviewer gets the diff up to that tip, even if the author never submitted the newer commits. Catch-up counts toward the round cap. If the latest submission since the previous review (or since the start for a first review) names a different commit from the one reviewed, its note and inputs travel with the request. An implementation submitted during plan review can therefore converge directly on catch-up, without a turn asking the author to implement it again. See <code>callboard@9a268e0:src/core/predict.ts:166</code> and <code>src/engine.ts:1428</code>.</p>
     <p>A submission of a new commit after an author round gets its own handoff for that commit. A submission of the same commit completes the handoff already waiting for it, so the reviewer gets one prompt, not two.</p>
   </div>
 </section>
@@ -472,8 +472,8 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       <li><b>Worktrees it created</b> under <code>.callboard-worktrees/</code>, removed with <code>git worktree remove</code> only when clean and the checked-out commit is pushed or merged into the task's base. Anything else is kept, with the reason. The branch is never deleted.</li>
       <li><b>Never</b> a session recorded with <code>callboard assign</code>, or its worktree. The close names it as yours to close.</li>
     </ul>
-    <p>Ordinary status hides closed tasks. Use <code>callboard status &lt;task&gt;</code> for one or <code>callboard status --all</code> to find it. Attention can still show <code>[close-left]</code>. Through <code>park-timeout</code> (default 10 minutes from close), it omits live sessions awaiting a send while recorded as working or idle without a typed-prompt hold. A dialog alone needn’t change the record. Readiness checks continue after the timeout.</p>
-    <p>Read the reason in <code>[close-left]</code>. Before a successful send, a reported prompt of yours can hold the session. Use the displayed release command when done. After the send, later reports cannot create that hold on the closed launch. If still running after grace, attach and exit when safe. The watcher won’t resend. An exited pane awaits cleanup until the watcher can confirm the remaining sessions are gone or exited. Unreadable sessions and reused names can prevent confirmation. See <code>callboard@9a268e0:src/view.ts:913</code>.</p>
+    <p>Ordinary status hides closed tasks. Use <code>callboard status &lt;task&gt;</code> for one or <code>callboard status --all</code> to find it. Attention can still show <code>[close-left]</code>. Through <code>park-timeout</code> (default 10 minutes from close), it omits live sessions awaiting a send while recorded as working or idle without a typed-prompt hold. When the watcher recognizes a dialog, it records <code>permission</code> and the item appears on that pass. Readiness checks continue after the timeout.</p>
+    <p>Read the reason in <code>[close-left]</code>. Before a successful send, a reported prompt of yours can hold the session. Use the displayed release command when done. After the send, later reports cannot create that hold on the closed launch. If still running after grace, attach and exit when safe. The watcher won’t resend. An exited pane awaits cleanup until no remaining session of the task is running or unreadable. If another launch now uses a session’s name, Callboard leaves that session and the old participant’s worktree alone and cleans up the others. See <code>callboard@9a268e0:src/view.ts:913</code>.</p>
     <p><code>callboard reopen &lt;task&gt;</code> makes it active again, and <code>callboard start</code> launches fresh sessions. <code>callboard initiative archive &lt;id&gt;</code> refuses while tasks are open, unless <code>--close-tasks</code> closes each first.</p>
     <h3>Judging predictions, until 2026-11-30</h3>
     <p>M1 earned trust in its predictions by having you judge each one right or wrong, with <code>callboard shadow review</code> and the console's shadow view, before delivery was turned on. With delivery on for your initiatives that review had served its purpose, and it was removed on 2026-11-30. Callboard still records every prediction, since it delivers from them, and keeps the marks already made. Relaying stays: <code>callboard relay show &lt;task&gt;</code> prints the prompt to paste, and <code>callboard relay done &lt;task&gt; &lt;trigger&gt;</code> clears the <code>[relay]</code> item (formerly <code>shadow prompt</code> and <code>shadow relayed</code>, which still work).</p>
