@@ -2688,8 +2688,9 @@ for the task, in three steps.
    2.1.332 and Codex 0.172.0 both exit on it. It then waits up to
    `close-grace` seconds (default 15; `callboard config set close-grace
    <s>`) for either a `SessionEnd` hook event or the tmux pane reporting
-   it is dead (`remain-on-exit` keeps the pane), and then kills the tmux
-   session. While a background shell or agent runs, Claude Code asks
+   it is dead (`remain-on-exit` keeps the pane). Once Callboard sees
+   either signal, it removes the tmux session.
+   While a background shell or agent runs, Claude Code asks
    before it exits ("Background work is running … The following will stop
    when you exit:", then `1. Exit and stop tasks`, an optional `2. Move
    to background and exit`, and `Stay`). The close answers that dialog
@@ -2788,10 +2789,11 @@ If a park asked a launch for a note, Callboard keeps a valid late note
 from that launch even after close and logs it as `handoff-note`. A
 replacement launch cannot answer the earlier request. A request tmux
 refused to type does not qualify either. In both cases Callboard rejects
-the late note. The rejection appears as `[signal-rejected]` in
-`callboard attention` and leaves no entry in the task log
+the late note. The rejection leaves no entry in the task log. To see
+`[signal-rejected]`, run `callboard attention` without `--workspace`.
+A view limited to one workspace omits rejected notes
 (`callboard@9a268e0:src/engine.ts:634`, `src/engine.ts:199`,
-`src/view.ts:982`). For holds and
+`src/view.ts:976–982`). For holds and
 attention see `src/engine.ts:359`, `src/close.ts:911` and `src/view.ts:913`
 at the same revision.
 
@@ -2876,7 +2878,8 @@ the same rules as any other, and the watcher sends it even with delivery
 off, since parking is the developer's explicit step, as close is. Once
 every note is in, or at `park-timeout` (default 600 s; `callboard config
 set park-timeout <s>`) without the rest, the watcher ends the sessions as
-close does (`/exit`, then a kill past `close-grace`) and records the task
+`close --force` does. It sends `/exit` when the session can accept it
+and kills a session that outlasts `close-grace`. It records the task as
 parked, with the reason, who parked it, and which notes came in. Ending a
 session, here as in close and `launch abandon`, also stops the background
 commands it left running, which a harness that exits can leave behind
