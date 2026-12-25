@@ -1,13 +1,14 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-24
-updated: 2026-12-24
-prs: []
+updated: 2026-12-25
+prs: [172]
+beta_skills: [architecture-diagram, pr-guide]
 ---
 
 # Follow a plan through implementation review
 
-Task `callboard.196` on `plan-first-review` uses the single-PR lifecycle.
+PR #172 merges the guide changes for `callboard.196` from `plan-first-review`.
 
 ## Goal and evidence
 
@@ -45,9 +46,33 @@ The watcher’s validation delay affects when operators see a submission,
 but authors can correct an omitted flag even after a verdict
 (`callboard@045e1ae:src/core/predict.ts:316–345`).
 
+## Result and verification
+
+The guide now follows both review paths through implementation convergence
+and shows delegates where to find the briefing when they hold the
+`[converged]` item. The change affects documentation only.
+
+Editorial review converged in round 17 on `62c4e82`. At that commit,
+`npm run check:quick` passed typechecking, all 88 unit files and all 36
+CLI files, including both paths in `test/cli-plan.test.ts`. I also checked
+the guide’s prerequisites, local links and pinned source references.
+
+## Skill Feedback
+
+### architecture-diagram (beta)
+
+- **Confirmation** — Tracing each arrow against the turn rules showed
+  where the loops rejoin review. Only the plan path needs a new submission.
+
+### pr-guide (beta)
+
+- **Confirmation** — Opening with the operator’s wait for a briefing made
+  it clear why the PR body needed to identify who acts after plan review.
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the operator steps and role instructions.
-- `architecture-diagram` for the review flow in Figure 1.
+- `architecture-diagram` (beta) for the review flow in Figure 1.
 - `review-exchange` for the response to the editor.
 - `engineering-journal` for this entry.
+- `pr-guide` (beta) for the PR body.
