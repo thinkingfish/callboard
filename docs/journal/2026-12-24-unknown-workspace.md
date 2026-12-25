@@ -1,7 +1,7 @@
 ---
 status: shipped
 opened: 2026-12-24
-updated: 2026-12-24
+updated: 2026-12-25
 prs: [166]
 beta_skills: [pr-guide]
 ---
@@ -62,6 +62,9 @@ tests).
   23m 26s, with 88 unit, 35 CLI, and 41 end-to-end files.
 - The review converged on that commit in round 1 with no findings. It reused
   the recorded check, and did not exercise `schedule show` itself.
+- PR #170 documented the old behavior in `docs/guide/delegation.md` while this
+  PR was open. After a merge of `main`, that paragraph says that an unknown
+  name is refused.
 
 ## Deferred or Reopen Items
 

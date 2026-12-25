@@ -63,7 +63,7 @@ Workspace bindings, changes to Callboard settings with `pref set`, answers, verd
 
 `status`, `attention`, `delegated`, `agents`, `usage`, `idea list`, `schedule list` and `gc` reject unsupported flags, extra words and empty filter values with exit code 2. If `W` is empty, both `callboard status --workspace "$W"` and `callboard status --workspace=` are rejected. Set the intended value (for example, `W=orchard`) before retrying. Dropping the filter can widen the result.
 
-**A misspelled workspace can look empty.** In a developer terminal, if you pass an unknown workspace name, `status` without a task ID, `attention`, `delegated` and `idea list` exit 0 with no matching items. The other four views exit with code 2. If a result looks unexpectedly empty, compare the spelling with `callboard workspace list`.
+**An unknown workspace name is refused.** In a developer terminal, `status`, `attention`, `delegated`, `agents`, `usage`, `idea list`, `schedule list`, `gc` and `derive list` exit with code 2 and say that there is no such workspace, as in `no workspace orchrad`. Compare the spelling with `callboard workspace list`, then run the command again. A workspace that exists but has nothing to show still reads as empty.
 
 | Rejected arguments after `callboard` | What to run |
 | --- | --- |
