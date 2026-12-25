@@ -2699,16 +2699,13 @@ for the task, in three steps.
    its option directly, while Claude Code focuses `Stay` instead when
    the dialog shows an error. Any other screen is left alone. Codex
    0.172.0 asks nothing on `/exit` with a background terminal running.
-   A session that does not exit in time is killed only with
-   `--force`. Otherwise it is left running and listed in `attention` as
-   `[close-left]` once the close finishes, until the session ends. Both
-   the output and the `[close-left]` item quote the last lines of its
-   screen, so the developer can see what it waits on. The watcher can finish cleanup after the remaining sessions exit. You can also run
-   `close` again: on a closed
-   task it skips the outcome and ends what is still running. Each
-   participant's result, the exit path and the seconds it took, is a
-   `session-ended` or `session-left` event, and its launch is marked
-   `ended`.
+   If the session outlasts the grace period, only `--force` kills it.
+   Otherwise the output and the subsequent `[close-left]` item quote
+   the last lines of its screen. You can also run `close` again on a
+   closed task to address remaining sessions without changing the outcome.
+   The log records the exit path in `session-ended` or the reason the
+   session remains in `session-left`. Only an ended session lets Callboard
+   mark its launch ended.
 3. **Remove worktrees that lose nothing.** For each participant whose
    session ended, Callboard runs `git worktree remove` (never `rm -rf`),
    only when all of these hold:
@@ -2733,29 +2730,46 @@ for the task, in three steps.
 A participant recorded with `callboard assign` is never touched. The close
 names it as yours to close, and its worktree is left alone.
 
-`[close-left]` means a close finished and left a session running, never
-that a close is still ending one. A close records the task as closed first,
-so the watcher stops ticking it at once, and ending sessions takes seconds
-after that. So each close also records when it starts ending sessions, when
-it begins each session (its progress), and when it finishes or fails. While
-a close has started and not finished, `attention` lists nothing left over
-for the task, and `status --all` says its sessions are being ended. A close
-whose process died leaves a start with no finish; it counts as in progress
-only until `close-grace` plus 30 seconds after its last progress, since no
-step it records progress before waits longer than that. After that, the
-sessions it did not end are `[close-left]`. `close --all` and `initiative
-archive --close-tasks` close each task the same way.
+Ordinary close records the outcome before ending sessions. Callboard
+records the start of shutdown, progress as each session starts to close,
+and the finish even on failure. Ordinary status hides closed tasks.
+Use `callboard status <task>` or `callboard status --all` to see whether
+close is still ending sessions.
+During that work, Callboard suppresses `[close-left]`. If close crashes,
+that protection expires `close-grace` plus 30 seconds after its last
+recorded progress. The same rules apply to `close --all` and
+`initiative archive --close-tasks`.
 
-A session can turn busy after the close checked it, for example when a
-pass types a park's request for a handoff note. The close leaves that
-session running without typing `/exit`, and the watcher finishes the job:
-on each pass, a left session that no close has typed `/exit` into takes it
-once it would take a delivery. `/exit` is typed once (an `exit-typed`
-event). A session that ignores it stays the developer's to end, and the
-watcher never kills one. `[close-left]` leaves out a session the watcher
-will end this way while its turn runs, for at most `park-timeout` after
-the close. After that, or at once when it shows a dialog or someone typed
-into it, the item says what it waits on.
+A session can start writing a park note after the initial readiness check.
+An ordinary close can then complete with a live session still waiting for
+`/exit`. When close says “the watcher ends it once idle”, wait. Each pass
+checks each pending session for delivery readiness. A failed send leaves
+the session eligible for retry. In the log, `close-waits` means the watcher
+will retry readiness on a later pass. `exit-typed` confirms a successful
+send. The harness may still be running (`callboard@9a268e0:src/close.ts:231`,
+`src/close.ts:402`, `src/close.ts:694`).
+
+Read the reason in `[close-left]` to decide what to do.
+
+- **Pending send.** Through `park-timeout` (default 10 minutes from close),
+  attention omits a live pending session recorded as working or idle with
+  no typed-prompt hold. A visible dialog alone need not change that state.
+  The timeout limits silence only. The watcher keeps checking readiness.
+  A qualifying prompt report can still put that launch on hold. When
+  done, use the release command the item gives.
+- **Sent and still running after shutdown grace.** Attach and exit when
+  safe. The watcher never resends or kills the session. Later prompt
+  reports cannot create a typed-prompt hold on that closed launch.
+- **Exited pane.** Wait for cleanup. The watcher checks that remaining
+  sessions are gone or exited before removing panes and eligible worktrees.
+  An unreadable session or a reused name cannot confirm exit.
+
+A valid late `handoff-note` survives close without a `[signal-rejected]`
+item if the park asked that launch for a note. A replacement launch
+cannot use the earlier request. A request tmux refused to type does
+not qualify (`callboard@9a268e0:src/engine.ts:634`). For holds and
+attention see `src/engine.ts:359`, `src/close.ts:911` and `src/view.ts:913`
+at the same revision.
 
 Recording the task as closed only after its sessions ended would also keep
 the alarm away, but the watcher would keep ticking the task while `/exit`
@@ -2765,14 +2779,9 @@ some sessions ended, and nothing stored would say a close had begun.
 
 A closed task stops ticking. It gets no predictions or handoffs; its
 pending handoffs are cancelled; and a `submit`, `ask`, `derive`, or
-`done` for it is rejected as a signal. A `handoff-note` is kept when a park
-asked that same launch for one, and rejected otherwise. Once a close has typed
-`/exit` into a closed task's session, a prompt the session reports does not
-set a typed-prompt hold, so `/exit` never looks like your typing. Before
-that, a prompt you type holds the session as on an open task, and the
-watcher does not end it until you release it. `status` and `attention` hide the task. `status --all` shows
-its outcome, and `attention` still shows a session the close left
-running. `callboard reopen <task>` makes the task active again and plans
+`done` for it is rejected as a signal.
+
+`callboard reopen <task>` makes the task active again and plans
 its ended participants again. `callboard start` then launches fresh
 sessions and recreates a removed worktree. `start` and `retry` refuse a
 closed task.
@@ -3067,8 +3076,11 @@ theme, so a workspace looks the same whichever one is on.
 Callboard picks each workspace's color when the workspace is set up, and
 keeps it (`clients.color`), so restarts and later workspaces do not change
 it. The pick is the first of blue, orange, green, pink, teal, brown,
-purple, and olive that no other workspace has or shows. Past eight
-workspaces, colors repeat. `callboard pref set --workspace W
+purple, and olive that no workspace stores as its automatic color or
+currently displays. If none is free, Callboard picks the color the fewest
+workspaces display, breaking ties in palette order. An override can make
+even two workspaces match (`callboard@9a268e0:src/core/colors.ts:23`).
+`callboard pref set --workspace W
 workspace.color <color>` overrides it, and `pref unset` goes back to the
 picked one. The pick follows the order workspaces were added and never
 reads their names, and a workspace's board carries only its own color.
@@ -4224,14 +4236,23 @@ puts the run's files in a new `cb-run-*` directory under
 `CALLBOARD_TEST_TMP` (or the system temp directory), runs the suite, then
 `test/leftovers.check.ts`, which fails if any `cb-e2e-*` or `cb-test-*`
 directory, or any tmux session or server of a home the run made, is
-left, and finally removes the run's directory. The test processes run in a process
-group of their own; a SIGINT or SIGTERM to the runner, from a terminal or
-to its pid alone, is passed to that group, the runner waits for it to
-exit (SIGKILL after 15 s), and only then sweeps the directory and frees
-its place. A runner killed outright frees its place with it, and the next
-run removes its directory. Runs overlap, so a run's directory counts as
-left only when no process has the runner's pid (`ESRCH`): a runner in a
-sandbox may be refused a signal to a live runner outside it (`EPERM`).
+left, and finally removes the run's directory.
+
+On SIGINT or SIGTERM the runner forwards the signal to the active test
+process group and ignores repeats. It waits up to 15 seconds for the
+group leader. Only if the leader exits in time does the runner allow
+the remaining members up to 5 more seconds. If the leader times out or
+the group persists, the runner sends SIGKILL to the group and waits up
+to 5 more seconds. It warns if processes still run and proceeds with
+cleanup. Linux excludes zombies from the group check. The combined wait
+budget is about 25 seconds. It sets no deadline for the runner to exit.
+
+The runner sweeps its directory, releases any admission and removes its
+listing. Killing the runner outright skips these steps. A later run can
+sweep an orphaned directory once the owner's lock is free. For legacy
+directories it checks both PID disappearance and inactivity
+(`callboard@9a268e0:test/run.ts:151`, `test/run.ts:389`,
+`test/admission.ts:728`).
 
 **Test admission (decided with Yao).** Until 2026-11-29 a run took one of
 `CALLBOARD_TEST_SLOTS` machine-wide slots, default 1. That ended the

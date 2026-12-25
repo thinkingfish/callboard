@@ -277,65 +277,64 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
 <section id="turns">
   <div class="col">
     <h2>Whose turn it is</h2>
-    <p><code>predict()</code> is a pure function. It takes the thread's rounds, the role assignment, the latest submission, and the open questions, and returns one of four answers: the author, the reviewer, converged, or waiting on you. Holds are checked before any turn is handed out. A task that has not started gets neither a turn nor a hold: it is queued or planned (see <a href="#sessions">Sessions and tasks</a>). A solo task (below) has its own three answers: the worker, finished, or waiting on you.</p>
+    <p>For a pair, <code>predict()</code> reads the rounds, role assignments, submission history and open questions. A hold takes priority over either participant’s turn. A converged verdict can mean another review, a turn for the author to implement a plan, or convergence of the task. A task that has not started gets neither a turn nor a hold: it is queued or planned (see <a href="#sessions">Sessions and tasks</a>). A solo task (below) has its own three answers: the worker, finished, or waiting on you.</p>
   </div>
   <figure>
     <div class="diagram">
-      <svg viewBox="0 0 960 384" role="img" aria-label="The author works until callboard submit makes it the reviewer's turn. A findings verdict gives the turn to the author, whose round or new submission returns it to the reviewer. A converged verdict ends the exchange, unless the branch moved during the review, which asks for a catch-up review. Any hold sends the task to waiting on you.">
+      <svg viewBox="0 0 960 402" style="min-width: 840px" role="img" aria-label="Holds take priority. The author submits for review. Findings return to the author for a reply round or new submission. On convergence behind the signing tip, the reviewer first reviews up to that tip, including any intervening implementation. At the tip, the latest submission before the verdict decides the turn. With --plan the author implements and submits without --plan for first review. Only implementation convergence leads to [converged], a briefing if enabled and the PR body.">
         <defs>
           <marker id="t-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
           <marker id="t-arrow-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-hold"/></marker>
           <marker id="t-arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-accent"/></marker>
         </defs>
 
-        <rect class="box" x="20" y="60" width="190" height="64" rx="32"/>
-        <text class="tb" x="115" y="88" text-anchor="middle">Author working</text>
-        <text class="tm" x="115" y="107" text-anchor="middle">no submission yet</text>
+        <g text-anchor="middle">
+          <rect class="box" x="16" y="68" width="184" height="64" rx="16"/>
+          <text class="tb" x="108" y="96">Author starts</text>
+          <text class="tm" x="108" y="115">plan or implementation</text>
+          <path class="edge" d="M200 100 H358" marker-end="url(#t-arrow)"/>
+          <text class="mono" x="279" y="90">callboard submit</text>
 
-        <rect class="box" x="330" y="60" width="190" height="64" rx="32"/>
-        <text class="tb" x="425" y="88" text-anchor="middle">Reviewer's turn</text>
-        <text class="tm" x="425" y="107" text-anchor="middle">first review or re-review</text>
+          <rect class="box" x="360" y="68" width="240" height="64" rx="16"/>
+          <text class="tb" x="480" y="96">Reviewer's turn</text>
+          <text class="tm" x="480" y="115">first review or re-review</text>
+          <path class="edge-accent" d="M435 68 V20 H525 V66" marker-end="url(#t-arrow-a)"/>
+          <text class="ta" x="690" y="24">Converged behind tip → review to signing tip</text>
+          <text class="tm" x="690" y="43">Include any implementation submitted meanwhile</text>
 
-        <rect class="box-accent" x="740" y="60" width="190" height="64" rx="32"/>
-        <text class="tb" x="835" y="88" text-anchor="middle">Converged</text>
-        <text class="tm" x="835" y="107" text-anchor="middle">Callboard stops</text>
+          <rect class="box" x="16" y="228" width="210" height="66" rx="16"/>
+          <text class="tb" x="121" y="256">Author answers findings</text>
+          <text class="tm" x="121" y="276">reply on the same review</text>
+          <path class="edge" d="M390 132 V162 H80 V226" marker-end="url(#t-arrow)"/>
+          <text class="t" x="123" y="154">Findings</text>
+          <path class="edge" d="M180 228 V204 H422 V134" marker-end="url(#t-arrow)"/>
+          <text class="t" x="300" y="195">Author round or new submission</text>
 
-        <rect class="box" x="330" y="250" width="190" height="64" rx="32"/>
-        <text class="tb" x="425" y="278" text-anchor="middle">Author's turn</text>
-        <text class="tm" x="425" y="297" text-anchor="middle">answer every finding</text>
+          <path class="edge" d="M510 132 V226" marker-end="url(#t-arrow)"/>
+          <text class="t" x="578" y="178">Converged at tip</text>
+          <rect class="box" x="360" y="228" width="240" height="66" rx="8"/>
+          <text class="tb" x="480" y="256">Latest submission</text>
+          <text class="tm" x="480" y="276">before the reviewer signed</text>
+          <path class="edge" d="M600 261 H835 V134" marker-end="url(#t-arrow)"/>
+          <text class="mono" x="718" y="250">--plan</text>
+          <rect class="box" x="726" y="68" width="218" height="64" rx="16"/>
+          <text class="tb" x="835" y="96">Author implements</text>
+          <text class="tm" x="835" y="115">submit without --plan</text>
+          <path class="edge" d="M726 100 H602" marker-end="url(#t-arrow)"/>
+          <text class="t" x="663" y="90">First review</text>
 
-        <rect class="box-hold" x="660" y="190" width="280" height="180" rx="6"/>
-        <text class="tb" x="678" y="216">Waiting on you</text>
-        <text class="tl" x="678" y="240">open question (callboard ask)</text>
-        <text class="tl" x="678" y="261">reviewer round without a verdict</text>
-        <text class="tl" x="678" y="282">round signed by the wrong agent</text>
-        <text class="tl" x="678" y="303">10 reviewer rounds, no convergence</text>
-        <text class="tl" x="678" y="324">started task missing a role</text>
-        <text class="tl" x="678" y="345">author round after convergence</text>
-
-        <line class="edge" x1="210" y1="92" x2="328" y2="92" marker-end="url(#t-arrow)"/>
-        <text class="mono" x="269" y="82" text-anchor="middle">callboard submit</text>
-
-        <line class="edge" x1="520" y1="92" x2="738" y2="92" marker-end="url(#t-arrow)"/>
-        <text class="tl" x="629" y="82" text-anchor="middle">verdict converged</text>
-
-        <line class="edge" x1="395" y1="124" x2="395" y2="248" marker-end="url(#t-arrow)"/>
-        <text class="tl" x="385" y="182" text-anchor="end">verdict findings</text>
-
-        <line class="edge" x1="455" y1="250" x2="455" y2="126" marker-end="url(#t-arrow)"/>
-        <text class="tl" x="465" y="182">author round,</text>
-        <text class="tl" x="465" y="198">or a new submit</text>
-
-        <path class="edge-accent" d="M395,60 C395,12 455,12 455,58" marker-end="url(#t-arrow-a)"/>
-        <text class="ta" x="468" y="24">catch-up: converged on a commit</text>
-        <text class="ta" x="468" y="41">the branch had already moved past</text>
-
-        <line class="edge-hold" x1="520" y1="282" x2="658" y2="282" marker-end="url(#t-arrow-h)"/>
-        <text class="th" x="589" y="272" text-anchor="middle">any hold</text>
-        <line class="edge-hold" x1="510" y1="116" x2="658" y2="210" marker-end="url(#t-arrow-h)"/>
+          <path class="edge-accent" d="M480 294 V332" marker-end="url(#t-arrow-a)"/>
+          <text class="ta" x="586" y="317">Implementation</text>
+          <rect class="box-accent" x="285" y="334" width="390" height="60" rx="16"/>
+          <text class="tb" x="480" y="360">[converged]</text>
+          <text class="t" x="480" y="380">Briefing if enabled, then PR body</text>
+          <rect class="box-hold" x="16" y="334" width="240" height="60" rx="8"/>
+          <text class="th" x="136" y="359">Any hold takes priority</text>
+          <text class="t" x="136" y="379">Waiting on you</text>
+        </g>
       </svg>
     </div>
-    <figcaption>Holds are checked first on every pass, so an open question stops a task whatever turn it is on. After convergence, only a new <code>callboard submit</code> reopens review.</figcaption>
+    <figcaption>Holds come first. After any catch-up, the latest submission before the verdict decides the next turn. The author answers findings in an author round. Once a plan converges, the author implements it and submits without <code>--plan</code> for first review. Only implementation convergence triggers <code>[converged]</code>, a briefing if enabled and the PR-body request.</figcaption>
   </figure>
   <div class="col">
     <h3>What releases each hold</h3>
@@ -353,7 +352,8 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       </table>
     </div>
     <h3>Which commit a verdict covers</h3>
-    <p>With <code>--branch</code>, the bridge records the branch tip when a round is signed, not the commit the reviewer checked out. If the author commits or submits during a review, a converged round can name a commit nobody reviewed. Callboard takes the earliest commit that could have been handed to the reviewer since its own previous round: that round's tip if it asked for a catch-up, each author round after it, and each submission. The reviewer saw at least that much. When the recorded commit differs, the round does not count as convergence, and the reviewer gets a catch-up prompt for <code>git diff &lt;handed&gt; &lt;tip&gt;</code>. Catch-up rounds count toward the round cap.</p>
+    <p>When the round records a separate branch tip, Callboard compares the reviewer’s explicit <code>--commit</code> with that tip at signing. Otherwise the round’s commit gives the signing tip. Callboard infers the earliest commit the reviewer could have received since the previous review, considering its outstanding catch-up tip, author replies to an unaccepted review and submissions. With no candidate it falls back to the preceding round’s tip, if any.</p>
+    <p>If the reviewed commit differs from the signing tip, the reviewer gets the diff up to that tip. Catch-up counts toward the round cap. If the latest submission since the previous review (or since the start for a first review) names a different commit from the one reviewed, its note and inputs travel with the request. An implementation submitted during plan review can therefore converge directly on catch-up, without a turn asking the author to implement it again. See <code>callboard@9a268e0:src/core/predict.ts:166</code> and <code>src/engine.ts:1428</code>.</p>
     <p>A submission of a new commit after an author round gets its own handoff for that commit. A submission of the same commit completes the handoff already waiting for it, so the reviewer gets one prompt, not two.</p>
   </div>
 </section>
@@ -468,11 +468,13 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <h3>Closing a task</h3>
     <p><code>callboard close &lt;task&gt;</code> is the step that ends a converged or finished task. <code>--abandon --reason "&lt;text&gt;"</code> does the same for one that is neither. Callboard records the outcome (converged, finished, no-go, or abandoned), the reason, and the time, acknowledges the convergence or report, and then shuts down what it started:</p>
     <ul>
-      <li><b>Sessions it launched.</b> Each one must pass the delivery checks above, or the whole close is refused and names the session. Callboard then pastes <code>/exit</code>, waits up to <code>close-grace</code> seconds (default 15) for a <code>SessionEnd</code> hook or a dead pane, and kills the tmux session. <code>--force</code> kills a session that fails the checks or does not exit in time. Without it, such a session is left running and listed as <code>[close-left]</code> in attention.</li>
+      <li><b>Sessions it launched.</b> A failed initial delivery check blocks ordinary close and names the session. If a session becomes busy afterward, perhaps writing a park note, close can finish without sending <code>/exit</code>. When close says “the watcher ends it once idle”, wait. The watcher checks each pending session and retries an unsent command when delivery is safe. After a successful send, Callboard waits up to <code>close-grace</code> seconds (default 15) for a <code>SessionEnd</code> hook or dead pane before removing the tmux session. Only <code>--force</code> kills a live session that fails readiness or fails to exit in time.</li>
       <li><b>Worktrees it created</b> under <code>.callboard-worktrees/</code>, removed with <code>git worktree remove</code> only when clean and the checked-out commit is pushed or merged into the task's base. Anything else is kept, with the reason. The branch is never deleted.</li>
       <li><b>Never</b> a session recorded with <code>callboard assign</code>, or its worktree. The close names it as yours to close.</li>
     </ul>
-    <p>A closed task stops ticking and is hidden from <code>status</code> (except <code>status --all</code>) and <code>attention</code>. <code>callboard reopen &lt;task&gt;</code> makes it active again, and <code>callboard start</code> launches fresh sessions. <code>callboard initiative archive &lt;id&gt;</code> refuses while tasks are open, unless <code>--close-tasks</code> closes each first.</p>
+    <p>Ordinary status hides closed tasks. Use <code>callboard status &lt;task&gt;</code> for one or <code>callboard status --all</code> to find it. Attention can still show <code>[close-left]</code>. Through <code>park-timeout</code> (default 10 minutes from close), it omits live sessions awaiting a send while recorded as working or idle without a typed-prompt hold. A dialog alone needn’t change the record. Readiness checks continue after the timeout.</p>
+    <p>Read the reason in <code>[close-left]</code>. Before a successful send, a reported prompt of yours can hold the session. Use the displayed release command when done. After the send, later reports cannot create that hold on the closed launch. If still running after grace, attach and exit when safe. The watcher won’t resend. An exited pane awaits cleanup until the watcher can confirm the remaining sessions are gone or exited. Unreadable sessions and reused names can prevent confirmation. See <code>callboard@9a268e0:src/view.ts:913</code>.</p>
+    <p><code>callboard reopen &lt;task&gt;</code> makes it active again, and <code>callboard start</code> launches fresh sessions. <code>callboard initiative archive &lt;id&gt;</code> refuses while tasks are open, unless <code>--close-tasks</code> closes each first.</p>
     <h3>Judging predictions, until 2026-11-30</h3>
     <p>M1 earned trust in its predictions by having you judge each one right or wrong, with <code>callboard shadow review</code> and the console's shadow view, before delivery was turned on. With delivery on for your initiatives that review had served its purpose, and it was removed on 2026-11-30. Callboard still records every prediction, since it delivers from them, and keeps the marks already made. Relaying stays: <code>callboard relay show &lt;task&gt;</code> prints the prompt to paste, and <code>callboard relay done &lt;task&gt; &lt;trigger&gt;</code> clears the <code>[relay]</code> item (formerly <code>shadow prompt</code> and <code>shadow relayed</code>, which still work).</p>
   </div>

@@ -40,7 +40,13 @@ text. Change it here, not in a harness-specific copy.
   `$XDG_RUNTIME_DIR/callboard-test-runs.log`). `callboard tests` lists the
   runs in progress and waiting, with each one's task and why it waits, and
   `callboard tests first <task>|<pid>` moves one to the head of the queue.
-  It runs unit and CLI files
+  When interrupting `npm test` or `npm run check:quick`, press Ctrl-C once.
+  During shutdown the runner ignores further SIGINT and SIGTERM while it
+  waits for tests to stop. It then sweeps its directory, releases any
+  admission and removes its listing (quick checks appear outside the queue).
+  Killing the runner outright skips cleanup and can leave a directory for
+  a later sweep.
+  The runner executes unit and CLI files
   together, eight at once (`CALLBOARD_TEST_UNIT_CONCURRENCY`), the
   longest first by the times they took when they last passed (a file
   with no time first; a run that passes `node --test` options of its own
