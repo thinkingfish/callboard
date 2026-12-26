@@ -2752,8 +2752,10 @@ A session can start writing a park note after the initial readiness check.
 checks each pending session for delivery readiness. A failed send leaves
 the session eligible for retry.
 
-`callboard log` is the developer’s command. An agent in a lane asks the
-developer to read the task log. Look for these entries.
+`callboard log` is the developer’s command. An agent working on a task
+asks the developer to read the task log, in a lane or outside one
+(`callboard@9a268e0:src/cli.ts:1160`, `src/cli.ts:1452`, `src/cli.ts:1628`).
+Look for these entries.
 
 - `session-left` with “not ended” means close left the session without
   sending `/exit`. Later passes add no shutdown entry while it stays busy.
@@ -2785,9 +2787,12 @@ Read the reason in `[close-left]` to decide what to do.
   Callboard leaves the new session and the old participant’s worktree
   alone (`src/close.ts:247`, `src/close.ts:363`).
 
-After close, Callboard keeps a valid late note only if a park asked
-that same launch for one. It logs the note as `handoff-note`. Callboard
-rejects notes from any launch that no park asked. A replacement launch
+After close, Callboard keeps a late note only if a park asked that
+same launch for one. The note must contain at least one non-whitespace
+character and fit within 64 KiB of UTF-8 text, including whitespace
+(`callboard@9a268e0:src/core/prompts.ts:849`). Callboard logs a kept
+note as `handoff-note`. It rejects notes from any launch that no park asked.
+A replacement launch
 cannot answer the earlier request, and a request tmux refused to type
 does not count. The rejection leaves no entry in the task log. To see
 `[signal-rejected]`, run `callboard attention` without `--workspace`.

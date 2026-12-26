@@ -41,8 +41,11 @@ text. Change it here, not in a harness-specific copy.
   runs in progress and waiting, with each one's task and why it waits, and
   `callboard tests first <task>|<pid>` moves one to the head of the queue.
   To stop `npm test` or `npm run check:quick`, press Ctrl-C once. Without
-  a terminal, find the runner PID in `callboard tests`. Confirm the run
-  is yours first (`docs/guide/waiting.md`, step 5), then run `kill <pid>` once.
+  a terminal, find the runner PID with `callboard tests` outside a lane.
+  In a lane that command is unavailable. For a run you started there,
+  use `pgrep -af 'test/run.ts'` in the same session to find the Node
+  runner. For any other run in a lane, ask the developer. Confirm the run
+  is yours (`docs/guide/waiting.md`, step 5) before issuing `kill <pid>` once.
   Allow about 25 seconds for the tests to stop, then time for cleanup.
   During shutdown the runner ignores further SIGINT and SIGTERM while it
   waits for tests to stop. It then sweeps its directory, releases any
