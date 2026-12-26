@@ -2792,15 +2792,19 @@ same launch for one. The note must contain at least one non-whitespace
 character and fit within 64 KiB of UTF-8 text, including whitespace
 (`callboard@9a268e0:src/core/prompts.ts:849`). Callboard logs a kept
 note as `handoff-note`. It rejects notes from any launch that no park asked.
-A replacement launch
-cannot answer the earlier request, and a request tmux refused to type
-does not count. The rejection leaves no entry in the task log. To see
-`[signal-rejected]`, run `callboard attention` without `--workspace`.
-A view limited to one workspace omits rejected notes
-(`callboard@9a268e0:src/engine.ts:634`, `src/engine.ts:199`,
-`src/view.ts:976–982`). For holds and
-attention see `src/engine.ts:359`, `src/close.ts:911` and `src/view.ts:913`
-at the same revision.
+A replacement launch cannot answer the earlier request, and a request
+tmux refused to type does not count. The rejection leaves no entry in
+the task log (`callboard@9a268e0:src/engine.ts:634`, `src/engine.ts:199`).
+
+To check for a rejected note, the developer runs `callboard attention`
+without `--workspace` in their own shell and looks for `[signal-rejected]`.
+A view limited to one workspace omits rejected notes. Outside a lane,
+Callboard limits an agent’s view to its own workspace even without the
+flag. Inside a lane, Callboard refuses the command. In either case,
+the agent asks the developer to check (`callboard@9a268e0:src/cli.ts:1321`,
+`src/cli.ts:1452`, `src/cli.ts:1498`, `src/view.ts:976–982`).
+For holds and attention see `src/engine.ts:359`, `src/close.ts:911`
+and `src/view.ts:913` at the same revision.
 
 Recording the outcome first keeps the watcher from sending a handoff
 while a manual close types `/exit`. If the command crashes midway, the
