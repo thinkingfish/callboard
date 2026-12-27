@@ -8,11 +8,12 @@ import { basename, dirname, join } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
 import { readSpool } from './spool.ts';
-import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
-import { deliverable, isSolo, taskSnapshot, typedHold, type Ctx } from './engine.ts';
+import { type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
+import { closesWithNoPr } from './core/document.ts';
+import { deliverable, isSolo, noPrStale, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
-import { ackedAt, endingAck, endingOf, endingText } from './view.ts';
+import { ackedAt, answerCommand, blockedByQuestion, endingAck, endingBehindQuestion, endingOf, endingText, questionRef } from './view.ts';
 import { composerDraft } from './adapters/tmux.ts';
 import { EXIT_CONFIRM_KEY, exitConfirmation, pathSlug } from './adapters/harness.ts';
 import { diskUsage } from './resources.ts';
@@ -20,6 +21,8 @@ import { fmt } from './gate.ts';
 import { removeTracked } from './docs.ts';
 import { briefingFile } from './paths.ts';
 import { isScratchPath } from './lanes.ts';
+import { branchHasCommits } from './followup.ts';
+import { releaseCommand } from './delegate.ts';
 import { ADVISOR_LIFECYCLE, briefingsOnClose } from './advisor.ts';
 import { WRITER_LIFECYCLE } from './writer.ts';
 import { parkState, parkTimeout } from './park.ts';
@@ -95,19 +98,19 @@ export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
     return [`${task.id} holds a workspace's writer, which is never closed; to end its session: callboard writer restart, and to stop it: callboard pref set --workspace <workspace> writer off`];
   }
   if (!task.closed_at) {
-    let p: Prediction | null = null;
+    let snap: TaskSnapshot | null = null;
     try {
-      p = taskSnapshot(c, task).prediction;
+      snap = taskSnapshot(c, task);
     } catch (e) {
       // Without a readable thread, only an abandon can close the task.
       if (!o.abandon) out.push(`${task.id}: cannot read its thread (${(e as Error).message.split('\n')[0]}); to close it anyway: callboard close ${task.id} --abandon --reason "<text>"`);
     }
-    const end = p ? endingOf(c.db, p) : null;
+    const end = snap ? endingOf(c.db, snap.prediction) : null;
     if (o.abandon) {
       if (!o.reason?.trim()) out.push(`${task.id}: --abandon needs --reason "<text>"`);
       if (end) out.push(`${task.id} ${endingText(end)}; close it without --abandon`);
-    } else if (p && !end) {
-      out.push(`${task.id} has not ${isSolo(c.db, task.id) ? 'finished' : 'converged'}; to close it anyway: callboard close ${task.id} --abandon --reason "<text>"`);
+    } else if (snap && !end) {
+      out.push(`${blockedByQuestion(c.db, task.id, snap) ?? `${task.id} has not ${isSolo(c.db, task.id) ? 'finished' : 'converged'}`}; to close it anyway: callboard close ${task.id} --abandon --reason "<text>"`);
     }
   }
   if (o.force) return out;
@@ -134,10 +137,17 @@ function notReadyToExit(c: Ctx, task: TaskRow, settle = true): { l: Launched; wh
   return out;
 }
 
-/** One thing the watcher's close of a merged task waits on, and the command that ends the wait, when one does. */
+/** One thing a close the watcher makes waits on, and the command that ends the wait, when one does. */
 export interface CloseWait {
   what: string;
   command: string | null;
+  /** An open question, which refuses the developer's own close too. */
+  question?: true;
+}
+
+/** The open questions that stand between a task and its ending, as waits on the developer's answers. */
+function questionWaits(db: DB, questions: QuestionRow[]): CloseWait[] {
+  return questions.map((x) => ({ what: `your answer to ${questionRef(db, x)}`, command: answerCommand(x), question: true }));
 }
 
 /**
@@ -155,13 +165,15 @@ export function mergedCloseWaits(c: Ctx, task: TaskRow): CloseWait[] | { off: st
   if (one(c.db, 'SELECT 1 FROM schedule_runs WHERE task_id = ?', task.id)) return null;
   if (!ini.delivery) return { off: `Delivery is off in ${ini.id}, so Callboard leaves its close to you` };
   const waits: CloseWait[] = [];
-  let p: Prediction;
+  let snap: TaskSnapshot;
   try {
-    p = taskSnapshot(c, task).prediction;
+    snap = taskSnapshot(c, task);
   } catch (e) {
     return [{ what: `a thread Callboard can read (${(e as Error).message.split('\n')[0]})`, command: null }];
   }
-  const end = endingOf(c.db, p);
+  const held = endingBehindQuestion(c.db, task.id, snap);
+  if (held) waits.push(...questionWaits(c.db, held.questions));
+  const end = held?.end ?? endingOf(c.db, snap.prediction);
   if (!end) {
     waits.push({ what: isSolo(c.db, task.id) ? 'its worker to signal done' : 'its review to converge', command: null });
   } else if (!endingAck(c.db, task.id, end)) {
@@ -202,6 +214,62 @@ export function closeMerged(c: Ctx): void {
       continue;
     }
     c.out(`${task.id}: closed; PR #${pr.number} merged${res.leftRunning.length ? `; ${res.leftRunning.length} session(s) left running` : ''}`);
+  }
+}
+
+/** The close reason of a task closed by "close it", the answer to Callboard's decision on a branch with no commits. */
+export const answeredCloseReason = (t: TaskRow): string => `no PR: ${t.branch} has no commits beyond ${t.base}`;
+
+/**
+ * An open task the developer answered "close it" about, which could not be
+ * closed then, or null. `waits`: what the close waits on; `ready`: its live
+ * sessions that wait for nothing by the checks that do not sleep; `soon`:
+ * nothing is needed from the developer yet, since only sessions finishing
+ * their turn hold it, for no longer than a park gives them. `overtaken`: why
+ * the answer closes nothing for now, because the author has gone on: it
+ * submitted again (`review`), and what that review comes to is put to the
+ * developer, or it committed and has not submitted. A reopen since the answer, a later
+ * convergence, commits, or a PR ends it.
+ */
+export function answeredClose(c: Ctx, task: TaskRow, given?: TaskSnapshot): { qn: QuestionRow } & ({ overtaken: string; review: boolean } | { waits: CloseWait[]; ready: ParticipantRow[]; soon: boolean }) | null {
+  if (task.closed_at || q.initiative(c.db, task.initiative_id)?.lifecycle !== 'active') return null;
+  const qn = one<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'no-pr' ORDER BY id DESC LIMIT 1", task.id);
+  if (qn?.status !== 'answered' || qn.answered_via !== 'callboard' || !closesWithNoPr(qn.answer ?? '')) return null;
+  if (one(c.db, "SELECT 1 FROM events WHERE task_id = ? AND kind = 'reopen' AND at >= ?", task.id, qn.answered_at!)) return null;
+  const snap = given ?? taskSnapshot(c, task);
+  const stale = noPrStale(c.db, task, qn, snap.converged);
+  if (stale) return snap.converged || q.pr(c.db, task.id) ? null : { qn, overtaken: stale, review: true };
+  // The converged commit is empty, but the branch may have moved since: closing would drop work nobody has seen.
+  if (branchHasCommits(task.repo, task.base, task.branch)) return { qn, overtaken: `${task.branch} has commits beyond ${task.base} now, not submitted for review`, review: false };
+  const questions = questionWaits(c.db, endingBehindQuestion(c.db, task.id, snap)?.questions ?? []);
+  const busy = notReadyToExit(c, task, false);
+  const waits = [...questions, ...busy.map(({ l, why }) => ({
+    what: `${l.p.agent_name} to be ready for /exit: ${why}`, command: typedHold(c.db, l.p) ? releaseCommand(c.db, l.p) : null,
+  }))];
+  const ready = launchedParticipants(c.db, task).filter((l) => l.p.status !== 'ended' && !busy.some((b) => b.l.p.id === l.p.id) && sessionState(c, l.launch) === 'live').map((l) => l.p);
+  return { qn, waits, ready, soon: !questions.length && busy.every(({ l }) => finishing(c.db, l.p, qn.answered_at!)) && nowMs() - Date.parse(qn.answered_at!) <= parkTimeout(c.db) * 1000 };
+}
+
+/**
+ * Closes each task the developer answered "close it" about once nothing
+ * blocks it. The answer is their explicit step, as callboard close is, so it
+ * goes with delivery off too. Run by the watcher.
+ */
+export function closeAnswered(c: Ctx): void {
+  const tasks = all<TaskRow>(c.db,
+    `SELECT t.* FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL AND i.lifecycle = 'active'
+       AND EXISTS (SELECT 1 FROM questions x WHERE x.task_id = t.id AND x.kind = 'no-pr' AND x.status = 'answered') ORDER BY t.id`);
+  for (const task of tasks) {
+    if (closeInProgress(c.db, task)) continue; // The answer's own close, or another.
+    try {
+      const a = answeredClose(c, task);
+      if (!a || 'overtaken' in a || a.waits.length) continue;
+      const res = closeTask(c, task, { reason: answeredCloseReason(task), waitReady: true });
+      c.out(res.refused.length ? `${task.id}: the close you asked for in Q${a.qn.id} waits: ${res.refused.join('; ')}` : `${task.id}: closed, as you answered Q${a.qn.id}`);
+    } catch (e) {
+      // The other tasks still close.
+      c.out(`${task.id}: the close asked for in its answered question failed: ${(e as Error).message.split('\n')[0]}`);
+    }
   }
 }
 
@@ -617,6 +685,13 @@ export interface CloseResult {
   leftRunning: string[];
 }
 
+/** Marks a task's close as under way, before closeTask starts; the function returned ends that, unless a close has started since. */
+export function beginClose(db: DB, taskId: string): () => void {
+  const started = now();
+  run(db, 'UPDATE tasks SET close_started_at = ?, close_progress_at = ?, close_finished_at = NULL WHERE id = ?', started, started, taskId);
+  return () => void run(db, 'UPDATE tasks SET close_finished_at = ? WHERE id = ? AND close_started_at = ?', now(), taskId, started);
+}
+
 /** Records the close (first time only), ends launched sessions, and removes worktrees that lose nothing. */
 export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
   const refused = closeRefusals(c, task, o);
@@ -624,8 +699,7 @@ export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
   pausePoint('close-checked');
   const lines: string[] = [];
   // Until it finishes, the sessions this close is ending are not left over.
-  const started = now();
-  run(c.db, 'UPDATE tasks SET close_started_at = ?, close_progress_at = ?, close_finished_at = NULL WHERE id = ?', started, started, task.id);
+  const finished = beginClose(c.db, task.id);
   let failure: Error | null = null;
   try {
     return shutDown(c, task, o, lines);
@@ -633,8 +707,7 @@ export function closeTask(c: Ctx, task: TaskRow, o: CloseOpts): CloseResult {
     failure = e as Error;
     throw e;
   } finally {
-    // Only this close's own start: another close of the task may have begun since.
-    run(c.db, 'UPDATE tasks SET close_finished_at = ? WHERE id = ? AND close_started_at = ?', now(), task.id, started);
+    finished();
     if (failure) logEvent(c.db, 'close-failed', `the close stopped before it finished: ${failure.message.split('\n')[0]}`, { task: task.id });
   }
 }
@@ -852,13 +925,15 @@ export function closePreview(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
 /**
  * Makes a closed task active again. Sessions start fresh with callboard
  * start. A solo task's report is superseded, so its worker works again until
- * it signals done anew.
+ * it signals done anew. A park the close cut short, or left, ends here: the
+ * fresh sessions are not the ones it was to end.
  */
 export function reopenTask(db: DB, task: TaskRow): string[] {
   if (!task.closed_at) throw new Error(`${task.id} is not closed`);
   const planned: string[] = [];
   tx(db, () => {
     run(db, 'UPDATE tasks SET closed_at = NULL, outcome = NULL, close_reason = NULL WHERE id = ?', task.id);
+    if (parkState({ ...task, closed_at: null })) run(db, 'UPDATE tasks SET resumed_at = ? WHERE id = ?', now(), task.id);
     run(db, 'UPDATE reports SET superseded_at = ? WHERE task_id = ? AND superseded_at IS NULL', now(), task.id);
     for (const p of all<ParticipantRow>(db, "SELECT * FROM participants WHERE task_id = ? AND status = 'ended'", task.id)) {
       run(db, "UPDATE participants SET status = 'planned', state = 'unknown' WHERE id = ?", p.id);
@@ -909,8 +984,12 @@ export interface Leftover {
  * than the time a park gives a session to write its note.
  */
 export function endsByItself(db: DB, l: Leftover): boolean {
-  return l.pending && ['working', 'idle'].includes(l.p.state) && !typedHold(db, l.p)
-    && nowMs() - Date.parse(l.task.closed_at!) <= parkTimeout(db) * 1000;
+  return l.pending && finishing(db, l.p, l.task.closed_at!);
+}
+
+/** Whether a session is only finishing its turn, nobody typed into it, and `since`, when its end was asked for, is no longer ago than park-timeout. */
+function finishing(db: DB, p: ParticipantRow, since: string): boolean {
+  return ['working', 'idle'].includes(p.state) && !typedHold(db, p) && nowMs() - Date.parse(since) <= parkTimeout(db) * 1000;
 }
 
 /** Sessions of closed tasks that a finished close left running, for attention. */

@@ -108,6 +108,12 @@ export function hasCommits(repo: string, base: string, commit: string): boolean 
   return !fork || !sha || fork !== sha;
 }
 
+/** Whether the branch itself, where it is now, has commits beyond its base: some may not be submitted yet. False when there is no such branch. */
+export function branchHasCommits(repo: string, base: string, branch: string): boolean {
+  const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();
+  return !!tip && hasCommits(repo, base, tip);
+}
+
 /** Whether `a` is an ancestor of (or equal to) `b`. */
 export function isAncestor(repo: string, a: string, b: string): boolean {
   return git(repo, ['merge-base', '--is-ancestor', a, b]) !== null;

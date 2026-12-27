@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { EXIT_CONFIRM_KEY, buildLaunch, confirmStartup, exitConfirmation, extractNonces, isHarnessInternal, judgePrompts, judgeThread, profileSelection, queuedAt, rolloutSource, sessionTempDir, takenAt, unjudgedFrom } from '../src/adapters/harness.ts';
+import { dirname, join } from 'node:path';
+import { EXIT_CONFIRM_KEY, agyStartupError, agyTranscript, agyTurns, buildLaunch, confirmStartup, exitConfirmation, extractNonces, findAgyTranscript, isHarnessInternal, judgePrompts, judgeThread, profileSelection, queuedAt, rolloutSource, sessionTempDir, takenAt, unjudgedFrom } from '../src/adapters/harness.ts';
 import { TMUX_COMMAND_MAX, TmuxAdapter, stripSgr } from '../src/adapters/tmux.ts';
 import { briefingFileOf } from '../src/core/prompts.ts';
 import { tempDir } from './helpers.ts';
@@ -333,6 +333,35 @@ test("a dialog's words and menu quoted above an idle input box are text, not a d
   }
 });
 
+const WORKING_SHOWN = { idle: false, why: 'harness shows it is working' };
+
+test("each harness's working line, quoted in a reply above an idle input box, is text", () => {
+  // Captured from Claude Code 2.1.358, Codex 0.179.0, and agy 1.6.4: a reply quotes the interrupt hint and both kinds of working line.
+  for (const harness of ['claude', 'codex', 'agy']) {
+    const screen = fixture(`${harness}-quoted-working.txt`);
+    assert.match(stripSgr(screen), /^ +• Working \(2s • esc to interrupt\)$/m, harness);
+    assert.match(stripSgr(screen), /^ +⣾ {2}Generating\.\.\.$/m, harness);
+    assert.equal(looks(screen).idle, true, `${harness}: ${looks(screen).why}`);
+  }
+  // agy's command dialog below such a reply is a dialog, not work.
+  assert.deepEqual(looks(`${fixture('agy-quoted-working.txt').split(/^.*─{20}/m).slice(0, 2).join('─'.repeat(20))}${'─'.repeat(20)}\n${menus['agy, a command']}`), DIALOG_SHOWN);
+  // A submitted prompt that quotes it, and a reply whose first line names the hint.
+  const box = `${'─'.repeat(20)}\n❯\u00a0\n${'─'.repeat(20)}`;
+  assert.equal(looks(`❯ why "Working (2s • esc to interrupt)"?\n\n● It says "esc to interrupt" while it works.\n\n${box}`).idle, true);
+});
+
+test('a harness at work reads as working, wherever it draws its working line', () => {
+  // Captured from the same versions, each running a command: Claude Code's hint is below the input box, Codex's line above it with a queued message between, agy's above it with a timer.
+  const codex = fixture('codex-working.txt');
+  const line = '• Working (5s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close';
+  assert.ok(stripSgr(codex).includes(`\n${line}\n`));
+  for (const harness of ['claude', 'codex', 'agy']) assert.deepEqual(looks(fixture(`${harness}-working.txt`)), WORKING_SHOWN, harness);
+  // As Codex 0.179.0 drew the line without a network, and cut it off in windows 33 to 35 columns wide.
+  for (const other of ['◦ Reconnecting... waiting for network (8s • esc to interrupt)', '• Working (6s • esc to interrupt…', '◦ Working (6s • esc to interrupt)…', '◦ Working (7s • esc to interrupt) …']) {
+    assert.deepEqual(looks(stripSgr(codex).replace(line, other)), WORKING_SHOWN, other);
+  }
+});
+
 test("a draft that starts with a number, or quotes a list or a dialog's words, is unsent text, not a dialog", () => {
   const rule = '─'.repeat(20);
   const boxes: Record<string, (draft: string) => string> = {
@@ -430,4 +459,52 @@ test('a queued Claude prompt\'s time is when it was queued; one that did not wai
   assert.deepEqual(queuedAt(join(f, 'missing'), 'rebase', now(600)), []);
   writeFileSync(f, [op(0, 'enqueue', 'go on'), op(5, 'an-operation-not-known')].join('\n'));
   assert.deepEqual(queuedAt(f, 'go on', now(600)), [], 'the queue may have been emptied');
+});
+
+/** A line of agy 1.6.4's transcript_full.jsonl. */
+const agyStep = (step_index: number, type: string, more: Record<string, unknown> = {}) => JSON.stringify({ step_index, type, status: 'DONE', created_at: '2026-12-24T17:49:41Z', ...more });
+const agyInput = (step: number, text: string) => agyStep(step, 'USER_INPUT', { source: 'USER_EXPLICIT', content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-24T09:49:41-08:00.\n</ADDITIONAL_METADATA>` });
+
+test("an agy transcript gives each prompt, whose it was, and each turn's end: the reply that calls no tool", () => {
+  const text = [
+    agyInput(0, '[callboard launch L5]\nbrief'),
+    agyStep(1, 'PLANNER_RESPONSE', { tool_calls: [{ name: 'run_command' }] }),
+    agyStep(2, 'GENERIC', { content: '[callboard handoff H9] quoted in a file it read' }),
+    agyStep(3, 'PLANNER_RESPONSE', { content: 'I wait for the tests.' }),
+    agyStep(4, 'SYSTEM_MESSAGE', { content: 'the command ended' }),
+    agyStep(5, 'PLANNER_RESPONSE', { content: 'Submitted.' }),
+    agyInput(6, 'and why three?'),
+    agyStep(7, 'PLANNER_RESPONSE', { content: 'still wr' }).slice(0, -9),
+  ].join('\n');
+  assert.deepEqual(agyTurns(text), [
+    { step: 0, event: 'UserPromptSubmit', nonces: ['[callboard launch L5]'], typed: false, internal: false },
+    { step: 3, event: 'Stop', nonces: [], typed: false, internal: false },
+    { step: 4, event: 'UserPromptSubmit', nonces: [], typed: false, internal: true },
+    { step: 5, event: 'Stop', nonces: [], typed: false, internal: false },
+    { step: 6, event: 'UserPromptSubmit', nonces: [], typed: true, internal: false },
+  ]);
+});
+
+test("agy's transcript of a launch is the one whose first prompt carries its nonce, written since the launch", (t) => {
+  const prof = tempDir(t);
+  assert.equal(findAgyTranscript(prof, 5, 0), null, 'no brain directory yet');
+  const write = (id: string, at: number, ...lines: string[]) => {
+    const path = agyTranscript(prof, id);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, lines.join('\n'));
+    utimesSync(path, at, at);
+  };
+  write('old', 100, agyInput(0, '[callboard launch L5]\nbrief'));
+  write('other', 2000, agyInput(0, '[callboard launch L55]\nbrief'), agyInput(1, '[callboard launch L5]\nquoted later'));
+  assert.equal(findAgyTranscript(prof, 5, 1000 * 1000), null, "an older home's launch of the same number, and a session that only quotes it");
+  write('ours', 2000, agyInput(0, '[callboard launch L5]\nbrief'));
+  assert.deepEqual(findAgyTranscript(prof, 5, 1000 * 1000), { conversation: 'ours', path: agyTranscript(prof, 'ours') });
+});
+
+test('agy says on a line of its own that it could not start; the same words in a reply or a diff are not that', () => {
+  const error = 'failed to construct executor: plan model not specified; you must specify a valid model';
+  assert.equal(agyStartupError(`> [callboard launch L5]\n\n⚠ ${error}\n\n────\n>\n────`), error);
+  assert.equal(agyStartupError(`+    ⚠ ${error}`), null);
+  assert.equal(agyStartupError(`It showed "⚠ ${error}".`), null);
+  assert.equal(agyStartupError('⚠ something else'), null);
 });

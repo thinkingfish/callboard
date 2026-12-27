@@ -7,16 +7,16 @@
 // later push does not hide; a private name in an approved body held back; a
 // PR-body question that waits for its review to converge, so it never holds
 // a newer one; and a branch with no commits, whose decision fits only the
-// round it was asked for. Fake gh and a bare origin. Every task but the
-// parked one converges seeded (seededConverged), with no session, and the
-// test makes the author's and reviewer's later moves; the parked one runs
-// the exchange in tmux end to end, with the fake harness.
+// round it was asked for, and whose "close it" waits for its sessions. Fake
+// gh and a bare origin. Every task but the parked one and the last converges
+// seeded (seededConverged), with no session, and the test makes the author's
+// and reviewer's later moves; those two run in tmux, with the fake harness.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { basicInitiative, fakeGh, rows, seededConverged, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, seededConverged, seededPair, setup, typeInto, waitFor, waitForScreen, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 const converged = (body = 'Nothing actionable.') => [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body } }];
 
@@ -632,4 +632,45 @@ test('a branch with no commits sent back returns to the normal path once it has 
   assert.match(back, /callboard submit --task demo\.1 --revision HEAD/);
   assert.equal(rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr'").length, 1);
   assert.equal(rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NULL', task).length, 1);
+});
+
+test('"close it" while the author still works: the author is sent nothing, and the watcher closes the task once the session is free, listing it only when it waits on the developer or too long', async (t) => {
+  const e = setup(t);
+  fakeGh(e);
+  const prof = e.profile('acme', {
+    author: [{ match: 'You are the author', do: [{ submit: { inputs: [] } }, { gate: 'busy' }] }],
+    reviewer: [{ match: 'Review request', do: converged() }],
+  });
+  const task = basicInitiative(e, { profileDir: prof, delivery: 'on' });
+  e.cb('plan', task, '--template', 'fakepair');
+  e.cb('start', task);
+  await e.tickUntil('the no-PR decision', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr' AND status = 'open'").length);
+  await e.tickUntil('the reviewer idle', () => rows(e, "SELECT 1 FROM participants WHERE role = 'reviewer' AND state = 'idle'").length);
+
+  assert.match(e.cb('answer', 'Q1', 'close it'), /Q1 answered\. demo\.1 is not closed yet: .*fake-author is working.*Callboard closes it once nothing blocks it/);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  const isOpen = () => rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NULL', task).length === 1;
+  assert.ok(isOpen(), 'never closed under a working session');
+  assert.deepEqual(rows(e, "SELECT id FROM handoffs WHERE kind = 'answer'"), [], '"close it" is not work for the author');
+  assert.doesNotMatch(e.cb('attention'), /\[(close-waits|converged|decision)\]/, 'nothing for the developer to do while it finishes its turn');
+  advance(e, 601_000);
+  assert.match(e.cb('attention').replace(/\n\s+/g, ' '), /\[close-waits\][^→]*it waits on fake-author to be ready for \/exit: fake-author is working\. Callboard closes it once that ends/);
+
+  // The developer types into the session: it is theirs until they release it.
+  openGate(prof, 'busy');
+  await waitFor('the author done', () => agentDid(prof, 'turn-end', { role: 'author' }) === 1, { env: e });
+  const ref = rows<{ adapter_ref: string }>(e, 'SELECT adapter_ref FROM participants WHERE id = ?', `${task}.author`)[0]!.adapter_ref;
+  await waitForScreen(e, ref, 'the author at its prompt', atPrompt);
+  typeInto(e, ref, 'what is in the artifact?');
+  await waitFor('the author to answer the developer', () => agentDid(prof, 'turn-end', { role: 'author' }) === 2, { env: e });
+  await waitForScreen(e, ref, 'the author at its prompt', atPrompt);
+  e.cb('tick');
+  assert.ok(isOpen(), 'the developer is using it');
+  assert.match(e.cb('attention').replace(/\n\s+/g, ' '), /\[close-waits\][^→]*→[^→]*callboard release demo\.1\.author/);
+
+  e.cb('release', `${task}.author`);
+  await e.tickUntil('the watcher to close it', () => !isOpen());
+  assert.equal(e.sessions().length, 0, 'both sessions took /exit');
+  assert.match(rows<{ close_reason: string }>(e, 'SELECT close_reason FROM tasks WHERE id = ?', task)[0]!.close_reason, /^no PR: feat\/demo has no commits beyond main/);
+  assert.equal(agentDid(prof, 'prompt', { role: 'author' }), 2, 'its briefing and what the developer typed: nothing from the answer');
 });

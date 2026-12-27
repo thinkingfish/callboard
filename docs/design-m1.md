@@ -2400,7 +2400,14 @@ this order:
    answer `close it` alone and the task closes with no PR (its close reason
    says so); any other answer ("close it after the artifacts are delivered"
    too) goes to the author as the task sent back, with what the developer
-   expected. The decision stands for one converged review round
+   expected. `close it` never goes to the author. When the task cannot close
+   yet, the watcher closes it on the first pass that finds nothing in the
+   way: no open question, and every live session ready for `/exit`. Meanwhile
+   `[close-waits]` says what the close waits on, except while sessions are
+   only finishing a turn, for up to `park-timeout`. If the author submits
+   again first, the answer closes nothing, and `[close-waits]` says so until
+   that review converges. The same holds while the branch has commits beyond
+   its base that nobody submitted. A reopen ends the answer too. The decision stands for one converged review round
    (`questions.round`): a newer submission, a later convergence (a revision
    sent back and reviewed again at the same commit gets a fresh decision),
    commits on the branch, or a PR withdraws it, and an answer to it is
@@ -2850,8 +2857,15 @@ A closed task stops ticking. It gets no predictions or handoffs; its
 pending handoffs are cancelled; and a `submit`, `ask`, `derive`, or
 `done` for it is rejected as a signal.
 
+A task whose review converged, or whose worker reported, is refused by
+`ack` and `close` while a question of its sessions is open. The refusal
+names the question and the `callboard answer` command, which only the
+developer can run. A `[merged]` item stays the developer's until then, and
+goes back to the delegate who covers it once the question is answered.
+
 `callboard reopen <task>` makes the task active again and plans
-its ended participants again. `callboard start` then launches fresh
+its ended participants again. It also ends a park that was under way, or
+done, when the task closed. `callboard start` then launches fresh
 sessions and recreates a removed worktree. `start` and `retry` refuse a
 closed task.
 

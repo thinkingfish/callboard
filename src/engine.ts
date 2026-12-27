@@ -18,7 +18,7 @@ import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predic
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import type { TmuxAdapter } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -28,7 +28,7 @@ import { storeVersion } from './documents.ts';
 import { askAsDelegate } from './standing.ts';
 import { claimOf, endClaims, releaseCommand } from './delegate.ts';
 import { IDEA_NOTE_LIMIT, proposeIdea } from './ideas.ts';
-import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
+import { DOC_LIMIT, QUESTION_KINDS, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
@@ -52,7 +52,7 @@ import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, note
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, sendMessageHandoffs, settleMessages } from './message.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
-import { closeMerged, exitTyped, finishLeftCloses } from './close.ts';
+import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
@@ -929,6 +929,11 @@ function scanForSession(p: ParticipantRow, launch: LaunchRow): { sessionId: stri
     }
     return null;
   }
+  if (p.harness === 'agy') {
+    // agy names its session itself, so only its first prompt says which launch a transcript is of.
+    const found = findAgyTranscript(profile, launch.id, Date.parse(launch.requested_at) - 60_000);
+    return found && { sessionId: found.conversation, how: `found transcript ${found.path} carrying [callboard launch L${launch.id}]` };
+  }
   if (!launch.harness_session) return null;
   const projects = join(profile, 'projects');
   if (!existsSync(projects)) return null;
@@ -1000,6 +1005,18 @@ function setLaunch(c: Ctx, launch: LaunchRow, p: ParticipantRow, status: string,
   c.out(`launch L${launch.id} ${status}: ${cause}`);
 }
 
+/** How the cause of a launch whose harness never took its first turn starts: the advisor starts such a session again (src/advisor.ts). */
+export const NOT_STARTED = 'it did not start: ';
+
+/** How long an advisor's launch may go with no sign that it runs (no hook, and no record of its session) before a pass gives it up. */
+export const GIVE_UP_AFTER_MS = 10 * 60_000;
+
+/** Fails a launch that did not start, and ends its session, which is still open. */
+function failUnstarted(c: Ctx, launch: LaunchRow, p: ParticipantRow, why: string): void {
+  setLaunch(c, launch, p, 'failed', `${NOT_STARTED}${why}`, 'failed');
+  if (c.adapter.inspect(launch.adapter_ref)?.launchId === launch.id) c.adapter.kill(launch.adapter_ref);
+}
+
 function lastLines(screen: string, n = 6): string {
   return screen.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim() && !/^Pane is dead/.test(l)).slice(-n).join(' | ');
 }
@@ -1060,10 +1077,18 @@ export function reconcileLaunches(c: Ctx): void {
       continue;
     }
     const age = sec(launch.started_at ?? launch.requested_at);
+    // agy shows an error it could not start with and stays open. A session with a transcript did start: it may only quote one.
+    const error = p.harness === 'agy' ? agyStartupError(info.screen) : null;
+    if (error && !scanForSession(p, launch)) {
+      failUnstarted(c, launch, p, error);
+      continue;
+    }
     if (launch.status === 'unconfirmed') {
       // Startup acknowledgment is overdue; reconcile with the harness's own records.
       const found = scanForSession(p, launch);
       if (found) confirm(c, launch, p, found.sessionId, `${found.how} (startup acknowledgment was missing)`, info.tag);
+      // Given up only here, right after looking: time alone, as after a paused watcher, says nothing of a session that runs.
+      else if (p.role === 'advisor' && age * 1000 > GIVE_UP_AFTER_MS) failUnstarted(c, launch, p, `no sign that it runs ${Math.round(age / 60)}m after it was launched`);
       continue;
     }
     if (age > timeout) {
@@ -1153,7 +1178,40 @@ export function eventState(db: DB, p: ParticipantRow): { state: string; at: stri
   return { state, at };
 }
 
+/**
+ * agy runs no hook in a session whose first message went out before its
+ * experiments came (1.6.4; docs/agent-harnesses.md), for as long as the
+ * session lasts. Such a launch is confirmed from its transcript, and its
+ * prompts and turn ends are read from there too, stored as its hooks would
+ * have reported them, each once.
+ */
+function readUnhookedAgy(c: Ctx): void {
+  const rows = all<LaunchRow & { profile: string }>(c.db,
+    `SELECT l.*, p.profile FROM launches l JOIN participants p ON p.id = l.participant_id
+     WHERE p.harness = 'agy' AND p.status = 'running' AND l.status = 'confirmed' AND l.harness_session IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM hook_events h WHERE h.launch_id = l.id AND h.harness = 'agy' AND h.spool_name NOT LIKE 'transcript-%')`);
+  for (const l of rows) {
+    const path = agyTranscript(l.profile, l.harness_session!);
+    let turns: ReturnType<typeof agyTurns>;
+    try {
+      turns = agyTurns(readFileSync(path, 'utf8'));
+    } catch {
+      continue; // gone
+    }
+    for (const t of turns) {
+      // The steps of one read share a time; the padded step keeps their order.
+      const name = `transcript-L${l.id}-${String(t.step).padStart(6, '0')}`;
+      if (one(c.db, 'SELECT 1 FROM hook_events WHERE spool_name = ?', name)) continue;
+      ingestHook(c, name, {
+        harness: 'agy', launch: l.id, event: t.event, session_id: l.harness_session, transcript_path: path, at: now(),
+        nonces: t.nonces, typed: t.typed, internal: t.internal,
+      });
+    }
+  }
+}
+
 export function refreshParticipants(c: Ctx): void {
+  readUnhookedAgy(c);
   const parts = all<ParticipantRow>(c.db, "SELECT * FROM participants WHERE status IN ('running', 'offline')");
   for (const p of parts) {
     const info = p.adapter_ref ? c.adapter.inspect(p.adapter_ref) : null;
@@ -1562,7 +1620,18 @@ export function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): vo
   const answered = all<{ id: number; raised_by: string | null; text: string; answer: string; kind: string | null; approved_doc: number | null }>(c.db,
     "SELECT id, raised_by, text, answer, kind, approved_doc FROM questions WHERE task_id = ? AND status = 'answered' AND answered_via = 'callboard'", task.id);
   for (const qn of answered) {
+    // "close it" is Callboard's to carry out (closeAnswered), never the author's work.
     const key = `answer:Q${qn.id}`;
+    if (qn.kind === 'no-pr' && closesWithNoPr(qn.answer)) {
+      // One an older Callboard queued is cancelled before deliverPending can send it.
+      const old = one<{ id: number; to_participant: string }>(c.db, "SELECT id, to_participant FROM handoffs WHERE task_id = ? AND trigger_key = ? AND status IN ('pending', 'uncertain')", task.id, key);
+      if (old) {
+        const why = 'superseded: "close it" is Callboard\'s to carry out, not work for the author';
+        run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", why, old.id);
+        logEvent(c.db, 'handoff-cancelled', `H${old.id} answer: ${why}`, { task: task.id, participant: old.to_participant });
+      }
+      continue;
+    }
     if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) continue;
     const target = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
     if (!target) continue; // External asker: the developer replies in that terminal.
@@ -2071,7 +2140,8 @@ function pass(c: Ctx): void {
   // Messages on their way: delivered once their handoffs went (a receipt this pass confirmed counts), not delivered
   // when their targets' tasks closed; each sender is told, by a handoff the next pass sends.
   settleMessages(c);
-  // Merged tasks: one whose PR merged closes once nothing waits on it. Left
+  // Answered closes: a task the developer answered "close it" about closes once
+  // nothing blocks it. Merged tasks: one whose PR merged closes once nothing waits on it. Left
   // closes: a close that left sessions running finishes once they have exited.
   // Schedules: a due time queues its run's task, and an auto-merge run's PR
   // merges once it may. Memory: a launch that waits starts once memory is available; a laned
@@ -2082,7 +2152,7 @@ function pass(c: Ctx): void {
   // each read to its end first; background work reads the CPU
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
-  for (const [what, step] of [['merged tasks', () => closeMerged(c)], ['left closes', () => finishLeftCloses(c)], ['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['digest', () => settleDigests(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['session logs', () => sessionLogsStep(c)], ['background work', () => trackBackground(c)]] as const) {
+  for (const [what, step] of [['answered closes', () => closeAnswered(c)], ['merged tasks', () => closeMerged(c)], ['left closes', () => finishLeftCloses(c)], ['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['digest', () => settleDigests(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['session logs', () => sessionLogsStep(c)], ['background work', () => trackBackground(c)]] as const) {
     progress(`doing its housekeeping (${what})`);
     try {
       step();

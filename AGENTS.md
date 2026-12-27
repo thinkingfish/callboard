@@ -62,7 +62,12 @@ text. Change it here, not in a harness-specific copy.
   end-to-end files four at once (`CALLBOARD_TEST_CONCURRENCY`), and within
   those limits starts each file only while the CPU has room for it, fewer
   at once, down to one, while the machine is busy (`test/cpugate.ts`;
-  `CALLBOARD_TEST_CPU_GATE=off` leaves the gate out). It says how
+  `CALLBOARD_TEST_CPU_GATE=off` leaves the gate out). It ends a test file
+  that runs past its budget, with every process the file still runs, names
+  both, goes on, and fails (`test/file-budget.ts`): ten times what the file
+  took when it last passed, and at least 20 minutes
+  (`CALLBOARD_TEST_FILE_BUDGET_MS` sets that least: raise it to stop in a
+  debugger). It says how
   long each tier took, and how many files the gate held back, if any,
   and for how long, puts its
   files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
@@ -153,6 +158,8 @@ text. Change it here, not in a harness-specific copy.
   order given, longest first by the times `test/file-times.ts` keeps;
   `test/cpugate.ts` its CPU gate, which `test/cpugate-preload.ts`
   makes each test file's process wait for;
+  `test/file-budget.ts` how long a test file may run, and which have run
+  longer;
   `test/tmux-server.ts` names, kills, and checks
   each test environment's tmux server, and says which tags a test home may
   take and which sessions a run may kill.

@@ -5,10 +5,13 @@
 // rows a pool of two sessions leaves, written directly.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
-import { advisorHold } from '../src/advisor.ts';
-import { run } from '../src/store.ts';
+import { advisorHold, driveAdvisor, overdueWork } from '../src/advisor.ts';
+import { all, run } from '../src/store.ts';
+import { agyTranscript } from '../src/adapters/harness.ts';
+import { reconcileLaunches, type Ctx } from '../src/engine.ts';
 import { tempDir } from './helpers.ts';
 
 const AT = '2026-12-01T10:00:00.000Z';
@@ -89,4 +92,94 @@ test('a task with no briefing is held by the session that answered your question
   assert.equal(h.item, 'brief:demo.1');
   assert.deepEqual(h.read, ['your 1 question to it on this task (C1), 0 answered', 'its notes on you and the project, which every advisor session reads']);
   assert.equal(advisorHold(db, 'demo.2'), null);
+});
+
+/** A context whose runtime has no sessions. */
+const noSessions = (db: DB) => ({ db, adapter: { inspect: () => null, status: () => null, settledIdle: () => ({ idle: false, why: 'test', info: null }) }, out: () => {} }) as unknown as Ctx;
+
+test("a briefing that waits for you because its session did not start goes once a newer round's is due, which briefing skip acts on", (t) => {
+  const db = pool(t);
+  const due = (round: number, reason: string | null) => run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, reason, created_at) VALUES ('demo.1', ?, 'abcdef1234567', 'acme', 'queued', ?, ?)", round, reason, AT);
+  due(2, "the advisor's session did not start, twice in a row (the last, L1: no models)");
+  assert.match(overdueWork(db, Date.parse(AT))[0]!.text, /round 2 is not coming: the advisor's session did not start, twice in a row/, 'told at once, not after 30 minutes');
+  due(3, null);
+  run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor', 'off', ?)", AT);
+  driveAdvisor(noSessions(db), 'acme');
+  assert.deepEqual({ ...all<{ round: number; status: string; reason: string }>(db, 'SELECT round, status, reason FROM briefings ORDER BY round')[0] }, { round: 2, status: 'failed', reason: "round 3's briefing replaced it" });
+});
+
+test('a briefing that waits for you because its session did not start goes when you turn the advisor off', (t) => {
+  const db = pool(t);
+  run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, reason, created_at) VALUES ('demo.1', 2, 'abcdef1234567', 'acme', 'queued', 'the advisor''s session did not start, twice in a row (the last, L1: no models)', ?)", AT);
+  run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor.standby', '0', ?)", AT);
+  const status = () => all<{ status: string }>(db, 'SELECT status FROM briefings')[0]!.status;
+  driveAdvisor(noSessions(db), 'acme');
+  assert.equal(status(), 'queued', 'it waits while the advisor is on');
+  run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor', 'off', ?)", AT);
+  driveAdvisor(noSessions(db), 'acme');
+  assert.equal(status(), 'off');
+});
+
+test('a memory-maker that did not start is tried again after ten minutes, not on every pass', (t) => {
+  const db = pool(t);
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-acme-memory', 'advisor-acme', '/h', 'advisor-memory', '', '', ?)", AT);
+  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme-memory.advisor', 'advisor-acme-memory', 'advisor', 'fake', '/h', 'fake-memory-maker', 'failed')");
+  run(db, "INSERT INTO advisor_proposals (client, action, because, source, proposed_by, proposed_at, status) VALUES ('acme', 'add', 'x', 'advisor', 'advisor-acme.advisor', ?, 'waiting')", AT);
+  const failed = (minutesAgo: number) => {
+    const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    run(db, "INSERT INTO launches (participant_id, status, cause, adapter_ref, requested_at, started_at) VALUES ('advisor-acme-memory.advisor', 'failed', 'it did not start: no models', 'r9', ?, ?)", at, at);
+  };
+  // No profile is bound here, so a try to start it is the error it logs.
+  const tries = () => all(db, "SELECT 1 FROM events WHERE kind = 'error' AND detail LIKE '%the memory-maker cannot start%'").length;
+  failed(9);
+  driveAdvisor(noSessions(db), 'acme');
+  assert.equal(tries(), 0);
+  run(db, "DELETE FROM launches WHERE adapter_ref = 'r9'");
+  failed(11);
+  driveAdvisor(noSessions(db), 'acme');
+  assert.equal(tries(), 1);
+});
+
+/** The pool's first session as an agy launch made 11 minutes ago, still open, whose hooks never ran; and the sessions Callboard killed. */
+function oldAgyLaunch(t: { after: (fn: () => void) => void }, status: string, transcript: boolean): { c: Ctx; launch: () => string; killed: string[] } {
+  const db = pool(t);
+  const profile = tempDir(t);
+  const at = new Date(Date.now() - 11 * 60_000).toISOString();
+  run(db, "UPDATE participants SET harness = 'agy', profile = ?, status = 'launching' WHERE id = 'advisor-acme.advisor'", profile);
+  run(db, 'UPDATE launches SET status = ?, requested_at = ?, started_at = ? WHERE id = 1', status, at, at);
+  if (transcript) {
+    const path = agyTranscript(profile, 'c-1');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\n[callboard launch L1]\nbrief\n</USER_REQUEST>' })}\n`);
+  }
+  const killed: string[] = [];
+  const adapter = {
+    inspect: (ref: string) => (ref === 'r1' && !killed.includes(ref) ? { tag: 't', launchId: 1, alive: true, exitStatus: null, screen: '', rawScreen: '' } : null),
+    status: () => null, screenLooksIdle: () => ({ idle: true, why: '' }), settledIdle: () => ({ idle: false, why: 'test', info: null }), kill: (ref: string) => killed.push(ref),
+  };
+  return { c: { db, adapter, out: () => {} } as unknown as Ctx, launch: () => all<{ status: string }>(db, 'SELECT status FROM launches WHERE id = 1')[0]!.status, killed };
+}
+
+test('an advisor launch first looked at after more than ten minutes, as when the watcher was paused, is confirmed when its session has a transcript', (t) => {
+  const { c, launch, killed } = oldAgyLaunch(t, 'started', true);
+  for (let i = 0; i < 2; i++) {
+    reconcileLaunches(c);
+    driveAdvisor(c, 'acme');
+  }
+  assert.deepEqual([launch(), killed], ['confirmed', []]);
+});
+
+test('work placed outside a pass, as advisor free places it, never gives up a launch: only a pass, which looks for its session first, does', (t) => {
+  const { c, launch, killed } = oldAgyLaunch(t, 'unconfirmed', true);
+  driveAdvisor(c, 'acme');
+  assert.deepEqual([launch(), killed], ['unconfirmed', []]);
+  reconcileLaunches(c);
+  assert.equal(launch(), 'confirmed');
+});
+
+test('an advisor launch with no sign that it runs after ten minutes is given up, and its session ended', (t) => {
+  const { c, launch, killed } = oldAgyLaunch(t, 'unconfirmed', false);
+  reconcileLaunches(c);
+  driveAdvisor(c, 'acme');
+  assert.deepEqual([launch(), killed], ['failed', ['r1']]);
 });

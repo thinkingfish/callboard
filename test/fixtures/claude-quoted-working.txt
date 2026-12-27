@@ -1,0 +1,23 @@
+❯ probe-quote
+
+● Both patterns, quoted:
+
+  The hint reads "esc to interrupt" while a turn runs, as in:
+
+  ✻ Working… (12s · esc to interrupt)
+  • Working (2s • esc to interrupt)
+  ⣾  Generating...
+
+  ▎ • Working (2s • esc to interrupt)
+
+  ⣾  Running command...
+
+  The last line says esc to interrupt
+
+✻ Churned for 0s · done 4:47 PM
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯  
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

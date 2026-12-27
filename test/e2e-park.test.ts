@@ -175,9 +175,9 @@ test('park stops the background work its session left running, a test run waitin
     author: [
       noteRule('author'),
       { match: 'You are the author', do: [
-        // Two commands a real harness leaves running when it exits: a build, and a test run that holds its ticket in the queue, as the runner's flock does.
+        // Two commands a real harness leaves running when it exits: a build, and a test run that holds its ticket in the queue, as the runner's flock does. It waits for the lock, which flockHeld below takes for a moment while it is free.
         { background: `echo $$ > ${pidFiles[0]}; tail -f /dev/null`, outlives: true },
-        { background: `echo $$ > ${pidFiles[1]}; flock -n -E 75 ${ticket} -c 'tail -f /dev/null'`, outlives: true },
+        { background: `echo $$ > ${pidFiles[1]}; flock ${ticket} -c 'tail -f /dev/null'`, outlives: true },
       ] },
     ],
   });
@@ -620,6 +620,23 @@ test('a task closed while its author writes the park\'s note: once the note is i
   assert.match(rows<{ text: string }>(e, 'SELECT text FROM handoff_notes WHERE participant_id = ?', author.id)[0]?.text ?? '', /NOTE-author/, 'the note it was asked for is kept, not refused');
   assert.deepEqual(kindsFor(e.cb('attention'), task), []);
   assert.doesNotMatch(e.cb('attention'), /close-left|signal-rejected/);
+});
+
+test('a task closed while being parked and then reopened starts fresh sessions that no park asks for a note or ends', async (t) => {
+  const e = setup(t);
+  const { task, prof, author } = await closedMidPark(e);
+  openGate(prof, 'noting');
+  await e.tickUntil('the close to finish', () => part(e, author.id).status === 'ended');
+  const asked = rows(e, "SELECT 1 FROM handoffs WHERE kind = 'park-note'").length;
+
+  e.cb('reopen', task);
+  e.cb('start', task);
+  await e.tickUntil('both fresh sessions idle', () => rows(e, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'running' AND state = 'idle'", task).length === 2);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'park-note'").length, asked, 'no fresh session is asked for a note');
+  assert.equal(e.sessions().length, 2, 'both fresh sessions run on');
+  assert.equal(taskRow(e, task).parked_at, null);
+  assert.doesNotMatch(e.cb('status'), /parked/);
 });
 
 test('a left session of a closed task that never ends its turn is listed as [close-left] once park-timeout has passed', async (t) => {

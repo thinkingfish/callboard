@@ -7,11 +7,11 @@
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
-import { releaseHold, taskSnapshot, typedHold, type Ctx } from './engine.ts';
+import { holdingQuestions, releaseHold, taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { notReadyReason, readyItem } from './queue.ts';
 import { resourceItems } from './gate.ts';
 import { waitingRunTask } from './testqueue.ts';
-import type { AttentionItem } from './view.ts';
+import { type AttentionItem, blockedByQuestion } from './view.ts';
 
 /** What a delegation can cover. The list is fixed. */
 export const DELEGATION_KINDS = ['converged', 'ready', 'own-holds', 'cleanup', 'park', 'tests'] as const;
@@ -424,7 +424,8 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     return coveringTask(db, 'converged', i.task)[0] ?? null;
   }
   // A merged PR's item asks only for closing the task, which is the converged follow-up's last step.
-  if (i.kind === 'merged') return coveringTask(db, 'converged', i.task)[0] ?? null;
+  // While a question is open the close is refused, and only the developer answers it, so the item is theirs.
+  if (i.kind === 'merged') return holdingQuestions(db, i.task).length ? null : coveringTask(db, 'converged', i.task)[0] ?? null;
   if (i.kind === 'ready') return coveringTask(db, 'ready', i.task)[0] ?? null;
   if (i.kind === 'parked' || i.kind === 'session-ended') return coveringTask(db, 'park', i.task)[0] ?? null;
   // A launch problem is the delegate's when the delegate asked for that launch; any other stays the developer's.
@@ -611,7 +612,8 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
     const t = q.task(db, taskId);
     if (!t || t.closed_at) return null;
     try {
-      return { t, p: taskSnapshot(c, t).prediction };
+      const snap = taskSnapshot(c, t);
+      return { t, p: snap.prediction, snap };
     } catch {
       return null;
     }
@@ -663,6 +665,8 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
           kind = 'cleanup';
           continue;
         }
+        const blocked = mine('converged', id) || mine('cleanup', id) ? blockedByQuestion(db, id, s.snap, 'delegate') : null;
+        if (blocked) return { refuse: `${cmd}: ${blocked}` };
         return none(s.p.next === 'converged' || s.p.next === 'finished' ? `${agent} holds no delegation to ${cmd} ${id}` : `${id} has not converged`);
       }
       return { agent, kind, tasks };

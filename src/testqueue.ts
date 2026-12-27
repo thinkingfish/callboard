@@ -62,8 +62,10 @@ export const SLOT = /^callboard-test-slot-\d+\.lock$/;
 
 /**
  * Whether someone holds the flock on a file, by trying it: the try holds
- * the lock for a moment when it is free. Only the runner uses it, under its
- * admission lock.
+ * the lock for a moment when it is free, so whoever takes that lock
+ * meanwhile must wait for it, not try once (`flock -n`), as the runner does
+ * (BRIEFLY in test/admission.ts). The runner uses it, mostly under its
+ * admission lock, and so do tests.
  */
 export function flockHeld(file: string): boolean {
   return existsSync(file) && spawnSync('flock', ['-n', '-E', '75', file, 'true']).status === 75;

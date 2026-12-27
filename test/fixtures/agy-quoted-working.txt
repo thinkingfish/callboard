@@ -1,0 +1,36 @@
+[38;5;23m────────────────────────────────────────────────────────────[39m
+[1m[38;5;32m> Do not use any tool. Reply with exactly the Markdown between the markers, without the markers:[0m
+[1m[38;5;32m  BEGIN[0m
+[1m[38;5;32m  Both patterns, quoted:[0m
+[1m[38;5;32m  [0m
+[1m[38;5;32m  The hint reads "esc to interrupt" while a turn runs, as in:[0m
+[1m[38;5;32m  [0m
+[1m[38;5;32m  ```[0m
+[1m[38;5;32m  • Working (2s • esc to interrupt)[0m
+[1m[38;5;32m  ⣾  Generating...[0m
+[1m[38;5;32m  ```[0m
+[1m[38;5;32m  [0m
+[1m[38;5;32m  > ⣾  Generating...[0m
+[1m[38;5;32m  [0m
+[1m[38;5;32m  ⣾  Running command...[0m
+[1m[38;5;32m  [0m
+[1m[38;5;32m  The last line says esc to interrupt[0m
+[1m[38;5;32m  END[0m
+
+  [38;5;254mBoth patterns, quoted:[39m
+
+  [38;5;254mThe[39m [38;5;254mhint reads[39m [38;5;254m"esc to interrupt" while[39m [38;5;254ma turn runs, as in:[39m
+
+  [38;5;254m  [38;5;247m• Working (2s • esc to interrupt)[39m
+  [38;5;254m  [38;5;247m⣾  Generating...[39m
+
+  [38;5;254m│ ⣾[39m  [38;5;254mGenerating... [39m
+
+  [38;5;254m⣾  Running command...[39m
+
+  [38;5;254mThe last line says esc to interrupt[39m
+
+[38;5;23m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;5;32m>[39m
+[38;5;23m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;5;246m? for shortcuts[39m                                                                                                                                                                      [38;5;246mGemini Carbon · low

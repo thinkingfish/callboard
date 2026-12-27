@@ -30,7 +30,7 @@ import { join, resolve, sep } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run } from './store.ts';
-import { deliverable, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
+import { GIVE_UP_AFTER_MS, NOT_STARTED, deliverable, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
 import { prefsFor, prefsForTask } from './prefs.ts';
 import { DEFAULT_ADVISOR_SESSIONS, DEFAULT_ADVISOR_STANDBY, valueOf } from './core/prefs.ts';
@@ -534,6 +534,10 @@ type Unit =
 /** How a unit's reason starts while every slot is busy: attention's [advisor-full] lists those, at once. */
 const POOL_FULL = 'waiting for a free advisor session';
 
+/** How a briefing's reason starts once its session did not start twice in a row: it waits for the developer, holding no session (heldUnstarted). */
+const UNSTARTED = "the advisor's session did not start, twice in a row";
+const heldUnstarted = (b: Pick<BriefingRow, 'status' | 'reason'>) => b.status === 'queued' && !!b.reason?.startsWith(UNSTARTED);
+
 const unitKey = (u: Unit) => (u.kind === 'briefing' ? `B${u.b.id}` : u.kind === 'consult' ? `C${u.x.id}` : `K${u.k.id}`);
 const unitRow = (u: Unit) => (u.kind === 'briefing' ? u.b : u.kind === 'consult' ? u.x : u.k);
 
@@ -546,7 +550,7 @@ function unitWords(u: Unit): string {
 function waitingUnits(db: DB, client: string): Unit[] {
   const out: Unit[] = [
     ...all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client)
-      .map((b): Unit => ({ kind: 'briefing', b, task: b.task_id, item: `briefing:${b.task_id}`, at: b.created_at })),
+      .filter((b) => !heldUnstarted(b)).map((b): Unit => ({ kind: 'briefing', b, task: b.task_id, item: `briefing:${b.task_id}`, at: b.created_at })),
     ...all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE client = ? AND status = 'waiting' AND advisor IS NULL ORDER BY id", client)
       .map((x): Unit => ({ kind: 'consult', x, task: x.task_id, item: x.item, at: x.asked_at })),
     ...all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE client = ? AND status = 'waiting' AND advisor IS NULL ORDER BY id", client)
@@ -568,6 +572,12 @@ function waitingUnits(db: DB, client: string): Unit[] {
  */
 export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> = new Set()): void {
   const db = c.db;
+  // A newer round's briefing takes the place of one that waits for the developer, whom skip and the PR-body prompt show only the latest.
+  for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client).filter(heldUnstarted)) {
+    const last = latestBriefing(db, b.task_id)!;
+    if (last.id !== b.id) setBriefing(db, b, 'failed', `round ${last.round}'s briefing replaced it`);
+    else if (!advisorOn(db, q.task(db, b.task_id)!)) setBriefing(db, b, 'off', 'the advisor was turned off for this work');
+  }
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) checkInProgress(c, b);
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'written' AND done_at IS NULL AND deleted_at IS NULL ORDER BY id", client)) memoryDone(c, b);
   settleConversations(c, client);
@@ -585,6 +595,18 @@ export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> =
   deliverOwn(c, client);
 }
 
+const notStarted = (l: LaunchRow | undefined) => l?.status === 'failed' && !!l.cause?.startsWith(NOT_STARTED);
+
+/** A briefing whose session did not start goes to a fresh one, once; the second time in a row it waits for the developer, who is told at once. */
+function startAgain(db: DB, b: BriefingRow, launch: LaunchRow): void {
+  const why = `L${launch.id}: ${launch.cause!.slice(NOT_STARTED.length)}`;
+  const last = one<{ detail: string }>(db, `SELECT detail FROM events WHERE kind = 'briefing-requeued' AND task_id = ? AND detail LIKE ? ORDER BY id DESC LIMIT 1`, b.task_id, `briefing B${b.id}: %`);
+  const again = !!last && last.detail.startsWith(`briefing B${b.id}: its advisor session did not start`);
+  requeue(db, b, again ? `${UNSTARTED} (the last, ${why})` : `its advisor session did not start (${why}); it starts again in a fresh session`);
+  logEvent(db, again ? 'briefing-held' : 'briefing-requeued',
+    `briefing B${b.id}: its advisor session did not start (${why}); ${again ? 'the second in a row, so it waits for the developer' : 'it starts again in a fresh session'}`, { task: b.task_id });
+}
+
 /** A briefing in progress fails when the task closed, its advisor is gone, or its session failed or exited before writing it. */
 function checkInProgress(c: Ctx, b: BriefingRow): void {
   const db = c.db;
@@ -598,6 +620,7 @@ function checkInProgress(c: Ctx, b: BriefingRow): void {
     return setBriefing(db, b, 'failed', `the advisor's session never started${p.status === 'failed' ? '' : ` (it is ${p.status})`}`);
   }
   if (!b.launch_id) run(db, 'UPDATE briefings SET launch_id = ?, reason = NULL WHERE id = ?', launch.id, b.id);
+  if (notStarted(launch)) return startAgain(db, b, launch);
   if (['failed', 'superseded', 'ended'].includes(launch.status)) {
     return setBriefing(db, b, 'failed', `the advisor's session L${launch.id} ${launch.status === 'failed' ? 'failed' : launch.status === 'ended' ? 'was ended' : 'was abandoned'}${launch.cause ? `: ${launch.cause}` : ''}`);
   }
@@ -1814,6 +1837,8 @@ function driveMemory(c: Ctx, client: string): void {
     return;
   }
   if (!live) {
+    // One that did not start is tried again after a while, not on every pass.
+    if (notStarted(latest) && nowMs() - Date.parse(latest!.requested_at) < GIVE_UP_AFTER_MS) return;
     if (p && waitOf(db, p.id)) return; // Its launch waits for memory; the watcher starts it.
     try {
       p = ensureMemoryMaker(db, client);
@@ -1995,11 +2020,15 @@ export function briefingLine(db: DB, b: BriefingRow): string {
       return `briefing ready${asked}${b.read_at ? `; you read it ${ago(b.read_at)}` : ''}${on ? `; ${on}` : ''}: callboard briefing show ${b.task_id}`;
     }
     case 'briefing': return `the advisor is writing your briefing (since ${ago(b.started_at)}${asked})${b.reason ? `; ${b.reason}` : ''}. To go on without it: callboard briefing skip ${b.task_id}`;
-    case 'queued': return `your briefing is due${b.reason ? `, and waits for ${b.reason.replace(/^waiting for /, '')}` : '; the advisor starts it next'}. To go on without it: callboard briefing skip ${b.task_id}`;
+    case 'queued': if (heldUnstarted(b)) return `no briefing yet: ${b.reason}. ${tryAgain(b)}. To go on without it: callboard briefing skip ${b.task_id}`;
+      return `your briefing is due${b.reason ? `, and waits for ${b.reason.replace(/^waiting for /, '')}` : '; the advisor starts it next'}. To go on without it: callboard briefing skip ${b.task_id}`;
     case 'off': return 'no briefing: the advisor is off for this work';
     default: return `no briefing: ${b.reason ?? 'it failed'}`;
   }
 }
+
+/** How the developer has a briefing that waits for them (heldUnstarted) start again. */
+const tryAgain = (b: BriefingRow) => `To try again: callboard advisor restart --workspace ${b.client} (its other advisor sessions start again too)`;
 
 /** The briefing as the developer reads it: at short depth without its validation addendum, unless full. Each read is counted, and the first recorded. */
 export function showBriefing(db: DB, taskId: string, opts: { developer: boolean; id?: number; full?: boolean }): string {
@@ -2362,6 +2391,12 @@ export function restartAdvisor(c: Ctx, client: string): string {
     }
   }
   const lines: string[] = [];
+  for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client).filter(heldUnstarted)) {
+    run(db, 'UPDATE briefings SET reason = NULL WHERE id = ?', b.id);
+    // Logged as put back, so a session that does not start counts from here.
+    logEvent(db, 'briefing-requeued', `briefing B${b.id}: the developer restarted the advisor; it starts again in a fresh session`, { task: b.task_id });
+    lines.push(`the briefing on ${b.task_id} starts again in a fresh session on the watcher's next pass`);
+  }
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) {
     const p = b.advisor ? q.participant(db, b.advisor) : undefined;
     if (!p) continue;
@@ -2732,6 +2767,10 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
   const old = (at: string | null) => !!at && nowMs - Date.parse(at) > FLAG_AFTER_MS;
   const out: { key: string; task: string | null; client: string; participant: string | null; text: string; at: string }[] = [];
   for (const b of all<BriefingRow>(db, `SELECT b.* FROM briefings b JOIN tasks t ON t.id = b.task_id WHERE t.closed_at IS NULL AND b.status IN ('queued', 'briefing') ORDER BY b.id`)) {
+    if (heldUnstarted(b)) {
+      out.push({ key: `B${b.id}`, task: b.task_id, client: b.client, participant: null, at: b.created_at, text: `your briefing on round ${b.round} is not coming: ${b.reason}. ${tryAgain(b)}. To go on without it: callboard briefing skip ${b.task_id}` });
+      continue;
+    }
     if (!old(b.created_at) || (b.status === 'queued' && b.reason?.startsWith(POOL_FULL))) continue;
     const waitsOn = one<{ id: number; asked_at: string }>(db, 'SELECT id, asked_at FROM advisor_questions WHERE briefing_id = ? AND answered_at IS NULL ORDER BY id LIMIT 1', b.id);
     const author = authorOf(db, b.task_id);

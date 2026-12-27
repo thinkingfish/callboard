@@ -22,12 +22,12 @@ import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, ty
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
-import { CLOSE_GRACE_SETTING, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
+import { CLOSE_GRACE_SETTING, answeredClose, answeredCloseReason, beginClose, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot, branchStart, hasOrigin,
   type Role, type Template, type TemplateRole,
 } from './launch.ts';
-import { ackVia, attention, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
+import { ackVia, attention, blockedByQuestion, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
 import { NOTE_LIMIT as HANDOFF_NOTE_LIMIT, REPORT_LIMIT } from './core/prompts.ts';
 import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPass, parkState, parkTask, parkTimeout, requeueHandoff, resumeTask } from './park.ts';
 import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
@@ -3945,6 +3945,8 @@ export function main(argv: string[], given: CliIo = {}): void {
           const k = approvedAnyway(db, qn, doc.anyway ? 'anyway' : 'revised');
           if (k && doc.anyway) say(`approved without the advisor's check K${k.id}${k.status === 'findings' ? ` and its ${k.count === 1 ? 'finding' : `${k.count} findings`}` : ''}; that is recorded`);
         }
+        // Marked under way with the answer, so no pass closes the task at the same time.
+        let closing: (() => void) | null = null;
         if (doc) {
           const reply = answerWithDocument(db, qn, doc);
           if (reply.saved) say(`your version of the body is saved as ${reply.saved.path}`);
@@ -3954,19 +3956,29 @@ export function main(argv: string[], given: CliIo = {}): void {
           tx(db, () => {
             run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", text, now(), approved, id);
             logEvent(db, 'answer', `Q${id} answered through Callboard${approved ? ' (approved)' : ''}: ${text}`, { task: qn.task_id });
+            if (qn.kind === 'no-pr' && closesWithNoPr(text)) closing = beginClose(db, questionTask(qn));
           });
         }
-        // A branch with no commits: 'close it' closes the task with no PR, now; anything else sends it back to its author.
-        if (qn.kind === 'no-pr' && closesWithNoPr(text)) {
+        // A branch with no commits: 'close it' closes the task with no PR, now, or as soon as nothing blocks it (closeAnswered); anything else sends it back to its author.
+        if (closing) {
           const t = q.task(db, questionTask(qn))!;
-          const reason = `no PR: ${t.branch} has no commits beyond ${t.base}`;
-          freshenSessions(c);
-          const refused = closeRefusals(c, t, {});
-          if (refused.length) {
-            say(`Q${id} answered. ${t.id} is not closed yet: ${refused.join('; ')}. Close it when it can be: callboard close ${t.id}`);
-            return;
+          try {
+            freshenSessions(c);
+            const fits = answeredClose(c, t);
+            if (fits && 'overtaken' in fits) {
+              say(`Q${id} answered. ${t.id} is not closed: ${fits.overtaken}. callboard attention says what you can do.`);
+              return;
+            }
+            const r = closeTask(c, t, { reason: answeredCloseReason(t) });
+            for (const l of r.lines) say(l);
+            if (!r.refused.length) return;
+            const a = answeredClose(c, t);
+            const waits = a && 'waits' in a ? a.waits.map((w) => `${w.what}${w.command ? ` (${w.command})` : ''}`) : null;
+            // Not one the watcher closes (its initiative is paused, say): the refusals say what to do.
+            say(`Q${id} answered. ${t.id} is not closed yet: ${waits ? `it waits on ${waits.join('; ') || "the watcher's next pass"}. Callboard closes it once nothing blocks it.` : `${r.refused.join('; ')}. Close it when it can be: callboard close ${t.id}`}`);
+          } finally {
+            closing();
           }
-          for (const l of closeTask(c, t, { reason }).lines) say(l);
           return;
         }
         // A delegate's question that names no task reaches no session: the delegate reads the answer in its handoff.
@@ -4102,9 +4114,9 @@ export function main(argv: string[], given: CliIo = {}): void {
           continue;
         }
         const changed = acting ? null : pendingRoundChange(db, id);
-        let p;
+        let snap;
         try {
-          p = taskSnapshot(c, t).prediction;
+          snap = taskSnapshot(c, t);
         } catch (e) {
           if (changed) {
             ackChange(id, changed);
@@ -4115,6 +4127,7 @@ export function main(argv: string[], given: CliIo = {}): void {
           failed.push(id);
           continue;
         }
+        const p = snap.prediction;
         const end = endingOf(db, p);
         const was = end ? endingAck(db, id, end) : null;
         if (!end || was) {
@@ -4125,7 +4138,8 @@ export function main(argv: string[], given: CliIo = {}): void {
           }
         }
         if (!end) {
-          failLine(`${id} has not ${isSolo(db, id) ? 'finished' : 'converged'} (${describePrediction(p)}); nothing to acknowledge`);
+          const blocked = blockedByQuestion(db, id, snap);
+          failLine(blocked ? `${blocked}; nothing to acknowledge` : `${id} has not ${isSolo(db, id) ? 'finished' : 'converged'} (${describePrediction(p)}); nothing to acknowledge`);
           failed.push(id);
           continue;
         }
