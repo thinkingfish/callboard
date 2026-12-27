@@ -67,11 +67,22 @@ function sleepMs(ms: number): void {
 const agyQuestion = (q: string) => new RegExp(`^[ \\t]*${q}[ \\t]*\\n(?:[^\\n]*\\n){0,2}?[ \\t]*(?:[❯›>][ \\t]*)?1\\.[ \\t]`, 'm');
 
 // Markers observed in Claude Code 2.1.332 and Codex 0.164.0 (see
-// docs/adapter-evaluation.md), and agy 1.5.25 (its spinner, a braille
-// character and a phase such as "Generating..." or "Running command...", and
-// its questions, each a line of its own above its options). A screen with
-// any of these is not idle.
-const BUSY = [/esc to interrupt/i, /^\s*[\u2800-\u28ff]\s+\S.*(?:\.\.\.|…)\s*$/m];
+// docs/adapter-evaluation.md), and agy 1.5.25 (its questions, each a line of
+// its own above its options). A screen with any of these is not idle.
+/** The interrupt hint, looked for from the input box down (belowTranscript): Claude Code 2.1.358 shows it in the line below its box. */
+const HINT = /esc to interrupt/i;
+/**
+ * A working line, looked for on the whole screen, since Codex and agy draw
+ * theirs above the input box, with queued messages or a tip between. It
+ * starts at column 0, where a transcript has only markers: what a reply or a
+ * prompt quotes is indented (Claude Code 2.1.358, Codex 0.179.0, agy 1.6.4).
+ * A reply whose first line has the hint in parentheses looks the same, and
+ * counts as working.
+ */
+const WORKING_LINE = [
+  /^[^\s❯›>]\s[^\n]*\([^()\n]*esc to interrupt/im, // "• Working (2s • esc to interrupt) · …", "✻ Working… (esc to interrupt)"
+  /^[\u2800-\u28ff]\s+[^\s\u2800-\u28ff]/m, // agy's braille spinner and phase: "⣾ Generating...", "⣟ Running command... 2s"
+];
 const DIALOG = [
   agyQuestion('Run this command\\?'),
   agyQuestion('Do you trust the contents of this project\\?'),
@@ -111,17 +122,18 @@ function boxEnd(lines: string[], at: number): number {
 }
 
 /**
- * The part of the screen where a dialog can be: from the input box down.
- * What is above it is the transcript, which may quote any dialog's words or
- * menu; a dialog takes the input box's place, so then the last marked line
- * is a prompt sent earlier, above the dialog, or an option of its menu.
+ * The part of the screen where a dialog can be, and Claude Code's interrupt
+ * hint: from the input box down. What is above it is the transcript, which
+ * may quote the hint, and any dialog's words or menu; a dialog takes the
+ * input box's place, so then the last marked line is a prompt sent earlier,
+ * above the dialog, or an option of its menu.
  * An input box starts its line. Between two rules, as the harnesses draw it
  * now, what it holds is a draft, whatever it says. Without them, a numbered
  * line may be a menu's option, so the whole screen counts. It counts too
  * when the last marked line is indented, as is the box Codex 0.179.0 draws
  * for notes under a question's options.
  */
-function dialogPart(screen: string): string {
+function belowTranscript(screen: string): string {
   const lines = screen.split('\n');
   const at = inputBoxLine(lines);
   if (at < 0 || !/^[❯›>]/.test(lines[at]!)) return screen;
@@ -393,8 +405,8 @@ export class TmuxAdapter implements RuntimeAdapter {
 
   screenLooksIdle(info: SessionInfo): { idle: boolean; why: string } {
     if (!info.alive) return { idle: false, why: 'session exited' };
-    for (const re of BUSY) if (re.test(info.screen)) return { idle: false, why: 'harness shows it is working' };
-    const part = dialogPart(info.screen);
+    const part = belowTranscript(info.screen);
+    if (HINT.test(part) || WORKING_LINE.some((re) => re.test(info.screen))) return { idle: false, why: 'harness shows it is working' };
     for (const re of DIALOG) if (re.test(part)) return { idle: false, why: 'harness shows a dialog or permission prompt' };
     const draft = composerDraft(info.rawScreen);
     if (draft === null) return { idle: false, why: 'no input prompt visible' };

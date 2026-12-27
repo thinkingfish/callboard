@@ -156,9 +156,11 @@ test('the gate grants a file over its socket, learns that it ended when its conn
   await until(() => said.length >= 1);
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(said.length, 1, `one file goes on a busy CPU: ${said.join(', ')}`);
+  assert.deepEqual([...gate.waiting()], [`/files/${said[0] === 'a' ? 'b' : 'a'}.test.ts`], 'it says which file it holds');
   (said[0] === 'a' ? a : b).destroy();
   await until(() => said.length >= 2);
   assert.equal(said.length, 2, 'the other goes once the first ended');
+  assert.deepEqual([...gate.waiting()], []);
   (said[0] === 'a' ? b : a).destroy();
   assert.deepEqual({ ...gate.stats(), heldMs: 0 }, { held: 1, heldMs: 0, fewest: 1 });
   // The first went at once; the second waited at least the 200 ms the first ran.

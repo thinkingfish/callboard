@@ -333,6 +333,35 @@ test("a dialog's words and menu quoted above an idle input box are text, not a d
   }
 });
 
+const WORKING_SHOWN = { idle: false, why: 'harness shows it is working' };
+
+test("each harness's working line, quoted in a reply above an idle input box, is text", () => {
+  // Captured from Claude Code 2.1.358, Codex 0.179.0, and agy 1.6.4: a reply quotes the interrupt hint and both kinds of working line.
+  for (const harness of ['claude', 'codex', 'agy']) {
+    const screen = fixture(`${harness}-quoted-working.txt`);
+    assert.match(stripSgr(screen), /^ +• Working \(2s • esc to interrupt\)$/m, harness);
+    assert.match(stripSgr(screen), /^ +⣾ {2}Generating\.\.\.$/m, harness);
+    assert.equal(looks(screen).idle, true, `${harness}: ${looks(screen).why}`);
+  }
+  // agy's command dialog below such a reply is a dialog, not work.
+  assert.deepEqual(looks(`${fixture('agy-quoted-working.txt').split(/^.*─{20}/m).slice(0, 2).join('─'.repeat(20))}${'─'.repeat(20)}\n${menus['agy, a command']}`), DIALOG_SHOWN);
+  // A submitted prompt that quotes it, and a reply whose first line names the hint.
+  const box = `${'─'.repeat(20)}\n❯\u00a0\n${'─'.repeat(20)}`;
+  assert.equal(looks(`❯ why "Working (2s • esc to interrupt)"?\n\n● It says "esc to interrupt" while it works.\n\n${box}`).idle, true);
+});
+
+test('a harness at work reads as working, wherever it draws its working line', () => {
+  // Captured from the same versions, each running a command: Claude Code's hint is below the input box, Codex's line above it with a queued message between, agy's above it with a timer.
+  const codex = fixture('codex-working.txt');
+  const line = '• Working (5s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close';
+  assert.ok(stripSgr(codex).includes(`\n${line}\n`));
+  for (const harness of ['claude', 'codex', 'agy']) assert.deepEqual(looks(fixture(`${harness}-working.txt`)), WORKING_SHOWN, harness);
+  // As Codex 0.179.0 drew the line without a network, and cut it off in windows 33 to 35 columns wide.
+  for (const other of ['◦ Reconnecting... waiting for network (8s • esc to interrupt)', '• Working (6s • esc to interrupt…', '◦ Working (6s • esc to interrupt)…', '◦ Working (7s • esc to interrupt) …']) {
+    assert.deepEqual(looks(stripSgr(codex).replace(line, other)), WORKING_SHOWN, other);
+  }
+});
+
 test("a draft that starts with a number, or quotes a list or a dialog's words, is unsent text, not a dialog", () => {
   const rule = '─'.repeat(20);
   const boxes: Record<string, (draft: string) => string> = {

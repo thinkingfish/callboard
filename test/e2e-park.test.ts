@@ -175,9 +175,9 @@ test('park stops the background work its session left running, a test run waitin
     author: [
       noteRule('author'),
       { match: 'You are the author', do: [
-        // Two commands a real harness leaves running when it exits: a build, and a test run that holds its ticket in the queue, as the runner's flock does.
+        // Two commands a real harness leaves running when it exits: a build, and a test run that holds its ticket in the queue, as the runner's flock does. It waits for the lock, which flockHeld below takes for a moment while it is free.
         { background: `echo $$ > ${pidFiles[0]}; tail -f /dev/null`, outlives: true },
-        { background: `echo $$ > ${pidFiles[1]}; flock -n -E 75 ${ticket} -c 'tail -f /dev/null'`, outlives: true },
+        { background: `echo $$ > ${pidFiles[1]}; flock ${ticket} -c 'tail -f /dev/null'`, outlives: true },
       ] },
     ],
   });

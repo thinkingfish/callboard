@@ -58,6 +58,10 @@
 //   files back. The gate is the run's own, not a queue: a quick check still
 //   never waits behind another run. CALLBOARD_TEST_CPU_GATE=off leaves it
 //   out.
+// - A test file that outlives a generous budget (test/file-budget.ts) is
+//   ended, with every process it still runs: a stray handle would otherwise
+//   keep it, the run, and the run's place for good. The run names the file
+//   and what it still ran, goes on with the other files, and fails.
 //
 // While the suite runs, it writes how busy the machine is (runnable
 // processes per core) to <root>/busy every second; the tests' waits
@@ -83,6 +87,7 @@ import { admit, announce, E2E_RUNS, holdRoot, quickWhy, sweepOrphans, runCost, r
 import { commonGitDir } from '../src/check.ts';
 import { writeCoverageMap } from './coverage.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
+import { budgetFor, commandLine, FILE_BUDGET_MS, fileRunBy, fileWatch, type Over, processes, runs, under } from './file-budget.ts';
 import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
 import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
@@ -111,6 +116,8 @@ const SLOTS = count('CALLBOARD_TEST_SLOTS', null);
 const E2E_LIMIT = count('CALLBOARD_TEST_E2E_RUNS', E2E_RUNS);
 const UNIT = count('CALLBOARD_TEST_UNIT_CONCURRENCY', 8);
 const E2E = count('CALLBOARD_TEST_CONCURRENCY', QUICK ? 2 : 4);
+/** The least time a test file may run before the runner ends it (test/file-budget.ts). */
+const FILE_BUDGET = count('CALLBOARD_TEST_FILE_BUDGET_MS', FILE_BUDGET_MS);
 const gateSetting = process.env['CALLBOARD_TEST_CPU_GATE'] || 'on';
 if (gateSetting !== 'on' && gateSetting !== 'off') {
   process.stderr.write(`CALLBOARD_TEST_CPU_GATE is on or off, not "${gateSetting}"\n`);
@@ -143,37 +150,25 @@ function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
 }
 
 /**
- * Whether a process of the group still runs. A zombie has ended: it runs
- * nothing and holds no file, and one whose parent is gone is left until
- * init, or whatever stands in for it, reaps it. Without /proc, whether the
- * group has any process.
+ * Whether a process of the group still runs. A zombie has ended, and one
+ * whose parent is gone is left until init, or whatever stands in for it,
+ * reaps it. Without /proc, whether the group has any process.
  */
 function groupRuns(pgid: number): boolean {
-  if (process.platform !== 'linux') {
-    try {
-      process.kill(-pgid, 0);
-      return true;
-    } catch {
-      return false;
-    }
+  const procs = processes();
+  if (procs) return procs.some((p) => p.pgrp === pgid && runs(p));
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
   }
-  return readdirSync('/proc').some((n) => {
-    if (!/^\d+$/.test(n)) return false;
-    try {
-      // pid (comm) state ppid pgrp ...; comm may hold spaces and parentheses.
-      const stat = readFileSync(`/proc/${n}/stat`, 'utf8');
-      const [state, , pgrp] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      return Number(pgrp) === pgid && state !== 'Z' && state !== 'X';
-    } catch {
-      return false; // exited since the listing
-    }
-  });
 }
 
-/** Waits until no process of the group runs; false when one still does after ms. */
-async function groupEnded(pgid: number, ms: number): Promise<boolean> {
+/** Waits until nothing runs, as `running` says; false when something still does after ms. */
+async function ended(running: () => boolean, ms: number): Promise<boolean> {
   const end = Date.now() + ms;
-  while (groupRuns(pgid)) {
+  while (running()) {
     if (Date.now() >= end) return false;
     await new Promise((r) => setTimeout(r, 20));
   }
@@ -181,27 +176,91 @@ async function groupEnded(pgid: number, ms: number): Promise<boolean> {
 }
 
 /**
- * Stops the running test processes: the signal first, so each test's
- * cleanup runs (test/helpers.ts handles SIGINT and SIGTERM), then SIGKILL
- * for whatever is left after the grace time. node --test exits at the
- * signal, while its files' processes still clean up, so they have a grace
- * time of their own after it: a short one, as a file in the middle of
- * synchronous tests reads no signal until they end. Then it waits for the
- * whole group to end, as a process sent SIGKILL ends a moment later: the
- * caller removes the run's directory and frees its place, so none may
- * still run.
+ * Stops test processes: the signal first, so each test's cleanup runs
+ * (test/helpers.ts handles SIGINT and SIGTERM), then SIGKILL for whatever is
+ * left after the grace time. The first process (node --test, or one file's)
+ * may end at the signal while those under it still clean up, so they have a
+ * grace time of their own after it: a short one, as a file in the middle of
+ * synchronous tests reads no signal until they end. Then it waits for all of
+ * them to end, as a process sent SIGKILL ends a moment later: the caller
+ * removes the run's directory and frees its place, so none may still run.
  */
-async function stopTests(sig: NodeJS.Signals, graceMs = 15000, filesGraceMs = 5000): Promise<void> {
+async function shutDown(what: string, sig: NodeJS.Signals, o: { signal: (sig: NodeJS.Signals) => void; firstEnded: (ms: number) => Promise<boolean>; running: () => boolean }, graceMs = 15000, restGraceMs = 5000): Promise<void> {
+  o.signal(sig);
+  if ((await o.firstEnded(graceMs)) && (await ended(o.running, restGraceMs))) return;
+  o.signal('SIGKILL');
+  if (!(await ended(o.running, 5000))) process.stderr.write(`test processes of ${what} still run 5s after SIGKILL\n`);
+}
+
+/** Stops the test process running now, and all of its process group. */
+async function stopTests(sig: NodeJS.Signals): Promise<void> {
   const a = active;
   if (!a) return;
   const pgid = a.child.pid!;
-  signalGroup(a.child, sig);
-  let timer: NodeJS.Timeout | undefined;
-  const exited = await Promise.race([a.exited.then(() => true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), graceMs)))]);
-  clearTimeout(timer);
-  if (exited && (await groupEnded(pgid, filesGraceMs))) return;
-  signalGroup(a.child, 'SIGKILL');
-  if (!(await groupEnded(pgid, 5000))) process.stderr.write(`test processes of group ${pgid} still run 5s after SIGKILL\n`);
+  const firstEnded = async (ms: number) => {
+    let timer: NodeJS.Timeout | undefined;
+    const exited = await Promise.race([a.exited.then(() => true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), ms)))]);
+    clearTimeout(timer);
+    return exited;
+  };
+  await shutDown(`group ${pgid}`, sig, { signal: (s) => signalGroup(a.child, s), firstEnded, running: () => groupRuns(pgid) });
+}
+
+/** A budget in words: 20m, 90s. */
+const lasting = (ms: number) => (ms >= 120_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 1000)}s`);
+
+/** Ends one test file past its budget, with every process it still runs, and says so. The files beside it, in the same process group, run on. */
+async function endFile(over: Over): Promise<void> {
+  const ran = over.others.map((p) => `  ${p.pid} ${commandLine(p.pid)}\n`);
+  process.stderr.write(`${over.file} ran past its budget of ${lasting(over.budgetMs)}, so the runner ends it. ${ran.length ? `It still ran:\n${ran.join('')}` : 'It ran no other process: a test, a timer, or a socket of its own kept it.\n'}`);
+  // What it runs now, which its cleanup may add to: each look adds the processes under those it found before.
+  let known = over.known;
+  const now = () => {
+    const mine = under(known, processes() ?? []);
+    known = new Map(mine.map((p) => [p.pid, p.start]));
+    return mine;
+  };
+  const signal = (sig: NodeJS.Signals) => {
+    for (const p of now()) {
+      try {
+        process.kill(p.pid, sig);
+      } catch {
+        /* already gone */
+      }
+    }
+  };
+  await shutDown(over.file, 'SIGTERM', { signal, firstEnded: (ms) => ended(() => now().some((p) => p.pid === over.pid), ms), running: () => now().length > 0 });
+}
+
+/**
+ * Watches the files a test process runs, and ends each that outlives its
+ * budget. Resolves, once told the test process ended, with the files it
+ * ended, when nothing of theirs still runs.
+ */
+function watchBudgets(phase: number, list: string[], times: Map<string, number>): () => Promise<string[]> {
+  const everyMs = Math.min(5000, Math.ceil(FILE_BUDGET / 10));
+  const w = fileWatch({
+    phase,
+    fileOf: (pid) => fileRunBy(pid, phase, PROJECT, list),
+    budget: (f) => budgetFor(times.get(f), FILE_BUDGET),
+    maxStepMs: 2 * everyMs,
+    held: (f) => gate?.waiting().has(resolve(PROJECT, f)) ?? false,
+  });
+  const over: string[] = [];
+  const look = () => {
+    const procs = stopping ? null : processes();
+    for (const x of procs ? w.step(procs, Date.now()) : []) {
+      over.push(x.file);
+      endings.push(endFile(x));
+    }
+  };
+  look();
+  const timer = setInterval(look, everyMs);
+  return async () => {
+    clearInterval(timer);
+    await Promise.all(endings);
+    return over;
+  };
 }
 
 /** Runnable processes per core, from /proc/stat. */
@@ -277,8 +336,9 @@ const e2eFiles = all.filter(isE2e);
 // line or in NODE_OPTIONS (see the top of this file).
 const ordered = given.every((a) => a.files) && !inheritsTestOptions(process.env['NODE_OPTIONS']);
 // Where the times are kept: XDG_RUNTIME_DIR, or a directory of this user's own under the system temp directory. A run
-// with nowhere private to keep them keeps node --test too.
-const timesAt = ordered ? timesDir(process.env['XDG_RUNTIME_DIR']) : null;
+// with nowhere private to keep them keeps node --test too. Every run's budgets read them (test/file-budget.ts); only an
+// ordered run starts its files by them and records its own.
+const timesAt = timesDir(process.env['XDG_RUNTIME_DIR']);
 
 /**
  * The project's key in the times file (test/file-times.ts): its
@@ -398,6 +458,10 @@ const finish = () => {
 };
 process.once('exit', finish);
 let stopping = false;
+/** The files the run ended for outliving their budgets. */
+const overran: string[] = [];
+/** The shutdowns of those files: a run that is stopped waits for them too, as node --test may have ended before what a file ran. */
+const endings: Promise<void>[] = [];
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   // Kept installed: a signal that comes while the run stops changes nothing, and must neither end the runner before
   // its tests nor start a second stop, which would find node --test gone and wait for nothing.
@@ -406,7 +470,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     stopping = true;
     // Only this process may have been signalled (kill <pid>), and the tests
     // run in their own process group: stop them, wait, then sweep and release.
-    void stopTests(sig).then(() => {
+    void Promise.all([stopTests(sig), ...endings]).then(() => {
       finish();
       process.exit(130);
     });
@@ -456,7 +520,10 @@ const typesStart = Date.now();
 const types: Part = { code: QUICK ? await node([createRequire(import.meta.url).resolve('typescript/bin/tsc'), '--noEmit', '-p', PROJECT], env) : 0, ms: Date.now() - typesStart };
 if (stopping) await halt();
 // Unit and CLI files run in one node --test process, so the CLI files fill the slots beside the unit files' longest.
-const kept = timesAt ? { dir: timesAt, project: timesKey() } : null;
+const store = timesAt ? { dir: timesAt, project: timesKey() } : null;
+/** Each file's last time, for its budget. */
+const lastTimes = store ? readTimes(store.dir, store.project) : new Map<string, number>();
+const kept = ordered ? store : null;
 const first = await files([...unitFiles, ...cliFiles], UNIT, {}, kept);
 const unit = first.tier('unit', unitFiles);
 const cli = first.tier('cli', cliFiles);
@@ -513,7 +580,13 @@ async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, k
     ? [join(ROOT, 'test', 'ordered.ts'), `--concurrency=${n}`, `--reporter=${shown}`, `--times=${out}`, '--', ...longestFirst(list, readTimes(kept.dir, kept.project))]
     : ['--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)];
   const begin = Date.now();
-  const code = await node([...(gate?.args ?? []), ...how], { ...env, ...gate?.env, ...extra });
+  const running = node([...(gate?.args ?? []), ...how], { ...env, ...gate?.env, ...extra });
+  const endWatch = watchBudgets(active!.child.pid!, list, lastTimes);
+  const exit = await running;
+  const over = await endWatch();
+  overran.push(...over);
+  // A file the runner ended failed, whatever its process said: one that cleans up at the signal may exit 0.
+  const code = exit || (over.length ? 1 : 0);
   const ms = Date.now() - begin;
   let times: FileTime[] | null = null;
   try {
@@ -521,6 +594,8 @@ async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, k
   } catch {
     /* no times: each tier gets the process's status and time */
   }
+  const overPaths = new Set(over.map((f) => resolve(PROJECT, f)));
+  for (const x of times ?? []) if (overPaths.has(x.file)) x.failed = true;
   const blamed = times?.some((x) => x.failed) ?? false;
   return {
     code,
@@ -534,6 +609,11 @@ async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, k
   };
 }
 
+/** The files the run ended, for its summary: no line when there are none. */
+function overranLine(): string[] {
+  return overran.length ? [`  ended past ${overran.length === 1 ? 'its budget' : 'their budgets'}: ${overran.join(', ')}`] : [];
+}
+
 /** Each tier the run ran: how many files, how many at once, how it ended, and how long it took. */
 function tierLines(): string[] {
   // The files the reporter saw run, or else the files named.
@@ -543,6 +623,7 @@ function tierLines(): string[] {
     `    unit files: ${result(unitFiles, unit)}`,
     `    CLI files: ${result(cliFiles, cli)}`,
     `  end-to-end files, ${E2E} at once: ${result(e2eFiles, e2e)}`,
+    ...overranLine(),
     ...(held ? [`  CPU gate: ${held}`] : []),
     ...(mapped ? [`  coverage map: ${'error' in mapped ? `not written: ${mapped.error}` : `${mapped.files} files${mapped.incomplete.length ? `; incomplete for ${mapped.incomplete.join(', ')}, which run for every mapped change` : ''}${mapped.cut.length ? `; a signal ended a process of ${mapped.cut.length} more file${mapped.cut.length === 1 ? '' : 's'} once all it ran was written` : ''}`}`] : []),
   ];
@@ -575,6 +656,7 @@ function quickSummary(): string {
     `  CLI files: ${cliFiles.length ? `${result(cli)}, ${every(cliFiles, 'cli')}` : 'none'}`,
     e2eFiles.length ? `  end-to-end files: ${result(e2e)}, ${e2eFiles.length} (${E2E} at once):` : scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? '  end-to-end files: none: the change needs none, and none were named' : '  end-to-end files: none named',
     ...e2eFiles.map((f) => `    ${f}${ruled.includes(f) ? (named.includes(f) ? ' (the scope gives it, and named)' : ' (the scope gives it)') : ''}`),
+    ...overranLine(),
     ...scopeLines(),
     ...(held ? [`  CPU gate: ${held}`] : []),
     `  left behind: ${check ? 'see the failure above' : 'nothing'}`,
