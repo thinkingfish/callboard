@@ -7,8 +7,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
-import { advisorHold } from '../src/advisor.ts';
-import { run } from '../src/store.ts';
+import { advisorHold, freeAdvisor } from '../src/advisor.ts';
+import { TmuxTimeout } from '../src/adapters/tmux.ts';
+import type { Ctx } from '../src/engine.ts';
+import { one, run } from '../src/store.ts';
 import { tempDir } from './helpers.ts';
 
 const AT = '2026-12-01T10:00:00.000Z';
@@ -89,4 +91,17 @@ test('a task with no briefing is held by the session that answered your question
   assert.equal(h.item, 'brief:demo.1');
   assert.deepEqual(h.read, ['your 1 question to it on this task (C1), 0 answered', 'its notes on you and the project, which every advisor session reads']);
   assert.equal(advisorHold(db, 'demo.2'), null);
+});
+
+test('freeing an advisor while tmux does not answer frees nothing: its briefing stays with it, its session as recorded', (t) => {
+  const db = pool(t);
+  brief(db, 'briefing', 'advisor-acme.advisor');
+  serve(db, 1, 'demo.1', 'briefing:demo.1', 1);
+  const silent = () => {
+    throw new TmuxTimeout('tmux did not answer within 10s');
+  };
+  const c = { db, out: () => {}, adapter: { status: silent, inspect: silent, sessions: silent, kill: silent } } as unknown as Ctx;
+  assert.throws(() => freeAdvisor(c, 'advisor-acme.advisor'), TmuxTimeout);
+  assert.deepEqual({ ...one(db, 'SELECT status, advisor FROM briefings')! }, { status: 'briefing', advisor: 'advisor-acme.advisor' });
+  assert.deepEqual({ ...one(db, 'SELECT status FROM launches WHERE id = 1')! }, { status: 'confirmed' });
 });
