@@ -1,0 +1,26 @@
+[1;2m› [0m[38;5;255m[48;5;238mprobe-quote
+
+[39m[49m
+[2m• [0mBoth patterns, quoted:
+
+  The hint reads "esc to interrupt" while a turn runs, as in:
+
+  ✻ Working… (12s · esc to interrupt)
+  • Working (2s • esc to interrupt)
+  ⣾  Generating...
+
+[38;5;225m  > • Working (2s • esc to interrupt)[39m
+
+  ⣾  Running command...
+
+  The last line says esc to interrupt
+
+[2m  Worked for <1s • 16:47
+[0m
+
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[1m[39m›[0m [2mAsk Codex to do anything[0m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;223mgpt-5 default[39m · [38;5;151m/w[39m · [38;5;216mprobe-quote[39m
+  [1m←[0m for agents · [1m?[0m for shortcuts                                                                                                                                               ⚠ [38;5;179m1 warning[39m · [1mf2[0m to view
