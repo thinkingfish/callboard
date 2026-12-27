@@ -2648,7 +2648,11 @@ signals only a process it can show to be the call's own, by a variable in
 its environment. On a system without `/proc` it cannot, so it signals
 nothing: a write past its limit whose process group number is still in use
 holds the task's publishing, and `[publish]` asks the developer to look and
-say so with `callboard pr retry`. When a PR was
+say so with `callboard pr retry`. So does one past its limit whose session
+number belongs to a process with no environment to read: during an `exec`
+that lasts a moment, but a process started with none (`env -i`) stays so. A
+process shown to be the write's own holds it whatever the developer says.
+When a PR was
 recorded for the task (`callboard pr`) while Callboard's own open was under
 way, the recorded one stays, and `[publish]` names the one opened.
 

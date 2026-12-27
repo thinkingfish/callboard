@@ -688,8 +688,8 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
   if (unsure) {
     items.push({
       ...base, key: `publish:${t.id}:G${unsure.r.id}`, kind: 'publish', at: unsure.r.started_at,
-      text: `Callboard cannot tell whether ${unsure.r.what}, begun ${ago(unsure.r.started_at)}, still runs as process group ${unsure.group}, so it stops nothing and publishes nothing else for ${t.id} meanwhile.`,
-      action: `see whether it runs: ps -o pid,lstart,command -g ${unsure.group}; once it does not: callboard pr retry ${t.id}`,
+      text: `Callboard cannot tell whether ${unsure.r.what}, begun ${ago(unsure.r.started_at)}, still runs ${unsure.where} ${unsure.number}, so it stops nothing and publishes nothing else for ${t.id} meanwhile.`,
+      action: `see whether it runs: ps -o pid,lstart,command -g ${unsure.number}; once it does not: callboard pr retry ${t.id}`,
     });
   }
   const failed = publishProblem(c.db, t);

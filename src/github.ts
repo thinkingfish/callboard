@@ -178,13 +178,14 @@ const canTell = () => existsSync(join(proc, 'self', 'environ'));
 /**
  * The live processes the call started. own: each shown to be its own (the
  * wrapper alone may have died, while the gh it ran goes on to write).
- * starting: whether one more in the wrapper's session has no environment to
- * read, as in the midst of its exec: it runs, though it is not shown to be
- * the call's, so it is waited for and never signalled.
+ * unread: whether one more in the wrapper's session has no environment to
+ * read. It may be the call's, in the midst of its exec, or, the session's
+ * number used again, another job's that was started with none (env -i), so it
+ * is never signalled.
  */
-function processesOfCall(id: number, wrapper: number): { own: number[]; starting: boolean } {
+function processesOfCall(id: number, wrapper: number): { own: number[]; unread: boolean } {
   const own: number[] = [];
-  let starting = false;
+  let unread = false;
   for (const p of readdirSync(proc)) {
     if (!/^\d+$/.test(p)) continue;
     let environ: string;
@@ -198,10 +199,10 @@ function processesOfCall(id: number, wrapper: number): { own: number[]; starting
       // After the name in parentheses: state, parent, group, session. An ended process not reaped yet has no environment either.
       const stat = text(join(proc, p, 'stat'));
       const [state, , , session] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (Number(session) === wrapper && !/^[ZX]/.test(state!)) starting = true;
+      if (Number(session) === wrapper && !/^[ZX]/.test(state!)) unread = true;
     }
   }
-  return { own, starting };
+  return { own, unread };
 }
 
 /** How often one pass looks again for what a call it ends started meanwhile; the next pass goes on. */
@@ -223,16 +224,21 @@ const overLimit = (r: CallRow, at = nowMs()) => at - Date.parse(r.started_at) >=
 
 /**
  * The task's write that is past its limit and cannot be told ended or not,
- * with its process group: processes cannot be read here, and a group with
- * that number exists. Callboard never signals it, since it may be another
- * job's, and publishes nothing else for the task until it is gone or the
- * developer says it is (sayGone).
+ * and where it may still run: processes cannot be read here, and a process
+ * group with its number exists; or they can, none is shown to be its own, and
+ * one in its session has had no environment to read for longer than an exec
+ * takes (the file unread). Callboard never signals it, since it may be
+ * another job's, and publishes nothing else for the task until it is gone or
+ * the developer says it is (sayGone).
  */
-export function unsureWrite(db: DB, taskId: string): { r: CallRow; group: number } | null {
+export function unsureWrite(db: DB, taskId: string): { r: CallRow; where: 'as process group' | 'in session'; number: number } | null {
   const r = writeOf(db, taskId);
-  if (!r || canTell() || exited(r.id) || existsSync(join(dirOf(r.id), 'gone')) || !overLimit(r)) return null;
-  const group = pidOf(r.id);
-  return groupInUse(group) ? { r, group } : null;
+  if (!r || exited(r.id) || existsSync(join(dirOf(r.id), 'gone')) || !overLimit(r)) return null;
+  const number = pidOf(r.id);
+  if (!canTell()) return groupInUse(number) ? { r, where: 'as process group', number } : null;
+  if (!existsSync(join(dirOf(r.id), 'unread'))) return null;
+  const left = processesOfCall(r.id, number);
+  return !left.own.length && left.unread ? { r, where: 'in session', number } : null;
 }
 
 /** callboard pr retry: the developer looked, and the write unsureWrite names does not run. Whether there was one. */
@@ -270,15 +276,16 @@ export function endOf(r: CallRow, at = nowMs()): Ended | null {
     return over && !r.step ? ended('limit') : null;
   }
   let left = processesOfCall(r.id, pid);
-  if (!left.own.length && !left.starting) return ended(existsSync(file('limit')) ? 'limit' : 'gone');
-  if (over) {
+  // One not shown to be the call's holds a write until the developer says the write is gone (unsureWrite), and a read, which does no harm, to its limit.
+  if (!left.own.length && (!left.unread || existsSync(file('gone')) || (over && !r.step))) return ended(existsSync(file('limit')) || (over && !r.step) ? 'limit' : 'gone');
+  if (over && (left.own.length || !existsSync(file('unread')))) {
     // On file first: whoever finds it gone knows why.
-    writeFileSync(file('limit'), '');
+    if (left.own.length) writeFileSync(file('limit'), '');
     // Until a look shows none that is new: one of them may have started another after the look that found it.
     const sent = new Set<number>();
     for (let looks = 0; looks < END_LOOKS; looks++) {
       const more = left.own.filter((p) => !sent.has(p));
-      if (!more.length && !left.starting) break;
+      if (!more.length && !left.unread) break;
       for (const p of more) {
         sent.add(p);
         try {
@@ -289,6 +296,8 @@ export function endOf(r: CallRow, at = nowMs()): Ended | null {
       }
       left = processesOfCall(r.id, pid);
     }
+    // No exec takes that many looks.
+    if (!left.own.length && left.unread) writeFileSync(file('unread'), '');
   }
   return null;
 }

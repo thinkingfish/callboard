@@ -398,6 +398,13 @@ moment, and could have been taken for gone; one in the wrapper's session
 now keeps the write unsettled, and is never signalled. The same loop then
 passed 72 of 72, and two tests make each case happen every time.
 
+Round 15 found that this could hold a task's publishing for good, unsaid: a
+process started with no environment (`env -i`) never shows one, and its
+session can have the number a write from before a reboot had. Such a write,
+past its limit, is now shown as `[publish]` and settled with `callboard pr
+retry`, as where there is no `/proc`. A process of the write's own still
+holds it, whatever the developer answered.
+
 The full check that followed failed one simulator test: two runs of seed 3
 differed. The network was failing at the time, and the simulator's `git
 fetch` and `git ls-remote` of `origin` went to the real github.com, as they

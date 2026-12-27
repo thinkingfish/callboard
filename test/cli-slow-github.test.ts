@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { useProcDir } from '../src/github.ts';
@@ -516,6 +516,59 @@ test('a write is not settled while a process of it cannot be told, in the midst 
   // Ended, and not yet reaped: no longer.
   writeFileSync(join(starting, 'stat'), `424242 (gh (x) y) Z 1 ${wrapper} ${wrapper} 0 -1`);
   gh.hold(null);
+  await e.tickUntil('it to be settled', () => !writing(e, 'body'));
+});
+
+test('a process that never shows an environment, in the session of a write past its limit, is never signalled: the developer is asked, and a process of the write itself still holds it', async (t) => {
+  const e = setup(t);
+  const { gh, task, approveNew } = await withNewBody(e);
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
+  approveNew('The new body.\n');
+  const wrapper = await heldEdit(e, gh);
+  const id = rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE step = 'body'")[0]!.id;
+  for (const p of editing(e)) process.kill(p.pid, 'SIGKILL');
+  await waitFor('its processes to end', () => !editing(e).length, { env: e });
+  gh.hold(null);
+  // The write's session number is another job's now, whose process was started with no environment (env -i).
+  const dir = procOf(t, e, []);
+  const show = (pid: number, environ: string) => {
+    mkdirSync(join(dir, String(pid)));
+    writeFileSync(join(dir, String(pid), 'environ'), environ);
+    writeFileSync(join(dir, String(pid), 'stat'), `${pid} (sleep) S 1 ${wrapper} ${wrapper} 0 -1`);
+  };
+  const [other, own] = [424242, 424243];
+  show(other, '');
+  const sent: number[] = [];
+  const kill = process.kill;
+  process.kill = ((pid: number, signal?: string | number) => {
+    if (pid !== other && pid !== own) return kill.call(process, pid, signal);
+    if (signal !== 0) sent.push(pid);
+    return true;
+  }) as typeof process.kill;
+  t.after(() => {
+    process.kill = kill;
+  });
+  e.cb('tick');
+  assert.doesNotMatch(items(e), /\[publish\]/, 'it may only be in its exec');
+  advance(e, 121_000);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.ok(writing(e, 'body'), 'its outcome is not known');
+  const att = items(e);
+  assert.match(att, new RegExp(`Callboard cannot tell whether setting the title and body of PR #7 of demo\\.1, begun [^\\n]*, still runs in session ${wrapper}, so it stops nothing and publishes nothing else for demo\\.1 meanwhile\\.`));
+  assert.match(att, new RegExp(`→ see whether it runs: ps -o pid,lstart,command -g ${wrapper}; once it does not: callboard pr retry demo\\.1`));
+  // A process shown to be the write's holds it, whatever the developer says of the other, before that or after.
+  const mark = `CALLBOARD_GITHUB_CALL=${join(e.home, 'github', String(id))}\0`;
+  show(own, mark);
+  assert.match(e.cb('pr', 'retry', task), /nothing it could not publish/);
+  rmSync(join(dir, String(own)), { recursive: true });
+  assert.deepEqual(sent, []);
+  assert.match(e.cb('pr', 'retry', task), /tries again on its next pass/);
+  show(own, mark);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.ok(writing(e, 'body'), 'it may still write');
+  assert.ok(sent.length > 0 && sent.every((p) => p === own), 'only the write\'s own process is signalled');
+  // It ended: the write is settled, though the other job goes on.
+  rmSync(join(dir, String(own)), { recursive: true });
   await e.tickUntil('it to be settled', () => !writing(e, 'body'));
 });
 
