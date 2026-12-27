@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-26
-updated: 2026-12-26
-prs: []
+updated: 2026-12-27
+prs: [176]
 ---
 
 # Close and reopen a task the way the developer said, and say what blocks it
@@ -62,3 +62,26 @@ Each report was reproduced on `255f9c7` by a test that failed there.
 `test/e2e-publish.test.ts` answers "close it" while the author works, then
 while the developer is typing in its session. `test/e2e-park.test.ts`
 reopens and starts a task closed while being parked.
+
+## Outcome
+
+Shipped by PR #176, which merges the branch `close-answers`. An author no
+longer receives "close it" as work: the watcher closes the task once nothing
+blocks it, and `[close-waits]` says what does. Refusals of `ack` and `close`
+name the open question and who can answer it, and `callboard reopen` ends a
+park.
+
+Review converged at round 3 on `b6fbc36`. `callboard check` passed there on a
+clean tree: the type check, 1,272 unit and CLI tests, 170 end-to-end tests,
+and the leftovers check.
+
+Not covered: no test pauses an answer's close and the watcher's at the same
+point. The author and the reviewer checked that interaction by reading the
+code.
+
+## Appendix: Skills Invoked
+
+The author's first session ended before this entry was closed and left no
+handoff note, so this list is incomplete.
+
+- `engineering-journal` — closing this entry.
