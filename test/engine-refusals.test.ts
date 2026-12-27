@@ -263,3 +263,49 @@ test('callboard cleanup of a session refuses with a plain error while tmux does 
   assert.doesNotMatch(r.stderr, /\n\s+at /, 'no stack trace');
   assert.ok(one(w.db, "SELECT 1 FROM cleanup_findings WHERE key = 'session:cb1a2b-demo-9-author-L9'"));
 });
+
+/** A message the developer delivered to the reviewer: a handoff that goes with delivery off too. */
+const message = (db: DB) =>
+  run(db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at) VALUES ('demo.1', 'message:X1', 'message', 'demo.1.reviewer', 'feat/x', 0, 'News.', 'pending', ?)", AT);
+
+/** Its first question to tmux in a pass goes unanswered; every later one is answered, as once the adapter's pause is over. */
+function firstAskSilent(w: World): () => void {
+  const a = w.c.adapter as unknown as { timeouts: number; sessions: () => Map<string, unknown> };
+  const answers = a.sessions;
+  a.sessions = () => {
+    a.timeouts++;
+    throw new TmuxTimeout('tmux did not answer within 10s');
+  };
+  return () => void (a.sessions = answers);
+}
+
+for (const delivery of [1, 0]) {
+  test(`a pass that found tmux stuck types nothing for the rest of it, though tmux answers again, with delivery ${delivery ? 'on' : 'off'}: the next pass does`, (t) => {
+    const w = world(t);
+    run(w.db, 'UPDATE initiatives SET delivery = ?', delivery);
+    if (!delivery) message(w.db);
+    const answers = firstAskSilent(w);
+    tick(w.c);
+    assert.equal(w.sent.length, 0);
+    const h = () => one<{ status: string; hold_reason: string | null }>(w.db, 'SELECT status, hold_reason FROM handoffs ORDER BY id LIMIT 1')!;
+    assert.deepEqual({ ...h() }, { status: 'pending', hold_reason: 'waiting: tmux is not answering' }, 'made, and waiting');
+    answers();
+    tick(w.c);
+    assert.equal(w.sent.length, 1);
+    assert.equal(h().status, 'sent');
+  });
+}
+
+test('a send tmux stopped answering for is the last of its pass, though tmux answers the next', (t) => {
+  const w = world(t);
+  message(w.db);
+  const a = w.c.adapter as unknown as { timeouts: number; deliver: (ref: string, text: string) => object };
+  let typed = 0;
+  a.deliver = () => {
+    if (typed++) return { accepted: true, detail: 'pasted and submitted' };
+    a.timeouts++;
+    return { accepted: false, unsure: true, detail: 'tmux did not answer within 10s' };
+  };
+  tick(w.c);
+  assert.equal(typed, 1);
+});

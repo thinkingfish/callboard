@@ -253,6 +253,14 @@ Where the code differs from the plan above, or settles what it left open:
 - **The command line has one handler for a timeout** no command caught: it says
   tmux did not answer, and exits, in place of a stack trace.
 
+- **After a timeout, the rest of the pass types nothing**, even if tmux
+  answers again. The pass skipped looking at the sessions, so what it knows of
+  them is old. Handoffs are still made, and wait for the next pass.
+- **Work leaves an advisor's session only once the session is killed.**
+  Freeing one, or restarting them all, does its tmux calls before it writes
+  anything. A close that cannot end the advisor's session leaves it, with its
+  checkout, and says so.
+
 Unsubmitted `/exit`, captured from each harness and kept in `test/fixtures/`:
 
 | Harness | Its command menu | The box reads as |
@@ -295,7 +303,21 @@ Round 3 found that an unsubmitted `/exit` would stop both retries: the merged
 close at its settling check, and the park at its busy check. The same section
 now covers that screen, and what is left to the developer.
 
+## Review of the Implementation
+
+Round 6 found three ways a timeout, or a look that failed at once, still led
+to a wrong action. Each has a test that failed first:
+
+- A park took a failed look for leave to kill a live session that had an
+  unanswered `/exit`. Only a session seen idle, or holding just that `/exit`,
+  through its grace is killed now.
+- A pass that had found tmux stuck still typed prompts once the adapter's 10 s
+  pause was over.
+- Freeing an advisor gave its briefing to another before the calls that end
+  the session. A restart, and a close, had the same order.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` for the reproductions and probes.
 - `superpowers:test-driven-development` for the implementation.
+- `review-exchange` and `superpowers:receiving-code-review` for the rounds.

@@ -334,25 +334,28 @@ function onlyExitTyped(c: Ctx, ref: string, seen: { why: string; info: SessionIn
 }
 
 /**
- * Whether the grace of a session that had its one /exit is over, so the
- * park may end it (or it has ended by itself). An /exit tmux did not answer
+ * What a park may do with a session that had its one /exit. 'over': its
+ * grace is over, so kill it, though it runs. 'ended': the look found no
+ * session of this launch running, so clean up after it; since a look can
+ * also fail, that is no leave to kill one that turns out to run. 'wait':
+ * nothing yet. An /exit tmux did not answer
  * for may have run only when tmux went on, so the grace counts from the
  * first pass that finds the session idle, or with that /exit unsubmitted in
  * its box, and every pass until then looks again. One that shows anything
  * else is the developer's: left alone, and said once (exit-blocked).
  */
-function exitOver(c: Ctx, t: TaskRow, p: ParticipantRow, launch: LaunchRow): boolean {
+function exitOver(c: Ctx, t: TaskRow, p: ParticipantRow, launch: LaunchRow): 'over' | 'ended' | 'wait' {
   const s = c.adapter.settledIdle(p.adapter_ref!);
-  if (!s.info || !s.info.alive || s.info.launchId !== launch.id) return true;
-  if (s.why === CHANGING) return false;
+  if (!s.info || !s.info.alive || s.info.launchId !== launch.id) return 'ended';
+  if (s.why === CHANGING) return 'wait';
   const news = exitNews(c.db, p, launch.id);
   const free = eventState(c.db, p).state !== 'working' && (s.idle || onlyExitTyped(c, p.adapter_ref!, { why: s.why, info: s.info }));
-  if (free && news?.kind === 'exit-awaited') return nowMs() - Date.parse(news.at) >= closeGrace(c.db) * 1000;
+  if (free && news?.kind === 'exit-awaited') return nowMs() - Date.parse(news.at) >= closeGrace(c.db) * 1000 ? 'over' : 'wait';
   if (free) logEvent(c.db, 'exit-awaited', `L${launch.id} ${p.role}: /exit typed earlier; ended ${closeGrace(c.db)}s from now unless it exits first`, { task: t.id, participant: p.id });
   else if (news?.kind !== 'exit-blocked') {
     logEvent(c.db, 'exit-blocked', `L${launch.id} ${p.role}: /exit typed earlier, but it shows something Callboard did not send (${s.why}); left running`, { task: t.id, participant: p.id });
   }
-  return false;
+  return 'wait';
 }
 
 /**
@@ -375,14 +378,16 @@ function shutdown(c: Ctx, t: TaskRow): string[] {
     if (isLive(p) && (typedHold(c.db, p) || promptQueued(launch.id))) continue;
     if (!isLive(p) && !isLost(c.db, p)) continue;
     const given = isLive(p) && exitTyped(c.db, p, launch.id);
+    let exit: ReturnType<typeof exitOver> | null = null;
     try {
-      if (given ? !exitOver(c, t, p, launch) : isLive(p) && busyUnaccounted(c, t, p)) continue;
+      if (given) exit = exitOver(c, t, p, launch);
+      if (exit ? exit === 'wait' : isLive(p) && busyUnaccounted(c, t, p)) continue;
     } catch (e) {
       if (!(e instanceof TmuxTimeout)) throw e;
       lines.push(`${NOT_ANSWERING}, so ${p.agent_name}'s session is not ended yet; the watcher ends it once tmux answers`);
       break;
     }
-    lines.push(endLaunchedSession(c, p, launch, { exitOver: given }));
+    lines.push(endLaunchedSession(c, p, launch, exit ? { exitOver: exit === 'over' } : {}));
   }
   return lines;
 }

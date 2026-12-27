@@ -59,6 +59,8 @@ export interface Ctx {
   db: DB;
   adapter: TmuxAdapter;
   out: (line: string) => void;
+  /** In a pass: whether tmux has stopped answering in it, after which it types nothing, though tmux may answer again. */
+  stuck?: () => boolean;
 }
 
 const sec = (iso: string | null) => (iso ? (nowMs() - Date.parse(iso)) / 1000 : Infinity);
@@ -1172,6 +1174,7 @@ export function deliverable(c: Ctx, p: ParticipantRow, o: { settle?: boolean } =
   if (held) return { ok: false, why: `${p.agent_name} was typed into at ${held.at} (${held.event}); Callboard will not type into it until: ${releaseCommand(c.db, p)}` };
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return { ok: false, why: `${p.agent_name} is ${ev.state === 'unknown' ? 'in an unknown state' : ev.state}` };
+  if (c.stuck?.()) return { ok: false, why: NOT_ANSWERING };
   if (o.settle === false) {
     const info = unlessStuck(() => c.adapter.status(p.adapter_ref!), 'stuck' as const);
     if (info === 'stuck') return { ok: false, why: NOT_ANSWERING };
@@ -2019,9 +2022,12 @@ export function tick(c: Ctx): void {
  * session for gone: it leaves out what is left that starts, ends, or judges
  * one, does the rest, and records since when (recordTmux), which attention
  * lists as [tmux]. Some steps handle a timeout themselves, so the adapter's
- * count of them tells the pass too.
+ * count of them tells the pass too. Nor does it type anything after that,
+ * though tmux may answer again (deliverable, through Ctx.stuck): what it
+ * knows of the sessions is from before, and the next pass looks afresh.
  */
-function pass(c: Ctx): void {
+function pass(ctx: Ctx): void {
+  const c: Ctx = { ...ctx, stuck: () => (check(), stuck) };
   const timeouts = c.adapter.timeouts;
   let stuck = false;
   const check = () => {

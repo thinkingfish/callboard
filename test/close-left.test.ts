@@ -492,3 +492,28 @@ test('a kill tmux does not answer for ends nothing: the session stays recorded a
   assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
   assert.ok(existsSync(f.authorWorktree));
 });
+
+for (const [when, begun] of [['before its grace began', false], ['with its grace over', true]] as const) {
+  test(`a failed look at a session that had an unanswered /exit is no leave to end it, ${when}: it still runs, with a draft in its box`, (t) => {
+    const f = pair(t, { closed: false, author: 'live' });
+    const s = stalled(f, { reviewer: 'dead' });
+    parkTask(f.ctx, q.task(f.db, 'demo.1')!, { now: true });
+    if (begun) park(f);
+    f.advance(60_000);
+    s.screen = box('and also check the docs');
+    // tmux fails at once for the look at the screen, then answers that the session is live.
+    const settled = f.adapter['settledIdle'];
+    f.adapter['settledIdle'] = () => ({ idle: false, why: 'no session', info: null });
+    park(f);
+    assert.deepEqual(f.killed.filter((x) => x === 'r1'), []);
+    assert.equal(exits(f), 1, 'and no second /exit');
+    assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
+    // Readable and clear again, it has its grace and is ended.
+    f.adapter['settledIdle'] = settled;
+    s.screen = box('');
+    park(f);
+    f.advance(16_000);
+    park(f);
+    assert.deepEqual(f.killed.filter((x) => x === 'r1'), ['r1']);
+  });
+}

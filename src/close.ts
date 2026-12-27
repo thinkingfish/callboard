@@ -341,8 +341,9 @@ export function screenQuote(screen: string, max = 8): string {
 
 /**
  * Ends one launched session: /exit, wait for the harness to exit, then kill
- * the tmux session. With exitOver, an earlier /exit had its grace, so a
- * session still live is killed without another. A tmux that stops answering
+ * the tmux session. With exitOver set, it had an earlier /exit, and is typed
+ * no other: a session still live is killed when that /exit had its grace
+ * (true), and left as it is when not (false). A tmux that stops answering
  * part way leaves the session as it is recorded: never ended on a guess.
  */
 function endSession(c: Ctx, l: Launched, o: CloseOpts & { exitOver?: boolean }, grace: number): SessionOutcome {
@@ -400,6 +401,7 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts & { exitOver?: boolean }, 
   }
   if (state === 'dead') return killed('the harness had already exited; tmux session killed');
   if (o.exitOver) return killed(`/exit typed earlier; no exit within ${grace}s; killed`);
+  if (o.exitOver === false) return { participant: p.id, ended: false, line: `${who}: /exit typed earlier, and it still runs; left for a later look` };
   // The watcher types /exit into a launch once. The close goes on without this session, which [close-left] lists.
   if (o.waitReady && exitGiven(c.db, l)) return { participant: p.id, ended: false, line: `${who}: /exit typed earlier, and it still runs; left running` };
 
@@ -511,9 +513,8 @@ export function clearDeadPane(c: Ctx, launch: LaunchRow): void {
  * Ends one launched session for callboard park, as close would with
  * --force: /exit when the session would take it, killed when it does not
  * exit within close-grace or would not take it. Park checks for a typed
- * hold first, and asks the session for its note before this. With
- * exitOver, the session had its /exit and its grace: it is killed with no
- * second one.
+ * hold first, and asks the session for its note before this. For a session
+ * that had its /exit, exitOver says whether its grace is over: see endSession.
  */
 export function endLaunchedSession(c: Ctx, p: ParticipantRow, launch: LaunchRow, o: { exitOver?: boolean } = {}): string {
   return endSession(c, { p, launch }, { force: true, ...o }, closeGrace(c.db)).line;
