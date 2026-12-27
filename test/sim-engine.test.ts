@@ -9,7 +9,9 @@
 // fixed set of seeds; npm run sim -- --seeds N explores more.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { githubBudget, githubRead } from '../src/github.ts';
 import { configFor, runSim } from './sim/scheduler.ts';
+import { SimClock, enterWorld, gitIn, makePaths, openWorldDb, removePaths } from './sim/world.ts';
 
 test('a run is the same run every time: the same seed gives the same events and the same outcome', () => {
   const a = runSim(configFor(30));
@@ -21,4 +23,35 @@ test('a run is the same run every time: the same seed gives the same events and 
   const c = runSim(configFor(30), { replay: a.log });
   assert.deepEqual(c.log, a.log);
   assert.deepEqual(c.kinds, a.kinds);
+});
+
+test("a wait for GitHub moves the run's clock as much however long it takes in real time", () => {
+  const paths = makePaths();
+  const clock = new SimClock();
+  const leave = enterWorld(paths, clock);
+  try {
+    const db = openWorldDb();
+    const moved = (seconds: string) => {
+      const from = clock.t;
+      githubBudget(db, () => githubRead({ file: 'sleep', args: [seconds] }));
+      return clock.t - from;
+    };
+    const quick = moved('0');
+    assert.equal(moved('0.6'), quick, 'every reading of the clock moves it, so a wait may not read it once a look');
+    db.close();
+  } finally {
+    leave();
+    removePaths(paths);
+  }
+});
+
+test('git reaches no network from a run: a read of origin fails at once, whatever the network does', () => {
+  const paths = makePaths();
+  const leave = enterWorld(paths, new SimClock());
+  try {
+    assert.throws(() => gitIn(paths.repo, ['ls-remote', '--heads', 'origin']), /transport 'https' not allowed/);
+  } finally {
+    leave();
+    removePaths(paths);
+  }
 });

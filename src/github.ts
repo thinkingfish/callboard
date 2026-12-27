@@ -192,7 +192,7 @@ function groupInUse(pid: number): boolean {
   }
 }
 
-const overLimit = (r: CallRow) => nowMs() - Date.parse(r.started_at) >= (r.step ? WRITE_LIMIT_MS : READ_LIMIT_MS);
+const overLimit = (r: CallRow, at = nowMs()) => at - Date.parse(r.started_at) >= (r.step ? WRITE_LIMIT_MS : READ_LIMIT_MS);
 
 /**
  * The task's write that is past its limit and cannot be told ended or not,
@@ -224,15 +224,15 @@ function exited(id: number): Ended | null {
  * How the call ended, or null while any process of it runs: until the last
  * has gone, a write may still reach GitHub, so nothing is made of it. One
  * past its limit is stopped here, and has ended once it is gone. Only a
- * process shown to be the call's own is ever signalled.
+ * process shown to be the call's own is ever signalled. at is the time now.
  */
-export function endOf(r: CallRow): Ended | null {
+export function endOf(r: CallRow, at = nowMs()): Ended | null {
   const done = exited(r.id);
   if (done) return done;
-  const age = nowMs() - Date.parse(r.started_at);
+  const age = at - Date.parse(r.started_at);
   // Read once: written between two looks, it would name a call that has just started as one that is gone.
   const pid = pidOf(r.id);
-  const over = overLimit(r);
+  const over = overLimit(r, at);
   if (!over && (pid ? wrapperRuns(r.id, pid) : age >= 0 && age < START_MS)) return null;
   const file = (name: string) => join(dirOf(r.id), name);
   // It may have left its status between the two looks.
@@ -299,12 +299,16 @@ const cell = new Int32Array(new SharedArrayBuffer(4));
 /** Waits, in real time and within the budget, for a call this holder of the lock just started. */
 function awaitCall(r: CallRow): Ended | null {
   const began = performance.now();
+  // Read once, not at every look: the simulator's clock moves at each reading, and real time may not decide how far.
+  // Within a budget, the budget alone ends the wait, and a later pass judges the call by its limit.
+  const at = nowMs();
   const most = budget ? Math.max(0, budget.left) : Infinity;
   if (most > 0) progress('waiting for GitHub', r.what);
   try {
     for (let pause = 2; ; pause = Math.min(pause * 1.5, 50)) {
-      const end = endOf(r);
-      const left = most - (performance.now() - began);
+      const waited = performance.now() - began;
+      const end = endOf(r, budget ? at : at + waited);
+      const left = most - waited;
       if (end || left <= 0) return end;
       Atomics.wait(cell, 0, 0, Math.min(pause, left));
     }

@@ -101,7 +101,7 @@ export interface Paths {
 }
 
 const ENV_KEYS = ['CALLBOARD_HOME', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PRESSURE', 'CALLBOARD_MOUNTS', 'PATH', 'SIM_GH_DIR',
-  'CALLBOARD_TEST_CLOCK', 'CALLBOARD_GITHUB_WAIT_MS', 'CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE', ...IDENTITY] as const;
+  'CALLBOARD_TEST_CLOCK', 'CALLBOARD_GITHUB_WAIT_MS', 'GIT_ALLOW_PROTOCOL', 'CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE', ...IDENTITY] as const;
 
 /**
  * The scripted gh: it answers only what Callboard asks, from files the
@@ -184,7 +184,9 @@ export function enterWorld(p: Paths, clock: SimClock): () => void {
   for (const k of ['CALLBOARD_TEST_CLOCK', 'CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', ...IDENTITY]) delete process.env[k];
   process.env['CALLBOARD_HOME'] = p.home;
   // Real time decides nothing in a run: a pass waits for the scripted gh however long it takes.
-  process.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
+  process.env['CALLBOARD_GITHUB_WAIT_MS'] = String(60 * 60_000);
+  // origin's URL is GitHub's: a fetch or ls-remote of it fails at once, and never waits on the real network. Pushes go to a file.
+  process.env['GIT_ALLOW_PROTOCOL'] = 'file';
   process.env['TMPDIR'] = p.tmp;
   process.env['CALLBOARD_MEMINFO'] = join(p.dir, 'proc-meminfo');
   process.env['CALLBOARD_PRESSURE'] = join(p.dir, 'proc-pressure');
