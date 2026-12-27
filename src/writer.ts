@@ -21,6 +21,7 @@ import { join, resolve } from 'node:path';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
+import { TmuxTimeout } from './adapters/tmux.ts';
 import { ensureAnswerHandoffs, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { launchParticipant, planTask, repoRoot, resolveProfile, startTask } from './launch.ts';
 import { prefsFor } from './prefs.ts';
@@ -808,6 +809,7 @@ export function writers(c: Ctx): void {
     try {
       driveWriter(c, client);
     } catch (e) {
+      if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
       logEvent(c.db, 'error', `writer for ${client}: ${(e as Error).message}`);
       c.out(`error in the writer for ${client}: ${(e as Error).message}`);
     }

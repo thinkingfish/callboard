@@ -30,6 +30,7 @@ import { join, resolve, sep } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run } from './store.ts';
+import { TmuxTimeout } from './adapters/tmux.ts';
 import { deliverable, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
 import { prefsFor, prefsForTask } from './prefs.ts';
@@ -498,6 +499,7 @@ export function advise(c: Ctx): void {
   try {
     shedStandby(c);
   } catch (e) {
+    if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
     logEvent(c.db, 'error', `advisor standby: ${(e as Error).message}`);
     c.out(`error in the advisors' standby: ${(e as Error).message}`);
   }
@@ -512,6 +514,7 @@ export function advise(c: Ctx): void {
     try {
       driveAdvisor(c, client);
     } catch (e) {
+      if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
       logEvent(c.db, 'error', `advisor for ${client}: ${(e as Error).message}`);
       c.out(`error in the advisor for ${client}: ${(e as Error).message}`);
     }
@@ -577,6 +580,7 @@ export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> =
     try {
       place(c, client, u);
     } catch (e) {
+      if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
       failUnit(c, u, `Callboard could not give it to an advisor: ${(e as Error).message.split('\n')[0]}`);
     }
   }
@@ -2295,6 +2299,8 @@ export function freeAdvisor(c: Ctx, ref: string): string {
   const latest = q.latestLaunch(db, p.id);
   if (!latest || !LIVE.includes(latest.status) || !slotState(c, p).live) throw new Error(`${p.agent_name} is not running; nothing to free`);
   if (onStandby(slotState(c, p))) return `${p.agent_name} is on standby, so it is free already: the next briefing or question takes it at once.`;
+  // Asked before anything is written: with no answer from tmux the session cannot be ended, so nothing is freed.
+  c.adapter.status(latest.adapter_ref);
   const was: string[] = [];
   const skip = new Set<string>();
   tx(db, () => {

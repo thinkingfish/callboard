@@ -16,7 +16,7 @@ import { type HandoffRow, type LaunchRow, type ParticipantRow, all, one, q, run 
 import { type Ctx, eventState, ownThread, ownThreadOf, signalSince, stateOfEvent, taskSnapshot, TURN_FAILED, typedHold } from './engine.ts';
 import { isTurn } from './core/predict.ts';
 import { readSpool } from './spool.ts';
-import { composerDraft } from './adapters/tmux.ts';
+import { NOT_ANSWERING, composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { extractNonces } from './adapters/harness.ts';
 import { MESSAGE_KINDS, sayNonce } from './core/prompts.ts';
 import { claimTyping, holdCausedBy } from './delegate.ts';
@@ -334,9 +334,11 @@ export function sayText(agent: string, text: string, id: number): string {
  * holds the tick lock, so no pass types into the session meanwhile. The
  * session must be idle at an empty input box, and not held by the
  * developer's typing. The message holds delivery to the session, as typing
- * does, and the hold is the delegate's to release.
+ * does, and the hold is the delegate's to release. unsure: tmux stopped
+ * answering part way, so the text may or may not have arrived; it is kept
+ * and held as typed, since saying it again could type it twice.
  */
-export function say(c: Ctx, p: ParticipantRow, agent: string, text: string): { id: number; at: string } | { refuse: string } {
+export function say(c: Ctx, p: ParticipantRow, agent: string, text: string): { id: number; at: string; unsure?: boolean } | { refuse: string } {
   const bad = sayRefusal(text, agent);
   if (bad) return { refuse: bad };
   const task = q.task(c.db, p.task_id);
@@ -350,14 +352,16 @@ export function say(c: Ctx, p: ParticipantRow, agent: string, text: string): { i
   }
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return { refuse: `${p.agent_name} is ${ev.state === 'unknown' ? 'in an unknown state' : ev.state}; say it once the session is idle` };
-  const settled = c.adapter.settledIdle(p.adapter_ref);
+  const ref = p.adapter_ref;
+  const settled = unlessStuck(() => c.adapter.settledIdle(ref), null);
+  if (!settled) return { refuse: `${NOT_ANSWERING}; nothing was typed` };
   if (!settled.info || settled.info.tag !== p.adapter_tag || settled.info.launchId !== launch.id) return { refuse: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
   if (!settled.idle) return { refuse: `${p.agent_name}: ${settled.why}; say it once the session is idle with an empty input box` };
 
   const at = now();
   const id = run(c.db, 'INSERT INTO says (participant_id, launch_id, agent, text, at) VALUES (?, ?, ?, ?, ?)', p.id, launch.id, agent, text.trim(), at).lastId;
   const res = c.adapter.deliver(p.adapter_ref, sayText(agent, text, id));
-  if (!res.accepted) {
+  if (!res.accepted && !res.unsure) {
     run(c.db, 'DELETE FROM says WHERE id = ?', id);
     return { refuse: `tmux did not take the text: ${res.detail}` };
   }
@@ -372,9 +376,9 @@ export function say(c: Ctx, p: ParticipantRow, agent: string, text: string): { i
     // The hold a delegate's typing causes, which its claim makes the delegate's.
     const since = held ? (p.hold_since ?? p.typed_at) : at;
     run(c.db, "UPDATE participants SET typed_at = ?, typed_hook = ?, hold_since = ?, state = 'working', state_at = ? WHERE id = ?", at, hook, since, at, p.id);
-    logEvent(c.db, 'said', `${agent} said to ${p.agent_name} (${p.id}) M${id}: "${excerpt(text)}"; delivery held until: callboard release ${p.id} --as ${agent}`, { task: p.task_id, participant: p.id });
+    logEvent(c.db, 'said', `${agent} said to ${p.agent_name} (${p.id}) M${id}: "${excerpt(text)}"${res.unsure ? ', but tmux stopped answering part way, so it may not have arrived' : ''}; delivery held until: callboard release ${p.id} --as ${agent}`, { task: p.task_id, participant: p.id });
   });
-  return { id, at };
+  return { id, at, ...(res.unsure ? { unsure: true } : {}) };
 }
 
 export function excerpt(text: string, n = 80): string {
@@ -418,7 +422,7 @@ export function awaitSay(c: Ctx, p: ParticipantRow, id: number, waitMs: number):
     if (nowMs() >= end) break;
     sleepSync(250);
   }
-  const info = p.adapter_ref ? c.adapter.inspect(p.adapter_ref) : null;
+  const info = p.adapter_ref ? unlessStuck(() => c.adapter.inspect(p.adapter_ref!), null) : null;
   const draft = info ? composerDraft(info.rawScreen) : null;
   return draft
     ? { ok: false, why: `the text is still in ${p.agent_name}'s input box ("${excerpt(draft, 40)}"): it was not submitted` }

@@ -14,6 +14,7 @@ import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold }
 import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow, all, one, q } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
 import { type AttentionSection, attentionSection } from './core/attention.ts';
+import { unlessStuck } from './adapters/tmux.ts';
 import { type AttentionItem, type WaitingTurn, ago, attention, clock, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
@@ -309,7 +310,9 @@ export function attachOf(c: Ctx, participantId: string | null, who: string): Att
   const nothing = `so there is nothing to attach to`;
   if (t?.closed_at && !(p.adapter_ref && LIVE.includes(p.status))) return { command: null, note: `${name}'s session has ended (${p.status}), ${nothing}; ${t.id} is closed (${t.outcome})` };
   if (p.adapter_ref && LIVE.includes(p.status)) {
-    const info = c.adapter.status(p.adapter_ref);
+    const ref = p.adapter_ref;
+    const info = unlessStuck(() => c.adapter.status(ref), 'stuck' as const);
+    if (info === 'stuck') return { command: null, note: `tmux is not answering, so Callboard cannot tell whether ${name}'s session still runs. To try it: ${c.adapter.attachCommand(ref)}` };
     const launch = q.latestLaunch(c.db, p.id);
     // Gone or exited since the watcher's last pass: the watcher records it as failed on its next one, and retry starts it again then.
     const after = t?.closed_at ? `${t.id} is closed (${t.outcome})` : `once Callboard records that on its next pass: callboard retry ${p.id}`;

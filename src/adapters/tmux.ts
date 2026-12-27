@@ -151,12 +151,28 @@ export function composerDraft(raw: string): string | null {
   const plain = lines.map(stripSgr);
   const at = inputBoxLine(plain);
   if (at < 0) return null;
-  const box = lines.slice(at, Math.max(boxEnd(plain, at), at + 1)).join('\n');
+  return boxLines(lines.slice(at, Math.max(boxEnd(plain, at), at + 1))).find((l) => l !== '') ?? '';
+}
+
+/**
+ * All the text in the harness's input box, its lines joined with newlines
+ * and blank ones at its end dropped; or null when it cannot be read whole:
+ * no input box is visible, or it is not drawn between two rules.
+ */
+export function inputBoxText(raw: string): string | null {
+  const lines = raw.split('\n');
+  const plain = lines.map(stripSgr);
+  const at = inputBoxLine(plain);
+  const end = at < 0 ? -1 : boxEnd(plain, at);
+  return end < 0 ? null : boxLines(lines.slice(at, end)).join('\n').trimEnd();
+}
+
+/** The text of an input box's lines, each trimmed: without its marker, the dim placeholder, and agy's grey hint. */
+function boxLines(lines: string[]): string[] {
   // Drop dim spans (SGR 2 ... reset) and agy's grey hint, then the marker, then remaining codes.
-  const undimmed = box.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
+  const undimmed = lines.join('\n').replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
     .replace(/\x1b\[38;5;246m[\s\S]*?(?=\x1b\[(?:0|39)?m|$)/g, '');
-  const text = stripSgr(undimmed).replace(/^\s*[❯›>]/, '').split('\n').map((l) => l.replace(/[\s\u00a0]+/g, ' ').trim());
-  return text.find((l) => l !== '') ?? '';
+  return stripSgr(undimmed).replace(/^\s*[❯›>]/, '').split('\n').map((l) => l.replace(/[\s\u00a0]+/g, ' ').trim());
 }
 
 /**
@@ -222,8 +238,26 @@ export const TMUX_PAUSE_MS = 10_000;
  */
 export class TmuxTimeout extends Error {}
 
+/** Why a session is not idle: text in its input box, whatever it says; and a screen that did not hold still. */
+export const UNSENT = 'input box holds unsent text';
+export const CHANGING = 'screen still changing';
+
 /** The words for a tmux that does not answer, in what Callboard says a prompt or a close waits for. */
 export const NOT_ANSWERING = 'tmux is not answering';
+
+/**
+ * What ask reads from tmux, or otherwise when tmux does not answer: for a
+ * view, or a step that takes no answer for no news. Never for a caller that
+ * would read otherwise as a session that has gone.
+ */
+export function unlessStuck<T, U>(ask: () => T, otherwise: U): T | U {
+  try {
+    return ask();
+  } catch (e) {
+    if (e instanceof TmuxTimeout) return otherwise;
+    throw e;
+  }
+}
 
 function limitMs(): number {
   const v = process.env[TMUX_TIMEOUT_ENV];
@@ -464,7 +498,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     const draft = composerDraft(info.rawScreen);
     if (draft === null) return { idle: false, why: 'no input prompt visible' };
     // Not what it says: the reason is stored (a held handoff, the event log), and a draft is the developer's until they submit it.
-    if (draft) return { idle: false, why: 'input box holds unsent text' };
+    if (draft) return { idle: false, why: UNSENT };
     return { idle: true, why: 'empty input prompt with no dialog' };
   }
 
@@ -477,7 +511,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     sleepMs((a.pace ?? DEFAULT_PACE).settleMs);
     const b = this.inspect(ref);
     if (!b || b.tag !== a.tag) return { idle: false, why: 'session changed', info: b };
-    if (b.screen !== a.screen) return { idle: false, why: 'screen still changing', info: b };
+    if (b.screen !== a.screen) return { idle: false, why: CHANGING, info: b };
     return { ...this.screenLooksIdle(b), info: b };
   }
 

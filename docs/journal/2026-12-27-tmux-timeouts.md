@@ -8,7 +8,8 @@ prs: []
 # Show a stuck tmux in attention, and never read it as an ended session
 
 Callboard task `callboard.203`, from ideas I160 and I210. Branch
-`tmux-timeouts`. This revision is the plan; nothing is implemented yet.
+`tmux-timeouts`. The plan converged in review round 5; this revision implements
+it. "As Built" says where the two differ.
 
 ## Goal
 
@@ -89,11 +90,12 @@ with SIGSTOP.
 
 ### The pass (`src/engine.ts`)
 
-It asks tmux once, before the steps that use sessions (one `list-panes`). If
+It asks tmux once, before the steps that use sessions (one `sessions()`). If
 tmux does not answer, or any later call times out, the pass records when that
 began (setting `tmux_stuck_since`) and skips what is left that needs a session.
-The adapter keeps the time of its last timeout and the pass compares it, since
-some callers below handle the exception themselves. A pass where tmux answers the first question clears the record.
+The adapter counts its timeouts and the pass compares the count, since
+some callers below handle the exception themselves. A pass where tmux answers
+throughout clears the record.
 
 - Still done: signals and hooks taken in, PRs watched, rounds, predictions,
   receipts, and publishing.
@@ -231,6 +233,37 @@ the locale itself.
 
 The change touches the engine and the adapter, so it needs the full check.
 
+## As Built
+
+Where the code differs from the plan above, or settles what it left open:
+
+- **The record clears at the end of a pass tmux answered throughout**, not at
+  its first answer. A tmux that answers one call and hangs on the next would
+  otherwise restart the time in `[tmux]` on every pass.
+- **An exact `/exit` in the box gets its own second look.** `settledIdle`
+  returns at once when the box holds text, so a park waits the session's
+  settle time and compares the screen again before it takes `/exit` for a
+  leftover.
+- **A session's screen that is still changing is no news** to a park's grace:
+  it neither starts nor stops it. Anything else Callboard did not send does
+  stop it (event `exit-blocked`), and the grace starts over once that is gone.
+- **The advisor's, writer's, and schedules' own error handlers let a timeout
+  through.** They would log it for each workspace, and the advisor's would mark
+  the briefing it was placing as failed.
+- **The command line has one handler for a timeout** no command caught: it says
+  tmux did not answer, and exits, in place of a stack trace.
+
+Unsubmitted `/exit`, captured from each harness and kept in `test/fixtures/`:
+
+| Harness | Its command menu | The box reads as |
+|---|---|---|
+| Claude Code 2.1.358 | above the box | `/exit` |
+| Codex 0.179.0 | above the box | `/exit` |
+| agy 1.6.4 | right below the box | cannot be read whole, so left to the developer |
+
+agy serves only as an advisor, whose task is never parked, so its row changes
+nothing in practice.
+
 ## Alternatives Rejected
 
 - **Return a "no answer" value beside `null`.** Every caller that tests
@@ -265,3 +298,4 @@ now covers that screen, and what is left to the developer.
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` for the reproductions and probes.
+- `superpowers:test-driven-development` for the implementation.

@@ -10,6 +10,10 @@ for: ["operator", "newcomer"]
 
 If **[profile]** appears under **Something looks wrong** for a planned or failed role, correct the [binding](accounts.md), then plan and start again.
 
+A **[tmux]** item under **Something looks wrong** means the tmux server that holds your sessions doesn’t answer Callboard. Until it does, Callboard types nothing, and starts or ends no session. It doesn’t take any session for ended, so your agents may still be working. The item clears by itself on the first watcher pass that tmux answers. Run the `list-sessions` command it shows. If that hangs too, the server is stuck. Killing the server ends every session on it, so make that your last resort.
+
+A prompt that Callboard was typing when tmux stopped shows as **[handoff-uncertain]**. Callboard never sends it again by itself. If it arrived, that item clears too. Otherwise, look in the session, then run the `callboard handoff resolve` command it shows.
+
 A **[price]** item under **Something looks wrong** means sessions used a model ID that no price covers and that you haven’t dismissed. Nothing is blocked. Usage counts the tokens but excludes them from estimated cost.
 
 - `callboard attention --workspace orchard` shows one item per distinct uncovered ID used by Claude Code or Codex sessions in `orchard`. Calls without a model ID don’t qualify.

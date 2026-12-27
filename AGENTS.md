@@ -185,7 +185,8 @@ text. Change it here, not in a harness-specific copy.
   while a pass runs, so `say`, `park`, `close`, and `tick` take it between
   passes, and the watcher lock, which keeps one watcher at a time.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
-  launch gate, the cleanup sweep, and the watcher's health.
+  launch gate, the cleanup sweep, the watcher's health, and since when tmux
+  has not answered (`[tmux]`).
 - `src/publish.ts` is what Callboard publishes once the developer approves
   a PR body: each converged commit pushed (never forced), the PR opened, a
   newly approved body set on it, failures and an edited body raised to the
