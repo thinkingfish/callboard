@@ -132,25 +132,50 @@ session-log step would find no session running.
 `exitTyped` (`src/close.ts`) knows of an earlier attempt, but only
 `finishLeftCloses` asks it. Two other automatic paths come back to a live
 session and would type again. The first does so on main too, after an `/exit`
-that was accepted and outlasted `close-grace`. `endSession` gets an option,
-`exitOnce`, which both paths set. With it, a live session whose launch has an
-`exit-typed` event takes no second `/exit`:
+that was accepted and outlasted `close-grace`. On both, a live session whose
+launch has an `exit-typed` event takes no second `/exit`. What the first one
+left on screen matters too: a paste that landed with no Enter leaves `/exit`
+unsubmitted in the input box, and each path has a check that stops there.
 
-- **Merged close (`closeMerged`).** The session counts as left running at once,
-  with no wait and no new event, and the close goes on to the next participant.
-  `mergedCloseWaits` no longer waits for such a session to be ready, or an
-  unsubmitted `/exit` in its input box would hold the close for good. A session
-  the developer typed into still holds it. Once the others have taken `/exit`,
-  the close is recorded, and `[close-left]` lists the survivor with the
-  commands that end it.
-- **Park (`shutdown`).** Each pass comes back until the session has ended. The
-  retry types nothing, waits `close-grace` afresh, since the `/exit` may have
-  run only when tmux recovered, and then kills the session. That is what a park
-  already does with a session that does not exit, so nothing is left for the
-  developer. The checks before it stay: a session they typed into, or one busy
-  with something Callboard did not send, is not touched.
+**Merged close (`closeMerged`).** The session counts as left running at once,
+with no wait and no new event, and the close goes on to the next participant.
+The exemption goes in `notReadyToExit`, which both checks before the close
+call: `mergedCloseWaits`, without settling, and `closeRefusals`, which settles
+and so sees the draft. A session under a typed hold is not exempt, so the
+developer's typing still holds the close. Once the others have taken `/exit`,
+the close is recorded, and `[close-left]` lists the survivor with the commands
+that end it. Nothing is done to that session, so any draft in it is safe.
 
-A dead or gone session is dealt with before this check, so cleanup is
+**Park (`shutdown`).** Each pass comes back until the session has ended. The
+typed-hold and queued-prompt checks stay first. `busyUnaccounted` then lets one
+more screen through, when all of this holds:
+
+- this launch has an `exit-typed` event;
+- the screen has settled, and unsent text is the only reason it is not idle, so
+  no working line and no dialog;
+- the input box is drawn between two rules and its whole text is `/exit`.
+  `composerDraft` gives only the first line, so a new helper beside it reads
+  the whole box, and answers "unknown" for a box without rules.
+
+This does not prove who typed the `/exit`. It does not need to: the session's
+only unsent text asks for what the park does next, so ending it loses nothing.
+
+Such a session, or one that is idle, gets `close-grace` counted over passes. The
+first pass that finds it so records the time (event `exit-awaited`), since the
+`/exit` may have run only when tmux recovered. A pass after the grace that finds
+it still live kills it, as a park does with any session that does not exit.
+Because each pass makes every check again, nothing the developer typed
+meanwhile is lost, and no pass blocks for the grace.
+
+Any other text, a box Callboard cannot read whole, or a busy screen is left
+alone, with no promise to end it by itself. The task's `[parked]` item and
+`status` then say that Callboard typed `/exit` into the session, that tmux did
+not confirm it, and that the session shows something Callboard did not send. The
+action is to exit it in its attach command, or to clear the box, after which
+the watcher ends it. `callboard resume` works once it has ended. Today that item
+says "nothing: the watcher ends them", which would be wrong here.
+
+A dead or gone session is dealt with before any of this, so cleanup is
 unchanged. `callboard close`, run by the developer, may type `/exit` again:
 that is their retry, and it still needs an idle session and an empty input box.
 
@@ -183,13 +208,23 @@ the locale itself.
   constructor argument, so these are quick.
 - Unit, with the stub adapter of `test/engine-refusals.test.ts`: each row of
   the table that writes to the database.
-- Unit, on `pair()` from `test/close-left.test.ts`: a merged pair whose
-  author's `/exit` is `unsure` while the reviewer refuses, then recovers: one
-  `exit-typed` event for the author, the reviewer ended, the close recorded,
-  the author in `[close-left]`. The same with an accepted `/exit`, which fails
-  on main. A parked pair with an `unsure` `/exit`: one `exit-typed`, then the
-  session killed after the grace, and not killed while the developer's typing
-  holds it. Both again with the session dead by the retry.
+- Unit, on `pair()` from `test/close-left.test.ts`. Its `settledIdle` always
+  says idle, which hides these paths, so it gets a scripted screen judged by the
+  real `screenLooksIdle`.
+  - Merged pair, the reviewer refusing first and then recovering, with the
+    author's screen idle and with `/exit` unsubmitted: one `exit-typed` event
+    for the author, the reviewer ended, the close recorded, the author in
+    `[close-left]`. The same after an accepted `/exit`, which fails on main. A
+    typed hold on the author still holds the close.
+  - Parked pair, idle and with `/exit` unsubmitted: one `exit-typed`, no kill
+    before the grace, one kill after it.
+  - Parked pair left alone, with the `[parked]` item naming the action: another
+    draft, `/exit` with a second line, a box without rules, a working screen, a
+    queued prompt, and a typed hold. Two of these arrive during the grace.
+  - Both paths with the session dead by the retry.
+- Fixtures of `/exit` unsubmitted in Claude Code, Codex, and agy, captured as
+  the other screens were. A harness may draw a command menu there; if its screen
+  does not meet the rule above, its session is left to the developer.
 - End to end: the server stopped under a running exchange. `[tmux]` appears,
   nothing is failed or resent, and the handoff goes once after recovery. It
   sets the limit through `CALLBOARD_TMUX_TIMEOUT_MS`, a test-only variable.
@@ -222,6 +257,10 @@ The change touches the engine and the adapter, so it needs the full check.
 Round 1 found that a merged close and a park would each type `/exit` a second
 time; "One `/exit` per launch" answers it. It agreed that a merged close may be
 recorded with an uncertain `/exit` left running, and to 10 s per call.
+
+Round 3 found that an unsubmitted `/exit` would stop both retries: the merged
+close at its settling check, and the park at its busy check. The same section
+now covers that screen, and what is left to the developer.
 
 ## Appendix: Skills Invoked
 
