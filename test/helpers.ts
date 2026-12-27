@@ -1039,6 +1039,8 @@ export interface FakeGh {
   lose: (point: 'create' | 'edit' | 'merge' | 'edit-before') => void;
   /** Makes every gh call take ms before it answers; null: at once. */
   slow: (ms: number | null) => void;
+  /** Holds every gh call that starts with these words ('': every call) until hold(null), so a test sees it under way however late the pass that made it runs again. */
+  hold: (call: string | null) => void;
   /** What gh pr view answers for PR #n from now on. */
   pr: (n: number, state: PrState) => void;
   /** Make every gh call fail with this message, or work again with null. */
@@ -1229,6 +1231,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     failAfter: (what, msg) => toggle(`fail-${what}-after`, msg),
     lose: (point) => toggle('lose', point),
     slow: (ms) => toggle('slow', ms === null ? null : String(ms)),
+    hold: (call) => toggle('hold', call),
     failCreate: (msg) => toggle('fail-create', msg),
     failMerge: (msg) => toggle('fail-merge', msg),
     failComment: (msg, o = {}) => {

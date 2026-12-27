@@ -20,6 +20,8 @@
 //   fail-list        two lines: gh pr list fails, the second line to stderr,
 //                    when the call's arguments contain the first
 //   slow             if present, the milliseconds every call takes before it answers
+//   hold             if present, every call whose arguments start with its text waits,
+//                    once logged, until the file is gone
 //   fail             if present, its text goes to stderr and gh exits 1
 //   fail-create      if present, gh pr create fails with its text, and
 //                    fail-edit gh pr edit
@@ -80,6 +82,14 @@ const args = process.argv.slice(2);
 appendFileSync(join(dir, 'calls.log'), `${args.join(' ')}\n`);
 const slow = join(dir, 'slow');
 if (existsSync(slow)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(readFileSync(slow, 'utf8')));
+const held = (): boolean => {
+  try {
+    return args.join(' ').startsWith(readFileSync(join(dir, 'hold'), 'utf8').trim());
+  } catch {
+    return false; // let go, or the test is over
+  }
+};
+while (held()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 const fail = join(dir, 'fail');
 if (existsSync(fail)) {
   process.stderr.write(readFileSync(fail, 'utf8'));

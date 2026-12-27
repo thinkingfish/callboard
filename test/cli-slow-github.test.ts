@@ -153,18 +153,20 @@ test('a poll answered passes later keeps the time it began, and one overtaken by
   gh.pr(5, { head: e.git('rev-parse', 'main') });
   e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '50';
-  gh.slow(1000);
+  gh.hold('');
   e.cb('tick');
   const began = pr(e, task)!.poll_started_at;
   assert.ok(began, 'the poll is under way');
   assert.equal(pr(e, task)!.polled_at, null, 'and nothing is stored yet');
   // Real minutes on Callboard's clock pass before the answers are taken in: fewer than a call may take.
   advance(e, 20_000);
+  gh.hold(null);
   await e.tickUntil('the poll to be stored', () => pr(e, task)!.polled_at);
   assert.equal(pr(e, task)!.polled_at, began, 'its data is as old as its first call');
   assert.equal(pr(e, task)!.state, 'OPEN');
 
   advance(e, 121_000);
+  gh.hold('');
   e.cb('tick');
   const second = pr(e, task)!.poll_started_at;
   assert.ok(second && second > began);
@@ -191,14 +193,18 @@ const done = (e: Env, step: string) => rows(e, "SELECT 1 FROM publishes WHERE st
 const items = (e: Env) => e.cb('attention');
 /** Whether a write of Callboard's is under way. */
 const writing = (e: Env, step: string) => rows(e, 'SELECT 1 FROM github_calls WHERE step = ?', step).length > 0;
+const COMMANDS = { open: 'pr create', body: 'pr edit' } as const;
 /**
- * Ticks until the write is under way, then waits without a tick until what
- * holds: a tick could take the write's answer in before the test has set what
- * the next one is to find. The pass that starts the write must not wait for it.
+ * Ticks until the write is under way, its gh held so that it cannot end in
+ * the pass that starts it, however late that pass runs again. Then lets it go
+ * and waits, without a tick, until what holds: a tick could take the answer
+ * in before the test has set what the next one is to find.
  */
-async function writeUntil(e: Env, step: string, what: string, holds: () => unknown): Promise<void> {
+async function writeUntil(e: Env, gh: FakeGh, step: keyof typeof COMMANDS, what: string, holds: () => unknown): Promise<void> {
   assert.equal(e.env['CALLBOARD_GITHUB_WAIT_MS'], '0');
+  gh.hold(COMMANDS[step]);
   await e.tickUntil(`the ${step} to be under way`, () => writing(e, step));
+  gh.hold(null);
   await waitFor(what, holds, { env: e });
 }
 
@@ -208,11 +214,13 @@ test('a push and a PR that take many passes happen once each, though the task cl
   approve();
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '20';
   gh.slow(400);
+  gh.hold('pr create');
   await e.tickUntil('the open to be under way', () => writing(e, 'open'));
   assert.equal(pr(e, task), undefined);
   for (let i = 0; i < 3; i++) e.cb('tick');
   // Closed while GitHub works on it: what it opens is recorded all the same.
   e.cb('close', task);
+  gh.hold(null);
   await e.tickUntil('the PR recorded', () => pr(e, task));
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(creates(gh), 1);
@@ -243,7 +251,7 @@ test('a PR whose answer was lost and that someone closed before the recovery is 
   approve();
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   gh.lose('create');
-  await writeUntil(e, 'open', 'GitHub to open the PR', () => gh.view(7).title);
+  await writeUntil(e, gh, 'open', 'GitHub to open the PR', () => gh.view(7).title);
   gh.set(7, { state: 'CLOSED' });
   await e.tickUntil('the PR read', () => pr(e, task)?.state === 'CLOSED');
   for (let i = 0; i < 3; i++) e.cb('tick');
@@ -258,7 +266,7 @@ test('with another PR from the branch, or none listed, a lost open asks: nothing
   // The connection fails before GitHub has it, and someone opens one by hand before Callboard looks.
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   gh.failCreate('HTTP 502: Bad Gateway');
-  await writeUntil(e, 'open', 'the create to fail', () => creates(gh) === 1);
+  await writeUntil(e, gh, 'open', 'the create to fail', () => creates(gh) === 1);
   gh.pr(9, { head: commit });
   gh.set(9, { title: 'By hand', body: 'My own words.\n' });
   await e.tickUntil('the question to the developer', () => /\[publish\]/.test(items(e)));
@@ -336,9 +344,12 @@ test("a collaborator's edit made after a lost one stays, and the developer is of
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   gh.lose('edit');
   approveNew('The new body.\n');
-  await writeUntil(e, 'body', 'GitHub to take the edit', () => gh.view(7).body === 'The new body.\n');
+  await writeUntil(e, gh, 'body', 'GitHub to take the edit', () => gh.view(7).body === 'The new body.\n');
   gh.editBody(7, 'A collaborator wrote this.\n');
+  // The recovery's read is not answered before the newer approval is given.
+  gh.hold('pr view');
   const newer = approveNew('A newer body yet.\n');
+  gh.hold(null);
   await e.tickUntil('the choice', () => /\[pr-body-edited\]/.test(items(e)));
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(gh.view(7).body, 'A collaborator wrote this.\n');
@@ -360,7 +371,10 @@ test('an edit that never arrived is not sent again by itself, nor by a retry ove
   // Its answer, and the recovery's read of the old text, come in passes after they were asked for.
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   const recovery = () => rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE key LIKE 'settle:%'")[0];
+  await writeUntil(e, gh, 'body', 'the edit to be lost', () => edits(gh) === 1 && !processesOf(e.home).some((p) => p.cmd.includes('ghwrite')));
+  gh.hold('pr view');
   const read = await e.tickUntil('the recovery read', recovery);
+  gh.hold(null);
   await waitFor('its answer', () => existsSync(join(e.home, 'github', String(read.id), 'status')), { env: e });
   assert.equal(JSON.parse(readFileSync(join(e.home, 'github', String(read.id), 'out'), 'utf8')).body, old);
   gh.editBody(7, 'A collaborator wrote this.\n');
@@ -399,12 +413,13 @@ test('while GitHub has not said whether the repository is public, nothing is che
   const s = seededPair(e, task);
   s.commit('draft.md', 'For Zanzibar.\n');
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  gh.slow(1500);
+  gh.hold('');
   s.submit();
   e.cb('tick');
   assert.equal(rows(e, 'SELECT 1 FROM submissions').length, 1, 'the submission is taken in');
   assert.equal(rows(e, 'SELECT 1 FROM private_checks').length, 0);
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE to_participant = 'demo.1.reviewer'").length, 1, 'and its review goes on');
+  gh.hold(null);
   await e.tickUntil('the check', () => rows(e, 'SELECT 1 FROM private_checks').length === 1);
   assert.match(items(e), /\[private-name\]/);
   assert.equal(rows(e, "SELECT 1 FROM settings WHERE key LIKE 'private-check-owed:%'").length, 0);
@@ -414,19 +429,20 @@ test('a write whose wrapper alone died still counts as under way while gh runs: 
   const e = setup(t);
   const { gh, task, approveNew } = await withNewBody(e);
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  gh.slow(1500);
   const q = approveNew('The new body.\n');
-  await writeUntil(e, 'body', 'gh pr edit to start', () => edits(gh) === 1);
+  gh.hold('pr edit');
+  await e.tickUntil('the edit to be under way', () => writing(e, 'body'));
+  await waitFor('gh pr edit to start', () => edits(gh) === 1, { env: e });
   const id = rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE step = 'body'")[0]!.id;
   const pid = Number(readFileSync(join(e.home, 'github', String(id), 'pid'), 'utf8').trim());
   assert.ok(processesOf(e.home).some((p) => p.pid === pid && p.cmd.includes(join('github', String(id)))), 'the wrapper');
   process.kill(pid, 'SIGKILL');
-  gh.slow(null);
   // Time enough for a read of the PR, were one to be taken for the outcome.
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
   e.cb('tick');
   assert.ok(gh.view(7).body !== 'The new body.\n', 'gh has not written yet');
   assert.ok(writing(e, 'body'), 'so its write is not settled');
+  gh.hold(null);
   await e.tickUntil('the edit recorded', () => pr(e, task)!.body_question === q);
   assert.equal(gh.view(7).body, 'The new body.\n');
   assert.equal(edits(gh), 1);
@@ -436,14 +452,13 @@ test('a write past its limit is ended, whole, before it is settled', async (t) =
   const e = setup(t);
   const { gh, old, approveNew } = await withNewBody(e);
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  gh.slow(20_000);
+  gh.hold('pr edit');
   approveNew('The new body.\n');
   await e.tickUntil('the edit to start', () => writing(e, 'body'));
   advance(e, 121_000);
-  // Slow until the write is ended: its gh may not have started yet, and would answer at once.
   e.cb('tick');
   await waitFor('the write to be ended', () => !processesOf(e.home).some((p) => p.cmd.includes('ghwrite')), { env: e });
-  gh.slow(null);
+  gh.hold(null);
   await e.tickUntil('the failure', () => /\[publish\]/.test(items(e)));
   assert.match(items(e), /gh pr edit did not answer in 120 seconds/);
   assert.ok(!processesOf(e.home).some((p) => p.cmd.includes('ghwrite')), 'nothing of it runs on');
@@ -457,7 +472,7 @@ for (const lost of [false, true]) {
     approve();
     e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
     if (lost) gh.failAfter('create', 'net/http: TLS handshake timeout');
-    await writeUntil(e, 'open', 'GitHub to open #7', () => gh.view(7).title);
+    await writeUntil(e, gh, 'open', 'GitHub to open #7', () => gh.view(7).title);
     const id = rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE step = 'open'")[0]!.id;
     await waitFor('its answer on file', () => existsSync(join(e.home, 'github', String(id), 'status')), { env: e });
     gh.pr(33, { head: commit, headRef: 'other' });
@@ -522,7 +537,7 @@ test('the PR Callboard opened, recorded by hand in another spelling of its URL, 
   const { gh, task, approve } = converged(e);
   approve();
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  await writeUntil(e, 'open', 'GitHub to open #7', () => gh.view(7).title);
+  await writeUntil(e, gh, 'open', 'GitHub to open #7', () => gh.view(7).title);
   const id = rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE step = 'open'")[0]!.id;
   await waitFor('its answer on file', () => existsSync(join(e.home, 'github', String(id), 'status')), { env: e });
   e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/7/#issuecomment-123');
@@ -538,7 +553,7 @@ test('following the opened PR from the conflict item, by another spelling of its
   const { gh, task, commit, approve } = converged(e);
   approve();
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  await writeUntil(e, 'open', 'GitHub to open #7', () => gh.view(7).title);
+  await writeUntil(e, gh, 'open', 'GitHub to open #7', () => gh.view(7).title);
   gh.pr(33, { head: commit, headRef: 'other' });
   e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/33');
   await e.tickUntil('the conflict', () => /gh pr close/.test(items(e)));

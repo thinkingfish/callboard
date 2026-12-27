@@ -507,9 +507,17 @@ test('a due run whose branch name origin is slow to answer for is queued by the 
   const brief = workspace(e);
   e.cb('schedule', 'add', 'slow', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo');
   toNextDue(e);
+  // A git whose ls-remote waits until the test lets it go.
+  const gate = join(e.dir, 'ls-remote-open');
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const bin = join(e.dir, 'git-bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\n[ "$1" = ls-remote ] && while [ ! -e '${gate}' ] && [ -d '${bin}' ]; do sleep 0.05; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   e.cb('tick');
   assert.equal(runsOf(e, 'slow').length, 0, 'neither queued nor recorded as an error');
+  writeFileSync(gate, '');
   await e.tickUntil('the run', () => runsOf(e, 'slow').length);
   e.cb('tick');
   assert.deepEqual(runsOf(e, 'slow').map((r) => r.status), ['queued']);
@@ -535,7 +543,10 @@ for (const [how, lost] of [['its answer comes in a later pass', false], ['its pr
     e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
     if (lost) gh.lose('merge');
     e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
+    // Held, so that it cannot end in the pass that starts it.
+    gh.hold('pr merge');
     e.cb('tick');
+    gh.hold(null);
     await waitFor('GitHub to merge it', () => gh.view(11)['state'] === 'MERGED', { env: e });
     const call = rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE step = 'merge'")[0]!.id;
     if (!lost) await waitFor('its answer on file', () => existsSync(join(e.home, 'github', String(call), 'status')), { env: e });

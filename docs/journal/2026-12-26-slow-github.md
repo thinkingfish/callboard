@@ -381,6 +381,10 @@ After round 10, a quick check on a busy machine failed three tests of
 settle a write before the test had set what recovery was to find, and a `gh`
 meant to be slow could start after it was made fast again. They and the
 others that waited the same way now set the scene before the next pass.
+Round 11 found that this still failed when a call ended before the pass that
+started it ran again. The fake `gh` now holds a call until the test has seen
+it under way (`hold`), in every test that needs to see one, scheduled merges
+included. They pass with each pass delayed until its call has ended.
 
 The full check that followed failed one simulator test: two runs of seed 3
 differed. The network was failing at the time, and the simulator's `git
