@@ -1,0 +1,191 @@
+---
+status: open
+opened: 2026-12-27
+updated: 2026-12-27
+prs: []
+---
+
+# Show a stuck tmux in attention, and never read it as an ended session
+
+Callboard task `callboard.203`, from ideas I160 and I210. Branch
+`tmux-timeouts`. This revision is the plan; nothing is implemented yet.
+
+## Goal
+
+A tmux server that does not answer holds a watcher pass, and the tick lock,
+for as long as it is stuck. Bound each tmux call, name the problem in
+attention within a pass or two, and carry on with the work that needs no
+tmux. In the same commands, read tmux's output correctly without a UTF-8
+locale.
+
+The rule everything below serves: **no answer is not an answer**. A timeout
+never makes Callboard treat a session as ended, start another in its place,
+remove what it uses, or send a prompt again.
+
+## Decision Criteria
+
+Written before the implementation. Each is a test that fails on main first.
+
+1. With the server stopped, `inspect`, `status`, `sessions`, and `kill` throw
+   `TmuxTimeout` within the limit, `inspectAsync` rejects with it, and
+   `absent` is false.
+2. A pass with a stuck tmux ends, changes no launch or participant, removes no
+   scratch or session log, and lists `[tmux]`. The item clears on the first
+   pass tmux answers.
+3. A prompt whose paste or Enter timed out is `uncertain` and is not typed
+   again by itself. If it did arrive, its receipt settles it.
+4. A launch whose tmux command timed out stays `requested`. Once tmux answers
+   there is one session for the role, never two.
+5. With no UTF-8 locale and `$TMUX` unset, the adapter reads the session's tag,
+   launch, and path.
+
+## Evidence
+
+Measured on 2026-12-27 on `cc047c7`, tmux 3.6, against scratch servers stopped
+with SIGSTOP.
+
+- **I160 happens.** `inspect` against a server stopped for 4 s took 4,011 ms.
+- **I210 happens**, when `$TMUX` is unset too. The tag read
+  `1798393408_1_0__200__` and the launch `null`; `tmux -u` gave the tabs.
+  Inside tmux the client assumes UTF-8, which hides the bug from a watcher
+  started in a tmux pane.
+- **Node's default SIGTERM hides a timeout.** The tmux client catches it and
+  exits 0 with no output. `spawnSync` then reports `status: 0` beside
+  `error: ETIMEDOUT`, which `absent` would read as "tmux lists no such
+  session". SIGKILL reports `status: null`.
+- **`inspectAsync` has that bug now.** On a live session with the server
+  stopped it returned `null` (no session), not `TmuxTimeout`: `execFile` sees
+  exit 0 and reports no error. So the console says the session is gone.
+- **A timed-out command still runs.** The client had already sent it, and the
+  server runs it on recovery. This held for `send-keys`, `paste-buffer`,
+  `new-session`, and `kill-session`. `load-buffer` left no buffer.
+- **In order.** An `inspect` sent after a timed-out `new-session` found the
+  session 40 times out of 40.
+
+## Design
+
+### Adapter (`src/adapters/tmux.ts`)
+
+- Every call, synchronous or not, runs `tmux -u [-L server] …` with
+  `INSPECT_TIMEOUT_MS` (10 s) and `killSignal: 'SIGKILL'`, and throws
+  `TmuxTimeout` when it runs out. The attach and read commands shown to people
+  stay as they are.
+- `inspect`, `status`, `settledIdle`, `sessions`, and `kill` let `TmuxTimeout`
+  through. `null` keeps its meaning: tmux answered, or failed at once.
+  `absent` returns false on a timeout.
+- **Fail fast.** After a timeout, the adapter's synchronous calls throw
+  `TmuxTimeout` at once for the next 10 s. Otherwise a pass over 30 sessions
+  would hold the tick lock for 5 minutes. It also keeps more commands from
+  queueing at the stuck server.
+- `deliver` reports three outcomes, with a new `unsure` flag on
+  `DeliveryResult`:
+  - `load-buffer` timed out: refused, since nothing was typed.
+  - `paste-buffer`, or anything after it, timed out: `unsure`. It sends
+    nothing more. The text may be in the input box or submitted.
+- `launch` does not clean up after a timeout, since the session may be coming
+  up.
+
+### The pass (`src/engine.ts`)
+
+It asks tmux once, before the steps that use sessions (one `list-panes`). If
+tmux does not answer, or a later step meets a `TmuxTimeout`, the pass records
+when that began (setting `tmux_stuck_since`) and skips what is left that needs
+a session. A pass where tmux answers the first question clears the record.
+
+- Still done: signals and hooks taken in, PRs watched, rounds, predictions,
+  receipts, and publishing.
+- Skipped: `reconcileLaunches`, `refreshParticipants`, `parkPass`, and every
+  later step that starts, ends, or judges a session: merged and left closes,
+  schedules, advisor, writer, waiting launches, lane scratch, sweep, session
+  logs, and background work.
+- A `TmuxTimeout` is not logged as an error per task. Today one thrown by
+  `reconcileLaunches` or `refreshParticipants` would end the watcher.
+
+Two later steps are why `sessions` and `inspect` must throw and not return
+empty: the scratch step would remove a live laned session's `/tmp`, and the
+session-log step would find no session running.
+
+### Everywhere `null` now means "gone"
+
+| Caller | On a timeout |
+|---|---|
+| `reconcileLaunches`, `refreshParticipants` | Stop. Rows keep what the last answered pass wrote. |
+| `deliverable` | Not ok: "tmux is not answering". Handoffs wait as `pending`; no `[handoff-blocked]` item each. |
+| `sendHandoff`, `unsure` | `uncertain`, with its launch and typing time kept, as after a crash mid-send. Receipts settle it; only the developer resends it. |
+| `launchIn` | The launch stays `requested`, its briefing file and scratch kept. The next answered pass adopts the session, or records that none started. `requested` already refuses a second launch. |
+| `close.ts` `sessionState` | `unknown`, which close already leaves alone, worktree included. |
+| `endSession` (close), `/exit` `unsure` | Logged as `exit-typed`, so it is not typed again, and left running, even with `--force`. The watcher finishes the close. |
+| `endSession` (close), waiting for the exit | No news: look again until the grace runs out. |
+| Any `kill` that times out | The session is not recorded as ended. The kill may still land, and names one launch's session. |
+| Advisor and writer `endSession`, `abandonLaunch` | Throw before their first write. `freeAdvisor` writes first, so it asks tmux before that. |
+| `parkTask --now` | The park is recorded; the watcher ends the sessions, as for a shutdown cut short. |
+| `say`, `unsure` | Kept and held as typed, and reported as perhaps typed. Today's refusal invites a second send. |
+| `callboard cleanup` | Refuses, and removes nothing. |
+| Console's `POST /api/type`, `unsure` | 504: it may have been typed, so look before sending again. |
+| Views (`board`, `view`, `gate`, `background`) | Render without the detail. `attachOf` says tmux is not answering, not that the session is gone. |
+
+`callboard start` and `retry` are not refused while tmux is stuck. Their launch
+is recorded and settled as above.
+
+### Attention
+
+`[tmux]` sits beside `[lock]`, first, under "Something looks wrong", in every
+workspace's view. It says since when tmux has not answered, that nothing is
+typed into, started, or ended meanwhile, and that no session is taken as ended.
+Its action is to run `tmux ls` on that server, with a warning that killing the
+server ends every session on it. While it is listed, `[stopped]` and idle turns
+are not raised, because their background-work check needs tmux.
+
+### Locale
+
+`-u` goes in the one function that builds the adapter's arguments, and in the
+test helpers that read tab-separated formats. CI keeps `LANG`: other tests may
+rely on it, and dropping it cannot be tried before a push. The new test unsets
+the locale itself.
+
+## Tests
+
+- Unit, with a real tmux server of the test's own, stopped with SIGSTOP and
+  always continued in cleanup: criteria 1 and 5, `deliver`'s outcomes, and one
+  session after a timed-out `new-session`. The adapter takes its limit as a
+  constructor argument, so these are quick.
+- Unit, with the stub adapter of `test/engine-refusals.test.ts`: each row of
+  the table that writes to the database.
+- End to end: the server stopped under a running exchange. `[tmux]` appears,
+  nothing is failed or resent, and the handoff goes once after recovery. It
+  sets the limit through `CALLBOARD_TMUX_TIMEOUT_MS`, a test-only variable.
+
+The change touches the engine and the adapter, so it needs the full check.
+
+## Alternatives Rejected
+
+- **Return a "no answer" value beside `null`.** Every caller that tests
+  `!info` would still compile and still read it as gone. A throw is safe where
+  a caller is missed.
+- **Send again after a timed-out paste once the input box is empty.** An empty
+  box is also what a submitted prompt leaves.
+- **Undo a timed-out launch with `kill-session`.** The kill can time out as
+  well, and `requested` already settles both cases.
+
+## Risks and Limits
+
+- A timed-out launch may leave a session still on its placeholder command, if
+  only `new-session` reached the server. It is adopted, never confirms, and
+  attention lists it as `unconfirmed` after the launch timeout.
+- A tmux that answers each call in, say, 5 s never times out. The pass is slow,
+  and `[lock]` reports it after 2 minutes, as now.
+- One 10 s stall raises `[tmux]`, and it clears by itself.
+- This does not prove what hung the watcher on 2026-12-03. It bounds that
+  cause and names it if it returns.
+
+## Questions for the Reviewer
+
+1. `/exit` whose outcome is `unsure` lets a merged task's close be recorded
+   with the session left running, for the watcher to finish. Holding the close
+   open would risk typing `/exit` twice. Do you agree?
+2. Is 10 s right for the synchronous calls? It is the console's limit now.
+   Healthy calls take about 10 ms.
+
+## Appendix: Skills Invoked
+
+- `superpowers:systematic-debugging` for the reproductions and probes.
