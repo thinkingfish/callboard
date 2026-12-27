@@ -311,7 +311,14 @@ the prompt text. While the hold stands:
 
 `callboard release <participant>` clears the hold, and the next pass may
 deliver, subject to the other checks. A prompt the session reported before
-the release never holds, even if no pass had read its hook event yet.
+the release never holds, even if no pass had read its hook event yet. Nor
+does one typed before the developer's release and reported after it, where
+the harness's log says when: Claude Code's queue records when it was typed,
+Codex's rollout when the session took it. A message Codex takes after the
+release holds, though it was typed before. One exception: when the release
+also ends a delegate's announcement whose prompt Callboard had not seen, the
+first prompt within 30 seconds is taken for the announced one and does not
+hold (`claimOf`).
 A hold belongs to the session that was typed into, so a relaunch of the role
 starts without one, and Codex events from another thread (such as its title
 generation) never hold.
@@ -2358,7 +2365,10 @@ example `converged`, `finished`, `no-go`, or `decision`) in `CALLBOARD_NOTIFY_KI
   covered too. At `notify-timeout` seconds (default 30) it kills the whole
   group. The pass does not wait for the runner. A
   command that fails or times out is logged as a `notify-failed` event on
-  the item's task, and each push as a `notify` event.
+  the item's task, and each push as a `notify` event. A failure the runner
+  cannot write to the database (locked past the wait, say) goes to the
+  spool, and the next pass logs it. So does a runner that could not start
+  or was stopped, with its exit status.
 - **One line.** The summary is the item's kind, task, and text on one
   line, at most 240 characters. A `[decision]` summary names the question
   and who asked it but leaves out the question's words, so no question
@@ -2705,7 +2715,8 @@ and exits 1 on a hit; briefings mention it when a list is set. It opens
 the database read-only and changes nothing, so it runs where the
 session may not write to Callboard's home, as in a Codex sandbox: through
 the WAL while a writer has the database open, and immutable when no
-`-wal` or `-shm` file exists.
+`-wal` or `-shm` file exists and it may not create them. A lock another
+process holds is waited for, and the command fails if it outlasts the wait.
 
 ## Closing a task
 

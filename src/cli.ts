@@ -3868,11 +3868,13 @@ export function main(argv: string[], given: CliIo = {}): void {
         return;
       }
       const was = releaseHold(db, p);
+      // Codex's rollout dates a message when the session takes it, not when it was typed: one still waiting reads as typed after this.
+      const waiting = p.harness === 'codex' ? '. A message Codex has not taken yet (it waits while a tool runs) can hold it when the turn ends; check then, and release it again if it is held' : '';
       say(was
         ? `${p.id} released (typed into at ${clock(was.at)}); the next pass may deliver to it, subject to the usual checks`
         : before
-          ? `${p.id} was already released at ${clock(before)}, and nothing typed into it since holds it; prompts typed into it before now will not hold it`
-          : `${p.id} released; it was not held, and prompts typed into it before now will not hold it`);
+          ? `${p.id} was already released at ${clock(before)}, and nothing typed into it since holds it; prompts typed into it before now will not hold it${waiting}`
+          : `${p.id} released; it was not held, and prompts typed into it before now will not hold it${waiting}`);
       return;
     }
     case 'answer':

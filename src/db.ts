@@ -255,7 +255,8 @@ CREATE TABLE IF NOT EXISTS participants (
   typed_at        TEXT,                          -- when, per the hook event
   typed_hook      TEXT,                          -- hook_events.spool_name it came from
   hold_since      TEXT,                          -- when the hold in force began (typed_at moves to the latest prompt)
-  released_at     TEXT,                          -- prompts typed before this never hold
+  released_at     TEXT,                          -- prompts reported before this never hold
+  dev_released_at TEXT,                          -- the developer's own last release: prompts typed before it never hold, however late reported
   -- The watcher's last pass that saw the session, idle, wait on background
   -- work still making progress: a stop counts from it once that work ends.
   background_live_at TEXT,
@@ -1407,7 +1408,7 @@ function setUp(db: DB): void {
   addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
   for (const col of ['skills_off', 'plugins_off']) addColumn(db, 'tasks', col, "TEXT NOT NULL DEFAULT '[]'");
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
-  for (const col of ['typed_at', 'typed_hook', 'released_at', 'hold_since', 'background_live_at']) addColumn(db, 'participants', col, 'TEXT');
+  for (const col of ['typed_at', 'typed_hook', 'released_at', 'dev_released_at', 'hold_since', 'background_live_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'typing_claims', 'released_at', 'TEXT');
   addColumn(db, 'acks', 'via', 'TEXT');
   // NULL is a plain question; pr-body carries a document.
@@ -1702,13 +1703,6 @@ export function addColumn(db: DB, table: string, column: string, decl: string): 
   }
 }
 
-/**
- * Opens the database to read only, with no schema change: for a command a
- * sandboxed agent runs (private-check), which may not write to Callboard's
- * home. SQLite reads a WAL database that way while its -shm file exists. When
- * neither -wal nor -shm exists, everything is in the main file and no writer
- * is open, so it is opened immutable, which needs no shared memory.
- */
 const HOME_ID = 'home-id';
 
 /**
@@ -1722,6 +1716,16 @@ export function homeId(db: DB): string | null {
   return (db.prepare('SELECT value FROM settings WHERE key = ?').get(HOME_ID) as { value: string } | undefined)?.value ?? null;
 }
 
+/**
+ * Opens the database to read only, with no schema change: for a command a
+ * sandboxed agent runs (private-check), which may not write to Callboard's
+ * home. SQLite reads a WAL database that way while its -shm file exists. When
+ * neither -wal nor -shm exists, everything is in the main file and no writer
+ * is open, so it is opened immutable, which needs no shared memory. An
+ * immutable connection takes no lock, so only a failure to create those files
+ * leads to it, never a lock another process holds: the last connection to
+ * close deletes the -wal file before it lets go of its lock.
+ */
 export function openDbReadOnly(path: string): DB {
   if (!existsSync(path)) throw new Error(`no Callboard database at ${path}`);
   try {
@@ -1734,10 +1738,16 @@ export function openDbReadOnly(path: string): DB {
     }
     return db;
   } catch (e) {
-    if (existsSync(`${path}-wal`)) throw e;
+    if (!cannotCreateFiles(e) || existsSync(`${path}-wal`)) throw e;
     const uri = `file:${path.replace(/%/g, '%25').replace(/\?/g, '%3F').replace(/#/g, '%23')}?immutable=1`;
     return new DatabaseSync(uri, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
   }
+}
+
+/** Whether SQLite failed because it may not write where the database is: SQLITE_READONLY or SQLITE_CANTOPEN, the low byte of its extended codes. */
+function cannotCreateFiles(e: unknown): boolean {
+  const code = Number((e as { errcode?: number }).errcode) & 0xff;
+  return code === 8 || code === 14;
 }
 
 /** The time now as Callboard records it: on its clock (src/clock.ts). */

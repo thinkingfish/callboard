@@ -27,16 +27,21 @@ export interface SpoolEntry {
  */
 let last: { dir: string; ms: number } | null = null;
 
-export function writeSpool(kind: string, data: Record<string, unknown>): string {
+/** An entry not yet in the spool: text goes to tmp, which is then renamed to file. */
+export function spoolEntry(kind: string, data: Record<string, unknown>): { name: string; tmp: string; file: string; text: string } {
   const dir = spoolDir();
   mkdirSync(dir, { recursive: true });
   const ms = last?.dir === dir ? Math.max(nowMs(), last.ms + 1) : nowMs();
   last = { dir, ms };
   const name = `${ms.toString().padStart(15, '0')}-${kind}-${randomBytes(4).toString('hex')}.json`;
-  const tmp = join(dir, `.${name}.tmp`);
-  writeFileSync(tmp, JSON.stringify({ kind, at: nowIso(), ...data }));
-  renameSync(tmp, join(dir, name));
-  return name;
+  return { name, tmp: join(dir, `.${name}.tmp`), file: join(dir, name), text: JSON.stringify({ kind, at: nowIso(), ...data }) };
+}
+
+export function writeSpool(kind: string, data: Record<string, unknown>): string {
+  const e = spoolEntry(kind, data);
+  writeFileSync(e.tmp, e.text);
+  renameSync(e.tmp, e.file);
+  return e.name;
 }
 
 /** Every entry in the spool and in each lane's directory under it, oldest first. */

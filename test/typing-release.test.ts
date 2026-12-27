@@ -325,6 +325,109 @@ test('the developer\'s release covers a delegate\'s announced typing that is not
   assert.deepEqual(typedItems(w), []);
 });
 
+test('Codex: the developer\'s release while the turn runs covers what the session took before it, though reported when the turn ends', (t) => {
+  const w = world(t, 'codex');
+  w.takes('What are you working on?');
+  w.advance(MIN);
+  const r = w.cb('release', PID);
+  assert.equal(r.status, 0, r.out);
+  w.advance(25 * MIN);
+  w.turnEnds();
+  tick(w.c);
+  assert.equal(typedHold(w.db, author(w)), null);
+  assert.deepEqual(typedItems(w), []);
+  assert.match(all<{ detail: string }>(w.db, "SELECT detail FROM events WHERE kind = 'typed-released'").at(-1)?.detail ?? '', /before the developer released it/);
+});
+
+test('Claude: the developer\'s release covers a prompt still waiting in the session\'s queue', (t) => {
+  const w = world(t, 'claude');
+  w.transcript({ type: 'queue-operation', operation: 'enqueue', sessionId: 'thread-1', content: 'What are you working on?' });
+  w.advance(MIN);
+  assert.equal(w.cb('release', PID).status, 0);
+  w.advance(25 * MIN);
+  w.transcript({ type: 'queue-operation', operation: 'dequeue', sessionId: 'thread-1' });
+  w.submits('What are you working on?');
+  tick(w.c);
+  assert.deepEqual(typedItems(w), []);
+});
+
+test('Codex: what the developer types after their release holds, in the same turn or a later one', (t) => {
+  for (const turn of ['same', 'later']) {
+    const w = world(t, 'codex');
+    w.takes('What are you working on?');
+    w.advance(MIN);
+    assert.equal(w.cb('release', PID).status, 0);
+    w.advance(S);
+    if (turn === 'later') {
+      w.turnEnds();
+      tick(w.c);
+      assert.deepEqual(typedItems(w), []);
+    }
+    w.takes('Wait, stop.');
+    w.advance(MIN);
+    w.turnEnds();
+    tick(w.c);
+    assert.equal(typedItems(w).length, 1, turn);
+    assert.equal(holdCausedBy(w.db, author(w)), null, turn);
+  }
+});
+
+test('Codex: after the developer\'s release ends an announcement not yet used, the first prompt within 30 s is taken for the announced one', (t) => {
+  for (const [wait, held] of [[10 * S, 0], [31 * S, 1]] as const) {
+    const w = world(t, 'codex');
+    w.takes('What are you working on?');
+    w.advance(S);
+    announce(w);
+    assert.equal(w.cb('release', PID).status, 0);
+    w.advance(wait);
+    w.takes('Wait, stop.');
+    w.advance(MIN);
+    w.turnEnds();
+    tick(w.c);
+    assert.equal(typedItems(w).length, held, `${wait / S} s after the release`);
+  }
+});
+
+test('Codex: a delegate\'s release of its own hold does not cover what the developer typed into the running turn', (t) => {
+  const w = world(t, 'codex');
+  announce(w);
+  w.takes('Please rebase onto main.');
+  w.turnEnds();
+  tick(w.c);
+  assert.equal(typedItems(w)[0]?.delegated?.agent, 'claude-lead');
+  w.advance(15 * MIN);
+  w.takes('What are you working on?');
+  assert.equal(release(w).status, 0);
+  w.advance(MIN);
+  w.turnEnds();
+  tick(w.c);
+  assert.equal(typedItems(w).length, 1);
+  assert.equal(holdCausedBy(w.db, author(w)), null);
+});
+
+test('Codex: with no record of when the session took a message, the developer\'s release does not cover its later report', (t) => {
+  const w = world(t, 'codex');
+  w.takes('What are you working on?');
+  assert.equal(w.cb('release', PID).status, 0);
+  w.advance(MIN);
+  w.turnEnds(['[callboard launch L1]\nYou are the author on Callboard task demo.1 ...', 'Not in the rollout.']);
+  tick(w.c);
+  assert.equal(typedItems(w).length, 1);
+});
+
+test('the developer\'s release of a session that is not held says what it covers, and for Codex what it cannot', (t) => {
+  const codex = world(t, 'codex');
+  for (const first of [true, false]) {
+    const { out } = codex.cb('release', PID);
+    assert.match(out, first ? /released; it was not held/ : /was already released at/);
+    assert.match(out, /A message Codex has not taken yet.*can hold it when the turn ends; check then/);
+  }
+  const claude = world(t, 'claude');
+  const { out } = claude.cb('release', PID);
+  assert.match(out, /prompts typed into it before now will not hold it/);
+  assert.doesNotMatch(out, /Codex/);
+});
+
 test('the developer\'s own typing holds as before, with no announcement or one long past', (t) => {
   for (const harness of ['claude', 'codex'] as const) {
     const w = world(t, harness);

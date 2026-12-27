@@ -115,6 +115,26 @@ test('a [ready] that waits for nothing is not pushed while a delegate holds it, 
   assert.equal(n.lines().length, 1, 'pushed once');
 });
 
+test('a notify runner that cannot start leaves a notify-failed event', async (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'notify-command', notifier(e).cmd);
+  e.cb('ask', '--task', task, 'First question?');
+  // Node ends before it reaches the runner's code; only the runner's, as the tick is a process too under CALLBOARD_TEST_SPAWN=1.
+  const preload = join(e.dir, 'no-runner.cjs');
+  writeFileSync(preload, "if (process.argv[2] === 'notify-run') process.exit(1);\n");
+  const r = e.cbRaw({ NODE_OPTIONS: `${e.env['NODE_OPTIONS'] ?? ''} --require=${preload}`.trim() }, 'tick');
+  assert.equal(r.status, 0, r.out);
+  await waitFor('the failure event', () => {
+    e.cb('tick');
+    return rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed'").length > 0;
+  }, { env: e });
+  const found = rows<{ task_id: string; detail: string }>(e, "SELECT task_id, detail FROM events WHERE kind = 'notify-failed'");
+  assert.equal(found.length, 1);
+  assert.equal(found[0]!.task_id, task);
+  assert.match(found[0]!.detail, /^decision:Q1: the background notify runner could not start or was stopped \(exit status 1\), so whether the push arrived is not known \(at \S+\)$/);
+});
+
 test('the notify timeout also stops processes the command left running after its shell exited', async (t) => {
   const e = setup(t);
   e.cb('config', 'show');
