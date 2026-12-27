@@ -1,13 +1,14 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-26
-updated: 2026-12-26
+updated: 2026-12-27
+prs: [178]
 ---
 
 # Never read past a held database lock, and leave a trace of a lost notify failure
 
-Callboard task `callboard.202`, on the branch `silent-db-failures`, from
-ideas I328 and I257. Single-PR lifecycle.
+Callboard task `callboard.202`, from ideas I328 and I257. Single-PR lifecycle:
+the branch `silent-db-failures` merges it, as PR #178.
 
 ## Goal
 
@@ -93,7 +94,16 @@ Three new tests, each failing before the fix:
 
 ## Outcome
 
-Open: in review.
+Shipped on the branch `silent-db-failures`, as PR #178: 04dd522 (both fixes and
+their tests) and 19ea64e (the test of a runner that cannot start now stops only
+the runner, so it also holds under `CALLBOARD_TEST_SPAWN=1`).
+
+- A command that only reads now fails with the lock's error when the lock
+  outlasts its wait, instead of reading past it.
+- A notify failure the runner cannot record, or a runner that cannot start,
+  now shows as a `notify-failed` event in `callboard log`.
+- The review converged at 19ea64e in round 3. `callboard check` passed there:
+  `npm run check` on a clean tree, in 25m 38s.
 
 ## Deferred or Reopen Items
 
