@@ -14,6 +14,8 @@ Callboard runs local coding agents and keeps track of whose turn it is. Start wi
 | Follow an active task | [Read a review round and its verdict](review.md), [Find the participant who can act](attention.md) |
 | Tell which workspace a console is for | [Tell workspaces apart](accounts.md#tell-workspaces-apart) |
 | Decide what to do with a session left after close | [Resolve a PR alert or a task left after merge](publication.md#steps), step 12 |
+| Find out why a task you told Callboard to close is still open | [Resolve a PR alert or a task left after merge](publication.md#steps), step 11 |
+| Reopen a closed task | [Find the participant who can act](attention.md#steps), step 8 |
 | Diagnose a wait | [Diagnose a waiting session or watcher](waiting.md), [Decide whether a passing check covers this PR](checks.md), [Resolve a PR alert or a task left after merge](publication.md) |
 
 ## Selecting modules for a tutorial
