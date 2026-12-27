@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-26
-updated: 2026-12-26
+updated: 2026-12-27
+prs: [177]
 ---
 
 # Free an advisor's slot when its launch confirms late or fails
@@ -89,7 +90,9 @@ that the advisor cannot start.
 
 ## Outcome
 
-Open: under review.
+Shipped by PR #177, which merges the branch `stuck-advisor`. Review converged
+in round 3 on `efadab5`. The full check (`npm run check`) passed on a clean
+tree of that commit in 30m 15s.
 
 - The new readers were run against the real transcripts: L1105 and L1154 are
   found, with their turn ends, and L1024 has none.
@@ -98,6 +101,9 @@ Open: under review.
 
 ## Appendix: Skills Invoked
 
+A new session closed this entry without the earlier one's conversation, so
+this list may be incomplete.
+
 - `superpowers:systematic-debugging`: compared failing and working launches.
 - `superpowers:test-driven-development`: the failing tests first.
-- `engineering-journal`: this entry.
+- `engineering-journal`: this entry and its close.
