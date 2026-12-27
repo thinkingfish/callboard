@@ -1,14 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-26
-updated: 2026-12-26
+updated: 2026-12-27
+prs: [181]
 ---
 
 # Keep slow GitHub replies from holding up every delivery
 
 Callboard task `callboard.206`. Single-PR lifecycle: the branch
-`slow-github` merges it. Fixes idea I356. The plan below is reviewed before
-any code.
+`slow-github` merges it in PR #181. Fixes idea I356. The plan below was
+reviewed before any code.
 
 ## Goal
 
@@ -314,7 +315,12 @@ touches the engine and the schema, so it needs the full check.
 
 ## Outcome
 
-Built as planned; open until the PR merges. The review of the plan (rounds
+[PR #181](https://github.com/thinkingfish/callboard/pull/181) merges this on
+`slow-github`. A pass now gives GitHub at most 3 s in all, a write to GitHub
+is settled by evidence before anything is sent again, and `[watcher]` and
+`[lock]` tell a slow pass from a stuck one.
+
+Built as planned, but for the differences below. The review of the plan (rounds
 1 to 5) found that recovery could open a second PR, take over someone
 else's, or overwrite a collaborator's edit, that the attention text took any
 holder of the tick lock for the watcher, and that an edit sent again by
@@ -356,12 +362,45 @@ Found while building: a call was taken for dead when its child wrote its pid
 between two looks at the file. The pid is read once now. The older CI and
 schedule tests showed it.
 
+Verification, of `53b5a32`, the commit the code's review converged on in
+round 10:
+
+- **Local (measured).** `npm run check` passed on a clean tree in 7m 08s,
+  recorded by `callboard check`: 1,294 unit and CLI tests and 168 end-to-end
+  tests, none skipped.
+- **CI (measured).** Both jobs of the full check passed on PR #181.
+- **Decision criteria.** `test/cli-slow-github.test.ts` covers the wait per
+  pass, one `pr create` when its answer is lost, a collaborator's edit
+  surviving recovery, and a poll keeping the time it began.
+- **Not verified.** Every slow or lost answer in the tests comes from a fake
+  `gh`. This entry has no measurement of a pass against GitHub itself while
+  it is slow.
+
+After round 10, a quick check on a busy machine failed three tests of
+`test/cli-slow-github.test.ts`. The races were in the tests: a pass could
+settle a write before the test had set what recovery was to find, and a `gh`
+meant to be slow could start after it was made fast again. They and the
+others that waited the same way now set the scene before the next pass.
+
+The full check that followed failed one simulator test: two runs of seed 3
+differed. The network was failing at the time, and the simulator's `git
+fetch` and `git ls-remote` of `origin` went to the real github.com, as they
+do on `main`. There, a run waits and falls back; here, they spent the pass's
+budget, so its steps waited for a later pass. Shortening the budget gives
+the same divergence at the same event. The simulator now lets git use files
+only. Looking for the cause also showed that a wait for GitHub moved the
+simulator's clock by how long it took, since each look read the clock; it
+reads it once now. That is the one change in `src/`.
+
 ## Deferred or Reopen Items
 
 - I160: tmux calls that never return. The step a stuck pass names will show
   such a hang, but does not end it.
 
 ## Appendix: Skills Invoked
+
+The author's session was relaunched before this entry was closed, so the
+list may be incomplete.
 
 - `superpowers:systematic-debugging`: the cause, traced from the code and
   reproduced before the design.
