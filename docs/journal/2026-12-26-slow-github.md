@@ -386,6 +386,18 @@ started it ran again. The fake `gh` now holds a call until the test has seen
 it under way (`hold`), in every test that needs to see one, scheduled merges
 included. They pass with each pass delayed until its call has ended.
 
+The lead's check before merging then failed one of those tests once, and the
+fault was in `src/`. Ending a write at its limit listed the write's processes
+once and then stopped them, so a `gh pr edit` started between the two was
+missed, and reached GitHub. In a loop of that test with tracing, which widens
+the gap, the edit landed in 5 of 72 runs. Callboard had not recorded it
+wrongly: it settles a write only once no process of it is left, and then
+reads GitHub. A pass now looks again until it finds none that is new. A
+process in the midst of its exec also has no environment to read for a
+moment, and could have been taken for gone; one in the wrapper's session
+now keeps the write unsettled, and is never signalled. The same loop then
+passed 72 of 72, and two tests make each case happen every time.
+
 The full check that followed failed one simulator test: two runs of seed 3
 differed. The network was failing at the time, and the simulator's `git
 fetch` and `git ls-remote` of `origin` went to the real github.com, as they
@@ -394,7 +406,7 @@ budget, so its steps waited for a later pass. Shortening the budget gives
 the same divergence at the same event. The simulator now lets git use files
 only. Looking for the cause also showed that a wait for GitHub moved the
 simulator's clock by how long it took, since each look read the clock; it
-reads it once now. That is the one change in `src/`.
+reads it once now.
 
 ## Deferred or Reopen Items
 

@@ -175,10 +175,37 @@ function wrapperRuns(id: number, pid: number): boolean {
 /** Whether a process can be told for a call's own here (MARK). */
 const canTell = () => existsSync(join(proc, 'self', 'environ'));
 
-/** Every live process the call started, each shown to be its own. The wrapper alone may have died, while the gh it ran goes on to write. */
-function processesOfCall(id: number): number[] {
-  return readdirSync(proc).filter((p) => /^\d+$/.test(p) && text(join(proc, p, 'environ')).split('\0').includes(`${MARK}=${dirOf(id)}`)).map(Number);
+/**
+ * The live processes the call started. own: each shown to be its own (the
+ * wrapper alone may have died, while the gh it ran goes on to write).
+ * starting: whether one more in the wrapper's session has no environment to
+ * read, as in the midst of its exec: it runs, though it is not shown to be
+ * the call's, so it is waited for and never signalled.
+ */
+function processesOfCall(id: number, wrapper: number): { own: number[]; starting: boolean } {
+  const own: number[] = [];
+  let starting = false;
+  for (const p of readdirSync(proc)) {
+    if (!/^\d+$/.test(p)) continue;
+    let environ: string;
+    try {
+      environ = readFileSync(join(proc, p, 'environ'), 'utf8');
+    } catch {
+      continue; // gone, or another user's
+    }
+    if (environ.split('\0').includes(`${MARK}=${dirOf(id)}`)) own.push(Number(p));
+    else if (environ === '' && wrapper) {
+      // After the name in parentheses: state, parent, group, session. An ended process not reaped yet has no environment either.
+      const stat = text(join(proc, p, 'stat'));
+      const [state, , , session] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (Number(session) === wrapper && !/^[ZX]/.test(state!)) starting = true;
+    }
+  }
+  return { own, starting };
 }
+
+/** How often one pass looks again for what a call it ends started meanwhile; the next pass goes on. */
+const END_LOOKS = 20;
 
 /** Whether some process group has the number the call's had: where processes cannot be read, it may be the call's or, its number used again, any other job's. */
 function groupInUse(pid: number): boolean {
@@ -242,17 +269,25 @@ export function endOf(r: CallRow, at = nowMs()): Ended | null {
     // A read left running does no harm; a write may still land, so it holds the task (unsureWrite).
     return over && !r.step ? ended('limit') : null;
   }
-  const left = processesOfCall(r.id);
-  if (!left.length) return ended(existsSync(file('limit')) ? 'limit' : 'gone');
+  let left = processesOfCall(r.id, pid);
+  if (!left.own.length && !left.starting) return ended(existsSync(file('limit')) ? 'limit' : 'gone');
   if (over) {
     // On file first: whoever finds it gone knows why.
     writeFileSync(file('limit'), '');
-    for (const p of left) {
-      try {
-        process.kill(p, 'SIGKILL');
-      } catch {
-        /* it has just ended */
+    // Until a look shows none that is new: one of them may have started another after the look that found it.
+    const sent = new Set<number>();
+    for (let looks = 0; looks < END_LOOKS; looks++) {
+      const more = left.own.filter((p) => !sent.has(p));
+      if (!more.length && !left.starting) break;
+      for (const p of more) {
+        sent.add(p);
+        try {
+          process.kill(p, 'SIGKILL');
+        } catch {
+          /* it has just ended */
+        }
       }
+      left = processesOfCall(r.id, pid);
     }
   }
   return null;

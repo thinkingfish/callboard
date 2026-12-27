@@ -2,11 +2,11 @@
 // seconds, and attention tells a slow pass from a stopped watcher and from a
 // stuck lock holder. A push, a PR, or an edit whose answer comes passes later,
 // or is lost, happens once, and never over text someone else wrote.
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { useProcDir } from '../src/github.ts';
@@ -425,17 +425,25 @@ test('while GitHub has not said whether the repository is public, nothing is che
   assert.equal(rows(e, "SELECT 1 FROM settings WHERE key LIKE 'private-check-owed:%'").length, 0);
 });
 
+/** The processes of an edit under way: the wrapper, the child that checks and writes, and its gh. */
+const editing = (e: Env) => processesOf(e.home).filter((p) => /ghwrite|pr edit/.test(p.cmd));
+
+/** Ticks until the edit is under way and its gh runs, held before it writes; the edit's wrapper. */
+async function heldEdit(e: Env, gh: FakeGh): Promise<number> {
+  gh.hold('pr edit');
+  await e.tickUntil('the edit to be under way', () => writing(e, 'body'));
+  await waitFor('gh pr edit to start', () => edits(gh) === 1, { env: e });
+  const id = rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE step = 'body'")[0]!.id;
+  return Number(readFileSync(join(e.home, 'github', String(id), 'pid'), 'utf8').trim());
+}
+
 test('a write whose wrapper alone died still counts as under way while gh runs: nothing settles before it ends, and it lands on no later edit of Callboard\'s', async (t) => {
   const e = setup(t);
   const { gh, task, approveNew } = await withNewBody(e);
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   const q = approveNew('The new body.\n');
-  gh.hold('pr edit');
-  await e.tickUntil('the edit to be under way', () => writing(e, 'body'));
-  await waitFor('gh pr edit to start', () => edits(gh) === 1, { env: e });
-  const id = rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE step = 'body'")[0]!.id;
-  const pid = Number(readFileSync(join(e.home, 'github', String(id), 'pid'), 'utf8').trim());
-  assert.ok(processesOf(e.home).some((p) => p.pid === pid && p.cmd.includes(join('github', String(id)))), 'the wrapper');
+  const pid = await heldEdit(e, gh);
+  assert.ok(processesOf(e.home).some((p) => p.pid === pid && p.cmd.includes('ghwrite')), 'the wrapper');
   process.kill(pid, 'SIGKILL');
   // Time enough for a read of the PR, were one to be taken for the outcome.
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
@@ -448,20 +456,81 @@ test('a write whose wrapper alone died still counts as under way while gh runs: 
   assert.equal(edits(gh), 1);
 });
 
+/** A process directory that shows only these processes (and the reader's own), for as long as the test runs. */
+function procOf(t: TestContext, e: Env, pids: number[]): string {
+  const dir = join(e.dir, 'proc');
+  mkdirSync(dir);
+  symlinkSync('/proc/self', join(dir, 'self'));
+  for (const p of pids) symlinkSync(`/proc/${p}`, join(dir, String(p)));
+  useProcDir(dir);
+  t.after(() => useProcDir(null));
+  return dir;
+}
+
+test('a gh the write starts while Callboard ends it is ended in the same pass', async (t) => {
+  const e = setup(t);
+  const { gh, old, approveNew } = await withNewBody(e);
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
+  approveNew('The new body.\n');
+  await heldEdit(e, gh);
+  const late = editing(e).filter((p) => !p.cmd.includes('ghwrite')).map((p) => p.pid);
+  assert.equal(late.length, 1, 'gh pr edit');
+  // It is not there when Callboard lists the write's processes, and is once Callboard stops the first of them.
+  const dir = procOf(t, e, editing(e).map((p) => p.pid).filter((p) => !late.includes(p)));
+  const kill = process.kill;
+  const stopped: number[] = [];
+  process.kill = ((pid: number, signal?: string | number) => {
+    if (signal === 'SIGKILL') {
+      if (!stopped.length) symlinkSync(`/proc/${late[0]}`, join(dir, String(late[0])));
+      stopped.push(pid);
+    }
+    return kill.call(process, pid, signal);
+  }) as typeof process.kill;
+  t.after(() => {
+    process.kill = kill;
+  });
+  advance(e, 121_000);
+  e.cb('tick');
+  assert.ok(stopped.includes(late[0]!), 'it would go on to write');
+  gh.hold(null);
+  await e.tickUntil('the failure', () => /\[publish\]/.test(items(e)));
+  assert.equal(gh.view(7).body, old);
+});
+
+test('a write is not settled while a process of it cannot be told, in the midst of its exec', async (t) => {
+  const e = setup(t);
+  const { gh, approveNew } = await withNewBody(e);
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
+  approveNew('The new body.\n');
+  const wrapper = await heldEdit(e, gh);
+  for (const p of editing(e)) process.kill(p.pid, 'SIGKILL');
+  await waitFor('its processes to end', () => !editing(e).length, { env: e });
+  // One more, in the wrapper's session: alive, with no environment to read yet.
+  const dir = procOf(t, e, []);
+  const starting = join(dir, '424242');
+  mkdirSync(starting);
+  writeFileSync(join(starting, 'environ'), '');
+  writeFileSync(join(starting, 'stat'), `424242 (gh (x) y) R 1 ${wrapper} ${wrapper} 0 -1`);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.ok(writing(e, 'body'), 'it may still write');
+  // Ended, and not yet reaped: no longer.
+  writeFileSync(join(starting, 'stat'), `424242 (gh (x) y) Z 1 ${wrapper} ${wrapper} 0 -1`);
+  gh.hold(null);
+  await e.tickUntil('it to be settled', () => !writing(e, 'body'));
+});
+
 test('a write past its limit is ended, whole, before it is settled', async (t) => {
   const e = setup(t);
   const { gh, old, approveNew } = await withNewBody(e);
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  gh.hold('pr edit');
   approveNew('The new body.\n');
-  await e.tickUntil('the edit to start', () => writing(e, 'body'));
+  await heldEdit(e, gh);
   advance(e, 121_000);
   e.cb('tick');
-  await waitFor('the write to be ended', () => !processesOf(e.home).some((p) => p.cmd.includes('ghwrite')), { env: e });
+  await waitFor('the write to be ended', () => !editing(e).length, { env: e });
   gh.hold(null);
   await e.tickUntil('the failure', () => /\[publish\]/.test(items(e)));
   assert.match(items(e), /gh pr edit did not answer in 120 seconds/);
-  assert.ok(!processesOf(e.home).some((p) => p.cmd.includes('ghwrite')), 'nothing of it runs on');
   assert.equal(gh.view(7).body, old);
 });
 
