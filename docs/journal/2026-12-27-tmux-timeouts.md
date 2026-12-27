@@ -36,7 +36,9 @@ Written before the implementation. Each is a test that fails on main first.
    again by itself. If it did arrive, its receipt settles it.
 4. A launch whose tmux command timed out stays `requested`. Once tmux answers
    there is one session for the role, never two.
-5. With no UTF-8 locale and `$TMUX` unset, the adapter reads the session's tag,
+5. `/exit` that timed out is typed once per launch, whichever automatic path
+   comes back to the session: a merged close, a left close, or a park.
+6. With no UTF-8 locale and `$TMUX` unset, the adapter reads the session's tag,
    launch, and path.
 
 ## Evidence
@@ -88,9 +90,10 @@ with SIGSTOP.
 ### The pass (`src/engine.ts`)
 
 It asks tmux once, before the steps that use sessions (one `list-panes`). If
-tmux does not answer, or a later step meets a `TmuxTimeout`, the pass records
-when that began (setting `tmux_stuck_since`) and skips what is left that needs
-a session. A pass where tmux answers the first question clears the record.
+tmux does not answer, or any later call times out, the pass records when that
+began (setting `tmux_stuck_since`) and skips what is left that needs a session.
+The adapter keeps the time of its last timeout and the pass compares it, since
+some callers below handle the exception themselves. A pass where tmux answers the first question clears the record.
 
 - Still done: signals and hooks taken in, PRs watched, rounds, predictions,
   receipts, and publishing.
@@ -114,7 +117,7 @@ session-log step would find no session running.
 | `sendHandoff`, `unsure` | `uncertain`, with its launch and typing time kept, as after a crash mid-send. Receipts settle it; only the developer resends it. |
 | `launchIn` | The launch stays `requested`, its briefing file and scratch kept. The next answered pass adopts the session, or records that none started. `requested` already refuses a second launch. |
 | `close.ts` `sessionState` | `unknown`, which close already leaves alone, worktree included. |
-| `endSession` (close), `/exit` `unsure` | Logged as `exit-typed`, so it is not typed again, and left running, even with `--force`. The watcher finishes the close. |
+| `endSession` (close), `/exit` `unsure` | Logged as `exit-typed`, and left running for now, even with `--force`. See "One `/exit` per launch". |
 | `endSession` (close), waiting for the exit | No news: look again until the grace runs out. |
 | Any `kill` that times out | The session is not recorded as ended. The kill may still land, and names one launch's session. |
 | Advisor and writer `endSession`, `abandonLaunch` | Throw before their first write. `freeAdvisor` writes first, so it asks tmux before that. |
@@ -123,6 +126,35 @@ session-log step would find no session running.
 | `callboard cleanup` | Refuses, and removes nothing. |
 | Console's `POST /api/type`, `unsure` | 504: it may have been typed, so look before sending again. |
 | Views (`board`, `view`, `gate`, `background`) | Render without the detail. `attachOf` says tmux is not answering, not that the session is gone. |
+
+### One `/exit` per launch
+
+`exitTyped` (`src/close.ts`) knows of an earlier attempt, but only
+`finishLeftCloses` asks it. Two other automatic paths come back to a live
+session and would type again. The first does so on main too, after an `/exit`
+that was accepted and outlasted `close-grace`. `endSession` gets an option,
+`exitOnce`, which both paths set. With it, a live session whose launch has an
+`exit-typed` event takes no second `/exit`:
+
+- **Merged close (`closeMerged`).** The session counts as left running at once,
+  with no wait and no new event, and the close goes on to the next participant.
+  `mergedCloseWaits` no longer waits for such a session to be ready, or an
+  unsubmitted `/exit` in its input box would hold the close for good. A session
+  the developer typed into still holds it. Once the others have taken `/exit`,
+  the close is recorded, and `[close-left]` lists the survivor with the
+  commands that end it.
+- **Park (`shutdown`).** Each pass comes back until the session has ended. The
+  retry types nothing, waits `close-grace` afresh, since the `/exit` may have
+  run only when tmux recovered, and then kills the session. That is what a park
+  already does with a session that does not exit, so nothing is left for the
+  developer. The checks before it stay: a session they typed into, or one busy
+  with something Callboard did not send, is not touched.
+
+A dead or gone session is dealt with before this check, so cleanup is
+unchanged. `callboard close`, run by the developer, may type `/exit` again:
+that is their retry, and it still needs an idle session and an empty input box.
+
+### Launches while tmux is stuck
 
 `callboard start` and `retry` are not refused while tmux is stuck. Their launch
 is recorded and settled as above.
@@ -146,11 +178,18 @@ the locale itself.
 ## Tests
 
 - Unit, with a real tmux server of the test's own, stopped with SIGSTOP and
-  always continued in cleanup: criteria 1 and 5, `deliver`'s outcomes, and one
+  always continued in cleanup: criteria 1 and 6, `deliver`'s outcomes, and one
   session after a timed-out `new-session`. The adapter takes its limit as a
   constructor argument, so these are quick.
 - Unit, with the stub adapter of `test/engine-refusals.test.ts`: each row of
   the table that writes to the database.
+- Unit, on `pair()` from `test/close-left.test.ts`: a merged pair whose
+  author's `/exit` is `unsure` while the reviewer refuses, then recovers: one
+  `exit-typed` event for the author, the reviewer ended, the close recorded,
+  the author in `[close-left]`. The same with an accepted `/exit`, which fails
+  on main. A parked pair with an `unsure` `/exit`: one `exit-typed`, then the
+  session killed after the grace, and not killed while the developer's typing
+  holds it. Both again with the session dead by the retry.
 - End to end: the server stopped under a running exchange. `[tmux]` appears,
   nothing is failed or resent, and the handoff goes once after recovery. It
   sets the limit through `CALLBOARD_TMUX_TIMEOUT_MS`, a test-only variable.
@@ -178,13 +217,11 @@ The change touches the engine and the adapter, so it needs the full check.
 - This does not prove what hung the watcher on 2026-12-03. It bounds that
   cause and names it if it returns.
 
-## Questions for the Reviewer
+## Review of the Plan
 
-1. `/exit` whose outcome is `unsure` lets a merged task's close be recorded
-   with the session left running, for the watcher to finish. Holding the close
-   open would risk typing `/exit` twice. Do you agree?
-2. Is 10 s right for the synchronous calls? It is the console's limit now.
-   Healthy calls take about 10 ms.
+Round 1 found that a merged close and a park would each type `/exit` a second
+time; "One `/exit` per launch" answers it. It agreed that a merged close may be
+recorded with an uncertain `/exit` left running, and to 10 s per call.
 
 ## Appendix: Skills Invoked
 
