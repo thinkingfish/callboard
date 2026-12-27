@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-26
-updated: 2026-12-26
-prs: []
+updated: 2026-12-27
+prs: [175]
 ---
 
 # Stop a test's own lock probe from hanging CI, and wait for a killed process to end
@@ -81,4 +81,25 @@ connection's lock free on all three.
 
 ## Outcome
 
-Tests, and one comment in `src/`. No behavior changes.
+Shipped in PR #175, which merges the branch `test-flakes-2`: 0f056fa (the
+lock and killed-process fixes) and a5daab5 (a redundant cleanup hook removed
+from the notify test). It changes tests, and one comment in `src/`. No
+behavior changes.
+
+- **I348 and I338** are fixed. **I271** needed no change: #161 had fixed it.
+- **Check (measured).** `npm run check` passed on a clean tree of a5daab5 in
+  24m 07s, recorded by `callboard check`: 89 unit, 37 CLI, and 41 end-to-end
+  files.
+- **Review.** `codex-reviewer` raised one finding in round 1, that the notify
+  test's child could outlive a failed assertion. With that failure forced,
+  `setup`'s cleanup ended the child, so the reviewer withdrew the finding.
+  The review converged on a5daab5 in round 3.
+- **Remaining limit.** If the test process itself is killed outright, no
+  cleanup runs, and the notify test's `sleep` can last up to 1000 s.
+
+## Appendix: Skills Invoked
+
+The author's session was replaced before the close, so this list may be
+incomplete.
+
+- `engineering-journal`: closing this entry.
