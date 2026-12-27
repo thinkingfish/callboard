@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-26
-updated: 2026-12-26
-prs: []
+updated: 2026-12-27
+prs: [174]
 ---
 
 # Read a quoted working line as text, not as a session at work
@@ -66,7 +66,14 @@ dialog takes the place of an input box (agy's command dialog, captured).
 
 ## Outcome
 
-Open: under review.
+Shipped in PR #174, which merges the branch `quoted-working`. Both criteria
+hold on the captured screens: each harness's idle screen that quotes the hint
+and the spinner line reads idle, and each working screen still reads working.
+agy running a command, which main read as idle, now reads working too.
+
+`npm run check` passed on `5efa754` with a clean tree, and the review converged
+on that commit in round 1 with no findings. The tests read captured screens;
+no run of the changed check against a live harness is recorded.
 
 ## Deferred or Reopen Items
 
@@ -82,3 +89,6 @@ Open: under review.
 
 - `superpowers:systematic-debugging` — the cause, and the captures.
 - `superpowers:test-driven-development` — the failing tests first.
+- `engineering-journal` — closing this entry.
+
+A second session closed the entry, so this list may be incomplete.
