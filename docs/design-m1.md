@@ -4272,14 +4272,40 @@ puts the run's files in a new `cb-run-*` directory under
 directory, or any tmux session or server of a home the run made, is
 left, and finally removes the run's directory.
 
-On SIGINT or SIGTERM the runner forwards the signal to the active test
-process group and ignores repeats. It waits up to 15 seconds for the
-group leader. Only if the leader exits in time does the runner allow
+**Ending one test file.** On Linux the runner samples `/proc` to track
+each file and its descendants. A child seen under the file can keep its
+output open after the file process exits. The watch still counts that
+child while it remains in the run's process group. A detached process
+that loses its parent and leaves the group can escape the watch.
+
+Each file gets the greater of ten times its last recorded passing
+duration and the configured minimum (20 minutes by default). A file
+with no recorded time gets the minimum. The runner excludes time spent
+waiting at the CPU gate and counts at most two sampling intervals
+for any gap between observations. The budget therefore sets no wall-clock deadline
+(`callboard@00d4a334ac:test/file-budget.ts:24`, `test/file-budget.ts:42`,
+`test/file-budget.ts:128`, `test/cpugate.ts:216`, `test/run.ts:240`,
+`test/file-budget.test.ts:37`).
+
+At the limit the runner sends SIGTERM to the processes it tracks for
+that file, escalating to SIGKILL if needed. Other files run on. The
+affected tier fails even if the file exits cleanly
+(`callboard@00d4a334ac:test/run.ts:188`, `test/run.ts:213`,
+`test/run.ts:589`, `test/runner-budget.test.ts:25`).
+
+**Stopping the whole run.** On SIGINT or SIGTERM the runner forwards
+the signal to the active test process group and ignores repeats.
+It waits up to 15 seconds for the group leader. Only if the leader
+exits in time does the runner allow
 the remaining members up to 5 more seconds. If the leader times out or
 the group persists, the runner sends SIGKILL to the group and waits up
 to 5 more seconds. It warns if processes still run and proceeds with
 cleanup. Linux excludes zombies from the group check. The combined wait
 budget is about 25 seconds. It sets no deadline for the runner to exit.
+
+If shutdown starts while the runner is ending a file, it waits for
+that cleanup too, even if the group leader has already exited
+(`callboard@00d4a334ac:test/run.ts:473`, `test/runner-budget.test.ts:45`).
 
 The runner sweeps its directory, releases any admission and removes its
 listing. Killing the runner outright releases its queue lock but skips
