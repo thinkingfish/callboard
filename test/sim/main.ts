@@ -1,4 +1,4 @@
-// npm run sim -- [--seeds N] [--from S] [--seed S] [--jobs J] [--no-shrink] [--shrink-known] [--log]
+// npm run sim -- [--seeds N] [--from S] [--seed S] [--jobs J] [--no-shrink] [--shrink-known] [--log] [--drafts]
 //
 // Explores seeds: runs the simulation for seeds S..S+N-1 (default 1..100),
 // J processes at once (default 4), and prints each failing seed with its
@@ -6,12 +6,13 @@
 // (test/sim/known.ts) is shrunk to a minimal event log and written as a
 // regression under test/sim/regressions/, unless --no-shrink; a known one
 // only with --shrink-known. --seed S runs one seed and prints its event
-// log; --log prints every run's. Exits 1 when a seed fails in a way not
+// log; --log prints every run's. --drafts turns pr.draft-at-convergence on in
+// every run with the PR flow. Exits 1 when a seed fails in a way not
 // known. A seed whose worker exits badly or reports no result, or whose
 // actions throw, fails as a simulator failure.
 import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { configFor, formatLog, runSim, type RunResult } from './scheduler.ts';
+import { configFor, formatLog, runSim, type RunConfig, type RunResult } from './scheduler.ts';
 import { shrink, writeRegression } from './shrink.ts';
 import { knownIssue } from './known.ts';
 import type { InvariantName } from './invariants.ts';
@@ -20,15 +21,21 @@ import { failedSeed, type Line, workerResult } from './workers.ts';
 const a = parseArgs({
   options: {
     seeds: { type: 'string' }, from: { type: 'string' }, seed: { type: 'string' }, jobs: { type: 'string' },
-    'no-shrink': { type: 'boolean' }, 'shrink-known': { type: 'boolean' }, log: { type: 'boolean' }, worker: { type: 'boolean' },
+    'no-shrink': { type: 'boolean' }, 'shrink-known': { type: 'boolean' }, log: { type: 'boolean' }, drafts: { type: 'boolean' }, worker: { type: 'boolean' },
   },
 });
+
+/** A seed's configuration, as this command's options change it. */
+function config(seed: number): RunConfig {
+  const cfg = configFor(seed);
+  return a.values.drafts && cfg.prFlow ? { ...cfg, drafts: true } : cfg;
+}
 
 /** Runs one seed in this process. A run that throws, which runSim does only if the world cannot be set up, is a failed seed. */
 function one(seed: number, printLog: boolean): Line {
   let r: RunResult;
   try {
-    r = runSim(configFor(seed));
+    r = runSim(config(seed));
   } catch (e) {
     return failedSeed(seed, `seed ${seed} could not run: ${(e as Error).stack ?? String(e)}`);
   }
@@ -65,7 +72,7 @@ if (jobs === 1 || a.values.log || a.values.seed) {
 
 async function worker(seeds: number[]): Promise<void> {
   for (const s of seeds) {
-    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, '--worker', '--seed', String(s)], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, '--worker', '--seed', String(s), ...(a.values.drafts ? ['--drafts'] : [])], { stdio: ['ignore', 'pipe', 'inherit'] });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     const [code, signal] = await new Promise<[number | null, string | null]>((r) => child.on('close', (c, sig) => r([c, sig])));
@@ -98,7 +105,7 @@ for (const f of failed) {
   process.stdout.write(`\n${k ? `[known issue ${k.id}] ` : ''}${f.failure!.message}\n`);
   // A simulator failure is not an invariant's: there is nothing to shrink it against.
   if (a.values['no-shrink'] || (k && !a.values['shrink-known']) || f.failure!.inv === 'simulator') continue;
-  const s = shrink(configFor(f.seed), (m) => process.stdout.write(`${m}\n`));
+  const s = shrink(config(f.seed), (m) => process.stdout.write(`${m}\n`));
   if (s) process.stdout.write(`minimal run (${s.log.length} events) written to ${writeRegression(s)}\n${formatLog(s.log)}\n`);
 }
 process.exit(unknown.length ? 1 : 0);

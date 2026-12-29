@@ -113,7 +113,7 @@ export function devChoices(w: World, essentialOnly: boolean): { w: number; x: De
     out.push({ w: cfg.revise, x: { act: 'revise' } }, { w: cfg.revise, x: { act: 'author-asks' } });
   }
   const pr = w.gh.open();
-  if (pr && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', w.taskId)) out.push({ w: 1, x: { act: 'merge' } });
+  if (pr && !w.gh.draft() && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', w.taskId)) out.push({ w: 1, x: { act: 'merge' } });
   // Closed once its PR merged, or, without the PR flow, once the review converged.
   const merged = one<{ state: string }>(w.db, 'SELECT state FROM prs WHERE task_id = ?', w.taskId)?.state === 'MERGED';
   if (merged || (!w.cfg.prFlow && shown?.next === 'converged')) out.push({ w: 1, x: { act: 'close' } });

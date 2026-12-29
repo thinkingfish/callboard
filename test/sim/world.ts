@@ -108,14 +108,27 @@ const ENV_KEYS = ['CALLBOARD_HOME', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PR
  * simulator writes in SIM_GH_DIR, in sh so a call costs a few milliseconds.
  *   gh repo view <slug> --json visibility   visibility (PRIVATE unless told)
  *   gh api user                             {"login":"dev"}
- *   gh pr view <url>/pull/<n> --json ...    pr-<n>.json, its head (@ORIGIN@) read from origin/feat/demo
+ *   gh pr view <url>/pull/<n> --json ...    pr-<n>.json, its head (@ORIGIN@) read from origin/feat/demo, with the
+ *                                           title, body, and isDraft the commands below left (text-<n>.json)
  *   gh pr create ...                        opens PR #<next> (1 unless told) from pr-template.json,
  *                                           and says so in created, which the simulator's GitHub adopts
  *   gh pr list ...                          [], as before Callboard's first PR
- *   gh pr edit ...                          succeeds; the simulator keeps no body
+ *   gh pr edit ...                          sets its title and body
+ *   gh pr ready <url>                       clears isDraft
  *   gh api repos/.../git/ref/heads/<b>      the head of <b> in the bare origin Callboard pushes to
  */
 const GH = `#!/bin/sh
+# What a create, an edit, or a ready leaves of the PR's text: JSON members, which pr view adds to its answer.
+text() {
+  node -e 'const fs = require("fs"); const [f, cmd, ...a] = process.argv.slice(1);
+    const o = (n) => (a.includes(n) ? a[a.indexOf(n) + 1] : undefined);
+    const t = cmd === "create" ? { isDraft: a.includes("--draft") } : JSON.parse("{" + fs.readFileSync(f, "utf8") + "}");
+    if (o("--title") !== undefined) t.title = o("--title");
+    if (o("--body") !== undefined) t.body = o("--body");
+    if (o("--body-file") !== undefined) t.body = fs.readFileSync(o("--body-file"), "utf8");
+    if (cmd === "ready") t.isDraft = false;
+    fs.writeFileSync(f + ".tmp", JSON.stringify(t).slice(1, -1)); fs.renameSync(f + ".tmp", f);' "$@"
+}
 d="$SIM_GH_DIR"
 printf '%s\\n' "$*" >> "$d/calls.log"
 case "$1 $2" in
@@ -124,13 +137,19 @@ case "$1 $2" in
   "pr view")
     n=$(printf '%s' "$3" | sed -n 's|.*/pull/\\([0-9]*\\).*|\\1|p')
     head=$(git -C "$d/../repo" rev-parse refs/remotes/origin/feat/demo 2>/dev/null)
-    if [ -n "$n" ] && [ -f "$d/pr-$n.json" ]; then sed "s|@ORIGIN@|$head|" "$d/pr-$n.json"; else echo "no pull requests found for $3" >&2; exit 1; fi ;;
+    if [ -n "$n" ] && [ -f "$d/pr-$n.json" ]; then
+      s=$(sed "s|@ORIGIN@|$head|" "$d/pr-$n.json")
+      if [ -f "$d/text-$n.json" ]; then printf '%s,' "\${s%?}"; cat "$d/text-$n.json"; echo '}'; else printf '%s\\n' "$s"; fi
+    else echo "no pull requests found for $3" >&2; exit 1; fi ;;
   "pr create")
     n=$(cat "$d/next" 2>/dev/null || echo 1)
     cp "$d/pr-template.json" "$d/pr-$n.json"
+    text "$d/text-$n.json" create "$@"
     echo "$n" > "$d/created"
     echo "https://github.com/acme/demo/pull/$n" ;;
-  "pr edit") echo "$3" ;;
+  "pr edit"|"pr ready")
+    text "$d/text-\${3##*/}.json" "$2" "$@"
+    echo "$3" ;;
   "pr list") echo '[]' ;;
   "api repos/"*)
     b=$(printf '%s' "$2" | sed -n 's|^repos/[^/]*/[^/]*/git/ref/heads/||p')

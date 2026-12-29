@@ -71,6 +71,19 @@ export const PRIVATE_NAME: Scenario = {
 };
 
 /**
+ * From draft to ready (pr.draft-at-convergence): the review converges, and
+ * Callboard pushes the commit and opens a draft with a placeholder text
+ * before the developer approved any; the author asks for the PR body, the
+ * developer approves it, Callboard sets it and marks the PR ready, and the
+ * developer merges it. The publish invariant checks every call and push.
+ */
+export const DRAFT_TO_READY: Scenario = {
+  name: 'draft to ready: a converged review opens a draft, and the approval marks it ready',
+  cfg: { ...quiet(9), prFlow: true, drafts: true },
+  log: [],
+};
+
+/**
  * A convergence waiting for a catch-up, after the PR opened: the PR is open
  * on commit W when the developer has the author revise the draft (X). The
  * pass that records X hands its review to the reviewer; before the reviewer
@@ -120,4 +133,4 @@ export function catchUpAfterPr(): Scenario {
   };
 }
 
-export const SCENARIOS: Scenario[] = [HANDOFF_RACE, PRIVATE_NAME];
+export const SCENARIOS: Scenario[] = [HANDOFF_RACE, PRIVATE_NAME, DRAFT_TO_READY];
