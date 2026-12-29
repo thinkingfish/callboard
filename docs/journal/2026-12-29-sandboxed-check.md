@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
+prs: [190]
+beta_skills: [pr-guide]
 ---
 
 # A check in an agent's sandbox passes what it can and says what it left out
@@ -125,6 +126,42 @@ With its output a shell pipe or a file, with an empty preload in place of
 Why the symlink is then not followed is not known. `npm run check:quick`
 starts `tsc` by its real path, so its type check passes there.
 
+## Outcome
+
+[PR #190](https://github.com/thinkingfish/callboard/pull/190) carries the change
+on `sandboxed-check`, and the three criteria hold, checked on `75ddabb`:
+
+- In Codex's sandbox, one `npm run check:quick` passed in part in 209 s: 1355
+  tests passed, none failed, and it named the 60 it left out. Another 4 were
+  skipped and not named as needing a socket. The same command failed 46 tests
+  on main.
+- A partial pass covers no need. Main's reader, given a partial record from this
+  branch, answered that there was no check; this branch's answered `partial`.
+- Outside the sandbox, `callboard check` ran the full check with a clean tree,
+  and it passed in 16m 33s: 1419 unit and CLI tests and 175 end-to-end tests,
+  none skipped. The rules for CI and for other socket errors are tested with a
+  `listen` made to fail, not by a run in CI or on a machine with that error.
+
+The review converged on that commit in round 3. Round 1 found that an older
+reader took a partial pass for a whole one, and that a refusal hid the other
+probe's error; `75ddabb` fixes both.
+
+## Deferred or Reopen Items
+
+- I248, above: the full check still does not start in the sandbox.
+- A new test that needs a socket and lacks the mark fails in the sandbox until
+  someone marks it.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: choices first, then where to look, then validation. The
+  developer approved the PR body as written.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: the tests above failed first.
+- `superpowers:receiving-code-review`: the findings of review round 1.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: this entry's close.
