@@ -22,7 +22,7 @@ import { checksDirFor } from './check.ts';
 import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
-import { FETCH_WAIT, dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
+import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, holdLaunch, launchGate, waitOf, waitsUntil } from './gate.ts';
 import { agyLaneFor, bwrapStatus, harnessLaned, inLane, keyringStatus, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
@@ -667,6 +667,17 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     dropWait(db, p.id);
     return { participant: p.id, launch: null, outcome: closed };
   }
+  // Before anything changes, and with --force too: while tmux cannot be asked, the role's last session may still run in
+  // the worktree, and a launch would start a new tmux server beside its own. A later pass starts it.
+  try {
+    adapter.sessions();
+  } catch (e) {
+    if (!(e instanceof TmuxTimeout)) throw e;
+    const before = waitOf(db, p.id);
+    const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', { reasons: [`${TMUX_WAIT}${e.message}`] }, o.by ?? (before && requesterOf(before)) ?? { by: 'developer' });
+    if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${w.reason}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, launch: null, outcome: `waiting: ${w.reason}. Callboard starts it by itself once tmux answers, unless its session still runs` };
+  }
   const last = q.latestLaunch(db, p.id);
   // The first launch since callboard resume carries its predecessor's note and unfinished prompts; read before that session is superseded.
   const resume = resumeFor({ db, adapter, out: () => {} }, p);
@@ -721,7 +732,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const waited = waitOf(db, p.id);
   if (waited) {
     dropWait(db, p.id);
-    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : waited.reason.startsWith(FETCH_WAIT) ? 'the fetch ended' : 'the thresholds are met'}`, { task: p.task_id, participant: p.id });
+    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : waitsUntil(waited) ? `it waited until ${waitsUntil(waited)}` : 'the thresholds are met'}`, { task: p.task_id, participant: p.id });
   }
   const readers = missingReaders(db, task);
   if (readers) {

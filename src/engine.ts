@@ -19,7 +19,7 @@ import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
 import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
-import { NOT_ANSWERING, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
+import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
 import { startWaiting } from './launch.ts';
@@ -1254,6 +1254,7 @@ export function refreshParticipants(c: Ctx): void {
       state = ev.state;
       if (!screen.idle && /dialog|permission/.test(screen.why)) state = 'permission';
       else if (!screen.idle && /working/.test(screen.why)) state = 'working';
+      else if (screen.why === TOO_NARROW && state === 'idle') state = 'unknown'; // A turn Callboard did not start may run (busyUnaccounted).
       status = 'running';
     }
     if (state !== p.state || status !== p.status) {

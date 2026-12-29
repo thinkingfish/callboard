@@ -10,19 +10,19 @@ for: ["operator", "newcomer"]
 
 If **[profile]** appears under **Something looks wrong** for a planned or failed role, correct the [binding](accounts.md), then plan and start again.
 
-A **[tmux]** item under **Something looks wrong** means the tmux server that holds your sessions doesn’t answer Callboard. Until it does, Callboard types nothing, and starts or ends no session. It doesn’t take any session for ended, so your agents may still be working. Run the `list-sessions` command the item shows. If it answers, wait for the next watcher pass. The item clears on the first pass in which tmux answers every call. If the command hangs too, [check the server process](#check-for-an-unreachable-tmux-server). For **[watcher]** and **[lock]** alerts, see [Waiting, steps 6–7](waiting.md#steps).
+A **[tmux]** item under **Something looks wrong** means the tmux server that holds your sessions doesn’t answer Callboard, or can’t be reached while it may still run. Until it answers, Callboard types nothing, and starts or ends no session. It doesn’t take any session for ended, so your agents may still be working. Run the `list-sessions` command the item shows. If it answers, wait for the next watcher pass. The item clears on the first pass in which tmux answers every call. If the command hangs, fails or doesn’t list your sessions, [check the server process](#check-for-an-unreachable-tmux-server). For **[watcher]** and **[lock]** alerts, see [Waiting, steps 6–7](waiting.md#steps).
 
 **If a command timed out but there’s no [tmux] item**, find `tmux-server` in `callboard config show`. For `(default)`, run `tmux list-sessions`. For a named server, run `tmux -L NAME list-sessions` with that name.
 
 ## Check for an unreachable tmux server
 
-**If `list-sessions` reports `no server running` or `error connecting`**, check the socket before resuming. A connection failure can make a live agent look offline. Even **[session-ended]** or **[parked]** can then lead you to start a second agent in the same worktree.
+**If `list-sessions` reports `no server running` or `error connecting`**, the server may have exited, or it may still run with its socket file gone. Callboard tells the two apart. It takes the sessions for ended only when no process listens at the socket path, as after a reboot. Then it shows **[session-ended]** or **[parked]**, and you can go on to the [checks before resuming](#before-you-resume). Otherwise it shows **[tmux]**. `callboard resume` is refused, and `start` or `retry` waits until tmux answers, even with `--force`. To get the server back, or to check for yourself, look at the socket.
 
 On the Linux host running tmux, outside any agent lane, substitute the full socket path from the error in `grep -F -- "SOCKET_PATH" /proc/net/unix`. Look for a line ending in that exact path.
 
-- **Path present.** Don’t resume yet. The original server may still be running. As developer, use `ss -xlpn` to match the exact path to your tmux server process. If the socket file was deleted, its parent directory still exists and you’ve verified the server PID, `kill -USR1 PID` asks tmux to recreate it (see `man tmux`, SIGUSR1). Run the same `list-sessions` command again and check for the original sessions. If a new server has taken the path, continue with the checks before resuming below.
+- **Path present.** Don’t resume yet. The original server may still be running. As developer, use `ss -xlpn` to match the exact path to your tmux server process. If the socket file was deleted, its parent directory still exists and you’ve verified the server PID, `kill -USR1 PID` asks tmux to recreate it (see `man tmux`, SIGUSR1). Run the same `list-sessions` command again and check for the original sessions. If a new server has taken the path, Callboard keeps showing **[tmux]** until the original server has exited, because the new server can’t speak for the old one’s sessions. If those sessions can go, end the original server as in steps 4 and 5 below, then continue with the checks before resuming.
 - **Path absent.** If the file was readable and you checked on the server’s host in its network namespace, no process is listening at that path. Check `callboard status harvest.1` after the watcher detects the loss.
-- **Check failed or result unclear.** Leave the sessions alone. As a lead, ask the developer to check the server before you resume.
+- **Check failed or result unclear.** Leave the sessions alone. If `/proc/net/unix` can’t be read, Callboard can’t tell either and keeps showing **[tmux]**. Once you’re sure that the old server has exited, run `tmux new-session -d` (with `-L NAME` for a named server) so that a server answers. As a lead, ask the developer to check the server before you resume.
 
 **If `list-sessions` hangs**, leave the server running at first. It may recover on its own. As developer, open another terminal on the same host, outside any agent lane.
 
@@ -32,7 +32,9 @@ On the Linux host running tmux, outside any agent lane, substitute the full sock
 4. Before ending the server, save the output of `pstree -p PID` in your terminal. It shows which processes belong to that server. Record their start times too, for example with `ps -o pid,lstart,stat,comm -p 123,456,789` using the server and child PIDs from your tree.
 5. Recheck the server PID against the socket and start time. Run `kill PID` for the **server only**. Give it time to exit and check again with `ps`. Only if the same server remains alive and unresponsive, use `kill -KILL PID`. This gives it no chance to clean up.
 
-**Before resuming after server loss**, confirm that the old server has exited. The socket path may be absent or a new server may already use it. Resuming one task can start a new server at the same path. If `list-sessions` answers without the lost sessions, have the developer match the path to a PID with `ss -xlpn` and use `ps -o pid,lstart,args -p PID` to verify that this server started after the loss. If the old server might still be running, don’t resume.
+### Before you resume
+
+After server loss, confirm that the old server has exited. The socket path may be absent or a new server may already use it. Resuming one task can start a new server at the same path. If `list-sessions` answers without the lost sessions, have the developer match the path to a PID with `ss -xlpn` and use `ps -o pid,lstart,args -p PID` to verify that this server started after the loss. If the old server might still be running, don’t resume.
 
 Check for surviving work in either case, even if the server ended on its own.
 
@@ -78,7 +80,7 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
    For **[stopped]**, [inspect the last reply](waiting.md) (step 2) before typing.
 3. **Delivery** means the watcher types prompts into sessions. New initiatives have it on by default. With delivery off, a **[relay]** under **Housekeeping** needs a manual paste. Run `callboard relay show harvest.1`. Paste its prompt into the named session and then run the exact `callboard relay done harvest.1 TRIGGER` command it prints. A **[message]** never needs a paste. Even with delivery off, Callboard types the approved message once the session is idle and ready, then tells the sender the outcome. Pasting it yourself would send it twice.
-4. An unsent draft in an attached or detached session can hold delivery. Return to the terminal and clear or submit it.
+4. An unsent draft in an attached or detached session can hold delivery. Return to the terminal and clear or submit it. A narrow window holds it too. Under 40 columns, or when the harness cuts its working line short, Callboard can’t tell whether the session is busy. Widen the attached terminal or detach it.
 
    **If the console reports HTTP 504 while typing**, read the error. “its screen cannot be shown” means Callboard couldn’t read the session. On a send request, that check failed before typing. A screen refresh can show the same error and tells you nothing about an earlier send. Try again once tmux answers unless an earlier send of the same prompt is still uncertain.
 

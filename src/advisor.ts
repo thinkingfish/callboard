@@ -39,7 +39,7 @@ import { callboardHome } from './paths.ts';
 import { forkPoint } from './privacy.ts';
 import { readThread } from './core/thread.ts';
 import { latestConverged } from './core/codediff.ts';
-import { dropWait, globalThresholds, launchGate, waitOf } from './gate.ts';
+import { dropWait, globalThresholds, launchGate, waitOf, waitsUntil } from './gate.ts';
 import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
@@ -836,7 +836,7 @@ export const STANDBY_PAUSE_MS = 10 * 60_000;
 
 /** Why the machine has no room for a session that only waits: a launch waits for memory, or memory or pressure is past its threshold. Null when it has room. */
 function memoryShort(db: DB): string | null {
-  const w = one<{ participant_id: string; reason: string }>(db, 'SELECT participant_id, reason FROM launch_waits ORDER BY since LIMIT 1');
+  const w = all<{ participant_id: string; reason: string }>(db, 'SELECT participant_id, reason FROM launch_waits ORDER BY since').find((x) => !waitsUntil(x));
   if (w) return `${w.participant_id} waits to start: ${w.reason}`;
   const t = globalThresholds(db);
   const mem = readMemory();

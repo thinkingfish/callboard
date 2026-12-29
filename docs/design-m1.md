@@ -4382,7 +4382,11 @@ watcher runs either.
 A tmux that does not answer cannot hold a pass, or the lock, for longer
 than a call's limit. Every tmux command Callboard reads runs with a 10 s
 timeout, and then throws `TmuxTimeout`: no answer is never read as "no
-such session". The adapter's later calls fail at once for 10 s. The pass
+such session". The adapter's later calls fail at once for 10 s. A command
+that fails at once says as little, unless tmux says it has no such session
+or no process listens on its socket path any longer: it throws
+`TmuxUnreachable`, a `TmuxTimeout`. So does an answer from a new server
+while an earlier one still listens on the same path. The pass
 leaves out each step that starts, ends, or judges a session, does the
 rest, and records since when, which attention lists as `[tmux]`, first
 under "Something looks wrong". A prompt cut off while it was typed is

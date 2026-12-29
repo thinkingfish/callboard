@@ -18,7 +18,7 @@ import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type P
 import { draftAtConvergence, maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
+import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, waitsUntil, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
@@ -162,7 +162,7 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const task = w ? q.task(db, part.task_id) : undefined;
   const waiting = !w ? ''
     : task && parkState(task) ? ` · waiting to start since ${clock(w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${task.id}) and memory is available`
-      : ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once memory is available, or now with: ${forceCommand(part)}`;
+      : ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once ${waitsUntil(w) ?? `memory is available, or now with: ${forceCommand(part)}`}`;
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
 }
 
