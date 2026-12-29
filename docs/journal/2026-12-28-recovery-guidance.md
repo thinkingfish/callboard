@@ -1,0 +1,53 @@
+---
+status: open
+opened: 2026-12-28
+updated: 2026-12-28
+prs: []
+beta_skills: [sharable-artifact]
+---
+
+# Decide when to wait and when to intervene
+
+Callboard task `callboard.209` on `callboard-recovery-guidance`, one PR.
+
+## Goal and scope
+
+Help operators avoid ending a working session or repeating a GitHub write.
+Help contributors identify what a test left behind and verify cleanup.
+Only the guides, design references and repository instructions change.
+
+## Evidence and decisions
+
+The guides pin the relevant code and regression cases at `callboard@6fc295d`.
+Each procedure starts from what the reader can see. For example, a stale
+watcher can still be making progress, and a missing reply can follow a
+successful merge. The publication guide groups both process warnings with
+the same inspection command because both require confirming the write ended.
+
+The advisor guide separates a failed startup from a later exit. The Codex
+guidance uses the time the session took each message. The shorter history
+case in `callboard@6fc295d:test/typing-release.test.ts:488` exercises timestamp
+reuse with repeated text. It does not simulate a live compaction.
+
+## Outcome
+
+The [waiting guide](../guide/waiting.md) keeps the file budget procedure
+and adds the runner’s four cleanup checks in assertion order. The
+[publication](../guide/publication.md), [schedules](../guide/schedules.md),
+[advisor](../guide/advisor.md) and [Attention](../guide/attention.md)
+guides give the recovery steps. Both design references summarize when
+a developer may need to release again.
+
+## Skill Feedback
+
+### sharable-artifact (beta)
+
+The existing HTML list can link directly to the numbered recovery procedure.
+Keeping the process details there avoids duplicating a changing command
+sequence in the overview.
+
+## Appendix: Skills Invoked
+
+- technical-prose
+- sharable-artifact (beta)
+- engineering-journal
