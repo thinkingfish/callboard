@@ -8,8 +8,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
+import { neverDelegated } from '../src/delegate.ts';
 import { mergeWait } from '../src/view.ts';
-import { basicInitiative, fakeGh, rows, seededConverged, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { basicInitiative, fakeGh, rows, seededConverged, seededPair, setup, waitFor, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 /** What a converged task's merge waits on, as a delegate's attention has it. */
 function waitOf(e: Env, task: string, commit: string): string | undefined {
@@ -279,7 +280,7 @@ test('with the draft open the author is still asked for the PR body, and hears o
   assert.equal(gh.comments(7).length, 0, 'the briefing waits');
   assert.match(e.cb('briefing', 'show', task), /posts on PR #7 once you approve its title and body/);
   const att = e.cb('attention');
-  assert.match(att, new RegExp(`Q${q} [\\s\\S]*PR #7 is open as a draft with placeholder text \\(checks failing\\)`));
+  assert.match(att, new RegExp(`Q${q} [\\s\\S]*PR #7 is open as a draft with placeholder text \\(checks failing\\): \\S+ Approving marks it ready for review, unless you add --draft\\.`));
   assert.match(e.cbRaw({}, 'pr', 'restore', task).out, /you have not approved a title and body for .*PR #7 yet; approve them first: callboard answer Q/);
   assert.match(e.cbRaw({}, 'pr', 'keep', task).out, /you have not approved a title and body for .*PR #7 yet/);
 
@@ -348,4 +349,232 @@ test('a draft merged before you approved its text says so, and its open question
   await e.tickUntil('the merge', () => /\[merged\]/.test(e.cb('attention')));
   assert.match(e.cb('attention'), /PR #7 \([^)]*\) merged as [0-9a-f]{10}, before you approved its title and body\./);
   assert.equal(rows<{ status: string }>(e, 'SELECT status FROM questions WHERE id = ?', q)[0]!.status, 'withdrawn');
+});
+
+const readies = (gh: FakeGh) => gh.calls().filter((c) => c.startsWith('pr ready'));
+const edits = (gh: FakeGh) => gh.calls().filter((c) => c.startsWith('pr edit'));
+const ticks = (e: Env, n = 3) => { for (let i = 0; i < n; i++) e.cb('tick'); };
+
+/** A draft open and polled, with its PR-body question before the developer. */
+async function waitingDraft(e: Env): Promise<ReturnType<typeof drafting> & { q: number; head: string }> {
+  const d = drafting(e);
+  d.s.converge();
+  await e.tickUntil('the draft', () => draftOpen(e));
+  return { ...d, q: await asked(e, d.s), head: e.git('rev-parse', 'feat/demo') };
+}
+
+test('approving sets the text on the draft, then marks it ready; a PR someone turns back into a draft stays one', async (t) => {
+  const e = setup(t);
+  const { task, gh, q, head } = await waitingDraft(e);
+  e.cb('answer', `Q${q}`, '--approve');
+  await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+  const order = gh.calls().filter((c) => /^pr (edit|ready)/.test(c)).map((c) => c.split(' ')[1]);
+  assert.deepEqual(order, ['edit', 'ready']);
+  assert.equal(gh.view(7).title, 'Change feat/demo');
+  ticks(e);
+  assert.match(e.cb('status'), /PR {6}PR #7 open/);
+  assert.equal(waitOf(e, task, head), 'your merge of PR #7');
+  gh.set(7, { isDraft: true });
+  ticks(e, 4);
+  assert.equal(readies(gh).length, 1);
+  assert.match(e.cb('status'), /PR {6}PR #7 draft/);
+  assert.equal(waitOf(e, task, head), 'PR #7, a draft, to be marked ready (callboard pr ready demo.1), then your merge of it');
+});
+
+test('--draft sets the text and keeps the draft; a newer body leaves it one; pr ready, or a newer approval with --ready, marks it ready; --draft on a ready PR is refused', async (t) => {
+  const e = setup(t);
+  const { task, gh, s, q } = await waitingDraft(e);
+  assert.match(e.cbRaw({}, 'pr', 'ready', task).out, new RegExp(`you have not approved a title and body for demo\\.1's PR #7 yet; approve them first: callboard answer Q${q} --approve`));
+  assert.match(e.cbRaw({}, 'answer', `Q${q}`, '--approve', '--ready', '--draft').out, /--ready and --draft/);
+  assert.match(e.cbRaw({}, 'answer', `Q${q}`, '--comment', 'Shorter', '--draft').out, /--draft goes with --approve/);
+  e.cb('answer', `Q${q}`, '--approve', '--draft');
+  await e.tickUntil('the text', () => gh.view(7).title === 'Change feat/demo');
+  ticks(e);
+  assert.deepEqual(readies(gh), []);
+  assert.match(e.cb('status'), /PR {6}PR #7 draft/);
+  assert.doesNotMatch(e.cb('status'), /not approved yet/);
+  const newer = s.askPrBody('A newer body.\n');
+  e.cb('answer', `Q${newer.id}`, '--approve');
+  await e.tickUntil('the newer text', () => gh.view(7).body === 'A newer body.\n');
+  ticks(e);
+  assert.deepEqual(readies(gh), [], 'the developer kept it a draft');
+  assert.match(e.cb('pr', 'ready', task), /Callboard marks PR #7 ready for review/);
+  await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+  ticks(e);
+  assert.match(e.cb('pr', 'ready', task), /PR #7 is ready for review already; nothing changed/);
+  const third = s.askPrBody('A third body.\n');
+  const refused = e.cbRaw({}, 'answer', `Q${third.id}`, '--approve', '--draft');
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.out, /PR #7 is ready for review already.*gh pr ready --undo https:\/\/github\.com\/acme\/demo\/pull\/7/);
+  assert.equal(rows<{ status: string }>(e, 'SELECT status FROM questions WHERE id = ?', third.id)[0]!.status, 'open');
+  // Back to a draft on GitHub: only --ready marks it again.
+  gh.set(7, { isDraft: true });
+  ticks(e);
+  e.cb('answer', `Q${third.id}`, '--approve', '--ready');
+  await e.tickUntil('ready again', () => gh.view(7)['isDraft'] === false);
+  assert.equal(readies(gh).length, 2);
+});
+
+for (const flags of [[], ['--draft']]) {
+  test(`with no PR yet an approval ${flags.length ? 'with --draft opens it as a draft that carries the approved text' : 'opens it ready'}`, async (t) => {
+    const e = setup(t);
+    const { task, gh, s } = drafting(e, { off: true });
+    s.converge();
+    const q = await asked(e, s);
+    e.cb('answer', `Q${q}`, '--approve', ...flags);
+    await e.tickUntil('the PR', () => creates(gh).length === 1);
+    ticks(e);
+    assert.equal(/ --draft/.test(creates(gh)[0]!), flags.length === 1);
+    assert.equal(gh.view(7).title, 'Change feat/demo');
+    assert.deepEqual(readies(gh), []);
+    assert.match(e.cb('status'), flags.length ? /PR {6}PR #7 draft/ : /PR {6}PR #7 open/);
+    assert.doesNotMatch(e.cb('status'), /not approved yet/);
+    if (flags.length) {
+      e.cb('pr', 'ready', task);
+      await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+    } else {
+      gh.set(7, { isDraft: true });
+      ticks(e);
+      assert.deepEqual(readies(gh), [], 'opened ready, its request is done');
+    }
+  });
+}
+
+test("the choice waits with the advisor's check of an edited body and goes with the approval it sends", async (t) => {
+  const e = setup(t);
+  const { gh, q } = await waitingDraft(e);
+  const body = join(e.dir, 'mine.md');
+  writeFileSync(body, 'In my words.\n');
+  e.cb('pref', 'set', 'advisor', 'on');
+  assert.match(e.cb('answer', `Q${q}`, '--approve', '--draft', '--body', body), /\(K1\)/);
+  e.cb('pref', 'set', 'advisor', 'off');
+  write(e, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', '2026-12-01T09:00:00.000Z') ON CONFLICT DO NOTHING");
+  write(e, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-acme', 'advisor-acme', ?, 'advisor', '', '', '2026-12-01T09:00:00.000Z') ON CONFLICT DO NOTHING", e.home);
+  write(e, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme.advisor', 'advisor-acme', 'advisor', 'fake', ?, 'fake-advisor', 'planned') ON CONFLICT DO NOTHING", e.home);
+  write(e, "UPDATE advisor_checks SET status = 'waiting', advisor = 'advisor-acme.advisor' WHERE id = 1");
+  const sent = e.cbRaw({ CALLBOARD_PARTICIPANT: 'advisor-acme.advisor' }, 'advisor', 'checked', 'K1', '--none');
+  assert.equal(sent.status, 0, sent.out);
+  await e.tickUntil('the text', () => gh.view(7).body === 'In my words.\n');
+  ticks(e);
+  assert.deepEqual(readies(gh), []);
+  assert.equal(gh.view(7)['isDraft'], true);
+});
+
+for (const how of ['ready', 'ready-before', 'refused'] as const) {
+  test(`a ready ${how === 'ready' ? 'whose answer was lost is read back, not repeated' : `${how === 'refused' ? 'GitHub refused' : 'that never arrived'} waits for a retry`}`, async (t) => {
+    const e = setup(t);
+    const { task, gh, q } = await waitingDraft(e);
+    if (how === 'refused') gh.failReady('GraphQL: no permission');
+    else gh.lose(how);
+    e.cb('answer', `Q${q}`, '--approve');
+    await e.tickUntil('the attempt', () => readies(gh).length === 1);
+    if (how === 'ready') {
+      ticks(e, 4);
+      assert.equal(gh.view(7)['isDraft'], false);
+      assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
+      assert.equal(readies(gh).length, 1);
+      return;
+    }
+    await e.tickUntil('the failure', () => /\[publish\]/.test(e.cb('attention')));
+    ticks(e);
+    assert.equal(readies(gh).length, 1, how);
+    assert.match(e.cb('attention'), /Callboard could not mark PR #7 ready for review: /);
+    assert.match(e.cb('attention'), /run it by hand: gh pr ready https:\/\/github\.com\/acme\/demo\/pull\/7; or fix the cause, then: callboard pr retry demo\.1/);
+    gh.failReady(null);
+    e.cb('pr', 'retry', task);
+    await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+    ticks(e);
+    assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
+  });
+}
+
+test('a request to mark it ready that is not done yet is kept by a newer approval', async (t) => {
+  const e = setup(t);
+  const { gh, s, q } = await waitingDraft(e);
+  gh.failReady('GraphQL: no permission');
+  e.cb('answer', `Q${q}`, '--approve');
+  await e.tickUntil('the failure', () => /could not mark PR #7 ready/.test(e.cb('attention')));
+  gh.failReady(null);
+  const newer = s.askPrBody('A newer body.\n');
+  e.cb('answer', `Q${newer.id}`, '--approve');
+  await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+  assert.equal(gh.view(7).body, 'A newer body.\n');
+});
+
+for (const x of [
+  { edit: { title: 'Their title' }, settle: 'keep', title: 'Their title', body: null },
+  { edit: { body: 'Their body.\n' }, settle: 'keep', title: 'Change feat/demo', body: 'Their body.\n' },
+  { edit: { title: 'Their title' }, settle: 'restore', title: 'Change feat/demo', body: null },
+] as const) {
+  test(`a ${'title' in x.edit ? 'title' : 'body'} edited after the last poll holds ready until pr ${x.settle}`, async (t) => {
+    const e = setup(t);
+    const { task, gh, q } = await waitingDraft(e);
+    ticks(e);
+    e.cb('config', 'set', 'pr-poll', '3600');
+    ticks(e);
+    e.cb('answer', `Q${q}`, '--approve');
+    await e.tickUntil('the text', () => edits(gh).length === 1 && gh.view(7).title === 'Change feat/demo');
+    const approved = gh.view(7).body;
+    assert.deepEqual(readies(gh), [], 'the text goes in a pass of its own');
+    gh.set(7, x.edit);
+    await e.tickUntil('the item', () => /\[pr-body-edited\]/.test(e.cb('attention')));
+    ticks(e);
+    assert.deepEqual(readies(gh), []);
+    const item = e.cb('attention');
+    if ('title' in x.edit) assert.match(item, /- Change feat\/demo\n {5}\+ Their title/);
+    else assert.match(item, /\+ Their body\./);
+    assert.doesNotMatch(item, /\[publish\]/);
+    e.cb('pr', x.settle, task);
+    await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+    assert.equal(gh.view(7).title, x.title);
+    assert.equal(gh.view(7).body, x.body ?? approved);
+    ticks(e);
+    assert.doesNotMatch(e.cb('attention'), /\[pr-body-edited\]/);
+  });
+}
+
+for (const how of ['keep', 'restore', 'poll'] as const) {
+  test(`a first edit lost before GitHub took it, with the text changed by someone else meanwhile, keeps the hold and shows both until ${how === 'poll' ? 'a poll reads yours' : `pr ${how}`}`, async (t) => {
+    const e = setup(t);
+    const { task, gh, q, head } = await waitingDraft(e);
+    gh.lose('edit-before');
+    e.cb('answer', `Q${q}`, '--approve');
+    // No pass waits for GitHub, so the edit is lost, and the text changed, before a pass reads the PR back.
+    e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
+    await e.tickUntil('the edit to start', () => rows(e, "SELECT 1 FROM github_calls WHERE step = 'body'").length === 1);
+    await waitFor('the edit to be lost', () => edits(gh).length === 1, { env: e });
+    gh.set(7, { title: 'Theirs', body: 'Theirs too.\n' });
+    e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
+    await e.tickUntil('both texts', () => /\[pr-body-edited\]/.test(e.cb('attention')));
+    ticks(e);
+    assert.match(e.cb('attention'), /\+ Theirs too\./);
+    assert.match(e.cb('attention'), /\+ Theirs\n/);
+    assert.match(e.cb('status'), /PR #7 draft · title and body not approved yet/);
+    assert.equal(waitOf(e, task, head), undefined);
+    assert.deepEqual(readies(gh), []);
+    if (how === 'poll') {
+      // As after a restore whose answer was lost.
+      gh.set(7, { title: 'Change feat/demo', body: '## Summary\n\nThe change on feat/demo.\n' });
+    } else e.cb('pr', how, task);
+    await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+    assert.equal(gh.view(7).title, how === 'keep' ? 'Theirs' : 'Change feat/demo');
+    ticks(e);
+    assert.match(e.cb('status'), /PR {6}PR #7 open/);
+    assert.doesNotMatch(e.cb('status'), /not approved yet/);
+  });
+}
+
+test('an approval given while the draft is closed on GitHub says that nothing is published until it is reopened', async (t) => {
+  const e = setup(t);
+  const { gh, q } = await waitingDraft(e);
+  gh.set(7, { state: 'CLOSED' });
+  await e.tickUntil('the close', () => /\[pr-closed\]/.test(e.cb('attention')));
+  assert.match(e.cb('answer', `Q${q}`, '--approve'), /PR #7 is closed on GitHub, so Callboard publishes nothing until it is reopened: gh pr reopen https:\/\/github\.com\/acme\/demo\/pull\/7/);
+  ticks(e);
+  assert.equal(creates(gh).length, 1);
+  assert.deepEqual([...edits(gh), ...readies(gh)], []);
+});
+
+test('no delegate marks a PR ready', () => {
+  assert.match(neverDelegated(['pr', 'ready', 'demo.1'])!, /ready/);
 });

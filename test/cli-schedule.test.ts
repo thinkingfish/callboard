@@ -440,6 +440,42 @@ test('a pair run under auto-merge waits for its journal entry to close in the PR
   assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/7 --squash --match-head-commit ${second}`]);
 });
 
+test('a pair run whose draft you approved waits while Callboard is to mark it ready, then merges', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  basicInitiative(e, { profileDir: e.profile('acme'), delivery: 'on' });
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'on');
+  const brief = join(e.dir, 'brief.md');
+  writeFileSync(brief, 'Update the dependencies changed from {{since}} to {{until}}.\n');
+  e.cb('schedule', 'add', 'deps', '--initiative', 'demo', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakepair', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'deps')[0]!.task_id!;
+  const s = seededPair(e, id);
+  const head = s.commit('deps.md', 'deps\n');
+  s.submit();
+  s.review('converged');
+  await e.tickUntil('the draft', () => rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', id).length === 1);
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
+  gh.pr(7, { head, checks: 'passing', headRef: s.branch });
+  gh.set(7, { isDraft: true });
+  await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", id).length === 1);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.deepEqual(merges(), []);
+  assert.doesNotMatch(e.cb('attention'), /schedule-merge/, 'your approval is what it waits on');
+  gh.failReady('GraphQL: no permission');
+  e.cb('answer', `Q${s.askPrBody().id}`, '--approve');
+  await e.tickUntil('the failure', () => /could not mark PR #7 ready/.test(e.cb('attention')));
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.deepEqual(merges(), []);
+  assert.doesNotMatch(e.cb('attention'), /schedule-merge/, 'the publish item asks once');
+  gh.failReady(null);
+  e.cb('pr', 'retry', id);
+  await e.tickUntil('the merge', () => merges().length > 0);
+  assert.equal(gh.calls().filter((c) => c.startsWith('pr ready')).length, 2);
+});
+
 test('a head with no checks merges only on a read from after the wait: a check reported since, a failed read, or a PR merged from another branch holds it', (t) => {
   const e = setup(t);
   const gh = fakeGh(e);

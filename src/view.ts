@@ -26,7 +26,7 @@ import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBack
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
-import { ciJobs, parsePrUrl, prHold, prSummary, readyCommand, unapproved } from './prwatch.ts';
+import { ciJobs, parsePrUrl, prHold, prSummary, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { approvedBody, bodyDrift, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
@@ -615,7 +615,7 @@ export function mergeWait(db: DB, taskId: string, commit: string): string | unde
   if (pr.mergeable === 'CONFLICTING' || pr.checks === 'failing' || pr.error) return undefined;
   if (pr.review_at && pr.review_at > (pr.seen_at ?? '')) return undefined;
   if (unapproved(db, pr)) return undefined;
-  if (pr.draft) return `PR #${pr.number}, a draft, to be marked ready (${readyCommand(pr)}), then your merge of it`;
+  if (pr.draft) return `PR #${pr.number}, a draft, to be marked ready (${readyWanted(db, taskId) ? 'by Callboard, as you asked' : readyCommand(db, pr)}), then your merge of it`;
   return pr.checks === 'pending' ? `its checks, then your merge of PR #${pr.number}` : `your merge of PR #${pr.number}`;
 }
 
@@ -723,6 +723,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     const what = failed.step === 'push'
       ? `push ${failed.commit_sha!.slice(0, 10)}, the converged commit, to ${t.branch} on origin`
       : failed.step === 'draft' ? `open a draft PR for ${t.branch}`
+      : failed.step === 'ready' ? `mark PR #${q.pr(c.db, t.id)!.number} ready for review`
       : failed.step === 'open' ? `open the PR for ${t.branch} with the body you approved in Q${failed.question_id}` : `set the body you approved in Q${failed.question_id} on the PR`;
     items.push({
       ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at,
@@ -735,14 +736,16 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
   if (!pr) return items;
   const drift = bodyDrift(c.db, pr);
   if (drift) {
-    const changed = drift.diff.filter((l) => l.op !== ' ');
+    const body = drift.diff.filter((l) => l.op !== ' ');
+    const changed = [...(drift.title ? [{ op: '-', text: drift.title.approved }, { op: '+', text: drift.title.github }] : []), ...body];
+    const what = drift.title ? (body.length ? 'a title and body' : 'a title') : 'a body';
     // Indented as attention indents an item's text.
     const shown = changed.slice(0, DRIFT_LINES).map((l) => `     ${l.op} ${l.text}`).join('\n');
     items.push({
-      ...base, key: `pr-body-edited:${t.id}:${pr.number}:${createHash('sha256').update(drift.github).digest('hex').slice(0, 12)}`, kind: 'pr-body-edited', at: pr.polled_at,
-      text: `PR #${pr.number} (${pr.url}) has a body that differs from the one you approved in Q${drift.qn.id}: someone edited it on GitHub. ` +
-        `${diffSummary(drift.approved, drift.github)} (- yours, + GitHub's):\n${shown}${changed.length > DRIFT_LINES ? `\n     … ${changed.length - DRIFT_LINES} more changed lines` : ''}`,
-      action: `put yours back: callboard pr restore ${t.id}; or keep GitHub's as the approved body: callboard pr keep ${t.id}`,
+      ...base, key: `pr-body-edited:${t.id}:${pr.number}:${createHash('sha256').update(drift.title ? JSON.stringify([drift.title.github, drift.github]) : drift.github).digest('hex').slice(0, 12)}`, kind: 'pr-body-edited', at: pr.polled_at,
+      text: `PR #${pr.number} (${pr.url}) has ${what} that differ${drift.title && body.length ? '' : 's'} from the one you approved in Q${drift.qn.id}: someone edited it on GitHub. ` +
+        `${body.length ? `${diffSummary(drift.approved, drift.github)} ` : ''}(- yours, + GitHub's):\n${shown}${changed.length > DRIFT_LINES ? `\n     … ${changed.length - DRIFT_LINES} more changed lines` : ''}`,
+      action: `put yours back: callboard pr restore ${t.id}; or keep GitHub's as the approved ${drift.title ? (body.length ? 'title and body' : 'title') : 'body'}: callboard pr keep ${t.id}`,
     });
   }
   const seen = pr.seen_at ?? '';
@@ -909,7 +912,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         : '';
       const open = doc ? q.pr(c.db, t.id) : undefined;
       const draft = open && open.state !== 'MERGED' && open.state !== 'CLOSED' && unapproved(c.db, open)
-        ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.` : '';
+        ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
         text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,

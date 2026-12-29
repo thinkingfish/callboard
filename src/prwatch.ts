@@ -463,15 +463,36 @@ export function unapproved(db: DB, pr: Pick<PrRow, 'repo' | 'number'>): boolean 
   return one(db, 'SELECT 1 FROM draft_prs WHERE repo = ? AND number = ? AND approved_at IS NULL', pr.repo.toLowerCase(), pr.number) !== undefined;
 }
 
+/**
+ * The developer's request to mark the task's PR ready, while it is not done:
+ * the one their latest approval carries, or callboard pr ready made since. A
+ * ready recorded since the request settles it for good, so a PR someone
+ * turns back into a draft stays one. With except, as if that question had
+ * not been approved.
+ */
+export function readyWanted(db: DB, taskId: string, except = 0): { question: number; at: string } | null {
+  const qn = one<{ id: number; pr_ready: number | null; pr_ready_at: string | null }>(db,
+    "SELECT id, pr_ready, pr_ready_at FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'answered' AND approved_doc IS NOT NULL AND id != ? ORDER BY id DESC LIMIT 1", taskId, except);
+  if (!qn || qn.pr_ready !== 1 || !qn.pr_ready_at) return null;
+  if (one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'ready' AND status = 'done' AND at >= ?", taskId, qn.pr_ready_at)) return null;
+  return { question: qn.id, at: qn.pr_ready_at };
+}
+
+/** Whether Callboard publishes the task's work: a pair task's, never a solo worker's. */
+export function publishesFor(db: DB, taskId: string): boolean {
+  return one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'author'", taskId) !== undefined;
+}
+
 /** The command that marks a draft PR ready: Callboard's own once it carries a body the developer approved, else gh's. */
-export function readyCommand(pr: PrRow): string {
-  return pr.body_question === null ? `gh pr ready ${pr.url}` : `callboard pr ready ${pr.task_id}`;
+export function readyCommand(db: DB, pr: PrRow): string {
+  return pr.body_question === null || !publishesFor(db, pr.task_id) ? `gh pr ready ${pr.url}` : `callboard pr ready ${pr.task_id}`;
 }
 
 /** Why nobody should merge the open PR yet, or null: its text is not approved, or it is a draft. */
 export function prHold(db: DB, pr: PrRow): string | null {
   if (unapproved(db, pr)) return `you have not approved the title and body of PR #${pr.number}${pr.draft ? ', a draft' : ''}`;
-  return pr.draft ? `PR #${pr.number} is a draft (to mark it ready: ${readyCommand(pr)})` : null;
+  if (!pr.draft) return null;
+  return readyWanted(db, pr.task_id) ? `PR #${pr.number} is a draft, which Callboard is to mark ready` : `PR #${pr.number} is a draft (to mark it ready: ${readyCommand(db, pr)})`;
 }
 
 /** The PR on one line, for status and the console: "PR #98 open · checks failing · changes requested". */

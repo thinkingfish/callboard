@@ -143,6 +143,8 @@ export interface CheckRow {
   task_id: string;
   version: number;
   comment: string;
+  /** The approval's choice to mark the PR ready (1) or keep it a draft (0); null for the default. */
+  pr_ready: number | null;
   status: 'waiting' | 'clean' | 'findings' | 'failed' | 'replaced';
   reason: string | null;
   advisor: string | null;
@@ -1592,7 +1594,7 @@ export function ingestChecked(c: Ctx, d: Record<string, unknown>): void {
     const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', k.question_id);
     const version = one<{ text: string }>(db, 'SELECT text FROM documents WHERE question_id = ? AND version = ?', k.question_id, k.version);
     if (qn && qn.status === 'open' && version) {
-      answerWithDocument(db, qn, { approve: true, comment: k.comment, body: version.text }, `after the advisor's check K${k.id} found nothing`);
+      answerWithDocument(db, qn, { approve: true, comment: k.comment, body: version.text, ready: k.pr_ready === null ? undefined : k.pr_ready === 1 }, `after the advisor's check K${k.id} found nothing`);
       run(db, "UPDATE advisor_checks SET decision = 'sent', decided_at = ? WHERE id = ?", now(), k.id);
       c.out(`Q${k.question_id}: the advisor's check found nothing; your approval goes to the author`);
     }
@@ -2744,7 +2746,7 @@ export function checksBody(db: DB, qn: QuestionRow): boolean {
  * the developer answers with a new body, is replaced (recorded as revised).
  * Run in the transaction that saves the body.
  */
-export function requestCheck(db: DB, qn: QuestionRow, version: number, comment: string): CheckRow {
+export function requestCheck(db: DB, qn: QuestionRow, version: number, comment: string, ready?: boolean): CheckRow {
   for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE question_id = ? AND decision IS NULL AND status != 'replaced'", qn.id)) {
     if (k.status === 'waiting') {
       run(db, "UPDATE advisor_checks SET status = 'replaced', reason = 'you approved a newer body' WHERE id = ?", k.id);
@@ -2752,8 +2754,8 @@ export function requestCheck(db: DB, qn: QuestionRow, version: number, comment: 
     }
     run(db, "UPDATE advisor_checks SET decision = 'revised', decided_at = ? WHERE id = ?", now(), k.id);
   }
-  const r = run(db, "INSERT INTO advisor_checks (client, question_id, task_id, version, comment, status, requested_at) VALUES (?, ?, ?, ?, ?, 'waiting', ?)",
-    workspaceOfTask(db, questionTask(qn)), qn.id, qn.task_id, version, comment, now());
+  const r = run(db, "INSERT INTO advisor_checks (client, question_id, task_id, version, comment, pr_ready, status, requested_at) VALUES (?, ?, ?, ?, ?, ?, 'waiting', ?)",
+    workspaceOfTask(db, questionTask(qn)), qn.id, qn.task_id, version, comment, ready === undefined ? null : ready ? 1 : 0, now());
   logEvent(db, 'advisor-check', `K${r.lastId}: the advisor checks your body v${version} for Q${qn.id} before the approval goes`, { task: qn.task_id });
   return one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', r.lastId)!;
 }

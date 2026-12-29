@@ -50,7 +50,7 @@ import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, dime
 import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
-import { keepBody, privateInBody, prRemote, prTitle, restoreBody, retryPublish } from './publish.ts';
+import { askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, requestReady, restoreBody, retryPublish } from './publish.ts';
 import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
@@ -407,10 +407,12 @@ reason. It never edits docs itself. Each docs task's PR body, its verdicts, docs
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
-  answer Q<id> --approve [--body F|-] [--comment TEXT] [--anyway]
+  answer Q<id> --approve [--body F|-] [--comment TEXT] [--anyway] [--ready | --draft]
                                         approve a PR-body question ("open it"). --body: your edited body, which the
                                         advisor checks first (advisor check Q<id>); --anyway: approve without the check
-                                        (- reads it from stdin), saved as a new version the asker must use
+                                        (- reads it from stdin), saved as a new version the asker must use.
+                                        A PR Callboard opens, or its draft with no approved text yet, is marked ready
+                                        for review; --draft keeps it a draft. An approved draft stays one: --ready
   answer Q<id> --comment TEXT [--body F|-]
                                         send a comment instead: the asker revises and asks again
   answered Q<id> [--note TEXT]          you replied in the terminal; resume the exchange
@@ -447,6 +449,7 @@ Decisions
   signal dismiss <id>
   pr seen <task>                        you have seen the PR's review activity or its closing; clears [pr-review] and [pr-closed]
   pr retry <task>                       Callboard tries again what it could not publish: a push, the PR, or its body ([publish])
+  pr ready <task>                       mark the task's approved draft PR ready for review, once its review has converged
   pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
   pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
   private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
@@ -715,8 +718,8 @@ function roleOpt(r: string | undefined): TemplateRole[] | undefined {
 }
 
 /** The --approve, --comment, and --body form of answer, for a question that carries a document. */
-function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null; anyway: boolean } {
-  const a = args(argv, { approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' } });
+function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null; anyway: boolean; ready?: boolean } {
+  const a = args(argv, { approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' }, ready: { type: 'boolean' }, draft: { type: 'boolean' } });
   if (a.positionals.length) die(`answer with --approve or --comment takes no other text: put it in --comment`);
   // A plain question takes a comment, which is its answer text; only a document can be approved or edited.
   if (qn.kind !== 'pr-body' && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
@@ -734,7 +737,9 @@ function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment:
     if (Buffer.byteLength(body) > DOC_LIMIT) die(`the body is larger than ${DOC_LIMIT} bytes`);
   }
   if (a.values.anyway && !a.values.approve) die('--anyway goes with --approve: it approves without the advisor\'s check, or despite it');
-  return { approve: !!a.values.approve, comment, body, anyway: !!a.values.anyway };
+  if (a.values.ready && a.values.draft) die('choose one of --ready and --draft');
+  for (const f of ['ready', 'draft'] as const) if (a.values[f] && (!a.values.approve || qn.kind !== 'pr-body')) die(`--${f} goes with --approve of a PR body`);
+  return { approve: !!a.values.approve, comment, body, anyway: !!a.values.anyway, ...(a.values.ready || a.values.draft ? { ready: !!a.values.ready } : {}) };
 }
 
 function idNum(s: string | undefined, prefix: string): number {
@@ -1263,7 +1268,7 @@ function recordedPrs(repo: string): Map<string, number> {
 }
 
 /** pr's developer subcommands; anything else is the agent signal pr --task T --url U. */
-const PR_SUBS = ['seen', 'retry', 'restore', 'keep'];
+const PR_SUBS = ['seen', 'retry', 'ready', 'restore', 'keep'];
 
 /** The command name LANES knows it by: help has three spellings. */
 function laneCommand(cmd: string | undefined): string {
@@ -3897,7 +3902,7 @@ function dispatch(argv: string[], given: CliIo): void {
       if (!qn) die(`no question Q${id}`);
       // --approve, --comment, and --body answer a question that carries a document;
       // anything else is the answer text, as always.
-      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway)(=|$)/.test(x)) ? docReply(qn, rest.slice(1)) : null;
+      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft)(=|$)/.test(x)) ? docReply(qn, rest.slice(1)) : null;
       const doc = flags && qn.kind === 'pr-body' ? flags : null;
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
@@ -3938,6 +3943,8 @@ function dispatch(argv: string[], given: CliIo): void {
         const mine = doc?.body ?? null;
         // A PR already open gets the body where it is; otherwise the PR opens in origin's repository.
         const open = q.pr(db, t.id);
+        const no = doc?.ready === false ? draftRefusal(open) : null;
+        if (no) die(`Q${id} not approved: ${no}`);
         const places = privateInBody(db, t, prTitle(t, qn), mine ?? q.documents(db, id)[0]?.text ?? '', mine !== null ? 'your version of the body' : 'the body', open ? prRemote(open) : undefined);
         if (places.length) die(`Q${id} not approved: a name marked private (not shown here) is in ${places.join(', ')}. Callboard would publish it as approved. Remove it and approve again, or answer with a comment for the author.`);
       }
@@ -3948,7 +3955,7 @@ function dispatch(argv: string[], given: CliIo): void {
           const k = tx(db, () => {
             const mine = q.documents(db, id).filter((v) => v.by === 'developer').at(-1);
             const saved = mine && mine.text === doc.body ? mine : storeVersion(db, id, 'developer', doc.body!, null);
-            return { check: requestCheck(db, qn, saved.version, doc.comment), saved };
+            return { check: requestCheck(db, qn, saved.version, doc.comment, doc.ready), saved };
           });
           say(`your version of the body is saved as ${k.saved.path}`);
           say(`Q${id}: the advisor checks your body before it goes to the author (K${k.check.id}). If it finds nothing, your approval goes at once; ` +
@@ -3971,6 +3978,7 @@ function dispatch(argv: string[], given: CliIo): void {
           tx(db, () => {
             run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", text, now(), approved, id);
             logEvent(db, 'answer', `Q${id} answered through Callboard${approved ? ' (approved)' : ''}: ${text}`, { task: qn.task_id });
+            if (approved !== null) requestReady(db, qn);
             if (qn.kind === 'no-pr' && closesWithNoPr(text)) closing = beginClose(db, questionTask(qn));
           });
         }
@@ -3996,6 +4004,8 @@ function dispatch(argv: string[], given: CliIo): void {
           }
           return;
         }
+        const pr = qn.kind === 'pr-body' && (doc?.approve || (!doc && approves(text))) ? q.pr(db, questionTask(qn)) : undefined;
+        if (pr?.state === 'CLOSED') say(`PR #${pr.number} is closed on GitHub, so Callboard publishes nothing until it is reopened: gh pr reopen ${pr.url}`);
         // A delegate's question that names no task reaches no session: the delegate reads the answer in its handoff.
         say(qn.task_id === null && qn.raised_by
           ? `Q${id} answered; ${qn.raised_by} reads it in ${handoffCommand(qn.raised_by, qn.client ?? '')}`
@@ -4338,9 +4348,9 @@ function dispatch(argv: string[], given: CliIo): void {
       die('usage: handoff show|list|resolve');
     }
     case 'pr': {
-      // pr seen|retry|restore|keep <task>, developer actions (LANES); the agent signal pr --task is handled above.
+      // pr seen|retry|ready|restore|keep <task>, developer actions (LANES); the agent signal pr --task is handled above.
       const t = q.task(db, rest[1] ?? '');
-      if (!PR_SUBS.includes(rest[0] ?? '') || !rest[1]) die('usage: pr seen|retry|restore|keep <task>');
+      if (!PR_SUBS.includes(rest[0] ?? '') || !rest[1]) die('usage: pr seen|retry|ready|restore|keep <task>');
       if (!t) die(`no task ${rest[1]}`);
       if (rest[0] === 'retry') {
         const n = retryPublish(db, t.id) + retryPosts(db, t.id) + (sayGone(db, t.id) ? 1 : 0);
@@ -4353,9 +4363,9 @@ function dispatch(argv: string[], given: CliIo): void {
         say(`${t.id}: Callboard tries again on its next pass`);
         return;
       }
-      if (rest[0] === 'restore' || rest[0] === 'keep') {
+      if (rest[0] === 'ready' || rest[0] === 'restore' || rest[0] === 'keep') {
         try {
-          say(rest[0] === 'restore' ? restoreBody(db, t) : keepBody(db, t));
+          say(rest[0] === 'ready' ? askReady(db, t) : rest[0] === 'restore' ? restoreBody(db, t) : keepBody(db, t));
         } catch (e) {
           die((e as Error).message);
         }

@@ -756,7 +756,7 @@ export interface Seeded {
   /** Signs the author's reply to the reviewer's last round, then runs a pass. */
   reply: (body: string) => void;
   /** Asks the PR-body question as the author, with the command the PR-body prompt gives, then runs a pass; returns its question. */
-  askPrBody: () => { id: number; commit_sha: string };
+  askPrBody: (text?: string) => { id: number; commit_sha: string };
   /** Starts the task's sessions, or one role's, from where the task stands. */
   start: (role?: 'author' | 'reviewer') => void;
   /** Takes the task from planned to converged: the steps seededConverged describes. */
@@ -850,13 +850,13 @@ export function seededPair(e: Env, taskId?: string): Seeded {
       wtGit('review-note', '--as', author, '--role', 'author', '--branch', branch, '--replies-to', String(lastReviewerRound), '-m', body);
       e.cb('tick');
     },
-    askPrBody() {
+    askPrBody(text = `## Summary\n\nThe change on ${branch}.\n`) {
       const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE task_id = ? AND kind = 'pr-body' ORDER BY id DESC LIMIT 1", task);
       const m = h && /callboard ask --task \S+ --kind pr-body --title "[^"]*" --file (\S+) "(.*)"/.exec(h.prompt);
       if (!m) throw new Error(`no PR-body prompt for ${task} that gives the command to ask with`);
       const [, file, question] = m;
       mkdirSync(join(file!, '..'), { recursive: true });
-      writeFileSync(file!, `## Summary\n\nThe change on ${branch}.\n`);
+      writeFileSync(file!, text);
       asAuthor('ask', '--task', task, '--kind', 'pr-body', '--title', `Change ${branch}`, '--file', file!, question!);
       e.cb('tick');
       const [qn] = rows<{ id: number; commit_sha: string }>(e, "SELECT id, commit_sha FROM questions WHERE task_id = ? AND kind = 'pr-body' ORDER BY id DESC LIMIT 1", task);

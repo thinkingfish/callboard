@@ -23,9 +23,9 @@ import { hasCommits, isAncestor } from './followup.ts';
 import { blocks, checkCommit, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
 import { placesOf, redact, scanText } from './core/privacy.ts';
 import { githubRefPath } from './core/check.ts';
-import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, ownPr, sameBody, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
+import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, ownPr, sameBody, sameTitle, textAmong, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
 import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
-import { parsePrUrl, pollAgain, samePr, unapproved, viewerLogin } from './prwatch.ts';
+import { parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
 import { storeVersion } from './documents.ts';
 import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
@@ -336,7 +336,7 @@ function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, c
   const drafted = draftNewest(c.db, task.id);
   create(c, task, commit, {
     step: 'open', question: a.qn.id, title, body: a.doc.text, drafted: drafted !== null, after: beforeOf(last)?.newest ?? drafted,
-    args: ['--body-file', a.doc.path],
+    args: ['--body-file', a.doc.path, ...(a.qn.pr_ready === 0 ? ['--draft'] : [])], asDraft: a.qn.pr_ready === 0,
   });
 }
 
@@ -366,7 +366,7 @@ function draftNewest(db: DB, taskId: string): number | null {
 const noun = (step: 'draft' | 'open', branch: string) => (step === 'draft' ? `a draft PR for ${branch}` : `the PR for ${branch}`);
 
 /** Starts opening the PR, by gh pr create with these arguments besides, once nothing says that it should not. */
-function create(c: Out, task: TaskRow, commit: string, a: Pick<OpenCtx, 'step' | 'question' | 'title' | 'body' | 'after' | 'drafted'> & { args: string[] }): void {
+function create(c: Out, task: TaskRow, commit: string, a: Pick<OpenCtx, 'step' | 'question' | 'title' | 'body' | 'after' | 'drafted' | 'asDraft'> & { args: string[] }): void {
   const slug = githubSlug(remoteOf(task.repo));
   const what = noun(a.step, task.branch);
   const argv = ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', a.title, ...a.args];
@@ -416,6 +416,8 @@ interface OpenCtx {
   byHand: string | null;
   after: number | null;
   drafted: boolean;
+  /** open: the developer keeps the PR a draft. */
+  asDraft?: boolean;
 }
 
 function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: () => void) => void): void {
@@ -448,14 +450,16 @@ function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
     // Its head is the branch Callboard pushed, in the repository it opened it in.
     run(c.db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question, head_repo, head_ref, draft) VALUES (?, ?, ?, ?, ?, 'callboard', ?, ?, ?, ?)",
-      task.id, url, pr.repo, pr.number, now(), draft ? null : x.question, x.slug, task.branch, draft ? 1 : 0);
+      task.id, url, pr.repo, pr.number, now(), draft ? null : x.question, x.slug, task.branch, draft || x.asDraft ? 1 : 0);
     record(c, task, { step: draft ? 'draft' : 'open', commit_sha: draft ? x.commit : null, question_id: draft ? null : x.question, status: 'done', error: null, command: null });
     if (draft) {
       logEvent(c.db, 'pr', `Callboard ${how} draft PR #${pr.number} for ${task.branch}, whose text waits for your approval: ${url}; Callboard watches it`, { task: task.id });
       c.out(`${task.id}: opened draft PR #${pr.number} (${url})`);
       return;
     }
-    logEvent(c.db, 'pr', `Callboard ${how} PR #${pr.number} with the body you approved in Q${x.question}: ${url}; Callboard watches it`, { task: task.id });
+    // Opened ready, so a request to mark it ready is done.
+    if (!x.asDraft && readyWanted(c.db, task.id)?.question === x.question) record(c, task, { step: 'ready', commit_sha: x.commit, question_id: x.question, status: 'done', error: null, command: null });
+    logEvent(c.db, 'pr', `Callboard ${how} PR #${pr.number}${x.asDraft ? ', a draft,' : ''} with the body you approved in Q${x.question}: ${url}; Callboard watches it`, { task: task.id });
     c.out(`${task.id}: opened PR #${pr.number} (${url})`);
   });
   const url = end.code === 0 ? end.out.split('\n').map((l) => l.trim()).reverse().find((l) => parsePrUrl(l)) : undefined;
@@ -532,6 +536,13 @@ function textApproved(db: DB, task: TaskRow, url: string): void {
   }
 }
 
+/** Whether a PR whose text was not known to be approved carries it, as GitHub was last read: an edit or a restore arrived though its answer was lost. */
+function carriesApproved(db: DB, task: TaskRow, pr: PrRow): boolean {
+  if (pr.title === null || pr.body === null || !unapproved(db, pr)) return false;
+  const on = bodyOnPr(db, pr);
+  return !!on && textAmong({ title: pr.title, body: pr.body }, [{ title: prTitle(task, on.qn), body: on.doc.text }]);
+}
+
 /** What an edit was for: the approved title and body, and the text an earlier attempt found (null for a first attempt). */
 interface BodyCtx extends PrText {
   question: number;
@@ -604,12 +615,137 @@ function settleBody(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   });
 }
 
-/** Records the outcome of each push, open, and edit that ended, of one task or of all, closed ones too. */
+const viewReady = (url: string) => ['pr', 'view', url, '--json', 'state,isDraft,headRefOid,title,body'];
+
+/**
+ * Marks the PR ready, as the developer asked, once GitHub has the converged
+ * commit on it with the approved title and body: the child reads all of that
+ * again just before it writes. A poll since the request that finds the PR
+ * ready already settles it too.
+ */
+function markReady(c: Out, task: TaskRow, pr: PrRow, a: { qn: QuestionRow; doc: DocumentRow }, commit: string | null): void {
+  const want = readyWanted(c.db, task.id);
+  if (!want) return;
+  if (pr.draft === 0 && (pr.polled_at ?? '') >= want.at) {
+    record(c, task, { step: 'ready', commit_sha: pr.head_oid, question_id: want.question, status: 'done', error: null, command: null });
+    return;
+  }
+  // Read since anything of Callboard's changed it, and on the commit whose review converged.
+  if (!commit || pr.state !== 'OPEN' || pr.draft === 0 || !pr.due_at || pr.head_oid !== commit) return;
+  const last = lastAttempt(c.db, task.id, 'ready', { question: want.question });
+  if (waiting(last) && last!.at >= want.at) return;
+  if (bodyDrift(c.db, pr)) return;
+  const text: PrText = { title: prTitle(task, a.qn), body: a.doc.text };
+  startWrite(c.db, {
+    task: task.id, step: 'ready', what: `marking PR #${pr.number} of ${task.id} ready`,
+    ctx: { question: want.question, url: pr.url, number: pr.number, commit } satisfies ReadyCtx,
+    ...guarded(task, { kind: 'ready', view: viewReady(pr.url), commit, text, ready: ['pr', 'ready', pr.url] }),
+  });
+  settlePublishes(c, task.id);
+}
+
+/** What a ready was for: the approval that asked for it, and the commit the PR was to be on. */
+interface ReadyCtx {
+  question: number;
+  url: string;
+  number: number;
+  commit: string;
+}
+
+function settleReady(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: () => void) => void): void {
+  const x = JSON.parse(r.ctx_json!) as ReadyCtx;
+  const read = readOf(r);
+  const row = { step: 'ready' as const, commit_sha: x.commit, question_id: x.question };
+  const update = (set: string, ...params: (string | number)[]) => {
+    const pr = q.pr(c.db, task.id);
+    if (pr && samePr(pr.url, x.url)) run(c.db, `UPDATE prs SET ${set}, fingerprint = NULL, poll_started_at = NULL WHERE task_id = ?`, ...params, task.id);
+  };
+  const done = (how: string) => finish(() => {
+    update('draft = 0');
+    record(c, task, { ...row, status: 'done', error: null, command: null });
+    logEvent(c.db, 'publish', `PR #${x.number} ${how}`, { task: task.id });
+    c.out(`${task.id}: PR #${x.number} ${how}`);
+  });
+  const fail = (error: string) => finish(() => {
+    record(c, task, { ...row, status: 'failed', error, command: command(['gh', 'pr', 'ready', x.url]) });
+    logEvent(c.db, 'publish-failed', `could not mark PR #${x.number} ready: ${error}`, { task: task.id });
+    c.out(`${task.id}: PR #${x.number} not marked ready: ${error}`);
+  });
+  if (end.code === 0) return done('marked ready for review, as you asked');
+  const stop = end.code === STOPPED ? read?.stop : undefined;
+  switch (stop?.at) {
+    case 'ready': return done('was marked ready for review already');
+    case 'view': return fail(firstLine(stop.error) ?? 'gh failed');
+    // The poll says so, and [pr-closed] with it: asked again only if it is reopened.
+    case 'closed': return finish(() => pollAgain(c.db, 'task_id = ?', task.id));
+    case 'moved': return fail(`it is at ${read!.head?.slice(0, 10) ?? 'an unknown commit'}, not the converged commit ${x.commit.slice(0, 10)}`);
+    // Someone's edit: [pr-body-edited] offers both, and the ready goes on once you choose.
+    case 'changed': return finish(() => {
+      update('title = ?, body = ?', read!.text!.title, read!.text!.body);
+      logEvent(c.db, 'publish', `PR #${x.number} stays a draft: someone edited its title or body on GitHub since you approved them`, { task: task.id });
+    });
+  }
+  const said = writeError('gh pr ready', end);
+  // Ended before it read the PR: it wrote nothing.
+  if (!read) return fail(said);
+  let draft: boolean | undefined;
+  try {
+    draft = (JSON.parse(gh(viewReady(x.url), task.repo)) as { isDraft?: boolean }).isDraft;
+  } catch (e) {
+    letPending(e);
+    return fail(`${said}. Whether GitHub marked it ready is not known: gh could not read it (${firstLine((e as Error).message) ?? 'gh failed'})`);
+  }
+  return draft === false ? done('marked ready for review, as you asked') : fail(said);
+}
+
+/** Why an approval cannot keep the PR a draft, or null: it is ready already, and turning it back is not Callboard's. */
+export function draftRefusal(pr: PrRow | undefined): string | null {
+  return pr && pr.draft === 0 && pr.state === 'OPEN' ? `PR #${pr.number} is ready for review already. To make it a draft again: gh pr ready --undo ${pr.url}; then approve` : null;
+}
+
+/**
+ * Keeps with an approval what the developer chose for the PR, or the default:
+ * a PR to be opened, or a draft whose text was never approved, is marked
+ * ready; an approved draft is left as it is; and an earlier approval's
+ * choice still to be carried out stands. A PR that is ready already needs
+ * nothing. Run in the transaction that approves.
+ */
+export function requestReady(db: DB, qn: QuestionRow, ready?: boolean): void {
+  if (qn.kind !== 'pr-body' || !qn.task_id || !publishesFor(db, qn.task_id)) return;
+  const pr = q.pr(db, qn.task_id);
+  const opening = !pr || unapproved(db, pr);
+  const before = one<{ pr_ready: number | null }>(db,
+    "SELECT pr_ready FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'answered' AND approved_doc IS NOT NULL AND id != ? ORDER BY id DESC LIMIT 1", qn.task_id, qn.id);
+  let want: boolean | null;
+  if (pr?.draft === 0 && pr.state === 'OPEN') want = null;
+  else if (ready !== undefined) want = ready;
+  else if (opening) want = before?.pr_ready !== 0;
+  else want = readyWanted(db, qn.task_id, qn.id) ? true : null;
+  run(db, 'UPDATE questions SET pr_ready = ?, pr_ready_at = ? WHERE id = ?', want === null ? null : want ? 1 : 0, now(), qn.id);
+}
+
+/** callboard pr ready: the developer asks for the task's approved draft to be marked ready. */
+export function askReady(db: DB, task: TaskRow): string {
+  const pr = q.pr(db, task.id);
+  if (!pr) throw new Error(`${task.id} has no PR yet; its approval opens one: callboard answer Q<n> --approve --ready`);
+  if (pr.state === 'MERGED' || pr.state === 'CLOSED') throw new Error(`PR #${pr.number} of ${task.id} is ${pr.state === 'MERGED' ? 'merged' : `closed on GitHub; to reopen it: gh pr reopen ${pr.url}`}`);
+  const a = approvedBody(db, task.id);
+  if (!a) refuseUnasked(db, task, pr);
+  if (pr.draft === 0) return `PR #${pr.number} is ready for review already; nothing changed`;
+  if (!a || !publishesFor(db, task.id)) throw new Error(`Callboard did not publish PR #${pr.number}, so it does not mark it ready: gh pr ready ${pr.url}`);
+  tx(db, () => {
+    run(db, 'UPDATE questions SET pr_ready = 1, pr_ready_at = ? WHERE id = ?', now(), a.qn.id);
+    logEvent(db, 'publish', `the developer asked for PR #${pr.number} to be marked ready for review`, { task: task.id });
+  });
+  return `Callboard marks PR #${pr.number} ready for review on its next pass, or once the latest review of ${task.id} has converged and that commit is on the PR`;
+}
+
+/** Records the outcome of each push, open, edit, and ready that ended, of one task or of all, closed ones too. */
 export function settlePublishes(c: Out, taskId: string | null = null): void {
-  settleWrites(c.db, ['push', 'draft', 'open', 'body'], taskId, (r, end, finish) => {
+  settleWrites(c.db, ['push', 'draft', 'open', 'body', 'ready'], taskId, (r, end, finish) => {
     const task = q.task(c.db, r.task_id!);
     if (!task) return finish(() => {});
-    (r.step === 'push' ? settlePush : r.step === 'body' ? settleBody : settleOpen)(c, task, r, end, finish);
+    (r.step === 'push' ? settlePush : r.step === 'body' ? settleBody : r.step === 'ready' ? settleReady : settleOpen)(c, task, r, end, finish);
   });
 }
 
@@ -632,6 +768,8 @@ export function publishPass(c: Out, task: TaskRow, converged: string | null, ear
   const a = approvedBody(c.db, task.id);
   if (!a && !early) return;
   const pr = q.pr(c.db, task.id);
+  // GitHub has the approved text, though the answer that would have said so was lost.
+  if (pr && carriesApproved(c.db, task, pr)) textApproved(c.db, task, pr.url);
   if (pr && (pr.state === 'MERGED' || pr.state === 'CLOSED')) return;
   if (converged) {
     // Nothing beyond the base: nothing to push and no PR (the developer decides the task's close instead).
@@ -648,7 +786,8 @@ export function publishPass(c: Out, task: TaskRow, converged: string | null, ear
     if (converged && (a.qn.answered_at ?? '') >= getSetting(c.db, 'publishes_since', '')) open(c, task, a, converged);
     return;
   }
-  if (pr.body_question !== a.qn.id) setBody(c, task, pr, a);
+  if (pr.body_question !== a.qn.id) return setBody(c, task, pr, a);
+  markReady(c, task, pr, a, converged);
 }
 
 /**
@@ -679,6 +818,10 @@ export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
     if (approved === undefined && (r.step === 'push' || r.step === 'draft') && !draftAtConvergence(db, task)) continue;
     if (r.step === 'draft' && (pr || approved !== undefined)) continue;
     if (r.step === 'open' && (pr || r.question_id !== approved)) continue;
+    if (r.step === 'ready') {
+      const want = readyWanted(db, task.id);
+      if (!want || !pr || pr.draft === 0 || r.question_id !== want.question || r.at < want.at) continue;
+    }
     if (r.step === 'body' && (pr?.body_question === r.question_id || r.question_id !== approved)) continue;
     return r;
   }
@@ -696,14 +839,28 @@ export function retryPublish(db: DB, taskId: string): number {
 }
 
 /**
- * The open PR's body differs from the one Callboard set (someone edited it
- * on GitHub): the approved text, the PR's, and the line diff between them.
+ * The open PR's body, or its title, differs from the one Callboard set
+ * (someone edited it on GitHub): the approved text, the PR's, and the line
+ * diff between the bodies.
  */
-export function bodyDrift(db: DB, pr: PrRow | undefined): { qn: QuestionRow; approved: string; github: string; diff: DiffLine[] } | null {
+export interface BodyDrift {
+  qn: QuestionRow;
+  title: { approved: string; github: string } | null;
+  approved: string;
+  github: string;
+  diff: DiffLine[];
+}
+
+/** How the open PR's text differs from what the developer approved, or null. */
+export function bodyDrift(db: DB, pr: PrRow | undefined): BodyDrift | null {
   if (!pr || pr.state !== 'OPEN' || pr.body === null) return null;
   const on = bodyOnPr(db, pr);
-  if (!on || sameBody(on.doc.text, pr.body)) return null;
-  return { qn: on.qn, approved: on.doc.text, github: pr.body, diff: lineDiff(on.doc.text.replace(/\r\n?/g, '\n').trimEnd(), pr.body.replace(/\r\n?/g, '\n').trimEnd()) };
+  if (!on) return null;
+  // The title counts only while the approval is still being carried out: edited later, it raises nothing.
+  const approved = prTitle(q.task(db, pr.task_id)!, on.qn);
+  const title = pr.title !== null && !sameTitle(approved, pr.title) && (unapproved(db, pr) || (pr.draft !== 0 && readyWanted(db, pr.task_id))) ? { approved, github: pr.title } : null;
+  if (!title && sameBody(on.doc.text, pr.body)) return null;
+  return { qn: on.qn, title, approved: on.doc.text, github: pr.body, diff: lineDiff(on.doc.text.replace(/\r\n?/g, '\n').trimEnd(), pr.body.replace(/\r\n?/g, '\n').trimEnd()) };
 }
 
 /** restore and keep choose between the approved text and GitHub's: with none approved yet, there is nothing to choose. */
@@ -736,8 +893,12 @@ export function restoreBody(db: DB, task: TaskRow): string {
     throw new Error(`the body you approved in Q${on.qn.id} holds a name marked private (not shown here), at ${places.join(', ')}, so Callboard does not put it back. ` +
       `Edit the PR's body on GitHub, or keep GitHub's: callboard pr keep ${task.id}`);
   }
-  gh(['pr', 'edit', pr.url, '--body-file', on.doc.path], task.repo);
-  run(db, 'UPDATE prs SET body = ?, fingerprint = NULL, poll_started_at = NULL WHERE task_id = ?', on.doc.text, task.id);
+  const title = drift.title?.approved;
+  gh(['pr', 'edit', pr.url, ...(title === undefined ? [] : ['--title', title]), '--body-file', on.doc.path], task.repo);
+  tx(db, () => {
+    run(db, 'UPDATE prs SET title = COALESCE(?, title), body = ?, fingerprint = NULL, poll_started_at = NULL WHERE task_id = ?', title ?? null, on.doc.text, task.id);
+    textApproved(db, task, pr.url);
+  });
   logEvent(db, 'publish', `the body you approved in Q${on.qn.id} is back on PR #${pr.number}`, { task: task.id });
   return `PR #${pr.number} carries the body you approved in Q${on.qn.id} again`;
 }
@@ -749,10 +910,11 @@ export function keepBody(db: DB, task: TaskRow): string {
   const drift = bodyDrift(db, pr);
   if (!pr || !drift) throw new Error(`${task.id}'s PR carries the body you approved; nothing to keep`);
   const saved = tx(db, () => {
-    const v = storeVersion(db, drift.qn.id, 'developer', pr.body!, null);
-    run(db, 'UPDATE questions SET approved_doc = ? WHERE id = ?', v.id, drift.qn.id);
-    logEvent(db, 'publish', `you kept PR #${pr.number}'s body as edited on GitHub; it is the approved body of Q${drift.qn.id} now (v${v.version})`, { task: task.id });
+    const v = sameBody(drift.approved, drift.github) ? bodyOnPr(db, pr)!.doc : storeVersion(db, drift.qn.id, 'developer', pr.body!, null);
+    run(db, 'UPDATE questions SET approved_doc = ?, title = COALESCE(?, title) WHERE id = ?', v.id, drift.title?.github ?? null, drift.qn.id);
+    textApproved(db, task, pr.url);
+    logEvent(db, 'publish', `you kept PR #${pr.number}'s ${drift.title ? 'title and body' : 'body'} as edited on GitHub; it is the approved body of Q${drift.qn.id} now (v${v.version})`, { task: task.id });
     return v;
   });
-  return `PR #${pr.number}'s body as edited on GitHub is the approved one now, saved as ${saved.path}`;
+  return `PR #${pr.number}'s ${drift.title ? `title (${drift.title.github}) and body` : 'body'} as edited on GitHub is the approved one now, saved as ${saved.path}`;
 }

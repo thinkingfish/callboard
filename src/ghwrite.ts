@@ -1,4 +1,4 @@
-// The child that opens a PR or edits one's title and body for a pass
+// The child that opens a PR, edits one's title and body, or marks one ready for a pass
 // (src/github.ts starts it): it reads what the write depends on, writes down
 // what it read, checks it, and only then writes, in one process, so no pass
 // interval falls between the check and the write however slow GitHub is.
@@ -45,6 +45,18 @@ if (spec.kind === 'open') {
   read.newest = Math.max(0, ...(JSON.parse(list.out) as { number: number }[]).map((p) => p.number));
   if (spec.after !== null && read.newest > spec.after) stop('newer');
   args = spec.create;
+} else if (spec.kind === 'ready') {
+  // One read answers all it depends on: an open draft, on the reviewed commit, with the approved title and body.
+  const view = call('gh', spec.view);
+  if (!view.ok) stop('view', view.err);
+  const p = JSON.parse(view.out) as Partial<PrText> & { state?: string; isDraft?: boolean; headRefOid?: string };
+  read.text = { title: p.title ?? '', body: p.body ?? '' };
+  read.head = p.headRefOid ?? null;
+  if (p.state !== 'OPEN') stop('closed');
+  if (p.isDraft === false) stop('ready');
+  if (read.head !== spec.commit) stop('moved');
+  if (!textAmong(read.text, [spec.text])) stop('changed');
+  args = spec.ready;
 } else {
   const view = call('gh', spec.view);
   if (!view.ok) stop('view', view.err);

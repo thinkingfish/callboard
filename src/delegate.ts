@@ -51,6 +51,7 @@ export const NEVER_DELEGATED: { cmd: string; sub?: string; what: string }[] = [
   { cmd: 'private-name', what: 'deciding that a name you marked private may be published' },
   { cmd: 'price', what: 'leaving a model with no price' },
   { cmd: 'pr', sub: 'seen', what: 'your read of review on a PR, or of a PR closed without merging' },
+  { cmd: 'pr', sub: 'ready', what: 'whether a PR is ready for review' },
   { cmd: 'pr', sub: 'restore', what: 'the PR body you approved' },
   { cmd: 'pr', sub: 'keep', what: 'the PR body you approved' },
   { cmd: 'delegate', sub: 'add', what: 'setting delegations' },

@@ -9,6 +9,7 @@ import { type DB, logEvent, now, tx } from './db.ts';
 import { callboardHome } from './paths.ts';
 import { type DocumentRow, type QuestionRow, q, run } from './store.ts';
 import { diffSummary, docAnswer } from './core/document.ts';
+import { requestReady } from './publish.ts';
 
 export function documentDir(questionId: number): string {
   return join(callboardHome(), 'documents', `Q${questionId}`);
@@ -35,6 +36,8 @@ export interface DocReply {
   comment: string;
   /** The body as the developer left it in the editor; null when they sent none. */
   body: string | null;
+  /** An approval's choice to mark the PR ready (true) or keep it a draft (false); left out for the default (requestReady). */
+  ready?: boolean;
 }
 
 /**
@@ -70,6 +73,7 @@ export function answerWithDocument(db: DB, qn: QuestionRow, r: DocReply, how = '
     // An approval records the version approved: the developer's when they changed it, else the asker's copy. Callboard publishes that one.
     const approved = r.approve ? (reply.saved ?? q.documents(db, qn.id)[0] ?? null)?.id ?? null : null;
     run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", reply.answer, now(), approved, qn.id);
+    if (approved !== null) requestReady(db, qn, r.ready);
     logEvent(db, 'answer', `Q${qn.id} answered through Callboard (${r.approve ? 'approved' : 'comment'}${reply.saved ? `, your version v${reply.saved.version} at ${reply.saved.path}` : ''}${how ? `, ${how}` : ''}): ${reply.answer}`, { task: qn.task_id });
     return reply;
   });
