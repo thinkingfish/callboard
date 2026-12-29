@@ -770,7 +770,7 @@ export function questionPr(db: DB, qn: QuestionRow): { line: string; choice: Rea
   if (!pr) return { line: 'No PR is open yet.', choice };
   if (pr.state === 'CLOSED') return { line: `PR #${pr.number} is closed on GitHub: Callboard publishes nothing until it is reopened.`, choice };
   if (pr.state === 'MERGED') return { line: `PR #${pr.number} merged.`, choice: null };
-  const other = othersDraft(db, qn.task_id, pr);
+  const other = othersDraft(db, pr);
   if (other) return { line: `${other}: Callboard changes nothing there for ${qn.task_id}.`, choice };
   const how = pr.draft === 0 ? 'open for review' : unapproved(db, pr) ? 'open as a draft with placeholder text' : pr.draft ? 'a draft' : 'open';
   return { line: `PR #${pr.number} is ${how} (${checksWord(pr)}).`, choice };
@@ -782,7 +782,7 @@ export function askReady(db: DB, task: TaskRow): string {
   if (!pr) throw new Error(`${task.id} has no PR yet; its approval opens one: callboard answer Q<n> --approve --ready`);
   if (pr.state === 'MERGED' || pr.state === 'CLOSED') throw new Error(`PR #${pr.number} of ${task.id} is ${pr.state === 'MERGED' ? 'merged' : `closed on GitHub; to reopen it: gh pr reopen ${pr.url}`}`);
   const a = approvedBody(db, task.id);
-  const other = othersDraft(db, task.id, pr);
+  const other = othersDraft(db, pr);
   if (other) throw new Error(other);
   if (!a) refuseUnasked(db, task, pr);
   if (pr.draft === 0) return `PR #${pr.number} is ready for review already; nothing changed`;
@@ -822,8 +822,8 @@ export function publishPass(c: Out, task: TaskRow, converged: string | null, ear
   const a = approvedBody(c.db, task.id);
   if (!a && !early) return;
   let pr = q.pr(c.db, task.id);
-  // Another task's draft: that task's approval is what goes on it.
-  if (pr && othersDraft(c.db, task.id, pr)) return;
+  // Another task's draft: that task's approval is what goes on it, and hands nothing over.
+  if (pr && othersDraft(c.db, pr)) return;
   // GitHub has the approved text, though no answer to Callboard said so.
   const has = pr ? carriesApproved(c.db, task, pr, a) : null;
   if (pr && has !== null) {
@@ -928,7 +928,7 @@ export function bodyDrift(db: DB, pr: PrRow | undefined): BodyDrift | null {
 
 /** restore and keep choose between the approved text and GitHub's: with none approved yet, there is nothing to choose, and another task's draft is not this one's to decide. */
 function refuseUnasked(db: DB, task: TaskRow, pr: PrRow | undefined): void {
-  const other = pr && othersDraft(db, task.id, pr);
+  const other = pr && othersDraft(db, pr);
   if (other) throw new Error(other);
   if (!pr || pr.body_question !== null || !unapproved(db, pr)) return;
   const open = q.openQuestions(db, task.id).find((x) => x.kind === 'pr-body');

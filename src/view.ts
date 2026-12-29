@@ -761,7 +761,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     } else if (waits) closing = ' Nothing waits on its close: Callboard closes it on its next pass.';
     items.push({
       ...base, key: `merged:${t.id}:${pr.number}`, kind: 'merged', at: pr.state_at, ...answeredSince(c.db, t.id, pr.state_at ?? ''),
-      text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}${unapproved(c.db, pr) ? ', before you approved its title and body' : ''}. Its author was told the work is done.${closing}`,
+      text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}${unapproved(c.db, pr) && !othersDraft(c.db, pr) ? ', before you approved its title and body' : ''}. Its author was told the work is done.${closing}`,
       action,
     });
   } else if (pr.state === 'CLOSED' && (pr.state_at ?? '') > seen) {
@@ -908,7 +908,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         ? ` Approving it also posts the advisor's briefing as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${t.id}.`
         : '';
       const open = doc ? q.pr(c.db, t.id) : undefined;
-      const other = open && othersDraft(c.db, t.id, open);
+      const other = open && othersDraft(c.db, open);
       const draft = other ? ` ${other}: Callboard changes nothing there for ${t.id}.` : open && open.state !== 'MERGED' && open.state !== 'CLOSED' && unapproved(c.db, open)
         ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
       items.push({

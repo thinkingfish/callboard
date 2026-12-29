@@ -476,6 +476,49 @@ for (const how of ['recording it now', 'already on record'] as const) {
   });
 }
 
+for (const by of ['callboard', 'manual'] as const) {
+  test(`a task that had another's draft on record never gets its text there once that one is approved, until it records the PR again (${by} record)`, async (t) => {
+    const e = setup(t);
+    const { task, gh, q } = await waitingDraft(e);
+    gh.set(7, { body: 'Their changes.\n' });
+    e.cb('answer', `Q${q}`, '--approve');
+    await e.tickUntil('the item', () => /\[pr-body-edited\]/.test(e.cb('attention')));
+    e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/second', '--title', 'Second');
+    const two = seededPair(e, 'demo.2');
+    const url = 'https://github.com/acme/demo/pull/7';
+    write(e, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question) VALUES ('demo.2', ?, 'acme/demo', 7, '2026-01-01T00:00:00.000Z', ?, ?)",
+      url, by === 'callboard' ? 'callboard' : null, by === 'callboard' ? q : null);
+    two.commit('second.md', 'v1\n');
+    two.submit();
+    two.review('converged');
+    ticks(e);
+    const own = two.askPrBody('The second change.\n');
+    e.cb('answer', `Q${own.id}`, '--approve');
+    // A review under way: no push, whose checks would stop it, comes before the edit.
+    two.commit('later.md', 'next revision\n');
+    two.submit();
+    e.cb('pr', 'restore', task);
+    ticks(e, 5);
+    assert.ok(edits(gh).every((c) => c.includes('--title Change feat/demo') || !c.includes('--title')), edits(gh).join('\n'));
+    assert.equal(gh.view(7).title, 'Change feat/demo');
+    assert.match(String(gh.view(7).body), /The change on feat\/demo\./);
+    assert.equal(gh.view(7)['isDraft'], false, 'the first task goes on to ready');
+    assert.equal(waitOf(e, task, e.git('rev-parse', 'feat/demo')), 'your merge of PR #7');
+    // The second task has no say over it, and says how to hand it over.
+    const why = /PR #7 is the one Callboard opened for demo\.1, and was recorded for demo\.2 before you approved its title and body \(to hand it to demo\.2: callboard pr --task demo\.2 --url https:\/\/github\.com\/acme\/demo\/pull\/7\)/;
+    assert.match(e.cb('status', 'demo.2'), why);
+    for (const sub of ['keep', 'restore', 'ready']) assert.match(e.cbRaw({}, 'pr', sub, 'demo.2').out, why);
+    // Recorded again, it is handed over: compared with the second task's text, never overwritten by itself.
+    e.cb('pr', '--task', 'demo.2', '--url', url);
+    ticks(e);
+    assert.doesNotMatch(e.cb('status', 'demo.2'), /Callboard opened for demo\.1/);
+    assert.match(e.cb('attention'), /\[pr-body-edited\].*demo\.2|demo\.2.*\[pr-body-edited\]/);
+    assert.match(String(gh.view(7).body), /The change on feat\/demo\./);
+    e.cb('pr', 'restore', 'demo.2');
+    assert.match(String(gh.view(7).body), /The second change\./);
+  });
+}
+
 test('a newer approval goes over the text of the one before it, whose edit arrived though its answer was lost', async (t) => {
   const e = setup(t);
   const { gh, s, q } = await waitingDraft(e);

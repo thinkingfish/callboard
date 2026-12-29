@@ -709,9 +709,10 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
   const slug = githubSlug(remoteOf(task.repo));
   if (slug && slug !== pr.repo) throw new Error(`pr for ${task.id}: ${url} is in ${pr.repo}, but the task's repository is ${slug}`);
   const had = q.pr(c.db, task.id);
-  // The same PR, however its URL is spelled, stays as it was recorded.
-  if (had && samePr(had.url, url)) return;
-  const other = othersDraft(c.db, task.id, pr);
+  const recorded = { ...pr, task_id: task.id, url, recorded_at: String(d['at'] ?? now()) };
+  // The same PR, however its URL is spelled, stays as it was recorded; another task's, recorded again since that one's approval, is this one's now.
+  if (had && samePr(had.url, url) && !(othersDraft(c.db, had) && !othersDraft(c.db, recorded))) return;
+  const other = othersDraft(c.db, recorded);
   if (other) throw new Error(`pr for ${task.id}: ${other}, so ${task.id} cannot record it as its own`);
   tx(c.db, () => {
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
@@ -720,7 +721,7 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
     // A draft of Callboard's own, recorded again after another PR, is still its own; with no approved text on it, it carries none.
     const draft = one<{ body_question: number | null; approved_at: string | null }>(c.db, 'SELECT body_question, approved_at FROM draft_prs WHERE repo = ? AND number = ? AND own = 1 AND task_id = ?', pr.repo, pr.number, task.id);
     run(c.db, 'INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      task.id, url, pr.repo, pr.number, String(d['at'] ?? now()), draft ? 'callboard' : by?.id ?? (d['as'] as string | undefined) ?? null, draft && !draft.approved_at ? draft.body_question : approved);
+      task.id, url, pr.repo, pr.number, recorded.recorded_at, draft ? 'callboard' : by?.id ?? (d['as'] as string | undefined) ?? null, draft && !draft.approved_at ? draft.body_question : approved);
     logEvent(c.db, 'pr', `PR #${pr.number} recorded${had ? ` (replacing #${had.number})` : ''}: ${url}; Callboard watches it`, { task: task.id, participant: by?.id });
   });
   c.out(`PR #${pr.number} recorded for ${task.id}`);
@@ -867,7 +868,7 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
   const state = bodyState(task, snap);
   const converged = snap.converged;
   const pr = q.pr(c.db, task.id);
-  const merged = pr?.state === 'MERGED' && unapproved(c.db, pr) ? pr : null;
+  const merged = pr?.state === 'MERGED' && unapproved(c.db, pr) && !othersDraft(c.db, pr) ? pr : null;
   for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting') ORDER BY id", task.id)) {
     if (merged) {
       run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", qn.id);

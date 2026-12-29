@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { advance, basicInitiative, clockNow, fakeGh, processesOf, rows, seededPair, setup, waitFor, type Env } from './helpers.ts';
+import { openDb } from '../src/db.ts';
 import { dueAfter, dueDate, parseCadence } from '../src/core/schedule.ts';
 
 const DAY = 24 * 3600_000;
@@ -315,6 +316,41 @@ test('auto-merge leaves a draft PR alone, saying so, and merges it once it is ma
   e.cb('tick');
   e.cb('tick');
   assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/11 --squash --match-head-commit ${head}`]);
+});
+
+test("auto-merge leaves alone a PR Callboard opened as another task's draft, recorded for the run before that one's text was approved", (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const brief = workspace(e);
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('schedule', 'add', 'auto', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'auto')[0]!.task_id!;
+  e.cb('task', 'add', 'ops', '--repo', e.repo, '--branch', 'feat/other', '--title', 'Other');
+  const other = rows<{ id: string }>(e, "SELECT id FROM tasks WHERE branch = 'feat/other'")[0]!.id;
+  gh.pr(11, { head: e.git('rev-parse', 'main'), checks: 'passing', headRef: task(e, id).branch });
+  e.cb('pr', '--task', id, '--url', 'https://github.com/acme/demo/pull/11', '--as', 'fake-worker');
+  e.cb('tick');
+  const approvedAt = (at: string) => {
+    const db = openDb(join(e.home, 'callboard.db'));
+    db.prepare("INSERT OR REPLACE INTO draft_prs (repo, number, task_id, url, own, opened_at, approved_at) VALUES ('acme/demo', 11, ?, 'https://github.com/acme/demo/pull/11', 1, '2026-01-01T00:00:00.000Z', ?)").run(other, at);
+    db.close();
+  };
+  approvedAt('2099-01-01T00:00:00.000Z');
+  const report = join(e.dir, 'report.md');
+  writeFileSync(report, 'Ran the routine; PR open.\n');
+  e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
+  e.cb('tick');
+  e.cb('tick');
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
+  assert.deepEqual(merges(), []);
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][^\\n]*\\n[^\\n]*PR #11 is the one Callboard opened for ${other.replace('.', '\\.')}, and was recorded for ${id.replace('.', '\\.')} before you approved`));
+  // Approved before the run's record: the PR is the run's to merge.
+  approvedAt('2026-01-02T00:00:00.000Z');
+  e.cb('tick');
+  e.cb('tick');
+  assert.equal(merges().length, 1);
 });
 
 test('auto-merge merges only the run\'s own PR, with every check succeeded: another branch, another base, or a cancelled check holds it; a head with no checks waits first; a removed schedule\'s held merge stays in attention', (t) => {

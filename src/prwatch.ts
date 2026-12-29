@@ -459,19 +459,31 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
   }
 }
 
-/** Whether the PR is one Callboard opened as a draft, or may have, whose title and body the developer has not approved: neither is on it yet. */
-export function unapproved(db: DB, pr: Pick<PrRow, 'repo' | 'number'>): boolean {
-  return one(db, 'SELECT 1 FROM draft_prs WHERE repo = ? AND number = ? AND approved_at IS NULL', pr.repo.toLowerCase(), pr.number) !== undefined;
+/** A PR as a task has it, or is to have it, on record. */
+type Recorded = Pick<PrRow, 'task_id' | 'repo' | 'number' | 'url' | 'recorded_at'>;
+
+/**
+ * Whether the task's PR is one Callboard opened as a draft, or may have,
+ * whose title and body the developer has not approved: neither is on it yet.
+ * So it is, for good, to a task that had another's draft on record
+ * (othersDraft).
+ */
+export function unapproved(db: DB, pr: Recorded): boolean {
+  return one(db, 'SELECT 1 FROM draft_prs WHERE repo = ? AND number = ? AND approved_at IS NULL', pr.repo.toLowerCase(), pr.number) !== undefined || othersDraft(db, pr) !== null;
 }
 
 /**
  * Why a PR is not this task's to publish or decide about, or null: Callboard
- * opened it as a draft for another task, and that task's approval is not on
- * it yet.
+ * opened it as a draft for another task, and this one's record of it is from
+ * before that task's approval was on it. The approval does not hand the PR
+ * over; recording it again after that does.
  */
-export function othersDraft(db: DB, taskId: string, pr: Pick<PrRow, 'repo' | 'number'>): string | null {
-  const d = one<{ task_id: string }>(db, 'SELECT task_id FROM draft_prs WHERE repo = ? AND number = ? AND own = 1 AND approved_at IS NULL AND task_id != ?', pr.repo.toLowerCase(), pr.number, taskId);
-  return d ? `PR #${pr.number} is the draft Callboard opened for ${d.task_id}, whose title and body you have not approved` : null;
+export function othersDraft(db: DB, pr: Recorded): string | null {
+  const d = one<{ task_id: string; approved_at: string | null }>(db,
+    'SELECT task_id, approved_at FROM draft_prs WHERE repo = ? AND number = ? AND own = 1 AND task_id != ? AND (approved_at IS NULL OR approved_at >= ?)', pr.repo.toLowerCase(), pr.number, pr.task_id, pr.recorded_at);
+  if (!d) return null;
+  return d.approved_at === null ? `PR #${pr.number} is the draft Callboard opened for ${d.task_id}, whose title and body you have not approved`
+    : `PR #${pr.number} is the one Callboard opened for ${d.task_id}, and was recorded for ${pr.task_id} before you approved its title and body (to hand it to ${pr.task_id}: callboard pr --task ${pr.task_id} --url ${pr.url})`;
 }
 
 /**
@@ -509,7 +521,7 @@ export function readyCommand(db: DB, pr: PrRow): string {
 
 /** Why nobody should merge the open PR yet, or null: its text is not approved, or it is a draft. */
 export function prHold(db: DB, pr: PrRow): string | null {
-  const other = othersDraft(db, pr.task_id, pr);
+  const other = othersDraft(db, pr);
   if (other) return other;
   if (unapproved(db, pr)) return `you have not approved the title and body of PR #${pr.number}${pr.draft ? ', a draft' : ''}`;
   if (!pr.draft) return null;

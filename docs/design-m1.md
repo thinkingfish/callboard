@@ -2639,7 +2639,9 @@ The approval then sets the approved title and body and marks the PR ready.
   but the draft belongs to the task it was opened for: until that task's
   approval is on it, `callboard pr` refuses it for another task, and for one
   that has it on record already Callboard publishes nothing there and refuses
-  `pr keep`, `restore`, and `ready`. `approved_at` is set only on evidence
+  `pr keep`, `restore`, and `ready`. The approval does not hand the PR
+  over: such a record stays blocked, and its task does not merge the PR,
+  until `callboard pr` records it for that task again. `approved_at` is set only on evidence
   that GitHub has the approved text: Callboard's edit was answered, `pr
   restore` or `pr keep` went through, or a poll reads it, also when the
   developer set it by hand after a failed edit. The first edit goes only over
