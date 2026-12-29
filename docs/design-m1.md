@@ -3051,9 +3051,10 @@ its last reply and type what it should do next. Until then, leave it alone.
 If you type into the session, run
 `callboard release <task>.<role>` when you're done so automatic delivery
 can resume. For Codex, wait until its turn ends. If you release early as
-developer, the release covers messages the log shows Codex took by then,
-even though Codex reports them at turn end. A message typed earlier but
-still waiting behind a tool can hold later. At turn end, check with
+developer, the release covers messages that Codex’s own session log
+shows it had taken by then, even though Codex reports them at turn end.
+A message typed earlier but still waiting behind a tool can hold later.
+At turn end, check with
 `callboard probe <task>.<role>` and release again only if held.
 
 A launch that fails to start leaves the prompts pending and the note unused.

@@ -37,6 +37,12 @@ restart would do. The revision shows how to identify the session by
 path and name, separates confirmation from repeating a write and explains
 which requests survive a restart.
 
+In round 3, readers needed a next step for a quiet auto-merge wait,
+a way to tell whether the lock holder was still moving and a way to
+recognize a changed Codex history. The guides now point to watcher
+Health, a second reading of the lock alert and the task log’s
+`prompts-rejudged` event. The one-minute recheck is operator advice.
+
 ## Outcome
 
 The [waiting guide](../guide/waiting.md) keeps the file budget procedure
