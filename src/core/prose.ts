@@ -67,8 +67,25 @@ export function hasList(text: string): boolean {
   return /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\S/m.test(text);
 }
 
-/** The first file path with a directory (src/a.ts), or file name with a line (a.ts:12), or null; a URL is neither. */
+/** A name with an extension, and the line it may point at: a.ts, a.ts:12, check.yml#L12. */
+const FILE = String.raw`[\w-]\.[a-z]\w{0,4}`;
+const LINE = String.raw`(?::\d|#L\d)`;
+const PLACES = [
+  // A directory and an extension (src/a.ts), with or without a line; a file name with a line.
+  new RegExp(`/[^/]*${FILE}(?:${LINE}.*)?$`, 'i'),
+  new RegExp(`${FILE}${LINE}`, 'i'),
+  // What is a path with no extension too: from ./, ../, or ~/, through a dot directory (.github/), or absolute (/usr/bin).
+  /^(?:~|\.\.?)\/\w/,
+  /(?:^|\/)\.[a-z][\w-]*\//i,
+  /^\/[\w.-]+\/\w/,
+];
+
+/**
+ * The first file path, or file name with a line, or null. A URL is neither.
+ * Two words with a slash and no extension (bin/callboard) read like and/or
+ * or client/server, so they pass, as does a bare file name (AGENTS.md).
+ */
 export function filePlace(text: string): string | null {
   return text.split(/[\s`"'“”()[\]]+/).map((w) => w.replace(/[.,;:!?*_]+$/, ''))
-    .find((w) => !w.includes('://') && (/\/[^/]*[\w-]\.[a-z]\w{0,4}(?::\d.*)?$/i.test(w) || /[\w-]\.[a-z]\w{0,4}:\d/i.test(w))) ?? null;
+    .find((w) => !w.includes('://') && PLACES.some((p) => p.test(w))) ?? null;
 }

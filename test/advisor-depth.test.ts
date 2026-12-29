@@ -100,6 +100,7 @@ test('a TL;DR of two sentences is stored: abbreviations, versions, file names, c
     'The "If you …" sections stay. The rest... goes.',
     '**Retries stop.** Nothing waits on you.',
     'Reads https://example.com/a/b.html and/or CI/CD output. Done.',
+    'Type /clear, or read https://example.com/a/b.yml#L12. It covers client/server and/or 24/7 use.',
     `${words(25)}. ${words(25)}.`,
   ]) assert.equal(tldr(c, ok), null, ok);
 });
@@ -123,8 +124,22 @@ test('a TL;DR over the limit is refused, however it hides it: sentences, one lon
     ['It works `[unverified]`.', /has a source label, \[unverified\]/],
     ['It is in `src/core/advisor.ts`.', /names a file path or line, src\/core\/advisor\.ts/],
     ['It is at advisor.ts:67.', /names a file path or line, advisor\.ts:67/],
+    ['See .github/workflows/check.yml#L12.', /names a file path or line, \.github\/workflows\/check\.yml#L12/],
+    ['See check.yml#L12-L14.', /names a file path or line, check\.yml#L12-L14/],
+    ['Run ./bin/callboard now.', /names a file path or line, \.\/bin\/callboard/],
+    ['It is in `~/bin/callboard`.', /names a file path or line, ~\/bin\/callboard/],
+    ['It is in /usr/bin/env.', /names a file path or line, \/usr\/bin\/env/],
+    ['Short.\n\n## TL;DR\nOne. Two. Three.', /has more than one ## heading for: TL;DR/],
   ] as const) assert.match(tldr(c, text) ?? '(stored)', why, text);
   assert.match(tldr(c, '') ?? '(stored)', /the TL;DR is empty/);
+});
+
+test('a code change\'s briefing has each section once, but as many "If you" sections as it has readers', (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.1');
+  const sub = (text: string) => submit(c, 'demo.1', { text, depth: 'normal', no_docs: 'n' });
+  assert.throws(() => sub(`${CODE}\n\n## action items\nMore.`), /has more than one ## heading for: Action Items/);
+  sub(briefing({ audiences: ['If you run leads', 'If you are new', 'If you are new'] }));
 });
 
 test("a docs task's Summary is stored up to 150 words, in plain prose; over that, or with a list or a label, it is refused", (t) => {
@@ -135,6 +150,12 @@ test("a docs task's Summary is stored up to 150 words, in plain prose; over that
   assert.throws(() => sub('It says:\n- one'), /the Summary has a list/);
   assert.throws(() => sub('It says so [reviewer].'), /the Summary has a source label/);
   assert.throws(() => submit(c, 'demo.2', { text: `${docsBriefing()}\n\n## Why it exists\nX.`, depth: 'normal', no_docs: 'n' }), /only Summary and Action Items; leave out: Why it exists/);
+  assert.throws(() => sub('Short.\n\n## summary\n- Extra [checked]'), /has more than one ## heading for: Summary/);
+  assert.throws(() => submit(c, 'demo.2', { text: `${docsBriefing()}\n\n## Action Items\nMore.`, depth: 'normal', no_docs: 'n' }), /has more than one ## heading for: Action Items/);
+  assert.throws(() => sub('Short.\n\n# More\nA third section.'), /only Summary and Action Items; leave out: More/);
+  // Inside a fence a heading is code, and a title line above the first section is no section.
+  submit(c, 'demo.2', { text: `# The guide\n\n${docsBriefing({ actions: '**Read for yourself**\n```md\n## Summary\n# x\n```\n- Read it.' })}`, depth: 'normal', no_docs: 'n' });
+  run(db, "UPDATE briefings SET status = 'briefing', text = NULL WHERE task_id = 'demo.2'");
   sub(`One. Two. Three. ${words(147)}`);
 });
 

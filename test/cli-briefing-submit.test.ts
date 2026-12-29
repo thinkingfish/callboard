@@ -54,6 +54,7 @@ test('briefing submit refuses a TL;DR over two sentences or 50 words, saying how
   const three = submit(briefing({ tldr: 'One thing changed. Another did. So did a third.' }));
   assert.notEqual(three.status, 0, 'three sentences');
   assert.match(three.stderr, /the TL;DR has 3 sentences; the limit is 2 \(a sentence ends at .*code spans end none\)\. Cut /);
+  assert.match(submit(briefing({ tldr: 'Short.\n\n## TL;DR\nOne. Two. Three.' })).stderr, /more than one ## heading for: TL;DR/);
   const long = submit(briefing({ tldr: `${Array.from({ length: 51 }, (_, i) => `word${i}`).join(' ')}.` }));
   assert.notEqual(long.status, 0, 'one very long sentence');
   assert.match(long.stderr, /the TL;DR has 51 words; the limit is 50\. .*Cut /);

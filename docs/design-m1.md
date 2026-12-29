@@ -1556,7 +1556,9 @@ carries what they would read instead:
   `src/core/advisor.ts`). A sentence ends at `.`, `!`, `?`, or `…` before
   a space, and at a blank line, but not inside a code span or after an
   abbreviation (`src/core/prose.ts`); the word limit holds one very long
-  sentence.
+  sentence. Each section but "If you …" comes once, since whatever reads
+  a section reads the first. A path with no extension, such as
+  `bin/callboard`, passes: it reads like "and/or".
 - **Briefings stored in the old structure.** A briefing written before
   these structures (its sections were what changed, judgment calls,
   correctness assurance, risks, open questions, and what collaborators

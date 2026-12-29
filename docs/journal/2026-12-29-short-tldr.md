@@ -41,7 +41,11 @@ What it leaves out is in the sections below it already.
   slips by.
 - **Lists, source labels, and file paths are refused too**, not only asked
   for: "a few lines" shows what asking alone does. A bare file name such as
-  `AGENTS.md` and a URL pass.
+  `AGENTS.md` and a URL pass, and so does `bin/callboard`, which reads like
+  "and/or"; `./bin/callboard` and `check.yml#L12` do not.
+- **Each section comes once**, "If you …" aside. Whatever reads a section
+  takes the first, so a second TL;DR would have gone on the PR unchecked
+  (review round 1).
 - **`briefing submit` refuses, and ingest checks again**, as for the
   headings. The refusal gives the count, the limit, and what to cut.
 - **A docs briefing is Summary and Action Items.** A Summary over 150 words is

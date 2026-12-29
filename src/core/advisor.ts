@@ -73,7 +73,7 @@ export const SECTIONS = [
     key: 'tldr', title: 'TL;DR',
     help: `at most two sentences and ${TLDR_WORDS} words, in plain words: what changes for the person reading, and anything in Action Items they must not miss. ` +
       'It has no list, source label, file path, or line number: that evidence belongs in the sections below. Callboard refuses a TL;DR over either limit, or with any of those ' +
-      `(${SENTENCE_RULE}).\n` +
+      `(${SENTENCE_RULE}). It finds a path by its extension, its line, or a start such as ./ or ~/; leave out one without them, such as bin/tool, yourself.\n` +
       '   Good: "A failing operation now stops after three tries, and the status line says why. Action Items asks you whether three is enough."\n' +
       '   Bad: "This PR adds a retry budget (`src/retry.ts:40`) [checked: git diff], threads it through the client, the queue, and the status line, and resolves six review findings: 1. ..."',
   },
@@ -259,8 +259,8 @@ export function missingSections(text: string, kind: BriefingKind = 'code'): stri
 
 /**
  * What a briefing with every section still breaks: its opening, a TL;DR or
- * a docs task's Summary, over its limit or holding what belongs below it,
- * and any section a docs task's briefing has besides its two. Each problem
+ * a docs task's Summary, over its limit or holding what belongs below it; a
+ * section it has twice; and any a docs task's briefing has besides its two. Each problem
  * reads after "the briefing: " and says what to cut.
  */
 export function openingProblems(text: string, kind: BriefingKind): string[] {
@@ -284,9 +284,17 @@ export function openingProblems(text: string, kind: BriefingKind): string[] {
     const place = docs ? null : filePlace(body);
     if (place) out.push(`the ${title} names a file path or line, ${place}. Cut it: say what it is in plain words, and name it in the sections below.`);
   }
+  // Everything that reads a section reads the first with its heading: a second would go on the PR unchecked.
+  const found = headingList(text).map(norm);
+  const twice = sectionsFor(kind).filter((x) => x.key !== 'audience' && found.filter((h) => h === norm(x.title)).length > 1);
+  if (twice.length) out.push(`the briefing has more than one ## heading for: ${twice.map((x) => x.title).join('; ')}. Keep one of each.`);
   if (docs) {
     const known = new Set(DOCS_SECTIONS.map((x) => norm(x.title)));
-    const extra = headingList(text).filter((h) => !known.has(norm(h)));
+    const lines = text.split('\n');
+    const o = outline(lines);
+    const first = o.findIndex((x) => x.h !== null);
+    // A # heading below the first section ends it, so it starts a section too; above it, it is the briefing's title.
+    const extra = o.flatMap((x, i) => (x.h !== null ? (known.has(norm(x.h)) ? [] : [x.h]) : x.ends && i > first ? [lines[i]!.replace(/^#\s+/, '').trim()] : []));
     if (extra.length) out.push(`a docs task's briefing has only Summary and Action Items; leave out: ${extra.join('; ')}.`);
   }
   return out;
