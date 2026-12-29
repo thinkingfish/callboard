@@ -244,6 +244,17 @@ decisions.
   the files left out (`left`), and a run covers a need only when the need
   leaves out all the run did. The record holds what the runner says it left
   out (`CALLBOARD_CHECK_LEFT`), and an older Callboard passes over it.
+- **Docs added after a full check** (callboard.226, asked for by the
+  developer on 2026-12-29). `scopeFor` walks back from the tip to the merge
+  base for the nearest commit whose full check has a result on a clean
+  tree. Where it passed, contains the merge base, and every path changed
+  since is of a class that names its readers (docs), the scope is that of
+  what changed since (`scopeSince`), and the lines name the run (`on`). A
+  path must be docs, and a test left out, both by the merge base's
+  declaration and by that commit's: a branch can neither widen the class
+  for its own later change nor leave out a test it taught to read docs.
+  `mergeCheck` takes the whole change's scope for a PR head that does not
+  contain its polled base.
 - **The coverage map.** A full `callboard check` of a commit whose code has
   no map records one: `test/coverage-preload.ts` in every process of the
   end-to-end tier writes the functions that ran (V8's binary function

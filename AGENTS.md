@@ -455,6 +455,16 @@ needs none of them. `submit`, the review request, and `callboard status`'s
 `Check` line say what the scope is, why, and whether a recorded run covers
 it.
 
+A commit that adds only docs to one whose full check passed needs only the
+quick check of a docs-only change, whatever the rest of the branch
+touches: a closed journal entry queues no second full run. The run it
+builds on is the nearest earlier full run on the branch, whole and on a
+clean tree. One that failed there is not built on, nor is one before the
+branch took in a newer base. `submit`, the review request, and the `Check`
+line name that run. The `Check` line builds on it only while the PR's head
+contains its base, as last polled; otherwise the whole change's scope
+stands. CI runs everything either way.
+
 - An author round needs `npm run check:quick` to pass; with no files named
   it runs the files the scope gives. The round quotes the summary, which
   says which files ran and why. When the scope needs the full check, the
