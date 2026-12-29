@@ -11,10 +11,10 @@ import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, q, run } from '../src/store.ts';
 import { reconcileLaunches, tick, type Ctx } from '../src/engine.ts';
-import { removeEndedScratch, homeTagOf } from '../src/gate.ts';
+import { removeEndedScratch, homeTagOf, waitOf } from '../src/gate.ts';
 import { writeSpool } from '../src/spool.ts';
 import { attention } from '../src/view.ts';
-import { abandonLaunch, launchParticipant } from '../src/launch.ts';
+import { abandonLaunch, launchParticipant, startWaiting } from '../src/launch.ts';
 import { attachOf } from '../src/board.ts';
 import { runInProcess } from './inprocess.ts';
 import { TmuxTimeout, type TmuxAdapter } from '../src/adapters/tmux.ts';
@@ -245,6 +245,35 @@ test('a launch tmux did not answer for stays requested, refuses a second, and is
   reconcileLaunches(w.c);
   assert.equal(l().status, 'started');
   assert.equal(p().adapter_tag, 'tag');
+});
+
+test('a launch that waited for tmux and is then blocked waits no more, so the next one gets its turn', (t) => {
+  const w = world(t);
+  const home = process.env['CALLBOARD_HOME']!;
+  const profile = join(home, 'fake-profile');
+  mkdirSync(profile);
+  run(w.db, "UPDATE clients SET fake_profile = ?, codex_profile = ? WHERE name = 'acme'", profile, profile);
+  // Three failed roles: the first's plan names a profile that is not bound; the second's harness cannot turn its task's plugin off; the third can start.
+  for (const [id, harness, prof] of [['demo.2', 'codex', '/not/bound'], ['demo.3', 'codex', profile], ['demo.4', 'fake', profile]] as const) {
+    const repo = join(home, id);
+    execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+    execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
+    execFileSync('git', ['branch', 'feat/w'], { cwd: repo });
+    run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES (?, 'demo', ?, 'feat/w', ?)", id, repo, AT);
+    run(w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES (?, ?, 'worker', ?, ?, 'worker', ?, 'failed')", `${id}.worker`, id, harness, join(repo, '.callboard-worktrees', 'w'), prof);
+  }
+  run(w.db, `UPDATE tasks SET plugins_off = '["extra@market"]' WHERE id = 'demo.3'`);
+  const waiting = () => ['demo.2', 'demo.3', 'demo.4'].filter((id) => waitOf(w.db, `${id}.worker`));
+  w.silent.all = true;
+  for (const id of ['demo.2', 'demo.3', 'demo.4']) assert.match(launchParticipant(w.db, w.c.adapter, q.participant(w.db, `${id}.worker`)!, { force: true }).outcome, /^waiting: /);
+  assert.deepEqual(waiting(), ['demo.2', 'demo.3', 'demo.4']);
+  w.silent.all = false;
+  startWaiting(w.c);
+  assert.deepEqual(waiting(), ['demo.3', 'demo.4'], 'blocked once, and said so');
+  startWaiting(w.c);
+  startWaiting(w.c);
+  assert.deepEqual(waiting(), []);
+  assert.equal(q.latestLaunch(w.db, 'demo.4.worker')?.status, 'started');
 });
 
 test('while tmux does not answer, the attach line says so and does not call the session gone', (t) => {

@@ -669,13 +669,22 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   }
   const last = q.latestLaunch(db, p.id);
   const lost = last?.status === 'confirmed' && p.status === 'offline';
-  if (last && !lost && LIVE.includes(last.status)) {
-    return { participant: p.id, launch: last.id, outcome: `refused: launch L${last.id} is ${last.status}; resolve it first` };
-  }
+  /** A launch that does not go on, and would not on a later pass either: a wait left behind would be tried first on each pass, ahead of the rest. */
+  const stop = (outcome: string, launch: number | null = null): StartResult => {
+    dropWait(db, p.id);
+    return { participant: p.id, launch, outcome };
+  };
+  if (last && !lost && LIVE.includes(last.status)) return stop(`refused: launch L${last.id} is ${last.status}; resolve it first`, last.id);
   // Before anything changes, and with --force too: while tmux cannot be asked, the role's last session may still run in
   // the worktree, and a launch would start a new tmux server beside its own. A later pass starts it.
   try {
     adapter.sessions();
+    // What is recorded of that session may be older than tmux's answer: offline or failed, and still at work.
+    const was = last?.adapter_ref ? adapter.status(last.adapter_ref) : null;
+    if (last && was?.alive && was.launchId === last.id) {
+      const then = lost ? "Callboard records that on the watcher's next pass" : `to end it, so that another can start: callboard launch abandon L${last.id}`;
+      return stop(`refused: L${last.id}'s session ${last.adapter_ref} still runs; ${then}`, last.id);
+    }
   } catch (e) {
     if (!(e instanceof TmuxTimeout)) throw e;
     const before = waitOf(db, p.id);
@@ -695,14 +704,14 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const chk = checkProfile(db, p);
   if (!chk.ok) {
     logEvent(db, 'launch-blocked', `${p.role}: ${chk.problem}`, { task: p.task_id, participant: p.id });
-    return { participant: p.id, launch: null, outcome: `blocked: ${chk.problem}` };
+    return stop(`blocked: ${chk.problem}`);
   }
   const task = q.task(db, p.task_id)!;
   // Refused before the worktree is made; checked again, on the switches the launch takes, as it is recorded.
   const unswitchable = switchRefusal(p, parseSwitches(task), 'not asked yet');
   if (unswitchable) {
     logEvent(db, 'launch-blocked', `${p.role}: ${unswitchable}`, { task: p.task_id, participant: p.id });
-    return { participant: p.id, launch: null, outcome: `blocked: ${unswitchable}` };
+    return stop(`blocked: ${unswitchable}`);
   }
   const pending = waitOf(db, p.id);
   const by: Requester = o.by ?? (pending && requesterOf(pending)) ?? { by: 'developer' };

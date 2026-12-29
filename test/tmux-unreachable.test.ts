@@ -199,3 +199,23 @@ test('nothing starts while tmux cannot be reached, and what was asked for does n
   assert.equal(q.latestLaunch(db, p.id)!.id, 1, 'no second agent');
   assert.equal(waitOf(db, p.id), undefined);
 });
+
+test('a retry right after tmux answers again, before any pass, starts no second agent beside the session that ran on', async (t) => {
+  if (noSockets(t)) return;
+  const s = server(t);
+  // Left offline, or failed, by an earlier version while its session ran on.
+  const { db } = author(t, s, 'confirmed', 'offline');
+  const p = () => q.participant(db, 'demo.1.author')!;
+  s.lose();
+  assert.match(launchParticipant(db, s.a, p(), { force: true }).outcome, /^waiting: /);
+  s.find();
+  for (const [launch, status] of [['confirmed', 'offline'], ['failed', 'failed']] as const) {
+    run(db, 'UPDATE launches SET status = ? WHERE id = 1', launch);
+    run(db, 'UPDATE participants SET status = ?', status);
+    assert.match(launchParticipant(db, s.a, p(), { force: true }).outcome, /^refused: .*session cbunit-1-author-L1 still runs/);
+    assert.equal(q.latestLaunch(db, p().id)!.id, 1);
+    assert.equal(q.latestLaunch(db, p().id)!.status, launch, 'the launch stays as it was recorded');
+    assert.equal(waitOf(db, p().id), undefined, 'and nothing waits to start');
+  }
+  assert.deepEqual([...s.a.sessions().keys()], [REF]);
+});

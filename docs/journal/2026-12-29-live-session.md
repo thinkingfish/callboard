@@ -75,7 +75,7 @@ as an earlier server.
 |---|---|
 | `refreshParticipants` (`src/engine.ts`) | Stops; no participant goes offline. |
 | `reconcileLaunches`, `failUnstarted` (`src/engine.ts`) | Stop; no launch fails. |
-| `launchParticipant` (`src/launch.ts`): start, retry, derive, schedules, advisor, writer | Asks tmux before anything changes, with `--force` too. The launch waits, and starts once tmux answers, unless its session is found running. |
+| `launchParticipant` (`src/launch.ts`): start, retry, derive, schedules, advisor, writer | Asks tmux before anything changes, with `--force` too. The launch waits, and starts once tmux answers. Then it looks at the role's last session itself, since a retry can come before any pass: one still alive is refused, and nothing is superseded. |
 | `resumeTask` (`src/park.ts`) | Refused before the task changes. |
 | `abandonLaunch` (`src/launch.ts`) | Refused; the launch stays. |
 | `kill` in close, park, advisor, and writer | Throws. It ignored the failure before, so a close recorded a session as ended that ran on. |
@@ -90,6 +90,17 @@ as an earlier server.
 a cut hint or a cut working line, or when the window has fewer than 40 columns.
 The width is needed because of the 22-column capture. The watcher then records
 the state as unknown where hooks said idle, and typing waits with that reason.
+
+### Found in review
+
+Round 1 reproduced two faults of the first version:
+
+- A `retry` after tmux answered again, before a pass had looked, superseded the
+  live session's launch and started a second agent. The start only asked
+  whether tmux answered, not what it said of the role's session.
+- A role that waited for tmux and was then blocked (no profile, or a plugin its
+  harness cannot turn off) kept its wait. Each pass tried it first and stopped,
+  so no later wait got a turn. A refusal now drops the wait.
 
 ## Rejected
 
