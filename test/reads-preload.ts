@@ -135,22 +135,30 @@ if (DIR && ROOT && FILE) {
     const argv = (args ?? []).filter((x): x is string => typeof x === 'string');
     const scripts = args ? argv.filter((_, k) => /^-\w*c$/.test(argv[k - 1] ?? '')).flatMap(script) : script(cmd);
     const words = [cmd, ...argv.flatMap((w) => (/^--[\w-]+=/.test(w) ? [w.slice(w.indexOf('=') + 1)] : [w])), ...scripts];
-    for (const w of words) {
+    // git itself, or in a script.
+    const git = words.findIndex((w, k) => (k === 0 || k >= words.length - scripts.length) && /(?:^|\/)git$/.test(w));
+    let at = resolve(cwd);
+    let i = git + 1;
+    for (; git >= 0 && i < words.length && words[i]!.startsWith('-') && words[i] !== '--version'; i++) {
+      if (words[i] === '-C') at = resolve(at, words[++i] ?? '.');
+      else if (words[i] === '-c') i++;
+    }
+    const sub = git < 0 ? null : words[i] ?? '';
+    // Node, and Callboard, record what they read themselves; their arguments, and those of a git that only names files, are words.
+    const own = cmd === process.execPath || cmd === 'node' || resolve(cwd, cmd) === join(ROOT, 'bin', 'callboard') || (git === 0 && GIT_NAMES.has(sub!));
+    for (const w of own ? [cmd] : words) {
       if (!w || w.startsWith('-')) continue;
       const abs = resolve(cwd, w);
       if (abs === ROOT || !abs.startsWith(top)) continue;
       if (statSync(abs, { throwIfNoEntry: false })) isRead(abs, isDir(abs.slice(top.length)));
     }
-    // git itself, or in a script.
-    const git = words.findIndex((w, k) => (k === 0 || k >= words.length - scripts.length) && /(?:^|\/)git$/.test(w));
-    if (git < 0) return;
-    let at = resolve(cwd);
-    let i = git + 1;
-    for (; i < words.length && words[i]!.startsWith('-') && words[i] !== '--version'; i++) {
-      if (words[i] === '-C') at = resolve(at, words[++i] ?? '.');
-      else if (words[i] === '-c') i++;
+    // With no command, git is only a word of a script (command -v git).
+    if (!sub) return;
+    // A clone reads the repository it is given, wherever it runs.
+    if (sub === 'clone') {
+      if (words.some((w) => w.includes('/') || w === '.' ? resolve(at, w.replace(/^file:\/\//, '')).replace(/\/\.git$/, '') === ROOT : false)) note('git clone');
+      return;
     }
-    const sub = words[i] ?? '';
     // A repository inside the project's directory but not its own (a test's) has a .git of its own on the way up.
     if ((at === ROOT || at.startsWith(top)) && !GIT_NAMES.has(sub)) {
       for (let d = at; d !== ROOT; d = resolve(d, '..')) if (statSync(join(d, '.git'), { throwIfNoEntry: false })) return;
@@ -160,14 +168,17 @@ if (DIR && ROOT && FILE) {
   const started = (a: unknown[], shell: boolean) => recording(() => {
     const at = a.findIndex((x, i) => i > 0 && x && typeof x === 'object' && !Array.isArray(x));
     const opts = (at < 0 ? undefined : a[at]) as { cwd?: unknown; env?: NodeJS.ProcessEnv } | undefined;
-    // A process given an environment of its own still records: a copy of its options, with these variables back.
-    if (opts?.env && !traced(opts.env)) a[at] = { ...opts, env: tracedEnv(opts.env) };
+    // A process given an environment of its own still records: a copy of its options, with these variables back. A Node
+    // told to strip no types could not load this file.
+    const plain = Array.isArray(a[1]) && a[1].some((x) => /^--no-(?:experimental-)?strip-types$/.test(String(x)));
+    if (opts?.env && !plain && !traced(opts.env)) a[at] = { ...opts, env: tracedEnv(opts.env) };
     command(a[0], Array.isArray(a[1]) ? a[1] : shell ? null : [], opts);
   });
   for (const n of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) wrap(cp, n, (a) => started(a, n === 'exec' || n === 'execSync'));
   syncBuiltinESMExports();
 
-  if (process.argv[1]) path(process.argv[1]);
+  // With -e, the first argument is only a word.
+  if (process.argv[1] && statSync(process.argv[1], { throwIfNoEntry: false })) path(process.argv[1]);
   registerHooks({
     resolve(specifier, context, next) {
       const r = next(specifier, context);

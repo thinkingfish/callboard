@@ -14,8 +14,8 @@ import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { pipesDropOutput, STDIO_PRELOAD, withStdio } from '../src/stdio.ts';
 import { ROOT, tempDir } from './helpers.ts';
 
-/** The files that may take execFileSync, spawnSync, or execSync from node:child_process: the helper, the test helper that counts its calls, and this file, whose patterns name them. */
-const ALLOWED = new Set(['src/spawn.ts', 'test/thread-reads.ts', 'test/sandbox-io.test.ts']);
+/** The files that may take execFileSync, spawnSync, or execSync from node:child_process: the helper, the test helpers that count its calls and record what they are given, and this file, whose patterns name them. */
+const ALLOWED = new Set(['src/spawn.ts', 'test/thread-reads.ts', 'test/reads-preload.ts', 'test/sandbox-io.test.ts']);
 const MODULE = String.raw`['"](?:node:)?child_process['"]`;
 
 /**
