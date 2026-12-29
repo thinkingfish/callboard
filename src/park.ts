@@ -617,7 +617,7 @@ function known(c: Ctx, t: TaskRow, p: ParticipantRow): string[] {
   }
   for (const x of q.openQuestions(c.db, t.id).filter((x) => x.raised_by === p.id)) out.push(`Your question Q${x.id} still waits on the developer: "${x.text}". The answer comes as a prompt.`);
   const pr = q.pr(c.db, t.id);
-  if (pr) out.push(`The task's PR: ${prSummary(pr)} (${pr.url}).`);
+  if (pr) out.push(`The task's PR: ${prSummary(c.db, pr)} (${pr.url}).`);
   return out;
 }
 
@@ -641,7 +641,7 @@ export function markResumed(db: DB, p: ParticipantRow, launchId: number, r: { no
 export function waitsOn(c: Ctx, t: TaskRow): string {
   const out: string[] = [];
   const pr = q.pr(c.db, t.id);
-  if (pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED') out.push(prSummary(pr)!);
+  if (pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED') out.push(prSummary(c.db, pr)!);
   for (const x of q.openQuestions(c.db, t.id)) out.push(`your answer to Q${x.id}`);
   if (!out.length) {
     try {

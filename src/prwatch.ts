@@ -17,7 +17,7 @@ import { gh, githubHead } from './privacy.ts';
 import { all, one, run, type PrRow } from './store.ts';
 import { type ActionsJob, type CiJob, type EndedRun, isCiJob, readCheckedNotice, readEndedRun, runEndedIn, runToRead, withEndedRun } from './core/ci.ts';
 
-const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body';
+const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,title,body,isDraft';
 /** Polls while mergeable is UNKNOWN: GitHub computes it shortly after the base moves. */
 const UNKNOWN_RETRY_S = 15;
 /** A closed PR may be reopened, but rarely is. */
@@ -71,8 +71,11 @@ export interface Polled {
   reviewDecision: string | null;
   /** The latest review or comment by a human other than the developer's own gh account. */
   humanAt: string | null;
-  /** The PR's body as GitHub has it: compared with the body the developer approved. */
+  /** The PR's title and body as GitHub has them: compared with what the developer approved. */
+  title: string | null;
   body: string | null;
+  /** Whether the PR is a draft. */
+  draft: boolean;
   /** The head's checks that are GitHub Actions jobs: what CI ran on it (ciOf). */
   jobs: ActionsJob[];
 }
@@ -217,7 +220,9 @@ export function readPoll(json: string, viewer: string | null): Polled {
     unsettled,
     reviewDecision: (r['reviewDecision'] as string | null) || null,
     humanAt,
+    title: typeof r['title'] === 'string' ? r['title'] : null,
     body: typeof r['body'] === 'string' ? r['body'] : null,
+    draft: r['isDraft'] === true,
     jobs,
   };
 }
@@ -432,10 +437,10 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
   const reviewAt = [row.review_at, polled.humanAt, requestedAt].filter((x): x is string => !!x).sort().pop() ?? null;
   run(c.db,
     `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, base_oid = ?, head_repo = ?, head_ref = ?, base_ref = ?, mergeable = ?, checks = ?, failing_json = ?, unsettled_json = ?,
-       review_decision = ?, review_at = ?, fingerprint = ?, polled_at = poll_started_at, poll_started_at = NULL, due_at = ?, failures = 0, error = NULL, error_at = NULL, body = ?, ci_json = ?, linear_history = ?
+       review_decision = ?, review_at = ?, fingerprint = ?, polled_at = poll_started_at, poll_started_at = NULL, due_at = ?, failures = 0, error = NULL, error_at = NULL, title = ?, body = ?, draft = ?, ci_json = ?, linear_history = ?
      WHERE task_id = ?`,
     polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.base, polled.headRepo, polled.headRef, polled.baseRef, polled.mergeable, polled.checks, JSON.stringify(polled.failing), JSON.stringify(polled.unsettled),
-    polled.reviewDecision, reviewAt, fingerprint, due, polled.body, JSON.stringify(ci), linear, row.task_id);
+    polled.reviewDecision, reviewAt, fingerprint, due, polled.title, polled.body, polled.draft ? 1 : 0, JSON.stringify(ci), linear, row.task_id);
   if (polled.state !== row.state) {
     const what = polled.state === 'MERGED' ? `merged as ${polled.mergeCommit?.slice(0, 10) ?? 'an unknown commit'}` : polled.state === 'CLOSED' ? 'closed without merging' : polled.state.toLowerCase();
     logEvent(c.db, 'pr-state', `PR #${row.number} ${what}`, { task: row.task_id });
@@ -453,13 +458,30 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
   }
 }
 
+/** Whether the PR is one Callboard opened as a draft, or may have, whose title and body the developer has not approved: neither is on it yet. */
+export function unapproved(db: DB, pr: Pick<PrRow, 'repo' | 'number'>): boolean {
+  return one(db, 'SELECT 1 FROM draft_prs WHERE repo = ? AND number = ? AND approved_at IS NULL', pr.repo.toLowerCase(), pr.number) !== undefined;
+}
+
+/** The command that marks a draft PR ready: Callboard's own once it carries a body the developer approved, else gh's. */
+export function readyCommand(pr: PrRow): string {
+  return pr.body_question === null ? `gh pr ready ${pr.url}` : `callboard pr ready ${pr.task_id}`;
+}
+
+/** Why nobody should merge the open PR yet, or null: its text is not approved, or it is a draft. */
+export function prHold(db: DB, pr: PrRow): string | null {
+  if (unapproved(db, pr)) return `you have not approved the title and body of PR #${pr.number}${pr.draft ? ', a draft' : ''}`;
+  return pr.draft ? `PR #${pr.number} is a draft (to mark it ready: ${readyCommand(pr)})` : null;
+}
+
 /** The PR on one line, for status and the console: "PR #98 open · checks failing · changes requested". */
-export function prSummary(p: PrRow | undefined): string | null {
+export function prSummary(db: DB, p: PrRow | undefined): string | null {
   if (!p) return null;
   const head = `PR #${p.number}`;
   if (p.state === 'MERGED') return `${head} merged${p.merge_commit ? ` as ${p.merge_commit.slice(0, 10)}` : ''}`;
   if (p.state === 'CLOSED') return `${head} closed without merging`;
-  const parts = [p.state ? `${head} open` : `${head} (not polled yet)`];
+  const parts = [p.draft ? `${head} draft` : p.state ? `${head} open` : `${head} (not polled yet)`];
+  if (unapproved(db, p)) parts.push('title and body not approved yet');
   if (p.checks === 'failing') parts.push('checks failing');
   else if (p.checks === 'pending') parts.push('checks running');
   else if (p.checks === 'passing') parts.push('checks passing');

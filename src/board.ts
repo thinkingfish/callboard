@@ -646,7 +646,7 @@ function taskState(p: Prediction | null, error: boolean, items: AttentionView[],
 
 function prOf(c: Ctx, taskId: string): TaskView['pr'] {
   const pr = q.pr(c.db, taskId);
-  return pr ? { summary: prSummary(pr)!, url: pr.url } : null;
+  return pr ? { summary: prSummary(c.db, pr)!, url: pr.url } : null;
 }
 
 function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[] = []): TaskView {

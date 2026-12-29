@@ -290,6 +290,33 @@ test('auto-merge: Callboard merges a run\'s PR once the run reports done and its
   assert.doesNotMatch(after, /gh pr merge/);
 });
 
+test('auto-merge leaves a draft PR alone, saying so, and merges it once it is marked ready', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const brief = workspace(e);
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('schedule', 'add', 'auto', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'auto')[0]!.task_id!;
+  const head = e.git('rev-parse', 'main');
+  gh.pr(11, { head, checks: 'passing', headRef: task(e, id).branch });
+  gh.set(11, { isDraft: true });
+  e.cb('pr', '--task', id, '--url', 'https://github.com/acme/demo/pull/11', '--as', 'fake-worker');
+  const report = join(e.dir, 'report.md');
+  writeFileSync(report, 'Ran the routine; PR open.\n');
+  e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
+  e.cb('tick');
+  e.cb('tick');
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
+  assert.deepEqual(merges(), []);
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][^\\n]*\\n {3}Callboard does not merge ${id.replace('.', '\\.')}'s work by itself \\(schedule auto, auto-merge\\): PR #11 is a draft \\(to mark it ready: gh pr ready https://github\\.com/acme/demo/pull/11\\)\\.`));
+  gh.set(11, { isDraft: false });
+  e.cb('tick');
+  e.cb('tick');
+  assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/11 --squash --match-head-commit ${head}`]);
+});
+
 test('auto-merge merges only the run\'s own PR, with every check succeeded: another branch, another base, or a cancelled check holds it; a head with no checks waits first; a removed schedule\'s held merge stays in attention', (t) => {
   const e = setup(t);
   const gh = fakeGh(e);

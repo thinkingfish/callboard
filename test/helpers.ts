@@ -1279,6 +1279,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
       writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
         ...(s.body !== undefined ? { body: s.body } : had.body !== undefined ? { body: had.body } : {}),
         ...(had.title !== undefined ? { title: had.title } : {}),
+        ...(had['isDraft'] !== undefined ? { isDraft: had['isDraft'] } : {}),
         state: s.state ?? 'OPEN',
         mergedAt: s.state === 'MERGED' ? '2026-11-29T12:00:00Z' : null,
         mergeCommit: s.mergeCommit ? { oid: s.mergeCommit } : null,

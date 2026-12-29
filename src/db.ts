@@ -400,23 +400,39 @@ CREATE TABLE IF NOT EXISTS github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
   task_id    TEXT,
-  step       TEXT,               -- a write: push | open | body | comment | merge; NULL: a read
+  step       TEXT,               -- a write: push | draft | open | body | ready | comment | merge; NULL: a read
   what       TEXT NOT NULL,      -- in words, for whoever asks what a pass waits on
   ctx_json   TEXT,               -- a write: what it was for
   started_at TEXT NOT NULL
 );
 
--- What Callboard itself published for a task once the developer approved its
--- PR body: each push of a converged commit, the PR it opened, and each body
--- it set, one row per attempt. A failed attempt is not tried again until the
+-- Each PR Callboard opened as a draft before the developer approved its title
+-- and body, by repository and number: callboard pr replaces a task's row in
+-- prs, and this stays. approved_at alone ends the wait for an approval, and is
+-- set only on evidence that the approved text is on the PR.
+CREATE TABLE IF NOT EXISTS draft_prs (
+  repo          TEXT NOT NULL,     -- owner/name on GitHub
+  number        INTEGER NOT NULL,
+  task_id       TEXT NOT NULL REFERENCES tasks(id),
+  url           TEXT NOT NULL,
+  own           INTEGER NOT NULL,  -- 1: Callboard opened it; 0: it may have, or someone else did
+  body_question INTEGER,           -- the approval whose first edit someone else's text overtook
+  opened_at     TEXT NOT NULL,
+  approved_at   TEXT,
+  PRIMARY KEY (repo, number)
+);
+
+-- What Callboard itself published for a task: each push of a converged
+-- commit, the PR it opened, each body it set, and each PR it marked ready,
+-- one row per attempt. A failed attempt is not tried again until the
 -- developer asks (callboard pr retry), and attention shows it with the
 -- command to run by hand.
 CREATE TABLE IF NOT EXISTS publishes (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id     TEXT NOT NULL REFERENCES tasks(id),
-  step        TEXT NOT NULL,       -- push | open | body
+  step        TEXT NOT NULL,       -- push | draft | open | body | ready
   commit_sha  TEXT,                -- push: the converged commit pushed
-  question_id INTEGER,             -- open, body: the approved PR-body question
+  question_id INTEGER,             -- open, body, ready: the approved PR-body question
   status      TEXT NOT NULL,       -- done | failed
   error       TEXT,
   command     TEXT,                -- failed: what the developer can run by hand
@@ -1482,6 +1498,15 @@ function setUp(db: DB): void {
   addColumn(db, 'prs', 'poll_started_at', 'TEXT');
   // What a failed open or edit read on GitHub before it wrote: a retry compares with it.
   addColumn(db, 'publishes', 'before_json', 'TEXT');
+  // Whether the PR is a draft on GitHub, and its title there, as last polled.
+  addColumn(db, 'prs', 'draft', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'prs', 'title', 'TEXT');
+  // Whether pr.draft-at-convergence was on for the task when Callboard first saw the round; NULL, as for every earlier round, is no.
+  addColumn(db, 'rounds', 'draft_ok', 'INTEGER');
+  // Whether the approval asked for the PR to be ready (1) or a draft (0), or left it as it is (NULL), and when that was asked.
+  addColumn(db, 'questions', 'pr_ready', 'INTEGER');
+  addColumn(db, 'questions', 'pr_ready_at', 'TEXT');
+  addColumn(db, 'advisor_checks', 'pr_ready', 'INTEGER');
   // A delegate's status may hold its items until a time (note --until).
   addColumn(db, 'delegate_notes', 'good_until', 'TEXT');
   // Briefings read before reads were counted were read once.

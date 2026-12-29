@@ -26,7 +26,7 @@ import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBack
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
-import { ciJobs, parsePrUrl, prSummary } from './prwatch.ts';
+import { ciJobs, parsePrUrl, prHold, prSummary, readyCommand, unapproved } from './prwatch.ts';
 import { bodyDrift, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
@@ -242,13 +242,14 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
       const pr = q.pr(c.db, t.id);
-      if (pr) out.push(`    PR      ${prSummary(pr)} (${pr.url})`);
+      if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})`);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
       const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr) } : null;
       const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open);
       // Its reads may be older than the poll interval while GitHub is slow.
       const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
-      if (checked) out.push(`    Check   ${checked}${later}`);
+      const hold = open && prHold(c.db, pr!);
+      if (checked || hold) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}`].filter(Boolean).join(' ')}`);
       const parked = parkLine(c, t, clock);
       if (parked) {
         out.push(`    Parked  ${parked}`);
@@ -603,13 +604,16 @@ function answeredSince(db: DB, taskId: string, since: string): { waitEnded?: str
  * its PR is open at the converged commit, nothing conflicts, no check
  * fails, and no review came since the developer last looked. Undefined
  * otherwise: a push still to come, a failure, or a review is the
- * delegate's to follow up.
+ * delegate's to follow up. So is a PR whose title and body are not
+ * approved: the approval is what it waits on (developerWait).
  */
 export function mergeWait(db: DB, taskId: string, commit: string): string | undefined {
   const pr = q.pr(db, taskId);
   if (!pr || pr.state !== 'OPEN' || pr.head_oid !== commit) return undefined;
   if (pr.mergeable === 'CONFLICTING' || pr.checks === 'failing' || pr.error) return undefined;
   if (pr.review_at && pr.review_at > (pr.seen_at ?? '')) return undefined;
+  if (unapproved(db, pr)) return undefined;
+  if (pr.draft) return `PR #${pr.number}, a draft, to be marked ready (${readyCommand(pr)}), then your merge of it`;
   return pr.checks === 'pending' ? `its checks, then your merge of PR #${pr.number}` : `your merge of PR #${pr.number}`;
 }
 
