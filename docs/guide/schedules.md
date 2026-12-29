@@ -23,6 +23,8 @@ for: ["operator"]
 
    **A run can merge without CI.** Callboard waits for successful work and passing checks, but if a fresh poll after ten minutes still finds no checks on that head, it can merge anyway.
 
+   Automatic merge policies never merge a draft PR, or a PR opened by [`pr.draft-at-convergence`](workspace.md) before you approve its title and body. Once you approve and Callboard marks the PR ready, the policy goes on. If you keep it a draft, the run waits for you.
+
 4. Create the schedule with your actual dates and base. This queues a solo task for manual start and close on Mondays at 09:00 UTC. `--from` gives the past date where coverage begins. For a nightly run replace `--every week --on mon --after 09:00` with `--every day --after 23:00`. Add `--start` to authorize automatic starts. For an unattended nightly report, add both `--start` and `--pr auto-merge`.
 
    ```sh

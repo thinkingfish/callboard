@@ -198,8 +198,10 @@ text. Change it here, not in a harness-specific copy.
   has not answered (`[tmux]`).
 - `src/publish.ts` is what Callboard publishes once the developer approves
   a PR body: each converged commit pushed (never forced), the PR opened, a
-  newly approved body set on it, failures and an edited body raised to the
-  developer. `src/prwatch.ts` polls task PRs with `gh`, and what CI's jobs
+  newly approved body set on it, the PR marked ready, failures and an edited
+  body raised to the developer; and, where `pr.draft-at-convergence` is on, a
+  draft with placeholder text opened at convergence, before any approval
+  (`draft_prs` keeps which PRs carry no approved text yet). `src/prwatch.ts` polls task PRs with `gh`, and what CI's jobs
   on the head say they checked, which `src/core/ci.ts` reads for the
   `Check` line; `.github/workflows/check.yml` is that CI, and
   `.github/setup-runner.sh` what its runner needs. `src/privacy.ts` checks
@@ -214,7 +216,8 @@ text. Change it here, not in a harness-specific copy.
   read not answered yet throws `GithubPending`, which a catch that falls back
   to a default must let through (`letPending`). A task has one write in
   flight at a time, settled by what its row says it was for.
-  `src/ghwrite.ts` is the child that opens a PR or edits one's text: it reads,
+  `src/ghwrite.ts` is the child that opens a PR, edits one's text, or marks
+  one ready: it reads,
   checks, and writes in one process. `src/core/ghwrites.ts` holds the rules
   for a write whose answer was lost.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
@@ -481,7 +484,9 @@ convention.
 - `callboard ask --task <task> --kind pr-body --title "<title>" --file <body> "<question>"`:
   the author asks the developer to approve a PR's title and body. On
   approval Callboard pushes the branch and opens the PR with them, and
-  pushes each later converged revision. Authors never push a pair task's
+  pushes each later converged revision. Where `pr.draft-at-convergence` is
+  on, a draft is open before the approval, which then sets its text and
+  marks it ready: add commits, and do not rewrite pushed ones. Authors never push a pair task's
   branch or open its PR.
 - `callboard derive --task <task> --repo <path> --branch <name> --note-file <file> [--input <path>]...`:
   hand work that has to continue in another repo or branch to a new task.

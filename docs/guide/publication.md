@@ -2,7 +2,7 @@
 id: "publication"
 kind: "troubleshooting"
 requires: ["attention"]
-teaches: ["pr seen", "pr retry", "pr keep", "pr restore", "docs helped", "digest helped", "log", "ack", "close", "answer", "release", "status", "probe", "briefing show", "advisor briefings", "advisor restart"]
+teaches: ["pr seen", "pr retry", "pr keep", "pr restore", "pr ready", "docs helped", "digest helped", "log", "ack", "close", "answer", "release", "status", "probe", "briefing show", "advisor briefings", "advisor restart"]
 for: ["operator"]
 ---
 
@@ -11,6 +11,7 @@ for: ["operator"]
 ## Steps
 
 1. **If a PR body awaits approval**, open its Q item under **PR bodies to approve** in the [console](attention.md). Focus starts on the briefing, which scrolls separately from the body. Without a briefing, the preview receives focus and the advisor pane gives the reason. A later briefing can appear on refresh. For a short briefing, see [advisor step 2](advisor.md) to find the validation evidence before approval.
+   **If a draft PR is open already**, your workspace or repository has `pr.draft-at-convergence` on. Callboard pushed the reviewed commits and opened a draft with a placeholder title and body so CI could run. The dialog names the PR and its checks. Approving sets your title and body, then marks the PR ready for review. Pick **Keep it a draft** (`--draft` in a terminal) to set the text only. Mark it ready later with `callboard pr ready harvest.1`. Don’t merge the PR before you approve its text; Callboard says so on the **Check** line. If you close the task instead, the draft stays open on GitHub and `callboard close` prints the command to close it.
 2. **If the briefing comment is missing from the PR**, delegates can check **On PR** in `callboard advisor briefings --workspace orchard`. If it says `not posted`, ask the developer. While the task is open, the developer can run `callboard briefing show harvest.1` to see the latest briefing’s status and reason. [Figure 1](#which-briefing-reaches-the-pr) traces the [approval rules](advisor.md) and posting checks. After close, use [Attention](attention.md) step 9 to check the posting record.
 
    Posting can start on the pass that opens the PR once its head includes the briefing’s commit. A PR merged before the next poll can still get its comment. The comment carries the whole briefing, validation addendum included; a briefing written in the old structure leaves out the advisor’s input for the PR body. Later rounds add no comment unless you approve a newer body that shows their briefing.
@@ -31,8 +32,8 @@ for: ["operator"]
    **If the check reports findings**, Callboard holds your approval, keeps your edited body and shows the findings in the dialog. Fix the body and choose **Approve** for another check, or choose **Approve anyway** to send it without another check. If the advisor couldn’t read the body, you can run `callboard advisor restart --workspace orchard`, then choose **Approve** again. Restarting ends every advisor session in the workspace, including the memory-maker.
 
    A comment you type during the check stays in the open dialog if approval goes through. Copy it before closing.
-4. **If [pr-body-edited] appears** under **PR bodies to approve**, use `callboard pr keep harvest.1` for the GitHub copy or `callboard pr restore harvest.1` for the approved copy.
-5. **If [publish] appears** under **Something looks wrong**, fix the named push or PR problem and run `callboard pr retry harvest.1`. After opening a PR, Callboard can push later reviewed commits under the existing approval even with an ordinary question open. Newer commits still need review.
+4. **If [pr-body-edited] appears** under **PR bodies to approve**, use `callboard pr keep harvest.1` for the GitHub copy or `callboard pr restore harvest.1` for the approved copy. If you had asked Callboard to mark the PR ready, it stays a draft until you choose.
+5. **If [publish] appears** under **Something looks wrong**, fix the named push or PR problem and run `callboard pr retry harvest.1`. If a draft could not be opened, approving the PR body opens the PR itself. After opening a PR, Callboard can push later reviewed commits under the existing approval even with an ordinary question open. Newer commits still need review.
 6. **If [pr-review] appears** under **Questions for you**, inspect the linked PR. Pass actionable feedback to the author and run `callboard pr seen harvest.1` once read. This also clears an older unread preview from a deployment bot after an upgrade. New bot comments alone stay quiet. New feedback from a person raises the item again.
 7. **If PR status looks stale**, read `callboard log harvest.1`. A poll that reads the PR but fails to identify comment authors leaves feedback and the displayed base at their last successful values.
 8. **If the PR conflicts**, check its current target. For a PR retargeted to release, Callboard normally asks the author to merge release into the task branch, resolve and resubmit. Inspect the resolution on the task branch with `git show --remerge-diff HEAD`.
