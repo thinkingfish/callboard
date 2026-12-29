@@ -5,8 +5,9 @@
 import { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import type { FakeMachine } from './admission.ts';
 import { meminfo, pressureFile, ROOT, tempDir } from './base.ts';
 
@@ -194,6 +195,15 @@ export async function quick(t: TestContext, dir: string, files: string[], env: N
   // With RUNNER_OVERLAP_MS, the files that saw another of the run's files running (test/fixtures/quick/test/ran.ts).
   const order = existsSync(join(probe, 'order')) ? readFileSync(join(probe, 'order'), 'utf8').split('\n').filter(Boolean) : [];
   return { code, out, ran: marked('ran-'), overlap: marked('overlap-'), order, pid: child.pid! };
+}
+
+/** Makes dir a copy of the fixture project (test/fixtures/quick), for a test that changes it. */
+export function copyProject(dir: string): string {
+  cpSync(join(ROOT, 'test', 'fixtures', 'quick'), dir, { recursive: true });
+  // tsc finds @types/node here.
+  symlinkSync(dirname(dirname(dirname(createRequire(import.meta.url).resolve('@types/node/package.json')))), join(dir, 'node_modules'));
+  writeFileSync(join(dir, 'package.json'), '{"type": "module", "private": true}\n');
+  return dir;
 }
 
 /** The summary a quick check ends with, from its first line to the end. */

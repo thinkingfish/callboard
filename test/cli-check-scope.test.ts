@@ -9,11 +9,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from '../src/spawn.ts';
-import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { basicInitiative, ROOT, setup, tempDir } from './helpers.ts';
-import { inherited, quick, summary, testDir } from './runner-helpers.ts';
+import { copyProject, inherited, quick, summary, testDir } from './runner-helpers.ts';
 import { noSockets } from './sockets.ts';
 import { commonGitDir, readChecks, readCoverageMap } from '../src/check.ts';
 import { describeRun, needCommand } from '../src/core/check.ts';
@@ -43,14 +42,11 @@ function commit(cwd: string, files: Record<string, string>, msg: string): void {
 
 /** The quick-check fixture project as a repository of its own, with the declaration on main and a branch to change. */
 function project(t: Parameters<typeof tempDir>[0], decl: typeof DECL = DECL): string {
-  const dir = tempDir(t);
-  cpSync(join(ROOT, 'test', 'fixtures', 'quick'), dir, { recursive: true });
-  // tsc finds @types/node here; git ignores it, so the working tree's scope does not see it.
-  symlinkSync(dirname(dirname(dirname(createRequire(import.meta.url).resolve('@types/node/package.json')))), join(dir, 'node_modules'));
+  const dir = copyProject(tempDir(t));
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 't@example.invalid');
   git(dir, 'config', 'user.name', 'T');
-  commit(dir, { '.gitignore': 'node_modules\n', 'package.json': '{"type": "module", "private": true}\n', 'check-scope.json': JSON.stringify(decl) }, 'init');
+  commit(dir, { '.gitignore': 'node_modules\n', 'check-scope.json': JSON.stringify(decl) }, 'init');
   git(dir, 'checkout', '-qb', 'feat');
   return dir;
 }

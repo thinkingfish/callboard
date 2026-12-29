@@ -71,6 +71,9 @@
 // - No test reads a file of the project that check-scope.json says it does not
 //   (test/reads.ts): the quick check leaves tests out by what it says, so the
 //   run fails until it is true.
+// - A unit or CLI file that uses more CPU time than its limit
+//   (test/cpu-limits.json, test/cpu-limit.ts) fails the run, which names it;
+//   in CI it is only named.
 // - No test reaches the network (test/offline.ts).
 // - Where sockets are refused, as in an agent's sandbox, the run leaves out
 //   the tests marked as needing one and the end-to-end files, names them,
@@ -103,6 +106,7 @@ import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.t
 import { admit, announce, E2E_RUNS, holdRoot, openFiles, quickWhy, sweepOrphans, runCost, runSession } from './admission.ts';
 import { commonGitDir } from '../src/check.ts';
 import { writeCoverageMap } from './coverage.ts';
+import { asCpuLimits, CPU_LIMITS_FILE, type CpuLimits, cpuTimes, pastLimit, pastLimitLine } from './cpu-limit.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
 import { budgetFor, commandLine, FILE_BUDGET_MS, fileRunBy, fileWatch, type Over, type Proc, processes, quarterNotices, runs, under } from './file-budget.ts';
 import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
@@ -684,6 +688,10 @@ if (stopping) await halt();
 const testsLeft = leftOut();
 // What the phase teaches of its files' times, for the next run's order: each file that passed whole and left nothing holding its output, less what the gate held it.
 if (kept && first.times) recordTimes(kept.dir, kept.project, PROJECT, ownTimes(first.times.filter((x) => !leftHolding.some((l) => l.file === relative(PROJECT, x.file)) && !testsLeft.some((l) => l.file === relative(PROJECT, x.file))), gate?.held() ?? new Map(), (f) => relative(PROJECT, f)));
+/** The CPU time each unit and CLI file used, and those past their limits. */
+const cpuUsed = cpuTimes(outputsDir, (f) => relative(PROJECT, f));
+const limits = cpuLimits();
+const slow = limits ? pastLimit(cpuUsed, limits) : [];
 const last = await files(e2eFiles, E2E, coverageEnv);
 const e2e = last.tier('e2e', e2eFiles);
 /** The coverage map written for callboard check: how many files it maps, and which test files' coverage is incomplete. */
@@ -705,7 +713,7 @@ const reported = (!partial || reportPartial()) && reportSpared();
 /** What tests read that the declaration does not say they do, a line each. */
 const undeclared = readsDir && decl ? undeclaredReads(readsOf(readsDir), decl) : [];
 for (const l of undeclared) process.stderr.write(`${l}\n`);
-const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code || (ranNothing || !reported || undeclared.length ? 1 : 0);
+const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code || (ranNothing || !reported || undeclared.length || (slow.length && !inCi) ? 1 : 0);
 const took = seconds(Date.now() - started);
 const held = gate ? gateLine(gate.stats()) : null;
 // A quick check says the same in its summary, at the end.
@@ -814,6 +822,12 @@ function declaration(): ScopeDecl | null {
   return 'error' in d || !(d.apart?.length || d.classes.some((c) => c.tests)) ? null : d;
 }
 
+/** The project's limits on its files' CPU time, or null when it sets none. */
+function cpuLimits(): CpuLimits | null {
+  const at = join(PROJECT, CPU_LIMITS_FILE);
+  return existsSync(at) ? asCpuLimits(readFileSync(at, 'utf8')) : null;
+}
+
 /** The unit and CLI files the change's scope left out, by name, and why: most of them as all but those that ran. */
 function sparedLines(): string[] {
   const total = suite.filter((f) => !isE2e(f)).length;
@@ -841,7 +855,8 @@ function suiteHead(): string {
 function endedLines(): string[] {
   const left = leftHolding.map((l) => `  ended, left holding the output of a file that had ended: ${l.file} (${l.commands.join('; ')})`);
   const reads = undeclared.length ? [`  failed, as ${undeclared.length === 1 ? 'a test reads' : 'tests read'} what ${SCOPE_FILE} does not say:`, ...undeclared.map((l) => `    ${l}`)] : [];
-  return [...reads, ...left, ...(overran.length ? [`  ended past ${overran.length === 1 ? 'its budget' : 'their budgets'}: ${overran.join(', ')}`] : [])];
+  const cpu = slow.length ? [`  ${inCi ? '' : 'failed, '}past the limit on a file's CPU time (${CPU_LIMITS_FILE})${inCi ? ', which a slower machine is not held to' : ''}:`, ...slow.map((x) => `    ${pastLimitLine(x)}`)] : [];
+  return [...reads, ...cpu, ...left, ...(overran.length ? [`  ended past ${overran.length === 1 ? 'its budget' : 'their budgets'}: ${overran.join(', ')}`] : [])];
 }
 
 /** Each tier the run ran: how many files, how many at once, how it ended, and how long it took. */
