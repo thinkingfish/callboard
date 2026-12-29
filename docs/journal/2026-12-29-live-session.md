@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
+prs: [196]
+beta_skills: [pr-guide]
 ---
 
 # Never take a live session for a stopped or idle one
@@ -112,7 +114,17 @@ Round 1 reproduced two faults of the first version:
 
 ## Outcome
 
-Open: in review.
+Shipped in [PR #196](https://github.com/thinkingfish/callboard/pull/196), which
+merges the branch `live-session`. All five criteria hold.
+
+- On main's code the end-to-end test of criteria 2 to 4 failed: the working
+  session was marked `offline`. It passes with the change.
+- `callboard check` passed on `78c6eb5` with a clean tree: 1,491 unit and CLI
+  tests and 176 end-to-end tests. The review converged on that commit in round
+  3, after the two findings above.
+- Not checked: agy in a narrow window, and any tmux but 3.6. The narrow-window
+  tests read captured screens; the changed check was not run against a live
+  harness.
 
 ## Deferred or Reopen Items
 
@@ -121,8 +133,19 @@ Open: in review.
   for ended. Proposed as an idea.
 - Recheck the narrow captures when a harness updates.
 
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — opening with the trigger and its consequence, a second
+  agent in one worktree, carried the reason without a tour of the adapter. The
+  developer approved the body as written.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` — reproducing both ideas before a fix.
 - `superpowers:test-driven-development` — the failing tests first.
 - `engineering-journal` — this entry.
+- `superpowers:receiving-code-review` — checking both findings before the fix.
+- `review-exchange` — the answer to review round 1.
+- `pr-guide` (beta) — the description for PR #196.
