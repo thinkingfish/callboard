@@ -4389,9 +4389,12 @@ with no recorded time gets the minimum. The runner excludes time spent
 waiting at the CPU gate and counts at most two polling intervals
 for any gap between observations. The budget therefore sets no wall-clock
 deadline. At the limit, `endFile` sends SIGTERM to the processes tracked
-for that file, escalating to SIGKILL if needed. Other files run on
+for that file. It waits up to 15 seconds for the file's own process
+to exit. If it exits in time or has already exited, the runner gives
+the remaining processes up to 5 more seconds. If either wait times
+out, the runner sends SIGKILL to all remaining targets. Other files run on
 (`callboard@62651661e3:test/file-budget.ts:24`, `test/file-budget.ts:133`,
-`test/run.ts:290`, `test/run.ts:223`, `test/run.ts:198`,
+`test/run.ts:290`, `test/run.ts:226`, `test/run.ts:198`,
 `test/runner-budget.test.ts:25`, `test/runner-budget.test.ts:37`).
 
 The output watch can find a detached child that escaped the budget
@@ -4407,11 +4410,12 @@ exit, it gives them until the next poll to exit on their own
 
 The watch then checks open descriptors in `/proc` for either socket,
 regardless of parent or process group. Unrelated processes do not match.
-`endLeft` targets each holder
-and its descendants, even those holding neither socket. It sends
-SIGTERM, allows 5 seconds for them to exit, then sends SIGKILL to
-any still running. While it waits, it looks for new holders so it can
-also end a process that inherits the output as a holder exits.
+`endLeft` targets each holder and its descendants, even those holding
+neither socket. It sends SIGTERM once and allows 5 seconds for them
+to exit. During that wait it looks for new holders, such as a process
+that a holder starts as it exits. These new targets get no SIGTERM
+from this cleanup. When the grace period expires, `endLeft` sends
+SIGKILL to every original or new target still running.
 Once the streams close, the run can finish and release its queue place
 (`callboard@62651661e3:test/left-output.ts:33`, `test/run.ts:198`,
 `test/run.ts:234`, `test/run.ts:259`, `test/run.ts:275`,
@@ -4428,7 +4432,8 @@ has occurred yet, and the child is outside any other holder's process tree
 |---|---|---|
 | Holds stdout or stderr, detached or not | The output watch ends the holder and its descendants if the socket stays open until the check | None unless the budget watch also detects an overrun |
 | Previously tracked, still in the run's process group, holds neither stream | The budget watch ends it if the file reaches its limit before polling stops. Otherwise it runs on | Fails only on overrun |
-| Holds neither stream, has left the group and has no tracked ancestor | Neither watch ends it | None |
+| Still in the group, holds neither stream, lost its link to the file between polls before the budget watch ever saw it | Neither watch ends it. It runs on | None |
+| Holds neither stream, has left the group and has no tracked ancestor | Neither watch ends it. It runs on | None |
 
 While the file still runs, a detached child whose parent chain leads
 back to the file is still a descendant. At the budget limit the runner
