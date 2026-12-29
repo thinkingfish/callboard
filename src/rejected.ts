@@ -54,19 +54,30 @@ export function originOf(db: DB, d: Record<string, unknown>, lane: string | null
   return { client: lane ?? (task ? workspaceOfTask(db, task)! : named), task, participant };
 }
 
-/** What a workspace reads of a reason that names another workspace's task: that it was refused, not what the task is. Null: the reason as it is. */
-export function redacted(db: DB, client: string | null, reason: string): string | null {
-  if (!client) return null;
-  const others = all<{ id: string }>(db, 'SELECT t.id FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client != ?', client);
-  const names = (id: string) => new RegExp(`(?<![\\w.-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-]|\\.\\d)`).test(reason);
-  return others.some((o) => names(o.id)) ? 'it conflicts with work outside this workspace; the developer can see the details' : null;
+/** What a workspace reads of a refusal over work it may not see. */
+const OUTSIDE = 'it conflicts with work outside this workspace; the developer can see the details';
+
+/**
+ * What a workspace reads of a reason that Callboard found another task for:
+ * OUTSIDE when that task is another workspace's, null (the reason as it is)
+ * when it is its own. Asked where the other task is looked up, never by
+ * searching the reason for a task's name: the sender's own words are in it
+ * too, and a name in them must read the same whether or not anybody has it.
+ */
+export const toldOf = (db: DB, client: string | null | undefined, other: string): string | null =>
+  client && workspaceOfTask(db, other) !== client ? OUTSIDE : null;
+
+/** The refusal of a signal over another task (toldOf). */
+export function conflictWith(db: DB, client: string | null | undefined, other: string, reason: string): Error {
+  const told = toldOf(db, client, other);
+  return told === null ? new Error(reason) : new SignalRefused(reason, told);
 }
 
 /** Records a refused signal, and queues its sender's notice when a session can act on it. A signal read again after a crash is recorded once. */
 export function recordRejection(db: DB, spool: string, error: Error, d: Record<string, unknown>, o: Origin): void {
   if (one(db, 'SELECT 1 FROM rejected_signals WHERE spool_name = ?', spool)) return;
   const reason = error.message;
-  const told = error instanceof SignalRefused ? error.told : redacted(db, o.client, reason);
+  const told = error instanceof SignalRefused ? error.told : null;
   tx(db, () => {
     const id = run(db, 'INSERT INTO rejected_signals (at, spool_name, reason, payload, client, task_id, participant_id, told) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       now(), spool, reason, JSON.stringify(d), o.client, o.task, o.participant?.id ?? null, told).lastId;

@@ -2263,11 +2263,14 @@ kept in `rejected_signals` with its workspace, its task, and its sender.
   for the note ends its session, and an advisor's or the writer's.
 - **It is listed under its task,** and in a view narrowed to its workspace.
   A signal from a lane is that lane's workspace's, whatever it names.
-- **A workspace never reads what another holds.** Where the reason names
-  another workspace's task or session, the sender and the narrowed view get
-  the words they would for a name that does not exist, or that the signal
-  conflicts with work outside the workspace. The developer's full view keeps
-  the whole reason.
+- **A workspace never reads what another holds.** A lane's signal that names
+  another workspace's task or session is refused in the same place, and in
+  the same words, as one that names nobody's. Where Callboard finds that a
+  branch or a PR is another workspace's task's, the sender and the narrowed
+  view read only that the signal conflicts with work outside the workspace.
+  The code that looks up the other task says so (`conflictWith`): the reason
+  is never searched for names, since it also holds the sender's own words.
+  The developer's full view keeps the whole reason.
 
 ## Shadow review, removed on 2026-11-30
 

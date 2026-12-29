@@ -56,9 +56,18 @@ workspace's view. Nothing else of the three reports was.
 - **No leak between workspaces.** Agent sessions read the narrowed view, and
   now the refusal itself. A reason that names another workspace's task or
   session is kept whole for the developer's full view, and the workspace
-  reads what it would for a name nobody has (`SignalRefused`, `redacted`).
+  reads what it would for a name nobody has (`SignalRefused`). Review round 1
+  found that the first version, which searched each reason for other
+  workspaces' task names, gave them away: it also matched names the sender
+  had written, so a guess that was right read differently. Leaving out what
+  the sender wrote would not do either: a sender could write a guess to
+  uncover a real conflict. So the code that looks up another task marks the
+  refusal (`conflictWith`), and nothing searches the text.
 - **A lane's signal is its own workspace's,** whatever task or participant it
   claims, so a claim cannot make Callboard type into another workspace.
+- **A reopen in the second of the merge counts as after it.** GitHub gives
+  whole seconds, and the two times were compared as text, which put
+  12:00:00.999Z before 12:00:00Z (review round 1).
 - **I366's second part** is done too: with the close left to the developer,
   `[merged]` names the question that would refuse it.
 
@@ -74,4 +83,5 @@ workspace's view. Nothing else of the three reports was.
 
 ## Appendix: Skills Invoked
 
-- `superpowers:systematic-debugging`, `superpowers:test-driven-development`.
+- `superpowers:systematic-debugging`, `superpowers:test-driven-development`,
+  `superpowers:receiving-code-review`, `review-exchange`.

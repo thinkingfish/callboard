@@ -8,6 +8,7 @@
 // initiative's scope and delivery is on. Anything else waits for the
 // developer, who can approve it and widen the scope in one step.
 import { nextTaskId } from './tasks.ts';
+import { conflictWith, workspaceOfTask } from './rejected.ts';
 import { isWorkspaceRepo, otherWorkspacesRepo } from './lanes.ts';
 import { execFileSync } from './spawn.ts';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
@@ -119,7 +120,7 @@ export function proposeDerivation(c: Ctx, source: TaskRow, by: ParticipantRow | 
   const base = String(d['base'] || 'main');
   if (!resolves(repo, branch) && !resolves(repo, base)) throw new Error(`neither ${branch} nor base ${base} exists in ${repo}`);
   const existing = one<TaskRow>(c.db, 'SELECT * FROM tasks WHERE repo = ? AND branch = ?', repo, branch);
-  if (existing) throw new Error(`${branch} in ${repo} is already task ${existing.id}`);
+  if (existing) throw conflictWith(c.db, workspaceOfTask(c.db, source.id), existing.id, `${branch} in ${repo} is already task ${existing.id}`);
 
   const remote = remoteOf(repo);
   const ini = q.initiative(c.db, source.initiative_id)!;

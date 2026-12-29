@@ -152,6 +152,27 @@ test('a task reopened after its PR merged stays open: the watcher leaves its clo
   assert.notEqual(closedAt(e, w.task), null);
 });
 
+test('a reopen in the second its PR merged counts as after it: GitHub gives whole seconds (I366)', async (t) => {
+  const e = setup(t);
+  const w = await published(e);
+  e.cb('ack', w.task);
+  await squashMerged(e, w);
+  if (!closedAt(e, w.task)) e.cb('tick');
+  e.cb('reopen', w.task);
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.prepare("UPDATE prs SET merged_at = '2026-12-01T12:00:00Z' WHERE task_id = ?").run(w.task);
+  const reopened = db.prepare("UPDATE events SET at = ? WHERE task_id = ? AND kind = 'reopen'");
+  reopened.run('2026-12-01T12:00:00.999Z', w.task);
+  assert.match(mergedItem(e), /You reopened demo\.1 after its PR merged/);
+  e.cb('tick');
+  assert.equal(closedAt(e, w.task), null, 'open until the developer closes it');
+  // One from before the merge does not hold the close.
+  reopened.run('2026-12-01T11:59:59.999Z', w.task);
+  db.close();
+  e.cb('tick');
+  assert.notEqual(closedAt(e, w.task), null);
+});
+
 test('with the close left to the developer, the [merged] item names an open question that would refuse it (I366)', async (t) => {
   const e = setup(t);
   const w = await published(e);

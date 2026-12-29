@@ -196,10 +196,10 @@ export function mergedCloseWaits(c: Ctx, task: TaskRow): CloseWait[] | { off: st
   return waits;
 }
 
-/** Whether the developer reopened the task since its PR merged, which the watcher's close must not undo. */
+/** Whether the developer reopened the task since its PR merged, which the watcher's close must not undo. As times, not text: GitHub gives whole seconds, and 12:00:00.999Z sorts before 12:00:00Z. */
 function reopenedSinceMerge(db: DB, task: TaskRow): boolean {
   const pr = q.pr(db, task.id);
-  return !!one(db, "SELECT 1 FROM events WHERE task_id = ? AND kind = 'reopen' AND at >= ?", task.id, pr?.merged_at ?? pr?.state_at ?? '');
+  return !!one(db, "SELECT 1 FROM events WHERE task_id = ? AND kind = 'reopen' AND julianday(at) >= julianday(?)", task.id, pr?.merged_at ?? pr?.state_at ?? '');
 }
 
 /**

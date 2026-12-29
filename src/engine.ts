@@ -51,7 +51,7 @@ import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, messageTarget, sendMessageHandoffs, settleMessages } from './message.ts';
-import { originOf, recordRejection, SignalRefused } from './rejected.ts';
+import { conflictWith, originOf, recordRejection, SignalRefused, workspaceOfTask } from './rejected.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
@@ -130,7 +130,7 @@ function ingestNotifyFailed(c: Ctx, d: Record<string, unknown>): void {
 }
 
 /** Signals that name a task: a session sends them only for its own. */
-const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note', 'message'];
+const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note', 'message', 'pr'];
 
 /**
  * The second check of a session's lane (the CLI makes the first): a signal
@@ -159,10 +159,10 @@ const notOwnTask = (kind: string, task: string, p: ParticipantRow): string => `$
  */
 function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind: string, d: Record<string, unknown>): void {
   if (client === undefined) throw new Error(`a ${kind} signal in spool directory ${dir}, which belongs to no workspace`);
-  const workspaceOfTask = (id: string) => one<{ client: string }>(c.db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
-  // Its workspace reads only what it would of a name nobody has (SignalRefused): a session does not learn what another workspace holds.
-  const other = (what: string, told: string) =>
-    new SignalRefused(`a ${kind} signal from workspace ${client}'s lane names ${what}, which is not workspace ${client}'s; a lane sends signals only for its own workspace`, told);
+  // A task or session of another workspace and one that does not exist are refused here, together: the workspace
+  // reads the same of both (SignalRefused), so a session does not learn what another holds. The developer reads which.
+  const refused = (what: string, told: string, exists: boolean) => !exists ? new SignalRefused(told, told)
+    : new SignalRefused(`a ${kind} signal from workspace ${client}'s lane names ${what}, which is not workspace ${client}'s; a lane sends signals only for its own workspace`, told);
   const from = originOf(c.db, d, client).participant;
   const task = d['task'];
   // A delegate's question that names no task is the developer's shell's alone (askAsDelegateCli): a lane names none.
@@ -170,24 +170,27 @@ function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind:
     throw new Error(`an ask that names no task came from workspace ${client}'s lane; only the developer's shell asks a question that names no task`);
   }
   if (typeof task === 'string' && task) {
-    const owner = workspaceOfTask(task);
-    if (owner !== undefined && owner !== client) throw other(`task ${task}`, from ? notOwnTask(kind, task, from) : `a ${kind} signal names unknown task "${task}"`);
+    const owner = workspaceOfTask(c.db, task);
+    if (owner !== client) {
+      const told = from && OWN_TASK_SIGNALS.includes(kind) ? notOwnTask(kind, task, from) : `a ${kind} signal names unknown task "${task}"`;
+      throw refused(`task ${task}`, told, owner !== undefined);
+    }
   }
   // A message's target, too, is a participant the lane must not reach.
   for (const key of ['participant', 'to']) {
     const pid = d[key];
     if (typeof pid !== 'string' || !pid) continue;
     const p = q.participant(c.db, pid);
-    if (p && workspaceOfTask(p.task_id) !== client) {
+    if (!p || workspaceOfTask(c.db, p.task_id) !== client) {
       const none = key === 'to' && from ? messageTarget(c.db, from.task_id, pid) : null;
-      throw other(`participant ${pid}`, none && 'refuse' in none ? none.refuse : `unknown participant ${pid}`);
+      throw refused(`participant ${pid}`, none && 'refuse' in none ? none.refuse : `unknown participant ${pid}`, !!p);
     }
   }
   for (const key of ['launch', 'session_launch']) {
     const id = Number(d[key]);
     if (!d[key] || !Number.isInteger(id)) continue;
     const l = one<{ task_id: string }>(c.db, 'SELECT p.task_id FROM launches l JOIN participants p ON p.id = l.participant_id WHERE l.id = ?', id);
-    if (l && workspaceOfTask(l.task_id) !== client) throw other(`launch L${id}`, `unknown launch L${id}`);
+    if (l && workspaceOfTask(c.db, l.task_id) !== client) throw refused(`launch L${id}`, `unknown launch L${id}`, true);
   }
 }
 
@@ -729,7 +732,7 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
   if (had && samePr(had.url, url)) return;
   const at = String(d['at'] ?? now());
   const other = othersDraft(c.db, task.id, pr, at);
-  if (other) throw new Error(`pr for ${task.id}: ${other}, so ${task.id} cannot record it as its own`);
+  if (other) throw conflictWith(c.db, workspaceOfTask(c.db, task.id), other.task, `pr for ${task.id}: ${other.why}, so ${task.id} cannot record it as its own`);
   tx(c.db, () => {
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
     // A PR opened by hand carries the latest body the developer approved, if any: an edit on GitHub is compared with it.
