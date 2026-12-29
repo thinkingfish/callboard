@@ -37,7 +37,7 @@ import { placesOf, redact } from './core/privacy.ts';
 import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
-import { publishPass, settlePublishes } from './publish.ts';
+import { mayDraft, publishPass, settlePublishes } from './publish.ts';
 import { postBriefings, settlePosts } from './briefingpost.ts';
 import { GithubPending, githubBudget, githubStep } from './github.ts';
 import { progress } from './ticklock.ts';
@@ -2097,8 +2097,10 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
     settleQuestions(c, task, snap);
     // The developer's approval of a PR body is what publishes, with delivery on or off and whatever its sessions are doing.
     // Neither waits for GitHub beyond the pass's budget, and what follows waits for neither.
+    // Before an approval, the setting publishes a converged round as a draft, but only as part of automatic delivery, and not for a parked task.
+    const early = delivery && !!snap.converged && !deferring(task) && mayDraft(c.db, task, snap.converged.n);
     checkOwed(c, task);
-    whenAnswered(() => githubStep(`publish:${task.id}`, { what: `publishing ${task.id}`, task: task.id }, () => publishPass(c, task, snap.converged?.commit ?? null)));
+    whenAnswered(() => githubStep(`publish:${task.id}`, { what: `publishing ${task.id}`, task: task.id }, () => publishPass(c, task, snap.converged?.commit ?? null, early)));
     // The advisor's briefing goes on the PR Callboard opened, as a comment.
     whenAnswered(() => githubStep(`post:${task.id}`, { what: `posting the briefing of ${task.id}`, task: task.id }, () => postBriefings(c, task)));
   }

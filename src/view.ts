@@ -719,11 +719,13 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
   } else if (failed) {
     const what = failed.step === 'push'
       ? `push ${failed.commit_sha!.slice(0, 10)}, the converged commit, to ${t.branch} on origin`
+      : failed.step === 'draft' ? `open a draft PR for ${t.branch}`
       : failed.step === 'open' ? `open the PR for ${t.branch} with the body you approved in Q${failed.question_id}` : `set the body you approved in Q${failed.question_id} on the PR`;
     items.push({
       ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at,
       text: `Callboard could not ${what}: ${failed.error}. It tries again only when you ask; nothing was forced.`,
-      action: failed.command ? `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}` : `fix the cause, then: callboard pr retry ${t.id}`,
+      action: failed.step === 'draft' ? `${failed.command ? `if it is the task's PR, record it: ${failed.command}; or ` : ''}fix the cause, then: callboard pr retry ${t.id}, or turn drafts off: callboard pref set --repo ${t.repo} pr.draft-at-convergence off`
+        : failed.command ? `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}` : `fix the cause, then: callboard pr retry ${t.id}`,
     });
   }
   const pr = q.pr(c.db, t.id);

@@ -1034,9 +1034,11 @@ export interface FakeGh {
   set: (n: number, fields: Record<string, unknown>) => void;
   remove: (n: number) => void;
   /** Makes gh pr create or edit fail with msg after GitHub took the write; null: not. */
-  failAfter: (what: 'create' | 'edit', msg: string | null) => void;
+  failAfter: (what: 'create' | 'edit' | 'ready', msg: string | null) => void;
   /** Kills the next such call, its wrapper with it: once GitHub took the write, or (edit-before) before. */
-  lose: (point: 'create' | 'edit' | 'merge' | 'edit-before') => void;
+  lose: (point: 'create' | 'edit' | 'merge' | 'edit-before' | 'ready' | 'ready-before') => void;
+  /** Makes gh pr ready fail with msg; null: not. */
+  failReady: (msg: string | null) => void;
   /** Makes every gh call take ms before it answers; null: at once. */
   slow: (ms: number | null) => void;
   /** Holds every gh call that starts with these words ('': every call) until hold(null), so a test sees it under way however late the pass that made it runs again. */
@@ -1232,6 +1234,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     lose: (point) => toggle('lose', point),
     slow: (ms) => toggle('slow', ms === null ? null : String(ms)),
     hold: (call) => toggle('hold', call),
+    failReady: (msg) => toggle('fail-ready', msg),
     failCreate: (msg) => toggle('fail-create', msg),
     failMerge: (msg) => toggle('fail-merge', msg),
     failComment: (msg, o = {}) => {

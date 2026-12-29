@@ -3,7 +3,9 @@
 // opens the PR with the approved title and body exactly, and sets the body
 // again when the developer approves a new one. It runs in the watcher, with
 // the developer's own git and gh credentials, so an author in a lane, parked,
-// or gone needs none. A push is never forced. Every attempt is a row in
+// or gone needs none. Where pr.draft-at-convergence is on, it pushes and
+// opens the PR at the convergence, before the approval, as a draft whose text
+// says nothing of the task (draftText). A push is never forced. Every attempt is a row in
 // publishes; a failed one waits for the developer (attention shows the error
 // and the command to run by hand) until they retry it or do it by hand.
 //
@@ -21,9 +23,10 @@ import { hasCommits, isAncestor } from './followup.ts';
 import { blocks, checkCommit, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
 import { placesOf, redact, scanText } from './core/privacy.ts';
 import { githubRefPath } from './core/check.ts';
-import { LISTED_FIELDS, STOPPED, editOutcome, listArgs, ownPr, sameBody, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
+import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, ownPr, sameBody, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
 import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
 import { parsePrUrl, pollAgain, samePr, viewerLogin } from './prwatch.ts';
+import { draftAtConvergence } from './prefs.ts';
 import { storeVersion } from './documents.ts';
 import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
 import { lineDiff, type DiffLine } from './core/document.ts';
@@ -109,7 +112,8 @@ function record(c: Out, task: TaskRow, row: Omit<PublishRow, 'id' | 'task_id' | 
 }
 
 /** The latest attempt at one step for one commit or question, or undefined. */
-function lastAttempt(db: DB, taskId: string, step: PublishRow['step'], key: { commit: string } | { question: number }): PublishRow | undefined {
+function lastAttempt(db: DB, taskId: string, step: PublishRow['step'], key: { commit: string } | { question: number } | 'any'): PublishRow | undefined {
+  if (key === 'any') return one<PublishRow>(db, 'SELECT * FROM publishes WHERE task_id = ? AND step = ? ORDER BY id DESC LIMIT 1', taskId, step);
   return 'commit' in key
     ? one<PublishRow>(db, 'SELECT * FROM publishes WHERE task_id = ? AND step = ? AND commit_sha = ? ORDER BY id DESC LIMIT 1', taskId, step, key.commit)
     : one<PublishRow>(db, 'SELECT * FROM publishes WHERE task_id = ? AND step = ? AND question_id = ? ORDER BY id DESC LIMIT 1', taskId, step, key.question);
@@ -324,16 +328,53 @@ function privateFailure(c: Out, task: TaskRow, step: 'open' | 'body', a: { qn: Q
  * git's configuration sent the push to.
  */
 function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, commit: string): void {
-  if (waiting(lastAttempt(c.db, task.id, 'open', { question: a.qn.id }))) return;
-  const slug = githubSlug(remoteOf(task.repo));
+  const last = lastAttempt(c.db, task.id, 'open', { question: a.qn.id });
+  if (waiting(last)) return;
   const title = prTitle(task, a.qn);
   const places = privateInBody(c.db, task, title, a.doc.text, a.doc.path);
   if (places.length) return privateFailure(c, task, 'open', a, places);
-  const argv = ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', title, '--body-file', a.doc.path];
-  const byHand = `${command(['gh', ...argv])}, then record it: callboard pr --task ${task.id} --url <the URL gh printed>`;
+  const drafted = draftNewest(c.db, task.id);
+  create(c, task, commit, {
+    step: 'open', question: a.qn.id, title, body: a.doc.text, drafted: drafted !== null, after: beforeOf(last)?.newest ?? drafted,
+    args: ['--body-file', a.doc.path],
+  });
+}
+
+/** Opens the PR on the converged commit as a draft with a placeholder text, before the developer approved any: the same checks, and one attempt until the developer asks for another. */
+function openDraft(c: Out, task: TaskRow, commit: string): void {
+  if (waiting(lastAttempt(c.db, task.id, 'draft', 'any'))) return;
+  const { title, body } = draftText(task.branch);
+  const places = privateInBody(c.db, task, title, body, 'the PR body');
+  if (places.length) {
+    const error = `the branch name, which the draft's title gives, holds a name marked private (not shown here)`;
+    record(c, task, { step: 'draft', commit_sha: commit, question_id: null, status: 'failed', error, command: null });
+    logEvent(c.db, 'publish-failed', `did not open a draft PR: ${error}`, { task: task.id });
+    c.out(`${task.id}: draft PR not opened: ${error}`);
+    return;
+  }
+  const after = draftNewest(c.db, task.id);
+  create(c, task, commit, { step: 'draft', question: null, title, body, drafted: after !== null, after, args: ['--body', body, '--draft'] });
+}
+
+/** The newest PR number a failed attempt to open a draft found before it: a PR any such attempt opened is above it. Null when none came that far. */
+function draftNewest(db: DB, taskId: string): number | null {
+  const r = one<PublishRow>(db, "SELECT * FROM publishes WHERE task_id = ? AND step = 'draft' AND status = 'failed' AND json_extract(before_json, '$.newest') IS NOT NULL ORDER BY id DESC LIMIT 1", taskId);
+  return beforeOf(r)?.newest ?? null;
+}
+
+/** What an attempt to open the PR is called in what Callboard says of it. */
+const noun = (step: 'draft' | 'open', branch: string) => (step === 'draft' ? `a draft PR for ${branch}` : `the PR for ${branch}`);
+
+/** Starts opening the PR, by gh pr create with these arguments besides, once nothing says that it should not. */
+function create(c: Out, task: TaskRow, commit: string, a: Pick<OpenCtx, 'step' | 'question' | 'title' | 'body' | 'after' | 'drafted'> & { args: string[] }): void {
+  const slug = githubSlug(remoteOf(task.repo));
+  const what = noun(a.step, task.branch);
+  const argv = ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', a.title, ...a.args];
+  // A draft opened by hand would not wait for the approval, so no command to open one is given.
+  const byHand = a.step === 'draft' ? null : `${command(['gh', ...argv])}, then record it: callboard pr --task ${task.id} --url <the URL gh printed>`;
   const fail = (error: string) => {
-    record(c, task, { step: 'open', commit_sha: null, question_id: a.qn.id, status: 'failed', error, command: byHand });
-    logEvent(c.db, 'publish-failed', `could not open the PR for ${task.branch}: ${error}`, { task: task.id });
+    record(c, task, { step: a.step, commit_sha: null, question_id: a.question, status: 'failed', error, command: byHand });
+    logEvent(c.db, 'publish-failed', `could not open ${what}: ${error}`, { task: task.id });
     c.out(`${task.id}: PR not opened: ${error}`);
   };
   if (!slug) return fail(`origin of ${task.repo} is not a GitHub repository, so gh cannot open a PR there`);
@@ -341,61 +382,79 @@ function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, c
   const to = destination(c.db, task);
   if ('wait' in to) return;
   if ('problem' in to) {
-    record(c, task, { step: 'open', commit_sha: commit, question_id: a.qn.id, status: 'failed', error: to.problem, command: null });
-    logEvent(c.db, 'publish-failed', `did not open the PR for ${task.branch}: origin is not a repository Callboard can publish to`, { task: task.id });
+    record(c, task, { step: a.step, commit_sha: commit, question_id: a.question, status: 'failed', error: to.problem, command: null });
+    logEvent(c.db, 'publish-failed', `did not open ${what}: origin is not a repository Callboard can publish to`, { task: task.id });
     c.out(`${task.id}: PR not opened: origin is not a repository Callboard can publish to`);
     return;
   }
-  const after = beforeOf(lastAttempt(c.db, task.id, 'open', { question: a.qn.id }))?.newest ?? null;
-  const ctx: OpenCtx = { commit, question: a.qn.id, slug, title, body: a.doc.text, byHand, after };
+  const { args: _args, ...rest } = a;
+  const ctx: OpenCtx = { ...rest, commit, slug, byHand };
   startWrite(c.db, {
-    task: task.id, step: 'open', what: `opening the PR for ${task.branch} of ${task.id}`, ctx,
+    task: task.id, step: a.step, what: `opening ${what} of ${task.id}`, ctx,
     ...guarded(task, {
       kind: 'open', push: pushArgs(commit, task.branch), head: ['api', githubRefPath(slug, task.branch), '--jq', '.object.sha'],
-      list: listArgs(slug, task.branch, task.base, 'number'), commit, after, create: argv,
+      list: listArgs(slug, task.branch, task.base, 'number'), commit, after: a.after, create: argv,
     }),
   });
   settlePublishes(c, task.id);
 }
 
-/** What an open was for: the approved text, the commit it was for, and the newest PR number an earlier attempt found before it (null for a first attempt). */
+/**
+ * What an open was for: a draft before any approval, or the PR with an
+ * approved text; that text, the commit it was for, the newest PR number an
+ * earlier attempt found before it (null for a first attempt), and whether an
+ * earlier attempt may have opened a draft.
+ */
 interface OpenCtx {
+  step: 'draft' | 'open';
   commit: string;
-  question: number;
+  /** The approved question; null for a draft. */
+  question: number | null;
   slug: string;
   title: string;
   body: string;
-  byHand: string;
+  byHand: string | null;
   after: number | null;
+  drafted: boolean;
 }
 
 function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: () => void) => void): void {
   const x = JSON.parse(r.ctx_json!) as OpenCtx;
+  // One begun before drafts existed.
+  x.step ??= 'open';
+  const what = noun(x.step, task.branch);
   const read = readOf(r);
   // The first attempt's number stands: a PR any attempt opened is above it.
   const newest = x.after ?? read?.newest;
   const before: WriteRead | null = newest === undefined ? null : { newest };
-  const fail = (error: string, command: string | null = x.byHand, commit: string | null = null, event = `could not open the PR for ${task.branch}: ${error}`, said = `PR not opened: ${error}`) => finish(() => {
-    record(c, task, { step: 'open', commit_sha: commit, question_id: x.question, status: 'failed', error, command, before });
+  const fail = (error: string, command: string | null = x.byHand, commit: string | null = null, event = `could not open ${what}: ${error}`, said = `PR not opened: ${error}`) => finish(() => {
+    record(c, task, { step: x.step, commit_sha: commit, question_id: x.question, status: 'failed', error, command, before });
     logEvent(c.db, 'publish-failed', event, { task: task.id });
     c.out(`${task.id}: ${said}`);
   });
-  const opened = (url: string, how = 'opened') => finish(() => {
+  /** draft: what it opened is a draft with the placeholder text, whichever attempt opened it. */
+  const opened = (url: string, how = 'opened', draft = x.step === 'draft') => finish(() => {
     const pr = parsePrUrl(url)!;
+    if (draft) recordDraft(c.db, task, { ...pr, url }, true);
     const had = q.pr(c.db, task.id);
     if (had && !samePr(had.url, url)) {
       // An open starts only while no PR is recorded, so someone recorded this one meanwhile: it stays, and the developer decides about the other.
       const error = `Callboard opened PR #${pr.number} (${url}) for ${task.branch}, but PR #${had.number} was recorded for ${task.id} meanwhile, so #${had.number} stays the task's`;
-      record(c, task, { step: 'open', commit_sha: null, question_id: x.question, status: 'failed', error, command: null, before: { opened: url } });
+      record(c, task, { step: x.step, commit_sha: null, question_id: x.question, status: 'failed', error, command: null, before: { opened: url } });
       logEvent(c.db, 'publish-failed', error, { task: task.id });
       c.out(`${task.id}: ${error}`);
       return;
     }
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
     // Its head is the branch Callboard pushed, in the repository it opened it in.
-    run(c.db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question, head_repo, head_ref) VALUES (?, ?, ?, ?, ?, 'callboard', ?, ?, ?)",
-      task.id, url, pr.repo, pr.number, now(), x.question, x.slug, task.branch);
-    record(c, task, { step: 'open', commit_sha: null, question_id: x.question, status: 'done', error: null, command: null });
+    run(c.db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question, head_repo, head_ref, draft) VALUES (?, ?, ?, ?, ?, 'callboard', ?, ?, ?, ?)",
+      task.id, url, pr.repo, pr.number, now(), draft ? null : x.question, x.slug, task.branch, draft ? 1 : 0);
+    record(c, task, { step: draft ? 'draft' : 'open', commit_sha: draft ? x.commit : null, question_id: draft ? null : x.question, status: 'done', error: null, command: null });
+    if (draft) {
+      logEvent(c.db, 'pr', `Callboard ${how} draft PR #${pr.number} for ${task.branch}, whose text waits for your approval: ${url}; Callboard watches it`, { task: task.id });
+      c.out(`${task.id}: opened draft PR #${pr.number} (${url})`);
+      return;
+    }
     logEvent(c.db, 'pr', `Callboard ${how} PR #${pr.number} with the body you approved in Q${x.question}: ${url}; Callboard watches it`, { task: task.id });
     c.out(`${task.id}: opened PR #${pr.number} (${url})`);
   });
@@ -406,13 +465,13 @@ function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   if (stop?.at === 'push') {
     return fail(`${task.branch} on origin is no longer the converged commit ${short}: pushing it again to check, git refused (${pushError(stop.error)}). ` +
       `Callboard opens the PR only on the commit whose review converged; see who moved the branch`, null, x.commit,
-    `did not open the PR for ${task.branch}: origin's branch is no longer ${short}`, `PR not opened: ${task.branch} on origin moved`);
+    `did not open ${what}: origin's branch is no longer ${short}`, `PR not opened: ${task.branch} on origin moved`);
   }
   if (stop?.at === 'head') return fail(`gh could not read ${task.branch} on ${x.slug}: ${firstLine(stop.error) ?? 'gh failed'}`);
   if (stop?.at === 'moved') {
     return fail(`${read!.head ? `${task.branch} on ${x.slug} is at ${read!.head.slice(0, 10)}` : `${x.slug} has no branch ${task.branch}`}, not the converged commit ${short}, ` +
       `so a PR would not show the reviewed commits. Check where origin pushes (git remote get-url --push origin) and who moved the branch`, null, x.commit,
-    `did not open the PR for ${task.branch}: GitHub's branch is not ${short}`, `PR not opened: GitHub's ${task.branch} is not the converged commit`);
+    `did not open ${what}: GitHub's branch is not ${short}`, `PR not opened: GitHub's ${task.branch} is not the converged commit`);
   }
   if (stop?.at === 'list') return fail(`gh could not list the pull requests from ${task.branch} on ${x.slug}: ${firstLine(stop.error) ?? 'gh failed'}`);
   const said = end.code === 0 ? `gh pr create printed no PR URL: ${end.out.trim().split('\n')[0] ?? ''}` : stop ? 'an earlier attempt may have opened one' : writeError('gh pr create', end);
@@ -430,9 +489,19 @@ function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   }
   if (!since.length) return fail(said);
   if (since.length === 1 && ownPr(since[0]!, { slug: x.slug, commit: x.commit, login, title: x.title, body: x.body })) return opened(since[0]!.url, 'found the answer it lost: it opened');
+  // An attempt before the approval may have opened a draft: that one is the task's PR, and the approved text goes on it next.
+  if (since.length === 1 && x.drafted && ownPr(since[0]!, { slug: x.slug, commit: x.commit, login, ...draftText(task.branch) })) return opened(since[0]!.url, 'found the answer it lost: it opened', true);
+  // A PR that may be a draft of Callboard's own counts as one if the developer records it.
+  if (x.step === 'draft' || x.drafted) for (const p of since) recordDraft(c.db, task, { ...parsePrUrl(p.url)!, url: p.url }, false);
   const listed = since.map((p) => `#${p.number}`).join(', ');
   fail(`${said}. ${since.length === 1 ? `PR ${listed} was` : `PRs ${listed} were`} opened from ${task.branch} since, and Callboard cannot tell that ${since.length === 1 ? 'it is' : 'one is'} its own, so it changed nothing there`,
     since.map((p) => `callboard pr --task ${task.id} --url ${p.url}`).join(', or '));
+}
+
+/** Keeps that a PR is a draft Callboard opened (own), or may be, whose text no approval is on. */
+function recordDraft(db: DB, task: TaskRow, pr: { repo: string; number: number; url: string }, own: boolean): void {
+  run(db, `INSERT INTO draft_prs (repo, number, task_id, url, own, opened_at) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (repo, number) DO UPDATE SET own = MAX(own, excluded.own)`, pr.repo, pr.number, task.id, pr.url, own ? 1 : 0, now());
 }
 
 /** Sets a newly approved title and body on the open PR. */
@@ -526,25 +595,31 @@ function settleBody(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
 
 /** Records the outcome of each push, open, and edit that ended, of one task or of all, closed ones too. */
 export function settlePublishes(c: Out, taskId: string | null = null): void {
-  settleWrites(c.db, ['push', 'open', 'body'], taskId, (r, end, finish) => {
+  settleWrites(c.db, ['push', 'draft', 'open', 'body'], taskId, (r, end, finish) => {
     const task = q.task(c.db, r.task_id!);
     if (!task) return finish(() => {});
-    (r.step === 'push' ? settlePush : r.step === 'open' ? settleOpen : settleBody)(c, task, r, end, finish);
+    (r.step === 'push' ? settlePush : r.step === 'body' ? settleBody : settleOpen)(c, task, r, end, finish);
   });
+}
+
+/** Whether the setting lets the task's converged round be published before the developer approves a PR body: on when Callboard first saw the round, and on now. */
+export function mayDraft(db: DB, task: TaskRow, round: number): boolean {
+  return one(db, 'SELECT 1 FROM rounds WHERE task_id = ? AND n = ? AND draft_ok = 1', task.id, round) !== undefined && draftAtConvergence(db, task) !== null;
 }
 
 /**
  * One pass for a task: with a PR body approved, push the converged commit
  * (`converged`, the commit the latest submission's review converged on, or
  * null while a review is under way), open the PR once that is on origin,
- * and set a newly approved body on an open PR. A private name in the commit
+ * and set a newly approved body on an open PR. With none approved, and
+ * `early` (mayDraft), push it and open a draft. A private name in the commit
  * holds the push: the author is told to remove it.
  */
-export function publishPass(c: Out, task: TaskRow, converged: string | null): void {
+export function publishPass(c: Out, task: TaskRow, converged: string | null, early = false): void {
   // One write at a time: until its outcome is known, nothing else goes.
   if (writeOf(c.db, task.id)) return;
   const a = approvedBody(c.db, task.id);
-  if (!a) return;
+  if (!a && !early) return;
   const pr = q.pr(c.db, task.id);
   if (pr && (pr.state === 'MERGED' || pr.state === 'CLOSED')) return;
   if (converged) {
@@ -552,6 +627,10 @@ export function publishPass(c: Out, task: TaskRow, converged: string | null): vo
     if (!hasCommits(task.repo, task.base, converged)) return;
     if (blocks(checkCommit(c.db, task, converged))) return;
     if (!push(c, task, converged)) return;
+  }
+  if (!a) {
+    if (!pr && converged) openDraft(c, task, converged);
+    return;
   }
   if (!pr) {
     // Bodies approved before Callboard published were pushed and opened by their authors.
@@ -575,7 +654,7 @@ export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
   const approved = approvedBody(db, task.id)?.qn.id;
   const failed = all<PublishRow>(db, "SELECT * FROM publishes WHERE task_id = ? AND status = 'failed' ORDER BY id DESC", task.id);
   for (const r of failed) {
-    const latest = r.step === 'push' ? lastAttempt(db, task.id, 'push', { commit: r.commit_sha! }) : lastAttempt(db, task.id, r.step, { question: r.question_id! });
+    const latest = r.step === 'push' ? lastAttempt(db, task.id, 'push', { commit: r.commit_sha! }) : r.step === 'draft' ? lastAttempt(db, task.id, 'draft', 'any') : lastAttempt(db, task.id, r.step, { question: r.question_id! });
     if (latest?.id !== r.id || !waiting(r)) continue;
     // A PR opened beside the one recorded waits until the developer clears it, or follows it instead.
     const other = openedBeside(r);
@@ -585,6 +664,9 @@ export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
     }
     // A push stays outstanding until its commit is on origin, or Callboard pushed a later converged commit since.
     if (r.step === 'push' && (pushed(db, task, r.commit_sha!) || one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' AND id > ?", task.id, r.id))) continue;
+    // With no approval, what the setting asked for is outstanding only while it is on.
+    if (approved === undefined && (r.step === 'push' || r.step === 'draft') && !draftAtConvergence(db, task)) continue;
+    if (r.step === 'draft' && (pr || approved !== undefined)) continue;
     if (r.step === 'open' && (pr || r.question_id !== approved)) continue;
     if (r.step === 'body' && (pr?.body_question === r.question_id || r.question_id !== approved)) continue;
     return r;
@@ -594,7 +676,7 @@ export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
 
 /** The PR an open made while another was recorded for the task, or null. */
 export function openedBeside(r: PublishRow): string | null {
-  return r.step === 'open' ? beforeOf(r)?.opened ?? null : null;
+  return r.step === 'open' || r.step === 'draft' ? beforeOf(r)?.opened ?? null : null;
 }
 
 /** callboard pr retry: the failed attempts Callboard tries again on its next pass; how many. */

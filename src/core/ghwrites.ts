@@ -15,6 +15,19 @@ export interface PrText {
   body: string;
 }
 
+/**
+ * What a draft PR opened before the developer approved its text says: nothing
+ * of the task, its brief, or the text proposed, only the branch, whose name
+ * the push publishes in any case.
+ */
+export function draftText(branch: string): PrText {
+  return {
+    title: `Draft: ${branch}`,
+    body: 'Callboard opened this draft when the review of its commits converged, so that CI can run. ' +
+      'The title and description are placeholders until the maintainer approves them. Please do not merge it yet.',
+  };
+}
+
 const sameTitle = (a: string, b: string) => a.trim() === b.trim();
 
 /** Whether both the title and the body are among the texts given, each on its own: an edit may have arrived in part. */
