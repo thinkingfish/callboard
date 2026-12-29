@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
+prs: [194]
+beta_skills: [pr-guide]
 ---
 
 # A shorter draft-PR test file, and stopped tests that finish their cleanup
@@ -104,3 +105,42 @@ the PR body…", which keep homes of their own.
   database, and the environment back, more than once.
 - The shorter test file changes no behavior, so there is no failing test for
   it; the times above stand in for one.
+
+## Outcome
+
+[PR #194](https://github.com/thinkingfish/callboard/pull/194) carries the change
+on `test-speed`, and both goals are met:
+
+- The draft-PR test file took 269 s against 487 s before, with the same 43
+  tests, one run each, side by side. The next longest CLI file last took
+  240 s.
+- The cause of the runner test's timeout is known, and the runner no longer has
+  that race: it keeps the reader of the tests' output until the files have
+  ended. The three tests of it failed before the fix and pass after it. The
+  0 failures in 156 repeats do not prove it alone, at 1 in 157 before.
+
+`callboard check` ran the full check on `f950d17` with a clean tree, and it
+passed in 19m 39s, its wait for the test queue included: 1482 unit and CLI
+tests and 175 end-to-end tests. The review converged on that commit in round 1,
+with no findings.
+
+Not tested: a runner killed with SIGKILL while it stops tests.
+
+## Deferred
+
+`stopLeftRunning` (`src/background.ts`) sends SIGTERM to every process of a
+command a session left running, at once, so a test run stopped that way may
+meet the same race. Read in the code, not reproduced; proposed as an idea.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: opening with the behavior, then where to look, then what
+  the checks do and do not show. The developer approved the PR body as written.
+
+## Appendix: Skills Invoked
+
+- `superpowers:systematic-debugging`: the cause of the runner test's timeout.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: this entry's close.
