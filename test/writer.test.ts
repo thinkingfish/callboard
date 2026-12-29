@@ -891,6 +891,26 @@ test('a launch tmux itself fails is a failed start too', (t) => {
   assert.match(inputOf(db, 1)!.reason!, /^its session L1 failed to start: no server; Callboard tries again at /);
 });
 
+test("a start refused because the failed one's session still runs asks the developer at once: it is no new failed start", (t) => {
+  const w = world(t);
+  const { db } = w;
+  const advance = clockOf(t, w);
+  const c = starting(w);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  driveWriter(c, 'acme');
+  failStart(db);
+  driveWriter(c, 'acme');
+  assert.equal(inputOf(db, 1)!.status, 'waiting');
+  advance(5 * 60_000);
+  const adapter = { ...c.adapter, status: () => ({ alive: true, launchId: 1 }) } as unknown as Ctx['adapter'];
+  driveWriter({ ...c, adapter }, 'acme');
+  const i = inputOf(db, 1)!;
+  assert.equal(i.status, 'failed');
+  assert.match(i.reason!, /^the writer's launch was refused: L1's session .* still runs; .*callboard launch abandon L1$/);
+  assert.equal(launchCount(db), 1);
+});
+
 test('writer retry, and writer restart, start a paused input at once, with its tries counted afresh', (t) => {
   for (const how of ['retry', 'restart']) {
     const w = world(t);

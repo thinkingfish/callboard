@@ -51,8 +51,9 @@ From the brief:
   left notes or questions. The error's text is not matched: harness wording
   changes, and a cause that does not pass by itself costs three starts.
 - **What is not retried.** A launch blocked by a setting (no profile, a
-  command too long, no lane), one the developer abandoned, and a session
-  that ran and then exited. These ask the developer at once, as before.
+  command too long, no lane), one refused because the last start's session
+  still runs after all, one the developer abandoned, and a session that ran
+  and then exited. These ask the developer at once, as before.
 - **The pauses are 5 minutes, 30 minutes, and 2 hours,** those of briefing
   posts (`src/briefingpost.ts`). They span 2h 35m, within the six hours a
   digest waits for the writer.

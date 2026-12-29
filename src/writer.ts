@@ -755,8 +755,9 @@ function startFor(c: Ctx, client: string, i: InputRow): void {
     run(db, 'UPDATE writer_inputs SET reason = ? WHERE id = ?', `its session ${r.outcome}`, i.id);
     return;
   }
-  // tmux refused the session: as passing as a harness that exits at once. A launch with no row was blocked, by a setting only the developer changes.
-  const failed = r.launch ? one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', r.launch) : undefined;
+  // tmux refused the session: as passing as a harness that exits at once. Any other outcome started nothing and does not pass by itself:
+  // blocked by a setting, or refused while the last session still runs (r.launch is then that older launch).
+  const failed = r.outcome.startsWith('failed:') && r.launch ? one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', r.launch) : undefined;
   if (failed && neverStarted(db, failed)) return startFailed(c, inputOf(db, i.id)!, failed);
   setInput(db, inputOf(db, i.id)!, 'failed', `the writer's launch was ${r.outcome}`, { decided_at: now() });
 }
