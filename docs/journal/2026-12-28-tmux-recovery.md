@@ -22,3 +22,9 @@ outlast the session.
 
 Checked the decisions against the implementation and regression cases at
 `15832c5`, linked in each guide. This single-PR effort changes only Markdown.
+
+In review, readers could find the alerts but had to guess whether to
+repeat a command. The [guide index](../guide/README.md) now links each
+recovery path. The guides distinguish a refusal before paste from a
+possible send and use the park status and advisor launch numbers to
+show which actions still need attention.

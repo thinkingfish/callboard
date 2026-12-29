@@ -61,7 +61,7 @@ for: ["operator"]
 
     **If tmux stopped answering during `/exit`**, check `callboard status harvest.1`. The watcher counts a possible send as its one attempt for that launch. Even if `/exit` remains in the box, automatic close after merge can finish once the other conditions hold, including no typing hold on that participant. The same rule applies to a “close it” answer.
 
-    If the task closed and the session still runs, look for **[close-left]**. Attach and inspect it before acting. Save any draft and exit when safe. The watcher won’t send again or kill the session after grace as [parking can](waiting.md#steps). If you deliberately run `callboard close harvest.1` again, it can retry `/exit` when the session is idle with an empty box and otherwise ready for delivery.
+    If the task closed and the session still runs, look for **[close-left]**. Attach and inspect it. Let any work finish. If only `/exit` remains in the input box, press Enter once. If there’s another draft, save it elsewhere, clear the box and exit. The watcher won’t send `/exit` again or kill the session after grace as [parking can](waiting.md#steps). Running `callboard close harvest.1` again can retry `/exit` once the session is idle with an empty box and otherwise ready for delivery.
 
     **If the first send is still pending**, the watcher keeps trying. A session can become busy after the initial readiness check, for example while writing a park note. If close completed and said “the watcher ends it once idle”, wait. The watcher checks each pending session and sends `/exit` when the session can accept a prompt.
 

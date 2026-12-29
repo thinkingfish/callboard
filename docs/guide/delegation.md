@@ -105,11 +105,14 @@ As **orchard-lead**, make sure nobody else types into the session while your ann
 - **Idle with an empty input box.** Prefer a tagged message such as `callboard say harvest.1.author --as orchard-lead "Check the setup example too."`.
 - **Busy.** Use the **open it** command from `callboard probe harvest.1.author` to attach in a second terminal. In your shell, run `callboard typing harvest.1.author --as orchard-lead`, then submit the prompt by hand in the attached session. Announce again before typing another prompt.
 
-**If tmux stops answering during `say`**, distinguish a refusal before paste from a possible send. A refusal leaves no new hold. If the message may have reached the session, Callboard keeps its M number and your hold. A receipt can still confirm success. Without confirmation the command exits nonzero.
+**If tmux stops answering during `say`**, read the error before you retry.
 
-Use the displayed attach command once tmux answers. Check the box and chat for your message and its marker (for example, `[callboard say M3]`). Give a late paste or Enter time to arrive. Send again only if you establish the message was lost. Once you’ve finished, release as the lead.
+- **“nothing was typed” or “tmux did not take the text”.** The message wasn’t sent and there’s no new hold. Send it again once tmux answers and the session is idle with an empty input box.
+- **“M3 may have been typed”.** Callboard keeps the M number and your hold. A receipt during the command’s wait can still confirm success. Without confirmation the command exits nonzero. Don’t send again yet.
 
-If the developer also typed while your announcement was open, leave the release to the developer. Otherwise, immediately after submitting, run `callboard release harvest.1.author --as orchard-lead`. This lifts your recorded hold. If the session hasn’t reported your announced prompt yet, success means the release covers it even if Claude drains its queue or Codex finishes its turn much later.
+For a possible send, use the attach command in the error once tmux answers. Look for your message and its marker, for example `[callboard say M3]`. If it’s in the chat, it arrived. If the complete message remains unsent in the box, press Enter once. If it’s in neither place, check again because a late paste can still arrive. Only resend if you establish it was lost. Save any other draft and clear any partial message first.
+
+If the developer also typed while your announcement was open, leave the release to the developer. Otherwise, once you’ve finished typing and checked any uncertain send, run `callboard release harvest.1.author --as orchard-lead`. This lifts your recorded hold. If the session hasn’t reported your announced prompt yet, success means the release covers it even if Claude drains its queue or Codex finishes its turn much later.
 
 If refused, check the participant ID and whether you have an open announcement or a hold of your own. Look in `callboard status` or Agents for `--as <delegate>` to see which lead owns a hold. If the release command there has no `--as`, the hold belongs to the developer. Never drop `--as` to bypass a refusal.
 
