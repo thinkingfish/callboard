@@ -177,7 +177,7 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
    Each task appears once, with its PR and briefing summary when available, including what the briefing left for you. A merge discovered late can appear next time even if the task is still open. Drift appears again when its ending revision or the writer input’s state changes. Moving between `working` and `waiting` alone doesn’t count as a change.
 
-   **Look for “Left for your judgment”** in the console or `callboard digest show D1`. The task summary uses up to 800 characters of the TL;DR. The digest counts briefings with Action Items, so both kinds below count as one briefing. Bold headings in the briefing become plain list labels under the task.
+   **Look for “Left for your judgment”** in the console or `callboard digest show D1`. The task summary is the briefing’s TL;DR, or a docs task’s Summary. The digest counts briefings with Action Items, so both kinds below count as one briefing. Bold headings in the briefing become plain list labels under the task.
 
    ```text
    Left for your judgment:

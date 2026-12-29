@@ -7,17 +7,17 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import {
-  briefingEvidence, briefingLine, briefingsOnClose, depthDefault, evidenceText, ingestBriefing, itemText, lastLooked, latestBriefing, noteOf, showBriefing, skipBriefing,
+  briefingEvidence, briefingLine, briefingsOnClose, depthDefault, evidenceText, ingestAdvisorAsk, ingestBriefing, itemText, lastLooked, latestBriefing, noteOf, showBriefing, skipBriefing,
 } from '../src/advisor.ts';
 import { FOR_DOCS_SECTIONS, briefingLines } from '../src/core/advisor.ts';
-import { OLD_CODE, OLD_DOCS, REFERENCE, briefing } from './briefing-fixtures.ts';
+import { OLD_CODE, OLD_DOCS, REFERENCE, briefing, docsBriefing } from './briefing-fixtures.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import { tempDir } from './helpers.ts';
 
 const AT = '2026-12-01T10:00:00.000Z';
 const CODE = briefing();
-const DOCS = REFERENCE;
+const DOCS = docsBriefing();
 const NOTE = `# Explain lanes to new operators\n\n${FOR_DOCS_SECTIONS.map((s) => `## ${s.title}\n${s.title}.`).join('\n\n')}`;
 
 function world(t: { after: (fn: () => void) => void }): { db: DB; c: Ctx } {
@@ -62,16 +62,105 @@ test('a briefing is stored with the depth the advisor chose and its note for the
   assert.deepEqual({ ...b }, { status: 'written', depth: 'deep', docs_note: NOTE, docs_none: null });
 });
 
-test("a briefing in the old structure is refused, for a code change and a docs task alike; the new structure is stored for both", (t) => {
+test("a briefing in the old structure is refused, for a code change and a docs task alike; each kind's own structure is stored", (t) => {
   const { db, c } = world(t);
   inProgress(db, 'demo.1');
   inProgress(db, 'demo.2');
   assert.throws(() => submit(c, 'demo.1', { text: OLD_CODE, depth: 'normal', no_docs: 'n' }), /no ## heading for TL;DR, If you …, Action Items, Addendum: validation \(optional\)/);
-  assert.throws(() => submit(c, 'demo.2', { text: OLD_DOCS, depth: 'normal', no_docs: 'n' }), /no ## heading for TL;DR, Why it exists, The key insight, If you …, Action Items/);
+  assert.throws(() => submit(c, 'demo.2', { text: OLD_DOCS, depth: 'normal', no_docs: 'n' }), /no ## heading for Summary, Action Items/);
   submit(c, 'demo.1', { text: CODE, depth: 'normal', no_docs: 'n' });
   submit(c, 'demo.2', { text: DOCS, depth: 'normal', no_docs: 'it documents everything it found' });
   assert.deepEqual(db.prepare("SELECT task_id, status FROM briefings ORDER BY task_id").all().map((r) => ({ ...r })),
     [{ task_id: 'demo.1', status: 'written' }, { task_id: 'demo.2', status: 'written' }]);
+});
+
+/** Submits demo.1's briefing with this TL;DR: null when it is stored, else why it is refused. */
+function tldr(c: Ctx, text: string): string | null {
+  try {
+    submit(c, 'demo.1', { text: briefing({ tldr: text }), depth: 'normal', no_docs: 'n' });
+  } catch (e) {
+    return (e as Error).message;
+  }
+  run(c.db, "UPDATE briefings SET status = 'briefing', text = NULL WHERE task_id = 'demo.1'");
+  return null;
+}
+const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
+
+test('a TL;DR of two sentences is stored: abbreviations, versions, file names, code spans, and quotes end no sentence', (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.1');
+  for (const ok of [
+    'Retries stop after three tries. Action Items has one decision for you.',
+    'Retries stop after three tries, and the status\nline says why',
+    'Some tools, e.g. git, i.e. most of them, need Node 22.18.1 vs. 20. See Action Items.',
+    'It reads config.toml, AGENTS.md, etc. and nothing else. The rest is Node.js.',
+    'Run `a. b. c. d` first. `e. f` comes after.',
+    'It asks "Are you sure?" before a close. The answer (yes!) is kept.',
+    'Issue No. 5 and the U.S. dates are fixed. Nothing waits on you.',
+    'The "If you …" sections stay. The rest... goes.',
+    '**Retries stop.** Nothing waits on you.',
+    'Reads https://example.com/a/b.html and/or CI/CD output. Done.',
+    'Type /clear, or read https://example.com/a/b.yml#L12. It covers client/server and/or 24/7 use.',
+    'It runs bin/callboard at 16:9/4:3, on acme/demo#12 and https://example.com/bin/tool:12. Client/server: 2 of each.',
+    `${words(25)}. ${words(25)}.`,
+  ]) assert.equal(tldr(c, ok), null, ok);
+});
+
+test('a TL;DR over the limit is refused, however it hides it: sentences, one long sentence, paragraphs, lists, labels, and paths', (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.1');
+  for (const [text, why] of [
+    ['One. Two. Three.', /has 3 sentences; the limit is 2/],
+    ['One is done! Is two? callboard does three. `four` too.', /has 4 sentences/],
+    ['**One.** "Two." (Three.)', /has 3 sentences/],
+    ['It is on 22.18. It reads a.md. It ends etc. Then it stops.', /has 4 sentences/],
+    ['One paragraph\n\nanother\n\na third', /has 3 sentences/],
+    [`${words(51)}.`, /has 51 words; the limit is 50/],
+    [`${words(26)}; ${words(25)}`, /has 51 words/],
+    ['\u0060'.concat(words(51), '\u0060'), /has 51 words/],
+    [Array.from({ length: 51 }, () => 'w').join('—'), /has 51 words/],
+    ['Two fixes:\n- one\n- two', /has a list/],
+    ['Two fixes:\n1. one\n2. two', /has a list/],
+    ['It works [checked: git diff].', /has a source label, \[checked: git diff\]/],
+    ['It works `[unverified]`.', /has a source label, \[unverified\]/],
+    ['It is in `src/core/advisor.ts`.', /names a file path or line, src\/core\/advisor\.ts/],
+    ['It is at advisor.ts:67.', /names a file path or line, advisor\.ts:67/],
+    ['See .github/workflows/check.yml#L12.', /names a file path or line, \.github\/workflows\/check\.yml#L12/],
+    ['See check.yml#L12-L14.', /names a file path or line, check\.yml#L12-L14/],
+    ['See bin/callboard#L12.', /names a file path or line, bin\/callboard#L12/],
+    ['See `bin/callboard:12`.', /names a file path or line, bin\/callboard:12/],
+    ['See Makefile#L12-L14.', /names a file path or line, Makefile#L12-L14/],
+    ['Run ./bin/callboard now.', /names a file path or line, \.\/bin\/callboard/],
+    ['It is in `~/bin/callboard`.', /names a file path or line, ~\/bin\/callboard/],
+    ['It is in /usr/bin/env.', /names a file path or line, \/usr\/bin\/env/],
+    ['Short.\n\n## TL;DR\nOne. Two. Three.', /has more than one ## heading for: TL;DR/],
+  ] as const) assert.match(tldr(c, text) ?? '(stored)', why, text);
+  assert.match(tldr(c, '') ?? '(stored)', /the TL;DR is empty/);
+});
+
+test('a code change\'s briefing has each section once, but as many "If you" sections as it has readers', (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.1');
+  const sub = (text: string) => submit(c, 'demo.1', { text, depth: 'normal', no_docs: 'n' });
+  assert.throws(() => sub(`${CODE}\n\n## action items\nMore.`), /has more than one ## heading for: Action Items/);
+  sub(briefing({ audiences: ['If you run leads', 'If you are new', 'If you are new'] }));
+});
+
+test("a docs task's Summary is stored up to 150 words, in plain prose; over that, or with a list or a label, it is refused", (t) => {
+  const { db, c } = world(t);
+  inProgress(db, 'demo.2');
+  const sub = (summary: string) => submit(c, 'demo.2', { text: docsBriefing({ summary }), depth: 'normal', no_docs: 'n' });
+  assert.throws(() => sub(words(151)), /the Summary has 151 words; the limit is 150/);
+  assert.throws(() => sub('It says:\n- one'), /the Summary has a list/);
+  assert.throws(() => sub('It says so [reviewer].'), /the Summary has a source label/);
+  assert.throws(() => submit(c, 'demo.2', { text: `${docsBriefing()}\n\n## Why it exists\nX.`, depth: 'normal', no_docs: 'n' }), /only Summary and Action Items; leave out: Why it exists/);
+  assert.throws(() => sub('Short.\n\n## summary\n- Extra [checked]'), /has more than one ## heading for: Summary/);
+  assert.throws(() => submit(c, 'demo.2', { text: `${docsBriefing()}\n\n## Action Items\nMore.`, depth: 'normal', no_docs: 'n' }), /has more than one ## heading for: Action Items/);
+  assert.throws(() => sub('Short.\n\n# More\nA third section.'), /only Summary and Action Items; leave out: More/);
+  // Inside a fence a heading is code, and a title line above the first section is no section.
+  submit(c, 'demo.2', { text: `# The guide\n\n${docsBriefing({ actions: '**Read for yourself**\n```md\n## Summary\n# x\n```\n- Read it.' })}`, depth: 'normal', no_docs: 'n' });
+  run(db, "UPDATE briefings SET status = 'briefing', text = NULL WHERE task_id = 'demo.2'");
+  sub(`One. Two. Three. ${words(147)}`);
 });
 
 /** A briefing stored before the new structure: written directly, as ingest no longer takes one. */
@@ -90,6 +179,31 @@ test('a briefing stored in the old structure still shows whole, its questions un
   assert.ok(shown.endsWith(OLD_CODE), 'shown as stored, at short depth too: it has no addendum to leave out');
   assert.deepEqual(briefingEvidence(db, 'acme').rows.map((r) => [r.task, r.reads, r.asked]), [['demo.1', 1, 3]]);
   assert.deepEqual(noteOf(latestBriefing(db, 'demo.1')!), { kind: 'ready' });
+});
+
+test("a docs task's briefing stored with a code change's sections still shows, at short depth without its addendum", (t) => {
+  const { db } = world(t);
+  stored(db, 'demo.2', 1, REFERENCE, { depth: 'short' });
+  const shown = showBriefing(db, 'demo.2', { developer: true });
+  assert.match(shown, /## TL;DR\n\nA new guide page/);
+  assert.match(shown, /## Addendum: validation \(optional\)\nLeft out at short depth/);
+  assert.ok(showBriefing(db, 'demo.2', { developer: true, full: true }).endsWith(REFERENCE));
+});
+
+test("the advisor asks the author under the sections its task's briefing has: Summary for a docs task, not a code change's", (t) => {
+  const { db, c } = world(t);
+  for (const task of ['demo.1', 'demo.2']) {
+    inProgress(db, task);
+    run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES (?, ?, 'author', 'fake', '/w', 'fake-author', 'running')", `${task}.author`, task);
+  }
+  const ask = (task: string, section: string) => ingestAdvisorAsk(c, { participant: 'advisor-acme.advisor', task, section, text: 'Why?' });
+  ask('demo.2', 'summary');
+  ask('demo.2', 'actions');
+  ask('demo.1', 'tldr');
+  assert.throws(() => ask('demo.2', 'insight'), /--section is one of summary, actions, not "insight"/);
+  assert.throws(() => ask('demo.1', 'summary'), /--section is one of tldr, why, insight, audience, actions, validation, not "summary"/);
+  assert.deepEqual(db.prepare('SELECT task_id, section FROM advisor_questions ORDER BY id').all().map((r) => ({ ...r })),
+    [{ task_id: 'demo.2', section: 'summary' }, { task_id: 'demo.2', section: 'actions' }, { task_id: 'demo.1', section: 'tldr' }]);
 });
 
 test("briefing show at short depth leaves the validation addendum out, and --full shows it; normal depth shows it", (t) => {

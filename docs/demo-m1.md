@@ -441,7 +441,7 @@ briefing headings, its draft path, and the configured default depth (here,
 whose path the handoff gives. Choose `short` when little of the change is
 new to the developer. Keep TL;DR and Action Items in full. Condense the
 other sections to a few lines each. Use the handoff’s headings, with an
-“If you …” heading for each affected reader. Still write the validation
+“If you …” heading for each affected reader. Still write a code change’s validation
 addendum and keep it terse. “Optional” means the developer can [choose whether to read
 the evidence](guide/advisor.md) (step 2).
 Choose a deeper level as more of the change needs explaining. Pass the
