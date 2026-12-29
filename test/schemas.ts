@@ -1,5 +1,5 @@
 // The schema fixtures (test/fixtures/schemas): one for each distinct schema
-// openDb has created for a new database, which test/migration.test.ts
+// openDb has created for a new database on main, which test/migration.test.ts
 // upgrades to the current one. This file says what makes two schemas the
 // same, for that test and for generate.ts, which writes the fixtures.
 // Its name does not end in .test.ts, so the suite does not run it.

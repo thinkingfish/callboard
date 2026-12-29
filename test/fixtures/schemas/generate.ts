@@ -1,6 +1,6 @@
 // Adds a fixture for each schema that openDb creates for a new database and
 // no fixture here has yet (test/schemas.ts says when two are the same): of
-// the working tree, or, given a ref, of every commit on it that changed
+// the working tree, or, given main's ref, of every state main has had of
 // src/db.ts. test/migration.test.ts upgrades each to the current schema, and
 // fails while the current one has no fixture. So a change to the schema runs
 //   node test/fixtures/schemas/generate.ts
@@ -9,6 +9,9 @@
 // for a merge with a main whose schema changed too. To fill in what main
 // had and no change added:
 //   node test/fixtures/schemas/generate.ts origin/main
+// That follows first parents only, so a schema that existed partway through
+// a merged branch, and never on main, gets no fixture; give it no other
+// branch, whose first parents are its own commits.
 // It never changes or removes a fixture.
 import { execFileSync } from '../../../src/spawn.ts';
 import { createHash } from 'node:crypto';
@@ -44,7 +47,7 @@ async function add(src: string, id: string, from: { commit: string; date: string
 try {
   if (!ref) await add(join(root, 'src', 'db.ts'), 'tree', null);
   else {
-    for (const line of git('log', '--format=%h %cs', '--reverse', ref, '--', 'src/db.ts').split('\n').filter(Boolean)) {
+    for (const line of git('log', '--first-parent', '--format=%h %cs', '--reverse', ref, '--', 'src/db.ts').split('\n').filter(Boolean)) {
       const [commit, date] = line.split(' ') as [string, string];
       // The whole of src/ at the commit: src/db.ts imports other files of it, which import more.
       const dir = join(work, commit);

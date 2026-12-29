@@ -206,7 +206,9 @@ text. Change it here, not in a harness-specific copy.
   adds a fixture: run `node test/fixtures/schemas/generate.ts` and commit
   the file it writes. `test/migration.test.ts` fails while the current
   schema has none, and upgrades every fixture to it, which finds a column
-  that only new databases get (`test/schemas.ts`).
+  that only new databases get (`test/schemas.ts`). The fixtures are the
+  schemas main has had: one that only a branch's own commits had is not
+  kept.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it, or freeze it (`CALLBOARD_TEST_CLOCK`).

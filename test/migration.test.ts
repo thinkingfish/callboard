@@ -150,19 +150,9 @@ function shape(db: DatabaseSync): Record<string, string[]> {
   return out;
 }
 
-/**
- * Columns an earlier version created and a later one stopped using. openDb
- * leaves them in place: each is nullable, nothing reads it, and an insert
- * that omits it still succeeds.
- */
-const LEFTOVERS: Record<string, string[]> = {
-  // 1428277 kept the relay acknowledgement on the prediction; 87e8ba3 moved it to the relays table.
-  predictions: ['relayed_at TEXT notnull=0 default=null pk=0'],
-};
-
-test('a database created by any earlier version upgrades to the current schema and keeps its rows', () => {
+test('a database created by any version main has had upgrades to the current schema and keeps its rows', () => {
   const files = fixtureNames();
-  assert.ok(files.length >= 84, `expected the historical schemas in ${FIXTURES}`);
+  assert.ok(files.length >= 55, `expected the historical schemas in ${FIXTURES}`);
   // In memory: openDb commits each change on its own, and on disk the waits for those commits were most of this test's time.
   const freshDb = openDb(':memory:');
   const fresh = shape(freshDb);
@@ -182,9 +172,7 @@ test('a database created by any earlier version upgrades to the current schema a
     }
     for (let pass = 0; pass < 2; pass++) {
       setUp(db);
-      const got = shape(db);
-      for (const [table, cols] of Object.entries(LEFTOVERS)) got[table] = got[table]!.filter((c) => !cols.includes(c));
-      assert.deepEqual(got, fresh, `${f}, open ${pass + 1}`);
+      assert.deepEqual(shape(db), fresh, `${f}, open ${pass + 1}`);
       assert.deepEqual(db.prepare('SELECT id, branch, closed_at, template FROM tasks').all().map((r) => ({ ...r })),
         [{ id: 'i.1', branch: 'b', closed_at: null, template: null }], f);
       if (reports) {
@@ -194,6 +182,31 @@ test('a database created by any earlier version upgrades to the current schema a
     }
     db.close();
   }
+});
+
+/**
+ * Columns that every schema main has had already holds, so no fixture lacks
+ * them: only a home opened by a branch before it merged can (the schemas
+ * are in git history: docs/journal/2026-12-29-trim-schema-fixtures.md).
+ */
+const BRANCH_ONLY: [table: string, column: string][] = [
+  ['tasks', 'derived_from'],
+  ['participants', 'typed_at'], ['participants', 'typed_hook'], ['participants', 'released_at'],
+  ['docs_checks', 'identity'],
+  ['writer_inputs', 'reopens'], ['writer_inputs', 'cancelled'],
+];
+
+test('a database a branch made before it merged gains the columns the branch added later, and keeps its rows', () => {
+  const db = openDb(':memory:');
+  const fresh = shape(db);
+  db.exec("INSERT INTO writer_inputs (client, kind, text, status, created_at) VALUES ('acme', 'request', 'the setup guide', 'waiting', 't0')");
+  for (const [table, column] of BRANCH_ONLY) {
+    db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+    setUp(db);
+    assert.deepEqual(shape(db)[table], fresh[table], `${table}.${column}`);
+  }
+  assert.deepEqual({ ...(db.prepare('SELECT text, reopens, cancelled FROM writer_inputs').get() as object) }, { text: 'the setup guide', reopens: 0, cancelled: 0 });
+  db.close();
 });
 
 test('the current schema has a fixture, so the next change to it is tested as an upgrade from this one', (t) => {
