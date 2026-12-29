@@ -774,7 +774,7 @@ export interface Seeded {
   /** Signs the author's reply to the reviewer's last round, then runs a pass. */
   reply: (body: string) => void;
   /** Asks the PR-body question as the author, with the command the PR-body prompt gives, then runs a pass; returns its question. */
-  askPrBody: () => { id: number; commit_sha: string };
+  askPrBody: (text?: string) => { id: number; commit_sha: string };
   /** Starts the task's sessions, or one role's, from where the task stands. */
   start: (role?: 'author' | 'reviewer') => void;
   /** Takes the task from planned to converged: the steps seededConverged describes. */
@@ -868,13 +868,13 @@ export function seededPair(e: Env, taskId?: string): Seeded {
       wtGit('review-note', '--as', author, '--role', 'author', '--branch', branch, '--replies-to', String(lastReviewerRound), '-m', body);
       e.cb('tick');
     },
-    askPrBody() {
+    askPrBody(text = `## Summary\n\nThe change on ${branch}.\n`) {
       const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE task_id = ? AND kind = 'pr-body' ORDER BY id DESC LIMIT 1", task);
       const m = h && /callboard ask --task \S+ --kind pr-body --title "[^"]*" --file (\S+) "(.*)"/.exec(h.prompt);
       if (!m) throw new Error(`no PR-body prompt for ${task} that gives the command to ask with`);
       const [, file, question] = m;
       mkdirSync(join(file!, '..'), { recursive: true });
-      writeFileSync(file!, `## Summary\n\nThe change on ${branch}.\n`);
+      writeFileSync(file!, text);
       asAuthor('ask', '--task', task, '--kind', 'pr-body', '--title', `Change ${branch}`, '--file', file!, question!);
       e.cb('tick');
       const [qn] = rows<{ id: number; commit_sha: string }>(e, "SELECT id, commit_sha FROM questions WHERE task_id = ? AND kind = 'pr-body' ORDER BY id DESC LIMIT 1", task);
@@ -1052,9 +1052,11 @@ export interface FakeGh {
   set: (n: number, fields: Record<string, unknown>) => void;
   remove: (n: number) => void;
   /** Makes gh pr create or edit fail with msg after GitHub took the write; null: not. */
-  failAfter: (what: 'create' | 'edit', msg: string | null) => void;
+  failAfter: (what: 'create' | 'edit' | 'ready', msg: string | null) => void;
   /** Kills the next such call, its wrapper with it: once GitHub took the write, or (edit-before) before. */
-  lose: (point: 'create' | 'edit' | 'merge' | 'edit-before') => void;
+  lose: (point: 'create' | 'edit' | 'merge' | 'edit-before' | 'ready' | 'ready-before') => void;
+  /** Makes gh pr ready fail with msg; null: not. */
+  failReady: (msg: string | null) => void;
   /** Makes every gh call take ms before it answers; null: at once. */
   slow: (ms: number | null) => void;
   /** Holds every gh call that starts with these words ('': every call) until hold(null), so a test sees it under way however late the pass that made it runs again. */
@@ -1246,6 +1248,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     lose: (point) => toggle('lose', point),
     slow: (ms) => toggle('slow', ms === null ? null : String(ms)),
     hold: (call) => toggle('hold', call),
+    failReady: (msg) => toggle('fail-ready', msg),
     failCreate: (msg) => toggle('fail-create', msg),
     failMerge: (msg) => toggle('fail-merge', msg),
     failComment: (msg, o = {}) => {
@@ -1293,6 +1296,7 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
       writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
         ...(s.body !== undefined ? { body: s.body } : had.body !== undefined ? { body: had.body } : {}),
         ...(had.title !== undefined ? { title: had.title } : {}),
+        ...(had['isDraft'] !== undefined ? { isDraft: had['isDraft'] } : {}),
         state: s.state ?? 'OPEN',
         mergedAt: s.state === 'MERGED' ? '2026-11-29T12:00:00Z' : null,
         mergeCommit: s.mergeCommit ? { oid: s.mergeCommit } : null,

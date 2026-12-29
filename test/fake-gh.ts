@@ -30,14 +30,17 @@
 //   fail-ref         if present, gh api's read of a branch head fails with its text
 //                    (an error other than 404, so not "no such branch")
 //   fail-graphql     if present, gh api graphql fails with its text
-//   fail-create-after, fail-edit-after  as those, once GitHub took the write
-//   lose             create, edit, merge, or edit-before: the call and its wrapper are
+//   fail-ready       if present, gh pr ready fails with its text
+//   fail-create-after, fail-edit-after, fail-ready-after  as those, once GitHub took the write
+//   lose             create, edit, merge, ready, edit-before, or ready-before: the call and its wrapper are
 //                    killed there (once GitHub took the write, or before it), once
 //   create-prints    if present, gh pr create succeeds but prints its text, and
 //                    opens no PR
 //   create-number    the number gh pr create gives the PR it opens (default 7).
 //                    It writes pr-<n>.json: open, its head <--head> where GitHub
-//                    stands in (@github:<branch>, below), and its title and body from the call
+//                    stands in (@github:<branch>, below), its title and body from the call
+//                    (--body or --body-file), and isDraft with --draft
+// gh pr ready <url> clears isDraft in pr-<n>.json.
 // gh pr edit <url> --title T --body-file F sets the title and body in pr-<n>.json.
 // gh pr comment <url> --body-file F appends a comment by the developer (dev) to
 // pr-<n>.json's comments, with its body and URL, and prints the URL; with the
@@ -235,7 +238,7 @@ if (a === 'repo' && b === 'view') {
   const n = existsSync(join(dir, 'create-number')) ? Number(readFileSync(join(dir, 'create-number'), 'utf8').trim()) : 7;
   writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
     state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@github:${opt('--head')}`, mergeable: 'MERGEABLE', reviewDecision: '',
-    statusCheckRollup: [], latestReviews: [], comments: [], title: opt('--title'), body: readFileSync(opt('--body-file')!, 'utf8'),
+    statusCheckRollup: [], latestReviews: [], comments: [], title: opt('--title'), body: opt('--body') ?? readFileSync(opt('--body-file')!, 'utf8'), isDraft: args.includes('--draft'),
   }));
   failIf('fail-create-after');
   lose('create');
@@ -255,6 +258,18 @@ if (a === 'repo' && b === 'view') {
   failIf('fail-edit-after');
   lose('edit');
   process.stdout.write(`${target}\n`);
+} else if (a === 'pr' && b === 'ready') {
+  failIf('fail-ready');
+  lose('ready-before');
+  const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);
+  if (!existsSync(file)) {
+    process.stderr.write(`no pull requests found for ${target}\n`);
+    process.exit(1);
+  }
+  writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>), isDraft: false }));
+  failIf('fail-ready-after');
+  lose('ready');
+  process.stdout.write(`✓ Pull request ${target} is marked as "ready for review"\n`);
 } else if (a === 'pr' && b === 'comment') {
   failIf('fail-comment');
   const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];

@@ -3287,6 +3287,7 @@ function openDialog(item) {
   }
   const err = h('div', { class: 'err bad', role: 'alert' });
   const approve = doc ? h('button', { type: 'button', class: 'primary', onclick: () => submitAnswer(true) }, 'Approve') : null;
+  const ready = doc && qn.pr && qn.pr.choice ? readyChoice(qn.pr.choice) : null;
   const send = h('button', { type: 'button', class: doc ? '' : 'primary', onclick: () => submitAnswer(false) }, doc ? 'Send comment' : 'Send answer');
   // While your answer goes, Cancel cancels it; otherwise it closes the dialog and keeps your drafts.
   const cancel = h('button', { type: 'button', onclick: () => { if (DLG && DLG.busy && DLG.track) { cancelTracked(DLG); return; } closeDialog(); render(); } }, 'Cancel');
@@ -3326,7 +3327,7 @@ function openDialog(item) {
     }
   };
   if (doc) drawBriefing();
-  const sync = () => { const busy = !!(DLG && DLG.busy); send.disabled = busy || !comment.value().trim(); comment.lock(busy); if (body) body.lock(busy); if (approve) approve.disabled = busy; if (check) check.anyway.disabled = busy; };
+  const sync = () => { const busy = !!(DLG && DLG.busy); send.disabled = busy || !comment.value().trim(); comment.lock(busy); if (body) body.lock(busy); if (approve) approve.disabled = busy; if (ready) ready.lock(busy); if (check) check.anyway.disabled = busy; };
   const attach = attachLine(qn.attach);
   const main = [
     doc ? h('div', { class: 'detail' }, `You are editing Callboard's copy, ${doc.path}${doc.source ? `, made from ${doc.source} when ${who} asked` : ''}.`) : '',
@@ -3343,13 +3344,15 @@ function openDialog(item) {
     attach,
     h('div', { class: 'v' }, qn.text),
     doc && qn.title ? h('div', { class: 'detail' }, `PR title: ${qn.title}`) : '',
+    doc && qn.pr ? h('div', { class: 'detail' }, qn.pr.line) : '',
     doc ? [briefingTop, beside(main, [hold.el, noBriefing, panel.el])] : panel ? beside(main, [hold.el, panel.el]) : main,
     check ? check.el : '',
     progress,
     err,
+    ready ? ready.el : '',
     h('div', { class: 'buttons' }, approve, check ? check.anyway : '', send, next, cancel),
     h('div', { class: 'help-line' }, doc
-      ? `Approve sends "open it": Callboard pushes the branch and opens the PR with this title and body, exactly as you leave the body (or sets them on the PR already open), and pushes each later revision whose review converges. If you changed the body, your version is the one used, and the advisor first checks each of its claims against what it learned: with nothing found, the approval goes at once; ` +
+      ? `Approve sends "open it": Callboard pushes the branch and opens the PR with this title and body, exactly as you leave the body (or sets them on the PR already open), marks it ready for review or keeps it a draft, as you pick, and pushes each later revision whose review converges. If you changed the body, your version is the one used, and the advisor first checks each of its claims against what it learned: with nothing found, the approval goes at once; ` +
         `otherwise its findings show here, and you fix the body and Approve again, or Approve anyway. A comment you wrote goes with the approval as a note. ` +
         `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
       : delegate ? `Send answer records your answer: ${who} reads your answer in its handoff (${qn.handoff}).`
@@ -3357,7 +3360,7 @@ function openDialog(item) {
     ` While your answer goes, the line above the buttons says what it waits on, and Cancel cancels it. Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts; Esc while your answer goes closes this too, and the question's pane then says how it stands. ` +
       (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'In the dialog: i or c edits your answer.'),
     asker || delegate ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
-  showDialog({ kind: 'answer', ws: item.workspace || taskWs(item.task), item, qn, who, doc, body, comment, el, err, next, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
+  showDialog({ kind: 'answer', ws: item.workspace || taskWs(item.task), item, qn, who, doc, body, comment, ready, el, err, next, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
     refreshAdvice: () => { if (check) check.draw(); if (panel) panel.refresh(); if (hold) hold.draw(); if (doc) drawBriefing(); }, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
     if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
@@ -3571,6 +3574,9 @@ async function submitAnswer(approve, anyway) {
   const edited = !!(d.body && d.body.changed());
   if (edited) args.push(`--body=${d.body.value()}`);
   if (anyway) args.push('--anyway');
+  // What you saw picked goes, default or not: the PR may have changed since the dialog opened.
+  const pick = approve && d.ready ? d.ready.flag() : '';
+  if (pick) args.push(pick);
   // An earlier attempt whose reply was lost: its word no longer counts.
   stopFollowing(d);
   const tr = { id: actionId(), sent: Date.now(), cancelling: false, cancelConfirmed: false, settled: false, lost: false, abort: null };
@@ -3583,7 +3589,7 @@ async function submitAnswer(approve, anyway) {
   d.checking = false;
   delete NOT_SENT[d.qn.id];
   d.after = null;
-  d.sent = { approve, edited, anyway, text, body: d.body ? d.body.value() : null };
+  d.sent = { approve, edited, anyway, pick, text, body: d.body ? d.body.value() : null };
   d.sync();
   trackAction(d, null);
   const r = await runAction('answer', args, tr);
@@ -3802,7 +3808,7 @@ function stopFollowing(d) {
 function retryText(d, lower) {
   const s = d.sent || {};
   const button = s.approve ? (s.anyway ? 'Approve anyway' : 'Approve') : d.doc ? 'Send comment' : 'Send answer';
-  const terminal = s.approve && !s.edited && !s.text ? ` or run in a terminal: callboard answer Q${d.qn.id} --approve${s.anyway ? ' --anyway' : ''}` : '';
+  const terminal = s.approve && !s.edited && !s.text ? ` or run in a terminal: callboard answer Q${d.qn.id} --approve${s.anyway ? ' --anyway' : ''}${s.pick ? ` ${s.pick}` : ''}` : '';
   return `${lower ? 'press' : 'Press'} ${button} to send it again,${terminal ? terminal : ' or answer it in a terminal with callboard answer'}.`;
 }
 
@@ -4797,6 +4803,22 @@ async function openMemory(client) {
   showDialog(d);
   d.el.focus();
   return d;
+}
+
+/** The approval dialog's choice for the PR: ready for review, or a draft (callboard answer --ready, --draft). */
+function readyChoice(choice) {
+  const radio = (value, text) => {
+    const input = h('input', { type: 'radio', name: 'pr-ready', value, data: { edit: '' } });
+    input.checked = choice.ready === (value === 'ready');
+    return { input, label: h('label', null, input, ` ${text}`) };
+  };
+  const ready = radio('ready', choice.opens ? 'Open it ready for review' : 'Mark it ready for review');
+  const draft = radio('draft', choice.opens ? 'Open it as a draft' : 'Keep it a draft');
+  return {
+    el: h('div', { class: 'ready', role: 'radiogroup', 'aria-label': 'When you approve, the PR' }, ready.label, draft.label),
+    flag: () => (draft.input.checked ? '--draft' : '--ready'),
+    lock: (busy) => { ready.input.disabled = busy; draft.input.disabled = busy; },
+  };
 }
 
 /**
@@ -6171,6 +6193,9 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 .dialog:focus { outline: none; }
 .dialog h2 { margin: 0 0 4px; font-size: 14px; }
 .dialog .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.dialog .ready { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 12px; }
+.dialog .ready label { cursor: pointer; }
+.dialog .ready input { accent-color: var(--go); }
 .dialog .buttons button { font: inherit; background: var(--pane); color: var(--fg); border: 1px solid var(--line); padding: 3px 12px; cursor: pointer; }
 .dialog .buttons button.primary { border-color: var(--go); color: var(--go); font-weight: 700; }
 .dialog .buttons button:disabled { opacity: 0.5; cursor: default; }

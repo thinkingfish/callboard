@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { alive, atEnd, machine, quick, summary, testDir } from './runner-helpers.ts';
+import { noSockets } from './sockets.ts';
 
 const probeOf = (dir: string) => join(dir, readdirSync(dir).find((n) => n.startsWith('probe-'))!);
 
@@ -31,6 +32,7 @@ async function run(t: TestContext, dir: string, fixture: string, env: NodeJS.Pro
 
 for (const how of ['group', 'detached']) {
   test(`a process a passing test file left holding its output (${how}) is ended, and named; the run goes on, passes, and frees its place`, async (t) => {
+    if (noSockets(t)) return;
     const dir = testDir(t);
     const r = await run(t, dir, '../runner/left-output.ts', { RUNNER_LEAVES: how });
     const pid = leftPid(dir);

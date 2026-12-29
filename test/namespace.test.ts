@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { tempDir } from './helpers.ts';
+import { noSockets } from './sockets.ts';
 import { createServer } from 'node:net';
 import { keyringStatus } from '../src/lanes.ts';
 
@@ -193,6 +194,7 @@ function goneWithin(pid: number, ms: number): boolean {
 }
 
 test("a lane that needs the keyring starts a D-Bus proxy that passes only the secret service, waits for its socket, and ends it with the session", (t) => {
+  if (noSockets(t)) return;
   const keyring = { proxy: '/usr/bin/xdg-dbus-proxy', socket: '/var/tmp/s/tmp/callboard-keyring.bus', bus: 'unix:path=/run/user/1000/bus' };
   const argv = laneArgv('/usr/bin/bwrap', '/var/tmp/s/bwrap.args', ['agy', '-i', 'x'], keyring);
   assert.deepEqual(argv.slice(0, 2), ['sh', '-c']);
@@ -223,6 +225,7 @@ test("a lane that needs the keyring starts a D-Bus proxy that passes only the se
 const realProxy = spawnSync('sh', ['-c', 'command -v xdg-dbus-proxy'], { encoding: 'utf8' }).stdout.trim();
 
 test("the keyring proxy makes its socket in a lane's scratch whose path is longer than a socket's address can be", { skip: realProxy ? false : 'xdg-dbus-proxy is not installed' }, (t) => {
+  if (noSockets(t)) return;
   // A scratch under a long root, for a workspace and session with long names: the socket's path is past the 108 bytes of a Unix socket's address.
   const dir = join(tempDir(t), 'scratch', 'lanes', 'a-workspace-with-a-long-name', 'cbabcdef-advisor-a-workspace-with-a-long-name-advisor-L12345', 'tmp');
   mkdirSync(dir, { recursive: true });
@@ -239,6 +242,7 @@ test("the keyring proxy makes its socket in a lane's scratch whose path is longe
 });
 
 test("the keyring's session bus is read as D-Bus reads an address: escaped, a list tried in order, and reached only where something listens", async (t) => {
+  if (noSockets(t)) return;
   const dir = tempDir(t);
   const proxy = join(dir, 'xdg-dbus-proxy');
   writeFileSync(proxy, '#!/bin/sh\n', { mode: 0o755 });

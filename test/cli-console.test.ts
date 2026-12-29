@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WORKER_GATE } from '../src/consoleworker.ts';
 import { AUTHOR_STD, ROOT, advance, basicInitiative, clockNow, consoleRequest, fakeGh, frozenClock, rows, setup, waitFor, type Env } from './helpers.ts';
+import { noSockets } from './sockets.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -136,6 +137,7 @@ interface Board {
 const tick = (e: Env) => e.cb('tick');
 
 test('every request needs the token and this host; a state change from a foreign origin is refused', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const c = await startConsole(e, 'console');
@@ -193,6 +195,7 @@ test('every request needs the token and this host; a state change from a foreign
 });
 
 test("a request made after the test's own process was held past the console's keep-alive window gets its answer, not a reset connection", async (t) => {
+  if (noSockets(t)) return;
   // A test runs `callboard tick` and its kin in its own process: on a busy
   // machine one can hold the event loop for longer than the console keeps
   // an idle connection open (Node's 5 s keepAliveTimeout, plus its 1 s
@@ -226,6 +229,7 @@ function prompt<T>(what: string, p: Promise<T>): Promise<T> {
 }
 
 test('a board build that does not finish holds up no request: the page, the usage, and actions answer, and the page says how old its board is', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   // The console's workers wait at these gates (src/consoleworker.ts); both open to start with.
@@ -323,6 +327,7 @@ test('a board build that does not finish holds up no request: the page, the usag
 });
 
 test('a script that only asks GET /api/board sees a change outside the database once its board is 10 s old', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   // No event stream: nothing but these requests asks the console for a board.
@@ -340,6 +345,7 @@ test('a script that only asks GET /api/board sees a change outside the database 
 });
 
 test('with --workspace, nothing about another workspace reaches the page', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
@@ -399,6 +405,7 @@ test('with --workspace, nothing about another workspace reaches the page', async
 });
 
 test("a message an agent asked to relay reaches the page, and :message delivers it, edited, or declines it, only within --workspace", async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'Two', '--brief', 'x');
@@ -430,6 +437,7 @@ test("a message an agent asked to relay reaches the page, and :message delivers 
 });
 
 test('delegated items reach the page with their notes, and take takes one back, only within --workspace', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
@@ -467,6 +475,7 @@ test('delegated items reach the page with their notes, and take takes one back, 
 });
 
 test("a delegate's question that names no task is answered from its workspace's console, and its standing instructions show beside its items, only within --workspace", async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('task', 'hold', 'demo.1');
@@ -509,6 +518,9 @@ test("a delegate's question that names no task is answered from its workspace's 
   assert.equal(item.question!.delegate, 'claude-lead');
   assert.deepEqual(item.question!.files.map((f) => [f.source, f.text]), [[brief, '# Draft brief\n\nAdd the thing.\n']]);
 
+  // The approval's flags reach callboard answer, which says what they go with; any other is refused here.
+  assert.match((await action(c, 'answer', ['Q1', '--approve', '--draft'])).output!, /Q1 carries no document to approve/);
+  assert.match((await action(c, 'answer', ['Q1', '--approve', '--ready'])).output!, /Q1 carries no document to approve/);
   let r = await action(c, 'answer', ['Q1', 'Yes, add it.']);
   assert.ok(r.ok, r.error ?? r.output);
   assert.match(r.output!, /Q1 answered; claude-lead reads it in callboard delegate handoff --as claude-lead --workspace acme/);
@@ -528,6 +540,7 @@ test("a delegate's question that names no task is answered from its workspace's 
 });
 
 test('with delivery off, attention shows the relay and its commands; the shadow view and its marks are gone', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   const prof = e.profile('acme');
   basicInitiative(e, { profileDir: prof });
@@ -559,6 +572,7 @@ test('with delivery off, attention shows the relay and its commands; the shadow 
 });
 
 test("the approval dialog's diff: the change at the commit the body was asked for, only within --workspace, and what is said when there is none", async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
@@ -636,6 +650,7 @@ test("the approval dialog's diff: the change at the commit the body was asked fo
 });
 
 test('watch --console serves the console from the watcher, which holds the watcher lock', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const c = await startConsole(e, 'watch', '--interval', '1', '--console');
@@ -650,6 +665,7 @@ test('watch --console serves the console from the watcher, which holds the watch
 });
 
 test('a restarted console keeps its URL, so an open page reconnects; --new-token replaces the token', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const stop = (c: Console) => new Promise<void>((done) => { c.proc.once('exit', () => done()); c.proc.kill(); });
@@ -688,6 +704,7 @@ const getJson = async <T>(c: Console, path: string): Promise<{ status: number } 
 };
 
 test('with --workspace, the new-task form offers only that workspace\'s initiatives and repositories, and search leaves out another workspace\'s', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   // Under one root: a repository globex uses, one no initiative uses, and one deeper than two levels.
@@ -769,6 +786,7 @@ test('with --workspace, the new-task form offers only that workspace\'s initiati
 });
 
 test('the repositories view shows your pull requests and those you review, in two sections, and asks GitHub for no others', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme', { author: AUTHOR_STD }) });
   const gh = fakeGh(e);
@@ -822,6 +840,7 @@ test('the repositories view shows your pull requests and those you review, in tw
 });
 
 test("the advisor beside what you read: your question about an item, the memory view, and a started task's brief, only within --workspace", async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
@@ -885,6 +904,7 @@ test("the advisor beside what you read: your question about an item, the memory 
 });
 
 test("the day's digest reaches the page on its [digest] item; the console records your read and your docs answers, only within --workspace", async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));

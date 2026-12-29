@@ -15,7 +15,21 @@ export interface PrText {
   body: string;
 }
 
-const sameTitle = (a: string, b: string) => a.trim() === b.trim();
+/**
+ * What a draft PR opened before the developer approved its text says: nothing
+ * of the task, its brief, or the text proposed, only the branch, whose name
+ * the push publishes in any case.
+ */
+export function draftText(branch: string): PrText {
+  return {
+    title: `Draft: ${branch}`,
+    body: 'Callboard opened this draft when the review of its commits converged, so that CI can run. ' +
+      'The title and description are placeholders until the maintainer approves them. Please do not merge it yet.',
+  };
+}
+
+/** A PR title as GitHub may return it. */
+export const sameTitle = (a: string, b: string) => a.trim() === b.trim();
 
 /** Whether both the title and the body are among the texts given, each on its own: an edit may have arrived in part. */
 export function textAmong(now: PrText, known: readonly PrText[]): boolean {
@@ -60,7 +74,8 @@ export function listArgs(slug: string, branch: string, base: string, fields: str
 /** What the child of a guarded write is asked to do (its spec.json). */
 export type WriteSpec =
   | { kind: 'open'; push: string[]; head: string[]; list: string[]; commit: string; after: number | null; create: string[] }
-  | { kind: 'body'; view: string[]; allow: PrText[] | null; edit: string[] };
+  | { kind: 'body'; view: string[]; allow: PrText[] | null; edit: string[] }
+  | { kind: 'ready'; view: string[]; commit: string; text: PrText; ready: string[] };
 
 /** What the child read before its write, and why it stopped short of it, if it did (its read.json). */
 export interface WriteRead {
@@ -72,7 +87,7 @@ export interface WriteRead {
   /** On a failed open's record only: the PR it opened, while another was recorded for the task. */
   opened?: string;
   /** The step that kept it from writing, and gh's or git's error there. */
-  stop?: { at: 'push' | 'head' | 'moved' | 'list' | 'newer' | 'view' | 'changed'; error: string };
+  stop?: { at: 'push' | 'head' | 'moved' | 'list' | 'newer' | 'view' | 'changed' | 'closed' | 'ready'; error: string };
 }
 
 /** The child's exit status when it wrote nothing (read.json says why). */

@@ -30,7 +30,7 @@ import { journalState } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { GithubPending, githubStep, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { githubSlug } from './privacy.ts';
-import { pollAgain, unsettledChecks } from './prwatch.ts';
+import { pollAgain, prHold, readyWanted, unapproved, unsettledChecks } from './prwatch.ts';
 import { SCHEDULE_ORIGIN, notReadyReason } from './queue.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
 import { defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
@@ -380,6 +380,9 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
     // Once the PR is open, the author closes the journal entry and the reviewer converges on it: the PR merges with the close.
     if (journalState(t.repo, t.base, converged, pr.number).kind === 'open') return { act: 'wait', why: `its journal entry is not closed in PR #${pr.number}'s head yet` };
   }
+  if (unapproved(db, pr)) return { act: 'wait', why: `waits for your approval of the title and body of PR #${pr.number}` };
+  if (pr.draft && readyWanted(db, t.id)) return { act: 'wait', why: `PR #${pr.number} is a draft until Callboard marks it ready, as you asked` };
+  if (pr.draft) return { act: 'hold', why: prHold(db, pr)!, pr };
   if (pr.review_decision === 'CHANGES_REQUESTED') return { act: 'hold', why: `a reviewer requested changes on PR #${pr.number}`, pr };
   if (pr.checks === 'failing') return { act: 'hold', why: `PR #${pr.number}'s checks fail`, pr };
   if (pr.checks === 'pending') return { act: 'wait', why: `PR #${pr.number}'s checks are running` };

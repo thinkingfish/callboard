@@ -60,9 +60,66 @@ export interface CheckRecord {
   scope?: Need;
   /** For a quick run, the merge base its scope was measured from. */
   base?: string;
+  /** What a partial run left out, as its command reported it (CALLBOARD_CHECK_PARTIAL); absent for a run that left nothing out. */
+  partial?: PartialRun;
   /** For a full run that maps coverage, the fingerprint of the map it kept, or null when it kept none. */
   map?: string | null;
 }
+
+/**
+ * What a check command left out of its run, because it could not run there
+ * (the tests that need a socket, in an agent's sandbox), and why. The
+ * command writes it as JSON to the file CALLBOARD_CHECK_PARTIAL names; one
+ * that leaves nothing out writes nothing.
+ */
+export interface PartialRun {
+  why: string;
+  /** Tests, each as its file and name, and whole test files. */
+  tests: string[];
+  files: string[];
+  /** How many more of each the run left out than are named here: the record keeps so many names (the log has them all). */
+  more?: { tests: number; files: number };
+}
+
+/** How much of the names a record keeps, in characters: a record is read back only up to a size (RECORD_MAX in src/check.ts). */
+const PARTIAL_NAMES = 12_000;
+
+/**
+ * A command's report of what it left out, from its JSON, made safe to keep
+ * and to show. Anything else than such a report still says something was
+ * left out: it never reads as a whole run.
+ */
+export function asPartial(j: unknown): PartialRun {
+  const o = (j ?? {}) as { why?: unknown; tests?: unknown; files?: unknown; more?: { tests?: unknown; files?: unknown } };
+  const line = (s: string) => s.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 300);
+  const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').map(line) : null);
+  const tests = names(o.tests);
+  const files = names(o.files);
+  if (typeof o.why !== 'string' || !tests || !files) return { why: 'its report of what it left out cannot be read', tests: [], files: [] };
+  let room = PARTIAL_NAMES;
+  const kept = (list: string[]) => {
+    const out: string[] = [];
+    for (const n of list) {
+      if ((room -= n.length) < 0) break;
+      out.push(n);
+    }
+    return out;
+  };
+  const [f, x] = [kept(files), kept(tests)];
+  const count = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0);
+  const more = { tests: tests.length - x.length + count(o.more?.tests), files: files.length - f.length + count(o.more?.files) };
+  return { why: line(o.why), tests: x, files: f, ...(more.tests || more.files ? { more } : {}) };
+}
+
+/** "leaving out 24 tests and 42 test files". */
+function leavingOut(p: PartialRun): string {
+  const some = (n: number, what: string) => (n ? [`${n} ${what}${n === 1 ? '' : 's'}`] : []);
+  const parts = [...some(p.tests.length + (p.more?.tests ?? 0), 'test'), ...some(p.files.length + (p.more?.files ?? 0), 'test file')];
+  return `leaving out ${parts.join(' and ') || 'tests it does not name'}`;
+}
+
+/** What a run that left tests out asks of whoever needs the commit checked. */
+export const RUN_WHOLE = 'run it outside the agent\'s sandbox, where it leaves nothing out';
 
 /** What a recorded run covered. */
 export function scopeRan(r: CheckRecord): Need {
@@ -138,19 +195,25 @@ export const NO_CHECK_COMMAND = 'declares no check command: add a "check" script
 
 /**
  * Where a commit's check stands for its reviewer: the latest run on a clean
- * tree counts; a run on a tree with uncommitted changes never does.
+ * tree counts; a run on a tree with uncommitted changes never does, nor
+ * does a pass that left tests out (partial): nobody ran those. A failure
+ * counts though the run left some out.
  */
 export type CheckStanding =
   | { kind: 'passed'; record: CheckRecord }
   | { kind: 'failed'; record: CheckRecord }
+  | { kind: 'partial'; record: CheckRecord }
   | { kind: 'unclean'; record: CheckRecord }
   | { kind: 'none' };
 
 /** The standing of a commit from its recorded runs, in any order. */
 export function checkStanding(records: CheckRecord[]): CheckStanding {
   const sorted = [...records].sort((a, b) => (a.started_at < b.started_at ? 1 : a.started_at > b.started_at ? -1 : 0));
-  const counted = sorted.find((r) => r.clean);
+  const partial = (r: CheckRecord) => r.partial !== undefined && r.result === 'pass';
+  const counted = sorted.find((r) => r.clean && !partial(r));
   if (counted) return { kind: counted.result === 'pass' ? 'passed' : 'failed', record: counted };
+  const part = sorted.find((r) => r.clean);
+  if (part) return { kind: 'partial', record: part };
   return sorted[0] ? { kind: 'unclean', record: sorted[0] } : { kind: 'none' };
 }
 
@@ -179,13 +242,15 @@ export function ending(r: CheckRecord): string {
 export function describeRun(r: CheckRecord): string {
   const tree = r.clean ? 'on a clean tree' : `on a tree that was not clean (${r.unclean ?? 'uncommitted changes'})`;
   const ran = r.scope?.kind === 'quick' ? `, ${needWords(r.scope).replace(/^the /, '')}` : '';
-  return `\`${r.command}\` ${r.result === 'pass' ? 'passed' : 'failed'} ${tree} (${ending(r)}, ${duration(r.duration_ms)}, finished ${r.finished_at}${ran}${r.by ? `, run by ${r.by}` : ''}); log: ${r.log}`;
+  const left = r.partial ? `, ${leavingOut(r.partial)} (${r.partial.why})` : '';
+  return `\`${r.command}\` ${r.result === 'pass' ? (r.partial ? 'passed in part' : 'passed') : 'failed'} ${tree}${left} (${ending(r)}, ${duration(r.duration_ms)}, finished ${r.finished_at}${ran}${r.by ? `, run by ${r.by}` : ''}); log: ${r.log}`;
 }
 
 /** A standing in a few words, for the event log: "check passed on a clean tree", "no check recorded". */
 export function standingWords(s: CheckStanding): string {
   if (s.kind === 'passed') return `check passed on a clean tree (\`${s.record.command}\`, ${duration(s.record.duration_ms)})`;
   if (s.kind === 'failed') return `check failed on a clean tree (\`${s.record.command}\`, ${ending(s.record)})`;
+  if (s.kind === 'partial') return `no counted check: the latest passed in part${s.record.partial ? `, ${leavingOut(s.record.partial)}` : ''}`;
   if (s.kind === 'unclean') return 'no counted check: the latest ran on a tree that was not clean';
   return 'no check recorded';
 }
@@ -254,6 +319,7 @@ export function mergeCheckLine(target: MergeTarget, s: CheckStanding, nv: NeedVi
   const runs = nv ? `runs ${needWords(nv.need)}` : 'runs in full';
   const standing = s.kind === 'passed' ? describeRun(s.record)
     : s.kind === 'failed' ? `its check failed: ${describeRun(s.record)}`
+    : s.kind === 'partial' ? `its only check passed in part, which does not cover what it left out: ${describeRun(s.record)}`
     : s.kind === 'unclean' ? `its only check${nv ? ' that covers it' : ''} ran on a tree that was not clean`
     : nv ? 'no recorded check covers it' : 'no check is recorded for it';
   if (target.kind === 'no-pr') {
@@ -286,12 +352,14 @@ export function submitCheckLine(commit: string, s: CheckStanding, command: strin
     const run = needCommand(task, nv);
     if (s.kind === 'passed') return `${head}. A recorded check covers it: ${describeRun(s.record)}. The reviewer is told not to run it again.`;
     if (s.kind === 'failed') return `${head}. The recorded check that covers it failed: ${describeRun(s.record)}. The reviewer runs ${run} before it converges.`;
+    if (s.kind === 'partial') return `${head}. No recorded check covers it: the latest, ${describeRun(s.record)}, does not cover what it left out. The reviewer runs ${run} before it converges; ${RUN_WHOLE}.`;
     if (s.kind === 'unclean') return `${head}. No recorded check covers it: the latest, ${describeRun(s.record)}, ran with uncommitted changes. The reviewer runs ${run} before it converges.`;
     return `${head}. No recorded check covers it; the reviewer runs ${run} before it converges.`;
   }
   const converge = 'where the repository keeps a full check for converging on this revision, the reviewer records a passing one on the commit before it converges';
   if (s.kind === 'passed') return `recorded check of ${short}: ${describeRun(s.record)}. The reviewer is told it need not run the full suite again.`;
   if (s.kind === 'failed') return `recorded check of ${short}: ${describeRun(s.record)}. The review request says it failed; ${converge}.`;
+  if (s.kind === 'partial') return `no counted check of ${short}: the latest, ${describeRun(s.record)}, does not cover what it left out. The review request says so; ${converge}: ${RUN_WHOLE}.`;
   if (s.kind === 'unclean') return `no counted check of ${short}: the latest, ${describeRun(s.record)}, ran with uncommitted changes, which does not count. The review request says so; ${converge}.`;
   return command ? `no recorded check of ${short}; ${converge}.` : `no recorded check of ${short}; this repository declares no check command.`;
 }

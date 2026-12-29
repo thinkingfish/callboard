@@ -562,6 +562,51 @@ test('a opens the dialog; Approve answers "open it", and with your edits sends y
   assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', `--body=${edited}`] });
 });
 
+/** Q7's item, with where its PR stands and what the approval may do with it. */
+const withPr = (pr: { line: string; choice: { ready: boolean; opens: boolean } | null }): Page => {
+  const p = loadPage();
+  const i = prItem(7, 'pr-body');
+  p.run(`B = ${JSON.stringify({ ...QBOARD, attention: [{ ...i, question: { ...i.question, pr } }] })}; runCommand(':attention'); render(); key('a');`);
+  return p;
+};
+const radios = (p: Page) => dialog(p).all().filter((e) => e.tagName === 'INPUT' && e.attrs['type'] === 'radio') as (El & { checked?: boolean })[];
+
+test('the approval dialog says where the PR stands and offers ready or draft, the default picked; the choice goes with Approve, and with the command it gives', async () => {
+  const line = 'PR #7 is open as a draft with placeholder text (checks failing).';
+  const p = withPr({ line, choice: { ready: true, opens: false } });
+  assert.ok(dialog(p).text.includes(line));
+  assert.deepEqual(radios(p).map((r) => [r.parent!.text.trim(), !!r.checked]), [['Mark it ready for review', true], ['Keep it a draft', false]]);
+  p.run("runAction = (cmd, args) => capture(cmd, args).then(() => ({ ok: false, output: 'the database is locked' }));");
+  const [ready, draft] = radios(p);
+  ready!.checked = false; // as a browser does within one named group
+  draft!.checked = true;
+  draft!.fire('change');
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', '--draft'] });
+  assert.match(String(p.run('retryText(DLG)')), /callboard answer Q7 --approve --draft\.$/);
+  assert.equal(ready!.disabled, false);
+
+  const kept = withPr({ line: 'PR #7 is open as a draft.', choice: { ready: false, opens: false } });
+  assert.deepEqual(radios(kept).map((r) => !!r.checked), [false, true]);
+  button(kept, 'Approve')!.fire('click');
+  await settle();
+  assert.deepEqual(kept.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', '--draft'] });
+
+  const none = withPr({ line: 'No PR is open yet.', choice: { ready: true, opens: true } });
+  assert.deepEqual(radios(none).map((r) => r.parent!.text.trim()), ['Open it ready for review', 'Open it as a draft']);
+  button(none, 'Approve')!.fire('click');
+  await settle();
+  assert.deepEqual(none.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', '--ready'] });
+
+  // Ready already: nothing to choose, and no flag.
+  const done = withPr({ line: 'PR #7 is open for review (checks passing).', choice: null });
+  assert.equal(radios(done).length, 0);
+  button(done, 'Approve')!.fire('click');
+  await settle();
+  assert.deepEqual(done.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve'] });
+});
+
 test('Send comment answers with the comment, and with your edited body when you changed it', async () => {
   const p = withQuestions();
   p.run("key('a');");

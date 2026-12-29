@@ -96,7 +96,7 @@ import { DEFAULT_E2E_RUNS, ORDER_FORMAT, requestsFor, type FirstRequest, type Ru
 import { nowMs } from '../src/clock.ts';
 import { dbPath } from '../src/paths.ts';
 import { procPaths, readCpu, readDisks, readMemory, type CpuTimes } from '../src/resources.ts';
-import { type Waiter, before, flockHeld, queue, requestsIn, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
+import { type OpenFile, type Waiter, before, flockHeld, queue, requestsIn, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
 
 const GiB = 1024 ** 3;
 /** The share of the cores that busy CPU, with a starting run projected, may reach. */
@@ -496,7 +496,7 @@ const held = flockHeld;
 
 /**
  * The runs in progress: run files whose lock is held. With `sweep`, a run
- * file whose lock is free, which belongs to a run that is gone, is removed;
+ * file whose lock is free, which belongs to a run that is gone, is removed, with what it said of its open test files;
  * only an admission check sweeps, since it holds the admission lock and a
  * run being registered has its file before its lock. A held slot lock of the
  * runner before this one (callboard-test-slot-<n>.lock) counts as a run of
@@ -504,7 +504,7 @@ const held = flockHeld;
  * src/testqueue.ts reads them (runsIn), for Callboard's view of the queue too.
  */
 export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean): Run[] {
-  const runs = runsIn(lockDir, held, sweep ? (f) => rmSync(f, { force: true }) : undefined)
+  const runs = runsIn(lockDir, held, sweep ? (f) => [f, f.replace(/\.lock$/, '.files')].forEach((x) => rmSync(x, { force: true })) : undefined)
     .map((r) => ({ pid: r.pid, started: r.started, footprint: (r.footprint as Footprint | undefined) ?? fallback, e2e: r.e2e }));
   // A quick check's file whose lock is free is a dead one's. It is made by flock before it is locked, outside the
   // admission lock, so only one older than a minute is removed.
@@ -513,7 +513,7 @@ export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean)
       if (!/^callboard-test-quick-\d+\.lock$/.test(name)) continue;
       const file = join(lockDir, name);
       try {
-        if (Date.now() - statSync(file).mtimeMs > 60_000 && !held(file)) for (const f of [file, file.replace(/\.lock$/, '.why')]) rmSync(f, { force: true });
+        if (Date.now() - statSync(file).mtimeMs > 60_000 && !held(file)) for (const f of [file, file.replace(/\.lock$/, '.why'), file.replace(/\.lock$/, '.files')]) rmSync(f, { force: true });
       } catch {
         /* gone already */
       }
@@ -544,6 +544,7 @@ export async function announce(lockDir: string, what: { cwd: string; commit: str
     h.release();
     rmSync(file, { force: true });
     quickWhy(lockDir, null);
+    openFiles(lockDir, 'quick', []);
   };
 }
 
@@ -551,6 +552,13 @@ export async function announce(lockDir: string, what: { cwd: string; commit: str
 export function quickWhy(lockDir: string, why: string | null): void {
   const file = join(lockDir, `callboard-test-quick-${process.pid}.why`);
   if (why) put(file, JSON.stringify({ at: nowMs(), why }));
+  else for (const f of [file, `${file}.tmp`]) rmSync(f, { force: true });
+}
+
+/** The test files this run or quick check is running now, for callboard tests, in callboard-test-<run|quick>-<pid>.files; none takes the file away. */
+export function openFiles(lockDir: string, kind: 'run' | 'quick', open: OpenFile[]): void {
+  const file = join(lockDir, `callboard-test-${kind}-${process.pid}.files`);
+  if (open.length) put(file, JSON.stringify(open));
   else for (const f of [file, `${file}.tmp`]) rmSync(f, { force: true });
 }
 

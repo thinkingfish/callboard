@@ -14,8 +14,9 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { basicInitiative, ROOT, setup, tempDir } from './helpers.ts';
 import { inherited, quick, summary, testDir } from './runner-helpers.ts';
+import { noSockets } from './sockets.ts';
 import { commonGitDir, readChecks, readCoverageMap } from '../src/check.ts';
-import { needCommand } from '../src/core/check.ts';
+import { describeRun, needCommand } from '../src/core/check.ts';
 import { mergeCheck, needView, scopeFor, standingWith } from '../src/scope.ts';
 
 /** A declaration like this repository's, for a small project. */
@@ -55,6 +56,7 @@ function project(t: Parameters<typeof tempDir>[0], decl: typeof DECL = DECL): st
 }
 
 test('check:quick with no files runs no end-to-end file for a docs-only change and says why; for the engine it says the change needs the full check', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const proj = project(t);
   commit(proj, { 'docs/notes.md': 'notes\n' }, 'docs');
@@ -267,4 +269,55 @@ test('a branch started from origin\'s base, ahead of a stale local base, is meas
   const nv = needView(proj, tip, 'main')!;
   assert.equal(nv.need.kind, 'quick', nv.why.join('\n'));
   assert.equal(nv.base, git(proj, 'rev-parse', 'origin/main'), 'measured from origin\'s main, where the branch started');
+});
+
+test('callboard check records what its run left out: a partial pass keeps no coverage map and never covers the commit, and a report it cannot read is still partial', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme', {}) });
+  const mapSrc = join(tempDir(t), 'map.json');
+  writeFileSync(mapSrc, JSON.stringify({ version: 2, tests: ['test/e2e-one.test.ts'], incomplete: [], files: { 'src/a.ts': [[0, A.length, [0]]] } }));
+  commit(e.repo, {
+    'package.json': JSON.stringify({ name: 'demo', private: true, scripts: { check: 'node check.js' } }),
+    'check.js': "const fs = require('node:fs'); fs.copyFileSync(process.env.MAP_SRC, process.env.CALLBOARD_COVERAGE_MAP); if (process.env.LEFT) fs.copyFileSync(process.env.LEFT, process.env.CALLBOARD_CHECK_PARTIAL);\n",
+    'check-scope.json': JSON.stringify(DECL), 'src/a.ts': A, 'test/e2e-one.test.ts': '',
+  }, 'scope');
+  const tip = git(e.repo, 'rev-parse', 'HEAD');
+  const records = () => readChecks(commonGitDir(e.repo)!, tip).sort((a, b) => (a.started_at < b.started_at ? -1 : 1));
+  /** Runs the check with this report of what it left out ('' for none). */
+  const check = (report: string) => {
+    const LEFT = report && join(dirname(mapSrc), 'left.json');
+    if (LEFT) writeFileSync(LEFT, report);
+    return e.cbRaw({ MAP_SRC: mapSrc, LEFT }, 'check', '--task', task, '--as', 'claude-author');
+  };
+
+  const partial = { why: 'no sockets', tests: ['test/a.test.ts: one'], files: ['test/e2e-one.test.ts'] };
+  const r = check(JSON.stringify(partial));
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /recorded for [0-9a-f]{12}: `npm run check` passed in part on a clean tree, leaving out 1 test and 1 test file \(no sockets\) /);
+  assert.match(r.out, /callboard check: this run does not cover the commit: it left out what its log names; run it again outside the agent's sandbox/);
+  assert.doesNotMatch(r.out, /kept the coverage map/);
+  assert.deepEqual({ partial: records()[0]!.partial, map: records()[0]!.map }, { partial, map: null });
+  assert.equal(standingWith(e.repo, tip, null).kind, 'partial');
+  // A Callboard from before partial runs, such as a watcher not restarted yet, reads only a result of pass or fail: it
+  // must pass over this record, which it would otherwise take for a whole pass.
+  const dir = join(commonGitDir(e.repo)!, 'callboard-checks', tip);
+  const onDisk = JSON.parse(readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith('.json'))!), 'utf8')) as { result: string };
+  assert.ok(onDisk.result !== 'pass' && onDisk.result !== 'fail', `an older reader takes result ${onDisk.result}`);
+  assert.equal(records()[0]!.result, 'pass', 'this one reads it back as the pass it was');
+  const pr = { number: 8, repo: 'acme/demo', head: tip, base: tip, polledAt: null };
+  assert.match(mergeCheck(e.repo, 'main', 'main', pr)!, /passed in part, which does not cover what it left out/);
+
+  // Told something was left out, but not what: partial all the same.
+  assert.equal(check('{ not json').status, 0);
+  assert.ok(records()[1]!.partial, 'an unreadable report');
+  // A long list is cut, so the record stays small enough to be read back.
+  const many = Array.from({ length: 5000 }, (_, i) => `test/a.test.ts: test ${i} ${'x'.repeat(50)}`);
+  assert.equal(check(JSON.stringify({ why: 'no sockets', tests: many, files: [] })).status, 0);
+  assert.equal(records().length, 3);
+  assert.match(describeRun(records()[2]!), /leaving out 5000 tests \(no sockets\)/);
+
+  // Nothing left out: the run covers the commit.
+  assert.match(check('').out, /kept the coverage map/);
+  assert.equal(records()[3]!.partial, undefined);
+  assert.equal(standingWith(e.repo, tip, null).kind, 'passed');
 });

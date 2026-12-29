@@ -162,6 +162,18 @@ and records it, so the reviewer of that commit does not run it again.
   run is recorded as not clean.
 - **Which run counts.** The latest run on a clean tree. A run with
   uncommitted changes never counts, since it did not test the commit.
+- **A run that left tests out (callboard.213).** A check command that
+  cannot run some tests where it is, such as those that need a socket in
+  Codex's sandbox, writes what it left out to the file
+  `CALLBOARD_CHECK_PARTIAL` names, as JSON: `why`, `tests`, and `files`.
+  The record keeps it (`partial`), with `partial` for a pass's `result`, so
+  a Callboard from before this, which reads only `pass` and `fail`, passes
+  over the record. A report Callboard cannot read still
+  marks the run partial. A partial pass covers no need, keeps no coverage
+  map, and takes the place of no earlier run: `submit`, the review request,
+  and `status` say what it left out and ask for a run outside the sandbox.
+  A partial failure counts as a failure. A command that writes nothing left
+  nothing out.
 - **What each side is told.** `submit` prints the submitted commit's
   standing, and the submission's event records it. Each run says who ran
   it. A review request (first review, re-review, or catch-up) for a commit
@@ -1051,7 +1063,10 @@ briefing carries the values in effect for its task.
   `pr-body`, `prose`, `journal`, `review`, `diagram`, `comments`, or
   `page`. `commit.trailer`
   holds the lines to end every commit message with. `pr.footer` holds one
-  line to end every PR body with. `push.policy` is `ask` (the default) or
+  line to end every PR body with. `pr.draft-at-convergence` is `off` (the
+  default) or `on`, and is set only on a workspace or a repository, since
+  it makes work public before the developer approves its text
+  ([a draft at convergence](#a-draft-at-convergence)). `push.policy` is `ask` (the default) or
   `allowed`. `notes` is free text of at most 1000 characters, for short
   conventions; task-specific instructions still go in the brief. Values
   may not contain control characters or tabs, because briefings are typed
@@ -2530,7 +2545,8 @@ developer answers one question.
 asked on 2026-12-02 that the GitHub steps not depend on the author's
 session: an author in a lane has no credential, and a parked or ended one
 cannot push. Each pass, for each open pair task with an approved PR body,
-with delivery on or off and whether or not its sessions run:
+with delivery on or off and whether or not its sessions run (before an
+approval it publishes only [a draft at convergence](#a-draft-at-convergence)):
 
 - **Where origin pushes.** Callboard pushes only to a GitHub repository it
   can name from origin's fetch URL: the one it checks for private names
@@ -2612,8 +2628,63 @@ with delivery on or off and whether or not its sessions run:
   saves GitHub's as the developer's version of that question and approves
   it. Neither is delegated.
 
+#### A draft at convergence
+
+Requested by the developer on 2026-12-28, and off unless
+`pr.draft-at-convergence` is on for the workspace or the repository. When a
+pair task's review converges, Callboard pushes the commit and opens a draft
+PR without waiting for the PR body, so CI runs while the developer reads.
+The approval then sets the approved title and body and marks the PR ready.
+
+- **When.** Only with automatic delivery on, for a task that is not parked
+  or closed, for an implementation (never a plan), and for a round that
+  converged while the setting was on (`rounds.draft_ok`, kept when the round
+  is first seen): turning the setting on publishes nothing that had
+  converged before. The checks on where origin pushes, on private names, and
+  on empty branches are those of any other push. A later converged commit
+  goes to the same branch; an unconverged one is never pushed.
+- **What it says.** A fixed placeholder title and body
+  (`draftText`, `src/core/ghwrites.ts`) that hold nothing of the task but
+  the branch's name, which the push publishes in any case.
+- **Unapproved.** `draft_prs` keeps, by repository and number, each PR whose
+  text the developer has not approved. The draft belongs to the task it was
+  opened for: until that task's approval is on it, `callboard pr` refuses it
+  for another task, and a record another task has of it already (made while the
+  answer to the create was lost) is removed, with a `[signal-rejected]` item,
+  as soon as Callboard knows the PR is its own. That task then publishes its
+  own work. Recorded after the approval, the PR is handed over.
+  `approved_at` is set only on evidence
+  that GitHub has the approved text: Callboard's edit was answered, `pr
+  restore` or `pr keep` went through, or a poll reads it, also when the
+  developer set it by hand after a failed edit. The first edit goes only over
+  the placeholder or an approval's text; changes someone made to it stay, and
+  raise `[pr-body-edited]`. Until then
+  nothing asks anyone to merge the PR (`prHold`), a schedule does not merge
+  it, the briefing is not posted, and the journal's close waits. The author
+  is asked for the PR body as before, and hears of failing checks and
+  conflicts.
+- **The approval.** `callboard answer Q<n> --approve [--ready | --draft]`,
+  and two buttons in the console's dialog. A PR to be opened, or one whose
+  text was never approved, is marked ready unless the developer adds
+  `--draft`. An approved draft stays one unless they add `--ready` or run
+  `callboard pr ready <task>`, which is never delegated. A request not
+  carried out yet passes to a newer approval.
+- **Ready.** The text goes first. Then one child reads the PR's state, head,
+  title, and body, and runs `gh pr ready` only on an open draft at the
+  converged commit with the approved text. A request is settled once, by the
+  `ready` row in `publishes`, also by the first poll begun since that finds
+  the PR ready, so a PR someone turns back into a draft stays
+  one. Text edited on GitHub in between, the title too, raises
+  `[pr-body-edited]`, and the ready goes on after `pr restore` or `pr keep`.
+- **Failures** raise `[publish]`, as for any other step. An approval after a
+  draft that could not be opened opens the PR itself. A PR that may be
+  someone else's is named there and nowhere else, and counts as unapproved
+  if the developer records it.
+- **Close** leaves the draft open on GitHub and gives the command to close
+  it.
+
 **The PR watcher.** A task with a recorded PR is polled with `gh pr view
-<url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body`,
+<url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,title,body,isDraft`,
 read-only. It polls at most every `pr-poll` seconds (default 120;
 `callboard config set pr-poll <s>`), and at once after the task's own
 push: a move of the local `origin/<branch>`, or a push Callboard made. A poll that
@@ -4366,26 +4437,98 @@ puts the run's files in a new `cb-run-*` directory under
 directory, or any tmux session or server of a home the run made, is
 left, and finally removes the run's directory.
 
-**Ending one test file.** On Linux the runner samples `/proc` to track
-each file and its descendants. A child seen under the file can keep its
-output open after the file process exits. The watch still counts that
-child while it remains in the run's process group. A detached process
-that loses its parent and leaves the group can escape the watch.
+**Ending one test file.** On Linux, `watchBudgets` runs two checks
+each time it polls `/proc`. It sets the polling interval to at most
+5 seconds, though a poll can run late.
+
+- The **budget watch** ends a file that runs too long. The tier fails
+  even if the file exits 0 in response to SIGTERM.
+- The **output watch** ends processes that keep a file's output open
+  after the file exits. That alone changes neither the file's result
+  nor the tier's (`callboard@62651661e3:test/run.ts:289`, `test/run.ts:645`).
+
+The budget watch follows the file's process and its descendants. After
+the file exits, a child the watch has seen still counts against the
+budget while it stays in the run's process group. A detached child
+that leaves the group and loses its link to the tracked process tree
+escapes this watch (`callboard@62651661e3:test/file-budget.ts:89`,
+`test/file-budget.ts:128`).
 
 Each file gets the greater of ten times its last recorded passing
 duration and the configured minimum (20 minutes by default). A file
 with no recorded time gets the minimum. The runner excludes time spent
-waiting at the CPU gate and counts at most two sampling intervals
-for any gap between observations. The budget therefore sets no wall-clock deadline
-(`callboard@00d4a334ac:test/file-budget.ts:24`, `test/file-budget.ts:42`,
-`test/file-budget.ts:128`, `test/cpugate.ts:216`, `test/run.ts:240`,
-`test/file-budget.test.ts:37`).
+waiting at the CPU gate and counts at most two polling intervals
+for any gap between observations. The budget therefore sets no wall-clock
+deadline. At the limit, `endFile` sends SIGTERM to the processes tracked
+for that file. It waits up to 15 seconds for the file's own process
+to exit. If it exits in time or has already exited, the runner gives
+the remaining processes up to 5 more seconds. If either wait times
+out, the runner sends SIGKILL to all remaining targets. Other files run on
+(`callboard@62651661e3:test/file-budget.ts:24`, `test/file-budget.ts:133`,
+`test/run.ts:290`, `test/run.ts:226`, `test/run.ts:198`,
+`test/runner-budget.test.ts:25`, `test/runner-budget.test.ts:37`).
 
-At the limit the runner sends SIGTERM to the processes it tracks for
-that file, escalating to SIGKILL if needed. Other files run on. The
-affected tier fails even if the file exits cleanly
-(`callboard@00d4a334ac:test/run.ts:188`, `test/run.ts:213`,
-`test/run.ts:589`, `test/runner-budget.test.ts:25`).
+The output watch can find a detached child that escaped the budget
+watch if it still holds the file's stdout or stderr. `node:test` waits
+for the file's output to close as well as for its process to exit.
+A child that keeps either stream open can hold up the tier and keep
+the run's place in the queue. At startup, `test/output-preload.ts`
+records the file's stdout and stderr sockets. While the file runs,
+`outputWatch` leaves their holders alone. Once it observes the file's
+exit, it gives them until the next poll to exit on their own
+(`callboard@62651661e3:test/output-preload.ts:13`, `test/left-output.ts:1`,
+`test/left-output.ts:71`).
+
+The watch then checks open descriptors in `/proc` for either socket,
+regardless of parent or process group. Unrelated processes do not match.
+`endLeft` targets each holder and its descendants, even those holding
+neither socket. It sends SIGTERM once and allows 5 seconds for them
+to exit. During that wait it looks for new holders, such as a process
+that a holder starts as it exits. These new targets get no SIGTERM
+from this cleanup. When the grace period expires, `endLeft` sends
+SIGKILL to every original or new target still running.
+Once the streams close, the run can finish and release its queue place
+(`callboard@62651661e3:test/left-output.ts:33`, `test/run.ts:198`,
+`test/run.ts:234`, `test/run.ts:259`, `test/run.ts:275`,
+`test/runner-left-output.test.ts:33`, `test/runner-left-output.test.ts:45`,
+`test/runner-left-output.test.ts:80`).
+
+When the test process running the tier exits, the runner stops polling
+and waits only for cleanup already underway. Unit and CLI files share
+that process. The table assumes the file has exited, no budget overrun
+has occurred yet, and the child is outside any other holder's process tree
+(`callboard@62651661e3:test/run.ts:308`, `test/run.ts:579`, `test/run.ts:641`).
+
+| Child still running after the file exits | What the watches do | Effect on the tier |
+|---|---|---|
+| Holds stdout or stderr, detached or not | The output watch ends the holder and its descendants if the socket stays open until the check | None unless the budget watch also detects an overrun |
+| Previously tracked, still in the run's process group, holds neither stream | The budget watch ends it if the file reaches its limit before polling stops. Otherwise it runs on | Fails only on overrun |
+| Still in the group, holds neither stream, lost its link to the file between polls before the budget watch ever saw it | Neither watch ends it. It runs on | None |
+| Holds neither stream, has left the group and has no tracked ancestor | Neither watch ends it. It runs on | None |
+
+While the file still runs, a detached child whose parent chain leads
+back to the file is still a descendant. At the budget limit the runner
+ends both and the tier fails. Separately, a test's own cleanup can
+stop its Callboard home's tmux server
+(`callboard@62651661e3:test/file-budget.ts:89`, `test/file-budget.ts:128`,
+`test/runner-left-output.test.ts:68`, `test/helpers.ts:372`).
+
+Full and quick summaries list budget overruns separately from output
+cleanup. For each file that needed output cleanup, they name the
+commands that held its output open. The runner skips recording that
+file's duration because it includes the wait for output to close.
+Recorded durations help set later budgets and determine the default
+order of unit and CLI files
+(`callboard@62651661e3:test/run.ts:581`, `test/run.ts:589`, `test/run.ts:637`,
+`test/run.ts:670`, `test/run.ts:684`, `test/run.ts:717`,
+`test/runner-left-output.test.ts:61`).
+
+Before the limit, the runner writes the files it is running, each with the
+time used and its budget, to `callboard-test-run-<pid>.files` (or
+`callboard-test-quick-<pid>.files`) at each sample, for `callboard tests`.
+Files the CPU gate holds are left out. The run's output names a file only
+at a quarter, half, and three quarters of its budget: five minutes in at
+the least, longer than nearly every file takes, so a passing run stays short.
 
 **Stopping the whole run.** On SIGINT or SIGTERM the runner forwards
 the signal to the active test process group and ignores repeats.

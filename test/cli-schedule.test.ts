@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { advance, basicInitiative, clockNow, fakeGh, processesOf, rows, seededPair, setup, waitFor, type Env } from './helpers.ts';
+import { openDb } from '../src/db.ts';
 import { dueAfter, dueDate, parseCadence } from '../src/core/schedule.ts';
 
 const DAY = 24 * 3600_000;
@@ -290,6 +291,66 @@ test('auto-merge: Callboard merges a run\'s PR once the run reports done and its
   assert.doesNotMatch(after, /gh pr merge/);
 });
 
+test('auto-merge leaves a draft PR alone, saying so, and merges it once it is marked ready', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const brief = workspace(e);
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('schedule', 'add', 'auto', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'auto')[0]!.task_id!;
+  const head = e.git('rev-parse', 'main');
+  gh.pr(11, { head, checks: 'passing', headRef: task(e, id).branch });
+  gh.set(11, { isDraft: true });
+  e.cb('pr', '--task', id, '--url', 'https://github.com/acme/demo/pull/11', '--as', 'fake-worker');
+  const report = join(e.dir, 'report.md');
+  writeFileSync(report, 'Ran the routine; PR open.\n');
+  e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
+  e.cb('tick');
+  e.cb('tick');
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
+  assert.deepEqual(merges(), []);
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][^\\n]*\\n {3}Callboard does not merge ${id.replace('.', '\\.')}'s work by itself \\(schedule auto, auto-merge\\): PR #11 is a draft \\(to mark it ready: gh pr ready https://github\\.com/acme/demo/pull/11\\)\\.`));
+  gh.set(11, { isDraft: false });
+  e.cb('tick');
+  e.cb('tick');
+  assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/11 --squash --match-head-commit ${head}`]);
+});
+
+for (const state of ['open', 'merged'] as const) test(`a run's record of a PR Callboard opened as another task's draft goes: auto-merge neither merges it nor takes its merge for the run's (${state})`, (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const brief = workspace(e);
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('schedule', 'add', 'auto', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'auto')[0]!.task_id!;
+  e.cb('task', 'add', 'ops', '--repo', e.repo, '--branch', 'feat/other', '--title', 'Other');
+  const other = rows<{ id: string }>(e, "SELECT id FROM tasks WHERE branch = 'feat/other'")[0]!.id;
+  gh.pr(11, { head: e.git('rev-parse', 'main'), checks: 'passing', headRef: task(e, id).branch });
+  e.cb('pr', '--task', id, '--url', 'https://github.com/acme/demo/pull/11', '--as', 'fake-worker');
+  e.cb('tick');
+  const approvedAt = (at: string) => {
+    const db = openDb(join(e.home, 'callboard.db'));
+    db.prepare("INSERT OR REPLACE INTO draft_prs (repo, number, task_id, url, own, opened_at, approved_at) VALUES ('acme/demo', 11, ?, 'https://github.com/acme/demo/pull/11', 1, '2026-01-01T00:00:00.000Z', ?)").run(other, at);
+    db.close();
+  };
+  approvedAt('2099-01-01T00:00:00.000Z');
+  if (state === 'merged') gh.set(11, { state: 'MERGED', mergedAt: '2026-12-28T00:00:00Z', mergeCommit: { oid: e.git('rev-parse', 'main') } });
+  const report = join(e.dir, 'report.md');
+  writeFileSync(report, 'Ran the routine; PR open.\n');
+  e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
+  e.cb('tick');
+  e.cb('tick');
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
+  assert.deepEqual(merges(), []);
+  assert.deepEqual(rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', id), []);
+  assert.match(e.cb('attention'), new RegExp(`PR #11 is not ${id.replace('.', '\\.')}'s: Callboard opened it as a draft for ${other.replace('.', '\\.')}`));
+  assert.deepEqual(rows(e, "SELECT 1 FROM events WHERE detail LIKE '%PR #11 merged%'"), []);
+});
+
 test('auto-merge merges only the run\'s own PR, with every check succeeded: another branch, another base, or a cancelled check holds it; a head with no checks waits first; a removed schedule\'s held merge stays in attention', (t) => {
   const e = setup(t);
   const gh = fakeGh(e);
@@ -411,6 +472,42 @@ test('a pair run under auto-merge waits for its journal entry to close in the PR
   gh.pr(7, { head: second, checks: 'passing', headRef: s.branch });
   await e.tickUntil('the merge', () => merges().length > 0);
   assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/7 --squash --match-head-commit ${second}`]);
+});
+
+test('a pair run whose draft you approved waits while Callboard is to mark it ready, then merges', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  basicInitiative(e, { profileDir: e.profile('acme'), delivery: 'on' });
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'on');
+  const brief = join(e.dir, 'brief.md');
+  writeFileSync(brief, 'Update the dependencies changed from {{since}} to {{until}}.\n');
+  e.cb('schedule', 'add', 'deps', '--initiative', 'demo', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakepair', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'deps')[0]!.task_id!;
+  const s = seededPair(e, id);
+  const head = s.commit('deps.md', 'deps\n');
+  s.submit();
+  s.review('converged');
+  await e.tickUntil('the draft', () => rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', id).length === 1);
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
+  gh.pr(7, { head, checks: 'passing', headRef: s.branch });
+  gh.set(7, { isDraft: true });
+  await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", id).length === 1);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.deepEqual(merges(), []);
+  assert.doesNotMatch(e.cb('attention'), /schedule-merge/, 'your approval is what it waits on');
+  gh.failReady('GraphQL: no permission');
+  e.cb('answer', `Q${s.askPrBody().id}`, '--approve');
+  await e.tickUntil('the failure', () => /could not mark PR #7 ready/.test(e.cb('attention')));
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.deepEqual(merges(), []);
+  assert.doesNotMatch(e.cb('attention'), /schedule-merge/, 'the publish item asks once');
+  gh.failReady(null);
+  e.cb('pr', 'retry', id);
+  await e.tickUntil('the merge', () => merges().length > 0);
+  assert.equal(gh.calls().filter((c) => c.startsWith('pr ready')).length, 2);
 });
 
 test('a head with no checks merges only on a read from after the wait: a check reported since, a failed read, or a PR merged from another branch holds it', (t) => {

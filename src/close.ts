@@ -8,6 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
 import { readSpool } from './spool.ts';
+import { draftsLeft } from './publish.ts';
 import { type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
 import { closesWithNoPr } from './core/document.ts';
 import { deliverable, isSolo, noPrStale, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
@@ -779,6 +780,7 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
   // Under waitReady, recorded once every session took /exit; otherwise first, so a close that dies part way is still recorded.
   const later = !!o.waitReady && !task.closed_at;
   if (!later) recordClose(c, task, o, lines);
+  lines.push(...draftsLeft(c.db, task));
   for (const p of q.participantsOf(c.db, task.id)) {
     if (p.status === 'external') lines.push(`${p.id} (${p.agent_name}, ${p.harness}): external session recorded with callboard assign; it is yours to close, and its worktree is left alone`);
   }
@@ -907,6 +909,7 @@ export function closePreview(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
   const lines: string[] = [];
   const grace = closeGrace(c.db);
   const pub = publishedOf(c.db, task);
+  lines.push(...draftsLeft(c.db, task));
   for (const p of q.participantsOf(c.db, task.id)) {
     if (p.status === 'external') lines.push(`${p.id} (${p.agent_name}, ${p.harness}): external session; left alone, with its worktree`);
   }

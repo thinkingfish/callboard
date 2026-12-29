@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runSim } from './sim/scheduler.ts';
-import { catchUpAfterPr, PRIVATE_NAME } from './sim/scenarios.ts';
+import { catchUpAfterPr, DRAFT_TO_READY, PRIVATE_NAME } from './sim/scenarios.ts';
 
 test('the private-name hold: a draft holding a name marked private never reaches a public origin; its rewrite does', () => {
   const r = runSim(PRIVATE_NAME.cfg, { replay: PRIVATE_NAME.log });
@@ -18,6 +18,16 @@ test('the private-name hold: a draft holding a name marked private never reaches
   assert.equal(r.kinds['private-name'], 1);
   assert.equal(r.kinds['submission'], 2);
   assert.ok((r.kinds['publish'] ?? 0) >= 1, JSON.stringify(r.kinds));
+});
+
+test('from draft to ready: the converged commit opens a draft before the approval, which sets the text and marks it ready', () => {
+  const r = runSim(DRAFT_TO_READY.cfg, { replay: DRAFT_TO_READY.log });
+  assert.equal(r.failure, null, r.failure?.message);
+  assert.equal(r.outcome, 'closed', r.why);
+  const notes = [...r.notes].sort(([a], [b]) => a - b).flatMap(([, ls]) => ls);
+  const at = (re: RegExp) => notes.findIndex((l) => re.test(l));
+  const order = [at(/opened draft PR #1/), at(/callboard answer Q\d+ --approve/), at(/PR #1 carries the body/), at(/PR #1 marked ready for review/), at(/PR #1 of demo\.1 merged/)];
+  assert.ok(order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1]!)), `${order.join(' ')}\n${notes.join('\n')}`);
 });
 
 test('a convergence on a commit the author replaced, after the PR opened, is not pushed; the catch-up review\'s is, with a question open', () => {

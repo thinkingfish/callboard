@@ -56,7 +56,7 @@ export function letPending(e: unknown): void {
   if (e instanceof GithubPending) throw e;
 }
 
-export type WriteStep = 'push' | 'open' | 'body' | 'comment' | 'merge';
+export type WriteStep = 'push' | 'draft' | 'open' | 'body' | 'ready' | 'comment' | 'merge';
 
 export interface CallRow {
   id: number;

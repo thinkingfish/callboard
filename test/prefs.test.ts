@@ -13,7 +13,7 @@ import { all, q, run } from '../src/store.ts';
 test('the keys are one list; unknown keys and bad values are refused with the reason', () => {
   assert.deepEqual(PREF_KEYS.map((k) => k.key), [
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
-    'commit.trailer', 'pr.footer', 'push.policy', 'notes', 'privacy.names', 'review.max-rounds',
+    'commit.trailer', 'pr.footer', 'pr.draft-at-convergence', 'push.policy', 'notes', 'privacy.names', 'review.max-rounds',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
     'advisor', 'advisor.harness', 'advisor.model', 'advisor.max-sessions', 'advisor.standby', 'writer', 'writer.harness', 'writer.model', 'briefing.depth', 'sessions.keep-days', 'digest.at', 'delivery.default', 'repos.roots', 'workspace.color', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env', 'lanes.scratch',
   ]);
@@ -27,6 +27,9 @@ test('the keys are one list; unknown keys and bad values are refused with the re
   assert.throws(() => prefKey('writer').check('maybe'));
   assert.equal(prefKey('advisor.max-sessions').check(' 02 '), '2');
   for (const bad of ['0', '11', 'two', '1.5']) assert.throws(() => prefKey('advisor.max-sessions').check(bad), /advisor\.max-sessions is a number from 1 to 10/);
+  // Publishing before an approval is off until the developer turns it on for one workspace or repository.
+  assert.equal(prefKey('pr.draft-at-convergence').default, 'off');
+  assert.throws(() => prefKey('pr.draft-at-convergence').check('yes'), /pr\.draft-at-convergence is on or off, not "yes"/);
   // A new initiative is delivered unless the developer says shadow.
   assert.equal(prefKey('delivery.default').default, 'on');
   assert.equal(prefKey('delivery.default').check(' shadow '), 'shadow');

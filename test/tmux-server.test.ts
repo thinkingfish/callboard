@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from '../src/spawn.ts';
 import { TMUX_COMMAND_MAX, TmuxAdapter, adapterNow, commandBytes, respawnArgs, tmuxServer } from '../src/adapters/tmux.ts';
 import { buildLaunch } from '../src/adapters/harness.ts';
+import { noSockets } from './sockets.ts';
 import { killServer } from './tmux-server.ts';
 import { tempDir } from './helpers.ts';
 
@@ -70,6 +71,7 @@ test("a session's own callboard commands get the server named in Callboard's env
 });
 
 test('an adapter on a named server launches, inspects, and kills there, and nothing reaches the default server', (t) => {
+  if (noSockets(t)) return;
   const server = `cb-test-unit-${process.pid}`;
   t.after(() => killServer(server));
   const dir = tempDir(t);
@@ -93,6 +95,7 @@ test('an adapter on a named server launches, inspects, and kills there, and noth
 });
 
 test('a launch command of TMUX_COMMAND_MAX bytes starts, and one byte more is what tmux refuses', (t) => {
+  if (noSockets(t)) return;
   // Each argument counts with its NUL; measured on tmux 3.6, 16,384 bytes less 20 for the message header and argument count.
   assert.equal(TMUX_COMMAND_MAX, 16_364);
   assert.equal(commandBytes(['respawn-pane', '-k']), 13 + 3);

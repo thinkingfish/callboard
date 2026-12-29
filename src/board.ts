@@ -15,7 +15,7 @@ import { type HandoffRow, type InitiativeRow, type ParticipantRow, type Question
 import { docsStatusLines, labelOf } from './docs.ts';
 import { type AttentionSection, attentionSection } from './core/attention.ts';
 import { unlessStuck } from './adapters/tmux.ts';
-import { type AttentionItem, type WaitingTurn, ago, attention, clock, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
+import { type AttentionItem, type WaitingTurn, ago, attention, clock, draftComing, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { publishedOf, worktreeVerdict } from './close.ts';
@@ -24,6 +24,7 @@ import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
+import { questionPr } from './publish.ts';
 import { delegatedSummary, holdCausedBy, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { type StandingPane, questionFiles, standingPanes } from './standing.ts';
 import { handoffCommand } from './core/standing.ts';
@@ -187,7 +188,7 @@ export interface TaskView {
   docs: [string, string][];
   /** The read-only command that prints the whole review thread. */
   peek: string;
-  /** The task's PR on one line, as status prints it ("PR #98 merged"), and its URL; null without one. */
+  /** The task's PR on one line, as status prints it ("PR #98 merged"), and its URL; with none, that a draft opens at convergence (its URL ''), or null. */
   pr: { summary: string; url: string } | null;
   /** The advisor's briefing on the task's latest convergence, once one is due; null before. */
   briefing: BriefingView | null;
@@ -269,6 +270,8 @@ export interface QuestionView {
   asker: string | null;
   /** The copy of the document the developer reviews: Callboard's, fixed when the question was raised. */
   doc: { path: string; source: string | null; text: string } | null;
+  /** For a pr-body question, where the task's PR stands, and whether the approval marks it ready or keeps it a draft, with the default; no choice when it is ready already. */
+  pr: ReturnType<typeof questionPr>;
   /** How to reach the asker's session in a terminal (attachOf). */
   attach: AttachView;
   /** The delegate that asked a question naming no task (callboard ask --as A); null for a task's question. */
@@ -644,9 +647,11 @@ function taskState(p: Prediction | null, error: boolean, items: AttentionView[],
   return 'live';
 }
 
-function prOf(c: Ctx, taskId: string): TaskView['pr'] {
-  const pr = q.pr(c.db, taskId);
-  return pr ? { summary: prSummary(pr)!, url: pr.url } : null;
+function prOf(c: Ctx, t: TaskRow): TaskView['pr'] {
+  const pr = q.pr(c.db, t.id);
+  if (pr) return { summary: prSummary(c.db, pr)!, url: pr.url };
+  const coming = draftComing(c.db, t);
+  return coming === null ? null : { summary: coming, url: '' };
 }
 
 function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[] = []): TaskView {
@@ -658,7 +663,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     repo: t.repo, repoKey, branch: t.branch, base: t.base,
     template: templateOf(t, parts), derivedFrom: t.derived_from, delegates: delegateLines(c.db, t.id),
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
-    pr: prOf(c, t.id),
+    pr: prOf(c, t),
     briefing: briefingView(c, t.id),
     advisor: advisorHold(c.db, t.id),
     parked: parkedView(c, t),
@@ -797,7 +802,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   if (qn.task_id === null) {
     const agent = qn.raised_by ?? 'the delegate';
     return {
-      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: null, doc: null, delegate: qn.raised_by,
+      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: null, doc: null, pr: null, delegate: qn.raised_by,
       handoff: qn.raised_by ? handoffCommand(qn.raised_by, qn.client ?? '') : null,
       files: questionFiles(c.db, qn.id).map((f) => ({ source: f.source, path: f.path, text: f.text })),
       attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
@@ -806,7 +811,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
     id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
-    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, delegate: null, handoff: null, files: [],
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }

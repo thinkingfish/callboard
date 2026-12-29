@@ -24,7 +24,7 @@ import { closeSync, constants, createWriteStream, fstatSync, lstatSync, mkdirSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { nowIso, nowMs } from './clock.ts';
-import { NO_CHECK_COMMAND, checkEntryOf, standingFor, type CheckEntry, type CheckRecord, type CheckStanding } from './core/check.ts';
+import { asPartial, NO_CHECK_COMMAND, checkEntryOf, standingFor, type CheckEntry, type CheckRecord, type CheckStanding, type PartialRun } from './core/check.ts';
 import { asCoverageMap, type CoverageMap, type Need } from './core/scope.ts';
 
 export const CHECKS_DIR = 'callboard-checks';
@@ -44,6 +44,8 @@ const RUN_TEMP = /^\.\d+-\d+\.json\.tmp$/;
 /** The coverage maps a full run records, by fingerprint (src/scope.ts): <common>/callboard-checks/coverage/<sha-256>.json. */
 const MAPS_DIR = 'coverage';
 const MAP_FILE = /^[0-9a-f]{64}\.json$/;
+/** The largest report of what a run left out read back (asPartial keeps less of it). */
+const PARTIAL_MAX = 4 * 1024 * 1024;
 /** The largest map read back. */
 const MAP_MAX = 64 * 1024 * 1024;
 
@@ -165,6 +167,21 @@ function uncommitted(cwd: string): string | null {
   return `uncommitted changes: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}`;
 }
 
+/** A partial pass's result in its record. A Callboard from before partial runs reads only pass and fail, so it passes over the record, never taking it for a whole pass. */
+const PARTIAL_PASS = 'partial';
+
+/** A run as its record file holds it. */
+function encoded(r: CheckRecord): object {
+  return r.partial && r.result === 'pass' ? { ...r, result: PARTIAL_PASS } : r;
+}
+
+/** A record file's run, its fields still unchecked. One that says anything of being partial is: never read as a whole run. */
+function decoded(j: unknown): CheckRecord {
+  const r = j as Omit<CheckRecord, 'result'> & { result: string };
+  if (r.result !== PARTIAL_PASS && r.partial === undefined) return r as CheckRecord;
+  return { ...r, result: r.result === PARTIAL_PASS ? 'pass' : r.result, partial: asPartial(r.partial) } as CheckRecord;
+}
+
 /** Every recorded run of a commit in the repository whose common git directory is given. Anything else in the directory is skipped. */
 export function readChecks(common: string, commit: string): CheckRecord[] {
   if (!COMMIT_NAME.test(commit)) return [];
@@ -180,7 +197,7 @@ export function readChecks(common: string, commit: string): CheckRecord[] {
       const text = readRegular(join(dir, n), RECORD_MAX);
       if (text === null) continue;
       try {
-        const r = JSON.parse(text) as CheckRecord;
+        const r = decoded(JSON.parse(text));
         // Only a record of this commit, with the fields a reader relies on.
         if (r.commit !== commit || typeof r.clean !== 'boolean' || (r.result !== 'pass' && r.result !== 'fail') || typeof r.started_at !== 'string' || typeof r.command !== 'string') continue;
         out.push(r);
@@ -405,20 +422,20 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
     closeSync(dirFd);
     throw e;
   }
-  // A full run's test runner writes the coverage map, if it maps coverage (test/run.ts), as a new file in a directory of this
-  // run's own (mode 0700, made here, never the shared check store); it is kept only from a passing run on a clean tree,
-  // stored through the held root like the run's other files.
-  let mapDir: string | null = null;
-  if (o.map) {
-    try {
-      mapDir = mkdtempSync(join(tmpdir(), 'callboard-map-'));
-    } catch (e) {
-      closeSync(dirFd);
-      out.end();
-      throw e;
-    }
+  // What the command reports goes in files of a directory of this run's own (mode 0700, made here, never the shared check
+  // store). A run that left tests out says which (PartialRun). A full run's test runner writes the coverage map, if it maps
+  // coverage (test/run.ts), which is kept only from a passing run on a clean tree that left nothing out, stored through the
+  // held root like the run's other files.
+  let reports: string;
+  try {
+    reports = mkdtempSync(join(tmpdir(), 'callboard-check-'));
+  } catch (e) {
+    closeSync(dirFd);
+    out.end();
+    throw e;
   }
-  const mapOut = mapDir ? join(mapDir, 'map.json') : null;
+  const partialOut = join(reports, 'partial.json');
+  const mapOut = o.map ? join(reports, 'map.json') : null;
   started({ commit, command: entry.command, log, scope });
   return new Promise((done, fail) => {
     const finish = (e: unknown, r?: CheckRecord) => {
@@ -432,7 +449,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
     };
     // A quick run's runner measures the scope again, for its summary and its files: against the base this run was planned from.
     // Its Node processes load src/stdio.ts first, so what they print reaches this pipe inside an agent's sandbox too.
-    const env = withStdio(mapOut ? { ...process.env, CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { ...process.env, CALLBOARD_CHECK_BASE: o.quick.baseRef } : process.env);
+    const env = withStdio({ ...process.env, CALLBOARD_CHECK_PARTIAL: partialOut, ...(mapOut ? { CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { CALLBOARD_CHECK_BASE: o.quick.baseRef } : {}) });
     const child = spawn('sh', ['-c', entry.command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'], env });
     const take = (chunk: Buffer) => {
       out.write(chunk);
@@ -450,9 +467,10 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
         const after = uncommitted(top);
         const unclean = before ? `before the run, ${before}` : head !== commit ? `HEAD moved to ${head?.slice(0, 12) ?? 'nothing'} during the run` : after ? `after the run, ${after}` : differs;
         let map: string | null = null;
-        if (mapDir && mapOut) {
+        const partial = partialAt(partialOut);
+        if (mapOut) {
           const text = readRegular(mapOut, MAP_MAX);
-          if (text !== null && code === 0 && unclean === null && o.map) {
+          if (text !== null && code === 0 && unclean === null && !partial && o.map) {
             try {
               const fp = o.map.fingerprint;
               if (inDir(root, (rootAt) => storeCoverageMap(rootAt, commit, fp, text))) map = fp;
@@ -460,20 +478,20 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
               /* not kept: the next full run records one */
             }
           }
-          try {
-            rmSync(mapDir, { recursive: true, force: true });
-          } catch {
-            /* gone */
-          }
+        }
+        try {
+          rmSync(reports, { recursive: true, force: true });
+        } catch {
+          /* gone */
         }
         const record: CheckRecord = {
           commit, clean: unclean === null, unclean, result: code === 0 ? 'pass' : 'fail', exit: code, signal: signal ?? null, command: entry.command,
-          started_at: startedAt, finished_at: nowIso(), duration_ms: nowMs() - startMs, log, task: o.task, by: o.by, scope,
+          started_at: startedAt, finished_at: nowIso(), duration_ms: nowMs() - startMs, log, task: o.task, by: o.by, scope, ...(partial ? { partial } : {}),
           ...(o.quick ? { base: o.quick.base } : {}), ...(o.map ? { map } : {}),
         };
         try {
           const tmp = join(at, `.${stem}.json.tmp`);
-          writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
+          writeFileSync(tmp, `${JSON.stringify(encoded(record), null, 2)}\n`, { flag: 'wx' });
           renameSync(tmp, join(at, `${stem}.json`));
           prune(common);
           finish(null, record);
@@ -483,6 +501,16 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
       });
     });
   });
+}
+
+/** What a run's command said it left out, or null when it said nothing. Whatever is there but cannot be read still says it left something out. */
+function partialAt(p: string): PartialRun | null {
+  if (!lstatSync(p, { throwIfNoEntry: false })) return null;
+  try {
+    return asPartial(JSON.parse(readRegular(p, PARTIAL_MAX) ?? 'null'));
+  } catch {
+    return asPartial(null);
+  }
 }
 
 /** The top of the checkout at cwd. */

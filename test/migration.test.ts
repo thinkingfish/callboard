@@ -2,11 +2,12 @@
 // filling in what earlier versions did not store.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { addColumn, openDb, type DB } from '../src/db.ts';
+import { addColumn, openDb, setUp, type DB } from '../src/db.ts';
 import { tempDir, testRoot } from './helpers.ts';
+import { FIXTURES, fixtureKeys, fixtureNames, schemaKey, schemaSql } from './schemas.ts';
 
 // A connection whose schema check is stale: it reports the column missing,
 // as when another process adds it between this process's check and ALTER.
@@ -160,47 +161,60 @@ const LEFTOVERS: Record<string, string[]> = {
 };
 
 test('a database created by any earlier version upgrades to the current schema and keeps its rows', () => {
-  const fixtures = join(import.meta.dirname, 'fixtures', 'schemas');
-  const files = readdirSync(fixtures).filter((f) => f.endsWith('.sql')).sort();
-  // One per distinct schema on main up to #11; generate.ts adds the next ones.
-  assert.ok(files.length >= 14, `expected the historical schemas in ${fixtures}`);
-  const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
-  try {
-    const freshDb = openDb(join(dir, 'fresh.db'));
-    const fresh = shape(freshDb);
-    freshDb.close();
-    for (const f of files) {
-      const path = join(dir, `${f}.db`);
-      const old = new DatabaseSync(path);
-      old.exec(readFileSync(join(fixtures, f), 'utf8'));
-      // Columns every version has had.
-      old.exec("INSERT INTO clients (name) VALUES ('acme')");
-      old.exec("INSERT INTO initiatives (id, name, client, created_at) VALUES ('i', 'I', 'acme', 't0')");
-      old.exec("INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('i.1', 'i', '/r', 'b', 't0')");
-      // A solo report, in every version that has reports: it predates outcomes, so it upgrades as done.
-      const reports = !!old.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reports'").get();
+  const files = fixtureNames();
+  assert.ok(files.length >= 84, `expected the historical schemas in ${FIXTURES}`);
+  // In memory: openDb commits each change on its own, and on disk the waits for those commits were most of this test's time.
+  const freshDb = openDb(':memory:');
+  const fresh = shape(freshDb);
+  freshDb.close();
+  for (const f of files) {
+    const db = new DatabaseSync(':memory:');
+    db.exec(readFileSync(join(FIXTURES, f), 'utf8'));
+    // Columns every version has had.
+    db.exec("INSERT INTO clients (name) VALUES ('acme')");
+    db.exec("INSERT INTO initiatives (id, name, client, created_at) VALUES ('i', 'I', 'acme', 't0')");
+    db.exec("INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('i.1', 'i', '/r', 'b', 't0')");
+    // A solo report, in every version that has reports: it predates outcomes, so it upgrades as done.
+    const reports = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reports'").get();
+    if (reports) {
+      db.exec("INSERT INTO participants (id, task_id, role, harness, worktree, agent_name) VALUES ('i.1.worker', 'i.1', 'worker', 'fake', '/w', 'fake-worker')");
+      db.exec("INSERT INTO reports (task_id, by_participant, text, at) VALUES ('i.1', 'i.1.worker', 'Installed.', 't1')");
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      setUp(db);
+      const got = shape(db);
+      for (const [table, cols] of Object.entries(LEFTOVERS)) got[table] = got[table]!.filter((c) => !cols.includes(c));
+      assert.deepEqual(got, fresh, `${f}, open ${pass + 1}`);
+      assert.deepEqual(db.prepare('SELECT id, branch, closed_at, template FROM tasks').all().map((r) => ({ ...r })),
+        [{ id: 'i.1', branch: 'b', closed_at: null, template: null }], f);
       if (reports) {
-        old.exec("INSERT INTO participants (id, task_id, role, harness, worktree, agent_name) VALUES ('i.1.worker', 'i.1', 'worker', 'fake', '/w', 'fake-worker')");
-        old.exec("INSERT INTO reports (task_id, by_participant, text, at) VALUES ('i.1', 'i.1.worker', 'Installed.', 't1')");
-      }
-      old.close();
-      for (let pass = 0; pass < 2; pass++) {
-        const db = openDb(path);
-        const got = shape(db);
-        for (const [table, cols] of Object.entries(LEFTOVERS)) got[table] = got[table]!.filter((c) => !cols.includes(c));
-        assert.deepEqual(got, fresh, `${f}, open ${pass + 1}`);
-        assert.deepEqual(db.prepare('SELECT id, branch, closed_at, template FROM tasks').all().map((r) => ({ ...r })),
-          [{ id: 'i.1', branch: 'b', closed_at: null, template: null }], f);
-        if (reports) {
-          assert.deepEqual(db.prepare('SELECT task_id, text, outcome FROM reports').all().map((r) => ({ ...r })),
-            [{ task_id: 'i.1', text: 'Installed.', outcome: 'done' }], f);
-        }
-        db.close();
+        assert.deepEqual(db.prepare('SELECT task_id, text, outcome FROM reports').all().map((r) => ({ ...r })),
+          [{ task_id: 'i.1', text: 'Installed.', outcome: 'done' }], f);
       }
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    db.close();
   }
+});
+
+test('the current schema has a fixture, so the next change to it is tested as an upgrade from this one', (t) => {
+  const db = openDb(join(tempDir(t), 'callboard.db'));
+  const key = schemaKey(schemaSql(db));
+  db.close();
+  assert.ok(fixtureKeys().has(key), 'no file in test/fixtures/schemas has the schema src/db.ts creates now: run node test/fixtures/schemas/generate.ts, which adds it, and commit the file with your change');
+});
+
+test('schemas that differ only in comments and spacing are the same; one more column makes another', () => {
+  const sql = 'CREATE TABLE a (\n  id  INTEGER, -- the row (1, 2)\n  b TEXT\n);';
+  assert.equal(schemaKey(sql), schemaKey('-- made by hand\nCREATE TABLE a(id INTEGER, b TEXT);'));
+  assert.notEqual(schemaKey(sql), schemaKey('CREATE TABLE a (id INTEGER, b TEXT, c TEXT);'));
+});
+
+test('what quotes hold is part of the schema: spacing, commas, comment marks, and escaped quotes in a default or a name', () => {
+  const key = (def: string) => schemaKey(`CREATE TABLE t (s TEXT DEFAULT ${def}, n TEXT);`);
+  for (const [a, b] of [["'a b'", "'a  b'"], ["'a,b'", "'a, b'"], ["'a -- b'", "'a -- c'"], ["'it''s  a'", "'it''s a'"], ["'/* a */'", "'/* b */'"]] as const) assert.notEqual(key(a), key(b), `${a} and ${b}`);
+  for (const [l, r] of ['""', '``', '[]']) assert.notEqual(schemaKey(`CREATE TABLE t (${l}a b${r} TEXT);`), schemaKey(`CREATE TABLE t (${l}a  b${r} TEXT);`), `${l}${r}`);
+  // Outside them, comments and spacing still do not count, whatever quotes a comment holds.
+  assert.equal(schemaKey("CREATE TABLE t ( -- the row's  (own)\n  s TEXT DEFAULT 'a  b' /* it's\n two lines */ );"), "CREATE TABLE t(s TEXT DEFAULT 'a  b');");
 });
 
 test("advisor_questions from before the advisor answered the developer's questions loses its NOT NULLs, once, and keeps its rows", (t) => {

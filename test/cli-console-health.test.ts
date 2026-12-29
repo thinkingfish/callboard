@@ -14,6 +14,7 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ROOT, advance, basicInitiative, clockNow, consoleRequest, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';
+import { noSockets } from './sockets.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -127,6 +128,7 @@ function subscribe(c: Console): { events: { name: string; data: unknown }[]; clo
 }
 
 test('the page and the event stream carry the version of Callboard that serves them, as the health view does', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const c = await startConsole(e);
@@ -154,6 +156,7 @@ test('the page and the event stream carry the version of Callboard that serves t
 });
 
 test('each action is logged from its request to its exit; a refused one too, and an id is used once', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const c = await startConsole(e);
@@ -200,6 +203,7 @@ test('each action is logged from its request to its exit; a refused one too, and
 });
 
 test('an action says it waits for the tick lock and who holds it; one on the same thing queues behind it; Cancel drops it, and refuses one not yet received', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const c = await startConsole(e);
@@ -275,6 +279,7 @@ test('an action says it waits for the tick lock and who holds it; one on the sam
 });
 
 test('a command stopped once it has run 5 min on Callboard\'s clock is timed out; one cancelled while it runs is stopped', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   const c = await startConsole(e);
@@ -309,6 +314,7 @@ test('a command stopped once it has run 5 min on Callboard\'s clock is timed out
 });
 
 test('the health view gives a stuck holder of the tick lock its own warning, and never also says to wait for it', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('plan', 'demo.1', '--template', 'fakepair');

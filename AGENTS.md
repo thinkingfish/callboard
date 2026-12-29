@@ -67,7 +67,9 @@ text. Change it here, not in a harness-specific copy.
   both, goes on, and fails (`test/file-budget.ts`): ten times what the file
   took when it last passed, and at least 20 minutes
   (`CALLBOARD_TEST_FILE_BUDGET_MS` sets that least: raise it to stop in a
-  debugger). It also ends a process a test file left running that still
+  debugger). Until then the output names the file at each quarter of its
+  budget, and `callboard tests` lists the files each run is still running,
+  with the time used and the budget. It also ends a process a test file left running that still
   holds the file's output once the file has ended (`test/left-output.ts`),
   and names it; the file's result stands. It says how
   long each tier took, and how many files the gate held back, if any,
@@ -101,7 +103,14 @@ text. Change it here, not in a harness-specific copy.
   with localhost exempt (`test/offline.ts`). A test that needs another Git
   protocol sets `GIT_ALLOW_PROTOCOL` in the environment of that command.
   For HTTP or HTTPS, also add the required host to `no_proxy` and
-  `NO_PROXY` there or the proxy still refuses the connection. The Callboard
+  `NO_PROXY` there or the proxy still refuses the connection.
+  Where sockets are refused (`listen` fails with EPERM,
+  as in Codex's sandbox), a run leaves out the end-to-end files and each
+  test marked as needing one, names them, and says it passed in part
+  (`test/sockets.ts`). A unit or CLI test that serves the console, starts a
+  tmux server, connects to a socket, or starts a runner on end-to-end files
+  begins with `if (noSockets(t)) return;`. CI leaves nothing out, nor does
+  a run whose probe fails any other way: it says so and runs every test. The Callboard
   commands a test runs with `e.cb` and its kin run in the test's own
   process, against that test's environment (`test/inprocess.ts`); only
   `watch`, `console`, `notify-run`, `check`, `lanes run`, and a simulated
@@ -174,6 +183,8 @@ text. Change it here, not in a harness-specific copy.
   longer; `test/left-output.ts` what a file that has ended left holding its
   output, which `test/output-preload.ts` records in each file's process;
   `test/offline.ts` the environment that keeps tests off the network;
+  `test/sockets.ts` the probe for whether sockets are refused, and the mark
+  of a test that needs one;
   `test/tmux-server.ts` names, kills, and checks
   each test environment's tmux server, and says which tags a test home may
   take and which sessions a run may kill.
@@ -193,6 +204,11 @@ text. Change it here, not in a harness-specific copy.
   Node cannot give it on a pipe; the CLI loads it first (`src/stdio.ts`),
   and where a Node child would drop its output, a test run and
   `callboard check` add it to `NODE_OPTIONS` for every process they start.
+- `src/db.ts` holds the schema. A change to it that is more than comments
+  adds a fixture: run `node test/fixtures/schemas/generate.ts` and commit
+  the file it writes. `test/migration.test.ts` fails while the current
+  schema has none, and upgrades every fixture to it, which finds a column
+  that only new databases get (`test/schemas.ts`).
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it, or freeze it (`CALLBOARD_TEST_CLOCK`).
@@ -212,8 +228,10 @@ text. Change it here, not in a harness-specific copy.
   has not answered (`[tmux]`).
 - `src/publish.ts` is what Callboard publishes once the developer approves
   a PR body: each converged commit pushed (never forced), the PR opened, a
-  newly approved body set on it, failures and an edited body raised to the
-  developer. `src/prwatch.ts` polls task PRs with `gh`, and what CI's jobs
+  newly approved body set on it, the PR marked ready, failures and an edited
+  body raised to the developer; and, where `pr.draft-at-convergence` is on, a
+  draft with placeholder text opened at convergence, before any approval
+  (`draft_prs` keeps which PRs carry no approved text yet). `src/prwatch.ts` polls task PRs with `gh`, and what CI's jobs
   on the head say they checked, which `src/core/ci.ts` reads for the
   `Check` line; `.github/workflows/check.yml` is that CI, and
   `.github/setup-runner.sh` what its runner needs. `src/privacy.ts` checks
@@ -228,7 +246,8 @@ text. Change it here, not in a harness-specific copy.
   read not answered yet throws `GithubPending`, which a catch that falls back
   to a default must let through (`letPending`). A task has one write in
   flight at a time, settled by what its row says it was for.
-  `src/ghwrite.ts` is the child that opens a PR or edits one's text: it reads,
+  `src/ghwrite.ts` is the child that opens a PR, edits one's text, or marks
+  one ready: it reads,
   checks, and writes in one process. `src/core/ghwrites.ts` holds the rules
   for a write whose answer was lost.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
@@ -393,8 +412,8 @@ agent that authors a change does not review it.
 Which check a round needs: what the change's scope gives. The scope is a
 rule over the paths the change touches against its merge base with the
 task's base branch, main unless the task names another (sessions get it
-as `CALLBOARD_CHECK_BASE`; `check-scope.json`, `src/core/scope.ts`): docs (`docs/`, and `*.md`
-outside `src/` and `test/`), the console page (`src/console.html` and
+as `CALLBOARD_CHECK_BASE`; `check-scope.json`, `src/core/scope.ts`): docs (`docs/`, `*.md`
+outside `src/` and `test/`, and the license files at the top), the console page (`src/console.html` and
 `src/board.ts`, the board only it reads), and unit and CLI tests need the
 quick check with no end-to-end file; an end-to-end file runs itself; other
 code runs the end-to-end files that ran the changed functions in the
@@ -435,6 +454,10 @@ say what the scope is, why, and whether a recorded run covers it.
   the PR's next push. CI starts only once the PR is open, when Callboard
   first pushes a pair task's branch, so the author's and reviewer's
   checks above are unchanged.
+- A run that passed in part, as in an agent's sandbox, covers nothing for
+  any of these: it is recorded with what it left out, and the commit still
+  needs a run outside the sandbox. An author or reviewer who cannot make
+  one says so in the round and does not count the partial one.
 - Anyone may run the full check (`callboard check --task <task>`) at any
   time.
 
@@ -495,7 +518,9 @@ convention.
 - `callboard ask --task <task> --kind pr-body --title "<title>" --file <body> "<question>"`:
   the author asks the developer to approve a PR's title and body. On
   approval Callboard pushes the branch and opens the PR with them, and
-  pushes each later converged revision. Authors never push a pair task's
+  pushes each later converged revision. Where `pr.draft-at-convergence` is
+  on, a draft is open before the approval, which then sets its text and
+  marks it ready: add commits, and do not rewrite pushed ones. Authors never push a pair task's
   branch or open its PR.
 - `callboard derive --task <task> --repo <path> --branch <name> --note-file <file> [--input <path>]...`:
   hand work that has to continue in another repo or branch to a new task.

@@ -8,6 +8,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, basicInitiative, consoleRequest, rows, setup, waitFor, type Env } from './helpers.ts';
+import { noSockets } from './sockets.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -239,6 +240,7 @@ function http(c: Console, method: string, path: string, body?: unknown): Promise
 const act = (c: Console, cmd: string, args: string[]) => http(c, 'POST', '/api/action', { cmd, args });
 
 test('the console shows only its workspace\'s ideas, reads one with its brief, and runs the ideas view\'s actions as callboard idea', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
