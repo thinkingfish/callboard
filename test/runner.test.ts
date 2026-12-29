@@ -64,6 +64,23 @@ for (const again of ['SIGINT', 'SIGTERM'] as const) {
   });
 }
 
+// The runner's tests run under test/ordered.ts, or, with an option of node --test's own, as end-to-end files do, under node --test.
+for (const [reader, when, fixture, options] of [
+  ['test/ordered.ts', 'still starting', 'stopped-starting.ts', []],
+  ['node --test', 'still starting', 'stopped-starting.ts', ['--test-timeout=600000']],
+  ['node --test', 'cleaning up', 'slow-stop.ts', ['--test-timeout=600000']],
+] as const) {
+  test(`a stopped runner keeps ${reader}, which reads the test files' reports, until they have ended: a file ${when} ends its cleanup`, async (t) => {
+    const dir = testDir(t);
+    const r = runner(t, dir, 'a', machine(t, dir).env, fixture, [...options]);
+    await until('the test runs', () => r.testPid() !== null);
+    r.child.kill('SIGTERM');
+    assert.equal(await r.exited, 130);
+    assert.ok(existsSync(join(dir, 'probe-a', 'cleaned')), 'the test process ended its cleanup');
+    assert.deepEqual(readdirSync(dir).filter((n) => n.startsWith('cb-run-')), [], 'the run directory is gone');
+  });
+}
+
 test('a quick check with no files named runs the typecheck and every unit and CLI file, and no end-to-end file', async (t) => {
   const dir = testDir(t);
   const q = await quick(t, dir, []);

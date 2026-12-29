@@ -125,11 +125,13 @@ export interface Runner {
 /**
  * Starts a runner on the fixture that keeps running, with its own temp root,
  * lock directory, and Callboard home (so no developer preference applies).
+ * `options` go to node --test, which then runs the fixture in place of
+ * test/ordered.ts.
  */
-export function runner(t: TestContext, dir: string, name: string, env: NodeJS.ProcessEnv, fixture = 'still-running.ts'): Runner {
+export function runner(t: TestContext, dir: string, name: string, env: NodeJS.ProcessEnv, fixture = 'still-running.ts', options: string[] = []): Runner {
   const probe = join(dir, `probe-${name}`);
   mkdirSync(probe);
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), join(ROOT, 'test', 'fixtures', 'runner', fixture)], {
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), ...options, join(ROOT, 'test', 'fixtures', 'runner', fixture)], {
     env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_CHECK_MS: '200', RUNNER_PROBE: probe, ...env },
     stdio: ['ignore', 'ignore', 'pipe'],
   });

@@ -160,22 +160,25 @@ function node(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   });
 }
 
-function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
+function signalPid(pid: number, sig: NodeJS.Signals): void {
   try {
-    process.kill(-child.pid!, sig);
+    process.kill(pid, sig);
   } catch {
     /* already gone */
   }
 }
 
+const signalGroup = (child: ChildProcess, sig: NodeJS.Signals) => signalPid(-child.pid!, sig);
+
 /**
  * Whether a process of the group still runs. A zombie has ended, and one
  * whose parent is gone is left until init, or whatever stands in for it,
- * reaps it. Without /proc, whether the group has any process.
+ * reaps it. Without /proc, whether the group has any process. `but` is a
+ * process that does not count.
  */
-function groupRuns(pgid: number): boolean {
+function groupRuns(pgid: number, but?: number): boolean {
   const procs = processes();
-  if (procs) return procs.some((p) => p.pgrp === pgid && runs(p));
+  if (procs) return procs.some((p) => p.pgrp === pgid && p.pid !== but && runs(p));
   try {
     process.kill(-pgid, 0);
     return true;
@@ -183,6 +186,9 @@ function groupRuns(pgid: number): boolean {
     return false;
   }
 }
+
+/** How long test files have to end at the signal. */
+const REST_GRACE_MS = 5000;
 
 /** Waits until nothing runs, as `running` says; false when something still does after ms. */
 async function ended(running: () => boolean, ms: number): Promise<boolean> {
@@ -204,14 +210,23 @@ async function ended(running: () => boolean, ms: number): Promise<boolean> {
  * them to end, as a process sent SIGKILL ends a moment later: the caller
  * removes the run's directory and frees its place, so none may still run.
  */
-async function shutDown(what: string, sig: NodeJS.Signals, o: { signal: (sig: NodeJS.Signals) => void; firstEnded: (ms: number) => Promise<boolean>; running: () => boolean }, graceMs = 15000, restGraceMs = 5000): Promise<void> {
+async function shutDown(what: string, sig: NodeJS.Signals, o: { signal: (sig: NodeJS.Signals) => void; firstEnded: (ms: number) => Promise<boolean>; running: () => boolean }, graceMs = 15000, restGraceMs = REST_GRACE_MS): Promise<void> {
   o.signal(sig);
   if ((await o.firstEnded(graceMs)) && (await ended(o.running, restGraceMs))) return;
   o.signal('SIGKILL');
   if (!(await ended(o.running, 5000))) process.stderr.write(`test processes of ${what} still run 5s after SIGKILL\n`);
 }
 
-/** Stops the test process running now, and all of its process group. */
+/**
+ * Stops the test process running now, and all of its process group. That
+ * process reads what its test files report, and must outlive them: it would
+ * end at the signal at once, and a file's next report then fails, which ends
+ * a file that is still starting before any handler of the signal runs (I382);
+ * node --test besides sends its files a second signal as it goes, which ends
+ * one in the middle of its cleanup. So it is paused while the files end: it
+ * starts no other file, its signal waits, and what the files write stays in
+ * their pipes. Then it goes on, and ends at the signal.
+ */
 async function stopTests(sig: NodeJS.Signals): Promise<void> {
   const a = active;
   if (!a) return;
@@ -222,7 +237,26 @@ async function stopTests(sig: NodeJS.Signals): Promise<void> {
     clearTimeout(timer);
     return exited;
   };
-  await shutDown(`group ${pgid}`, sig, { signal: (s) => signalGroup(a.child, s), firstEnded, running: () => groupRuns(pgid) });
+  const signal = (s: NodeJS.Signals) => signalGroup(a.child, s);
+  const running = () => groupRuns(pgid);
+  if (await paused(pgid)) {
+    signal(sig);
+    // On to shutDown below either way: it ends what outlived this grace time.
+    const filesEnded = await ended(() => groupRuns(pgid, pgid), REST_GRACE_MS);
+    if (!filesEnded) signal('SIGKILL');
+    signalPid(pgid, 'SIGCONT');
+  }
+  await shutDown(`group ${pgid}`, sig, { signal, firstEnded, running });
+}
+
+/** Pauses a process, and waits until it is: a signal sent before then could still reach it first. False without /proc, which shows it, or when it has ended. */
+async function paused(pid: number): Promise<boolean> {
+  if (!processes()) return false;
+  signalPid(pid, 'SIGSTOP');
+  const state = () => processes()?.find((p) => p.pid === pid)?.state;
+  if (await ended(() => !['T', 'Z', 'X', undefined].includes(state()), 1000)) return state() === 'T';
+  signalPid(pid, 'SIGCONT');
+  return false;
 }
 
 /** A budget in words: 20m, 90s. */
