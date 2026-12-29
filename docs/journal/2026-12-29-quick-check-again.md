@@ -118,6 +118,25 @@ commands do. In `typing-release`, one test of each harness still runs
 `callboard hook claude` and `callboard hook codex` through the binary, as
 the harnesses do; the end-to-end tests run only `hook fake`.
 
+## The quick check, before and after
+
+Main at `515f097` and this branch at `2a38963`, started together in fresh
+clones on a machine at a load average of 20 to 30. On main a docs-only
+change and a `src/` change run the same unit and CLI files, so one run
+stands for both. The docs-only run started two minutes into the others.
+
+| Change | Before | After | Files run | Test time in all |
+| --- | --- | --- | --- | --- |
+| docs only | 876 s | 42 s | 136, now 3 | |
+| `src/journal.ts` | 876 s | 860 s | 136, now 125 | 2,658 s, now 2,071 s |
+
+So a docs-only change is quick again, and a `src/` change is not. It has
+22% less to run, but on a machine this busy that did not show on the clock:
+the CPU gate held back 124 files, down to one at once. The one-run times of
+a file vary by a fifth either way at this load (`cli-draft-pr`, unchanged,
+took 244 s and 288 s). That file is now the longest by far, and
+`callboard.223` has it.
+
 ## Tests that failed first
 
 Each run was on the code before the behavior, with only the types and an
