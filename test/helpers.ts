@@ -462,7 +462,7 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
  */
 function startOffset(): number {
   if (process.env['CALLBOARD_TEST_MIDNIGHT'] !== '1') return 0;
-  const now = Date.now();
+  const now = Date.now(); // read once: midnight may pass between two readings
   return Math.max(0, new Date(now).setHours(24, 0, 0, 0) - 60_000 - now);
 }
 

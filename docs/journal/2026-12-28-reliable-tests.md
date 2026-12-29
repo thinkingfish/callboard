@@ -67,6 +67,11 @@ its own.
 - **It is ended one look (at most 5 s) after the file is seen to have
   ended**, so one about to exit does, and a leftover does not wait for the
   file's budget.
+- **The output is followed until nothing holds it.** A leftover can start
+  another process at SIGTERM and end, which leaves the other with no parent
+  to find it by. So the runner looks for holders of the output again while
+  it ends them, and forgets a file only after two looks in a row found none
+  (review round 1).
 - **The file's result stands.** A run that ended a leftover does not fail for
   it: its tests passed, and the run did before, once the process ended. The
   run names it where it happens and in its summary. The file's time, which
@@ -94,7 +99,8 @@ The first two are the ones the
   transcript's modification time, which the fake agent now sets on
   Callboard's clock.
 
-No midnight flake turned up. Of the end-to-end files, none tried to connect
+No midnight flake turned up. The whole suite then passed the sweep at
+`f492259`: 1403 unit and CLI tests and 175 end-to-end tests. Of the end-to-end files, none tried to connect
 to an address outside the machine or to the refusing proxy. Of the unit and
 CLI files, none reached outside; the proxy refused `test/offline.test.ts`'s
 own probes and one thread of a program that is not a test (likely mise).
@@ -105,11 +111,13 @@ own probes and one thread of a program that is not a test (likely mise).
   the test's process and in Callboard's. Before, the first call reached
   GitHub.
 - `test/midnight.test.ts`: where the clock starts, with the option and
-  without.
+  without, and in the last millisecond of a day. The test holds the real
+  time still, so it does not itself fail near midnight (review round 1).
 - `test/runner-left-output.test.ts`: the leftover in the run's group and in
   a session of its own is ended and named, and the run passes and frees its
   place. A process that holds no output, one no test started, and a daemon
-  whose file still runs are left alone. Before, the first three failed with
+  whose file still runs are left alone. One that hands the output on as it
+  ends is followed. Before, the first three failed with
   "the quick check ended within a minute".
 
 ## Appendix: Skills Invoked

@@ -21,7 +21,10 @@ const EVERY = { CALLBOARD_TEST_FILE_BUDGET_MS: '30000' };
 /** Runs one fixture beside an end-to-end file. What the fixture left is killed when the test ends, whatever happened. */
 async function run(t: TestContext, dir: string, fixture: string, env: NodeJS.ProcessEnv, mode: 'full' | '--quick' = 'full') {
   atEnd(t, () => {
-    if (existsSync(join(probeOf(dir), 'left-pids')) && alive(leftPid(dir))) process.kill(leftPid(dir), 'SIGKILL');
+    for (const name of ['left-pids', 'handed-pid']) {
+      const file = join(probeOf(dir), name);
+      if (existsSync(file) && alive(Number(readFileSync(file, 'utf8')))) process.kill(Number(readFileSync(file, 'utf8')), 'SIGKILL');
+    }
   });
   return quick(t, dir, [fixture, 'test/e2e-pass.test.ts'], { ...machine(t, dir).env, ...EVERY, ...env }, mode);
 }
@@ -38,6 +41,17 @@ for (const how of ['group', 'detached']) {
     assert.deepEqual(readdirSync(dir).filter((n) => n.startsWith('cb-run-') || n.endsWith('.lock') && /-run-\d+/.test(n)), [], 'the run directory is gone, and its place is freed');
   });
 }
+
+test('a process that hands the output on to another as it ends does not keep the run: the other is ended too, and named', async (t) => {
+  const dir = testDir(t);
+  const r = await run(t, dir, '../runner/left-output.ts', { RUNNER_LEAVES: 'handoff' });
+  const handed = Number(readFileSync(join(probeOf(dir), 'handed-pid'), 'utf8'));
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, new RegExp(`^  ${leftPid(dir)} sh -c `, 'm'));
+  assert.match(r.out, new RegExp(`^\\.\\./runner/left-output\\.ts: another process held its output since, so the runner ends it too:\n  ${handed} sleep 300$`, 'm'));
+  assert.match(r.out, /\n  ended, left holding the output of a file that had ended: \.\.\/runner\/left-output\.ts \(sh -c .*; sleep 300\)\n/);
+  assert.ok(!alive(leftPid(dir)) && !alive(handed));
+});
 
 test('a quick check\'s summary names what it ended', async (t) => {
   const dir = testDir(t);

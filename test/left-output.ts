@@ -46,40 +46,55 @@ function holds(pid: number, outputs: Set<string>): boolean {
   });
 }
 
+/** The processes that hold one of these outputs, but the phase's own and this one. */
+const holdersOf = (procs: Proc[], outputs: Set<string>, phase: number): Proc[] => procs.filter((p) => runs(p) && p.pid !== phase && p.pid !== process.pid && holds(p.pid, outputs));
+
 /** What a file left holding its output. */
 export interface Left {
   file: string;
   procs: Proc[];
+  /** Which of the processes there are now hold the output: one that ends may have started another that does. */
+  holders: (procs: Proc[]) => Proc[];
+  /** Says that the caller has ended them: later looks take the file up again, until nothing holds its output. */
+  done: () => void;
 }
+
+/** How many looks in a row must find nothing that holds a file's output: one can miss a process started while it looks, by one that ends before it is looked at. */
+const CLEAR_LOOKS = 2;
 
 /**
  * Follows the output of the files a phase runs, from the records in dir.
  * Each look takes the processes there are now, and returns what files that
- * had ended by the look before left holding their output, each file once.
+ * had ended by the look before left holding their output. It leaves a file
+ * out until the caller is done with what it returned.
  */
 export function outputWatch(dir: string, phase: number): { look(procs: Proc[]): Left[] } {
-  const files = new Map<string, OutputRecord & { ended: boolean }>();
+  const files = new Map<string, OutputRecord & { ended: boolean; ending: boolean; clear: number }>();
   return {
     look(procs) {
       const live = procs.filter(runs);
       const left: Left[] = [];
       for (const [name, f] of files) {
-        if (live.some((p) => p.pid === f.pid && p.start === f.start)) continue;
+        if (f.ending || live.some((p) => p.pid === f.pid && p.start === f.start)) continue;
         if (!f.ended) {
           f.ended = true;
           continue;
         }
-        files.delete(name);
         const outputs = new Set(f.outputs);
-        const holders = live.filter((p) => p.pid !== phase && p.pid !== process.pid && holds(p.pid, outputs));
-        if (holders.length) left.push({ file: f.file, procs: holders });
+        const holders = (now: Proc[]) => holdersOf(now, outputs, phase);
+        const found = holders(live);
+        if (found.length) {
+          f.clear = 0;
+          f.ending = true;
+          left.push({ file: f.file, procs: found, holders, done: () => void (f.ending = false) });
+        } else if (++f.clear >= CLEAR_LOOKS) files.delete(name);
       }
       for (const name of readdirSync(dir)) {
         if (!name.endsWith('.json')) continue;
         const f = JSON.parse(readFileSync(join(dir, name), 'utf8')) as OutputRecord;
         rmSync(join(dir, name));
         // A process a file forked loads the preload too, and is no file.
-        if (f.ppid === phase && f.outputs.length) files.set(name, { ...f, ended: false });
+        if (f.ppid === phase && f.outputs.length) files.set(name, { ...f, ended: false, ending: false, clear: 0 });
       }
       return left;
     },

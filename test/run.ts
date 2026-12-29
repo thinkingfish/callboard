@@ -95,7 +95,7 @@ import { admit, announce, E2E_RUNS, holdRoot, quickWhy, sweepOrphans, runCost, r
 import { commonGitDir } from '../src/check.ts';
 import { writeCoverageMap } from './coverage.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
-import { budgetFor, commandLine, FILE_BUDGET_MS, fileRunBy, fileWatch, type Over, processes, runs, under } from './file-budget.ts';
+import { budgetFor, commandLine, FILE_BUDGET_MS, fileRunBy, fileWatch, type Over, type Proc, processes, runs, under } from './file-budget.ts';
 import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
 import { type Left, outputWatch } from './left-output.ts';
 import { offline } from './offline.ts';
@@ -226,12 +226,17 @@ async function endFile(over: Over): Promise<void> {
   await endProcs(over.file, over.known, over.pid);
 }
 
-/** Ends these processes (pid to start) and every one under them: `first`, when given, may take its cleanup's grace time before the rest. */
-async function endProcs(what: string, from: Map<number, number>, first?: number): Promise<void> {
+/**
+ * Ends these processes (pid to start) and every one under them: `first`,
+ * when given, may take its cleanup's grace time before the rest. `also`,
+ * when given, picks more to end at each look.
+ */
+async function endProcs(what: string, from: Map<number, number>, first?: number, also: (procs: Proc[]) => Proc[] = () => []): Promise<void> {
   // What runs now, which a cleanup may add to: each look adds the processes under those found before.
   let known = from;
   const now = () => {
-    const mine = under(known, processes() ?? []);
+    const procs = processes() ?? [];
+    const mine = under(new Map([...known, ...also(procs).map((p) => [p.pid, p.start] as const)]), procs);
     known = new Map(mine.map((p) => [p.pid, p.start]));
     return mine;
   };
@@ -247,13 +252,32 @@ async function endProcs(what: string, from: Map<number, number>, first?: number)
   await shutDown(what, 'SIGTERM', { signal, firstEnded: (ms) => ended(() => now().some((p) => p.pid === first), ms), running: () => now().length > 0 });
 }
 
-/** Ends what a test file that has ended left holding its output, and says so. The file's own result stands. */
+/**
+ * Ends what a test file that has ended left holding its output, and what
+ * those hand it on to as they end, and says so. The file's own result stands.
+ */
 async function endLeft(x: Left): Promise<void> {
   const file = relative(PROJECT, x.file);
-  const lines = x.procs.map((p) => ({ pid: p.pid, command: commandLine(p.pid) }));
-  leftHolding.push({ file, commands: lines.map((l) => l.command) });
-  process.stderr.write(`${file} has ended, but what it left running still held its output, which keeps the run waiting, so the runner ends it:\n${lines.map((l) => `  ${l.pid} ${l.command}\n`).join('')}`);
-  await endProcs(file, new Map(x.procs.map((p) => [p.pid, p.start])));
+  let entry = leftHolding.find((l) => l.file === file);
+  if (!entry) leftHolding.push((entry = { file, commands: [] }));
+  const { commands } = entry;
+  const said = new Set<string>();
+  const say = (procs: Proc[], head: string) => {
+    const fresh = procs.filter((p) => !said.has(`${p.pid} ${p.start}`)).map((p) => {
+      said.add(`${p.pid} ${p.start}`);
+      return { pid: p.pid, command: commandLine(p.pid) };
+    });
+    if (!fresh.length) return;
+    commands.push(...fresh.map((l) => l.command));
+    process.stderr.write(`${file}${head}\n${fresh.map((l) => `  ${l.pid} ${l.command}\n`).join('')}`);
+  };
+  say(x.procs, ' has ended, but what it left running still held its output, which keeps the run waiting, so the runner ends it:');
+  await endProcs(file, new Map(x.procs.map((p) => [p.pid, p.start])), undefined, (procs) => {
+    const holders = x.holders(procs);
+    say(holders, ': another process held its output since, so the runner ends it too:');
+    return holders;
+  });
+  x.done();
 }
 
 /**

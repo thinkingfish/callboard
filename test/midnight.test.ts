@@ -17,22 +17,32 @@ function option(t: TestContext, value: string | undefined): void {
   t.after(() => put(before));
 }
 
-/** How long before the next local midnight a time is, in milliseconds. */
-function toMidnight(ms: number): number {
-  return new Date(ms).setHours(24, 0, 0, 0) - ms;
+/** Holds the real time at a local time of one day, for one test: no assertion here depends on when, or how fast, the test runs. */
+function at(t: TestContext, h: number, m: number, s: number, ms: number): number {
+  const now = new Date(2026, 11, 15, h, m, s, ms).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  return now;
 }
+const MINUTE_BEFORE = new Date(2026, 11, 15, 23, 59).getTime();
 
-test('with the option, a test home\'s clock starts within the last minute of the day, and crosses midnight when the test moves it on', (t) => {
+test('with the option, a test home\'s clock starts a minute before midnight, and crosses it when the test moves it on', (t) => {
   option(t, '1');
+  at(t, 12, 0, 0, 0);
   const e = setup(t);
-  const at = clockNow(e);
-  assert.ok(toMidnight(at) <= 60_000, new Date(at).toString());
+  assert.equal(clockNow(e), MINUTE_BEFORE);
   advance(e, 60_000);
-  assert.notEqual(new Date(clockNow(e)).getDate(), new Date(at).getDate());
+  assert.equal(clockNow(e), new Date(2026, 11, 16).getTime());
 });
 
-test('with the option, a frozen clock starts there too', (t) => {
+test('with the option, in the last minute of a day the clock starts at the real time, never behind it or a day ahead', (t) => {
   option(t, '1');
+  const now = at(t, 23, 59, 59, 999);
+  assert.equal(clockNow(setup(t)), now);
+});
+
+test('with the option, a frozen clock starts a minute before midnight too', (t) => {
+  option(t, '1');
+  at(t, 0, 0, 0, 0);
   const dir = tempDir(t);
   const home = process.env['CALLBOARD_HOME'];
   process.env['CALLBOARD_HOME'] = dir;
@@ -41,11 +51,11 @@ test('with the option, a frozen clock starts there too', (t) => {
     else process.env['CALLBOARD_HOME'] = home;
   });
   frozenClock(t, dir);
-  assert.ok(toMidnight(nowMs()) <= 60_000, new Date(nowMs()).toString());
+  assert.equal(nowMs(), MINUTE_BEFORE);
 });
 
 test('without it, a test home\'s clock is the real one', (t) => {
   option(t, undefined);
-  const e = setup(t);
-  assert.ok(Math.abs(clockNow(e) - Date.now()) < 60_000);
+  const now = at(t, 12, 0, 0, 0);
+  assert.equal(clockNow(setup(t)), now);
 });
