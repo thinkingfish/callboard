@@ -1,0 +1,75 @@
+---
+status: open
+opened: 2026-12-29
+updated: 2026-12-29
+prs: []
+---
+
+# Tell the reviewer everything the author sent, and count a plan's implementation
+
+Callboard task `callboard.224`, from ideas I337, I343, and I336. Single-PR
+lifecycle: the branch `reviewer-context` merges it. It closes two gaps that
+[plan rounds](2026-12-24-plan-rounds.md) left open.
+
+## Goal
+
+- I337 and I343: every request for review carries the note and the inputs of
+  each submission it covers, and says when a plan's implementation is what is
+  now under review.
+- I336: `callboard usage` counts the work after a plan converges as
+  implementation, for tasks already recorded too.
+
+## Evidence
+
+All three were reproduced on `b2dc4a3` with the tests below, before any change:
+
+- A re-review request printed a later submission's inputs, never its note.
+- With the author's round after the submission, or the submission made while
+  the reviewer was still on the plan, it printed neither. A turn made by a
+  round carries no submission.
+- A plan that converged with no findings after it started the follow-up, so the
+  implementation, its review, and its answers were all counted there.
+
+The same cause lost two more: a submission of the commit the author's round
+already put up for review, whose request was not sent yet; and an earlier
+submission that a newer one replaced before any review.
+
+## Design and Implementation
+
+- `predict` gives each request `covers`: the submissions no reviewer round has
+  covered. A round covers those made up to the commit it names (`--commit`). It
+  replaces `submittedMeanwhile`, which served catch-ups alone.
+- A round that names no commit, or one never handed over, covers only up to the
+  earliest submission or author round it could have been handed. A request may
+  then repeat a submission; it does not lose one.
+- `composePrompt` prints them the same way in every request. A request still
+  pending is written again when a covered submission's note or inputs are
+  missing from it.
+- `phaseTimeline` reads each submission's `plan` and commit. A round that
+  converges on a plan leaves work to review, as findings do, so the follow-up
+  starts at the implementation's convergence. No stored row changes.
+
+### Rejected
+
+- Recording in the database which submissions each sent request carried. It
+  would avoid the repeats, at the price of a schema change, and the thread and
+  the submissions already say enough not to lose one.
+
+## Validation
+
+- Failing first: the six tests of `test/cli-review-context.test.ts`, two in
+  `test/predict.test.ts`, and two in `test/usage.test.ts` for plans.
+- The simulator's `turn-carries-prompt` property now fails on a request that
+  leaves out a submission no review has covered, or repeats one that an accepted
+  convergence covers.
+
+## Deferred or Reopen Items
+
+- A submission of a commit whose request was already sent reaches the reviewer
+  only with the next request, if there is one. Proposed as an idea.
+- A re-review made by a submission alone still opens "answered in round 0".
+  Proposed as an idea.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development`: the failing tests first.

@@ -16,7 +16,7 @@ const B = 'b'.repeat(40);
 
 const prompts = (bridge: number) => ({
   first: [firstReviewPrompt({ ...t, bridge }, p, { id: 1, revision: A, commit: A, inputs: [], note: '' }), A],
-  again: [reReviewPrompt({ ...t, bridge }, p, { id: 2, round: 3, repliesTo: 2, commit: A, priorRounds: [2], author: 'a', inputs: [] }), A],
+  again: [reReviewPrompt({ ...t, bridge }, p, { id: 2, round: 3, repliesTo: 2, commit: A, priorRounds: [2], author: 'a' }), A],
   'catch-up': [catchUpPrompt({ ...t, bridge }, p, { id: 3, round: 4, reviewed: A, tip: B, named: true }), B],
 }) as Record<string, [string, string]>;
 
@@ -52,7 +52,7 @@ test('where the task measures from origin\'s base (the local base is behind it, 
   assert.match(first, /2\. Review the changes since the merge base with origin\/main, following the review-exchange skill\./);
   for (const [name, text] of Object.entries({
     first,
-    again: reReviewPrompt(at, p, { id: 2, round: 3, repliesTo: 2, commit: A, priorRounds: [2], author: 'a', inputs: [] }),
+    again: reReviewPrompt(at, p, { id: 2, round: 3, repliesTo: 2, commit: A, priorRounds: [2], author: 'a' }),
     'catch-up': catchUpPrompt(at, p, { id: 3, round: 4, reviewed: A, tip: B, named: true }),
   })) {
     assert.match(text, / --verdict converged\|findings --base origin\/main -F <file>\n/, name);

@@ -104,8 +104,12 @@ interface TurnFields {
   docs?: DocsBlock[];
   target: Assigned | null;
   round: Round | null;
-  /** The submission under review. For catch-up: the one made during the review, if any, whose note and inputs go with the request. */
+  /** The submission under review, when it is what made it this turn. */
   submission: SubmissionRef | null;
+  /** A request for review: every submission no reviewer round has covered, oldest first. Their notes and inputs go with the request. */
+  covers?: SubmissionRef[];
+  /** A request for review: the reviewer's last round was on a plan, and what it reviews now implements it. */
+  implementsPlan?: boolean;
   reason: string;
 }
 
@@ -153,31 +157,47 @@ export function signatureProblem(r: Round, author: Assigned | null, reviewer: As
   return null;
 }
 
+/** What could have been handed to a reviewer for one of its rounds: a commit, its place in the history, and how many submissions had been made by then. */
+interface Handed { at: number; commit: string; submissions: number }
+
 /**
- * The commit a reviewer round covers at least: the earliest commit that could
- * have been handed to the reviewer since its own previous round. Candidates
- * are that round's tip if it asked for a catch-up, each author round after it
- * (unless it was an accepted convergence, after which only a submission
- * reopens review), and each submission. A round that names no commit is
- * stamped with the branch tip when it is signed, so a catch-up from this
- * commit to that tip covers every commit nobody reviewed, whichever
- * candidate was reviewed.
+ * What could have been handed to the reviewer for round `last` since its own
+ * previous round, earliest first: that round's tip if it asked for a
+ * catch-up, each author round after it (unless it was an accepted
+ * convergence, after which only a submission reopens review), and each
+ * submission.
  */
-function handedCommit(rounds: Round[], submissions: SubmissionRef[], last: Round): string | null {
+function handedFor(rounds: Round[], submissions: SubmissionRef[], last: Round): Handed[] {
   const i = rounds.indexOf(last);
   let j = i - 1;
   while (j >= 0 && rounds[j]!.role !== 'reviewer') j--;
   const prev = j >= 0 ? rounds[j]! : null;
   const prevAccepted = prev ? acceptedConvergence(rounds, submissions, prev) : false;
-  // Each candidate with its place in the history: a round at index k sits at
-  // k; a submission made when m rounds existed sits just before index m.
-  const cands: { at: number; commit: string }[] = [];
-  if (prev && prev.verdict === 'converged' && !prevAccepted) cands.push({ at: j, commit: tipOf(prev) });
+  // Each with its place in the history: a round at index k sits at k; a
+  // submission made when m rounds existed sits just before index m.
+  const madeBy = (k: number) => submissions.filter((s) => s.roundsBefore <= k).length;
+  const out: Handed[] = [];
+  if (prev && prev.verdict === 'converged' && !prevAccepted) out.push({ at: j, commit: tipOf(prev), submissions: madeBy(j) });
   if (prev && !prevAccepted) {
-    for (let k = j + 1; k < i; k++) if (rounds[k]!.role === 'author') cands.push({ at: k, commit: rounds[k]!.commit });
+    for (let k = j + 1; k < i; k++) if (rounds[k]!.role === 'author') out.push({ at: k, commit: rounds[k]!.commit, submissions: madeBy(k) });
   }
-  for (const s of submissions) if (s.roundsBefore > j && s.roundsBefore <= i) cands.push({ at: s.roundsBefore - 0.5, commit: s.commit });
-  if (cands.length) return cands.reduce((a, b) => (b.at < a.at ? b : a)).commit;
+  submissions.forEach((s, n) => {
+    if (s.roundsBefore > j && s.roundsBefore <= i) out.push({ at: s.roundsBefore - 0.5, commit: s.commit, submissions: n + 1 });
+  });
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * The commit a reviewer round covers at least: the earliest that could have
+ * been handed to the reviewer (handedFor). A round that names no commit is
+ * stamped with the branch tip when it is signed, so a catch-up from this
+ * commit to that tip covers every commit nobody reviewed, whichever
+ * candidate was reviewed.
+ */
+function handedCommit(rounds: Round[], submissions: SubmissionRef[], last: Round): string | null {
+  const first = handedFor(rounds, submissions, last)[0];
+  if (first) return first.commit;
+  const i = rounds.indexOf(last);
   return i > 0 ? tipOf(rounds[i - 1]!) : null;
 }
 
@@ -211,12 +231,35 @@ function isFirstReview(rounds: Round[], submissions: SubmissionRef[]): boolean {
   return !rounds.slice(plan + 1).some((r) => r.role === 'reviewer');
 }
 
-/** The submission the author made while the reviewer worked on round `last`: the latest since the reviewer's previous round, unless it is of the commit reviewed. */
-function submittedMeanwhile(rounds: Round[], submissions: SubmissionRef[], last: Round, reviewed: string): SubmissionRef | null {
-  const i = rounds.indexOf(last);
-  const prev = rounds.slice(0, i).findLastIndex((r) => r.role === 'reviewer');
-  const s = submissions.filter((x) => x.roundsBefore > prev && x.roundsBefore <= i).at(-1);
-  return s && s.commit !== reviewed ? s : null;
+/**
+ * How many of the submissions, oldest first, the reviewer's rounds have
+ * covered. A round covers those made up to the commit it names, or, when it
+ * names none that was handed, up to the earliest handed: a submission it may
+ * not have seen is not covered, so a request rather repeats one than loses
+ * it. An accepted convergence covers every submission before it.
+ */
+function coveredSubmissions(rounds: Round[], submissions: SubmissionRef[]): number {
+  let n = 0;
+  rounds.forEach((r, i) => {
+    if (r.role !== 'reviewer') return;
+    if (acceptedConvergence(rounds, submissions, r)) {
+      n = Math.max(n, submissions.filter((s) => s.roundsBefore <= i).length);
+      return;
+    }
+    const handed = handedFor(rounds, submissions, r);
+    const named = r.tip !== undefined ? handed.find((h) => h.commit === r.commit) : undefined;
+    n = Math.max(n, (named ?? handed[0])?.submissions ?? 0);
+  });
+  return n;
+}
+
+/** What a request for review says of the author's submissions. */
+function requestContext(rounds: Round[], submissions: SubmissionRef[]): Pick<TurnFields, 'covers' | 'implementsPlan'> {
+  const n = coveredSubmissions(rounds, submissions);
+  const covers = submissions.slice(n);
+  // The reviewer's last round was on the plan, and the latest submission since is its implementation.
+  const implementsPlan = submissions[n - 1]?.plan === true && covers.length > 0 && !covers.at(-1)!.plan;
+  return { covers, implementsPlan };
 }
 
 /** Reviewer rounds since the last accepted convergence: the rounds the cap counts. */
@@ -340,6 +383,7 @@ export function predict(input: PredictInput): Prediction {
       target: reviewer,
       round: null,
       submission,
+      ...requestContext(rounds, submissions),
       reason: `author submitted ${submitted(submission)} for review`,
     };
   }
@@ -363,7 +407,8 @@ export function predict(input: PredictInput): Prediction {
           kind: 'catch-up',
           target: reviewer,
           round: last,
-          submission: submittedMeanwhile(rounds, submissions, last, handed),
+          submission: null,
+          ...requestContext(rounds, submissions),
           reviewed: handed,
           reason: `reviewer round ${last.n} converged on ${short(handed)}, but the branch was at ${short(tip)} when it was signed; the newer commits need review`,
         };
@@ -434,6 +479,7 @@ export function predict(input: PredictInput): Prediction {
       target: reviewer,
       round: last,
       submission,
+      ...requestContext(rounds, submissions),
       reason: `author submitted ${submitted(submission)} for review after round ${last.n}`,
     };
   }
@@ -444,6 +490,7 @@ export function predict(input: PredictInput): Prediction {
     target: reviewer,
     round: last,
     submission: submissionIsLatest ? submission : null,
+    ...requestContext(rounds, submissions),
     reason: `author round ${last.n} answers the review`,
   };
 }

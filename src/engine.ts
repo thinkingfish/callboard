@@ -1542,19 +1542,20 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const latest = q.latestSubmission(c.db, task.id);
   // The latest submission says what is under review: an answer to findings on a plan is still the plan.
   const plan = latest?.plan === 1;
-  const inputs = p.submission ? (JSON.parse(latest!.inputs_json) as string[]) : [];
+  const covers = submittedOf(c, p.covers ?? []);
+  const { implementsPlan } = p;
   if (p.kind === 'catch-up') {
     const tip = tipOf(p.round!);
     const at = atCommit(t, task, tip);
-    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null), plan,
-      submitted: p.submission ? { commit: p.submission.commit, note: latest!.note, inputs } : undefined });
+    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null), plan, covers, implementsPlan });
   }
   const rebase = rebaseOf(c, task, p.submission);
   if (p.kind === 'first-review' && p.submission) {
-    const sub = one<{ inputs_json: string; note: string }>(c.db, 'SELECT inputs_json, note FROM submissions WHERE id = ?', p.submission.id)!;
+    const [sub] = submittedOf(c, [p.submission]);
+    const earlier = submittedOf(c, (p.covers ?? []).filter((s) => s.id !== p.submission!.id));
     const at = atCommit(t, task, p.submission!.commit);
     return P.firstReviewPrompt(at, pc, {
-      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: JSON.parse(sub.inputs_json) as string[], note: sub.note, rebase, plan,
+      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, rebase, plan,
       check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
     });
   }
@@ -1564,7 +1565,15 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const at = atCommit(t, task, commit);
   return P.reReviewPrompt(at, pc, {
     id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
-    author: p.round?.agent ?? 'the author', inputs, rebase, plan, check: standingWith(task.repo, commit, at.need ?? null),
+    author: p.round?.agent ?? 'the author', covers, implementsPlan, rebase, plan, check: standingWith(task.repo, commit, at.need ?? null),
+  });
+}
+
+/** Submissions as a review request carries them. */
+function submittedOf(c: Ctx, subs: readonly SubmissionRef[]): P.Submitted[] {
+  return subs.map((s) => {
+    const row = one<{ inputs_json: string; note: string }>(c.db, 'SELECT inputs_json, note FROM submissions WHERE id = ?', s.id)!;
+    return { commit: s.commit, note: row.note, inputs: JSON.parse(row.inputs_json) as string[], plan: s.plan };
   });
 }
 
@@ -1629,6 +1638,14 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
       run(c.db, 'UPDATE handoffs SET commit_sha = ?, hold_reason = NULL, prompt = ? WHERE id = ?',
         p.submission.commit, composePrompt(c, task, p, target, existing.id, rounds), existing.id);
       logEvent(c.db, 'handoff-updated', `H${existing.id} now carries submission S${p.submission.id}`, { task: task.id, participant: target.id });
+      return;
+    }
+    // A submission of the commit already waiting for review makes no request of its own: the one not sent yet carries it.
+    const added = existing.status === 'pending' ? (p.covers ?? []).filter((s) => !P.carriesSubmission(existing.prompt, submittedOf(c, [s])[0]!)) : [];
+    if (added.length) {
+      const target = q.participant(c.db, existing.to_participant)!;
+      run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, existing.id, rounds), existing.id);
+      logEvent(c.db, 'handoff-updated', `H${existing.id} now carries submission${added.length > 1 ? 's' : ''} ${added.map((s) => `S${s.id}`).join(', ')}`, { task: task.id, participant: target.id });
     }
     return;
   }

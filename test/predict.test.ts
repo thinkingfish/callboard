@@ -293,11 +293,33 @@ test('a catch-up names the submission made during the review, and none when only
   const built = { id: 2, revision: 'B', commit: 'B', roundsBefore: 0 };
   const r1 = round(1, 'reviewer', { verdict: 'converged', commit: 'A', tip: 'B' });
   const p = predict({ ...base, rounds: [r1], submission: built, submissions: [planned, built] });
-  assert.ok(p.next === 'reviewer' && p.kind === 'catch-up' && p.reviewed === 'A' && p.submission === built, JSON.stringify(p));
+  assert.ok(p.next === 'reviewer' && p.kind === 'catch-up' && p.reviewed === 'A', JSON.stringify(p));
+  assert.deepEqual(p.covers, [built]);
   const done = predict({ ...base, rounds: [r1, round(2, 'reviewer', { verdict: 'converged', commit: 'B', tip: 'B' })], submission: built, submissions: [planned, built] });
   assert.equal(done.next, 'converged', 'the implementation was submitted before the plan converged, so there is nothing left to implement');
   const commits = predict({ ...base, rounds: [r1], submission: planned });
-  assert.ok(commits.next === 'reviewer' && commits.kind === 'catch-up' && commits.submission === null, JSON.stringify(commits));
+  assert.ok(commits.next === 'reviewer' && commits.kind === 'catch-up', JSON.stringify(commits));
+  assert.deepEqual(commits.covers, []);
+});
+
+test('a review request covers every submission no reviewer round has covered, oldest first', () => {
+  const sub = (id: number, commit: string, roundsBefore: number) => ({ id, revision: commit, commit, roundsBefore });
+  const covers = (submissions: ReturnType<typeof sub>[], rounds: Round[]) => {
+    const p = predict({ ...base, rounds, submission: submissions.at(-1)!, submissions });
+    assert.ok(p.next === 'reviewer', JSON.stringify(p));
+    return p.covers?.map((s) => s.id);
+  };
+  const found = (n: number, commit: string, tip?: string) => round(n, 'reviewer', { verdict: 'findings', commit, tip });
+  const [a, b, late] = [sub(1, 'A', 0), sub(2, 'B', 0), sub(2, 'B', 1)];
+  assert.deepEqual(covers([a, b], []), [1, 2], 'both before any review');
+  assert.deepEqual(covers([a, b], [found(1, 'A', 'B'), round(2, 'author', { commit: 'C' })]), [2], 'the second came during the review of the first');
+  assert.deepEqual(covers([a, b], [found(1, 'B', 'B'), round(2, 'author', { commit: 'C' })]), [], 'the round names the second');
+  assert.deepEqual(covers([a, late], [found(1, 'A'), round(2, 'author', { commit: 'B' })]), [2], 'made before the author\'s round');
+  assert.deepEqual(covers([a, late], [found(1, 'A'), round(2, 'author', { commit: 'B' }), found(3, 'B', 'B'), round(4, 'author', { commit: 'C' })]), [], 'and covered by the round after it');
+  // A round that names no commit covers for certain only the earliest it could have been handed.
+  assert.deepEqual(covers([a, b], [found(1, 'B'), round(2, 'author', { commit: 'C' })]), [2]);
+  // After an accepted convergence, only what is submitted later.
+  assert.deepEqual(covers([a, sub(2, 'B', 1)], [round(1, 'reviewer', { verdict: 'converged', commit: 'A' })]), [2]);
 });
 
 test('an open question holds the turn to implement a plan', () => {
