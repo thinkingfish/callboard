@@ -71,8 +71,9 @@
 // UserPromptSubmit with that text and matches no rule.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { nowIso, nowMs } from '../src/clock.ts';
 import { spawnSync } from '../src/spawn.ts';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isatty } from 'node:tty';
 import { dirname, join, resolve } from 'node:path';
@@ -543,8 +544,8 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       log.push(`$ edit ${join(dir, x.touchTracked.file)}`);
     } else if ('usage' in x) {
       const u = x.usage;
-      appendFileSync(transcript, JSON.stringify({
-        type: 'assistant', timestamp: new Date().toISOString(), requestId: `req_${Date.now()}`, effort: u.effort,
+      toTranscript(JSON.stringify({
+        type: 'assistant', timestamp: nowIso(), requestId: `req_${Date.now()}`, effort: u.effort,
         message: { id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, model: u.model ?? 'fake-model', role: 'assistant', content: [],
           usage: { input_tokens: u.input ?? 0, cache_read_input_tokens: u.cacheRead ?? 0, cache_creation_input_tokens: u.cacheCreate ?? 0, output_tokens: u.output ?? 0 } },
       }) + '\n');
@@ -574,7 +575,7 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, sub(x.write.text, replyRound, prompt));
     } else if ('notify' in x) {
-      if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt: x.notify }) + '\n');
+      if (!drop.has('transcript')) toTranscript(JSON.stringify({ type: 'user', prompt: x.notify }) + '\n');
       await hook('UserPromptSubmit', { prompt: x.notify });
       mark('prompt', 'harness');
       log.push(`⎿ ${x.notify.split('\n')[0]} (from the harness)`);
@@ -650,10 +651,21 @@ function promptKind(prompt: string, typed: boolean): string {
   return /^\[callboard (?:launch L\d+|handoff H\d+)\]/.exec(prompt)?.[0] ?? (typed ? 'typed' : 'pasted');
 }
 
+/**
+ * Writes to the transcript, whose modification time is then the time on
+ * Callboard's clock, as a real harness's is: a test's clock may be ahead of
+ * the real one (startOffset in test/helpers.ts), and Callboard compares the two.
+ */
+function toTranscript(text: string): void {
+  appendFileSync(transcript, text);
+  const now = new Date(nowMs());
+  utimesSync(transcript, now, now);
+}
+
 let steps = 0;
 /** Appends a line to the transcript, unless <role>.drop names it; agy numbers its lines. */
 function record(line: Record<string, unknown>): void {
-  if (!drop.has('transcript')) appendFileSync(transcript, `${JSON.stringify(agy ? { step_index: steps++, ...line } : line)}\n`);
+  if (!drop.has('transcript')) toTranscript(`${JSON.stringify(agy ? { step_index: steps++, ...line } : line)}\n`);
 }
 
 /** A prompt submitted; reads is the text the agent works from (the briefing a first prompt names). */
@@ -768,7 +780,10 @@ setInterval(() => {
 }, 1000).unref();
 
 const startupError = agy && existsSync(roleFile('startup-error')) ? readFileSync(roleFile('startup-error'), 'utf8').trim() : null;
-if (startupError === null && !drop.has('transcript')) writeFileSync(transcript, '');
+if (startupError === null && !drop.has('transcript')) {
+  writeFileSync(transcript, '');
+  toTranscript('');
+}
 if (agy) {
   const trusted = ((JSON.parse(a.values.settings ?? '{}') as { trustedWorkspaces?: string[] }).trustedWorkspaces ?? []).join(',');
   const hooked = workspaces.filter((w) => existsSync(join(w, '.agents', 'hooks.json'))).join(',');

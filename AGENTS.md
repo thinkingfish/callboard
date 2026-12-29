@@ -67,7 +67,9 @@ text. Change it here, not in a harness-specific copy.
   both, goes on, and fails (`test/file-budget.ts`): ten times what the file
   took when it last passed, and at least 20 minutes
   (`CALLBOARD_TEST_FILE_BUDGET_MS` sets that least: raise it to stop in a
-  debugger). It says how
+  debugger). It also ends a process a test file left running that still
+  holds the file's output once the file has ended (`test/left-output.ts`),
+  and names it; the file's result stands. It says how
   long each tier took, and how many files the gate held back, if any,
   and for how long, puts its
   files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
@@ -89,7 +91,16 @@ text. Change it here, not in a harness-specific copy.
   passes between two readings; a test that pins a duration ("31m 00s")
   freezes it instead (`frozenClock(t, dir)`): time then moves only by the
   test's advances and by Callboard's own waits, each of which moves it by
-  its length, and no second of a busy machine reaches the assertion. The Callboard
+  its length, and no second of a busy machine reaches the assertion.
+  `CALLBOARD_TEST_MIDNIGHT=1` starts every test home's clock a minute before
+  the next local midnight, to find tests that fail when a run crosses it: a
+  sweep of the whole suite with it passes. That clock can be a day ahead of
+  the real one, so a test that gives Callboard a time, or a file's
+  modification time, takes it from `clockNow(e)`. No test reaches the
+  network (`test/offline.ts`): git speaks only to repositories on this
+  machine, and programs that read the proxy variables are refused at once.
+  A test that needs another git protocol sets `GIT_ALLOW_PROTOCOL` in the
+  environment it uses. The Callboard
   commands a test runs with `e.cb` and its kin run in the test's own
   process, against that test's environment (`test/inprocess.ts`); only
   `watch`, `console`, `notify-run`, `check`, `lanes run`, and a simulated
@@ -159,7 +170,9 @@ text. Change it here, not in a harness-specific copy.
   `test/cpugate.ts` its CPU gate, which `test/cpugate-preload.ts`
   makes each test file's process wait for;
   `test/file-budget.ts` how long a test file may run, and which have run
-  longer;
+  longer; `test/left-output.ts` what a file that has ended left holding its
+  output, which `test/output-preload.ts` records in each file's process;
+  `test/offline.ts` the environment that keeps tests off the network;
   `test/tmux-server.ts` names, kills, and checks
   each test environment's tmux server, and says which tags a test home may
   take and which sessions a run may kill.

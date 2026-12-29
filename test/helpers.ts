@@ -19,6 +19,7 @@ import { TEST_CLOCK, advanceClock, clockText, parseClock } from '../src/clock.ts
 import { claimTag, defaultSocket, killServer, killSessions, ownSharedSessions, releaseTag, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 
 import { markTeardown } from './coverage.ts';
+import { offline } from './offline.ts';
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
 export const ROOT = resolve(import.meta.dirname, '..');
@@ -31,6 +32,8 @@ export const ROOT = resolve(import.meta.dirname, '..');
  */
 export const IDENTITY = ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH'] as const;
 for (const k of IDENTITY) delete process.env[k];
+// No test reaches the network, also in a file run without the runner. Set here, it reaches every environment setup makes.
+offline(process.env);
 const BIN = join(ROOT, 'bin', 'callboard');
 
 /**
@@ -318,7 +321,7 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
   let clock: string | null = null;
   if (resolve(dir).split('/').some((part) => part.startsWith('cb-run-'))) {
     clock = join(dir, 'clock');
-    writeFileSync(clock, '0');
+    writeFileSync(clock, clockText({ offset: startOffset(), frozenAt: null }));
     env['CALLBOARD_TEST_CLOCK'] = clock;
   }
   // Callboard under test sweeps its own temp directory, not the whole run's.
@@ -447,6 +450,21 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
   return e;
 }
 
+/**
+ * Where a test home's clock starts, as an offset from the real one: 0, or
+ * with CALLBOARD_TEST_MIDNIGHT=1, what takes it to a minute before the next
+ * local midnight. A run of the suite with it finds the tests that fail when
+ * a run crosses midnight, which otherwise fail once in a while, late in the
+ * evening. The clock is then up to a day ahead of the real one, so a test
+ * that gives Callboard a time or a file's modification time takes it from
+ * clockNow(e), not from Date.now(). In the last minute of a day it starts at
+ * the real time, never behind it.
+ */
+function startOffset(): number {
+  if (process.env['CALLBOARD_TEST_MIDNIGHT'] !== '1') return 0;
+  const now = Date.now();
+  return Math.max(0, new Date(now).setHours(24, 0, 0, 0) - 60_000 - now);
+}
 
 function clockFile(e: Env): string {
   if (!e.clock) throw new Error('this test advances Callboard\'s clock, which Callboard reads only in a run of npm test (test/run.ts); run it as: npm test -- <file>');
@@ -473,14 +491,14 @@ export function clockNow(e: Env): number {
  * A frozen Callboard clock for a test that runs Callboard in its own process
  * (and the commands it spawns), with CALLBOARD_HOME inside the test's temp
  * root (tempDir): CALLBOARD_TEST_CLOCK names a file in dir, frozen at the
- * real time now, until the test ends. Time moves only by advance, and by
+ * real time now (see startOffset), until the test ends. Time moves only by advance, and by
  * Callboard's own waits, each of which moves it by its length and returns
  * at once (src/clock.ts): a duration the test pins never takes in a real
  * second of a busy machine.
  */
 export function frozenClock(t: Cleanup, dir: string): { advance: (ms: number) => void } {
   const file = join(dir, 'clock');
-  writeFileSync(file, clockText({ offset: 0, frozenAt: Date.now() }));
+  writeFileSync(file, clockText({ offset: startOffset(), frozenAt: Date.now() }));
   const before = process.env[TEST_CLOCK];
   process.env[TEST_CLOCK] = file;
   t.after(() => {
@@ -1210,10 +1228,6 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
   e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
   e.env['FAKE_GH_DIR'] = dir;
   e.env['FAKE_GH_REPO'] = e.repo;
-  // Git that Callboard runs reaches only this machine: plan's ls-remote of
-  // origin, a github.com URL, would otherwise ask GitHub, about a second
-  // each time, and fail. It fails at once instead, as when offline.
-  e.env['GIT_ALLOW_PROTOCOL'] = 'file';
   e.git('remote', 'add', 'origin', origin);
   const remote = join(e.dir, 'origin.git');
   execFileSync('git', ['init', '-q', '--bare', remote], { stdio: 'ignore' });

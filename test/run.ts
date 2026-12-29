@@ -62,6 +62,14 @@
 //   ended, with every process it still runs: a stray handle would otherwise
 //   keep it, the run, and the run's place for good. The run names the file
 //   and what it still ran, goes on with the other files, and fails.
+// - A process a test file left running that still holds the file's output
+//   once the file has ended (test/left-output.ts) is ended too: node:test
+//   would wait for it, and the run and its place with it. The run names it
+//   and its file, whose result stays what its tests gave.
+// - No test reaches the network (test/offline.ts).
+// - CALLBOARD_TEST_MIDNIGHT=1 starts every test home's clock a minute before
+//   midnight (startOffset in test/helpers.ts), to find tests that fail when
+//   a run crosses it.
 //
 // While the suite runs, it writes how busy the machine is (runnable
 // processes per core) to <root>/busy every second; the tests' waits
@@ -89,6 +97,8 @@ import { writeCoverageMap } from './coverage.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
 import { budgetFor, commandLine, FILE_BUDGET_MS, fileRunBy, fileWatch, type Over, processes, runs, under } from './file-budget.ts';
 import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
+import { type Left, outputWatch } from './left-output.ts';
+import { offline } from './offline.ts';
 import type { FileTime } from './tier-times.ts';
 import { sweepRun } from './tmux-server.ts';
 
@@ -213,8 +223,13 @@ const lasting = (ms: number) => (ms >= 120_000 ? `${Math.round(ms / 60_000)}m` :
 async function endFile(over: Over): Promise<void> {
   const ran = over.others.map((p) => `  ${p.pid} ${commandLine(p.pid)}\n`);
   process.stderr.write(`${over.file} ran past its budget of ${lasting(over.budgetMs)}, so the runner ends it. ${ran.length ? `It still ran:\n${ran.join('')}` : 'It ran no other process: a test, a timer, or a socket of its own kept it.\n'}`);
-  // What it runs now, which its cleanup may add to: each look adds the processes under those it found before.
-  let known = over.known;
+  await endProcs(over.file, over.known, over.pid);
+}
+
+/** Ends these processes (pid to start) and every one under them: `first`, when given, may take its cleanup's grace time before the rest. */
+async function endProcs(what: string, from: Map<number, number>, first?: number): Promise<void> {
+  // What runs now, which a cleanup may add to: each look adds the processes under those found before.
+  let known = from;
   const now = () => {
     const mine = under(known, processes() ?? []);
     known = new Map(mine.map((p) => [p.pid, p.start]));
@@ -229,13 +244,23 @@ async function endFile(over: Over): Promise<void> {
       }
     }
   };
-  await shutDown(over.file, 'SIGTERM', { signal, firstEnded: (ms) => ended(() => now().some((p) => p.pid === over.pid), ms), running: () => now().length > 0 });
+  await shutDown(what, 'SIGTERM', { signal, firstEnded: (ms) => ended(() => now().some((p) => p.pid === first), ms), running: () => now().length > 0 });
+}
+
+/** Ends what a test file that has ended left holding its output, and says so. The file's own result stands. */
+async function endLeft(x: Left): Promise<void> {
+  const file = relative(PROJECT, x.file);
+  const lines = x.procs.map((p) => ({ pid: p.pid, command: commandLine(p.pid) }));
+  leftHolding.push({ file, commands: lines.map((l) => l.command) });
+  process.stderr.write(`${file} has ended, but what it left running still held its output, which keeps the run waiting, so the runner ends it:\n${lines.map((l) => `  ${l.pid} ${l.command}\n`).join('')}`);
+  await endProcs(file, new Map(x.procs.map((p) => [p.pid, p.start])));
 }
 
 /**
  * Watches the files a test process runs, and ends each that outlives its
- * budget. Resolves, once told the test process ended, with the files it
- * ended, when nothing of theirs still runs.
+ * budget, and what a file that has ended left holding its output. Resolves,
+ * once told the test process ended, with the files it ended past their
+ * budgets, when nothing it ended still runs.
  */
 function watchBudgets(phase: number, list: string[], times: Map<string, number>): () => Promise<string[]> {
   const everyMs = Math.min(5000, Math.ceil(FILE_BUDGET / 10));
@@ -246,6 +271,7 @@ function watchBudgets(phase: number, list: string[], times: Map<string, number>)
     maxStepMs: 2 * everyMs,
     held: (f) => gate?.waiting().has(resolve(PROJECT, f)) ?? false,
   });
+  const outputs = outputWatch(outputsDir, phase);
   const over: string[] = [];
   const look = () => {
     const procs = stopping ? null : processes();
@@ -253,6 +279,7 @@ function watchBudgets(phase: number, list: string[], times: Map<string, number>)
       over.push(x.file);
       endings.push(endFile(x));
     }
+    for (const x of procs ? outputs.look(procs) : []) endings.push(endLeft(x));
   };
   look();
   const timer = setInterval(look, everyMs);
@@ -460,7 +487,9 @@ process.once('exit', finish);
 let stopping = false;
 /** The files the run ended for outliving their budgets. */
 const overran: string[] = [];
-/** The shutdowns of those files: a run that is stopped waits for them too, as node --test may have ended before what a file ran. */
+/** What the run ended because it held the output of a file that had ended: the file, and each process's command line. */
+const leftHolding: { file: string; commands: string[] }[] = [];
+/** The shutdowns of both: a run that is stopped waits for them too, as node --test may have ended before what a file ran. */
 const endings: Promise<void>[] = [];
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   // Kept installed: a signal that comes while the run stops changes nothing, and must neither end the runner before
@@ -479,8 +508,12 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
 
 // Every Node process of the run loads src/stdio.ts first, so what one prints reaches the pipe that reads it inside an
 // agent's sandbox: the test files' reports to node --test, and the output of the children a test reads.
-const env: NodeJS.ProcessEnv = withStdio({ ...process.env, CALLBOARD_TEST_TMP: root });
+const env: NodeJS.ProcessEnv = offline(withStdio({ ...process.env, CALLBOARD_TEST_TMP: root }));
 delete env['CALLBOARD_TEST_GATE'];
+/** Where each test file's process records its output (test/output-preload.ts), for watchBudgets. */
+const outputsDir = join(root, 'outputs');
+mkdirSync(outputsDir);
+const outputArgs = ['--import', join(import.meta.dirname, 'output-preload.ts')];
 // The base a session's change is measured against was read above (scoped); a test reads its own repositories' bases.
 delete env['CALLBOARD_CHECK_BASE'];
 // A full run of the whole suite that callboard check asks for a coverage map records one of its end-to-end tier
@@ -528,8 +561,8 @@ const first = await files([...unitFiles, ...cliFiles], UNIT, {}, kept);
 const unit = first.tier('unit', unitFiles);
 const cli = first.tier('cli', cliFiles);
 if (stopping) await halt();
-// What the phase teaches of its files' times, for the next run's order: each file that passed, less what the gate held it.
-if (kept && first.times) recordTimes(kept.dir, kept.project, PROJECT, ownTimes(first.times, gate?.held() ?? new Map(), (f) => relative(PROJECT, f)));
+// What the phase teaches of its files' times, for the next run's order: each file that passed and left nothing holding its output, less what the gate held it.
+if (kept && first.times) recordTimes(kept.dir, kept.project, PROJECT, ownTimes(first.times.filter((x) => !leftHolding.some((l) => l.file === relative(PROJECT, x.file))), gate?.held() ?? new Map(), (f) => relative(PROJECT, f)));
 const last = await files(e2eFiles, E2E, coverageEnv);
 const e2e = last.tier('e2e', e2eFiles);
 /** The coverage map written for callboard check: how many files it maps, and which test files' coverage is incomplete. */
@@ -580,7 +613,7 @@ async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, k
     ? [join(ROOT, 'test', 'ordered.ts'), `--concurrency=${n}`, `--reporter=${shown}`, `--times=${out}`, '--', ...longestFirst(list, readTimes(kept.dir, kept.project))]
     : ['--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)];
   const begin = Date.now();
-  const running = node([...(gate?.args ?? []), ...how], { ...env, ...gate?.env, ...extra });
+  const running = node([...outputArgs, ...(gate?.args ?? []), ...how], { ...env, CALLBOARD_TEST_OUTPUTS: outputsDir, ...gate?.env, ...extra });
   const endWatch = watchBudgets(active!.child.pid!, list, lastTimes);
   const exit = await running;
   const over = await endWatch();
@@ -609,9 +642,10 @@ async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, k
   };
 }
 
-/** The files the run ended, for its summary: no line when there are none. */
-function overranLine(): string[] {
-  return overran.length ? [`  ended past ${overran.length === 1 ? 'its budget' : 'their budgets'}: ${overran.join(', ')}`] : [];
+/** The files and leftover processes the run ended, for its summary: no line when there are none. */
+function endedLines(): string[] {
+  const left = leftHolding.map((l) => `  ended, left holding the output of a file that had ended: ${l.file} (${l.commands.join('; ')})`);
+  return [...left, ...(overran.length ? [`  ended past ${overran.length === 1 ? 'its budget' : 'their budgets'}: ${overran.join(', ')}`] : [])];
 }
 
 /** Each tier the run ran: how many files, how many at once, how it ended, and how long it took. */
@@ -623,7 +657,7 @@ function tierLines(): string[] {
     `    unit files: ${result(unitFiles, unit)}`,
     `    CLI files: ${result(cliFiles, cli)}`,
     `  end-to-end files, ${E2E} at once: ${result(e2eFiles, e2e)}`,
-    ...overranLine(),
+    ...endedLines(),
     ...(held ? [`  CPU gate: ${held}`] : []),
     ...(mapped ? [`  coverage map: ${'error' in mapped ? `not written: ${mapped.error}` : `${mapped.files} files${mapped.incomplete.length ? `; incomplete for ${mapped.incomplete.join(', ')}, which run for every mapped change` : ''}${mapped.cut.length ? `; a signal ended a process of ${mapped.cut.length} more file${mapped.cut.length === 1 ? '' : 's'} once all it ran was written` : ''}`}`] : []),
   ];
@@ -656,7 +690,7 @@ function quickSummary(): string {
     `  CLI files: ${cliFiles.length ? `${result(cli)}, ${every(cliFiles, 'cli')}` : 'none'}`,
     e2eFiles.length ? `  end-to-end files: ${result(e2e)}, ${e2eFiles.length} (${E2E} at once):` : scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? '  end-to-end files: none: the change needs none, and none were named' : '  end-to-end files: none named',
     ...e2eFiles.map((f) => `    ${f}${ruled.includes(f) ? (named.includes(f) ? ' (the scope gives it, and named)' : ' (the scope gives it)') : ''}`),
-    ...overranLine(),
+    ...endedLines(),
     ...scopeLines(),
     ...(held ? [`  CPU gate: ${held}`] : []),
     `  left behind: ${check ? 'see the failure above' : 'nothing'}`,

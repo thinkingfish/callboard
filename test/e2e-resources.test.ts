@@ -135,10 +135,13 @@ test('the sweep lists what Callboard does not track, with sizes and commands, an
   // A large temp directory, and test directories left by an old run.
   mkdirSync(join(tmp, 'big'));
   writeFileSync(join(tmp, 'big', 'blob'), Buffer.alloc(2 * 1024 * 1024, 1));
+  // Files changed now and two hours ago on Callboard's clock, which may not be the real one (startOffset in test/helpers.ts).
+  const now = new Date(clockNow(e));
+  for (const p of [join(tmp, 'big', 'blob'), join(tmp, 'big')]) utimesSync(p, now, now);
   const old = join(tmp, 'cb-e2e-old');
   mkdirSync(join(old, 'home'), { recursive: true });
   writeFileSync(join(old, 'home', 'callboard.db'), Buffer.alloc(2 * 1024 * 1024, 1));
-  const past = new Date(Date.now() - 2 * 3600_000);
+  const past = new Date(now.getTime() - 2 * 3600_000);
   for (const p of [join(old, 'home', 'callboard.db'), join(old, 'home'), old]) utimesSync(p, past, past);
 
   e.cb('tick');

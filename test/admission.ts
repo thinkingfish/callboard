@@ -93,6 +93,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { sweepRun } from './tmux-server.ts';
 import { formatBytes, parseBytes, resolvePrefs, valueOf, type PrefRow } from '../src/core/prefs.ts';
 import { DEFAULT_E2E_RUNS, ORDER_FORMAT, requestsFor, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
+import { nowMs } from '../src/clock.ts';
 import { dbPath } from '../src/paths.ts';
 import { procPaths, readCpu, readDisks, readMemory, type CpuTimes } from '../src/resources.ts';
 import { type Waiter, before, flockHeld, queue, requestsIn, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
@@ -526,7 +527,8 @@ export function inProgress(lockDir: string, fallback: Footprint, sweep: boolean)
  * callboard-test-quick-<pid>.lock while it runs, with its directory,
  * commit, and files, so callboard tests lists it, outside the queue.
  * While its CPU gate (test/cpugate.ts) holds files back, it says so in
- * callboard-test-quick-<pid>.why (quickWhy). Returns what removes both.
+ * callboard-test-quick-<pid>.why (quickWhy), each with the time on the clock
+ * Callboard reads them by, which a test may have moved. Returns what removes both.
  */
 export async function announce(lockDir: string, what: { cwd: string; commit: string | null; named: number; e2e: boolean; session?: RunSession | null }): Promise<() => void> {
   if (!hasFlock()) return () => {};
@@ -534,7 +536,7 @@ export async function announce(lockDir: string, what: { cwd: string; commit: str
   const h = await hold(file, BRIEFLY);
   if (!h) return () => {};
   try {
-    writeFileSync(file, JSON.stringify({ pid: process.pid, started: Date.now(), ...what }));
+    writeFileSync(file, JSON.stringify({ pid: process.pid, started: nowMs(), ...what }));
   } catch {
     /* it runs unlisted */
   }
@@ -548,7 +550,7 @@ export async function announce(lockDir: string, what: { cwd: string; commit: str
 /** What a quick check's CPU gate does while it holds files back, as callboard tests shows it; null when it holds none. */
 export function quickWhy(lockDir: string, why: string | null): void {
   const file = join(lockDir, `callboard-test-quick-${process.pid}.why`);
-  if (why) put(file, JSON.stringify({ at: Date.now(), why }));
+  if (why) put(file, JSON.stringify({ at: nowMs(), why }));
   else for (const f of [file, `${file}.tmp`]) rmSync(f, { force: true });
 }
 
