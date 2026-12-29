@@ -12,6 +12,8 @@
 // fairly until the task closes or nothing more happens. Invariants are
 // checked after every event.
 import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { onPausePoint } from '../../src/faults.ts';
+import { holderOf, TICK_LOCK } from '../../src/ticklock.ts';
 import { spoolDir } from '../../src/paths.ts';
 import { join } from 'node:path';
 import { type DB } from '../../src/db.ts';
@@ -22,6 +24,7 @@ import type { LaunchCommand } from '../../src/adapters/types.ts';
 import { Actor, type ActorHost, type Fact, type HarnessKind, type Misbehavior, type Role, WELL_BEHAVED } from './harness.ts';
 import { checkAtDelivery, checkInvariants, type Delivery, INVARIANTS, type InvariantName, stuckWorking, type Typed, type Violation } from './invariants.ts';
 import { describeDev, devAct, devChoices, devEnabled, type DevAct } from './developer.ts';
+import { Closing, type ClosingConfig } from './closing.ts';
 import { Rng } from './rng.ts';
 import { SimRuntime, type RuntimeHost } from './runtime.ts';
 import { type CliResult, type Paths, SimClock, enterWorld, gitEnvAt, gitIn, makePaths, openWorldDb, removePaths, runCli, type Caller } from './world.ts';
@@ -58,6 +61,12 @@ export interface RunConfig {
    * day at a time, so due times come and go while runs are open.
    */
   schedule?: boolean;
+  /**
+   * The developer closes, abandons, parks, and reopens the task at any
+   * moment, sessions may stay on /exit, and invariant 5 is checked
+   * (test/sim/closing.ts). Never drawn by configFor: closingFor(seed) adds it.
+   */
+  closing?: ClosingConfig;
 }
 
 /** The sim's schedule: daily, ten minutes after the run starts (17:00 UTC). */
@@ -113,6 +122,8 @@ export type Ev =
   | { k: 'jump'; ms: number }
   | { k: 'actor'; who: Who }
   | { k: 'hook'; who: Who; ev: string }
+  /** An idle session starts a turn of its own, as Claude Code does when a background command of its ends (cfg.closing). */
+  | { k: 'own-turn'; who: Role }
   | { k: 'dev'; a: DevAct };
 
 /** One logged event, with the events that happened while Callboard waited inside it: [pause index, events]. */
@@ -127,6 +138,7 @@ export function describeEv(e: Ev): string {
     case 'jump': return `clock +${e.ms / 1000}s`;
     case 'actor': return `${e.who} step`;
     case 'hook': return `${e.who} ${e.ev} hook lands`;
+    case 'own-turn': return `${e.who} starts a turn of its own`;
     case 'dev': return `developer: ${describeDev(e.a)}`;
   }
 }
@@ -259,6 +271,10 @@ export class World implements RuntimeHost, ActorHost {
   readonly db: DB;
   readonly ctx: Ctx;
   readonly gh: SimGh;
+  /** With cfg.closing: the record invariant 5 is judged by. */
+  readonly closing: Closing | null;
+  /** What happens at each point Callboard waits, when a test drives the run itself (test/sim/drive.ts). */
+  script: ((point: string) => Ev[]) | null = null;
   readonly taskId = 'demo.1';
   readonly findingsRounds: number;
   readonly privateName: string | null;
@@ -315,7 +331,9 @@ export class World implements RuntimeHost, ActorHost {
     this.ctx = { db: this.db, adapter: this.runtime, out: (l) => this.note(`  callboard: ${l}`) };
     this.gh = new SimGh(this);
     this.gh.template();
+    this.closing = cfg.closing ? new Closing(this, cfg.closing) : null;
     this.clock.onSleep = () => this.pause('sleep');
+    if (this.closing) onPausePoint((p) => this.pause(p));
   }
 
   seq(): number {
@@ -337,6 +355,11 @@ export class World implements RuntimeHost, ActorHost {
   spawn(ref: string, launchId: number, cmd: LaunchCommand): Actor {
     const role = (cmd.env['CALLBOARD_PARTICIPANT'] ?? '').split('.').pop() as Who;
     const a = new Actor(this, ref, launchId, cmd, role === 'reviewer' ? this.cfg.reviewer.mis : role === 'advisor' ? WELL_BEHAVED : this.cfg.author.mis);
+    if (this.closing && (role === 'author' || role === 'reviewer')) {
+      a.closing = { rng: this.rng(`closing-L${launchId}`), litter: this.cfg.closing!.litter, stray: this.cfg.closing!.stray };
+      a.ignoreExit = a.closing.rng.chance(this.cfg.closing!.ignoreExit);
+      this.closing.wrote(a.cwd);
+    }
     this.actors.push(a);
     return a;
   }
@@ -347,6 +370,22 @@ export class World implements RuntimeHost, ActorHost {
 
   git(cwd: string, args: string[]): string {
     return gitIn(cwd, args, gitEnvAt(this.clock));
+  }
+
+  wrote(cwd: string): void {
+    this.closing?.wrote(cwd);
+  }
+
+  /** Reads Callboard's state as it is now: no reading of the clock moves the run on, and no wait lets the world act. */
+  still<T>(f: () => T): T {
+    const { t, onSleep } = this.clock;
+    this.clock.onSleep = null;
+    try {
+      return f();
+    } finally {
+      this.clock.t = t;
+      this.clock.onSleep = onSleep;
+    }
   }
 
   /** What the bridge holds: its round files. A round is never rewritten in place in these runs. */
@@ -414,19 +453,27 @@ export class World implements RuntimeHost, ActorHost {
     };
     this.deliveries.push(d);
     checkAtDelivery(this, d, actor);
+    this.closing?.delivering(d);
     return { done: (ok) => (d.accepted = ok) };
   }
 
   /** A point where Callboard waits: the world may act meanwhile. */
-  pause(_point: string): void {
-    if (!this.current || this.depth > 0) return;
+  pause(point: string): void {
+    // Inside an event that happens while Callboard waits, only a pass waits in its turn: the sessions go on there too.
+    if (!this.current || this.depth > (this.passInside ? 1 : 0)) return;
     const idx = this.pauses++;
     const applied: Ev[] = [];
     this.depth++;
     try {
-      if (this.replayDuring) {
+      if (this.script) {
+        for (const e of this.script(point)) {
+          if (!this.enabled(e)) throw new Error(`the test asked for "${describeEv(e)}" at ${point}, which cannot happen now`);
+          this.apply(e);
+          applied.push(e);
+        }
+      } else if (this.replayDuring) {
         for (const e of this.replayDuring.get(idx) ?? []) {
-          if (this.enabled(e)) {
+          if (this.enabled(e) && (e.k !== 'tick' || this.mayPass())) {
             this.apply(e);
             applied.push(e);
           }
@@ -437,9 +484,10 @@ export class World implements RuntimeHost, ActorHost {
           this.apply(e);
           applied.push(e);
         }
-      } else if (this.sched.chance(this.cfg.concurrency)) {
+      } else if (this.sched.chance(point === 'close-checked' ? Math.max(this.cfg.concurrency, this.cfg.closing!.gap) : this.cfg.concurrency)) {
         for (let i = this.sched.range(1, 3); i > 0; i--) {
           const choices = this.concurrentChoices();
+          if (this.mayPass()) choices.push({ w: 3, x: { k: 'tick' } });
           if (!choices.length) break;
           const e = this.sched.weighted(choices);
           this.apply(e);
@@ -452,11 +500,21 @@ export class World implements RuntimeHost, ActorHost {
     if (applied.length) (this.current.during ??= []).push([idx, applied]);
   }
 
+  /** A watcher pass is running inside a close of the developer's. */
+  private passInside = false;
+
+  /** Whether a watcher pass can run where Callboard waits: inside a close of the developer's, which waits without the tick lock. */
+  private mayPass(): boolean {
+    return !this.passInside && !!this.closing?.mayPass() && holderOf(TICK_LOCK) === null;
+  }
+
   // ------------------------------------------------------------ the developer's commands
 
   dev(argv: string[]): CliResult {
     this.knownSeq = this.seq();
+    const done = this.closing?.command(argv);
     const r = runCli(argv, { cwd: this.paths.repo, adapter: this.runtime, db: this.db });
+    done?.();
     this.note(`  $ callboard ${argv.join(' ')} → ${r.code}${r.code ? `:\n${r.out.trim().split('\n').map((l) => `      ${l}`).join('\n')}` : ''}`);
     return r;
   }
@@ -508,6 +566,7 @@ export class World implements RuntimeHost, ActorHost {
       if (this.actorOf(who)?.ready) out.push({ w: 4, x: { k: 'actor', who } });
       for (const ev of this.inflightEvents(who)) out.push({ w: 2, x: { k: 'hook', who, ev } });
     }
+    if (this.cfg.closing?.ownTurn && !this.fair) for (const who of ['author', 'reviewer'] as const) if (this.actorOf(who)?.canOwnTurn) out.push({ w: this.cfg.closing.ownTurn, x: { k: 'own-turn', who } });
     return out;
   }
 
@@ -537,12 +596,31 @@ export class World implements RuntimeHost, ActorHost {
         return !!this.actorOf(e.who)?.ready;
       case 'hook':
         return this.inflightEvents(e.who).includes(e.ev);
+      case 'own-turn':
+        return !!this.closing && !!this.actorOf(e.who)?.canOwnTurn;
       case 'dev':
         return devEnabled(this, e.a);
     }
   }
 
   apply(e: Ev): void {
+    const c = this.closing;
+    if (!c) return this.act(e);
+    const by = c.by;
+    const nested = e.k === 'tick' && this.depth > 0;
+    if (nested) this.passInside = true;
+    if (e.k === 'tick') c.beforePass();
+    c.by = e.k === 'tick' ? 'watcher' : e.k === 'dev' ? 'developer' : by;
+    try {
+      this.act(e);
+      c.after(e.k === 'tick');
+    } finally {
+      c.by = by;
+      if (nested) this.passInside = false;
+    }
+  }
+
+  private act(e: Ev): void {
     switch (e.k) {
       case 'tick': {
         this.knownSeq = this.seq();
@@ -562,6 +640,9 @@ export class World implements RuntimeHost, ActorHost {
         return;
       case 'hook':
         for (const a of this.actors) if (a.caller.participant === this.participantOf(e.who) && a.deliverHook(e.ev)) return;
+        return;
+      case 'own-turn':
+        this.actorOf(e.who)!.ownTurn();
         return;
       case 'dev':
         devAct(this, e.a);
@@ -591,6 +672,13 @@ export class World implements RuntimeHost, ActorHost {
     if (round % 2 === 1 && dev.length) return { k: 'dev', a: dev[0]!.x };
     if (round % 7 === 6) return { k: 'jump', ms: 61_000 };
     return { k: 'tick' };
+  }
+
+  /** Whether the run is over: the task closed; with cfg.closing, also no session of it left, and no reopen still to come. */
+  over(): boolean {
+    if (!q.task(this.db, this.taskId)?.closed_at) return false;
+    if (!this.closing) return true;
+    return !this.closing.sessions().length && (this.fair || this.closing.isMerged || this.closing.reopens >= this.closing.cfg.reopens);
   }
 
   setFair(on: boolean): void {
@@ -667,25 +755,29 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
           if (!w.enabled(x.e)) continue;
           const copy: Entry = JSON.parse(JSON.stringify(x));
           if (!(ok = step(copy, true))) break;
-          if (closed(w)) break;
+          if (w.over()) break;
         }
       } else {
-        for (let i = 0; i < cfg.maxEvents && ok && !closed(w); i++) {
+        for (let i = 0; i < cfg.maxEvents && ok && !w.over(); i++) {
           const e = w['sched'].weighted(w.choices());
           ok = step({ e }, false);
         }
       }
-      if (ok && !closed(w)) {
-        w.setFair(true);
+      if (ok) w.setFair(true);
+      if (ok && !w.over()) {
         let quiet = 0;
         let last = w.fingerprint();
-        for (let i = 0; i < (opts.fairEvents ?? cfg.fairEvents) && ok && !closed(w); i++) {
+        for (let i = 0; i < (opts.fairEvents ?? cfg.fairEvents) && ok && !w.over(); i++) {
           ok = step({ e: w.fairNext(i) }, false);
           const fp = w.fingerprint();
           quiet = fp === last ? quiet + 1 : 0;
           last = fp;
           if (quiet >= 12) break;
         }
+      }
+      if (ok && w.closing) {
+        const v = finish(w);
+        if (v.length) failure = new SimFailure(v[0]!, cfg.seed, log, w.notes);
       }
       const snap = w.snapshot();
       outcome = closed(w) ? 'closed' : snap?.prediction.next === 'converged' ? 'converged' : 'stalled';
@@ -696,11 +788,20 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
       for (const [k, n] of Object.entries(w.counts)) kinds[`sim:${k}`] = n;
     }
   } finally {
+    onPausePoint(null);
     w?.close();
     leave();
     if (!opts.keep) removePaths(paths);
   }
   return { seed: cfg.seed, cfg, log, failure, outcome, why, ms: Date.now() - t0, notes: w?.notes ?? new Map(), kinds, stuck };
+}
+
+/** Past park-timeout, two more passes, and invariant 5 at the end of the run: outside the event log, since every run ends so. */
+export function finish(w: World): Violation[] {
+  w.clock.advance(601_000);
+  for (let i = 0; i < 2; i++) w.top({ e: { k: 'tick' } }, false);
+  w.closing!.atEnd();
+  return checkInvariants(w, true);
 }
 
 function closed(w: World): boolean {
@@ -716,7 +817,7 @@ function stallWhy(w: World): string {
 }
 
 /** The developer's setup, through the CLI: workspace, initiative, task, template, plan, delivery, start. */
-function setUp(w: World): void {
+export function setUp(w: World): void {
   const p = w.paths;
   const cmds = [
     ['workspace', 'set', 'acme', '--claude', p.profiles.claude, '--codex', p.profiles.codex],

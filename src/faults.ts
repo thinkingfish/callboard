@@ -16,6 +16,8 @@
 //                                   /exit writes <dir>/close-checked.waiting
 //                                   and waits, before it ends any session,
 //                                   until <dir>/close-checked.open exists.
+// In one process, a test sets a hook instead (onPausePoint), which runs at
+// each point; the simulator lets the world act there.
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -31,8 +33,16 @@ export function crashPoint(point: CrashPoint, role?: string): void {
 
 export type PausePoint = 'close-checked';
 
+let hook: ((point: PausePoint) => void) | null = null;
+
+/** Runs `f` at every pause point of this process, until it is called with null. Only tests call this. */
+export function onPausePoint(f: ((point: PausePoint) => void) | null): void {
+  hook = f;
+}
+
 /** Waits at `point`, in wall time, while CALLBOARD_PAUSE_AT names it, until the test opens it. */
 export function pausePoint(point: PausePoint): void {
+  if (hook) return hook(point);
   const dir = process.env['CALLBOARD_PAUSE_DIR'];
   if (process.env['CALLBOARD_PAUSE_AT'] !== point || !dir) return;
   writeFileSync(join(dir, `${point}.waiting`), '');
