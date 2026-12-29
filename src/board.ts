@@ -19,7 +19,7 @@ import { type AttentionItem, type WaitingTurn, ago, attention, clock, reportStat
 import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { publishedOf, worktreeVerdict } from './close.ts';
-import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, watchCommand, watcherHealth } from './gate.ts';
+import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, watchCommand, watcherHealth, watcherLine } from './gate.ts';
 import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
@@ -1268,6 +1268,7 @@ function build(c: Ctx, o: BoardOpts): Board {
       // A stuck holder of the tick lock stops the passes whether or not a watcher runs.
       const howLong = stuck && ago(new Date(stuck.stuckSince).toISOString()).replace(/ ago$/, '');
       const watcher = stuck ? `no pass runs: ${holderText(stuck)} ${stuck.what === null ? `holds the tick lock, and no pass has run for ${howLong}` : `has held the tick lock for ${howLong}`}; ${stuckAction(stuck)}`
+        : h.stale && h.watcher ? watcherLine(h, viewOf(c.db, o.client))
         : h.stale ? `watcher stopped ${h.lastPass ? ago(h.lastPass) : '(never ran)'}: ${watchCommand(h)}` : null;
       return { resources: resourceSummary(c, o.client), watcher };
     })(),

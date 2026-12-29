@@ -3,15 +3,18 @@
 // base, and review activity by humans, and its body, and what the
 // repository's CI check said it checked (ciOf). The watcher stores what it
 // saw in the prs table; the engine decides from that what to tell the
-// author, and the views what to show the developer. A poll runs at most once
+// author, and the views what to show the developer. A poll whose answers come
+// passes later (src/github.ts) is stored with the time it began. A poll runs at most once
 // per interval per PR, plus once right after the task's own push; a failing
 // gh is reported once and backs off.
 import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
+import { GithubPending, githubStep, letPending } from './github.ts';
+import { progress } from './ticklock.ts';
 import { gh, githubHead } from './privacy.ts';
-import { all, run, type PrRow } from './store.ts';
+import { all, one, run, type PrRow } from './store.ts';
 import { type ActionsJob, type CiJob, type EndedRun, isCiJob, readCheckedNotice, readEndedRun, runEndedIn, runToRead, withEndedRun } from './core/ci.ts';
 
 const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body';
@@ -29,6 +32,12 @@ export function prInterval(db: DB): number {
 export function parsePrUrl(url: string): { repo: string; number: number } | null {
   const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\/?(?:[#?].*)?$/.exec(url.trim());
   return m ? { repo: m[1]!.toLowerCase(), number: Number(m[2]) } : null;
+}
+
+/** Whether two URLs name one pull request, however each is spelled (a trailing slash, a comment's anchor). */
+export function samePr(a: string, b: string): boolean {
+  const [x, y] = [parsePrUrl(a), parsePrUrl(b)];
+  return !!x && !!y && x.repo === y.repo && x.number === y.number;
 }
 
 export interface FailingCheck {
@@ -247,7 +256,8 @@ export function ciOf(repo: string, jobs: ActionsJob[], known: CiJob[]): CiJob[] 
     if (j.checked !== undefined || j.result === 'running') return j;
     try {
       return { ...j, checked: readCheckedNotice(JSON.parse(gh(['api', `repos/${repo}/check-runs/${j.id}/annotations`])) as unknown) };
-    } catch {
+    } catch (e) {
+      letPending(e);
       return j;
     }
   });
@@ -259,7 +269,8 @@ function endedRun(repo: string, run: string): EndedRun | null {
     const r = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run}`])) as unknown;
     if (!runEndedIn(r)) return null;
     return readEndedRun(r, JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run}/jobs?filter=all&per_page=100`, '--paginate', '--slurp'])) as unknown);
-  } catch {
+  } catch (e) {
+    letPending(e);
     return null;
   }
 }
@@ -282,7 +293,8 @@ export function linearHistory(repo: string, base: string): string | null {
   const read = (path: string): unknown => {
     try {
       return JSON.parse(gh(['api', path]));
-    } catch {
+    } catch (e) {
+      letPending(e);
       return null;
     }
   };
@@ -298,13 +310,14 @@ export function linearHistory(repo: string, base: string): string | null {
 }
 
 /** The developer's own gh login, so their comments are not news to them; null when gh cannot say. Cached for a day. */
-function viewerLogin(db: DB): string | null {
+export function viewerLogin(db: DB): string | null {
   const [login, at] = getSetting(db, 'gh_login', '').split(' ');
   if (at && nowMs() - Date.parse(at) < 24 * 3600 * 1000) return login && login !== '-' ? login : null;
   let found = '-';
   try {
     found = String((JSON.parse(gh(['api', 'user'])) as { login?: string }).login ?? '') || '-';
-  } catch {
+  } catch (e) {
+    letPending(e);
     found = '-';
   }
   setSetting(db, 'gh_login', `${found} ${now()}`);
@@ -323,20 +336,42 @@ function localPushed(repo: string, branch: string): string | null {
 
 type Watched = PrRow & { task_repo: string; branch: string };
 
-/** One pass over every open task PR that is due, or that the task just pushed to. */
+/**
+ * Has PRs read again at once. A poll under way is dropped: it began before
+ * whatever calls for this, so what it brings may be from before it too.
+ */
+export function pollAgain(db: DB, where: string, ...params: (string | number)[]): void {
+  run(db, `UPDATE prs SET due_at = NULL, poll_started_at = NULL WHERE ${where}`, ...params);
+}
+
+/** One pass over every open task PR that is due, that the task just pushed to, or whose poll is under way; the longest due first. */
 export function watchPrs(c: { db: DB; out: (s: string) => void }): void {
   const rows = all<Watched>(c.db,
     `SELECT p.*, t.repo AS task_repo, t.branch FROM prs p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
-     WHERE t.closed_at IS NULL AND i.lifecycle = 'active' AND (p.state IS NULL OR p.state != 'MERGED') ORDER BY p.task_id`);
-  for (const row of rows) {
+     WHERE t.closed_at IS NULL AND i.lifecycle = 'active' AND (p.state IS NULL OR p.state != 'MERGED') ORDER BY COALESCE(p.due_at, ''), p.task_id`);
+  for (const { task_id, task_repo, branch } of rows) {
+    // Read afresh: a sibling's merge, read just now, asks for this one again.
+    const row: Watched = { ...one<PrRow>(c.db, 'SELECT * FROM prs WHERE task_id = ?', task_id)!, task_repo, branch };
     const pushed = localPushed(row.task_repo, row.branch);
     const pushedNow = !!pushed && pushed !== row.pushed_oid && row.polled_at !== null;
-    if (!pushedNow && row.due_at && now() < row.due_at) continue;
-    pollOne(c, row, pushed);
+    const underWay = row.poll_started_at !== null && !pushedNow;
+    if (!underWay) {
+      if (!pushedNow && row.due_at && now() < row.due_at) continue;
+      row.poll_started_at = now();
+      row.pushed_oid = pushed;
+      run(c.db, 'UPDATE prs SET poll_started_at = ?, pushed_oid = ? WHERE task_id = ?', row.poll_started_at, pushed, row.task_id);
+    }
+    progress('reading a pull request from GitHub', `PR #${row.number} of ${row.task_id}`);
+    try {
+      // Named by when it began: a poll begun again asks afresh.
+      githubStep(`poll:${row.task_id}:${row.poll_started_at}`, { what: `reading PR #${row.number} of ${row.task_id}`, task: row.task_id }, () => pollOne(c, row));
+    } catch (e) {
+      if (!(e instanceof GithubPending)) throw e;
+    }
   }
 }
 
-function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: string | null): void {
+function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
   const interval = prInterval(c.db);
   let polled: Polled;
   let step = 'gh pr view';
@@ -355,6 +390,7 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
       polled.base = githubHead(row.repo, polled.baseRef, row.task_repo);
     }
   } catch (e) {
+    letPending(e);
     const msg = (e as Error).message;
     const failures = row.failures + 1;
     const backoff = Math.min(Math.max(interval, 1) * 2 ** (failures - 1), MAX_BACKOFF_S);
@@ -363,8 +399,8 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
       logEvent(c.db, 'pr-watch-failed', `PR #${row.number}: ${step} failed: ${msg}; trying again in ${Math.round(backoff)}s, then less often`, { task: row.task_id });
       c.out(`PR #${row.number} of ${row.task_id}: gh failed: ${msg}`);
     }
-    run(c.db, 'UPDATE prs SET failures = ?, error = ?, error_at = CASE WHEN error IS ? THEN error_at ELSE ? END, due_at = ?, pushed_oid = ? WHERE task_id = ?',
-      failures, msg, msg, now(), later(backoff), pushed, row.task_id);
+    run(c.db, 'UPDATE prs SET failures = ?, error = ?, error_at = CASE WHEN error IS ? THEN error_at ELSE ? END, due_at = ?, poll_started_at = NULL WHERE task_id = ?',
+      failures, msg, msg, now(), later(backoff), row.task_id);
     return;
   }
   const fingerprint = createHash('sha256').update(JSON.stringify(polled)).digest('hex').slice(0, 16);
@@ -372,12 +408,15 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
     : polled.state === 'CLOSED' ? later(CLOSED_INTERVAL_S)
     : polled.mergeable === 'UNKNOWN' ? later(Math.min(UNKNOWN_RETRY_S, interval))
     : later(interval);
-  if (row.error) logEvent(c.db, 'pr-watch-recovered', `PR #${row.number}: gh answers again`, { task: row.task_id });
+  const recovered = () => {
+    if (row.error) logEvent(c.db, 'pr-watch-recovered', `PR #${row.number}: gh answers again`, { task: row.task_id });
+  };
   // Nothing new: only the schedule moves, unless a finished CI job's annotations are still unread (gh refused them), or its run's end and jobs are, which are read again.
   const known = ciJobs(row);
   const unread = known.some((j) => j.result !== 'running' && j.checked === undefined) || runToRead(known) !== null;
   if (fingerprint === row.fingerprint && !unread) {
-    run(c.db, 'UPDATE prs SET polled_at = ?, due_at = ?, pushed_oid = ?, failures = 0, error = NULL, error_at = NULL WHERE task_id = ?', now(), due, pushed, row.task_id);
+    recovered();
+    run(c.db, 'UPDATE prs SET polled_at = poll_started_at, poll_started_at = NULL, due_at = ?, failures = 0, error = NULL, error_at = NULL WHERE task_id = ?', due, row.task_id);
     return;
   }
   const at = now();
@@ -385,23 +424,25 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched, pushed: 
   // How its author fixes a conflict, read once each time the PR begins to conflict, or is retargeted while it conflicts: the settings rarely change.
   const conflicting = polled.mergeable === 'CONFLICTING';
   const linear = conflicting && (row.mergeable !== 'CONFLICTING' || polled.baseRef !== row.base_ref) ? linearHistory(row.repo, polled.baseRef ?? 'main') : row.linear_history;
+  // Every read is in: from here on, the poll is stored.
+  recovered();
   const stateAt = polled.state !== row.state ? at : row.state_at;
   // Changes requested counts from when Callboard first saw it, unless a human's review is dated later.
   const requestedAt = polled.reviewDecision === 'CHANGES_REQUESTED' && row.review_decision !== 'CHANGES_REQUESTED' ? at : null;
   const reviewAt = [row.review_at, polled.humanAt, requestedAt].filter((x): x is string => !!x).sort().pop() ?? null;
   run(c.db,
     `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, base_oid = ?, head_repo = ?, head_ref = ?, base_ref = ?, mergeable = ?, checks = ?, failing_json = ?, unsettled_json = ?,
-       review_decision = ?, review_at = ?, fingerprint = ?, pushed_oid = ?, polled_at = ?, due_at = ?, failures = 0, error = NULL, error_at = NULL, body = ?, ci_json = ?, linear_history = ?
+       review_decision = ?, review_at = ?, fingerprint = ?, polled_at = poll_started_at, poll_started_at = NULL, due_at = ?, failures = 0, error = NULL, error_at = NULL, body = ?, ci_json = ?, linear_history = ?
      WHERE task_id = ?`,
     polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.base, polled.headRepo, polled.headRef, polled.baseRef, polled.mergeable, polled.checks, JSON.stringify(polled.failing), JSON.stringify(polled.unsettled),
-    polled.reviewDecision, reviewAt, fingerprint, pushed, at, due, polled.body, JSON.stringify(ci), linear, row.task_id);
+    polled.reviewDecision, reviewAt, fingerprint, due, polled.body, JSON.stringify(ci), linear, row.task_id);
   if (polled.state !== row.state) {
     const what = polled.state === 'MERGED' ? `merged as ${polled.mergeCommit?.slice(0, 10) ?? 'an unknown commit'}` : polled.state === 'CLOSED' ? 'closed without merging' : polled.state.toLowerCase();
     logEvent(c.db, 'pr-state', `PR #${row.number} ${what}`, { task: row.task_id });
     c.out(`PR #${row.number} of ${row.task_id} ${what}`);
     if (polled.state === 'MERGED') {
       // Its base moved: the other open task PRs in the repository may conflict now, so poll them at once.
-      run(c.db, "UPDATE prs SET due_at = NULL WHERE repo = ? AND task_id != ? AND (state IS NULL OR state = 'OPEN')", row.repo, row.task_id);
+      pollAgain(c.db, "repo = ? AND task_id != ? AND (state IS NULL OR state = 'OPEN')", row.repo, row.task_id);
     }
   }
   if (polled.checks !== row.checks || polled.head !== row.head_oid) {

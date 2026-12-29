@@ -19,6 +19,9 @@
 //                    narrow it; --limit and --json as gh's
 //   fail-list        two lines: gh pr list fails, the second line to stderr,
 //                    when the call's arguments contain the first
+//   slow             if present, the milliseconds every call takes before it answers
+//   hold             if present, every call whose arguments start with its text waits,
+//                    once logged, until the file is gone
 //   fail             if present, its text goes to stderr and gh exits 1
 //   fail-create      if present, gh pr create fails with its text, and
 //                    fail-edit gh pr edit
@@ -27,6 +30,9 @@
 //   fail-ref         if present, gh api's read of a branch head fails with its text
 //                    (an error other than 404, so not "no such branch")
 //   fail-graphql     if present, gh api graphql fails with its text
+//   fail-create-after, fail-edit-after  as those, once GitHub took the write
+//   lose             create, edit, merge, or edit-before: the call and its wrapper are
+//                    killed there (once GitHub took the write, or before it), once
 //   create-prints    if present, gh pr create succeeds but prints its text, and
 //                    opens no PR
 //   create-number    the number gh pr create gives the PR it opens (default 7).
@@ -68,12 +74,22 @@
 // reads a URL: percent-decoded, and cut at a #, which starts a fragment.
 // Every call is appended to calls.log.
 import { execFileSync } from '../src/spawn.ts';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const dir = process.env['FAKE_GH_DIR']!;
 const args = process.argv.slice(2);
 appendFileSync(join(dir, 'calls.log'), `${args.join(' ')}\n`);
+const slow = join(dir, 'slow');
+if (existsSync(slow)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(readFileSync(slow, 'utf8')));
+const held = (): boolean => {
+  try {
+    return args.join(' ').startsWith(readFileSync(join(dir, 'hold'), 'utf8').trim());
+  } catch {
+    return false; // let go, or the test is over
+  }
+};
+while (held()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 const fail = join(dir, 'fail');
 if (existsSync(fail)) {
   process.stderr.write(readFileSync(fail, 'utf8'));
@@ -221,9 +237,12 @@ if (a === 'repo' && b === 'view') {
     state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@github:${opt('--head')}`, mergeable: 'MERGEABLE', reviewDecision: '',
     statusCheckRollup: [], latestReviews: [], comments: [], title: opt('--title'), body: readFileSync(opt('--body-file')!, 'utf8'),
   }));
+  failIf('fail-create-after');
+  lose('create');
   process.stdout.write(`Creating pull request for ${opt('--head')} into ${opt('--base')} in ${opt('--repo')}\n\nhttps://github.com/${opt('--repo')}/pull/${n}\n`);
 } else if (a === 'pr' && b === 'edit') {
   failIf('fail-edit');
+  lose('edit-before');
   const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);
   if (!existsSync(file)) {
     process.stderr.write(`no pull requests found for ${target}\n`);
@@ -233,6 +252,8 @@ if (a === 'repo' && b === 'view') {
   if (opt('--title') !== undefined) pr['title'] = opt('--title');
   if (opt('--body-file') !== undefined) pr['body'] = readFileSync(opt('--body-file')!, 'utf8');
   writeFileSync(file, JSON.stringify(pr));
+  failIf('fail-edit-after');
+  lose('edit');
   process.stdout.write(`${target}\n`);
 } else if (a === 'pr' && b === 'comment') {
   failIf('fail-comment');
@@ -265,6 +286,7 @@ if (a === 'repo' && b === 'view') {
     process.exit(1);
   }
   writeFileSync(file, JSON.stringify({ ...pr, state: 'MERGED', mergedAt: '2026-11-29T12:00:00Z', mergeCommit: { oid: head } }));
+  lose('merge');
   process.stdout.write(`✓ Squashed and merged pull request ${target}\n`);
 } else {
   process.stderr.write(`fake gh: unsupported: ${args.join(' ')}\n`);
@@ -283,6 +305,14 @@ function opt(name: string): string | undefined {
   return i >= 0 ? args[i + 1] : undefined;
 }
 
+/** With the file lose, whose text is this point, kills the whole call, Callboard's wrapper with it, as a reboot would: no answer is left. The file goes, so it does so once. */
+function lose(point: string): void {
+  const f = join(dir, 'lose');
+  if (!existsSync(f) || readFileSync(f, 'utf8').trim() !== point) return;
+  rmSync(f);
+  process.kill(-Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' }).trim()), 'SIGKILL');
+}
+
 function failIf(name: string): void {
   const f = join(dir, name);
   if (existsSync(f)) {
@@ -291,7 +321,26 @@ function failIf(name: string): void {
   }
 }
 
+/** gh pr list --head <branch>: the PRs in the pr-<n>.json files from that branch into --base, in any state, the newest first; each by dev in the task's repository unless its file says otherwise. */
+function prsFrom(branch: string): void {
+  const prs = readdirSync(dir).map((f) => /^pr-(\d+)\.json$/.exec(f)?.[1]).filter((n): n is string => !!n).map(Number).sort((x, y) => y - x).map((n) => {
+    const pr = JSON.parse(readFileSync(join(dir, `pr-${n}.json`), 'utf8')) as Record<string, unknown>;
+    const head = String(pr['headRefOid'] ?? '');
+    const [owner, name] = (opt('--repo') ?? '/').split('/');
+    return {
+      ...pr, number: n, url: `https://github.com/${opt('--repo')}/pull/${n}`, title: pr['title'] ?? '', body: pr['body'] ?? '', author: pr['author'] ?? { login: 'dev' },
+      headRefName: pr['headRefName'] ?? (head.startsWith('@github:') ? head.slice('@github:'.length) : 'feat/demo'), baseRefName: pr['baseRefName'] ?? 'main',
+      headRefOid: head.startsWith('@github:') ? onGithub(head.slice('@github:'.length)) : head,
+      headRepository: pr['headRepository'] ?? { name }, headRepositoryOwner: pr['headRepositoryOwner'] ?? { login: owner },
+    } as Record<string, unknown>;
+  }).filter((p) => p['headRefName'] === branch && p['baseRefName'] === opt('--base'));
+  const fields = opt('--json')!.split(',');
+  process.stdout.write(`${JSON.stringify(prs.map((p) => Object.fromEntries(fields.map((f) => [f, p[f] ?? null]))))}\n`);
+}
+
 function prList(): void {
+  const from = opt('--head');
+  if (from !== undefined) return prsFrom(from);
   const failList = join(dir, 'fail-list');
   if (existsSync(failList)) {
     const [match, message] = readFileSync(failList, 'utf8').split('\n');

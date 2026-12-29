@@ -10,23 +10,24 @@ import {
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { deliverable, describePrediction, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce } from './core/prompts.ts';
-import { closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
+import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, watcherAction, watcherHealth, watcherLine } from './gate.ts';
+import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
-import { ciJobs, prSummary } from './prwatch.ts';
-import { bodyDrift, publishProblem } from './publish.ts';
+import { unsureWrite } from './github.ts';
+import { ciJobs, parsePrUrl, prSummary } from './prwatch.ts';
+import { bodyDrift, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
@@ -182,8 +183,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
   const v = viewOf(c.db, opts.client);
   const health = watcherHealth(c.db, v.client);
   const stuck = stuckHolder(c.db);
-  if (stuck) out.push(`! ${stuckLine(stuck)}\n  To ${stuckAction(stuck)}\n`);
-  else if (health.stale) out.push(`! ${watcherLine(health, v)}\n  To ${watcherAction(health)}\n`);
+  if (stuck) out.push(`! ${stuckLine(stuck, v.client === null)}\n  To ${stuckAction(stuck)}\n`);
+  else if (health.stale) out.push(`! ${watcherLine(health, v)}\n  ${watcherAdvice(health)}\n`);
   if (inis.length === 0) out.push('No initiatives tracked.');
   const laned = new Set<string>();
   const initiativeLines = (ini: InitiativeRow) => {
@@ -245,7 +246,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
       const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr) } : null;
       const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open);
-      if (checked) out.push(`    Check   ${checked}`);
+      // Its reads may be older than the poll interval while GitHub is slow.
+      const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
+      if (checked) out.push(`    Check   ${checked}${later}`);
       const parked = parkLine(c, t, clock);
       if (parked) {
         out.push(`    Parked  ${parked}`);
@@ -457,6 +460,45 @@ export function endingOf(db: DB, p: Prediction): Ending | null {
   return null;
 }
 
+/**
+ * How a task ended its agents' part when only an open question keeps
+ * endingOf from saying so, with the questions the developer has not
+ * answered: its latest review converged, or its worker reported, and a
+ * session has asked something since. Null for any other task.
+ */
+export function endingBehindQuestion(db: DB, taskId: string, snap: Pick<TaskSnapshot, 'prediction' | 'converged'>): { end: Ending; questions: QuestionRow[] } | null {
+  const p = snap.prediction;
+  if (p.next !== 'waiting-on-yao' || p.why !== 'question') return null;
+  const report = snap.converged ? undefined : q.currentReport(db, taskId);
+  const end: Ending | null = snap.converged ? { kind: 'converged', round: snap.converged } : report ? { kind: 'finished', report } : null;
+  if (!end) return null;
+  const holding = new Set(holdingQuestions(db, taskId).map((x) => x.id));
+  return { end, questions: q.openQuestions(db, taskId).filter((x) => holding.has(x.id)) };
+}
+
+/** A question as a blocked close names it: its ID, who asked, and its first line, cut short. */
+export function questionRef(db: DB, qn: QuestionRow): string {
+  const who = (qn.raised_by && q.participant(db, qn.raised_by)?.agent_name) || qn.raised_by || 'unknown';
+  const line = qn.text.trim().split('\n')[0]!;
+  return `Q${qn.id} from ${who} ("${line.length > 120 ? `${line.slice(0, 120)}…` : line}")`;
+}
+
+export const answerCommand = (qn: QuestionRow): string => `callboard answer Q${qn.id} "<answer>"`;
+
+/**
+ * Why a task whose agents' part has ended cannot be acknowledged or closed
+ * while a question of its sessions is open, and who clears it: the
+ * developer, whom `reader` addresses as "you" or names. Null when no
+ * question stands between the task and its ending.
+ */
+export function blockedByQuestion(db: DB, taskId: string, snap: Pick<TaskSnapshot, 'prediction' | 'converged'>, reader: 'developer' | 'delegate' = 'developer'): string | null {
+  const b = endingBehindQuestion(db, taskId, snap);
+  if (!b) return null;
+  const one = b.questions.length === 1;
+  return `${taskId} ${endingText(b.end)}, but its open question${one ? '' : 's'} ${b.questions.map((x) => questionRef(db, x)).join(' and ')} ${one ? 'blocks' : 'block'} it until ` +
+    `${reader === 'developer' ? 'you answer' : 'the developer answers'}: ${b.questions.map(answerCommand).join('; ')}`;
+}
+
 /** One line on how a task ended: "converged at round 3 (commit abc)", "finished (report R1)", or "no-go (report R1)". */
 export function endingText(e: Ending): string {
   if (e.kind === 'converged') return `converged at round ${e.round.n} (commit ${e.round.commit.slice(0, 10)})`;
@@ -547,7 +589,12 @@ function developerWait(db: DB, taskId: string, commit: string, seen: string): { 
   }
   const merge = mergeWait(db, taskId, commit);
   if (merge) return { waitsOn: merge };
-  const answered = one<{ at: string | null }>(db, 'SELECT MAX(answered_at) AS at FROM questions WHERE task_id = ? AND answered_at > ?', taskId, seen)?.at;
+  return answeredSince(db, taskId, seen);
+}
+
+/** The developer's latest answer on a task since a time, as when its wait on them ended. */
+function answeredSince(db: DB, taskId: string, since: string): { waitEnded?: string } {
+  const answered = one<{ at: string | null }>(db, 'SELECT MAX(answered_at) AS at FROM questions WHERE task_id = ? AND answered_at > ?', taskId, since)?.at;
   return answered ? { waitEnded: answered } : {};
 }
 
@@ -637,8 +684,23 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }
+  const unsure = unsureWrite(c.db, t.id);
+  if (unsure) {
+    items.push({
+      ...base, key: `publish:${t.id}:G${unsure.r.id}`, kind: 'publish', at: unsure.r.started_at,
+      text: `Callboard cannot tell whether ${unsure.r.what}, begun ${ago(unsure.r.started_at)}, still runs ${unsure.where} ${unsure.number}, so it stops nothing and publishes nothing else for ${t.id} meanwhile.`,
+      action: `see whether it runs: ps -o pid,lstart,command -g ${unsure.number}; once it does not: callboard pr retry ${t.id}`,
+    });
+  }
   const failed = publishProblem(c.db, t);
-  if (failed) {
+  const beside = failed && openedBeside(failed);
+  if (failed && beside) {
+    const n = parsePrUrl(beside)!.number;
+    items.push({
+      ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at, text: `${failed.error}.`,
+      action: `close #${n} if it is not wanted: gh pr close ${beside}; or follow it instead: callboard pr --task ${t.id} --url ${beside}. To clear this: callboard pr retry ${t.id}`,
+    });
+  } else if (failed) {
     const what = failed.step === 'push'
       ? `push ${failed.commit_sha!.slice(0, 10)}, the converged commit, to ${t.branch} on origin`
       : failed.step === 'open' ? `open the PR for ${t.branch} with the body you approved in Q${failed.question_id}` : `set the body you approved in Q${failed.question_id} on the PR`;
@@ -673,10 +735,11 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     else if (waits?.length) {
       closing = ` Callboard closes ${t.id} once nothing waits on its close: it waits on ${waits.map((w) => (w.command ? `${w.what} (${w.command})` : w.what)).join('; ')}.`;
       const next = waits.find((w) => w.command)?.command;
-      action = next ? `${next}; Callboard then closes it, or close it now: ${close}` : `nothing: Callboard closes it once that ends (${close} says what closing it now would take)`;
+      // A close is refused while a question is open, so it is offered only when none is.
+      action = next ? `${next}; Callboard then closes it${waits.some((w) => w.question) ? '' : `, or close it now: ${close}`}` : `nothing: Callboard closes it once that ends (${close} says what closing it now would take)`;
     } else if (waits) closing = ' Nothing waits on its close: Callboard closes it on its next pass.';
     items.push({
-      ...base, key: `merged:${t.id}:${pr.number}`, kind: 'merged', at: pr.state_at,
+      ...base, key: `merged:${t.id}:${pr.number}`, kind: 'merged', at: pr.state_at, ...answeredSince(c.db, t.id, pr.state_at ?? ''),
       text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}. Its author was told the work is done.${closing}`,
       action,
     });
@@ -756,6 +819,38 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
 /** Whether tmux does not answer, so a session's background work is unknown. Asks procs only once the caller has. */
 function procsUnknown(c: Ctx, procs: () => Procs): boolean {
   return tmuxStuckSince(c.db) !== null || !!procs().unanswered;
+}
+
+/**
+ * A "close it" Callboard could not act on yet: what the task is still open
+ * for, in the developer's terms. Null while there is nothing for them to do:
+ * the close is under way, or waits only on sessions finishing a turn.
+ */
+function closeWaitsItem(c: Ctx, t: TaskRow & { ini_name: string }, a: NonNullable<ReturnType<typeof answeredClose>>): AttentionItem | null {
+  if (closeInProgress(c.db, t)) return null;
+  const base = { key: `close-waits:Q${a.qn.id}`, kind: 'close-waits', initiative: t.ini_name, task: t.id, at: a.qn.answered_at } as const;
+  const said = `You answered Q${a.qn.id} "${a.qn.answer}", but`;
+  if ('overtaken' in a) {
+    return {
+      ...base, text: `${said} ${a.overtaken}, so Callboard did not close ${t.id}.`,
+      action: a.review
+        ? `nothing, to let that review go on: what comes next is put to you once it converges; or close it now: callboard close ${t.id} --abandon --reason "<text>"`
+        : `look at them: git -C ${t.repo} log ${t.base}..${t.branch}; to have them reviewed, tell the author to submit; or close it all the same: callboard close ${t.id}`,
+    };
+  }
+  if (a.soon) return null;
+  // Every session is ready by its hooks and the close still waits: what its screen shows is why.
+  const waits = a.waits.length ? a.waits : a.ready.flatMap((p) => {
+    const info = unlessStuck(() => c.adapter.inspect(p.adapter_ref!), null);
+    const s = info ? c.adapter.screenLooksIdle(info) : null;
+    return s && !s.idle ? [{ what: `${sessionName(c.db, p)} to be ready for /exit: ${s.why}`, command: null }] : [];
+  });
+  const commands = waits.map((w) => w.command).filter((x): x is string => !!x);
+  return {
+    ...base,
+    text: `${said} ${t.id} is still open: it waits on ${waits.map((w) => w.what).join('; ') || "the watcher's next pass"}. Callboard closes it once that ends.`,
+    action: commands.length ? commands.join('; ') : `nothing, to let it finish; or end its sessions now, whatever they are doing: callboard close ${t.id} --force`,
+  };
 }
 
 export function attention(c: Ctx, client?: string): AttentionItem[] {
@@ -893,7 +988,11 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       }
       const ready = readyItem(c.db, t, p, client);
       if (ready) items.push(ready);
-      if (p.next === 'converged') {
+      // The developer has said to close it: what it waits on, in place of the news that it converged.
+      const answered = answeredClose(c, t, snap);
+      const waiting = answered ? closeWaitsItem(c, t, answered) : null;
+      if (waiting) items.push(waiting);
+      if (p.next === 'converged' && !answered) {
         const item = convergedItem(c, t, p.round, snap.rounds, snap.submissions);
         if (item) items.push(item);
       }
@@ -993,7 +1092,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher, or a tmux that does not answer, comes first: until it runs, nothing else moves.
   // A stopped session may hold a question, so it comes right after the questions asked properly.
-  const rank = (k: string) => (k === 'watcher' || k === 'lock' || k === 'tmux' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
+  const rank = (k: string) => (k === 'watcher' || k === 'lock' || k === 'tmux' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k === 'close-waits' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));

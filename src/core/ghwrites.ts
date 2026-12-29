@@ -1,0 +1,79 @@
+// The rules for a write to GitHub whose answer was lost: what the PR's text
+// says of an edit, and whether a PR is the one Callboard opened. Pure: the
+// child that writes (src/ghwrite.ts) and the pass that settles it
+// (src/publish.ts) both read them.
+
+/** A PR body as GitHub may return it: line ends and trailing white space do not count as an edit. */
+export function sameBody(a: string, b: string): boolean {
+  const norm = (s: string) => s.replace(/\r\n?/g, '\n').trimEnd();
+  return norm(a) === norm(b);
+}
+
+/** A PR's title and body. */
+export interface PrText {
+  title: string;
+  body: string;
+}
+
+const sameTitle = (a: string, b: string) => a.trim() === b.trim();
+
+/** Whether both the title and the body are among the texts given, each on its own: an edit may have arrived in part. */
+export function textAmong(now: PrText, known: readonly PrText[]): boolean {
+  return known.some((k) => sameTitle(k.title, now.title)) && known.some((k) => sameBody(k.body, now.body));
+}
+
+/**
+ * What the PR's text says of an edit whose answer was lost: `done`, it
+ * carries the approved text; `missing`, some of it is still the earlier
+ * text, so the edit did not arrive whole; `changed`, some of it is neither,
+ * so someone edited the PR meanwhile. With no earlier text on record, only
+ * the approved text is known.
+ */
+export function editOutcome(now: PrText, approved: PrText, earlier: PrText | null): 'done' | 'missing' | 'changed' {
+  if (textAmong(now, [approved])) return 'done';
+  return earlier && textAmong(now, [approved, earlier]) ? 'missing' : 'changed';
+}
+
+/** A PR as gh pr list gives it, in the fields its owner is told by (LISTED_FIELDS). */
+export interface ListedPr extends PrText {
+  number: number;
+  url: string;
+  headRefOid: string;
+  author: { login?: string } | null;
+  headRepository: { name?: string } | null;
+  headRepositoryOwner: { login?: string } | null;
+}
+
+export const LISTED_FIELDS = 'number,url,title,body,headRefOid,author,headRepository,headRepositoryOwner';
+
+/** Whether a PR is the one a create of Callboard's asked for: the same repository, commit, account, title, and body. */
+export function ownPr(p: ListedPr, o: { slug: string; commit: string; login: string | null } & PrText): boolean {
+  const repo = `${p.headRepositoryOwner?.login ?? ''}/${p.headRepository?.name ?? ''}`.toLowerCase();
+  return repo === o.slug.toLowerCase() && p.headRefOid === o.commit && !!o.login && p.author?.login === o.login && textAmong(p, [o]);
+}
+
+/** The arguments that list the PRs from a branch into a base, in every state, the newest first. */
+export function listArgs(slug: string, branch: string, base: string, fields: string): string[] {
+  return ['pr', 'list', '--repo', slug, '--head', branch, '--base', base, '--state', 'all', '--limit', '100', '--json', fields];
+}
+
+/** What the child of a guarded write is asked to do (its spec.json). */
+export type WriteSpec =
+  | { kind: 'open'; push: string[]; head: string[]; list: string[]; commit: string; after: number | null; create: string[] }
+  | { kind: 'body'; view: string[]; allow: PrText[] | null; edit: string[] };
+
+/** What the child read before its write, and why it stopped short of it, if it did (its read.json). */
+export interface WriteRead {
+  /** The branch's head on GitHub; null when it has no such branch. */
+  head?: string | null;
+  /** The highest number of a PR from the branch into the base, in any state; 0 for none. */
+  newest?: number;
+  text?: PrText;
+  /** On a failed open's record only: the PR it opened, while another was recorded for the task. */
+  opened?: string;
+  /** The step that kept it from writing, and gh's or git's error there. */
+  stop?: { at: 'push' | 'head' | 'moved' | 'list' | 'newer' | 'view' | 'changed'; error: string };
+}
+
+/** The child's exit status when it wrote nothing (read.json says why). */
+export const STOPPED = 90;

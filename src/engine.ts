@@ -5,7 +5,7 @@ import { execFileSync } from './spawn.ts';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { inside } from './paths.ts';
-import { type DB, getSetting, logEvent, now, tx } from './db.ts';
+import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { readSpool, removeSpool } from './spool.ts';
 import { laneDirName } from './core/lanes.ts';
@@ -18,7 +18,7 @@ import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predic
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { combineJudgements, confirmStartup, extractNonces, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import { NOT_ANSWERING, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -28,7 +28,7 @@ import { storeVersion } from './documents.ts';
 import { askAsDelegate } from './standing.ts';
 import { claimOf, endClaims, releaseCommand } from './delegate.ts';
 import { IDEA_NOTE_LIMIT, proposeIdea } from './ideas.ts';
-import { DOC_LIMIT, QUESTION_KINDS, isQuestionKind } from './core/document.ts';
+import { DOC_LIMIT, QUESTION_KINDS, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
@@ -37,8 +37,10 @@ import { placesOf, redact } from './core/privacy.ts';
 import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
-import { publishPass } from './publish.ts';
-import { postBriefings } from './briefingpost.ts';
+import { publishPass, settlePublishes } from './publish.ts';
+import { postBriefings, settlePosts } from './briefingpost.ts';
+import { GithubPending, githubBudget, githubStep } from './github.ts';
+import { progress } from './ticklock.ts';
 import { settleDigests } from './digest.ts';
 import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
@@ -50,7 +52,7 @@ import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, note
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, sendMessageHandoffs, settleMessages } from './message.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
-import { closeMerged, exitTyped, finishLeftCloses } from './close.ts';
+import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
   ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
@@ -97,6 +99,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'handoff-note') ingestNote(c, data);
       else if (kind === 'pr') ingestPr(c, data);
       else if (kind === 'idea') ingestIdea(c, data);
+      else if (kind === 'notify-failed' && lane === undefined) ingestNotifyFailed(c, data);
       else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
       else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
       else if (kind === 'briefing') ingestBriefing(c, data);
@@ -114,6 +117,14 @@ export function ingestSpool(c: Ctx): void {
     }
     removeSpool(name);
   }
+}
+
+/** A push that failed, from its background runner, which could not record it itself (src/notify.ts). */
+function ingestNotifyFailed(c: Ctx, d: Record<string, unknown>): void {
+  const task = typeof d['task'] === 'string' && q.task(c.db, d['task']) ? d['task'] : null;
+  const exit = d['exit'] === undefined ? '' : ` (exit status ${String(d['exit'])}), so whether the push arrived is not known`;
+  const unrecorded = d['unrecorded'] === undefined ? '' : `; the runner could not record it then: ${String(d['unrecorded'])}`;
+  logEvent(c.db, 'notify-failed', `${String(d['key'] ?? '')}: ${String(d['why'] ?? '')}${exit} (at ${String(d['at'] ?? '?')}${unrecorded})`, { task });
 }
 
 /** Signals that name a task: a session sends them only for its own. */
@@ -356,7 +367,8 @@ function isPromptEvent(harness: string, event: string): boolean {
  * the same pass: Codex reports the prompt only when the turn ends, which is
  * also when the session turns idle. `at` is when it was reported, `times`
  * when each typed prompt in the report was typed: what a delegate announced,
- * typed, and released before now does not hold (claimOf).
+ * typed, and released before now does not hold (claimOf), nor does what was
+ * typed before the developer's own release.
  */
 function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, event: string, session: string | null, times: string[]): void {
   const p = q.participant(c.db, launch.participant_id);
@@ -370,15 +382,15 @@ function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, ev
   // Until the launch is confirmed its thread is not known, so any thread's typed prompt holds; confirm drops
   // a hold that came from another thread (otherThreadHold).
   if (p.harness_session && session && session !== p.harness_session) return;
-  // Typed before the developer released the session, or older than the hold in force.
+  // Reported before the session was released, or older than the hold in force.
   if (p.released_at && at <= p.released_at) return;
   if (p.typed_at && p.typed_at >= at) return;
   const typed = times.map((t) => ({ at: t, claim: claimOf(c.db, p, t) }));
-  const holding = typed.filter((x) => !x.claim?.released);
+  const holding = typed.filter((x) => !x.claim?.released && !(p.dev_released_at && x.at <= p.dev_released_at));
   if (!holding.length) {
-    const by = typed[0]!.claim!.agent;
+    const by = typed[0]!.claim?.agent;
     run(c.db, "UPDATE hook_events SET payload = json_set(payload, '$.released', 1) WHERE spool_name = ?", name);
-    logEvent(c.db, 'typed-released', `${p.agent_name} was typed into at ${times[0]} (${event}) by ${by}, who had already released it; delivery is not held`, { task: p.task_id, participant: p.id });
+    logEvent(c.db, 'typed-released', `${p.agent_name} was typed into at ${times[0]} (${event}) ${by ? `by ${by}, who had already released it` : 'before the developer released it'}; delivery is not held`, { task: p.task_id, participant: p.id });
     return;
   }
   // One report can carry a delegate's prompt and the developer's: the hold is then the developer's.
@@ -403,14 +415,15 @@ export function typedHold(db: DB, p: ParticipantRow): { at: string; event: strin
 
 /**
  * Clears a typed hold. Prompts reported before now, even ones not yet
- * ingested, no longer hold, nor does what delegates announced and typed
- * before now (only `agent`'s, when a delegate releases), however late it is
- * reported.
+ * ingested, no longer hold, nor does what was typed before now, however late
+ * it is reported: anyone's when the developer releases, and only what
+ * `agent` announced when that delegate does, so its release never covers the
+ * developer's typing.
  */
 export function releaseHold(db: DB, p: ParticipantRow, by = 'by the developer', agent?: string): { at: string; event: string } | null {
   const was = typedHold(db, p);
   const at = now();
-  run(db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL, hold_since = NULL, released_at = ? WHERE id = ?', at, p.id);
+  run(db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL, hold_since = NULL, released_at = ?, dev_released_at = COALESCE(?, dev_released_at) WHERE id = ?', at, agent ? null : at, p.id);
   endClaims(db, p.id, at, agent);
   logEvent(db, 'released', was ? `${p.agent_name} released ${by} (typed into at ${was.at})` : `${p.agent_name} released ${by} (no hold was in force)`, { task: p.task_id, participant: p.id });
   return was;
@@ -449,6 +462,30 @@ export function isSolo(db: DB, taskId: string): boolean {
 /** A pair task: one with an author (and a reviewer), whose branch Callboard pushes once its PR body is approved. */
 function hasAuthor(db: DB, taskId: string): boolean {
   return !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'author'", taskId);
+}
+
+/** The setting that names a submitted commit whose private-name check still waits for GitHub. */
+const CHECK_OWED = 'private-check-owed:';
+
+/** Makes the private-name check a submission could not wait for. */
+function checkOwed(c: Ctx, task: TaskRow): void {
+  const commit = getSetting(c.db, `${CHECK_OWED}${task.id}`, '');
+  if (!commit) return;
+  whenAnswered(() => {
+    checkCommit(c.db, task, commit);
+    run(c.db, 'DELETE FROM settings WHERE key = ?', `${CHECK_OWED}${task.id}`);
+  });
+}
+
+/** Runs a step that may need GitHub; false when GitHub has not answered yet, so a later pass runs it again. */
+function whenAnswered(fn: () => void): boolean {
+  try {
+    fn();
+    return true;
+  } catch (e) {
+    if (e instanceof GithubPending) return false;
+    throw e;
+  }
 }
 
 function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
@@ -514,7 +551,9 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   try {
     checkCommit(c.db, task, commit);
   } catch (e) {
-    logEvent(c.db, 'error', `private-name check of ${commit.slice(0, 10)}: ${(e as Error).message}`, { task: task.id });
+    // GitHub has not said yet whether the repository is public: a later pass checks it (checkOwed).
+    if (e instanceof GithubPending) setSetting(c.db, `${CHECK_OWED}${task.id}`, commit);
+    else logEvent(c.db, 'error', `private-name check of ${commit.slice(0, 10)}: ${(e as Error).message}`, { task: task.id });
   }
   c.out(`submission S${r.lastId} recorded for ${task.id}${warning ? ` (${warning})` : ''}`);
   // The tracked worktrees are read-only: a session that changed one is listed as [docs-scope].
@@ -903,6 +942,11 @@ function scanForSession(p: ParticipantRow, launch: LaunchRow): { sessionId: stri
     }
     return null;
   }
+  if (p.harness === 'agy') {
+    // agy names its session itself, so only its first prompt says which launch a transcript is of.
+    const found = findAgyTranscript(profile, launch.id, Date.parse(launch.requested_at) - 60_000);
+    return found && { sessionId: found.conversation, how: `found transcript ${found.path} carrying [callboard launch L${launch.id}]` };
+  }
   if (!launch.harness_session) return null;
   const projects = join(profile, 'projects');
   if (!existsSync(projects)) return null;
@@ -974,6 +1018,18 @@ function setLaunch(c: Ctx, launch: LaunchRow, p: ParticipantRow, status: string,
   c.out(`launch L${launch.id} ${status}: ${cause}`);
 }
 
+/** How the cause of a launch whose harness never took its first turn starts: the advisor starts such a session again (src/advisor.ts). */
+export const NOT_STARTED = 'it did not start: ';
+
+/** How long an advisor's launch may go with no sign that it runs (no hook, and no record of its session) before a pass gives it up. */
+export const GIVE_UP_AFTER_MS = 10 * 60_000;
+
+/** Ends the session of a launch that did not start, which is still open, and then fails the launch: with no answer from tmux nothing is recorded, so its work goes to no other session yet. */
+function failUnstarted(c: Ctx, launch: LaunchRow, p: ParticipantRow, why: string): void {
+  if (c.adapter.inspect(launch.adapter_ref)?.launchId === launch.id) c.adapter.kill(launch.adapter_ref);
+  setLaunch(c, launch, p, 'failed', `${NOT_STARTED}${why}`, 'failed');
+}
+
 function lastLines(screen: string, n = 6): string {
   return screen.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim() && !/^Pane is dead/.test(l)).slice(-n).join(' | ');
 }
@@ -1034,10 +1090,18 @@ export function reconcileLaunches(c: Ctx): void {
       continue;
     }
     const age = sec(launch.started_at ?? launch.requested_at);
+    // agy shows an error it could not start with and stays open. A session with a transcript did start: it may only quote one.
+    const error = p.harness === 'agy' ? agyStartupError(info.screen) : null;
+    if (error && !scanForSession(p, launch)) {
+      failUnstarted(c, launch, p, error);
+      continue;
+    }
     if (launch.status === 'unconfirmed') {
       // Startup acknowledgment is overdue; reconcile with the harness's own records.
       const found = scanForSession(p, launch);
       if (found) confirm(c, launch, p, found.sessionId, `${found.how} (startup acknowledgment was missing)`, info.tag);
+      // Given up only here, right after looking: time alone, as after a paused watcher, says nothing of a session that runs.
+      else if (p.role === 'advisor' && age * 1000 > GIVE_UP_AFTER_MS) failUnstarted(c, launch, p, `no sign that it runs ${Math.round(age / 60)}m after it was launched`);
       continue;
     }
     if (age > timeout) {
@@ -1127,7 +1191,40 @@ export function eventState(db: DB, p: ParticipantRow): { state: string; at: stri
   return { state, at };
 }
 
+/**
+ * agy runs no hook in a session whose first message went out before its
+ * experiments came (1.6.4; docs/agent-harnesses.md), for as long as the
+ * session lasts. Such a launch is confirmed from its transcript, and its
+ * prompts and turn ends are read from there too, stored as its hooks would
+ * have reported them, each once.
+ */
+function readUnhookedAgy(c: Ctx): void {
+  const rows = all<LaunchRow & { profile: string }>(c.db,
+    `SELECT l.*, p.profile FROM launches l JOIN participants p ON p.id = l.participant_id
+     WHERE p.harness = 'agy' AND p.status = 'running' AND l.status = 'confirmed' AND l.harness_session IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM hook_events h WHERE h.launch_id = l.id AND h.harness = 'agy' AND h.spool_name NOT LIKE 'transcript-%')`);
+  for (const l of rows) {
+    const path = agyTranscript(l.profile, l.harness_session!);
+    let turns: ReturnType<typeof agyTurns>;
+    try {
+      turns = agyTurns(readFileSync(path, 'utf8'));
+    } catch {
+      continue; // gone
+    }
+    for (const t of turns) {
+      // The steps of one read share a time; the padded step keeps their order.
+      const name = `transcript-L${l.id}-${String(t.step).padStart(6, '0')}`;
+      if (one(c.db, 'SELECT 1 FROM hook_events WHERE spool_name = ?', name)) continue;
+      ingestHook(c, name, {
+        harness: 'agy', launch: l.id, event: t.event, session_id: l.harness_session, transcript_path: path, at: now(),
+        nonces: t.nonces, typed: t.typed, internal: t.internal,
+      });
+    }
+  }
+}
+
 export function refreshParticipants(c: Ctx): void {
+  readUnhookedAgy(c);
   const parts = all<ParticipantRow>(c.db, "SELECT * FROM participants WHERE status IN ('running', 'offline')");
   for (const p of parts) {
     const info = p.adapter_ref ? c.adapter.inspect(p.adapter_ref) : null;
@@ -1539,7 +1636,18 @@ export function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): vo
   const answered = all<{ id: number; raised_by: string | null; text: string; answer: string; kind: string | null; approved_doc: number | null }>(c.db,
     "SELECT id, raised_by, text, answer, kind, approved_doc FROM questions WHERE task_id = ? AND status = 'answered' AND answered_via = 'callboard'", task.id);
   for (const qn of answered) {
+    // "close it" is Callboard's to carry out (closeAnswered), never the author's work.
     const key = `answer:Q${qn.id}`;
+    if (qn.kind === 'no-pr' && closesWithNoPr(qn.answer)) {
+      // One an older Callboard queued is cancelled before deliverPending can send it.
+      const old = one<{ id: number; to_participant: string }>(c.db, "SELECT id, to_participant FROM handoffs WHERE task_id = ? AND trigger_key = ? AND status IN ('pending', 'uncertain')", task.id, key);
+      if (old) {
+        const why = 'superseded: "close it" is Callboard\'s to carry out, not work for the author';
+        run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", why, old.id);
+        logEvent(c.db, 'handoff-cancelled', `H${old.id} answer: ${why}`, { task: task.id, participant: old.to_participant });
+      }
+      continue;
+    }
     if (one(c.db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) continue;
     const target = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
     if (!target) continue; // External asker: the developer replies in that terminal.
@@ -1877,7 +1985,7 @@ export function setHold(c: Ctx, h: HandoffRow, why: string | null): void {
   if (why) logEvent(c.db, 'handoff-held', `H${h.id} held: ${why}`, { task: h.task_id, participant: h.to_participant });
 }
 
-function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<string>): void {
+function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<string> | null): void {
   // Answers first: a prompt that waited on a session's question is made in the pass that takes in the answer, before the answer's handoff is.
   const pending = all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY kind = 'answer' DESC, id", task.id);
   const openQ = q.openQuestions(c.db, task.id);
@@ -1892,10 +2000,11 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
   for (const h of pending) {
     // A park's own requests are its pass's to send; a message's, sendMessageHandoffs'.
     if (h.kind === PARK_NOTE || P.MESSAGE_KINDS.has(h.kind)) continue;
+    if (!followUps && FOLLOW_UPS.has(h.kind)) continue;
     // A pending review handoff that the thread has moved past is obsolete.
     const current = isTurn(p) ? p.trigger : null;
     // The advisor's questions and answers are not turns of the review: ensureAdvisorHandoffs cancels them.
-    if (ADVISOR_KINDS.has(h.kind) ? false : FOLLOW_UPS.has(h.kind) ? !followUps.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
+    if (ADVISOR_KINDS.has(h.kind) ? false : FOLLOW_UPS.has(h.kind) ? !followUps!.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
       if (openQ.length > 0 && p.next === 'waiting-on-yao' && p.why === 'question') {
         setHold(c, h, `paused: question Q${openQ[0]!.id} is waiting on Yao`);
         continue;
@@ -1986,9 +2095,11 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   if (!snap.solo) {
     settleQuestions(c, task, snap);
     // The developer's approval of a PR body is what publishes, with delivery on or off and whatever its sessions are doing.
-    publishPass(c, task, snap.converged?.commit ?? null);
+    // Neither waits for GitHub beyond the pass's budget, and what follows waits for neither.
+    checkOwed(c, task);
+    whenAnswered(() => githubStep(`publish:${task.id}`, { what: `publishing ${task.id}`, task: task.id }, () => publishPass(c, task, snap.converged?.commit ?? null)));
     // The advisor's briefing goes on the PR Callboard opened, as a comment.
-    postBriefings(c, task);
+    whenAnswered(() => githubStep(`post:${task.id}`, { what: `posting the briefing of ${task.id}`, task: task.id }, () => postBriefings(c, task)));
   }
   // A docs task's checks run here, in the pass, so the views find them cached.
   if (templateOfTask(c.db, task)) openChecks(c.db, task, snap.rounds);
@@ -2003,7 +2114,11 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
     return;
   }
   ensureHandoff(c, task, snap.prediction, snap.rounds);
-  const followUps = ensureFollowUps(c, task, snap);
+  // Null while GitHub has not answered: the follow-ups made before stay as they are.
+  let followUps: Set<string> | null = null;
+  whenAnswered(() => {
+    followUps = ensureFollowUps(c, task, snap);
+  });
   ensureAnswerHandoffs(c, task, snap.rounds);
   ensureAdvisorHandoffs(c, task, lastRoundNumber(snap.rounds));
   deliverPending(c, task, snap.prediction, followUps);
@@ -2013,7 +2128,7 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
 
 /** One watcher pass: each thread is read at most once in it (threadPass), however many steps ask for it. */
 export function tick(c: Ctx): void {
-  threadPass(() => pass(c));
+  githubBudget(c.db, () => threadPass(() => pass(c)));
 }
 
 /**
@@ -2047,11 +2162,16 @@ function pass(ctx: Ctx): void {
       recordTmux(c, false);
     }
   };
+  progress('taking in what sessions reported');
   ingestSpool(c);
+  progress('looking at the sessions');
   withTmux(() => void c.adapter.sessions());
   withTmux(() => reconcileLaunches(c));
   withTmux(() => refreshParticipants(c));
   try {
+    // First what an earlier pass asked of GitHub, for closed tasks too: a PR it opened is recorded before it is polled.
+    settlePublishes(c);
+    settlePosts(c);
     watchPrs(c);
   } catch (e) {
     logEvent(c.db, 'error', `pull requests: ${(e as Error).message}`);
@@ -2060,6 +2180,7 @@ function pass(ctx: Ctx): void {
   for (const ini of all<{ id: string; delivery: number }>(c.db, "SELECT id, delivery FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at")) {
     for (const task of q.tasksOf(c.db, ini.id)) {
       if (task.closed_at) continue; // callboard close: no predictions, handoffs, or derive proposals.
+      progress('working on a task', task.id);
       try {
         // Parking first: a park that ends the sessions now, or a task found lost, defers this pass's handoffs.
         // Park is the developer's explicit step, as close is, so it types its requests and /exit with delivery off too.
@@ -2074,7 +2195,8 @@ function pass(ctx: Ctx): void {
   // Messages on their way: delivered once their handoffs went (a receipt this pass confirmed counts), not delivered
   // when their targets' tasks closed; each sender is told, by a handoff the next pass sends.
   settleMessages(c);
-  // Merged tasks: one whose PR merged closes once nothing waits on it. Left
+  // Answered closes: a task the developer answered "close it" about closes once
+  // nothing blocks it. Merged tasks: one whose PR merged closes once nothing waits on it. Left
   // closes: a close that left sessions running finishes once they have exited.
   // Schedules: a due time queues its run's task, and an auto-merge run's PR
   // merges once it may. Memory: a launch that waits starts once memory is available; a laned
@@ -2086,7 +2208,8 @@ function pass(ctx: Ctx): void {
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
   // Those marked tmux start, end, or judge sessions, so they wait for a tmux that answers.
-  for (const [what, needs, step] of [['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['usage', '', () => collectUsage(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
+  for (const [what, needs, step] of [['answered closes', 'tmux', () => closeAnswered(c)], ['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['usage', '', () => collectUsage(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
+    progress(`doing its housekeeping (${what})`);
     try {
       if (needs) withTmux(step);
       else step();

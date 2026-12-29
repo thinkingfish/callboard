@@ -11,6 +11,10 @@
 // The watcher lock lets one watcher run at a time. Its holder keeps it for
 // its whole life.
 //
+// The tick lock's holder writes what it is doing to tick.progress as each
+// step starts (progress), so a holder that is slow is told from one that is
+// stuck by whether it moves, not by how long it has held the lock.
+//
 // Who holds a lock is decided by a kernel lock: SQLite's exclusive lock on
 // <lock>.db (node:sqlite, so no dependency), a POSIX record lock that the
 // kernel lets go of when its holder exits, however it exits. A process that
@@ -26,7 +30,7 @@
 // is honoured while its pid is alive. The file is written whole under a
 // temporary name and linked into place, so no one ever reads it
 // half-written.
-import { closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -37,9 +41,12 @@ export const TICK_LOCK = 'tick.lock';
 export const WATCH_LOCK = 'watch.lock';
 const WAITERS = 'tick.waiters';
 
+const PROGRESS = 'tick.progress';
+
 /**
- * A holder that has kept the tick lock this long is reported: a pass takes
- * seconds, and so does every other hold.
+ * A holder of the tick lock whose step has not changed for this long is
+ * reported as stuck; one that reports no steps, once it has held the lock
+ * this long. A step takes seconds, and so does every hold without steps.
  */
 export const STUCK_AFTER_MS = 2 * 60_000;
 
@@ -214,9 +221,43 @@ export function heldMs(h: Holder): number {
   return Math.max(0, nowMs() - h.since);
 }
 
-/** A holder of the tick lock that keeps passes from running, and since when it has. */
+/** What the tick lock's holder is doing, and since when. */
+export interface Progress {
+  at: number;
+  /** The step in words that name no task: "reading a pull request from GitHub". Any view may show it. */
+  step: string;
+  /** What it is about ("PR #12 of demo.3"), for the developer's full view only; '' for nothing more. */
+  about: string;
+}
+
+/** Records the step this process starts, if it holds the tick lock. */
+export function progress(step: string, about = ''): void {
+  if (!mine.has(TICK_LOCK)) return;
+  const path = lockPath(PROGRESS);
+  try {
+    // Moved into place whole: a reader never finds half of it, and takes that for a holder that reports nothing.
+    writeFileSync(`${path}.tmp`, JSON.stringify({ pid: process.pid, at: nowMs(), step, about }));
+    renameSync(`${path}.tmp`, path);
+  } catch {
+    /* no space, say: the holder is judged by its hold instead */
+  }
+}
+
+/** The step the holder last reported during this hold, or null when it has reported none. */
+export function progressOf(h: Holder): Progress | null {
+  try {
+    const p = JSON.parse(readFileSync(lockPath(PROGRESS), 'utf8')) as Progress & { pid: number };
+    // A step from before the lock was taken is an earlier hold's; the file's time is kept to the millisecond at best.
+    return p.pid === h.pid && p.at >= h.since - 1 ? { at: p.at, step: p.step, about: p.about } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A holder of the tick lock that keeps passes from running, since when nothing has moved, and its last step if it reported one. */
 export interface Stuck extends Holder {
   stuckSince: number;
+  step: Progress | null;
 }
 
 /** The watcher's passes: when the last ran, on Callboard's clock (null for never), and how often it runs one. */
@@ -227,7 +268,8 @@ export interface Passes {
 
 /**
  * The holder as stuck, or null when it is not. A holder of this Callboard
- * is stuck once it has held the lock much longer than a pass takes. An
+ * is stuck once its step has not changed for much longer than a step takes
+ * (or, when it reports none, once it has held the lock that long). An
  * older Callboard's watcher holds the lock for its whole life and runs its
  * passes all the while, so an older holder is stuck only once its passes
  * are overdue too: none for three of the watcher's intervals (as the
@@ -235,10 +277,14 @@ export interface Passes {
  */
 export function stuck(h: Holder, passes: Passes | null): Stuck | null {
   if (!(h.pid > 0)) return null;
-  if (h.what !== null) return nowMs() - h.since >= STUCK_AFTER_MS ? { ...h, stuckSince: h.since } : null;
+  if (h.what !== null) {
+    const step = progressOf(h);
+    const from = step?.at ?? h.since;
+    return nowMs() - from >= STUCK_AFTER_MS ? { ...h, stuckSince: from, step } : null;
+  }
   const since = passes?.last != null ? Math.max(h.since, passes.last) : h.since;
   const after = Math.max(STUCK_AFTER_MS, 3 * (passes?.everyMs ?? 0));
-  return nowMs() - since >= after ? { ...h, stuckSince: since } : null;
+  return nowMs() - since >= after ? { ...h, stuckSince: since, step: null } : null;
 }
 
 /** The tick lock's holder when it keeps passes from running, or null. */

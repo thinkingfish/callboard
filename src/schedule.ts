@@ -28,8 +28,9 @@ import { type Ctx, taskSnapshot } from './engine.ts';
 import { getTemplate, planTask, repoRoot, shapeOf, startTask, type TemplateRole } from './launch.ts';
 import { journalState } from './followup.ts';
 import { remoteOf } from './derive.ts';
-import { gh, githubSlug } from './privacy.ts';
-import { unsettledChecks } from './prwatch.ts';
+import { GithubPending, githubStep, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
+import { githubSlug } from './privacy.ts';
+import { pollAgain, unsettledChecks } from './prwatch.ts';
 import { SCHEDULE_ORIGIN, notReadyReason } from './queue.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
 import { defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
@@ -203,6 +204,7 @@ export function scheduledCtx(db: DB, taskId: string): ScheduledCtx | null {
  * One schedule's failure is logged and stops no other.
  */
 export function schedulePass(c: Ctx): void {
+  settleMerges(c);
   for (const s of schedulesOf(c.db, null, { removed: true })) {
     try {
       settle(c, s);
@@ -212,6 +214,8 @@ export function schedulePass(c: Ctx): void {
       if (!s.removed_at && !s.paused_at && ini?.lifecycle === 'active') dueStep(c, s);
     } catch (e) {
       if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
+      // GitHub has not answered yet: a later pass goes on.
+      if (e instanceof GithubPending) continue;
       logEvent(c.db, 'error', `schedule ${s.name}: ${(e as Error).message}`);
       c.out(`error in schedule ${s.name}: ${(e as Error).message}`);
     }
@@ -272,7 +276,7 @@ function queueRun(c: Ctx, s: ScheduleRow, at: number, missed: number): void {
     const repo = repoRoot(s.repo);
     getTemplate(db, s.template);
     id = nextTaskId(db, s.initiative_id);
-    const branch = freeBranch(db, repo, runBranch(s.branch_prefix, date));
+    const branch = githubStep(`branch:${s.id}:${at}`, { what: `asking origin for a branch name schedule ${s.name} can use` }, () => freeBranch(db, repo, runBranch(s.branch_prefix, date)));
     const base = s.base ?? defaultBranch(repo);
     tx(db, () => {
       run(db, `INSERT INTO tasks (id, initiative_id, repo, branch, base, title, name, origin, brief, created_at, template, idea, held_at)
@@ -285,6 +289,7 @@ function queueRun(c: Ctx, s: ScheduleRow, at: number, missed: number): void {
       logEvent(db, 'schedule', `${id} queued by schedule ${s.name} for its run due ${date}, covering ${w.since} to ${w.until}${missed ? ` (and ${missed} missed due time${missed === 1 ? '' : 's'})` : ''}`, { task: id });
     });
   } catch (e) {
+    letPending(e);
     const why = (e as Error).message.split('\n')[0]!;
     run(db, "INSERT INTO schedule_runs (schedule_id, due_at, since, until, missed, status, reason, at) VALUES (?, ?, ?, ?, ?, 'error', ?, ?)",
       s.id, w.until, w.since, w.until, missed, why, now());
@@ -362,6 +367,12 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   // The worker names the PR it records: only the run's own branch, into the task's base, is the run's work, merged or not (checked above).
   if (pr.state === 'MERGED') return { act: 'close', why: `PR #${pr.number} merged` };
   if (pr.state === 'CLOSED') return { act: 'hold', why: `PR #${pr.number} was closed without merging`, pr };
+  // Merged, though GitHub's read does not show it yet (or it waits in a merge queue): never merged twice.
+  if (r.merged_at && r.merge_head === pr.head_oid) return { act: 'wait', why: `Callboard merged PR #${pr.number}, which GitHub does not show as merged yet` };
+  // A read asked for and not made yet: a merge or a push of Callboard's ended since the last one, so what it said may no longer hold.
+  if (!pr.due_at) return { act: 'wait', why: `PR #${pr.number} is to be read again first` };
+  // Nor on what is older than a read GitHub has not answered yet.
+  if (pr.poll_started_at) return { act: 'wait', why: `GitHub has not answered the read of PR #${pr.number} begun at ${pr.poll_started_at} yet` };
   // What a failed read left is stale: nothing merges on it.
   if (pr.error) return { act: 'wait', why: `gh could not read PR #${pr.number} on the last try: ${pr.error}` };
   if (converged) {
@@ -414,8 +425,48 @@ export function mergeArgs(pr: PrRow): string[] {
 /** How long Callboard tries again, quietly, to close a run's task it may close, before it tells the developer. */
 const CLOSE_PATIENCE_MS = 10 * 60_000;
 
+/** What a merge was for: its run, and the head it was bound to. */
+interface MergeCtx {
+  run: number;
+  schedule: string;
+  policy: string;
+  number: number;
+  head: string;
+}
+
+/**
+ * Records the outcome of each merge that ended, of one task or of all. The PR
+ * is read again at once whatever it was: a merge whose answer was lost may
+ * have gone through, and is tried again only once that read says the PR is
+ * still open, on the same head.
+ */
+function settleMerges(c: Ctx, taskId: string | null = null): void {
+  settleWrites(c.db, ['merge'], taskId, (r, end, finish) => {
+    const x = JSON.parse(r.ctx_json!) as MergeCtx;
+    const task = r.task_id!;
+    finish(() => {
+      pollAgain(c.db, 'task_id = ?', task);
+      if (end.code === 0) {
+        run(c.db, 'UPDATE schedule_runs SET merge_head = ?, merge_error = NULL, merged_at = ? WHERE id = ?', x.head, now(), x.run);
+        logEvent(c.db, 'schedule-merge', `Callboard merged PR #${x.number} at ${x.head.slice(0, 10)} (schedule ${x.schedule}, ${x.policy})`, { task });
+        c.out(`schedule ${x.schedule}: merged PR #${x.number} of ${task}`);
+        return;
+      }
+      if (end.how === 'gone') {
+        logEvent(c.db, 'schedule-merge', `merging PR #${x.number} was interrupted; Callboard reads the PR again first`, { task });
+        return;
+      }
+      const why = writeError('gh pr merge', end);
+      run(c.db, 'UPDATE schedule_runs SET merge_head = ?, merge_error = ? WHERE id = ?', x.head, why, x.run);
+      logEvent(c.db, 'schedule-merge', `merging PR #${x.number} failed: ${why}`, { task });
+      c.out(`schedule ${x.schedule}: merging PR #${x.number} of ${task} failed: ${why}`);
+    });
+  });
+}
+
 function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
   if (s.pr_policy === 'review') return;
+  if (writeOf(c.db, r.task_id!)) return;
   const t = q.task(c.db, r.task_id!)!;
   // A head with no check reported on it starts the wait before Callboard merges it.
   const pr = q.pr(c.db, t.id);
@@ -426,24 +477,16 @@ function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
   // Its wait over, a head no check reported on is read again on the next pass, whatever the poll interval, and merges only on that read.
   // A read that failed since keeps the watcher's own retry time, so an outage does not read the PR on every pass.
   if (pr?.state === 'OPEN' && pr.checks === 'none' && !pr.error && pr.due_at !== null && r.bare_head === pr.head_oid && nowMs() >= bareDeadline(r) && (!pr.polled_at || Date.parse(pr.polled_at) < bareDeadline(r))) {
-    run(c.db, 'UPDATE prs SET due_at = NULL WHERE task_id = ?', t.id);
+    pollAgain(c.db, 'task_id = ?', t.id);
   }
   const st = mergeStand(c, s, r, t);
   if (st.act === 'merge') {
-    try {
-      gh(mergeArgs(st.pr));
-    } catch (e) {
-      const why = (e as Error).message;
-      run(c.db, 'UPDATE schedule_runs SET merge_head = ?, merge_error = ? WHERE id = ?', st.pr.head_oid, why, r.id);
-      logEvent(c.db, 'schedule-merge', `merging PR #${st.pr.number} failed: ${why}`, { task: t.id });
-      c.out(`schedule ${s.name}: merging PR #${st.pr.number} of ${t.id} failed: ${why}`);
-      return;
-    }
-    run(c.db, 'UPDATE schedule_runs SET merge_head = ?, merge_error = NULL, merged_at = ? WHERE id = ?', st.pr.head_oid, now(), r.id);
-    // Read again at once: the next poll sees it merged, and the task closes.
-    run(c.db, 'UPDATE prs SET due_at = NULL WHERE task_id = ?', t.id);
-    logEvent(c.db, 'schedule-merge', `Callboard merged PR #${st.pr.number} at ${st.pr.head_oid!.slice(0, 10)} (schedule ${s.name}, ${s.pr_policy})`, { task: t.id });
-    c.out(`schedule ${s.name}: merged PR #${st.pr.number} of ${t.id}`);
+    startWrite(c.db, {
+      task: t.id, step: 'merge', what: `merging PR #${st.pr.number} of ${t.id}`,
+      ctx: { run: r.id, schedule: s.name, policy: s.pr_policy, number: st.pr.number, head: st.pr.head_oid! } satisfies MergeCtx,
+      command: () => ({ file: 'gh', args: mergeArgs(st.pr) }),
+    });
+    settleMerges(c, t.id);
     return;
   }
   if (st.act !== 'close') return;

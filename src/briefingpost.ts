@@ -14,12 +14,11 @@
 // which a comment GitHub took though gh lost the answer is found and
 // recorded, never posted twice. A failed post is tried again after 5
 // minutes, 30 minutes, and 2 hours, then held until callboard pr retry.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type DB, getSetting, logEvent, now } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import { isAncestor } from './followup.ts';
+import { letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { gh } from './privacy.ts';
 import { privateInBody, prRemote, remoteHead } from './publish.ts';
 import { postedText, postMarker } from './core/advisor.ts';
@@ -91,13 +90,13 @@ function markedComment(pr: PrRow, task: TaskRow, b: BriefingRow): string | null 
   return found ? found.html_url ?? pr.url : null;
 }
 
-function posted(c: Out, b: BriefingRow, pr: PrRow, url: string, how: string): void {
+function posted(c: Out, b: BriefingRow, pr: Pick<PrRow, 'number'>, url: string, how: string): void {
   run(c.db, 'UPDATE briefings SET posted_at = ?, posted_url = ?, post_error = NULL, post_retry_at = NULL WHERE id = ?', now(), url, b.id);
   logEvent(c.db, 'briefing-posted', `briefing B${b.id} ${how} on PR #${pr.number}: ${url}`, { task: b.task_id });
   c.out(`${b.task_id}: briefing B${b.id} on PR #${pr.number}`);
 }
 
-function failed(c: Out, b: BriefingRow, pr: PrRow, error: string): void {
+function failed(c: Out, b: BriefingRow, pr: Pick<PrRow, 'number'>, error: string): void {
   const attempts = b.post_attempts + 1;
   const wait = POST_BACKOFF_MS[attempts - 1];
   const retry = wait === undefined ? null : new Date(nowMs() + wait).toISOString();
@@ -112,6 +111,7 @@ function failed(c: Out, b: BriefingRow, pr: PrRow, error: string): void {
  * commit. Run by the watcher on each pass, after the task's publish pass.
  */
 export function postBriefings(c: Out, task: TaskRow): void {
+  if (writeOf(c.db, task.id)) return;
   const pr = q.pr(c.db, task.id);
   // Open, or merged already: a PR that merges before the watcher first polls it still gets its briefing. Until that
   // first poll (the pass that opened it), its head is the commit Callboard pushed to it.
@@ -146,22 +146,38 @@ export function postBriefings(c: Out, task: TaskRow): void {
         continue;
       }
     } catch (e) {
+      letPending(e);
       failed(c, b, pr, `gh could not list the PR's comments: ${(e as Error).message}`);
       continue;
     }
-    const dir = mkdtempSync(join(tmpdir(), 'cb-briefing-'));
-    try {
-      const file = join(dir, `B${b.id}.md`);
-      writeFileSync(file, commentText(c.db, b));
-      const out = gh(['pr', 'comment', pr.url, '--body-file', file], task.repo);
-      const url = out.split('\n').map((l) => l.trim()).reverse().find((l) => /^https:\/\/\S+$/.test(l)) ?? pr.url;
-      posted(c, b, pr, url, 'posted');
-    } catch (e) {
-      failed(c, b, pr, (e as Error).message);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    startWrite(c.db, {
+      task: task.id, step: 'comment', what: `posting briefing B${b.id} on PR #${pr.number} of ${task.id}`, ctx: { briefing: b.id, url: pr.url, number: pr.number } satisfies CommentCtx,
+      files: { 'comment.md': commentText(c.db, b) },
+      command: (dir) => ({ file: 'gh', args: ['pr', 'comment', pr.url, '--body-file', join(dir, 'comment.md')], cwd: task.repo }),
+    });
+    settlePosts(c, task.id);
+    if (writeOf(c.db, task.id)) return;
   }
+}
+
+/** What a comment was for. */
+interface CommentCtx {
+  briefing: number;
+  url: string;
+  number: number;
+}
+
+/** Records the outcome of each briefing's comment that ended, of one task or of all. One whose answer was lost counts as a failed attempt: the next looks for its marker first. */
+export function settlePosts(c: Out, taskId: string | null = null): void {
+  settleWrites(c.db, ['comment'], taskId, (r, end, finish) => {
+    const x = JSON.parse(r.ctx_json!) as CommentCtx;
+    const b = one<BriefingRow>(c.db, 'SELECT * FROM briefings WHERE id = ?', x.briefing);
+    finish(() => {
+      if (!b) return;
+      if (end.code === 0) posted(c, b, x, end.out.split('\n').map((l) => l.trim()).reverse().find((l) => /^https:\/\/\S+$/.test(l)) ?? x.url, 'posted');
+      else failed(c, b, x, writeError('gh pr comment', end));
+    });
+  });
 }
 
 /** callboard pr retry: each briefing held after its last failed post is tried again on the next pass; how many. */

@@ -18,7 +18,7 @@ import { taskSnapshot, type Ctx } from './engine.ts';
 import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
 import { ago, clock, idleAfterMinutes, plural, type AttentionItem } from './view.ts';
 import { duration } from './background.ts';
-import { type Holder, type Passes, type Stuck, WATCH_LOCK, kernelFile, stuckTickHolder } from './ticklock.ts';
+import { type Holder, type Passes, type Progress, type Stuck, TICK_LOCK, WATCH_LOCK, heldMs, holderOf, kernelFile, progressOf, stuckTickHolder } from './ticklock.ts';
 
 // ---------------------------------------------------------------- thresholds
 
@@ -178,7 +178,10 @@ export function waitOf(db: DB, participantId: string): WaitRow | undefined {
  * asked for it, stay. The watcher's launch of it later carries that
  * requester on.
  */
-export function holdLaunch(db: DB, p: ParticipantRow, via: string, g: Gate, by: Requester): WaitRow {
+/** How the reason of a launch that waits for its base to be fetched begins, not for memory. */
+export const FETCH_WAIT = 'fetching origin/';
+
+export function holdLaunch(db: DB, p: ParticipantRow, via: string, g: Pick<Gate, 'reasons'>, by: Requester): WaitRow {
   const reason = g.reasons.join('; ');
   run(db, `INSERT INTO launch_waits (participant_id, since, via, reason, checked_at, requested_by, requested_agent) VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(participant_id) DO UPDATE SET reason = excluded.reason, checked_at = excluded.checked_at`,
@@ -319,12 +322,19 @@ export interface WatcherHealth {
   lastPass: string | null;
   intervalS: number;
   sessions: number;
+  /** The process that holds the watcher lock (or an older Callboard's watcher, which holds the tick lock alone), or null: no watcher runs. */
+  watcher: Holder | null;
+  /** The process that holds the tick lock now, which may be another command's, or null. */
+  holder: Holder | null;
+  /** What that process is doing, when it says. */
+  step: Progress | null;
 }
 
 /**
- * The watcher is taken to have stopped when no pass has run for three of its
+ * The watcher's passes are stale when none has ended for three of its
  * intervals (and at least 30 s, so one slow pass is not reported), while
- * Callboard sessions run. A session launched since the last pass counts from
+ * Callboard sessions run. The two locks tell why (watcherLine): the watcher
+ * lock's holder is the watcher, and the tick lock's is whoever works now. A session launched since the last pass counts from
  * its launch, so a fresh launch is not reported before a pass could run.
  */
 export function watcherHealth(db: DB, client?: string | null): WatcherHealth {
@@ -335,11 +345,13 @@ export function watcherHealth(db: DB, client?: string | null): WatcherHealth {
     `SELECT l.requested_at FROM participants p JOIN launches l ON l.id = (SELECT MAX(id) FROM launches WHERE participant_id = p.id)
      JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
      WHERE p.status IN ${LIVE_PARTS} ${client == null ? '' : 'AND i.client = ?'}`, ...(client == null ? [] : [client]));
-  if (!live.length) return { stale: false, lastPass, intervalS, sessions: 0 };
+  const holder = holderOf(TICK_LOCK);
+  const who = { watcher: holderOf(WATCH_LOCK) ?? (holder?.what === null ? holder : null), holder, step: holder && progressOf(holder) };
+  if (!live.length) return { stale: false, lastPass, intervalS, sessions: 0, ...who };
   const since = [lastPass, ...live.map((l) => l.requested_at)].filter((x): x is string => !!x).map((x) => Date.parse(x));
   const ref = Math.max(...since);
   const limitMs = Math.max(3 * intervalS, 30) * 1000;
-  return { stale: nowMs() - ref > limitMs, lastPass, intervalS, sessions: live.length };
+  return { stale: nowMs() - ref > limitMs, lastPass, intervalS, sessions: live.length, ...who };
 }
 
 /** The command that starts a watcher for this Callboard home. */
@@ -348,13 +360,43 @@ export function watchCommand(h: WatcherHealth): string {
   return `${home}callboard watch --interval ${h.intervalS}`;
 }
 
-export function watcherLine(h: WatcherHealth, v: View = { client: null }): string {
-  const whose = v.client === null ? 'Callboard session' : `session of ${workspaceLabel(v)}`;
-  return `The watcher is not running: the last pass was ${h.lastPass ? `at ${clock(h.lastPass)} (${ago(h.lastPass)})` : 'never'}, while ${h.sessions} ${h.sessions === 1 ? whose : whose.replace('session', 'sessions')} ${h.sessions === 1 ? 'runs' : 'run'}. Until a pass runs, no submission, question, or hook event is processed and nothing is delivered.`;
+/** "It is reading a pull request from GitHub (PR #12 of demo.3), for 4s." A view of one workspace is told no other's task. */
+function stepText(p: Progress | null, full: boolean): string {
+  if (!p) return '';
+  return ` It is ${p.step}${full && p.about ? ` (${p.about})` : ''}, for ${duration((nowMs() - p.at) / 1000)}.`;
 }
 
+/** Why no pass has ended for so long: no watcher runs, its pass is slow, or it waits for another command. */
+export function watcherLine(h: WatcherHealth, v: View = { client: null }): string {
+  const whose = v.client === null ? 'Callboard session' : `session of ${workspaceLabel(v)}`;
+  const last = `the last pass was ${h.lastPass ? `at ${clock(h.lastPass)} (${ago(h.lastPass)})` : 'never'}, while ${h.sessions} ${h.sessions === 1 ? whose : whose.replace('session', 'sessions')} ${h.sessions === 1 ? 'runs' : 'run'}`;
+  const until = 'Until a pass runs, no submission, question, or hook event is processed and nothing is delivered.';
+  const step = stepText(h.step, v.client === null);
+  const worked = h.holder && duration(heldMs(h.holder) / 1000);
+  if (!h.watcher) {
+    const other = h.holder ? ` ${cap(holderText(h.holder))} has worked for ${worked}.${step} No pass follows it until a watcher runs.` : '';
+    return `The watcher is not running: ${last}.${other} ${until}`;
+  }
+  const watcher = `The watcher (callboard process ${h.watcher.pid})`;
+  if (h.holder?.pid === h.watcher.pid && h.holder.what !== null) {
+    return `${watcher} is running, but its pass has taken ${worked} so far.${step} Until it ends, no submission, question, or hook event is processed and nothing is delivered.`;
+  }
+  if (h.holder && h.holder.pid !== h.watcher.pid) return `${watcher} waits for ${holderText(h.holder)}, which has worked for ${worked}.${step} ${until}`;
+  return `${watcher} is running, but has ended no pass lately: ${last}. ${until}`;
+}
+
+const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+
+/** What to do about it: start a watcher only when none runs, and never a kill, since nothing here is stuck (stuckLine). */
 export function watcherAction(h: WatcherHealth): string {
-  return `start it, for example in tmux: tmux new-session -d -s callboard-watch '${watchCommand(h)}'`;
+  if (!h.watcher) return `start it, for example in tmux: tmux new-session -d -s callboard-watch '${watchCommand(h)}'`;
+  if (h.holder && h.holder.what !== null) return 'nothing to do yet: it is still working, and passes go on by themselves';
+  return 'look at the terminal it runs in';
+}
+
+/** watcherAction as a sentence's beginning: "To start it, ..." or "Nothing to do yet: ...". */
+export function watcherAdvice(h: WatcherHealth): string {
+  return h.watcher ? cap(watcherAction(h)) : `To ${watcherAction(h)}`;
 }
 
 // ---------------------------------------------------------------- tick lock
@@ -396,23 +438,28 @@ function heldText(s: Stuck): string {
   return `for ${duration((nowMs() - s.stuckSince) / 1000)} (since ${clock(new Date(s.stuckSince).toISOString())})`;
 }
 
-/** A holder that has kept passes from running much longer than a pass takes, and what that stops. */
-export function stuckLine(s: Stuck): string {
+/** A holder that has kept passes from running with nothing moving, and what that stops. full names its step's task, for the developer's full view. */
+export function stuckLine(s: Stuck, full = false): string {
+  const step = s.step && `${s.step.step}${full && s.step.about ? ` (${s.step.about})` : ''}`;
   const why = s.what === null
     ? `The tick lock is held by ${holderText(s)}, and no pass has run ${heldText(s)}, so it may be stuck.`
-    : `The tick lock has been held ${heldText(s)} by ${holderText(s)}; a pass takes seconds, so it may be stuck.`;
-  return `${why} Until it lets go, no pass runs, nothing is delivered, and callboard say, park, close, and tick wait for it.`;
+    : step
+      ? `The tick lock has been held for ${duration(heldMs(s) / 1000)} by ${holderText(s)}, and nothing has moved ${heldText(s)}: its last step was ${step}. It may be stuck.`
+      : `The tick lock has been held ${heldText(s)} by ${holderText(s)}; a pass takes seconds, so it may be stuck.`;
+  // An older Callboard's holder is its watcher. Freeing the lock is not enough where no watcher runs.
+  const alone = s.what === null || holderOf(WATCH_LOCK) ? '' : ' No watcher runs either: start one once the lock is free.';
+  return `${why} Until it lets go, no pass runs, nothing is delivered, and callboard say, park, close, and tick wait for it.${alone}`;
 }
 
 export function stuckAction(h: Holder): string {
   return `free it, if process ${h.pid} is stuck: kill ${h.pid}`;
 }
 
-/** [lock]: the tick lock held much longer than a pass takes. It stops every workspace's work, so every view lists it. */
-function lockItem(db: DB): AttentionItem | null {
+/** [lock]: the tick lock's holder has stopped moving. It stops every workspace's work, so every view lists it. */
+function lockItem(db: DB, full: boolean): AttentionItem | null {
   const h = stuckHolder(db);
   if (!h) return null;
-  return { key: `lock:${h.pid}:${h.stuckSince}`, kind: 'lock', initiative: '-', task: '-', at: new Date(h.stuckSince).toISOString(), text: stuckLine(h), action: stuckAction(h) };
+  return { key: `lock:${h.pid}:${h.stuckSince}`, kind: 'lock', initiative: '-', task: '-', at: new Date(h.stuckSince).toISOString(), text: stuckLine(h, full), action: stuckAction(h) };
 }
 
 // ---------------------------------------------------------------- a tmux that does not answer
@@ -724,7 +771,7 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   const v = viewOf(c.db, client);
   const items: AttentionItem[] = [];
   const health = watcherHealth(c.db, v.client);
-  const lock = lockItem(c.db);
+  const lock = lockItem(c.db, v.client === null);
   // A stuck holder is why no pass runs: the watcher may be running, waiting for it.
   if (lock) items.push(lock);
   else if (health.stale) {
@@ -734,7 +781,9 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   if (tmux) items.push(tmux);
   const waits = all<WaitRow & { task_id: string; client: string }>(c.db,
     `SELECT w.*, p.task_id, i.client FROM launch_waits w JOIN participants p ON p.id = w.participant_id JOIN tasks t ON t.id = p.task_id
-     JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client);
+     JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client)
+    // One waiting for a fetch needs nothing from anyone.
+    .filter((w) => !w.reason.startsWith(FETCH_WAIT));
   const t = viewThresholds(c.db, v);
   let m: Measured | null = null;
   const lowNow = (mm: Memory) => mm.available !== null && mm.available < t.minAvailable;
@@ -857,8 +906,8 @@ export function resourcesText(c: Ctx, client?: string): string {
   const h = watcherHealth(c.db, v.client);
   const stuck = stuckHolder(c.db);
   // A stuck holder, not a stopped watcher, is why no pass runs: the watcher may be running, waiting for it.
-  if (stuck) out.push(`${pad('Tick lock')}${stuckLine(stuck)} To ${stuckAction(stuck)}`);
-  else out.push(`${pad('Watcher')}${h.stale ? `${watcherLine(h, v)} To ${watcherAction(h)}` : `last pass ${ago(h.lastPass)}`}`);
+  if (stuck) out.push(`${pad('Tick lock')}${stuckLine(stuck, v.client === null)} To ${stuckAction(stuck)}`);
+  else out.push(`${pad('Watcher')}${h.stale ? `${watcherLine(h, v)} ${watcherAdvice(h)}` : `last pass ${ago(h.lastPass)}`}`);
   return out.join('\n');
 }
 

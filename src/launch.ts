@@ -2,6 +2,7 @@
 import { deferring, markResumed, owedOnRelaunch, requeueOwed, resumeFor } from './park.ts';
 import { clearDeadPane } from './close.ts';
 import { execFileSync } from './spawn.ts';
+import { GithubPending, githubRead, letPending } from './github.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -21,7 +22,7 @@ import { checksDirFor } from './check.ts';
 import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
-import { dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
+import { FETCH_WAIT, dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
 import { agyLaneFor, bwrapStatus, harnessLaned, inLane, keyringStatus, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
@@ -186,6 +187,23 @@ const FETCH_TIMEOUT_MS = 60_000;
 /** Whether the repository has a remote named origin. */
 export const hasOrigin = (repo: string) => gitOk(repo, ['remote', 'get-url', 'origin']) !== null;
 
+/** Fetches origin's base; returns what to say when it could not ('' when it did, or there is nothing to fetch). Throws GithubPending under the tick lock when origin is slow. */
+function fetchBase(repo: string, base: string): string {
+  if (!hasOrigin(repo) || !isRefName(repo, base)) return '';
+  try {
+    githubRead({
+      // --refmap= keeps origin's configured fetch mapping out: only the ref named here is written, never a local branch it maps to.
+      file: 'git', args: ['fetch', '--quiet', '--no-tags', '--refmap=', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], cwd: repo, limitMs: FETCH_TIMEOUT_MS,
+      // Never a prompt for credentials: a start may run in the watcher, with nobody to answer it.
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    return '';
+  } catch (e) {
+    letPending(e);
+    return `; Callboard could not fetch origin (${(e as Error).message.replace(/[()]/g, '')})`;
+  }
+}
+
 /** Where a new task branch starts, and the line that says so. */
 export interface BranchStart {
   commit: string;
@@ -201,24 +219,12 @@ export interface BranchStart {
  * base is fetched first; a fetch that fails is said, and what origin was
  * last fetched at stands in. The local base branch is never moved, and no
  * checkout is touched: the fetch writes only refs/remotes/origin/<base>.
- * Null when base names no commit at all.
+ * With fetched, the caller fetched it already, and that is what fetchBase
+ * said. Null when base names no commit at all.
  */
-export function branchStart(repo: string, base: string, o: { fetch: boolean }): BranchStart | null {
+export function branchStart(repo: string, base: string, o: { fetch: boolean; fetched?: string }): BranchStart | null {
   const origin = hasOrigin(repo);
-  let fetchNote = '';
-  if (o.fetch && origin && isRefName(repo, base)) {
-    try {
-      // --refmap= keeps origin's configured fetch mapping out: only the ref named here is written, never a local branch it maps to.
-      execFileSync('git', ['fetch', '--quiet', '--no-tags', '--refmap=', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], {
-        cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: FETCH_TIMEOUT_MS,
-        // Never a prompt for credentials: a start may run in the watcher, with nobody to answer it.
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-      });
-    } catch (e) {
-      const why = ((e as { stderr?: string }).stderr || (e as Error).message).split('\n').map((l) => l.trim()).find(Boolean) ?? 'no reason given';
-      fetchNote = `; Callboard could not fetch origin (${why.replace(/[()]/g, '')})`;
-    }
-  }
+  const fetchNote = o.fetch ? o.fetched ?? fetchBase(repo, base) : '';
   const sha = (ref: string) => gitOk(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   const local = sha(`refs/heads/${base}`);
   const remote = origin ? sha(`refs/remotes/origin/${base}`) : null;
@@ -532,7 +538,7 @@ function checkWorkerWorktree(task: TaskRow, p: ParticipantRow): void {
  * Creates the participant's worktree if it is missing, and records whether
  * Callboard created it: callboard close removes only worktrees it created.
  */
-function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow): string | null {
+function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetched?: string): string | null {
   if (existsSync(p.worktree)) {
     // A worker works only in its own worktree: never in whatever else sits at its path.
     if (p.role === 'worker') checkWorkerWorktree(task, p);
@@ -542,17 +548,10 @@ function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow): string | nul
   }
   const root = repoRoot(task.repo);
   if (p.worktree.startsWith(join(root, '.callboard-worktrees'))) ensureExclude(root);
-  const hasBranch = (() => {
-    try {
-      git(task.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}`]);
-      return true;
-    } catch {
-      return false;
-    }
-  })();
+  const hasBranch = branchThere(task);
   // A new branch starts from the base as origin has it, fetched now (branchStart); given as a commit, so it tracks nothing.
   const start = () => {
-    const at = branchStart(task.repo, task.base, { fetch: true });
+    const at = branchStart(task.repo, task.base, { fetch: true, fetched });
     if (!at) throw new Error(`the base ${task.base} names no commit in ${task.repo}`);
     return at;
   };
@@ -658,6 +657,9 @@ function closedRefusal(db: DB, taskId: string): string | null {
   return t?.closed_at ? `refused: task ${taskId} is closed (${t.outcome}); reopen it first: callboard reopen ${taskId}` : null;
 }
 
+/** Whether the task's branch exists in its repository. */
+const branchThere = (task: TaskRow) => gitOk(task.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}`]) !== null;
+
 export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRow, o: LaunchOpts = {}): StartResult {
   if (p.status === 'external') return { participant: p.id, launch: null, outcome: EXTERNAL };
   const closed = closedRefusal(db, p.task_id);
@@ -703,10 +705,23 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       };
     }
   }
+  // A new branch starts from origin's base, fetched first. Under the tick lock a slow origin holds only this launch: it waits, and a later pass starts it.
+  let fetched: string | undefined;
+  if (p.role !== 'advisor' && p.role !== 'writer' && !existsSync(p.worktree) && !branchThere(task)) {
+    try {
+      fetched = fetchBase(task.repo, task.base);
+    } catch (e) {
+      if (!(e instanceof GithubPending)) throw e;
+      const before = waitOf(db, p.id);
+      const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', { reasons: [`${FETCH_WAIT}${task.base}, which has not answered yet`] }, by);
+      if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${w.reason}`, { task: p.task_id, participant: p.id });
+      return { participant: p.id, launch: null, outcome: `waiting: ${w.reason}. Callboard starts it by itself once the fetch ends` };
+    }
+  }
   const waited = waitOf(db, p.id);
   if (waited) {
     dropWait(db, p.id);
-    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : 'the thresholds are met'}`, { task: p.task_id, participant: p.id });
+    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : waited.reason.startsWith(FETCH_WAIT) ? 'the fetch ended' : 'the thresholds are met'}`, { task: p.task_id, participant: p.id });
   }
   const readers = missingReaders(db, task);
   if (readers) {
@@ -743,7 +758,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   let branchNote: string | null = null;
   try {
     if (advisor || writer) mkdirSync(p.worktree, { recursive: true });
-    else branchNote = prepareWorktree(db, task, p);
+    else branchNote = prepareWorktree(db, task, p, fetched);
   } catch (e) {
     return { participant: p.id, launch: null, outcome: `blocked: worktree ${p.worktree}: ${(e as Error).message.split('\n')[0]}` };
   }

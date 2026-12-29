@@ -27,6 +27,11 @@
 //                       (<role> is author, reviewer, a solo task's worker,
 //                       a workspace's advisor, its memory-maker, or its writer)
 //   <role>.fail         if present, print its text and exit 1 (launch rejected)
+//   <role>.startup-error  with --harness agy: if present, its text is shown as
+//                       agy shows an error it failed to start its first turn
+//                       with, above an empty input box, and that is all: no
+//                       hook, no transcript, no turn. Its startup-error
+//                       marker says the screen is drawn
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
 //   <role>.hooks-held   while present, hook events wait, in order, and are
@@ -51,7 +56,8 @@
 // .agents/hooks.json with agy's camelCase payloads (the prompt's receipt is
 // PreInvocation, invocationNum 0, as agy has no prompt hook), works in the
 // first of its workspaces as sorted, as agy does, draws agy's screens, and
-// sends no SessionEnd. Its agy-args marker says what it was given and where
+// sends no SessionEnd. Its transcript has agy's lines for a prompt and for the
+// reply that ends a turn. Its agy-args marker says what it was given and where
 // it runs.
 // /exit or /quit, as callboard close types it, emits SessionEnd and exits 0,
 // as Claude Code does; like a real slash command it is not a prompt, so it
@@ -644,12 +650,18 @@ function promptKind(prompt: string, typed: boolean): string {
   return /^\[callboard (?:launch L\d+|handoff H\d+)\]/.exec(prompt)?.[0] ?? (typed ? 'typed' : 'pasted');
 }
 
+let steps = 0;
+/** Appends a line to the transcript, unless <role>.drop names it; agy numbers its lines. */
+function record(line: Record<string, unknown>): void {
+  if (!drop.has('transcript')) appendFileSync(transcript, `${JSON.stringify(agy ? { step_index: steps++, ...line } : line)}\n`);
+}
+
 /** A prompt submitted; reads is the text the agent works from (the briefing a first prompt names). */
 async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise<void> {
   if (/^\/(exit|quit)$/.test(prompt.trim())) return onExit(prompt.trim());
   busy = true;
   mark('prompt', promptKind(prompt, typed));
-  if (!drop.has('transcript')) appendFileSync(transcript, JSON.stringify({ type: 'user', prompt }) + '\n');
+  record(agy ? { source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: (now).\n</ADDITIONAL_METADATA>` } : { type: 'user', prompt });
   log.push(`${agy ? '\x1b[1m\x1b[38;5;32m>' : '❯'} ${prompt.split('\n')[0]}${prompt.includes('\n') ? ` [+${prompt.split('\n').length - 1} lines]` : ''}${agy ? '\x1b[0m' : ''}`);
   agentName ||= /(?:review-exchange|Callboard) name is ([\w.-]+)\./.exec(reads)?.[1] ?? '';
   branch ||= /Branch: (\S+) \(base/.exec(reads)?.[1] ?? '';
@@ -678,6 +690,8 @@ async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise
   await new Promise((r) => setTimeout(r, 200));
   await holdingInput(async () => {
     busy = false;
+    // The reply that ends agy's turn: the one with no tool call.
+    if (agy) record({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' });
     await hook('Stop');
     draw(idleBox(true));
     mark('turn-end', rule ? rule.match : 'no rule');
@@ -753,14 +767,20 @@ setInterval(() => {
   process.exit(0);
 }, 1000).unref();
 
-writeFileSync(transcript, '');
+const startupError = agy && existsSync(roleFile('startup-error')) ? readFileSync(roleFile('startup-error'), 'utf8').trim() : null;
+if (startupError === null && !drop.has('transcript')) writeFileSync(transcript, '');
 if (agy) {
   const trusted = ((JSON.parse(a.values.settings ?? '{}') as { trustedWorkspaces?: string[] }).trustedWorkspaces ?? []).join(',');
   const hooked = workspaces.filter((w) => existsSync(join(w, '.agents', 'hooks.json'))).join(',');
   mark('agy-args', `${a.values['dangerously-skip-permissions'] ? 'skip-permissions' : 'checks-on'} add-dir=${(a.values['add-dir'] ?? []).join(',')} trusted=${trusted} `
     + `lane=${process.env['CALLBOARD_LANE'] ?? ''} bus=${process.env['DBUS_SESSION_BUS_ADDRESS'] ?? ''} cwd=${process.cwd()} hooks=${hooked}`);
 }
-void hook('SessionStart').then(() => {
+if (startupError !== null) {
+  log.push(`> ${initial.split('\n')[0]}`, `⚠ ${startupError}`);
+  draw(idleBox());
+  mark('startup-error', startupError);
+  process.stdin.on('data', (s: string) => { if (s.includes('\x03')) process.exit(0); });
+} else void hook('SessionStart').then(() => {
   draw(idleBox());
   mark('started', launch);
   if (briefingPath) mark('briefing-file', briefingPath);

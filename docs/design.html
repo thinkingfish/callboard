@@ -430,9 +430,9 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <ul>
       <li>A handoff waiting for that participant stays pending, neither cancelled nor resent, and says why.</li>
       <li><code>callboard attention</code> shows a <code>[typed]</code> item with the <code>tmux attach</code> command and the release command, and <code>callboard status</code> shows the hold on the participant's line. In shadow mode nothing is held back, so only status shows it.</li>
-      <li><code>callboard release &lt;participant&gt;</code> clears it. A prompt the session reported before the release never holds. A relaunched session starts without a hold.</li>
+      <li><code>callboard release &lt;participant&gt;</code> clears it. A prompt the session reported before the release never holds, nor does one the session's log shows it had by then, though Codex reports it only when the turn ends. A relaunched session starts without a hold.</li>
     </ul>
-    <p>Wait until the Codex turn ends before releasing the session. That is when Codex reports the prompt and the session becomes idle. Each pass reads hook events before it delivers, so the hold is in place before that pass could paste.</p>
+    <p>It is safest to release a Codex session once its turn ends. That is when Codex reports the prompt and the session becomes idle; a message still waiting for Codex to take it when you release can hold the session again. Each pass reads hook events before it delivers, so the hold is in place before that pass could paste.</p>
     <h3>Converged and finished tasks, and pushes</h3>
     <p>With delivery on, an exchange can converge without you, and a solo task can finish. <code>callboard attention</code> lists that as news, after everything that needs a decision. Read and acknowledge the result. For a pair task with work to publish, the author proposes a title and body for the new PR. The approval question reaches you in Attention. After the PR merges, <code>[merged]</code> asks you to close the task. For a solo task, check the worker’s report and close the task when you have verified the chore.</p>
     <ul>

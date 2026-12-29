@@ -288,7 +288,8 @@ nothing in practice.
   only `new-session` reached the server. It is adopted, never confirms, and
   attention lists it as `unconfirmed` after the launch timeout.
 - A tmux that answers each call in, say, 5 s never times out. The pass is slow,
-  and `[lock]` reports it after 2 minutes, as now.
+  and `[lock]` reports it after 2 minutes, as now (changed by #181; see "Merge
+  with Main").
 - One 10 s stall raises `[tmux]`, and it clears by itself.
 - This does not prove what hung the watcher on 2026-12-03. It bounds that
   cause and names it if it returns.
@@ -329,9 +330,30 @@ passed: 1,311 unit and CLI tests and 169 end-to-end tests. The review converged
 on that commit in round 8 with no findings. The end-to-end test of a stopped
 server ran out its 60 s limit on `cc047c7`, the code before the change.
 
-That check does not cover the merge with main. Main had moved to `1ab9727` when
-the PR opened, and `git merge-tree` reports conflicts with it in nine files. The
-resolution is a later revision, with its own check and review.
+That check does not cover the merge with main (`6fc295d`), which had conflicts in
+nine files. The merge is a revision of its own, with its own check and review;
+see "Merge with Main".
+
+## Merge with Main
+
+The conflicts were changes side by side, and both were kept. Four places in
+main's new code broke the rule of this entry, though Git merged them cleanly:
+
+- **An advisor launch that did not start** (#177) was recorded as failed before
+  its session was killed, so a kill tmux did not answer gave the briefing to
+  another session while the first might still write it. The kill now comes first.
+  If it times out and lands later, the next pass finds the session gone, and the
+  briefing fails, for the developer to see, with no second try.
+- **The close asked for with "close it"** (#176) waited on a session that had
+  its one `/exit` and worked again. It now leaves such a session running, as a
+  merged close does.
+- **Its `[close-waits]` item** named such a session as what the close waits on.
+- **The same item** let a timeout through. Attention then left the item out, and
+  said nothing of it.
+
+The new steps that close answered tasks run only while tmux answers. Since #181
+the tick lock's holder reports its steps, so a pass that a slow tmux drags out
+shows as a slow watcher, and as `[lock]` only once one step takes 2 minutes.
 
 ## Deferred or Reopen Items
 

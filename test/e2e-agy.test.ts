@@ -6,11 +6,11 @@
 // The parts that start no session are in test/cli-agy.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
+import { readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { bwrapStatus, keyringStatus } from '../src/lanes.ts';
-import { MEMORY_MAKER, agentDid, agentEvents, basicInitiative, fakeAgy, rows, seededConverged, setup, type Env } from './helpers.ts';
+import { MEMORY_MAKER, advance, agentDid, agentEvents, basicInitiative, fakeAgy, rows, seededConverged, setup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
 const kr = keyringStatus();
@@ -148,4 +148,90 @@ test('with a session bus address whose socket is gone, an advisor on agy never s
   await e.tickUntil('the advisor refused', () => events(e, 'launch-blocked').length > 0);
   assert.match(events(e, 'launch-blocked')[0]!, /^advisor: agy runs only in a lane of its own, with its permission checks off, but the D-Bus session bus that DBUS_SESSION_BUS_ADDRESS names is not there \(no socket at .*\/stale-bus\), and agy reads its login from your keyring over it; run Callboard's watcher from your desktop session, or set DBUS_SESSION_BUS_ADDRESS for it\. Fix that, or run the advisor on another harness: callboard pref set --workspace acme advisor\.harness codex$/);
   assert.deepEqual(advisorLaunches(e), [], 'nothing was started');
+});
+
+/** A converged task to brief, in a workspace whose advisor runs on agy, with files (name to text) in agy's profile first. */
+async function agyBriefs(t: Parameters<typeof setup>[0], files: Record<string, string>): Promise<{ e: Env; prof: string; task: string }> {
+  const e = setup(t);
+  const prof = profile(e);
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(prof, name), text);
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('pref', 'set', 'lanes.scratch', join(e.dir, 'scratch'));
+  await fakeAgy(t, e, prof);
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'agy');
+  seededConverged(e, { task });
+  return { e, prof, task };
+}
+
+/** Every hook agy has: a session that drops them all is one whose hooks agy never runs (1.6.4, when its first message went out before its experiments came). */
+const NO_HOOKS = 'SessionStart,UserPromptSubmit,PostToolUse,Stop';
+const NO_MODEL = 'failed to construct executor: plan model not specified; you must specify a valid model';
+
+test('an advisor on agy whose hooks never run is confirmed from its transcript, its slot frees once its turn ends, and it answers your next question', { skip: cannot }, async (t) => {
+  const { e, prof, task } = await agyBriefs(t, { 'advisor.drop': NO_HOOKS });
+  await e.tickUntil('the briefing written', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written'").length > 0);
+  assert.equal(rows(e, "SELECT 1 FROM hook_events WHERE participant_id = 'advisor-acme.advisor'").length, 0, 'no hook ran');
+  advance(e, 61_000);
+  await e.tickUntil('the late launch confirmed', () => advisorLaunches(e)[0]!.status === 'confirmed');
+  assert.match(events(e, 'launch-unconfirmed')[0]!, /no startup confirmation/);
+  assert.match(events(e, 'launch-confirmed')[0]!, /found transcript .*\/antigravity-cli\/brain\/.* carrying \[callboard launch L\d+\] \(startup acknowledgment was missing\)/);
+  await e.tickUntil('its slot free', () => rows(e, "SELECT 1 FROM briefings WHERE done_at IS NOT NULL").length > 0);
+  assert.match(e.cb('advisor', 'status', '--workspace', 'acme'), /L\d+ confirmed, idle .*serving the briefing on demo\.1; attach/);
+
+  // It still takes a prompt, whose receipt and turn's end are read from the transcript too.
+  e.cb('advisor', 'consult', `briefing:${task}`, 'Why three tries and not five?');
+  await e.tickUntil('the answer to C1', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 1 AND status = 'answered'").length > 0);
+  await e.tickUntil('its turn over again', () => rows(e, "SELECT 1 FROM participants WHERE id = 'advisor-acme.advisor' AND state = 'idle'").length > 0);
+  const [h] = rows<{ id: number; received_at: string | null }>(e, "SELECT id, received_at FROM handoffs WHERE kind = 'advisor-consult'");
+  assert.ok(h!.received_at, 'its receipt is recorded');
+  assert.equal(agentDid(prof, 'prompt', { role: 'advisor', detail: `[callboard handoff H${h!.id}]` }), 1);
+  assert.equal(advisorLaunches(e).length, 1, 'the same session answered');
+});
+
+test("an advisor on agy that fails at startup is ended and its briefing starts again in a fresh session", { skip: cannot }, async (t) => {
+  const { e, prof } = await agyBriefs(t, { 'advisor.startup-error': NO_MODEL });
+  await e.tickUntil('the startup error shown', () => agentDid(prof, 'startup-error', { role: 'advisor' }) === 1);
+  rmSync(join(prof, 'advisor.startup-error'));
+  await e.tickUntil('the briefing written by a fresh session', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written'").length > 0);
+  assert.equal(advisorLaunches(e).length, 2);
+  assert.match(events(e, 'launch-failed')[0]!, /it did not start: failed to construct executor: plan model not specified/);
+  assert.equal(e.sessions().filter((s) => /advisor-acme-advisor/.test(s)).length, 1, 'the failed session is ended');
+});
+
+test('when the fresh session fails at startup too, status and attention say so at once with what to run, the slot is free, and advisor restart tries again', { skip: cannot }, async (t) => {
+  const { e, prof, task } = await agyBriefs(t, { 'advisor.startup-error': NO_MODEL });
+  await e.tickUntil('both sessions failed', () => advisorLaunches(e).filter((l) => l.status === 'failed').length === 2);
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(advisorLaunches(e).length, 2, 'it is not started over and over');
+  const why = /the advisor's session did not start, twice in a row \(the last, L\d+: failed to construct executor: plan model not specified; you must specify a valid model\)/;
+  const retry = /To try again: callboard advisor restart --workspace acme/;
+  const status = e.cb('advisor', 'status', '--workspace', 'acme');
+  assert.match(status, why);
+  assert.match(status, retry);
+  assert.match(status, /pool: 0 serving/);
+  assert.doesNotMatch(status, /is writing/);
+  const item = e.cb('attention');
+  assert.match(item, /\[advisor-waiting\]/);
+  assert.match(item, why);
+  assert.match(item, retry);
+  assert.match(item, new RegExp(`To go on without it: callboard briefing skip ${task.replace('.', '\\.')}`));
+
+  rmSync(join(prof, 'advisor.startup-error'));
+  e.cb('advisor', 'restart', '--workspace', 'acme');
+  await e.tickUntil('the briefing written after the restart', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written'").length > 0);
+});
+
+test('an advisor launch that gives no sign it runs is given up after ten minutes, and its briefing starts again in a fresh session', { skip: cannot }, async (t) => {
+  // Neither a hook, nor a transcript, nor an error it shows; and it submits nothing.
+  const { e, prof } = await agyBriefs(t, { 'advisor.drop': `${NO_HOOKS},transcript`, 'advisor.script.json': '[]' });
+  await e.tickUntil('its turn over', () => agentDid(prof, 'turn-end', { role: 'advisor' }) === 1);
+  advance(e, 61_000);
+  e.cb('tick');
+  assert.equal(advisorLaunches(e)[0]!.status, 'unconfirmed');
+  rmSync(join(prof, 'advisor.drop'));
+  profile(e);
+  advance(e, 10 * 60_000);
+  await e.tickUntil('the briefing written by a fresh session', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written'").length > 0);
+  assert.match(events(e, 'launch-failed')[0]!, /it did not start: no sign that it runs 1\dm after it was launched/);
+  assert.equal(advisorLaunches(e).length, 2);
 });

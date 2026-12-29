@@ -137,3 +137,34 @@ test('the start\'s fetch writes origin\'s ref only, whatever fetch mapping origi
   assert.equal(e.git('rev-parse', 'main'), localMain, 'the local main keeps its own commit');
   assert.equal(e.git('rev-parse', 'origin/main'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: other, encoding: 'utf8' }).trim(), 'origin/main was fetched');
 });
+
+test('a launch a pass starts waits for a slow fetch without holding the pass, and starts from the base as fetched', async (t) => {
+  const e = setup(t);
+  failingTmux(e);
+  const origin = join(e.dir, 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', e.repo, origin], { stdio: 'ignore' });
+  e.git('remote', 'add', 'origin', origin);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('plan', task, '--template', 'fakepair', '--role', 'author');
+  // The launch waits for memory, so a pass starts it. origin's main moves on meanwhile.
+  e.memory({ available: 1 });
+  e.cb('start', task);
+  const tip = execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit-tree', '-p', 'main', '-m', 'merged', 'main^{tree}'], { cwd: origin, encoding: 'utf8' }).trim();
+  execFileSync('git', ['update-ref', 'refs/heads/main', tip], { cwd: origin });
+  e.memory({ available: 8 });
+  // A git whose fetch waits until the test lets it go.
+  const gate = join(e.dir, 'fetch-open');
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const bin = join(e.dir, 'git-bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\n[ "$1" = fetch ] && while [ ! -e '${gate}' ]; do sleep 0.05; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '50';
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.deepEqual(rows<{ reason: string }>(e, 'SELECT reason FROM launch_waits').map((r) => r.reason), ['fetching origin/main, which has not answered yet']);
+  assert.doesNotMatch(e.cb('attention'), /waiting: memory/);
+  writeFileSync(gate, '');
+  await e.tickUntil('the launch', () => rows(e, 'SELECT 1 FROM launches').length);
+  assert.equal(e.git('rev-parse', 'feat/demo'), tip);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'launch-unwaited'").length, 1);
+});

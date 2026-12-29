@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, basicInitiative, rows, setup, sleep, waitFor, type Env } from './helpers.ts';
+import { alive } from './runner-helpers.ts';
 
 /** A notify command that appends kind, last argument, and CALLBOARD_NOTIFY_TEXT to a log. */
 function notifier(e: Env): { cmd: string; lines: () => { kind: string; arg: string; text: string }[] } {
@@ -114,7 +115,27 @@ test('a [ready] that waits for nothing is not pushed while a delegate holds it, 
   assert.equal(n.lines().length, 1, 'pushed once');
 });
 
-test('the notify timeout also stops processes the command left running after its shell exited', (t) => {
+test('a notify runner that cannot start leaves a notify-failed event', async (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'notify-command', notifier(e).cmd);
+  e.cb('ask', '--task', task, 'First question?');
+  // Node ends before it reaches the runner's code; only the runner's, as the tick is a process too under CALLBOARD_TEST_SPAWN=1.
+  const preload = join(e.dir, 'no-runner.cjs');
+  writeFileSync(preload, "if (process.argv[2] === 'notify-run') process.exit(1);\n");
+  const r = e.cbRaw({ NODE_OPTIONS: `${e.env['NODE_OPTIONS'] ?? ''} --require=${preload}`.trim() }, 'tick');
+  assert.equal(r.status, 0, r.out);
+  await waitFor('the failure event', () => {
+    e.cb('tick');
+    return rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed'").length > 0;
+  }, { env: e });
+  const found = rows<{ task_id: string; detail: string }>(e, "SELECT task_id, detail FROM events WHERE kind = 'notify-failed'");
+  assert.equal(found.length, 1);
+  assert.equal(found[0]!.task_id, task);
+  assert.match(found[0]!.detail, /^decision:Q1: the background notify runner could not start or was stopped \(exit status 1\), so whether the push arrived is not known \(at \S+\)$/);
+});
+
+test('the notify timeout also stops processes the command left running after its shell exited', async (t) => {
   const e = setup(t);
   e.cb('config', 'show');
   const pidFile = join(e.dir, 'bg.pid');
@@ -123,21 +144,14 @@ test('the notify timeout also stops processes the command left running after its
     const r = e.cbRaw({ CALLBOARD_NOTIFY_COMMAND: command, CALLBOARD_NOTIFY_TEXT: '[converged] x', CALLBOARD_NOTIFY_KIND: 'converged', CALLBOARD_NOTIFY_KEY: 'converged:x:1', CALLBOARD_NOTIFY_TIMEOUT: timeout }, 'notify-run');
     return { ...r, ms: Date.now() - t0 };
   };
-  const alive = (pid: number) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
 
   // The shell exits at once; its background child outlives it and is killed at the timeout.
-  const r = runner(`sleep 30 & echo $! > '${pidFile}'; :`, '0.5');
+  const r = runner(`sleep 1000 & echo $! > '${pidFile}'; :`, '0.5');
   assert.equal(r.status, 0);
   assert.ok(r.ms >= 500, `runner waited for the leftover child (${r.ms}ms)`);
   const pid = Number(readFileSync(pidFile, 'utf8'));
-  assert.ok(!alive(pid), `background child ${pid} was killed`);
+  // Signalled before the runner exited, it may take a moment more to end. Left alone, it would outlast the wait. Should an assertion here fail, setup's cleanup ends it with the home's other processes.
+  await waitFor(`background child ${pid} killed`, () => !alive(pid), { env: e });
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'notify-failed' AND detail LIKE 'converged:x:1: notify-command timed out after 0.5s%'").length, 1);
 
   // A background child that finishes within the timeout is waited for and is not a failure.

@@ -101,7 +101,7 @@ export interface Paths {
 }
 
 const ENV_KEYS = ['CALLBOARD_HOME', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PRESSURE', 'CALLBOARD_MOUNTS', 'PATH', 'SIM_GH_DIR',
-  'CALLBOARD_TEST_CLOCK', 'CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE', ...IDENTITY] as const;
+  'CALLBOARD_TEST_CLOCK', 'CALLBOARD_GITHUB_WAIT_MS', 'GIT_ALLOW_PROTOCOL', 'CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE', ...IDENTITY] as const;
 
 /**
  * The scripted gh: it answers only what Callboard asks, from files the
@@ -111,6 +111,7 @@ const ENV_KEYS = ['CALLBOARD_HOME', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PR
  *   gh pr view <url>/pull/<n> --json ...    pr-<n>.json, its head (@ORIGIN@) read from origin/feat/demo
  *   gh pr create ...                        opens PR #<next> (1 unless told) from pr-template.json,
  *                                           and says so in created, which the simulator's GitHub adopts
+ *   gh pr list ...                          [], as before Callboard's first PR
  *   gh pr edit ...                          succeeds; the simulator keeps no body
  *   gh api repos/.../git/ref/heads/<b>      the head of <b> in the bare origin Callboard pushes to
  */
@@ -130,6 +131,7 @@ case "$1 $2" in
     echo "$n" > "$d/created"
     echo "https://github.com/acme/demo/pull/$n" ;;
   "pr edit") echo "$3" ;;
+  "pr list") echo '[]' ;;
   "api repos/"*)
     b=$(printf '%s' "$2" | sed -n 's|^repos/[^/]*/[^/]*/git/ref/heads/||p')
     git -C "$d/../origin.git" rev-parse --verify --quiet "refs/heads/$b" || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
@@ -181,6 +183,10 @@ export function enterWorld(p: Paths, clock: SimClock): () => void {
   const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
   for (const k of ['CALLBOARD_TEST_CLOCK', 'CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', ...IDENTITY]) delete process.env[k];
   process.env['CALLBOARD_HOME'] = p.home;
+  // Real time decides nothing in a run: a pass waits for the scripted gh however long it takes.
+  process.env['CALLBOARD_GITHUB_WAIT_MS'] = String(60 * 60_000);
+  // origin's URL is GitHub's: a fetch or ls-remote of it fails at once, and never waits on the real network. Pushes go to a file.
+  process.env['GIT_ALLOW_PROTOCOL'] = 'file';
   process.env['TMPDIR'] = p.tmp;
   process.env['CALLBOARD_MEMINFO'] = join(p.dir, 'proc-meminfo');
   process.env['CALLBOARD_PRESSURE'] = join(p.dir, 'proc-pressure');

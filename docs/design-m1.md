@@ -311,7 +311,14 @@ the prompt text. While the hold stands:
 
 `callboard release <participant>` clears the hold, and the next pass may
 deliver, subject to the other checks. A prompt the session reported before
-the release never holds, even if no pass had read its hook event yet.
+the release never holds, even if no pass had read its hook event yet. Nor
+does one typed before the developer's release and reported after it, where
+the harness's log says when: Claude Code's queue records when it was typed,
+Codex's rollout when the session took it. A message Codex takes after the
+release holds, though it was typed before. One exception: when the release
+also ends a delegate's announcement whose prompt Callboard had not seen, the
+first prompt within 30 seconds is taken for the announced one and does not
+hold (`claimOf`).
 A hold belongs to the session that was typed into, so a relaunch of the role
 starts without one, and Codex events from another thread (such as its title
 generation) never hold.
@@ -2358,7 +2365,10 @@ example `converged`, `finished`, `no-go`, or `decision`) in `CALLBOARD_NOTIFY_KI
   covered too. At `notify-timeout` seconds (default 30) it kills the whole
   group. The pass does not wait for the runner. A
   command that fails or times out is logged as a `notify-failed` event on
-  the item's task, and each push as a `notify` event.
+  the item's task, and each push as a `notify` event. A failure the runner
+  cannot write to the database (locked past the wait, say) goes to the
+  spool, and the next pass logs it. So does a runner that could not start
+  or was stopped, with its exit status.
 - **One line.** The summary is the item's kind, task, and text on one
   line, at most 240 characters. A `[decision]` summary names the question
   and who asked it but leaves out the question's words, so no question
@@ -2400,7 +2410,14 @@ this order:
    answer `close it` alone and the task closes with no PR (its close reason
    says so); any other answer ("close it after the artifacts are delivered"
    too) goes to the author as the task sent back, with what the developer
-   expected. The decision stands for one converged review round
+   expected. `close it` never goes to the author. When the task cannot close
+   yet, the watcher closes it on the first pass that finds nothing in the
+   way: no open question, and every live session ready for `/exit`. Meanwhile
+   `[close-waits]` says what the close waits on, except while sessions are
+   only finishing a turn, for up to `park-timeout`. If the author submits
+   again first, the answer closes nothing, and `[close-waits]` says so until
+   that review converges. The same holds while the branch has commits beyond
+   its base that nobody submitted. A reopen ends the answer too. The decision stands for one converged review round
    (`questions.round`): a newer submission, a later convergence (a revision
    sent back and reviewed again at the same commit gets a fresh decision),
    commits on the branch, or a PR withdraws it, and an answer to it is
@@ -2599,6 +2616,46 @@ logged once (`pr-watch-failed`), listed as `[pr-watch]`, and retried at
 twice the interval each time, up to 30 minutes. A merged PR is no longer
 polled; a closed one is polled every 10 minutes.
 
+A pass gives GitHub 3 seconds in all (`src/github.ts`). Each call it makes
+is a child of its own; one that has not answered by then goes on by itself,
+and a later pass takes its answer in. So slow replies delay the PR's news,
+never a delivery. A poll stored passes after it began keeps the time it
+began (`polled_at`), and one that Callboard's own push, edit, or merge
+overtook is dropped and read again. A scheduled run's PR is not merged while
+a newer read of it is unanswered.
+
+A push, a PR, or an edit is recorded by what it was for whenever its answer
+comes, and a task has one at a time. When the answer is lost (the process
+was killed, or `gh` failed after GitHub had the request), Callboard looks
+at GitHub before it records anything:
+
+- An open PR is Callboard's when it is newer than any found before the
+  create, on the converged commit, by the same `gh` account, with the
+  approved title and body. Then it is recorded, whatever its state. With any
+  other new PR, or none, `[publish]` asks, and only `callboard pr retry`
+  leads to another create.
+- An edit that is not on the PR is never sent again by itself. `callboard pr
+  retry` reads the PR and writes in one step, and only over the text found
+  before the first attempt. Text someone else wrote since stays, and
+  `[pr-body-edited]` offers both.
+- A push is made again (it is never forced); a briefing's comment is looked
+  for by its marker; after any merge, answered or not, nothing merges until
+  the PR has been read again.
+
+A call counts as ended only once every process it started has gone, so a
+`gh` that outlives its wrapper is never taken for a lost one. Callboard
+signals only a process it can show to be the call's own, by a variable in
+its environment. On a system without `/proc` it cannot, so it signals
+nothing: a write past its limit whose process group number is still in use
+holds the task's publishing, and `[publish]` asks the developer to look and
+say so with `callboard pr retry`. So does one past its limit whose session
+number belongs to a process with no environment to read: during an `exec`
+that lasts a moment, but a process started with none (`env -i`) stays so. A
+process shown to be the write's own holds it whatever the developer says.
+When a PR was
+recorded for the task (`callboard pr`) while Callboard's own open was under
+way, the recorded one stays, and `[publish]` names the one opened.
+
 - **Merged.** The author is told "PR #N merged as <sha>; your work is
   done: stop here" (`pr-merged:<n>`), and `[merged]` asks the developer
   to `callboard close <task>`. Callboard does not close by itself. Every
@@ -2662,7 +2719,8 @@ and exits 1 on a hit; briefings mention it when a list is set. It opens
 the database read-only and changes nothing, so it runs where the
 session may not write to Callboard's home, as in a Codex sandbox: through
 the WAL while a writer has the database open, and immutable when no
-`-wal` or `-shm` file exists.
+`-wal` or `-shm` file exists and it may not create them. A lock another
+process holds is waited for, and the command fails if it outlasts the wait.
 
 ## Closing a task
 
@@ -2814,8 +2872,15 @@ A closed task stops ticking. It gets no predictions or handoffs; its
 pending handoffs are cancelled; and a `submit`, `ask`, `derive`, or
 `done` for it is rejected as a signal.
 
+A task whose review converged, or whose worker reported, is refused by
+`ack` and `close` while a question of its sessions is open. The refusal
+names the question and the `callboard answer` command, which only the
+developer can run. A `[merged]` item stays the developer's until then, and
+goes back to the delegate who covers it once the question is answered.
+
 `callboard reopen <task>` makes the task active again and plans
-its ended participants again. `callboard start` then launches fresh
+its ended participants again. It also ends a park that was under way, or
+done, when the task closed. `callboard start` then launches fresh
 sessions and recreates a removed worktree. `start` and `retry` refuse a
 closed task.
 
@@ -4127,8 +4192,11 @@ before it gives up with the command to stop the other process. Each pass records
 intervals (and at least 30 s), counted from the last pass or from the
 latest launch if that is later, while Callboard sessions run, `status`
 opens with a warning, attention lists `[watcher]` first, and the console's
-status bar shows it, each with the command that starts a watcher for this
-home.
+status bar shows it. The two locks say why: `watch.lock` names the watcher,
+and `tick.lock` whoever works now. With no watcher, the text gives the
+command that starts one for this home. With one whose pass is long, or
+that waits for another command, it says so, and what that process is doing,
+and suggests neither a second watcher nor a kill.
 
 **The tick lock is held per pass (2026-12-03).** The watcher used to take
 the tick lock once and keep it for its whole life, so every command that
@@ -4211,8 +4279,11 @@ tick lock, pid alone and no sidecar, for its whole life. A new `watch`
 waits 30 s for such a holder, as for any watcher (an older command's hold
 lets go in seconds), then refuses with the command to stop it.
 
-When the tick lock has been held for two minutes (a pass takes seconds)
-by a holder of this Callboard, or by an older Callboard's when its
+The holder writes each step it starts to `tick.progress` ("reading a pull
+request from GitHub", with the PR and task for the developer's full view
+only). When nothing has moved for two minutes (its step has not changed, or
+it reports none and has held the lock that long)
+in a holder of this Callboard, or by an older Callboard's when its
 passes are overdue too: none for two minutes and for three of the
 watcher's recorded intervals, as the watcher's health counts them (its
 watcher's hold is its whole life, and its passes run all the while, every
@@ -4224,7 +4295,8 @@ event; attention lists `[lock]` in place of `[watcher]`, first under
 "Something looks wrong", since the watcher may be running and waiting
 for it; `status` opens with it;
 `resources` shows it in place of its `Watcher` line; and the console's
-status bar shows it. Each says how to free it: `kill <pid>`.
+status bar shows it. Each says how to free it, `kill <pid>`, and when no
+watcher runs either.
 
 A tmux that does not answer cannot hold a pass, or the lock, for longer
 than a call's limit. Every tmux command Callboard reads runs with a 10 s
@@ -4284,14 +4356,40 @@ puts the run's files in a new `cb-run-*` directory under
 directory, or any tmux session or server of a home the run made, is
 left, and finally removes the run's directory.
 
-On SIGINT or SIGTERM the runner forwards the signal to the active test
-process group and ignores repeats. It waits up to 15 seconds for the
-group leader. Only if the leader exits in time does the runner allow
+**Ending one test file.** On Linux the runner samples `/proc` to track
+each file and its descendants. A child seen under the file can keep its
+output open after the file process exits. The watch still counts that
+child while it remains in the run's process group. A detached process
+that loses its parent and leaves the group can escape the watch.
+
+Each file gets the greater of ten times its last recorded passing
+duration and the configured minimum (20 minutes by default). A file
+with no recorded time gets the minimum. The runner excludes time spent
+waiting at the CPU gate and counts at most two sampling intervals
+for any gap between observations. The budget therefore sets no wall-clock deadline
+(`callboard@00d4a334ac:test/file-budget.ts:24`, `test/file-budget.ts:42`,
+`test/file-budget.ts:128`, `test/cpugate.ts:216`, `test/run.ts:240`,
+`test/file-budget.test.ts:37`).
+
+At the limit the runner sends SIGTERM to the processes it tracks for
+that file, escalating to SIGKILL if needed. Other files run on. The
+affected tier fails even if the file exits cleanly
+(`callboard@00d4a334ac:test/run.ts:188`, `test/run.ts:213`,
+`test/run.ts:589`, `test/runner-budget.test.ts:25`).
+
+**Stopping the whole run.** On SIGINT or SIGTERM the runner forwards
+the signal to the active test process group and ignores repeats.
+It waits up to 15 seconds for the group leader. Only if the leader
+exits in time does the runner allow
 the remaining members up to 5 more seconds. If the leader times out or
 the group persists, the runner sends SIGKILL to the group and waits up
 to 5 more seconds. It warns if processes still run and proceeds with
 cleanup. Linux excludes zombies from the group check. The combined wait
 budget is about 25 seconds. It sets no deadline for the runner to exit.
+
+If shutdown starts while the runner is ending a file, it waits for
+that cleanup too, even if the group leader has already exited
+(`callboard@00d4a334ac:test/run.ts:473`, `test/runner-budget.test.ts:45`).
 
 The runner sweeps its directory, releases any admission and removes its
 listing. Killing the runner outright releases its queue lock but skips

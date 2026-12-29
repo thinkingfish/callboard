@@ -5,6 +5,7 @@
 import { execFile } from 'node:child_process';
 import { execFileSync } from './spawn.ts';
 import { type DB, logEvent, now, tx } from './db.ts';
+import { githubRead, letPending } from './github.ts';
 import { all, one, q, run } from './store.ts';
 import { isTaskHeld, names, waited } from './queue.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
@@ -100,8 +101,9 @@ export function branchUse(repo: string, name: string): BranchUse {
   let remoteChecked = true;
   if (hasOrigin(repo)) {
     try {
-      remote = remote || git(repo, ['ls-remote', '--heads', 'origin', `refs/heads/${name}`]).length > 0;
-    } catch {
+      remote = remote || githubRead({ file: 'git', args: ['ls-remote', '--heads', 'origin', `refs/heads/${name}`], cwd: repo, env: gitEnv(), limitMs: 15_000 }).trim().length > 0;
+    } catch (e) {
+      letPending(e);
       remoteChecked = false;
     }
   }

@@ -10,8 +10,10 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { execFileSync } from '../src/spawn.ts';
+import { once } from 'node:events';
 import { join } from 'node:path';
-import { ROOT, advance, basicInitiative, consoleRequest, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { ROOT, advance, basicInitiative, clockNow, consoleRequest, setup, tickLockHolder, waitFor, type Env } from './helpers.ts';
 
 const procs: ChildProcess[] = [];
 after(() => procs.forEach((p) => p.kill()));
@@ -82,8 +84,8 @@ interface Health {
   requests: { inFlight: { route: string }[]; slow: unknown[] };
   stalls: unknown[];
   actions: Entry[];
-  watcher: { pid: number | null; lastPass: string | null };
-  tickLock: { pid: number; what: string | null; text: string } | null;
+  watcher: { pid: number | null; lastPass: string | null; stale: boolean; why: string | null };
+  tickLock: { pid: number; what: string | null; text: string; stuck: boolean } | null;
   waiting: number;
 }
 
@@ -304,4 +306,30 @@ test('a command stopped once it has run 5 min on Callboard\'s clock is timed out
   assert.equal(stopped.state, 'cancelled');
   assert.match(stopped.output!, /^stopped while it ran\./);
   assert.equal((await health(c)).actions.find((x) => x.id === 'act-k')!.stopping, 'cancel');
+});
+
+test('the health view gives a stuck holder of the tick lock its own warning, and never also says to wait for it', async (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('plan', 'demo.1', '--template', 'fakepair');
+  e.cb('tick');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'), { timeout: 5000 });
+  db.prepare("INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (1, 'demo.1.author', 'confirmed', 'gone', ?)").run(new Date(clockNow(e)).toISOString());
+  db.prepare("UPDATE participants SET status = 'running' WHERE id = 'demo.1.author'").run();
+  db.close();
+  for (const [lock, what, ...step] of [['watch.lock', 'callboard watch'], ['tick.lock', 'callboard tick', 'reading a pull request from GitHub', 'PR #12 of demo.3']] as const) {
+    const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'lock-holder.ts'), 'hold', lock, what, ...step], { env: e.env, stdio: ['ignore', 'pipe', 'inherit'] });
+    e.stopFirst(() => p.kill('SIGKILL'));
+    await once(p.stdout!, 'data');
+  }
+  const c = await startConsole(e);
+  advance(e, 70_000);
+  const slow = await health(c);
+  assert.equal(slow.tickLock!.stuck, false);
+  assert.match(slow.watcher.why!, /waits for callboard process \d+ \(callboard tick\).*Nothing to do yet/);
+  advance(e, 110_000);
+  const stuck = await health(c);
+  assert.equal(stuck.tickLock!.stuck, true);
+  assert.equal(stuck.watcher.stale, true);
+  assert.equal(stuck.watcher.why, null);
 });

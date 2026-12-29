@@ -18,8 +18,9 @@ import { q, run } from '../src/store.ts';
 import { ingestSpool, type Ctx } from '../src/engine.ts';
 import { parkLine, parkPass, parkTask, parkedItem } from '../src/park.ts';
 import { writeSpool } from '../src/spool.ts';
-import { closeMerged, closeTask, finishLeftCloses, leftoverSessions, reopenTask } from '../src/close.ts';
+import { closeAnswered, closeMerged, closeTask, finishLeftCloses, leftoverSessions, reopenTask } from '../src/close.ts';
 import { TmuxAdapter, TmuxTimeout, stripSgr } from '../src/adapters/tmux.ts';
+import { attention } from '../src/view.ts';
 import { frozenClock, tempDir } from './helpers.ts';
 
 const AT = '2026-12-01T10:00:00.000Z';
@@ -307,8 +308,8 @@ function stalled(f: Fake, o: Partial<Stall> = {}): Stall {
   return s;
 }
 
-/** The pair's review converged and was acknowledged, and its PR merged: the watcher closes it once its sessions are ready. */
-function merged(f: Fake): void {
+/** The pair's review converged at round 1, on a commit its base has too. */
+function converged(f: Fake): string {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: f.repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('branch', 'feat/x', 'main');
   const head = git('rev-parse', 'feat/x');
@@ -318,49 +319,63 @@ function merged(f: Fake): void {
   writeFileSync(join(store, 'threads', 'feat-x', `001-claude-reviewer-${head.slice(0, 7)}.md`),
     `---\nround:       1\nagent:       claude-reviewer\nrole:        reviewer\nverdict:     converged\nbranch:      feat/x\nbase:        main\ncommit:      ${head}\nmerge_base:  ${head}\nwritten:     2026-12-01T10:00:00+0000\n---\n\nNothing.\n`);
   run(f.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('demo.1', 'x', ?, '[]', 0, ?)", head, AT);
+  return head;
+}
+
+/** The pair converged and was acknowledged, and its PR merged: the watcher closes it once its sessions are ready. */
+function merged(f: Fake): void {
+  const head = converged(f);
   run(f.db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES ('demo.1', 1, ?, ?, 'ack')", head, AT);
   run(f.db, "INSERT INTO prs (task_id, number, url, repo, state, recorded_at) VALUES ('demo.1', 7, 'https://example.invalid/7', 'acme/demo', 'MERGED', ?)", AT);
+}
+
+/** The pair converged with no commits, and the developer answered "close it": the watcher closes it once its sessions are ready. */
+function answered(f: Fake): void {
+  const head = converged(f);
+  run(f.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at, kind, commit_sha, round, answer, answered_via, answered_at) VALUES (1, 'demo.1', 'demo.1.author', 'No commits: close it?', 'answered', ?, 'no-pr', ?, 1, 'close it', 'callboard', ?)", AT, head, AT);
 }
 
 const exits = (f: Fake) => f.typed.filter((x) => x === 'r1 /exit').length;
 const closedAt = (f: Fake) => q.task(f.db, 'demo.1')!.closed_at;
 
-for (const [what, exit, after] of [
-  ['tmux did not answer for, its box empty since', 'unsure', ''],
-  ['tmux did not answer for, left unsubmitted in the box', 'unsure', '/exit'],
-  ['was taken and changed nothing', 'ok', ''],
-] as const) {
-  test(`a merged close types one /exit into a session whose /exit ${what}, and closes once the other session is ready`, (t) => {
-    const f = pair(t, { closed: false, author: 'live' });
-    merged(f);
-    const s = stalled(f, { exit });
-    // The reviewer turns busy after the readiness check, so the first close types the author's /exit and then waits.
-    const settled = f.adapter['settledIdle'] as (ref: string) => object;
-    f.adapter['deliver'] = ((was) => (ref: string, text: string) => {
-      if (ref === 'r1') s.reviewer = 'busy';
-      return was(ref, text);
-    })(f.adapter['deliver'] as (ref: string, text: string) => object);
-    assert.ok(settled);
-    closeMerged(f.ctx);
-    assert.equal(exits(f), 1, f.out.join('\n'));
-    assert.equal(closedAt(f), null, 'the reviewer is not ready');
-    s.screen = box(after);
-    s.reviewer = 'idle';
-    closeMerged(f.ctx);
-    assert.equal(exits(f), 1, 'no second /exit');
-    assert.ok(closedAt(f), f.out.join('\n'));
-    assert.equal(q.participant(f.db, 'demo.1.reviewer')!.status, 'ended');
-    assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
-    assert.ok(existsSync(f.authorWorktree));
-    assert.deepEqual(f.killed.filter((x) => x === 'r1'), []);
-    assert.deepEqual(leftoverSessions(f.ctx).map((l) => l.p.id), ['demo.1.author']);
-    finishLeftCloses(f.ctx);
-    assert.equal(exits(f), 1);
-    // The /exit takes effect late: the close finishes.
-    s.dead = true;
-    finishLeftCloses(f.ctx);
-    assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'ended');
-  });
+for (const [close, make, closeIt] of [['a merged close', merged, closeMerged], ['the close you asked for with "close it"', answered, closeAnswered]] as const) {
+  for (const [what, exit, after] of [
+    ['tmux did not answer for, its box empty since', 'unsure', ''],
+    ['tmux did not answer for, left unsubmitted in the box', 'unsure', '/exit'],
+    ['was taken and changed nothing', 'ok', ''],
+  ] as const) {
+    test(`${close} types one /exit into a session whose /exit ${what}, and closes once the other session is ready`, (t) => {
+      const f = pair(t, { closed: false, author: 'live' });
+      make(f);
+      const s = stalled(f, { exit });
+      // The reviewer turns busy after the readiness check, so the first close types the author's /exit and then waits.
+      const settled = f.adapter['settledIdle'] as (ref: string) => object;
+      f.adapter['deliver'] = ((was) => (ref: string, text: string) => {
+        if (ref === 'r1') s.reviewer = 'busy';
+        return was(ref, text);
+      })(f.adapter['deliver'] as (ref: string, text: string) => object);
+      assert.ok(settled);
+      closeIt(f.ctx);
+      assert.equal(exits(f), 1, f.out.join('\n'));
+      assert.equal(closedAt(f), null, 'the reviewer is not ready');
+      s.screen = box(after);
+      s.reviewer = 'idle';
+      closeIt(f.ctx);
+      assert.equal(exits(f), 1, 'no second /exit');
+      assert.ok(closedAt(f), f.out.join('\n'));
+      assert.equal(q.participant(f.db, 'demo.1.reviewer')!.status, 'ended');
+      assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'running');
+      assert.ok(existsSync(f.authorWorktree));
+      assert.deepEqual(f.killed.filter((x) => x === 'r1'), []);
+      assert.deepEqual(leftoverSessions(f.ctx).map((l) => l.p.id), ['demo.1.author']);
+      finishLeftCloses(f.ctx);
+      assert.equal(exits(f), 1);
+      // The /exit takes effect late: the close finishes.
+      s.dead = true;
+      finishLeftCloses(f.ctx);
+      assert.equal(q.participant(f.db, 'demo.1.author')!.status, 'ended');
+    });
+  }
 }
 
 /** The developer typed into the author's session: a hold on it. */
@@ -378,6 +393,35 @@ test("the developer's typing into a session that had its /exit still holds a mer
   closeMerged(f.ctx);
   assert.equal(closedAt(f), null);
   assert.deepEqual(f.typed, []);
+});
+
+for (const [close, make, closeIt] of [['a merged close', merged, closeMerged], ['the close you asked for with "close it"', answered, closeAnswered]] as const) {
+  test(`${close} does not wait on a session that had its /exit and works again`, (t) => {
+    const f = pair(t, { closed: false, author: 'live' });
+    make(f);
+    stalled(f);
+    run(f.db, "INSERT INTO events (at, kind, task_id, participant_id, detail) VALUES (?, 'exit-typed', 'demo.1', 'demo.1.author', 'L1 author: /exit typed into r1')", AT);
+    run(f.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h3', ?, 1, 'demo.1.author', 'claude', 'UserPromptSubmit', 's1', '{}')", AT);
+    closeIt(f.ctx);
+    assert.ok(closedAt(f), f.out.join('\n'));
+    assert.deepEqual(f.typed, ['r2 /exit']);
+    assert.deepEqual([f.killed, leftoverSessions(f.ctx).map((l) => l.p.id)], [['r2'], ['demo.1.author']]);
+  });
+}
+
+test('a "close it" that waits names the session it waits on, not one that had its /exit, and is listed though tmux does not answer', (t) => {
+  const f = pair(t, { closed: false, author: 'live' });
+  answered(f);
+  stalled(f, { screen: box('/exit'), reviewer: 'busy' });
+  run(f.db, "INSERT INTO events (at, kind, task_id, participant_id, detail) VALUES (?, 'exit-typed', 'demo.1', 'demo.1.author', 'L1 author: /exit typed into r1')", AT);
+  const item = () => attention(f.ctx).find((i) => i.kind === 'close-waits')?.text ?? '';
+  assert.match(item(), /waits on claude-reviewer[^;]* to be ready for \/exit/);
+  assert.doesNotMatch(item(), /claude-author/);
+  // tmux stops answering between the look at the sessions and the one at their screens.
+  f.adapter['inspect'] = () => {
+    throw new TmuxTimeout('tmux did not answer within 10s');
+  };
+  assert.match(item(), /demo\.1 is still open: it waits on the watcher's next pass/);
 });
 
 const park = (f: Fake) => parkPass(f.ctx, q.task(f.db, 'demo.1')!);

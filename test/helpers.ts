@@ -312,6 +312,8 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
   // Callboard's clock, which the test advances instead of waiting (see
   // advance). Callboard reads it only for a home inside a run's cb-run-*
   // root, so outside npm test the variable is not set at all.
+  // A pass waits for the fake gh as long as it takes: on a busy machine it can take seconds. A test of a slow GitHub sets it lower.
+  env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
   delete env['CALLBOARD_TEST_CLOCK'];
   let clock: string | null = null;
   if (resolve(dir).split('/').some((part) => part.startsWith('cb-run-'))) {
@@ -1028,6 +1030,17 @@ export function typeInto(e: Env, ref: string, text: string): void {
 }
 
 export interface FakeGh {
+  /** Changes fields of a PR as gh gives them; removes one, as if it never was. */
+  set: (n: number, fields: Record<string, unknown>) => void;
+  remove: (n: number) => void;
+  /** Makes gh pr create or edit fail with msg after GitHub took the write; null: not. */
+  failAfter: (what: 'create' | 'edit', msg: string | null) => void;
+  /** Kills the next such call, its wrapper with it: once GitHub took the write, or (edit-before) before. */
+  lose: (point: 'create' | 'edit' | 'merge' | 'edit-before') => void;
+  /** Makes every gh call take ms before it answers; null: at once. */
+  slow: (ms: number | null) => void;
+  /** Holds every gh call that starts with these words ('': every call) until hold(null), so a test sees it under way however late the pass that made it runs again. */
+  hold: (call: string | null) => void;
   /** What gh pr view answers for PR #n from now on. */
   pr: (n: number, state: PrState) => void;
   /** Make every gh call fail with this message, or work again with null. */
@@ -1215,6 +1228,10 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     remote,
     githubAt: (path) => toggle('github', path),
     createNumber: (n) => writeFileSync(join(dir, 'create-number'), String(n)),
+    failAfter: (what, msg) => toggle(`fail-${what}-after`, msg),
+    lose: (point) => toggle('lose', point),
+    slow: (ms) => toggle('slow', ms === null ? null : String(ms)),
+    hold: (call) => toggle('hold', call),
     failCreate: (msg) => toggle('fail-create', msg),
     failMerge: (msg) => toggle('fail-merge', msg),
     failComment: (msg, o = {}) => {
@@ -1235,6 +1252,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
       toggle('protection.json', o.linear === 'protection' ? JSON.stringify({ required_linear_history: { enabled: true } }) : null);
       toggle('linear-branch', o.branch ?? null);
     },
+    set: (n, fields) => writeFileSync(prFile(n), JSON.stringify({ ...read(n), ...fields })),
+    remove: (n) => rmSync(prFile(n), { force: true }),
     editBody(n, body) {
       writeFileSync(prFile(n), JSON.stringify({ ...read(n), body }));
     },

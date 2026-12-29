@@ -9,10 +9,10 @@
 // The time is the test clock, advanced to each due time.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
-import { advance, basicInitiative, clockNow, fakeGh, rows, seededPair, setup, type Env } from './helpers.ts';
+import { advance, basicInitiative, clockNow, fakeGh, processesOf, rows, seededPair, setup, waitFor, type Env } from './helpers.ts';
 import { dueAfter, dueDate, parseCadence } from '../src/core/schedule.ts';
 
 const DAY = 24 * 3600_000;
@@ -479,3 +479,81 @@ test('a head with no checks merges only on a read from after the wait: a check r
   assert.ok(!task(e, id2).closed_at, 'not closed on a merge of someone else\'s branch');
   assert.match(e.cb('attention'), new RegExp(`Callboard does not merge ${id2.replace('.', '\\.')}'s work by itself \\(schedule auto, auto-merge\\): PR #42 is from feat/someone-else on acme/demo, not the run's branch`));
 });
+
+test('a scheduled merge whose answer was lost is read from the PR first: merged, so it is not merged again, and the task closes', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const brief = workspace(e);
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('schedule', 'add', 'auto', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'auto')[0]!.task_id!;
+  gh.pr(11, { head: e.git('rev-parse', 'main'), checks: 'passing', headRef: task(e, id).branch });
+  e.cb('pr', '--task', id, '--url', 'https://github.com/acme/demo/pull/11', '--as', 'fake-worker');
+  const report = join(e.dir, 'report.md');
+  writeFileSync(report, 'Ran the routine; PR open.\n');
+  e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
+  gh.lose('merge');
+  for (let i = 0; i < 4; i++) e.cb('tick');
+  assert.equal(gh.calls().filter((c) => c.startsWith('pr merge')).length, 1);
+  assert.ok(task(e, id).closed_at, 'the poll found it merged');
+  assert.doesNotMatch(e.cb('attention'), /schedule-merge/);
+});
+
+test('a due run whose branch name origin is slow to answer for is queued by the pass that has the answer, once', async (t) => {
+  const e = setup(t);
+  fakeGh(e);
+  const brief = workspace(e);
+  e.cb('schedule', 'add', 'slow', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo');
+  toNextDue(e);
+  // A git whose ls-remote waits until the test lets it go.
+  const gate = join(e.dir, 'ls-remote-open');
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const bin = join(e.dir, 'git-bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\n[ "$1" = ls-remote ] && while [ ! -e '${gate}' ] && [ -d '${bin}' ]; do sleep 0.05; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
+  e.cb('tick');
+  assert.equal(runsOf(e, 'slow').length, 0, 'neither queued nor recorded as an error');
+  writeFileSync(gate, '');
+  await e.tickUntil('the run', () => runsOf(e, 'slow').length);
+  e.cb('tick');
+  assert.deepEqual(runsOf(e, 'slow').map((r) => r.status), ['queued']);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'error'").length, 0);
+});
+
+for (const [how, lost] of [['its answer comes in a later pass', false], ['its process is gone with no answer', true]] as const) {
+  test(`a scheduled merge that ends between passes is not sent again before the PR is read afresh (${how})`, async (t) => {
+    const e = setup(t);
+    const gh = fakeGh(e);
+    const brief = workspace(e);
+    // No poll comes due by itself: only the read the merge asks for.
+    e.cb('config', 'set', 'pr-poll', '600');
+    e.cb('schedule', 'add', 'auto', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--pr', 'auto-merge');
+    toNextDue(e);
+    e.cb('tick');
+    const id = runsOf(e, 'auto')[0]!.task_id!;
+    gh.pr(11, { head: e.git('rev-parse', 'main'), checks: 'passing', headRef: task(e, id).branch });
+    e.cb('pr', '--task', id, '--url', 'https://github.com/acme/demo/pull/11', '--as', 'fake-worker');
+    e.cb('tick');
+    const report = join(e.dir, 'report.md');
+    writeFileSync(report, 'Ran the routine; PR open.\n');
+    e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
+    if (lost) gh.lose('merge');
+    e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
+    // Held, so that it cannot end in the pass that starts it.
+    gh.hold('pr merge');
+    e.cb('tick');
+    gh.hold(null);
+    await waitFor('GitHub to merge it', () => gh.view(11)['state'] === 'MERGED', { env: e });
+    const call = rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE step = 'merge'")[0]!.id;
+    if (!lost) await waitFor('its answer on file', () => existsSync(join(e.home, 'github', String(call), 'status')), { env: e });
+    else await waitFor('its processes to end', () => !processesOf(e.home).some((p) => p.cmd.includes('pr merge')), { env: e });
+    e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
+    for (let i = 0; i < 4; i++) e.cb('tick');
+    assert.equal(gh.calls().filter((c) => c.startsWith('pr merge')).length, 1);
+    assert.ok(task(e, id).closed_at, 'the read found it merged');
+  });
+}

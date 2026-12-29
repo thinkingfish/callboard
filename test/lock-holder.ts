@@ -6,8 +6,8 @@
 // Usage: node test/lock-holder.ts kernel
 //   takes the kernel lock alone, as a holder does before writing its pid,
 //   says "ready", and keeps it until it is killed.
-// Usage: node test/lock-holder.ts hold <lock> <what>
-//   takes the lock for what, as any command does, says "ready", and keeps
+// Usage: node test/lock-holder.ts hold <lock> <what> [<step> <about>]
+//   takes the lock for what, as any command does, reports the step if one is given, says "ready", and keeps
 //   it until it is killed.
 // Usage: node test/lock-holder.ts db <path>
 //   holds Callboard's database at path as a connection does while it
@@ -17,19 +17,20 @@
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { TICK_LOCK, acquire } from '../src/ticklock.ts';
+import { TICK_LOCK, acquire, progress } from '../src/ticklock.ts';
 import { callboardHome } from '../src/paths.ts';
 
 /** Keeps the process, and the connection its lock lives in, until it is killed: a connection nothing refers to is closed when it is collected, and its lock goes with it. */
 const keep = (db: DatabaseSync) => setInterval(() => db.isOpen, 60_000);
 
-const [mode, marker, violations] = process.argv.slice(2) as [string, string, string];
+const [mode, marker, violations, step, about] = process.argv.slice(2) as [string, string, string, string?, string?];
 if (mode === 'crash') {
   while ('heldBy' in acquire(TICK_LOCK, 'a crasher'));
   if (existsSync(marker)) appendFileSync(violations, `${process.pid} (a crasher) found a contender's marker\n`);
   process.kill(process.pid, 'SIGKILL');
 } else if (mode === 'hold') {
   if ('heldBy' in acquire(marker, violations)) process.exit(3);
+  if (step) progress(step, about);
   process.stdout.write('ready\n');
   setInterval(() => {}, 60_000);
 } else if (mode === 'db') {

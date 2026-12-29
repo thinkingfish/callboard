@@ -2509,9 +2509,9 @@ function healthPanes() {
     body: () => [
       row('watcher', w.pid ? `running: callboard process ${w.pid}` : 'not running', w.pid ? '' : 'bad'),
       row('last pass', w.lastPass ? `${clockText(Date.parse(w.lastPass))}, ${msText(now - Date.parse(w.lastPass))} ago; a pass every ${w.intervalS}s` : 'never', w.stale ? 'bad' : 'dim'),
-      w.stale ? h('div', { class: 'bad' }, `No pass for more than three of its intervals while ${plural(w.sessions, 'session')} ${w.sessions === 1 ? 'runs' : 'run'}: nothing is delivered until one runs. Start the watcher: callboard watch --interval ${w.intervalS}`) : '',
+      w.why ? h('div', { class: w.pid ? 'hold' : 'bad' }, w.why) : '',
       row('tick lock', lock ? `held by ${lock.text} for ${msText(now - lock.since)}` : 'free', lock && lock.stuck ? 'bad' : lock ? 'hold' : 'dim'),
-      lock && lock.stuck ? h('div', { class: 'bad' }, `A pass takes seconds, so it may be stuck: no pass runs and commands that change sessions wait until it lets go. If process ${lock.pid} is stuck: kill ${lock.pid}`) : '',
+      lock && lock.stuck ? h('div', { class: 'bad' }, `Nothing has moved for minutes, so it may be stuck: no pass runs and commands that change sessions wait until it lets go. If process ${lock.pid} is stuck: kill ${lock.pid}`) : '',
       row('waiting', d.waiting ? `${plural(d.waiting, 'command')} ${d.waiting === 1 ? 'waits' : 'wait'} for the tick lock` : 'no command waits for it', d.waiting ? 'hold' : 'dim'),
     ],
   };

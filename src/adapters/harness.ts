@@ -386,6 +386,78 @@ export function confirmStartup(
   return { sessionId: found[0]!.id, how: `harness wrote rollout ${found[0]!.rollout}` };
 }
 
+/** Where agy keeps a conversation's transcript under its profile, one JSON line per step. */
+export function agyTranscript(profile: string, conversation: string): string {
+  return join(resolve(profile), 'antigravity-cli', 'brain', conversation, '.system_generated', 'logs', 'transcript_full.jsonl');
+}
+
+/**
+ * The agy conversation whose first prompt carries a launch's nonce, or null.
+ * Its first line is that prompt. Only transcripts written since the time
+ * given (ms) count, the latest first: another Callboard home may have used
+ * the launch's number before, under the same profile.
+ */
+export function findAgyTranscript(profile: string, launchId: number, since: number): { conversation: string; path: string } | null {
+  const brain = join(resolve(profile), 'antigravity-cli', 'brain');
+  if (!existsSync(brain)) return null;
+  const nonce = launchNonce(launchId);
+  const found: { conversation: string; path: string; at: number }[] = [];
+  for (const conversation of readdirSync(brain)) {
+    const path = agyTranscript(profile, conversation);
+    try {
+      const at = statSync(path).mtimeMs;
+      if (at < since || !inside(path, resolve(profile))) continue;
+      const first = agyTurns(readFileSync(path, 'utf8').split('\n', 1)[0]!)[0];
+      if (first?.nonces.includes(nonce)) found.push({ conversation, path, at });
+    } catch {
+      continue; // no transcript there, or it went
+    }
+  }
+  const last = found.sort((a, b) => b.at - a.at)[0];
+  return last ? { conversation: last.conversation, path: last.path } : null;
+}
+
+/** A prompt a session took, or the end of its turn, as agy's transcript has it. */
+export interface AgyTurn extends Judgement {
+  step: number;
+  event: 'UserPromptSubmit' | 'Stop';
+}
+
+/**
+ * The prompts and turn ends in an agy transcript (1.6.4), under the names
+ * agy's hooks give them: a USER_INPUT step is a prompt, which agy wraps in
+ * <USER_REQUEST>; a SYSTEM_MESSAGE step (a background command ended) starts
+ * a turn of agy's own; and a model's reply that calls no tool ends the turn.
+ * A last line still being written is left for the next read.
+ */
+export function agyTurns(text: string): AgyTurn[] {
+  const out: AgyTurn[] = [];
+  for (const line of text.split('\n')) {
+    let x: { step_index?: unknown; type?: unknown; status?: unknown; content?: unknown; tool_calls?: unknown[] } | null;
+    try {
+      x = JSON.parse(line) as typeof x;
+    } catch {
+      continue;
+    }
+    if (!x || typeof x.step_index !== 'number') continue;
+    const none = { nonces: [], typed: false, internal: false };
+    if (x.type === 'USER_INPUT') {
+      const content = String(x.content ?? '');
+      out.push({ step: x.step_index, event: 'UserPromptSubmit', ...judgePrompts([/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(content)?.[1] ?? content]) });
+    } else if (x.type === 'SYSTEM_MESSAGE') {
+      out.push({ step: x.step_index, event: 'UserPromptSubmit', ...none, internal: true });
+    } else if (x.type === 'PLANNER_RESPONSE' && x.status === 'DONE' && !x.tool_calls?.length) {
+      out.push({ step: x.step_index, event: 'Stop', ...none });
+    }
+  }
+  return out;
+}
+
+/** The error on agy's screen that says it could not start its first turn (seen with 1.5.25 when it had fetched no models), or null. agy stays open, with an empty input box. */
+export function agyStartupError(screen: string): string | null {
+  return /^\s*⚠\ufe0f?\s+(failed to construct executor: .*\S)\s*$/m.exec(screen)?.[1] ?? null;
+}
+
 /**
  * What a Codex rollout says it is, from its first line, session_meta:
  * a subagent's when its source names one (Codex 0.172: {"subagent":

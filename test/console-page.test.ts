@@ -3803,7 +3803,7 @@ test('the console health view: the server and whether this page came from it, th
       { ...actEvent('a1', 'done', [{ kind: 'queue', since: now - 200_000, until: now - 197_000, detail: 'callboard ack demo.1', behind: 'a0' }]), receivedAt: now - 200_000, startedAt: now - 197_000, finishedAt: now - 196_500, exit: 0, output: 'Q7 answered; Callboard delivers it' },
       { ...actEvent('a0', 'refused'), command: 'callboard bogus', target: '', startedAt: null, finishedAt: now - 300_000, output: 'the console does not run "bogus"' },
     ],
-    watcher: { pid: null, lastPass: new Date(now - 600_000).toISOString(), intervalS: 3, stale: true, sessions: 2 },
+    watcher: { pid: null, lastPass: new Date(now - 600_000).toISOString(), intervalS: 3, stale: true, sessions: 2, why: "The watcher is not running: the last pass was at 10:00. To start it: callboard watch --interval 3" },
     tickLock: { pid: 42, what: "a watcher's pass", since: now - 300_000, stuck: true, text: "callboard process 42 (a watcher's pass)" },
     waiting: 1,
   };
@@ -3831,7 +3831,7 @@ test('the console health view: the server and whether this page came from it, th
   assert.match(requests!, /GET \/api\/diff took 2\.4s \(200\)/);
   assert.match(watcher!, /watchernot running/);
   assert.match(watcher!, /last pass\d\d:\d\d:\d\d, 10m 00s ago; a pass every 3s/);
-  assert.match(watcher!, /Start the watcher: callboard watch --interval 3/);
+  assert.match(watcher!, /The watcher is not running: the last pass was at 10:00\. To start it: callboard watch --interval 3/);
   assert.match(watcher!, /tick lockheld by callboard process 42 \(a watcher's pass\) for 5m 00s/);
   assert.match(watcher!, /If process 42 is stuck: kill 42/);
   assert.match(watcher!, /1 command waits for the tick lock/);

@@ -371,8 +371,8 @@ test('a holder is stuck once it has held the tick lock for the pass threshold', 
   clock.now = T0 + STUCK_AFTER_MS - 1;
   assert.equal(stuckTickHolder(null), null);
   clock.now = T0 + STUCK_AFTER_MS;
-  assert.deepEqual(stuckTickHolder(null), { pid: w.pid, since: T0, what: 'callboard say', stuckSince: T0 });
-  assert.deepEqual(stuckTickHolder({ last: clock.now - 1000, everyMs: 300_000 }), { pid: w.pid, since: T0, what: 'callboard say', stuckSince: T0 }, 'neither a pass that ran before it took the lock nor a long interval excuses it');
+  assert.deepEqual(stuckTickHolder(null), { pid: w.pid, since: T0, what: 'callboard say', stuckSince: T0, step: null });
+  assert.deepEqual(stuckTickHolder({ last: clock.now - 1000, everyMs: 300_000 }), { pid: w.pid, since: T0, what: 'callboard say', stuckSince: T0, step: null }, 'neither a pass that ran before it took the lock nor a long interval excuses it');
   // One that died: whatever process has its pid now is not stuck holding the lock.
   w.kill('SIGKILL');
   await once(w, 'exit');
@@ -392,8 +392,8 @@ test("an older Callboard's watcher holds the tick lock for its life: it is stuck
   const every3s = (ago: number) => ({ last: clock.now - ago, everyMs: 3000 });
   assert.equal(stuckTickHolder(every3s(3000)), null, 'it passed 3s ago');
   assert.equal(stuckTickHolder(every3s(STUCK_AFTER_MS - 1)), null);
-  assert.deepEqual(stuckTickHolder(every3s(STUCK_AFTER_MS)), { pid: w.pid, since: T0 - 60 * 60_000, what: null, stuckSince: clock.now - STUCK_AFTER_MS });
-  assert.deepEqual(stuckTickHolder({ last: null, everyMs: 3000 }), { pid: w.pid, since: T0 - 60 * 60_000, what: null, stuckSince: T0 - 60 * 60_000 }, 'no pass has ever run');
+  assert.deepEqual(stuckTickHolder(every3s(STUCK_AFTER_MS)), { pid: w.pid, since: T0 - 60 * 60_000, what: null, stuckSince: clock.now - STUCK_AFTER_MS, step: null });
+  assert.deepEqual(stuckTickHolder({ last: null, everyMs: 3000 }), { pid: w.pid, since: T0 - 60 * 60_000, what: null, stuckSince: T0 - 60 * 60_000, step: null }, 'no pass has ever run');
   // A watcher started with --interval 300 sleeps five minutes between passes: overdue only after three of them.
   const every5m = (ago: number) => ({ last: clock.now - ago, everyMs: 300_000 });
   assert.equal(stuckTickHolder(every5m(3 * 60_000)), null, 'its next pass is two minutes away');

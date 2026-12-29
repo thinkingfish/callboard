@@ -62,7 +62,12 @@ text. Change it here, not in a harness-specific copy.
   end-to-end files four at once (`CALLBOARD_TEST_CONCURRENCY`), and within
   those limits starts each file only while the CPU has room for it, fewer
   at once, down to one, while the machine is busy (`test/cpugate.ts`;
-  `CALLBOARD_TEST_CPU_GATE=off` leaves the gate out). It says how
+  `CALLBOARD_TEST_CPU_GATE=off` leaves the gate out). It ends a test file
+  that runs past its budget, with every process the file still runs, names
+  both, goes on, and fails (`test/file-budget.ts`): ten times what the file
+  took when it last passed, and at least 20 minutes
+  (`CALLBOARD_TEST_FILE_BUDGET_MS` sets that least: raise it to stop in a
+  debugger). It says how
   long each tier took, and how many files the gate held back, if any,
   and for how long, puts its
   files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
@@ -153,6 +158,8 @@ text. Change it here, not in a harness-specific copy.
   order given, longest first by the times `test/file-times.ts` keeps;
   `test/cpugate.ts` its CPU gate, which `test/cpugate-preload.ts`
   makes each test file's process wait for;
+  `test/file-budget.ts` how long a test file may run, and which have run
+  longer;
   `test/tmux-server.ts` names, kills, and checks
   each test environment's tmux server, and says which tags a test home may
   take and which sessions a run may kill.
@@ -183,7 +190,9 @@ text. Change it here, not in a harness-specific copy.
   too, and the estimates.
 - `src/ticklock.ts` holds the tick lock, which the watcher takes only
   while a pass runs, so `say`, `park`, `close`, and `tick` take it between
-  passes, and the watcher lock, which keeps one watcher at a time.
+  passes, and the watcher lock, which keeps one watcher at a time. Its
+  holder reports each step it starts (`progress`), which tells a slow holder
+  from a stuck one.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
   has not answered (`[tmux]`).
@@ -198,6 +207,16 @@ text. Change it here, not in a harness-specific copy.
   engine's post-convergence prompts depend on, and whether a repository
   keeps an engineering journal, which decides whether any prompt names
   one. `test/fake-gh.ts` stands in for `gh` in tests.
+- `src/github.ts` makes the calls to GitHub under the tick lock: each is a
+  child of its own, which the holder waits for only while its budget lasts
+  (3 s in all; `CALLBOARD_GITHUB_WAIT_MS` in a test home) and whose answer a
+  later pass reads from `<home>/github/<id>/` and the `github_calls` table. A
+  read not answered yet throws `GithubPending`, which a catch that falls back
+  to a default must let through (`letPending`). A task has one write in
+  flight at a time, settled by what its row says it was for.
+  `src/ghwrite.ts` is the child that opens a PR or edits one's text: it reads,
+  checks, and writes in one process. `src/core/ghwrites.ts` holds the rules
+  for a write whose answer was lost.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
 - `src/check.ts` is `callboard check`: it runs the repository's check
   command, or its quick command with `--quick`, and records each run by

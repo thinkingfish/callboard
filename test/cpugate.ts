@@ -185,6 +185,8 @@ export interface Gate {
   stats(): GateStats;
   /** How long the gate held each file it let start, in ms, by the file's absolute path, as its preload named it. */
   held(): Map<string, number>;
+  /** The files it holds now, by absolute path: none of these has started its own code. */
+  waiting(): Set<string>;
   close(): void;
 }
 
@@ -202,6 +204,7 @@ export async function openGate(root: string, changed?: (n: GateNow) => void, rea
   if (!address) return null;
   const sockets = new Set<Socket>();
   const held = new Map<string, number>();
+  const waiting = new Set<string>();
   const server: Server = createServer((s) => {
     sockets.add(s);
     const asked = Date.now();
@@ -209,7 +212,12 @@ export async function openGate(root: string, changed?: (n: GateNow) => void, rea
     let file: string | null = null;
     let waited: number | null = null;
     const note = () => {
-      if (file !== null && waited !== null) held.set(file, waited);
+      if (file === null) return;
+      if (waited === null) waiting.add(file);
+      else {
+        waiting.delete(file);
+        held.set(file, waited);
+      }
     };
     let line = '';
     s.setEncoding('utf8');
@@ -225,6 +233,7 @@ export async function openGate(root: string, changed?: (n: GateNow) => void, rea
     s.on('error', () => {});
     s.on('close', () => {
       sockets.delete(s);
+      if (file !== null) waiting.delete(file);
       ended?.();
     });
     ended = c.ask(() => {
@@ -250,6 +259,7 @@ export async function openGate(root: string, changed?: (n: GateNow) => void, rea
     env: { [GATE_VAR]: address.startsWith('\0') ? `@${address.slice(1)}` : address },
     stats: () => c.stats(),
     held: () => new Map(held),
+    waiting: () => new Set(waiting),
     close: () => {
       clearInterval(timer);
       for (const s of sockets) s.destroy();

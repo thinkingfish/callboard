@@ -7,21 +7,15 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
+import { githubRead, letPending } from './github.ts';
 import { remoteOf } from './derive.ts';
 import { githubRefPath } from './core/check.ts';
 import { placesOf, redact, scanDiff, scanMessages, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
 
-/** Runs gh read-only; throws with gh's own first line of error. */
+/** Runs gh read-only; throws with gh's own first line of error. Under the tick lock it waits only so long, then throws GithubPending (src/github.ts). */
 export function gh(args: string[], cwd?: string): string {
-  try {
-    return execFileSync('gh', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 });
-  } catch (e) {
-    const err = e as { code?: string; stderr?: string; message: string };
-    if (err.code === 'ENOENT') throw new Error('gh is not installed or not on PATH');
-    const first = (err.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean);
-    throw new Error(first ?? err.message.split('\n')[0] ?? 'gh failed');
-  }
+  return githubRead({ file: 'gh', args, cwd });
 }
 
 /** The commit GitHub has at the head of a branch, or null when it has no such branch (tipCommand in src/core/check.ts says it for a person to run). Throws when gh fails otherwise. */
@@ -29,6 +23,7 @@ export function githubHead(slug: string, branch: string, cwd?: string): string |
   try {
     return gh(['api', githubRefPath(slug, branch), '--jq', '.object.sha'], cwd).trim() || null;
   } catch (e) {
+    letPending(e);
     if (/\b404\b|Not Found/i.test((e as Error).message)) return null;
     throw e;
   }
@@ -64,6 +59,7 @@ export function visibilityOf(remote: string | null, db?: DB): { visibility: Visi
     if (db) setSetting(db, key, `${v} ${now()}`);
     return { visibility: v, why: null };
   } catch (e) {
+    letPending(e);
     return { visibility: 'unknown', why: `gh could not tell whether ${slug} is public: ${(e as Error).message}` };
   }
 }

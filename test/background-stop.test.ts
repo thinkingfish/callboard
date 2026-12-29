@@ -8,10 +8,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { leftRunning, stopLeftRunning, stoppedText } from '../src/background.ts';
-import { processTable, treeOf } from '../src/resources.ts';
+import { cmdline, processTable, treeOf } from '../src/resources.ts';
+import { spawnSync } from '../src/spawn.ts';
 import { flockHeld } from '../src/testqueue.ts';
 import { tempDir, waitFor } from './helpers.ts';
 
@@ -69,7 +70,11 @@ test('a process under a command is stopped though its shell exited as the sessio
   // A test run that holds its place in the queue with flock, under the shell the harness ran it in, in a process group of its own.
   const ticket = join(tempDir(t), 'ticket');
   writeFileSync(ticket, '');
-  const child = spawn('sh', ['-c', `flock -n -E 75 ${ticket} -c 'tail -f /dev/null'; true`], { stdio: 'ignore', detached: true });
+  // Something else has the lock as the run first tries for it, as a reader of the queue that tries each lock (flockHeld, below) can.
+  const reader = openSync(ticket, 'r');
+  t.after(() => closeSync(reader));
+  assert.equal(spawnSync('flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', reader] }).status, 0);
+  const child = spawn('sh', ['-c', `flock ${ticket} -c 'tail -f /dev/null'; true`], { stdio: 'ignore', detached: true });
   t.after(() => {
     if (Number.isInteger(child.pid) && child.pid! > 1) {
       try {
@@ -79,6 +84,11 @@ test('a process under a command is stopped though its shell exited as the sessio
       }
     }
   });
+  await waitFor('the run still trying for the lock', () => {
+    const table = processTable()!;
+    return treeOf(table, child.pid!).some((pid) => cmdline(table, pid)?.[0] === 'flock');
+  });
+  spawnSync('flock', ['-u', '3'], { stdio: ['ignore', 'ignore', 'ignore', reader] });
   await waitFor('the lock held', () => flockHeld(ticket));
   const mine = leftRunning(process.pid).filter((c) => c.pid === child.pid);
   assert.equal(mine.length, 1);

@@ -5,6 +5,7 @@
 // slow or failing command never holds up or breaks the pass.
 import { spawn } from 'node:child_process';
 import { spawnSync } from './spawn.ts';
+import { spoolEntry, writeSpool } from './spool.ts';
 import { join } from 'node:path';
 import { type DB, getSetting, logEvent, now, openDb, setSetting, tx } from './db.ts';
 import { dbPath } from './paths.ts';
@@ -103,10 +104,14 @@ function pushNew(c: Ctx): void {
 /**
  * Starts `callboard notify-run` in the background through sh, which exits at
  * once: the pass waits only for that, and no child of a long-lived watcher is
- * left unreaped.
+ * left unreaped. A runner that ends with a failure status never reported (it
+ * could not start, or was stopped): the shell then spools that, with the
+ * status, and the next pass logs it.
  */
 function startRunner(command: string, summary: string, i: AttentionItem, timeoutS: number): void {
-  const r = spawnSync('/bin/sh', ['-c', '"$@" </dev/null >/dev/null 2>&1 &', 'callboard-notify',
+  const lost = spoolEntry('notify-failed', { key: i.key, task: i.task === '-' ? null : i.task, why: 'the background notify runner could not start or was stopped' });
+  const script = 'tmp=$1 file=$2 entry=$3; shift 3; { "$@" || { printf \'%s,"exit":%d}\' "$entry" $? >"$tmp" && mv "$tmp" "$file"; }; } </dev/null >/dev/null 2>&1 &';
+  const r = spawnSync('/bin/sh', ['-c', script, 'callboard-notify', lost.tmp, lost.file, lost.text.slice(0, -1),
     process.execPath, '--disable-warning=ExperimentalWarning', join(import.meta.dirname, 'cli.ts'), 'notify-run'], {
     stdio: 'ignore',
     timeout: 5000,
@@ -127,7 +132,8 @@ function startRunner(command: string, summary: string, i: AttentionItem, timeout
 /**
  * The background runner (callboard notify-run): runs the command once with the
  * summary as its last argument, kills it at the timeout, and records a failure
- * as an event on the item's task.
+ * as an event on the item's task. When the database cannot take it (locked
+ * past the wait), the failure goes to the spool, and the next pass logs it.
  */
 export function runNotify(): void {
   const env = process.env;
@@ -144,8 +150,9 @@ export function runNotify(): void {
       const db = openDb(dbPath());
       logEvent(db, 'notify-failed', `${key}: notify-command ${why}`, { task });
       db.close();
-    } catch {
-      /* nowhere left to report it */
+    } catch (e) {
+      // If this throws too, the runner ends with a failure status, which its shell spools.
+      writeSpool('notify-failed', { key, task, why: `notify-command ${why}`, unrecorded: (e as Error).message });
     }
     process.exit(0);
   };
