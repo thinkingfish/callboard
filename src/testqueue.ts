@@ -352,7 +352,8 @@ export function queuePlace(t: ProcTable, pid: number, locks?: string): QueuePlac
 // callboard-test-wait-<pid>.why), and each quick check, which runs outside
 // the queue (callboard-test-quick-<pid>.lock, with how many files it runs at
 // once in callboard-test-quick-<pid>.why while its CPU gate holds files
-// back). A run maps to the task of
+// back). A run in progress and a quick check name the test files they are
+// running now in callboard-test-<run|quick>-<pid>.files. A run maps to the task of
 // the Callboard session it was started from, which its ticket records, else
 // to the task that owns the worktree it tests. Reading changes nothing, and
 // opens every file read-only: a sandboxed session may read the queue's
@@ -450,6 +451,13 @@ export interface Moved {
   task?: string;
 }
 
+/** A test file a run is running: how long it has run, less the time the CPU gate held it, and how long it may (test/file-budget.ts). */
+export interface OpenFile {
+  file: string;
+  ms: number;
+  budgetMs: number;
+}
+
 /** A run as its files say. */
 export interface QueueRun {
   pid: number;
@@ -473,6 +481,8 @@ export interface QueueRun {
   /** Why it waits, as it said at its last check, and when; a quick check's, how many files it runs at once while its CPU gate holds files back. */
   why: string | null;
   whyAt: number | null;
+  /** The test files it is running now, as it said within the last seconds: none before its files start, or from an older runner. */
+  files: OpenFile[];
   first: Moved | null;
   /**
    * A run of an older runner, which knows only slots, holding
@@ -511,6 +521,17 @@ const movedOf = (v: unknown): Moved | null => {
   return typeof m['by'] === 'string' && typeof m['at'] === 'number' ? { by: m['by'], at: m['at'], ...(typeof m['task'] === 'string' ? { task: m['task'] } : {}) } : null;
 };
 
+/** A run's open test files, from its .files file: none when it has none. */
+function openIn(file: string): OpenFile[] {
+  try {
+    const v = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+    return (Array.isArray(v) ? (v as (Partial<OpenFile> | null)[]) : [])
+      .filter((x): x is OpenFile => typeof x?.file === 'string' && typeof x.ms === 'number' && typeof x.budgetMs === 'number');
+  } catch {
+    return [];
+  }
+}
+
 /** What the order reads of a waiting run. */
 export function placed(r: QueueRun): Placed {
   return {
@@ -547,7 +568,7 @@ function scan(dir: string, now: number, alive: (file: string, pid: number) => bo
   const base = (pid: number, state: QueueRun['state'], f: Record<string, unknown>): QueueRun => ({
     pid, state, arrived: numOr(f['arrived'], null), started: null, cwd: strOr(f['cwd']), session: sessionOf(f['session']), commit: strOr(f['commit']), cost: numOr(f['cost'], null),
     named: numOr(f['named'], 0) ?? 0, e2e: typeof f['e2e'] === 'boolean' ? f['e2e'] : null, e2eRuns: numOr(f['e2eRuns'], null),
-    format: numOr(f['format'], 0) ?? 0, why: null, whyAt: null, first: movedOf(f['first']), slot: null,
+    format: numOr(f['format'], 0) ?? 0, why: null, whyAt: null, files: [], first: movedOf(f['first']), slot: null,
   });
   for (const name of names) {
     const m = /^callboard-test-(run|wait|quick)-(\d+)\.(lock|ticket)$/.exec(name);
@@ -557,12 +578,13 @@ function scan(dir: string, now: number, alive: (file: string, pid: number) => bo
     const pid = Number(m[2]);
     const f = readJson(join(dir, name));
     if (!f || !alive(join(dir, name), pid)) continue; // being written, not one of ours, or its run is gone
-    if (kind === 'run') runs.push({ ...base(pid, 'running', f), started: numOr(f['started'], null) });
+    const files = kind === 'wait' ? [] : openIn(join(dir, `callboard-test-${kind}-${pid}.files`));
+    if (kind === 'run') runs.push({ ...base(pid, 'running', f), started: numOr(f['started'], null), files });
     else {
       // A waiter says why it waits; a quick check, while its CPU gate holds files back, how many it runs at once.
       const why = readJson(join(dir, `callboard-test-${kind}-${pid}.why`));
       const said = { why: strOr(why?.['why']), whyAt: numOr(why?.['at'], null) };
-      if (kind === 'quick') runs.push({ ...base(pid, 'quick', f), started: numOr(f['started'], null), ...said });
+      if (kind === 'quick') runs.push({ ...base(pid, 'quick', f), started: numOr(f['started'], null), ...said, files });
       else runs.push({ ...base(pid, 'waiting', f), ...said });
     }
   }
@@ -577,7 +599,7 @@ function scan(dir: string, now: number, alive: (file: string, pid: number) => bo
     if (running.has(Number((read(file) ?? '').trim()) || 0) || !alive(file, 0)) continue;
     runs.push({
       pid: 0, state: 'running', arrived: null, started: null, cwd: null, session: null, commit: null, cost: null, named: 0, e2e: true, e2eRuns: null,
-      format: 0, why: null, whyAt: null, first: null, slot: Number(m[1]),
+      format: 0, why: null, whyAt: null, files: [], first: null, slot: Number(m[1]),
     });
   }
   const kept = runs.filter((x) => x.state !== 'waiting' || !running.has(x.pid));
@@ -692,6 +714,8 @@ export interface TestRunView {
   /** A run in progress: how long it waited first. */
   waitedMs: number | null;
   why: string | null;
+  /** The test files a run in progress or a quick check is running now, the longest running first; none in the console's board. */
+  files: OpenFile[];
   /** A run in progress: about how long it has left, from the usual time of recent runs of its size; negative past it. */
   leftMs: number | null;
   usualMs: number | null;
@@ -748,7 +772,7 @@ function waitingInOrder(files: QueueFiles, now: number): { run: QueueRun; ahead:
 /**
  * The queue as `callboard tests` and the console show it. With a workspace,
  * only runs of that workspace's tasks are listed; the rest are counted.
- * `coarse` rounds the times to the minute and leaves the load out, for the
+ * `coarse` rounds the times to the minute and leaves out the load and the open test files, for the
  * console's board, which is pushed only when it changes.
  */
 export function testQueueView(db: DB, o: { client?: string | null; dir?: string; coarse?: boolean } = {}): TestQueueView {
@@ -782,7 +806,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
       movable: !!place && place.ahead > 0 && !older(placed(r)), place: '',
       task: t?.task ?? null, taskName: t?.name ?? null, role: t?.role ?? null, dir: r.cwd ? tilde(r.cwd) : null, commit: r.commit,
       kind: kindText(r), forMs: since ? now - since : null, waitedMs: r.state === 'running' && r.arrived && r.started ? r.started - r.arrived : null,
-      why: r.why, leftMs: u !== null && r.started ? u - (now - r.started) : null, usualMs: u,
+      why: r.why, files: r.files, leftMs: u !== null && r.started ? u - (now - r.started) : null, usualMs: u,
       first: moved ? { by: moved.by, at: moved.at, ...(moved.task ? { task: moved.task } : {}) } : r.first,
     };
   };
@@ -816,7 +840,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
   const [one] = loadavg();
   const min = (ms: number | null) => (ms === null || !o.coarse ? ms : Math.round(ms / 60_000) * 60_000);
   return {
-    runs: o.coarse ? shown.map((v) => ({ ...v, forMs: min(v.forMs), waitedMs: min(v.waitedMs), leftMs: min(v.leftMs) })) : shown,
+    runs: o.coarse ? shown.map((v) => ({ ...v, files: [], forMs: min(v.forMs), waitedMs: min(v.waitedMs), leftMs: min(v.leftMs) })) : shown,
     others: o.client ? { running: hidden.filter((v) => v.state === 'running').length, waiting: hidden.filter((v) => v.state === 'waiting').length, quick: hidden.filter((v) => v.state === 'quick').length } : null,
     load: o.coarse ? '' : `load ${(one ?? 0).toFixed(1)} on ${availableParallelism()} cores`,
     newWaitMs: min(newWaitMs),
@@ -874,6 +898,17 @@ export function queueSummary(q: TestQueueView): string {
   return `${count('running')} running, ${count('waiting')} waiting, ${plural(count('quick'), 'quick check')} outside the queue${others}. ${load}${wait}.`;
 }
 
+/** How many open test files callboard tests names for each run; --json has them all. */
+const OPEN_SHOWN = 4;
+
+/** A run's line of the test files it is still running, those that have run longest: none when it has none open. */
+function openText(v: TestRunView): string[] {
+  if (!v.files.length) return [];
+  const more = v.files.length - OPEN_SHOWN;
+  const named = v.files.slice(0, OPEN_SHOWN).map((f) => `${f.file} (${spanText(f.ms)} of its ${spanText(f.budgetMs)} budget)`);
+  return [`       test files still running: ${named.join(', ')}${more > 0 ? `, and ${more} more` : ''}`];
+}
+
 export function testsText(q: TestQueueView): string {
   const out = [`Test queue: ${queueSummary(q)}`];
   const at = (v: TestRunView) => (v.commit ? ` at ${v.commit.slice(0, 10)}` : '');
@@ -882,7 +917,7 @@ export function testsText(q: TestQueueView): string {
   const quick = q.runs.filter((r) => r.state === 'quick');
   if (running.length) {
     out.push('', 'Running:');
-    for (const v of running) out.push(`  ${v.slot !== null ? `slot ${v.slot}` : `pid ${v.pid}`}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${v.first ? `; ${movedText(v.first)}` : ''}`);
+    for (const v of running) out.push(`  ${v.slot !== null ? `slot ${v.slot}` : `pid ${v.pid}`}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${v.first ? `; ${movedText(v.first)}` : ''}`, ...openText(v));
   }
   if (waiting.length) {
     out.push('', 'Waiting, in queue order (each says when it can start):');
@@ -893,7 +928,7 @@ export function testsText(q: TestQueueView): string {
   }
   if (quick.length) {
     out.push('', 'Outside the queue (quick checks start at once):');
-    for (const v of quick) out.push(`  pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${v.why ? `; ${v.why}` : ''}`);
+    for (const v of quick) out.push(`  pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${v.why ? `; ${v.why}` : ''}`, ...openText(v));
   }
   if (q.pending.length) {
     out.push('', 'Next runs moved first (no run of theirs waits yet):');

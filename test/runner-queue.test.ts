@@ -26,9 +26,12 @@ test('the cap holds, and a run killed with kill -9 frees its place', async (t) =
   await new Promise((r) => setTimeout(r, 1000));
   assert.equal(b.testPid(), null, 'the cap holds it');
 
+  const openOf = join(dir, `callboard-test-run-${a.child.pid}.files`);
+  await until('the first says which file it runs', () => existsSync(openOf));
   a.child.kill('SIGKILL');
   await a.exited;
   await until('the second runs', () => b.testPid() !== null);
+  assert.ok(!existsSync(openOf), 'which files the killed run had open went with its place');
   assert.ok(!existsSync(join(dir, `callboard-test-run-${a.child.pid}.lock`)), "the killed run's lock file was removed");
 });
 

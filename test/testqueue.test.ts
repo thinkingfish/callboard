@@ -13,7 +13,7 @@ import { nowIso, nowMs } from '../src/clock.ts';
 import { run } from '../src/store.ts';
 import { FIRST_TTL_MS, ORDER_FORMAT, arrivedBefore, firstFor, inOrder, parseRequest, placeOf, requestsFor, taskKey, usualTook, waitForNew, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
 import { moveFirst, readQueueFiles, testQueueView, testsText, waitingRunTask } from '../src/testqueue.ts';
-import { announce, queue, quickWhy, runSession, type Waiter } from './admission.ts';
+import { announce, openFiles, queue, quickWhy, runSession, type Waiter } from './admission.ts';
 import { frozenClock, tempDir } from './helpers.ts';
 
 const T0 = 1_000_000_000;
@@ -289,6 +289,31 @@ test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees al
   stop();
   assert.ok(!view().runs.some((r) => r.state === 'quick'), 'a quick check that ends disappears');
   assert.deepEqual(readdirSync(q).filter((n) => n.startsWith(`callboard-test-quick-${process.pid}`)), [], 'with what it said');
+});
+
+test('a run in progress and a quick check are listed with the test files they are still running, each with its time used and its budget', async (t) => {
+  const { q, author, put, view } = world(t);
+  const r1 = pidOf();
+  await put(`callboard-test-run-${r1}.lock`, { pid: r1, started: nowMs() - 600_000, cost: 8, e2e: true, e2eRuns: 2, cwd: author, named: 0 });
+  assert.deepEqual(view().runs[0]!.files, [], 'none said yet, as by a runner from before this');
+  assert.doesNotMatch(testsText(view()), /still running:/);
+  const open = [{ file: 'test/slow.test.ts', ms: 372_000, budgetMs: 1_200_000 }, ...['a', 'b', 'c', 'd'].map((n, i) => ({ file: `test/${n}.test.ts`, ms: 40_000 - i * 1000, budgetMs: 1_200_000 }))];
+  writeFileSync(join(q, `callboard-test-run-${r1}.files`), JSON.stringify(open));
+  assert.deepEqual(view().runs[0]!.files, open);
+  assert.match(testsText(view()), new RegExp(`pid ${r1} [^\\n]*\\n {7}test files still running: test/slow\\.test\\.ts \\(6m of its 20m budget\\), test/a\\.test\\.ts \\(40s of its 20m budget\\), test/b\\.test\\.ts \\(39s of its 20m budget\\), test/c\\.test\\.ts \\(38s of its 20m budget\\), and 1 more\\n`));
+  assert.deepEqual(testQueueView(world(t).db, { dir: q, coarse: true }).runs[0]!.files, [], 'the console\'s board, pushed when it changes, leaves them out');
+  writeFileSync(join(q, `callboard-test-run-${r1}.files`), '[{"file":3},null]');
+  assert.deepEqual(view().runs[0]!.files, [], 'an entry that says nothing usable is left out');
+
+  const stop = await announce(q, { cwd: author, commit: null, named: 0, e2e: false });
+  t.after(stop);
+  openFiles(q, 'quick', open.slice(0, 1));
+  assert.match(testsText(view()), /quick check[^\n]*\n {7}test files still running: test\/slow\.test\.ts \(6m of its 20m budget\)\n/);
+  openFiles(q, 'quick', []);
+  assert.deepEqual(view().runs[1]!.files, []);
+  openFiles(q, 'quick', open);
+  stop();
+  assert.deepEqual(readdirSync(q).filter((n) => n.startsWith(`callboard-test-quick-${process.pid}`)), [], 'what it said goes with it');
 });
 
 test('with both end-to-end places taken, a unit-only waiter behind a full one is shown as next, and the full one as held by the limit', async (t) => {

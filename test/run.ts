@@ -61,7 +61,9 @@
 // - A test file that outlives a generous budget (test/file-budget.ts) is
 //   ended, with every process it still runs: a stray handle would otherwise
 //   keep it, the run, and the run's place for good. The run names the file
-//   and what it still ran, goes on with the other files, and fails.
+//   and what it still ran, goes on with the other files, and fails. Before
+//   that it names the file at each quarter of its budget, and callboard
+//   tests shows every open file's time used and budget.
 // - A process a test file left running that still holds the file's output
 //   once the file has ended (test/left-output.ts) is ended too: node:test
 //   would wait for it, and the run and its place with it. The run names it
@@ -91,11 +93,11 @@ import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { needWords, reasonLines } from '../src/core/scope.ts';
 import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
-import { admit, announce, E2E_RUNS, holdRoot, quickWhy, sweepOrphans, runCost, runSession } from './admission.ts';
+import { admit, announce, E2E_RUNS, holdRoot, openFiles, quickWhy, sweepOrphans, runCost, runSession } from './admission.ts';
 import { commonGitDir } from '../src/check.ts';
 import { writeCoverageMap } from './coverage.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
-import { budgetFor, commandLine, FILE_BUDGET_MS, fileRunBy, fileWatch, type Over, type Proc, processes, runs, under } from './file-budget.ts';
+import { budgetFor, commandLine, FILE_BUDGET_MS, fileRunBy, fileWatch, type Over, type Proc, processes, quarterNotices, runs, under } from './file-budget.ts';
 import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
 import { type Left, outputWatch } from './left-output.ts';
 import { offline } from './offline.ts';
@@ -107,6 +109,8 @@ const ROOT = resolve(import.meta.dirname, '..');
 const PROJECT = process.env['CALLBOARD_TEST_PROJECT'] ? resolve(process.env['CALLBOARD_TEST_PROJECT']) : ROOT;
 const args = process.argv.slice(2);
 const QUICK = args[0] === '--quick';
+/** What callboard tests lists this run as. */
+const KIND = QUICK ? 'quick' : 'run';
 const base = process.env['CALLBOARD_TEST_TMP'] || tmpdir();
 const lockDir = process.env['XDG_RUNTIME_DIR'] || tmpdir();
 
@@ -281,8 +285,8 @@ async function endLeft(x: Left): Promise<void> {
 }
 
 /**
- * Watches the files a test process runs, and ends each that outlives its
- * budget, and what a file that has ended left holding its output. Resolves,
+ * Watches the files a test process runs: says which run now, and ends each
+ * that outlives its budget, and what a file that has ended left holding its output. Resolves,
  * once told the test process ended, with the files it ended past their
  * budgets, when nothing it ended still runs.
  */
@@ -296,6 +300,7 @@ function watchBudgets(phase: number, list: string[], times: Map<string, number>)
     held: (f) => gate?.waiting().has(resolve(PROJECT, f)) ?? false,
   });
   const outputs = outputWatch(outputsDir, phase);
+  const due = quarterNotices();
   const over: string[] = [];
   const look = () => {
     const procs = stopping ? null : processes();
@@ -304,11 +309,16 @@ function watchBudgets(phase: number, list: string[], times: Map<string, number>)
       endings.push(endFile(x));
     }
     for (const x of procs ? outputs.look(procs) : []) endings.push(endLeft(x));
+    if (!procs) return;
+    const open = w.open();
+    openFiles(lockDir, KIND, open);
+    for (const f of due(open)) process.stderr.write(`${f.file} is still running: ${lasting(f.ms)} of its ${lasting(f.budgetMs)} budget used\n`);
   };
   look();
   const timer = setInterval(look, everyMs);
   return async () => {
     clearInterval(timer);
+    openFiles(lockDir, KIND, []);
     await Promise.all(endings);
     return over;
   };
@@ -504,6 +514,7 @@ const finish = () => {
   gate?.close();
   sweepRun(root);
   rootLock.close();
+  openFiles(lockDir, KIND, []);
   admission?.release();
   unannounce();
 };

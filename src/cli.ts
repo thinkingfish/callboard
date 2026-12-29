@@ -637,7 +637,8 @@ Test queue
   tests [--workspace W] [--json]        the npm test runs: running, then waiting in queue order, with
                                         each one's task (or directory), when it can start, full or named
                                         files, how long it has waited or run, why it waits, and the time a
-                                        run has left; quick checks, which run outside the queue; the
+                                        run has left; the test files each is still running, with the time
+                                        used and the budget; quick checks, which run outside the queue; the
                                         load, and how long a new full run waits
   tests first <task>|<pid> [--undo]     move a waiting run, or a task's next run, to the head of the queue;
                                         it still waits for room on the machine. --undo puts it back

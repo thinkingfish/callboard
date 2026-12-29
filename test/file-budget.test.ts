@@ -2,7 +2,7 @@
 // and times the test makes up. test/runner-budget.test.ts runs the runner.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { budgetFor, fileWatch, FILE_BUDGET_MS, type Proc } from './file-budget.ts';
+import { budgetFor, fileWatch, FILE_BUDGET_MS, type Proc, quarterNotices } from './file-budget.ts';
 
 const PHASE = 100;
 const proc = (pid: number, ppid: number, o: Partial<Proc> = {}): Proc => ({ pid, ppid, pgrp: PHASE, state: 'S', start: pid, ...o });
@@ -68,4 +68,25 @@ test('a pid another process took since is not the file\'s', () => {
   const w = watched();
   steps(w, [phase, proc(201, PHASE), proc(301, 201)], 0, 1);
   assert.deepEqual(steps(w, [phase, proc(301, 1, { start: 999 })], 2, 20), []);
+});
+
+test('the open files are those running now, each with its time used and its budget, the longest first; one the gate holds, or that ended, is not', () => {
+  let held: string[] = [];
+  const w = watched({ held: () => held });
+  steps(w, [phase, proc(201, PHASE)], 0, 2);
+  steps(w, [phase, proc(201, PHASE), proc(202, PHASE)], 3, 5);
+  assert.deepEqual(w.open(), [{ file: 'a.test.ts', ms: 5000, budgetMs: 10_000 }, { file: 'b.test.ts', ms: 2000, budgetMs: 10_000 }]);
+  held = ['b.test.ts'];
+  assert.deepEqual(w.open().map((x) => x.file), ['a.test.ts']);
+  held = [];
+  steps(w, [phase, proc(202, PHASE)], 6, 6);
+  assert.deepEqual(w.open(), [{ file: 'b.test.ts', ms: 3000, budgetMs: 10_000 }]);
+});
+
+test('a file is named once at each quarter of its budget but the last, which its ending says; before the first quarter, never', () => {
+  const due = quarterNotices();
+  const said = (ms: number) => due([{ file: 'a.test.ts', ms, budgetMs: 1000 }, { file: 'b.test.ts', ms: 10, budgetMs: 1000 }]).map((x) => `${x.file} ${x.ms}`);
+  assert.deepEqual([0, 249, 250, 300, 499, 510, 740, 760, 990, 1000, 1200].map(said), [[], [], ['a.test.ts 250'], [], [], ['a.test.ts 510'], [], ['a.test.ts 760'], [], [], []]);
+  // A look that comes late names it once, not once for each quarter it passed.
+  assert.deepEqual(quarterNotices()([{ file: 'a.test.ts', ms: 800, budgetMs: 1000 }]).length, 1);
 });

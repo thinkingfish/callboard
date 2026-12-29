@@ -67,7 +67,9 @@ text. Change it here, not in a harness-specific copy.
   both, goes on, and fails (`test/file-budget.ts`): ten times what the file
   took when it last passed, and at least 20 minutes
   (`CALLBOARD_TEST_FILE_BUDGET_MS` sets that least: raise it to stop in a
-  debugger). It also ends a process a test file left running that still
+  debugger). Until then the output names the file at each quarter of its
+  budget, and `callboard tests` lists the files each run is still running,
+  with the time used and the budget. It also ends a process a test file left running that still
   holds the file's output once the file has ended (`test/left-output.ts`),
   and names it; the file's result stands. It says how
   long each tier took, and how many files the gate held back, if any,
@@ -192,6 +194,11 @@ text. Change it here, not in a harness-specific copy.
   Node cannot give it on a pipe; the CLI loads it first (`src/stdio.ts`),
   and where a Node child would drop its output, a test run and
   `callboard check` add it to `NODE_OPTIONS` for every process they start.
+- `src/db.ts` holds the schema. A change to it that is more than comments
+  adds a fixture: run `node test/fixtures/schemas/generate.ts` and commit
+  the file it writes. `test/migration.test.ts` fails while the current
+  schema has none, and upgrades every fixture to it, which finds a column
+  that only new databases get (`test/schemas.ts`).
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it, or freeze it (`CALLBOARD_TEST_CLOCK`).
@@ -392,8 +399,8 @@ agent that authors a change does not review it.
 Which check a round needs: what the change's scope gives. The scope is a
 rule over the paths the change touches against its merge base with the
 task's base branch, main unless the task names another (sessions get it
-as `CALLBOARD_CHECK_BASE`; `check-scope.json`, `src/core/scope.ts`): docs (`docs/`, and `*.md`
-outside `src/` and `test/`), the console page (`src/console.html` and
+as `CALLBOARD_CHECK_BASE`; `check-scope.json`, `src/core/scope.ts`): docs (`docs/`, `*.md`
+outside `src/` and `test/`, and the license files at the top), the console page (`src/console.html` and
 `src/board.ts`, the board only it reads), and unit and CLI tests need the
 quick check with no end-to-end file; an end-to-end file runs itself; other
 code runs the end-to-end files that ran the changed functions in the

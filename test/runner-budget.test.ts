@@ -5,6 +5,8 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { openDb } from '../src/db.ts';
+import { testQueueView } from '../src/testqueue.ts';
 import { TIMES_FILE } from './file-times.ts';
 import { alive, atEnd, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
 
@@ -32,6 +34,27 @@ test('a unit file whose tests passed but which a child keeps running is ended on
   leftNothing(t, dir);
   const times = existsSync(join(dir, TIMES_FILE)) ? readFileSync(join(dir, TIMES_FILE), 'utf8') : '';
   assert.doesNotMatch(times, /held-open/, 'a file the runner ended teaches nothing of its time');
+});
+
+test('while a file runs, callboard tests has its time used and budget, and the output names it at each quarter of the budget; a run whose files are quick says nothing', async (t) => {
+  const dir = testDir(t);
+  const r = runner(t, dir, 'a', { ...machine(t, dir).env, CALLBOARD_TEST_FILE_BUDGET_MS: '20000' });
+  const db = openDb(join(dir, 'queue.db'));
+  atEnd(t, () => db.close());
+  const files = () => testQueueView(db, { dir }).runs[0]?.files ?? [];
+  await until('the open file has used some of its budget', () => (files()[0]?.ms ?? 0) > 0);
+  const [f, ...rest] = files();
+  assert.deepEqual([f!.file, f!.budgetMs, rest], ['test/fixtures/runner/still-running.ts', 20_000, []]);
+  await until('the output names it', () => /still running/.test(r.stderr()));
+  assert.match(r.stderr(), /^test\/fixtures\/runner\/still-running\.ts is still running: \d+s of its 20s budget used$/m);
+  r.release();
+  assert.equal(await r.exited, 0, r.stderr());
+  assert.ok((r.stderr().match(/is still running/g) ?? []).length <= 3, r.stderr());
+  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith('.files')), [], 'what it said goes with the run');
+
+  const pass = await quick(t, dir, ['test/unit.test.ts'], machine(t, dir).env, 'full');
+  assert.equal(pass.code, 0, pass.out);
+  assert.doesNotMatch(pass.out, /still running/);
 });
 
 test('an end-to-end file that outlives its budget fails its tier, though it exits 0 when it is ended, and a quick check\'s summary names it', async (t) => {

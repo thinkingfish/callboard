@@ -4387,6 +4387,13 @@ affected tier fails even if the file exits cleanly
 (`callboard@00d4a334ac:test/run.ts:188`, `test/run.ts:213`,
 `test/run.ts:589`, `test/runner-budget.test.ts:25`).
 
+Before the limit, the runner writes the files it is running, each with the
+time used and its budget, to `callboard-test-run-<pid>.files` (or
+`callboard-test-quick-<pid>.files`) at each sample, for `callboard tests`.
+Files the CPU gate holds are left out. The run's output names a file only
+at a quarter, half, and three quarters of its budget: five minutes in at
+the least, longer than nearly every file takes, so a passing run stays short.
+
 **Stopping the whole run.** On SIGINT or SIGTERM the runner forwards
 the signal to the active test process group and ignores repeats.
 It waits up to 15 seconds for the group leader. Only if the leader

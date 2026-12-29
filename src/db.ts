@@ -1392,8 +1392,8 @@ export function openDb(path: string): DB {
   return db;
 }
 
-/** Brings an open database to the current schema. */
-function setUp(db: DB): void {
+/** Brings an open database to the current schema. Exported for the upgrade test, which runs it on databases in memory. */
+export function setUp(db: DB): void {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
@@ -1455,6 +1455,8 @@ function setUp(db: DB): void {
   addColumn(db, 'predictions', 'delivery', 'INTEGER');
   backfillPredictionDelivery(db);
   relaxAdvisorQuestions(db);
+  // A home that ran the writer's branch before it merged may have its inputs without these.
+  for (const col of ['reopens', 'cancelled']) addColumn(db, 'writer_inputs', col, 'INTEGER NOT NULL DEFAULT 0');
   for (const col of ['item', 'briefing_id']) addColumn(db, 'advisor_memory_log', col, col === 'item' ? 'TEXT' : 'INTEGER');
   addColumn(db, 'advisor_notes', 'source', "TEXT NOT NULL DEFAULT 'advisor'");
   // A session with its notes only, from before standby: standby now.

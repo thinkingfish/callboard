@@ -53,6 +53,14 @@ test('docs-only PRs (#92, #94) need the quick check with no end-to-end file, and
   assert.deepEqual(reasonLines(scopeOf(pr(PR94), decl, noMap).reasons), ['docs (no end-to-end file): README.md, docs/demo-m1.md, docs/journal/2026-12-03-follow-docs-request.md']);
 });
 
+test('a license or notice file at the top needs the quick check with no end-to-end file; package.json stays in no class, and needs the full check', () => {
+  const s = scopeOf(pr('A LICENSE-APACHE|A LICENSE-MIT|A LICENSE|A NOTICE|A AUTHORS'), decl, noMap);
+  assert.deepEqual(s.need, { kind: 'quick', e2e: [] });
+  assert.ok(s.reasons.every((r) => r.class === 'docs'), JSON.stringify(s.reasons));
+  assert.equal(classOf('src/LICENSE-MIT', decl), null, 'only at the top');
+  assert.equal(scopeOf(pr('M LICENSE-MIT|M package.json'), decl, noMap).need.kind, 'full');
+});
+
 test('the console page and a board field (#95) need the quick check with no end-to-end file: the developer\'s console-page rule as a case of the rule', () => {
   const s = scopeOf(pr(PR95), decl, noMap);
   assert.deepEqual(s.need, { kind: 'quick', e2e: [] });
