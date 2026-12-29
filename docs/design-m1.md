@@ -516,7 +516,13 @@ for the first idle event after that prompt.
 - **Startup window.** 60 s by default, changeable with
   `callboard config set launch-timeout`. After that, the launch shows as
   unconfirmed. Callboard keeps reconciling it from the harness's records
-  and confirms it if they turn up.
+  and confirms it if they turn up. Advisor and memory-maker launches have
+  a cutoff. Once a launch is unconfirmed and more than ten minutes old
+  (from `started_at`, or `requested_at` if that is empty), a pass that
+  finds no matching record fails the launch and ends the session. A record
+  found on that pass still confirms it. Separately, agy’s
+  `failed to construct executor` warning without a matching transcript
+  can trigger immediate failure. See [advisor startup](guide/advisor.md#advisor-startup).
 - **Reproducing interruptions.** `CALLBOARD_CRASH_AT=after-launch|before-send|after-send`,
   optionally with `CALLBOARD_CRASH_ROLE`, makes Callboard exit with status
   70 at that point.
@@ -3044,8 +3050,12 @@ its last reply and type what it should do next. Until then, leave it alone.
 
 If you type into the session, run
 `callboard release <task>.<role>` when you're done so automatic delivery
-can resume. For Codex, wait until its turn ends. An earlier release does
-not clear the hold your message creates.
+can resume. For Codex, wait until its turn ends. If you release early as
+developer, the release covers messages that Codex’s own session log
+shows it had taken by then, even though Codex reports them at turn end.
+A message typed earlier but still waiting behind a tool can hold later.
+At turn end, check with
+`callboard probe <task>.<role>` and release again only if held.
 
 A launch that fails to start leaves the prompts pending and the note unused.
 The next launch gets both because Callboard looks back to the last session
