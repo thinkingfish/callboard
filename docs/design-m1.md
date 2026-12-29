@@ -516,11 +516,11 @@ for the first idle event after that prompt.
 - **Startup window.** 60 s by default, changeable with
   `callboard config set launch-timeout`. After that, the launch shows as
   unconfirmed. Callboard keeps reconciling it from the harness's records
-  and confirms it if they turn up. For an already unconfirmed advisor,
-  the watcher checks for a matching record even after ten minutes. If
-  none turns up and launch age exceeds ten minutes (from `started_at`,
-  falling back to `requested_at`), it fails the launch and ends the
-  session. Only advisors have this cutoff. Separately, agy’s
+  and confirms it if they turn up. Advisor and memory-maker launches have
+  a cutoff. Once a launch is unconfirmed and more than ten minutes old
+  (from `started_at`, or `requested_at` if that is empty), a pass that
+  finds no matching record fails the launch and ends the session. A record
+  found on that pass still confirms it. Separately, agy’s
   `failed to construct executor` warning without a matching transcript
   can trigger immediate failure. See [advisor startup](guide/advisor.md#advisor-startup).
 - **Reproducing interruptions.** `CALLBOARD_CRASH_AT=after-launch|before-send|after-send`,

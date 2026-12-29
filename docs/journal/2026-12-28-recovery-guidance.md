@@ -29,6 +29,14 @@ guidance uses the time the session took each message. The shorter history
 case in `callboard@6fc295d:test/typing-release.test.ts:488` exercises timestamp
 reuse with repeated text. It does not simulate a live compaction.
 
+## Reader trials
+
+In round 1, readers searched for a generated spool filename, hesitated
+over a surviving tmux session and couldn’t tell what a retry or a pool
+restart would do. The revision shows how to identify the session by
+path and name, separates confirmation from repeating a write and explains
+which requests survive a restart.
+
 ## Outcome
 
 The [waiting guide](../guide/waiting.md) keeps the file budget procedure
@@ -48,6 +56,7 @@ sequence in the overview.
 
 ## Appendix: Skills Invoked
 
+- review-exchange
 - technical-prose
 - sharable-artifact (beta)
 - engineering-journal

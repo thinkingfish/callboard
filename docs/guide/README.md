@@ -15,6 +15,7 @@ Callboard runs local coding agents and keeps track of whose turn it is. Start wi
 | Tell which workspace a console is for | [Tell workspaces apart](accounts.md#tell-workspaces-apart) |
 | Decide what to do with a session left after close | [Resolve a PR alert or a task left after merge](publication.md#steps), step 12 |
 | Diagnose a wait | [Diagnose a waiting session or watcher](waiting.md), [Decide whether a passing check covers this PR](checks.md), [Resolve a PR alert or a task left after merge](publication.md) |
+| Trace what a failed Callboard test run left behind | [Diagnose a waiting session or watcher](waiting.md#only-for-tasks-on-callboard-itself), step 11 |
 
 ## Selecting modules for a tutorial
 
