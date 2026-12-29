@@ -3,6 +3,7 @@ status: shipped
 opened: 2026-12-27
 updated: 2026-12-28
 prs: [184]
+beta_skills: [architecture-diagram, pr-guide]
 ---
 
 # Follow a pending close and restart after a park
@@ -35,3 +36,27 @@ close a reopened merged task again.
 The quick check passed typechecking, 91 unit files and 38 CLI files.
 The docs-only scope required no end-to-end files. The decision chart
 rendered in both light and dark themes.
+
+## Skill Feedback
+
+### architecture-diagram (beta)
+
+The chart follows decisions a developer can make from status and
+Attention. A chart of runtime components would have left those decisions
+implicit. Checking the branches against the code caught a case where
+shutdown can still be quiet after close. In the final reader trial,
+the developer used the chart and step headings to distinguish a merged
+task from one awaiting close without a PR.
+
+### pr-guide (beta)
+
+Opening with the disappearance of `[converged]` gave the reader a symptom
+to follow into the guide. The developer approved the body as written.
+
+## Appendix: Skills Invoked
+
+- `technical-prose` — guide wording and journal edits.
+- `architecture-diagram` (beta) — the decision chart in the publication guide.
+- `review-exchange` — review rounds and responses to findings.
+- `engineering-journal` — opening and closing this entry.
+- `pr-guide` (beta) — the description for PR #184.
