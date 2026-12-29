@@ -4,11 +4,11 @@
 // PRs are the cases; the git side is in test/cli-check-scope.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './helpers.ts';
 import {
-  type Change, changedFunctions, classOf, covers, type CoverageMap, globRe, hunkSpans, type MapState, needWords, parseHunks, parseScopeDecl,
+  type Change, changedFunctions, classOf, covers, type CoverageMap, globRe, hunkSpans, isUnit, type MapState, needWords, parseHunks, parseScopeDecl,
   reasonLines, type ScopeDecl, scopeOf,
 } from '../src/core/scope.ts';
 import { type CheckRecord, mergeCheckLine, needCommand, type NeedView, scopeRan, standingFor, submitCheckLine } from '../src/core/check.ts';
@@ -50,7 +50,7 @@ test('docs-only PRs (#92, #94) need the quick check with no end-to-end file, and
     assert.deepEqual(s.need, { kind: 'quick', e2e: [] });
     assert.ok(s.reasons.every((r) => r.class === 'docs' && r.needs === 'none'), JSON.stringify(s.reasons));
   }
-  assert.deepEqual(reasonLines(scopeOf(pr(PR94), decl, noMap).reasons), ['docs (no end-to-end file): README.md, docs/demo-m1.md, docs/journal/2026-12-03-follow-docs-request.md']);
+  assert.deepEqual(reasonLines(scopeOf(pr(PR94), decl, noMap).reasons), ['docs (no end-to-end file; the unit and CLI files that read it): README.md, docs/demo-m1.md, docs/journal/2026-12-03-follow-docs-request.md']);
 });
 
 test('a license or notice file at the top needs the quick check with no end-to-end file; package.json stays in no class, and needs the full check', () => {
@@ -65,7 +65,7 @@ test('the console page and a board field (#95) need the quick check with no end-
   const s = scopeOf(pr(PR95), decl, noMap);
   assert.deepEqual(s.need, { kind: 'quick', e2e: [] });
   assert.deepEqual(reasonLines(s.reasons), [
-    'docs (no end-to-end file): AGENTS.md, docs/design-m1.md',
+    'docs (no end-to-end file; the unit and CLI files that read it): AGENTS.md, docs/design-m1.md',
     'console page (no end-to-end file): src/board.ts, src/console.html',
     'unit or CLI test (no end-to-end file): test/check-rules.test.ts, test/cli-ideas.test.ts, test/console-page.test.ts',
   ]);
@@ -227,4 +227,56 @@ test('status\'s Check line says what the PR\'s change needs, and reuses only a r
   assert.match(mergeCheckLine(pr, standingFor([run({})], nvFull.need), nvFull), /gh pr view 4 --json headRefOid,baseRefName must show headRefOid a{40} and baseRefName main, and git merge-base --is-ancestor <the commit gh api repos\/acme\/demo\/git\/ref\/heads\/main --jq \.object\.sha shows> a{12} must succeed\.$/);
   assert.match(mergeCheckLine(pr, standingFor([run({})], nvQuick.need), { ...nvQuick, at: 'd'.repeat(40) }), /its change against main at d{12} needs/);
   assert.match(mergeCheckLine({ ...pr, baseRef: 'release-$series' }, standingFor([run({})], nvFull.need), nvFull), /baseRefName release-\$series, and git merge-base --is-ancestor <the commit gh api repos\/acme\/demo\/git\/ref\/heads\/release-%24series --jq \.object\.sha shows> a{12} must succeed\.$/);
+});
+
+const UNIT = ['test/cli-c.test.ts', 'test/reads.test.ts', 'test/runs.test.ts', 'test/x.test.ts'];
+/** A declaration whose docs name the one test that reads them. */
+const narrow = parseScopeDecl(JSON.stringify({
+  quick: 'npm run check:quick --',
+  unit: ['test/*.test.ts', '!test/e2e-*.test.ts'],
+  classes: [
+    { name: 'docs', check: 'quick', paths: ['docs/**', '**/*.md'], tests: ['test/reads.test.ts'] },
+    { name: 'end-to-end test', check: 'self', paths: ['test/e2e-*.test.ts'] },
+    { name: 'unit or CLI test', check: 'quick', paths: ['test/*.test.ts'] },
+    { name: 'code', check: 'map', paths: ['src/**/*.ts', 'test/**/*.ts'] },
+  ],
+})) as ScopeDecl;
+const without = (...ran: string[]) => UNIT.filter((f) => !ran.includes(f));
+
+test('a docs-only change leaves out every unit and CLI file but those its class says read docs, and says why', () => {
+  const s = scopeOf(pr('M docs/a.md|D README.md'), narrow, noMap, UNIT);
+  assert.deepEqual(s.need, { kind: 'quick', e2e: [], left: without('test/reads.test.ts') });
+  assert.deepEqual(s.left, [{ why: 'the change touches only docs, which they do not read', files: without('test/reads.test.ts') }]);
+  assert.deepEqual(reasonLines(s.reasons), ['docs (no end-to-end file; the unit and CLI files that read it): docs/a.md, README.md']);
+  assert.equal(needWords(s.need), 'the quick check, with no end-to-end file, leaving out 3 unit and CLI files');
+});
+
+test('a test the docs-only change also touches runs, a path of any other class runs every file, and so does a change nothing can tell of', () => {
+  const left = (list: string, d = narrow) => scopeOf(pr(list), d, noMap, UNIT).left.flatMap((l) => l.files);
+  assert.deepEqual(left('M docs/a.md|A test/x.test.ts'), [], 'a changed test is of a class that names no tests: every file');
+  assert.deepEqual(left('M docs/a.md|M src/a.ts'), []);
+  assert.deepEqual(left('M docs/a.md|M package.json'), [], 'in no class');
+  assert.deepEqual(left(''), [], 'no change');
+  assert.deepEqual(left('M docs/a.md', { ...narrow, unit: undefined }), [], 'nothing says which files are unit files');
+});
+
+test('a run that left files out covers only a need that leaves them out too', () => {
+  const need = (left?: string[]) => ({ kind: 'quick' as const, e2e: [], ...(left ? { left } : {}) });
+  assert.ok(covers(need(['test/a.test.ts']), need(['test/a.test.ts', 'test/b.test.ts'])));
+  assert.ok(!covers(need(['test/a.test.ts']), need()), 'the need has every file run');
+  assert.ok(!covers(need(['test/a.test.ts', 'test/b.test.ts']), need(['test/a.test.ts'])));
+  assert.ok(covers(need(), need(['test/a.test.ts'])), 'a run of every file covers any');
+  assert.ok(!covers(need(['test/a.test.ts']), { kind: 'full' }));
+});
+
+test('a class may name the tests that read it only as a list of paths, on a quick class', () => {
+  const bad = (c: object) => (parseScopeDecl(JSON.stringify({ quick: 'x', unit: ['test/*'], classes: [{ name: 'a', paths: ['a'], ...c }] })) as { error: string }).error;
+  assert.match(bad({ check: 'quick', tests: 'test/a.test.ts' }), /"tests"/);
+  assert.match(bad({ check: 'map', tests: ['test/a.test.ts'] }), /"tests"/);
+});
+
+test('every test file this repository\'s declaration names is there, and is a unit or CLI file', () => {
+  const named = decl.classes.flatMap((c) => c.tests ?? []);
+  assert.ok(named.length > 0);
+  for (const f of named) assert.ok(existsSync(join(ROOT, f)) && isUnit(f, decl), f);
 });

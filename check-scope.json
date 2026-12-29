@@ -1,5 +1,6 @@
 {
   "quick": "npm run check:quick --",
+  "unit": ["test/*.test.ts", "!test/e2e-*.test.ts"],
   "classes": [
     {
       "name": "test runner and its helpers",
@@ -17,7 +18,8 @@
     {
       "name": "docs",
       "check": "quick",
-      "paths": ["docs/**", "**/*.md", "LICENSE*", "NOTICE*", "AUTHORS*", "!src/**", "!test/**"]
+      "paths": ["docs/**", "**/*.md", "LICENSE*", "NOTICE*", "AUTHORS*", "!src/**", "!test/**"],
+      "tests": ["test/check-rules.test.ts", "test/cli-lanes.test.ts", "test/journal.test.ts"]
     },
     {
       "name": "console page",

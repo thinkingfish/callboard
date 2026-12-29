@@ -56,7 +56,7 @@ export interface CheckRecord {
   task: string | null;
   /** The participant (or --as name) that ran it, or null for the developer. */
   by: string | null;
-  /** What the run covered: the full check, or the quick check with its end-to-end files. Absent in records from before scopes: the full check. */
+  /** What the run covered: the full check, or the quick check with its end-to-end files, less the unit and CLI files it says it left out. Absent in records from before scopes: the full check. */
   scope?: Need;
   /** For a quick run, the merge base its scope was measured from. */
   base?: string;

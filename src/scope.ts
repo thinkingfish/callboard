@@ -16,13 +16,13 @@
 // map, and its mapped paths need the full check.
 import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkCommandAt, commonGitDir, readChecks, readCoverageMap, standingOf } from './check.ts';
 import { type CheckStanding, mergeCheckLine, type NeedView, standingFor } from './core/check.ts';
 import { type CiJob, ciSentence } from './core/ci.ts';
 import {
-  type Change, classOf, hunkSpans, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, type ScopeDecl,
+  type Change, classOf, hunkSpans, isUnit, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, type ScopeDecl,
 } from './core/scope.ts';
 
 function git(cwd: string, args: string[]): string | null {
@@ -104,6 +104,13 @@ function endToEndFilesAt(repo: string, rev: string, decl: ScopeDecl): string[] {
   return out.split('\0').filter((p) => p && classOf(p, decl)?.check === 'self');
 }
 
+/** The unit and CLI files at a commit, or in the working tree when head is null, as the declaration names them. */
+function unitFilesAt(repo: string, head: string | null, decl: ScopeDecl): string[] {
+  const out = git(repo, head ? ['ls-tree', '-r', '-z', '--name-only', '--full-tree', head] : ['ls-files', '--cached', '--others', '--exclude-standard', '-z']) ?? '';
+  const files = [...new Set(out.split('\0'))].filter((p) => p && isUnit(p, decl) && (head || existsSync(join(repo, p))));
+  return files.sort();
+}
+
 /**
  * The paths a change touches against base: a commit's (head), or the
  * working tree's, untracked files included, when head is null. A mapped
@@ -166,7 +173,7 @@ export function scopeFor(repo: string, head: string | null, baseRef: string): Sc
   if ('error' in decl) return { kind: 'unknown', why: decl.error };
   const changes = changesOf(repo, base, head, decl);
   if (!changes) return { kind: 'unknown', why: `cannot diff against ${baseRef}` };
-  return { kind: 'scoped', base, baseRef, decl, scope: scopeOf(changes, decl, mapStateFor(repo, base, decl)) };
+  return { kind: 'scoped', base, baseRef, decl, scope: scopeOf(changes, decl, mapStateFor(repo, base, decl), unitFilesAt(repo, head, decl)) };
 }
 
 /**

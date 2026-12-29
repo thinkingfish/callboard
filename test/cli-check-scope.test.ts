@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from '../src/spawn.ts';
-import { cpSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { basicInitiative, ROOT, setup, tempDir } from './helpers.ts';
@@ -85,6 +85,96 @@ test('check:quick with no files runs no end-to-end file for a docs-only change a
   const engine = await quick(t, dir, ['test/e2e-pass.test.ts'], { CALLBOARD_TEST_PROJECT: proj, CALLBOARD_TASK: 'demo.1' });
   assert.equal(engine.code, 0, 'the tests it ran passed');
   assert.match(summary(engine.out), /\n    test\/e2e-pass\.test\.ts\n  scope: this change needs the full check \(against main at [0-9a-f]{12}\), which a quick check does not cover: run callboard check --task demo\.1\. Why:\n    engine \(always the full check\): src\/engine\.ts\n    docs \(no end-to-end file\): docs\/notes\.md\n/);
+});
+
+/** The fixture's declaration once its docs name the one test that reads them. */
+const NARROW = { ...DECL, unit: ['test/*.test.ts', '!test/e2e-*.test.ts'], classes: DECL.classes.map((c) => (c.name === 'docs' ? { ...c, tests: ['test/unit.test.ts'] } : c)) };
+
+test('check:quick leaves out the unit and CLI files a docs-only change cannot break, and says which and why; a change it cannot tell of runs them all', async (t) => {
+  const dir = testDir(t);
+  const proj = project(t, NARROW);
+  commit(proj, { 'docs/notes.md': 'notes\n' }, 'docs');
+  const docs = await quick(t, dir, [], { CALLBOARD_TEST_PROJECT: proj });
+  assert.equal(docs.code, 0, docs.out);
+  assert.deepEqual(docs.ran, ['unit']);
+  assert.match(summary(docs.out), /\n  unit files: passed in \d+s, every one in test\/ \(1\)\n  CLI files: none run, 1 left out\n  left out 1 of 2 unit and CLI files: the change touches only docs, which they do not read:\n    test\/cli-pass\.test\.ts\n/);
+
+  // A file named besides runs, whatever the rule leaves out.
+  const named = await quick(t, dir, ['test/cli-pass.test.ts'], { CALLBOARD_TEST_PROJECT: proj });
+  assert.deepEqual(named.ran, ['cli', 'unit'], named.out);
+  assert.doesNotMatch(summary(named.out), /left out/);
+
+  // Run by a callboard check that cannot record what a run leaves out (one from before runs did), it leaves nothing out.
+  const old = await quick(t, dir, [], { CALLBOARD_TEST_PROJECT: proj, CALLBOARD_CHECK_PARTIAL: join(dir, 'partial.json') });
+  assert.deepEqual(old.ran, ['cli', 'unit'], old.out);
+
+  writeFileSync(join(proj, 'unclassed.txt'), 'x\n');
+  const other = await quick(t, dir, [], { CALLBOARD_TEST_PROJECT: proj });
+  assert.deepEqual(other.ran, ['cli', 'unit'], other.out);
+});
+
+test('callboard check --quick records the files its run says it left out; the record covers a change that needs none of them, and no other', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme', {}) });
+  commit(e.repo, {
+    'package.json': JSON.stringify({ name: 'demo', private: true, scripts: { check: 'true' } }),
+    // As test/run.ts does: it says what it left out where callboard check asks.
+    'quick.js': "const fs = require('node:fs'); if (process.env.LEAVES) fs.writeFileSync(process.env.CALLBOARD_CHECK_LEFT, process.env.LEAVES);\n",
+    'check-scope.json': JSON.stringify(NARROW), 'test/unit.test.ts': '', 'test/other.test.ts': '',
+  }, 'scope');
+  git(e.repo, 'checkout', '-qb', 'feat/docs');
+  commit(e.repo, { 'docs/notes.md': 'notes\n' }, 'docs');
+  const tip = git(e.repo, 'rev-parse', 'HEAD');
+  const records = () => readChecks(commonGitDir(e.repo)!, tip).sort((a, b) => (a.started_at < b.started_at ? -1 : 1));
+  const need = needView(e.repo, tip, 'main')!;
+  assert.deepEqual(need.need, { kind: 'quick', e2e: [], left: ['test/other.test.ts'] });
+
+  const r = e.cbRaw({ LEAVES: JSON.stringify(['test/other.test.ts']) }, 'check', '--task', task, '--quick', '--as', 'claude-author');
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /passed on a clean tree .*quick check, with no end-to-end file, leaving out 1 unit and CLI file/);
+  assert.deepEqual(records()[0]!.scope, { kind: 'quick', e2e: [], left: ['test/other.test.ts'] });
+  assert.equal(standingWith(e.repo, tip, need).kind, 'passed');
+  assert.equal(standingWith(e.repo, tip, { ...need, need: { kind: 'quick', e2e: [] } }).kind, 'none', 'a change that needs the file it left out');
+  // A Callboard from before runs left files out would count it for any quick need: it must pass over the record.
+  const dir = join(commonGitDir(e.repo)!, 'callboard-checks', tip);
+  const onDisk = JSON.parse(readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith('.json'))!), 'utf8')) as { result: string };
+  assert.ok(onDisk.result !== 'pass' && onDisk.result !== 'fail', `an older reader takes result ${onDisk.result}`);
+
+  // One that says nothing of leaving files out ran them all; one whose report cannot be read passed only in part.
+  assert.equal(e.cbRaw({}, 'check', '--task', task, '--quick', '--as', 'claude-author').status, 0);
+  assert.deepEqual(records()[1]!.scope, { kind: 'quick', e2e: [] });
+  assert.equal(e.cbRaw({ LEAVES: '{ not a list' }, 'check', '--task', task, '--quick', '--as', 'claude-author').status, 0);
+  assert.ok(records()[2]!.partial);
+});
+
+test('a run fails when a test reads a file of a class that does not name it, whichever process reads it, and names both', async (t) => {
+  const dir = testDir(t);
+  const proj = project(t, NARROW);
+  const reads = (how: string) => `import { test } from 'node:test';\n${how}\n`;
+  const doc = JSON.stringify(join(proj, 'docs', 'notes.md'));
+  commit(proj, { 'docs/notes.md': 'notes\n' }, 'docs');
+  const cases: Record<string, string> = {
+    'in the test\'s process': `import { readFileSync } from 'node:fs';\ntest('x', () => { readFileSync(${doc}); });`,
+    'through a promise': `import { readFile } from 'node:fs/promises';\ntest('x', async () => { await readFile(${doc}); });`,
+    'in a node process it starts': `import { execFileSync } from 'node:child_process';\ntest('x', () => { execFileSync(process.execPath, ['-e', 'require("fs").readFileSync(process.env.DOC)'], { env: { ...process.env, DOC: ${doc} } }); });`,
+    'as another program\'s argument': `import { execFileSync } from 'node:child_process';\ntest('x', () => { execFileSync('cat', [${doc}]); });`,
+    'in a listing of its directory': `import { readdirSync } from 'node:fs';\ntest('x', () => { readdirSync(${JSON.stringify(join(proj, 'docs'))}); });`,
+    'from git': `import { execFileSync } from 'node:child_process';\ntest('x', () => { execFileSync('git', ['show', 'HEAD:docs/notes.md'], { cwd: ${JSON.stringify(proj)} }); });`,
+  };
+  const files = Object.entries(cases).map(([what, text], i) => {
+    writeFileSync(join(proj, 'test', `reads-${i}.test.ts`), reads(text));
+    return { what, file: `test/reads-${i}.test.ts` };
+  });
+  const all = await quick(t, dir, [], { CALLBOARD_TEST_PROJECT: proj });
+  assert.equal(all.code, 1, all.out);
+  for (const { what, file } of files) {
+    assert.match(summary(all.out), new RegExp(`\\n    ${file.replaceAll('.', '\\.')} reads (docs/notes\\.md|docs/|any file \\(git show\\)), of the class docs in check-scope\\.json, whose "tests" does not name it`), what);
+    rmSync(join(proj, file));
+  }
+  // The test the class names may.
+  writeFileSync(join(proj, 'test', 'unit.test.ts'), reads(cases['in the test\'s process']!));
+  const named = await quick(t, dir, [], { CALLBOARD_TEST_PROJECT: proj });
+  assert.equal(named.code, 0, named.out);
 });
 
 /** src/a.ts: two functions, f run by e2e-one and g by e2e-two, as the map the check script writes says. */
