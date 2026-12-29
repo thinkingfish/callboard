@@ -166,7 +166,9 @@ and records it, so the reviewer of that commit does not run it again.
   cannot run some tests where it is, such as those that need a socket in
   Codex's sandbox, writes what it left out to the file
   `CALLBOARD_CHECK_PARTIAL` names, as JSON: `why`, `tests`, and `files`.
-  The record keeps it (`partial`), and a report Callboard cannot read still
+  The record keeps it (`partial`), with `partial` for a pass's `result`, so
+  a Callboard from before this, which reads only `pass` and `fail`, passes
+  over the record. A report Callboard cannot read still
   marks the run partial. A partial pass covers no need, keeps no coverage
   map, and takes the place of no earlier run: `submit`, the review request,
   and `status` say what it left out and ask for a run outside the sandbox.

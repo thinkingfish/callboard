@@ -167,6 +167,21 @@ function uncommitted(cwd: string): string | null {
   return `uncommitted changes: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}`;
 }
 
+/** A partial pass's result in its record. A Callboard from before partial runs reads only pass and fail, so it passes over the record, never taking it for a whole pass. */
+const PARTIAL_PASS = 'partial';
+
+/** A run as its record file holds it. */
+function encoded(r: CheckRecord): object {
+  return r.partial && r.result === 'pass' ? { ...r, result: PARTIAL_PASS } : r;
+}
+
+/** A record file's run, its fields still unchecked. One that says anything of being partial is: never read as a whole run. */
+function decoded(j: unknown): CheckRecord {
+  const r = j as Omit<CheckRecord, 'result'> & { result: string };
+  if (r.result !== PARTIAL_PASS && r.partial === undefined) return r as CheckRecord;
+  return { ...r, result: r.result === PARTIAL_PASS ? 'pass' : r.result, partial: asPartial(r.partial) } as CheckRecord;
+}
+
 /** Every recorded run of a commit in the repository whose common git directory is given. Anything else in the directory is skipped. */
 export function readChecks(common: string, commit: string): CheckRecord[] {
   if (!COMMIT_NAME.test(commit)) return [];
@@ -182,11 +197,9 @@ export function readChecks(common: string, commit: string): CheckRecord[] {
       const text = readRegular(join(dir, n), RECORD_MAX);
       if (text === null) continue;
       try {
-        const r = JSON.parse(text) as CheckRecord;
+        const r = decoded(JSON.parse(text));
         // Only a record of this commit, with the fields a reader relies on.
         if (r.commit !== commit || typeof r.clean !== 'boolean' || (r.result !== 'pass' && r.result !== 'fail') || typeof r.started_at !== 'string' || typeof r.command !== 'string') continue;
-        // A record that says anything of being partial is: never read as a whole run.
-        if (r.partial !== undefined) r.partial = asPartial(r.partial);
         out.push(r);
       } catch {
         /* not a record */
@@ -478,7 +491,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
         };
         try {
           const tmp = join(at, `.${stem}.json.tmp`);
-          writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
+          writeFileSync(tmp, `${JSON.stringify(encoded(record), null, 2)}\n`, { flag: 'wx' });
           renameSync(tmp, join(at, `${stem}.json`));
           prune(common);
           finish(null, record);

@@ -15,8 +15,8 @@
 //
 // The run names each in its summary, says it passed only in part, and tells
 // callboard check (CALLBOARD_CHECK_PARTIAL), whose record then covers
-// nothing. Only a refusal (EPERM, EACCES) counts: whatever else a probe
-// fails with, and whatever it says in CI, every test runs. A file run without
+// nothing. Only a refusal (EPERM, EACCES) counts: when either probe
+// fails any other way, and whatever they say in CI, every test runs. A file run without
 // the runner leaves nothing out. Its name does not end in .test.ts, so the
 // suite does not run it.
 import { appendFileSync } from 'node:fs';
@@ -53,7 +53,8 @@ export async function socketProblem(): Promise<{ error: string; refused: boolean
   // In Linux's abstract namespace, so no path is too long for it and no file is left.
   const path = `\0callboard-test-probe-${process.pid}-${Date.now()}`;
   const problems = [await listenError({ path }), await listenError({ port: 0, host: '127.0.0.1' })].filter((e) => e !== null);
-  const refusal = problems.find((e) => e.code === 'EPERM' || e.code === 'EACCES');
-  const e = refusal ?? problems[0];
-  return e ? { error: e.message.replace(path, '').trim(), refused: !!refusal } : null;
+  const refusal = (e: NodeJS.ErrnoException) => e.code === 'EPERM' || e.code === 'EACCES';
+  // Any other failure goes first: beside one, a refusal may not be a sandbox's, and the run must say what else is wrong.
+  const e = problems.find((p) => !refusal(p)) ?? problems[0];
+  return e ? { error: e.message.replace(path, '').trim(), refused: refusal(e) } : null;
 }

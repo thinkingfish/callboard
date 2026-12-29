@@ -298,6 +298,12 @@ test('callboard check records what its run left out: a partial pass keeps no cov
   assert.doesNotMatch(r.out, /kept the coverage map/);
   assert.deepEqual({ partial: records()[0]!.partial, map: records()[0]!.map }, { partial, map: null });
   assert.equal(standingWith(e.repo, tip, null).kind, 'partial');
+  // A Callboard from before partial runs, such as a watcher not restarted yet, reads only a result of pass or fail: it
+  // must pass over this record, which it would otherwise take for a whole pass.
+  const dir = join(commonGitDir(e.repo)!, 'callboard-checks', tip);
+  const onDisk = JSON.parse(readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith('.json'))!), 'utf8')) as { result: string };
+  assert.ok(onDisk.result !== 'pass' && onDisk.result !== 'fail', `an older reader takes result ${onDisk.result}`);
+  assert.equal(records()[0]!.result, 'pass', 'this one reads it back as the pass it was');
   const pr = { number: 8, repo: 'acme/demo', head: tip, base: tip, polledAt: null };
   assert.match(mergeCheck(e.repo, 'main', 'main', pr)!, /passed in part, which does not cover what it left out/);
 

@@ -56,7 +56,8 @@ passed, 3 skipped themselves, and 46 failed. I199 counted 24 on 2026-12-05.
 
 - **Only a refusal leaves tests out.** The probe (`test/sockets.ts`) listens
   on an abstract Unix socket and on 127.0.0.1. EPERM or EACCES is a refusal.
-  Any other error is reported, and every test runs. With `CI` or
+  Any other error, from either probe, is reported, and every test runs, even
+  when the other probe was refused (review round 1). With `CI` or
   `GITHUB_ACTIONS` set, a refusal is reported too, and every test runs.
 - **A test marks itself**: `if (noSockets(t)) return;`. It records its file
   and name before it is skipped, so a test filter or a reporter of the
@@ -79,8 +80,13 @@ passed, 3 skipped themselves, and 46 failed. I199 counted 24 on 2026-12-05.
   as a failure. A partial run keeps no coverage map and records no times for
   the files that left tests out.
 
-A `callboard` from before this change does not know of the file, and records
-a partial pass as a whole one. Until the installed one has this change, do
+- **An older reader passes over a partial pass.** Its record's `result` is
+  `partial`, and a `callboard` from before this change reads only `pass` and
+  `fail`. The first revision wrote `pass`, which a watcher not restarted yet
+  would have taken for a whole pass (review round 1).
+
+An older `callboard check` is still a hazard as the writer: it does not know
+of the file, and records a partial pass as a whole one. Until the installed one has this change, do
 not record a check of this branch, or of one that contains it, in a sandbox.
 
 ## Tests

@@ -76,6 +76,17 @@ test('a probe that fails for any reason but a refusal leaves nothing out, and sa
   assert.equal(partial(dir), null);
 });
 
+for (const codes of ['EPERM,EMFILE', 'EMFILE,EPERM']) {
+  test(`a refusal of one kind of socket does not hide another failure of the other (${codes}): every test runs, and the run says so`, async (t) => {
+    const dir = testDir(t);
+    const q = await refused(t, dir, codes, [E2E]);
+    assert.equal(q.code, 0, q.out);
+    assert.deepEqual(q.ran, ['beside', 'e2e', 'listens', 'unit']);
+    assert.match(q.out, /cannot open a socket \(listen EMFILE: refused by the test\), which no sandbox's refusal explains, so every test runs/);
+    assert.equal(partial(dir), null);
+  });
+}
+
 for (const ci of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }]) {
   test(`with ${Object.keys(ci)[0]} set, nothing is ever left out, and the run says a socket was refused`, async (t) => {
     const dir = testDir(t);
