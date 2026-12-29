@@ -420,6 +420,62 @@ for (const x of [{ body: 'Their changes.\n' }, { title: 'Their title' }] as cons
   });
 }
 
+for (const how of ['recording it now', 'already on record'] as const) {
+  test(`another task cannot take the draft Callboard opened for this one, nor change its approval: ${how}`, async (t) => {
+    const e = setup(t);
+    const { task, gh, q, head } = await waitingDraft(e);
+    gh.set(7, { body: 'Their changes.\n' });
+    e.cb('answer', `Q${q}`, '--approve');
+    await e.tickUntil('the item', () => /\[pr-body-edited\]/.test(e.cb('attention')));
+    const approval = () => rows(e, 'SELECT approved_doc, title FROM questions WHERE id = ?', q);
+    const draft = () => rows(e, 'SELECT task_id, own, body_question, approved_at FROM draft_prs');
+    const [approved, held] = [approval(), draft()];
+    e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/second', '--title', 'Second');
+    const two = seededPair(e, 'demo.2');
+    const url = 'https://github.com/acme/demo/pull/7';
+    if (how === 'recording it now') {
+      e.cb('pr', '--task', 'demo.2', '--url', url);
+      e.cb('tick');
+      assert.deepEqual(rows(e, "SELECT 1 FROM prs WHERE task_id = 'demo.2' AND number = 7"), []);
+      assert.match(e.cb('attention'), /pr for demo\.2: PR #7 is the draft Callboard opened for demo\.1/);
+    } else {
+      // As recorded before Callboard refused it, or before a lost create of demo.1's was found to be this PR.
+      write(e, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question) VALUES ('demo.2', ?, 'acme/demo', 7, '2026-01-01T00:00:00.000Z', 'callboard', ?)", url, q);
+      ticks(e);
+      assert.equal(waitOf(e, 'demo.2', head), undefined, 'not to merge yet');
+      assert.match(e.cb('status', 'demo.2'), /PR #7 is the draft Callboard opened for demo\.1/);
+      for (const sub of ['keep', 'restore', 'ready']) {
+        const r = e.cbRaw({}, 'pr', sub, 'demo.2');
+        assert.notEqual(r.status, 0, `pr ${sub}`);
+        assert.match(r.out, /PR #7 is the draft Callboard opened for demo\.1/);
+      }
+      // Its own approval, whose text is what GitHub has, neither edits the PR nor ends the wait.
+      two.commit('second.md', 'v1\n');
+      two.submit();
+      two.review('converged');
+      ticks(e);
+      const own = two.askPrBody('Their changes.\n');
+      gh.set(7, { title: 'Change feat/second' });
+      // Neither the dialog nor the item says that approving does anything to that PR.
+      const why = /PR #7 is the draft Callboard opened for demo\.1, whose title and body you have not approved: Callboard changes nothing there for demo\.2/;
+      assert.match(dialogPr(e, own.id)!.line, why);
+      const item = e.cb('attention').split('\n').find((l) => l.includes(`Q${own.id}`) && l.includes('the body to approve'))!;
+      assert.match(item, why);
+      assert.doesNotMatch(item, /Approving marks it ready/);
+      e.cb('answer', `Q${own.id}`, '--approve');
+      ticks(e);
+    }
+    assert.deepEqual(edits(gh), []);
+    assert.deepEqual(readies(gh), []);
+    assert.deepEqual(approval(), approved);
+    assert.deepEqual(draft(), held);
+    // The task it was opened for goes on as before.
+    e.cb('pr', 'restore', task);
+    await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+    assert.match(String(gh.view(7).body), /The change on feat\/demo\./);
+  });
+}
+
 test('a newer approval goes over the text of the one before it, whose edit arrived though its answer was lost', async (t) => {
   const e = setup(t);
   const { gh, s, q } = await waitingDraft(e);

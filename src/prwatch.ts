@@ -465,6 +465,16 @@ export function unapproved(db: DB, pr: Pick<PrRow, 'repo' | 'number'>): boolean 
 }
 
 /**
+ * Why a PR is not this task's to publish or decide about, or null: Callboard
+ * opened it as a draft for another task, and that task's approval is not on
+ * it yet.
+ */
+export function othersDraft(db: DB, taskId: string, pr: Pick<PrRow, 'repo' | 'number'>): string | null {
+  const d = one<{ task_id: string }>(db, 'SELECT task_id FROM draft_prs WHERE repo = ? AND number = ? AND own = 1 AND approved_at IS NULL AND task_id != ?', pr.repo.toLowerCase(), pr.number, taskId);
+  return d ? `PR #${pr.number} is the draft Callboard opened for ${d.task_id}, whose title and body you have not approved` : null;
+}
+
+/**
  * The developer's request to mark the task's PR ready, while it is not done:
  * the one their latest approval carries, or callboard pr ready made since. A
  * ready recorded since the request settles it for good, so a PR someone
@@ -499,6 +509,8 @@ export function readyCommand(db: DB, pr: PrRow): string {
 
 /** Why nobody should merge the open PR yet, or null: its text is not approved, or it is a draft. */
 export function prHold(db: DB, pr: PrRow): string | null {
+  const other = othersDraft(db, pr.task_id, pr);
+  if (other) return other;
   if (unapproved(db, pr)) return `you have not approved the title and body of PR #${pr.number}${pr.draft ? ', a draft' : ''}`;
   if (!pr.draft) return null;
   return readyWanted(db, pr.task_id) ? `PR #${pr.number} is a draft, which Callboard is to mark ready` : `PR #${pr.number} is a draft (to mark it ready: ${readyCommand(db, pr)})`;

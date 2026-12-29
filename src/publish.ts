@@ -25,7 +25,7 @@ import { placesOf, redact, scanText } from './core/privacy.ts';
 import { githubRefPath } from './core/check.ts';
 import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, ownPr, sameBody, sameTitle, textAmong, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
 import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
-import { parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
+import { othersDraft, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
 import { storeVersion } from './documents.ts';
 import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
@@ -46,7 +46,7 @@ export function approvedBody(db: DB, taskId: string): { qn: QuestionRow; doc: Do
 /** The body Callboard last set on the task's PR (the approved one it carries), or undefined. */
 export function bodyOnPr(db: DB, pr: PrRow): { qn: QuestionRow; doc: DocumentRow } | undefined {
   if (pr.body_question === null) return undefined;
-  const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', pr.body_question);
+  const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ? AND task_id = ?', pr.body_question, pr.task_id);
   const doc = qn?.approved_doc ? one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', qn.approved_doc) : undefined;
   return qn && doc ? { qn, doc } : undefined;
 }
@@ -536,10 +536,10 @@ function approvedBefore(db: DB, task: TaskRow, qn: QuestionRow): PrText[] {
 
 const viewText = (url: string) => ['pr', 'view', url, '--json', 'title,body'];
 
-/** The approved title and body are on the PR: one Callboard opened as a draft before the approval no longer waits for it. Only on evidence of that. */
+/** The task's approved title and body are on the PR: one Callboard opened for it as a draft, or may have for any task, no longer waits for an approval. Only on evidence of that. */
 function textApproved(db: DB, task: TaskRow, url: string): void {
   const pr = parsePrUrl(url)!;
-  if (run(db, 'UPDATE draft_prs SET approved_at = ? WHERE repo = ? AND number = ? AND approved_at IS NULL', now(), pr.repo, pr.number).changes) {
+  if (run(db, 'UPDATE draft_prs SET approved_at = ? WHERE repo = ? AND number = ? AND approved_at IS NULL AND (own = 0 OR task_id = ?)', now(), pr.repo, pr.number, task.id).changes) {
     logEvent(db, 'publish', `PR #${pr.number} carries the title and body you approved`, { task: task.id });
   }
 }
@@ -561,7 +561,7 @@ function carriesApproved(db: DB, task: TaskRow, pr: PrRow, latest: { qn: Questio
 /** Records which approval's text the PR is compared with; a draft of Callboard's keeps it when another PR is recorded meanwhile. */
 function setBodyQuestion(db: DB, task: TaskRow, at: { repo: string; number: number }, question: number): void {
   run(db, 'UPDATE prs SET body_question = ? WHERE task_id = ? AND repo = ? AND number = ?', question, task.id, at.repo, at.number);
-  run(db, 'UPDATE draft_prs SET body_question = ? WHERE repo = ? AND number = ?', question, at.repo, at.number);
+  run(db, 'UPDATE draft_prs SET body_question = ? WHERE repo = ? AND number = ? AND task_id = ?', question, at.repo, at.number, task.id);
 }
 
 /**
@@ -770,6 +770,8 @@ export function questionPr(db: DB, qn: QuestionRow): { line: string; choice: Rea
   if (!pr) return { line: 'No PR is open yet.', choice };
   if (pr.state === 'CLOSED') return { line: `PR #${pr.number} is closed on GitHub: Callboard publishes nothing until it is reopened.`, choice };
   if (pr.state === 'MERGED') return { line: `PR #${pr.number} merged.`, choice: null };
+  const other = othersDraft(db, qn.task_id, pr);
+  if (other) return { line: `${other}: Callboard changes nothing there for ${qn.task_id}.`, choice };
   const how = pr.draft === 0 ? 'open for review' : unapproved(db, pr) ? 'open as a draft with placeholder text' : pr.draft ? 'a draft' : 'open';
   return { line: `PR #${pr.number} is ${how} (${checksWord(pr)}).`, choice };
 }
@@ -780,6 +782,8 @@ export function askReady(db: DB, task: TaskRow): string {
   if (!pr) throw new Error(`${task.id} has no PR yet; its approval opens one: callboard answer Q<n> --approve --ready`);
   if (pr.state === 'MERGED' || pr.state === 'CLOSED') throw new Error(`PR #${pr.number} of ${task.id} is ${pr.state === 'MERGED' ? 'merged' : `closed on GitHub; to reopen it: gh pr reopen ${pr.url}`}`);
   const a = approvedBody(db, task.id);
+  const other = othersDraft(db, task.id, pr);
+  if (other) throw new Error(other);
   if (!a) refuseUnasked(db, task, pr);
   if (pr.draft === 0) return `PR #${pr.number} is ready for review already; nothing changed`;
   if (!a || !publishesFor(db, task.id)) throw new Error(`Callboard did not publish PR #${pr.number}, so it does not mark it ready: gh pr ready ${pr.url}`);
@@ -818,6 +822,8 @@ export function publishPass(c: Out, task: TaskRow, converged: string | null, ear
   const a = approvedBody(c.db, task.id);
   if (!a && !early) return;
   let pr = q.pr(c.db, task.id);
+  // Another task's draft: that task's approval is what goes on it.
+  if (pr && othersDraft(c.db, task.id, pr)) return;
   // GitHub has the approved text, though no answer to Callboard said so.
   const has = pr ? carriesApproved(c.db, task, pr, a) : null;
   if (pr && has !== null) {
@@ -920,8 +926,10 @@ export function bodyDrift(db: DB, pr: PrRow | undefined): BodyDrift | null {
   return { qn: on.qn, title, approved: on.doc.text, github: pr.body, diff: lineDiff(on.doc.text.replace(/\r\n?/g, '\n').trimEnd(), pr.body.replace(/\r\n?/g, '\n').trimEnd()) };
 }
 
-/** restore and keep choose between the approved text and GitHub's: with none approved yet, there is nothing to choose. */
+/** restore and keep choose between the approved text and GitHub's: with none approved yet, there is nothing to choose, and another task's draft is not this one's to decide. */
 function refuseUnasked(db: DB, task: TaskRow, pr: PrRow | undefined): void {
+  const other = pr && othersDraft(db, task.id, pr);
+  if (other) throw new Error(other);
   if (!pr || pr.body_question !== null || !unapproved(db, pr)) return;
   const open = q.openQuestions(db, task.id).find((x) => x.kind === 'pr-body');
   throw new Error(`you have not approved a title and body for ${task.id}'s PR #${pr.number} yet${open ? `; approve them first: callboard answer Q${open.id} --approve` : ', and its author has not asked you to'}`);

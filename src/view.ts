@@ -26,7 +26,7 @@ import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBack
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
-import { ciJobs, parsePrUrl, prHold, prSummary, readyCommand, readyWanted, unapproved } from './prwatch.ts';
+import { ciJobs, parsePrUrl, othersDraft, prHold, prSummary, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
@@ -908,7 +908,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         ? ` Approving it also posts the advisor's briefing as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${t.id}.`
         : '';
       const open = doc ? q.pr(c.db, t.id) : undefined;
-      const draft = open && open.state !== 'MERGED' && open.state !== 'CLOSED' && unapproved(c.db, open)
+      const other = open && othersDraft(c.db, t.id, open);
+      const draft = other ? ` ${other}: Callboard changes nothing there for ${t.id}.` : open && open.state !== 'MERGED' && open.state !== 'CLOSED' && unapproved(c.db, open)
         ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,

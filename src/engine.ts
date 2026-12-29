@@ -34,7 +34,7 @@ import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObser
 import { docsReturnText } from './core/docs.ts';
 import { baseRefFor, blocks, checkCommit, forkPoint, githubSlug, hitsOf } from './privacy.ts';
 import { placesOf, redact } from './core/privacy.ts';
-import { failingChecks, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
+import { failingChecks, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { mayDraft, publishPass, settlePublishes } from './publish.ts';
@@ -711,12 +711,14 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
   const had = q.pr(c.db, task.id);
   // The same PR, however its URL is spelled, stays as it was recorded.
   if (had && samePr(had.url, url)) return;
+  const other = othersDraft(c.db, task.id, pr);
+  if (other) throw new Error(`pr for ${task.id}: ${other}, so ${task.id} cannot record it as its own`);
   tx(c.db, () => {
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
     // A PR opened by hand carries the latest body the developer approved, if any: an edit on GitHub is compared with it.
     const approved = one<{ id: number }>(c.db, "SELECT MAX(id) AS id FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", task.id)?.id ?? null;
     // A draft of Callboard's own, recorded again after another PR, is still its own; with no approved text on it, it carries none.
-    const draft = one<{ body_question: number | null; approved_at: string | null }>(c.db, 'SELECT body_question, approved_at FROM draft_prs WHERE repo = ? AND number = ? AND own = 1', pr.repo, pr.number);
+    const draft = one<{ body_question: number | null; approved_at: string | null }>(c.db, 'SELECT body_question, approved_at FROM draft_prs WHERE repo = ? AND number = ? AND own = 1 AND task_id = ?', pr.repo, pr.number, task.id);
     run(c.db, 'INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question) VALUES (?, ?, ?, ?, ?, ?, ?)',
       task.id, url, pr.repo, pr.number, String(d['at'] ?? now()), draft ? 'callboard' : by?.id ?? (d['as'] as string | undefined) ?? null, draft && !draft.approved_at ? draft.body_question : approved);
     logEvent(c.db, 'pr', `PR #${pr.number} recorded${had ? ` (replacing #${had.number})` : ''}: ${url}; Callboard watches it`, { task: task.id, participant: by?.id });
