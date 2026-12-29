@@ -516,14 +516,22 @@ function setBody(c: Out, task: TaskRow, pr: PrRow, a: { qn: QuestionRow; doc: Do
   if (places.length) return privateFailure(c, task, 'body', a, places);
   const approved: PrText = { title: prTitle(task, a.qn), body: a.doc.text };
   const earlier = beforeOf(lastAttempt(c.db, task.id, 'body', { question: a.qn.id }))?.text ?? null;
+  const expected = !earlier && unapproved(c.db, pr) ? [draftText(task.branch), ...approvedBefore(c.db, task, a.qn)] : null;
   const edit = ['pr', 'edit', pr.url, '--title', approved.title, '--body-file', a.doc.path];
   startWrite(c.db, {
     task: task.id, step: 'body', what: `setting the title and body of PR #${pr.number} of ${task.id}`,
-    ctx: { question: a.qn.id, url: pr.url, number: pr.number, ...approved, earlier, byHand: command(['gh', ...edit]) } satisfies BodyCtx,
+    ctx: { question: a.qn.id, url: pr.url, number: pr.number, ...approved, earlier, expected: expected?.[0] ?? null, byHand: command(['gh', ...edit]) } satisfies BodyCtx,
     // A retry writes only over what the failed attempt found, or its own text: never over an edit made since.
-    ...guarded(task, { kind: 'body', view: viewText(pr.url), allow: earlier ? [earlier, approved] : null, edit }),
+    // The first edit of a draft with no approved text goes only over the placeholder, or an approval's text: never over someone's changes to it.
+    ...guarded(task, { kind: 'body', view: viewText(pr.url), allow: earlier ? [earlier, approved] : expected && [...expected, approved], edit }),
   });
   settlePublishes(c, task.id);
+}
+
+/** The texts the developer approved for the task before this question: an edit whose answer was lost may have put one on the PR. */
+function approvedBefore(db: DB, task: TaskRow, qn: QuestionRow): PrText[] {
+  return all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL AND id < ? ORDER BY id", task.id, qn.id)
+    .map((x) => ({ title: prTitle(task, x), body: one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', x.approved_doc!)!.text }));
 }
 
 const viewText = (url: string) => ['pr', 'view', url, '--json', 'title,body'];
@@ -536,26 +544,46 @@ function textApproved(db: DB, task: TaskRow, url: string): void {
   }
 }
 
-/** Whether a PR whose text was not known to be approved carries it, as GitHub was last read: an edit or a restore arrived though its answer was lost. */
-function carriesApproved(db: DB, task: TaskRow, pr: PrRow): boolean {
-  if (pr.title === null || pr.body === null || !unapproved(db, pr)) return false;
+/**
+ * The approval whose text a PR not known to carry one has, as GitHub was last
+ * read, or null: an edit or a restore arrived though its answer was lost, or,
+ * in a poll begun since the approval, the developer set it by hand.
+ */
+function carriesApproved(db: DB, task: TaskRow, pr: PrRow, latest: { qn: QuestionRow; doc: DocumentRow } | undefined): number | null {
+  if (pr.title === null || pr.body === null || !unapproved(db, pr)) return null;
+  const text = { title: pr.title, body: pr.body };
+  const has = (a: { qn: QuestionRow; doc: DocumentRow }) => textAmong(text, [{ title: prTitle(task, a.qn), body: a.doc.text }]);
+  if (latest && (pr.polled_at ?? '') >= latest.qn.answered_at! && has(latest)) return latest.qn.id;
   const on = bodyOnPr(db, pr);
-  return !!on && textAmong({ title: pr.title, body: pr.body }, [{ title: prTitle(task, on.qn), body: on.doc.text }]);
+  return on && has(on) ? on.qn.id : null;
 }
 
-/** What an edit was for: the approved title and body, and the text an earlier attempt found (null for a first attempt). */
+/** Records which approval's text the PR is compared with; a draft of Callboard's keeps it when another PR is recorded meanwhile. */
+function setBodyQuestion(db: DB, task: TaskRow, at: { repo: string; number: number }, question: number): void {
+  run(db, 'UPDATE prs SET body_question = ? WHERE task_id = ? AND repo = ? AND number = ?', question, task.id, at.repo, at.number);
+  run(db, 'UPDATE draft_prs SET body_question = ? WHERE repo = ? AND number = ?', question, at.repo, at.number);
+}
+
+/**
+ * What an edit was for: the approved title and body, the text an earlier
+ * attempt found (null for a first attempt), and the placeholder a first edit
+ * of a draft expects to find (null for any other PR).
+ */
 interface BodyCtx extends PrText {
   question: number;
   url: string;
   number: number;
   earlier: PrText | null;
+  expected?: PrText | null;
   byHand: string;
 }
 
 function settleBody(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: () => void) => void): void {
   const x = JSON.parse(r.ctx_json!) as BodyCtx;
   const read = readOf(r);
-  const before = x.earlier ?? read?.text ?? null;
+  const stop = end.code === STOPPED ? read?.stop : undefined;
+  // Text that stopped the edit is someone's, never what a retry may write over.
+  const before = x.earlier ?? (stop?.at === 'changed' ? x.expected : read?.text) ?? null;
   const fail = (error: string) => finish(() => {
     record(c, task, { step: 'body', commit_sha: null, question_id: x.question, status: 'failed', error, command: x.byHand, before: before && { text: before } });
     logEvent(c.db, 'publish-failed', `could not set the body you approved in Q${x.question} on PR #${x.number}: ${error}`, { task: task.id });
@@ -564,9 +592,8 @@ function settleBody(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   /** The PR now carries this question's approval, with this body; a poll under way may have read the one before. */
   const carries = (now: PrText) => {
     const pr = q.pr(c.db, task.id);
-    if (pr && samePr(pr.url, x.url)) run(c.db, 'UPDATE prs SET body_question = ?, title = ?, body = ?, fingerprint = NULL, poll_started_at = NULL WHERE task_id = ?', x.question, now.title, now.body, task.id);
-    const at = parsePrUrl(x.url)!;
-    run(c.db, 'UPDATE draft_prs SET body_question = ? WHERE repo = ? AND number = ?', x.question, at.repo, at.number);
+    if (pr && samePr(pr.url, x.url)) run(c.db, 'UPDATE prs SET title = ?, body = ?, fingerprint = NULL, poll_started_at = NULL WHERE task_id = ?', now.title, now.body, task.id);
+    setBodyQuestion(c.db, task, parsePrUrl(x.url)!, x.question);
   };
   const done = () => finish(() => {
     // The next poll reads the body afresh, whatever it read before.
@@ -577,7 +604,6 @@ function settleBody(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     c.out(`${task.id}: PR #${x.number} carries the body of Q${x.question}`);
   });
   if (end.code === 0) return done();
-  const stop = end.code === STOPPED ? read?.stop : undefined;
   if (stop?.at === 'view') return fail(firstLine(stop.error) ?? 'gh failed');
   const said = stop ? 'someone edited it on GitHub since the last attempt' : writeError('gh pr edit', end);
   // Ended before it read the PR: it wrote nothing.
@@ -601,7 +627,7 @@ function settleBody(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   finish(() => {
     // Someone else's text: it stays. The PR's body is compared with this approval from here on, so [pr-body-edited] offers both.
     carries(text);
-    const error = `someone edited PR #${x.number}'s title or body on GitHub while Callboard set the one you approved in Q${x.question}, so Callboard left it as it is`;
+    const error = `someone edited PR #${x.number}'s title or body on GitHub ${stop && !x.earlier ? 'before' : 'while'} Callboard set the one you approved in Q${x.question}, so Callboard left it as it is`;
     record(c, task, { step: 'body', commit_sha: null, question_id: x.question, status: 'failed', error, command: null });
     logEvent(c.db, 'publish-failed', error, { task: task.id });
     c.out(`${task.id}: ${error}`);
@@ -621,15 +647,11 @@ const viewReady = (url: string) => ['pr', 'view', url, '--json', 'state,isDraft,
  * Marks the PR ready, as the developer asked, once GitHub has the converged
  * commit on it with the approved title and body: the child reads all of that
  * again just before it writes. A poll since the request that finds the PR
- * ready already settles it too.
+ * ready already settles it too (prwatch).
  */
 function markReady(c: Out, task: TaskRow, pr: PrRow, a: { qn: QuestionRow; doc: DocumentRow }, commit: string | null): void {
   const want = readyWanted(c.db, task.id);
   if (!want) return;
-  if (pr.draft === 0 && (pr.polled_at ?? '') >= want.at) {
-    record(c, task, { step: 'ready', commit_sha: pr.head_oid, question_id: want.question, status: 'done', error: null, command: null });
-    return;
-  }
   // Read since anything of Callboard's changed it, and on the commit whose review converged.
   if (!commit || pr.state !== 'OPEN' || pr.draft === 0 || !pr.due_at || pr.head_oid !== commit) return;
   const last = lastAttempt(c.db, task.id, 'ready', { question: want.question });
@@ -795,9 +817,16 @@ export function publishPass(c: Out, task: TaskRow, converged: string | null, ear
   if (writeOf(c.db, task.id)) return;
   const a = approvedBody(c.db, task.id);
   if (!a && !early) return;
-  const pr = q.pr(c.db, task.id);
-  // GitHub has the approved text, though the answer that would have said so was lost.
-  if (pr && carriesApproved(c.db, task, pr)) textApproved(c.db, task, pr.url);
+  let pr = q.pr(c.db, task.id);
+  // GitHub has the approved text, though no answer to Callboard said so.
+  const has = pr ? carriesApproved(c.db, task, pr, a) : null;
+  if (pr && has !== null) {
+    tx(c.db, () => {
+      setBodyQuestion(c.db, task, pr!, has);
+      textApproved(c.db, task, pr!.url);
+    });
+    pr = q.pr(c.db, task.id);
+  }
   if (pr && (pr.state === 'MERGED' || pr.state === 'CLOSED')) return;
   if (converged) {
     // Nothing beyond the base: nothing to push and no PR (the developer decides the task's close instead).

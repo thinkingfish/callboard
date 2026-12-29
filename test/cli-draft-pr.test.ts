@@ -336,7 +336,7 @@ test('close leaves the draft open and says how to close it; a PR that may be som
   // Recorded, it counts as unapproved, whoever opened it.
   e2.cb('reopen', two.task);
   e2.cb('pr', '--task', two.task, '--url', 'https://github.com/acme/demo/pull/7');
-  e2.cb('tick');
+  await e2.tickUntil('its poll', () => rows(e2, 'SELECT 1 FROM prs WHERE polled_at IS NOT NULL').length === 1);
   assert.match(e2.cb('status'), /PR #7 open · title and body not approved yet/);
   assert.doesNotMatch(e2.cb('close', two.task), /gh pr close/, 'nor is it said to be a draft Callboard left');
 });
@@ -381,6 +381,72 @@ test('approving sets the text on the draft, then marks it ready; a PR someone tu
   assert.equal(readies(gh).length, 1);
   assert.match(e.cb('status'), /PR {6}PR #7 draft/);
   assert.equal(waitOf(e, task, head), 'PR #7, a draft, to be marked ready (callboard pr ready demo.1), then your merge of it');
+});
+
+test('a PR marked ready on GitHub in the pass that sets the approved text settles the request: turned back into a draft, it stays one', async (t) => {
+  const e = setup(t);
+  const { gh, q } = await waitingDraft(e);
+  e.cb('answer', `Q${q}`, '--approve');
+  gh.set(7, { isDraft: false });
+  e.cb('tick');
+  assert.equal(edits(gh).length, 1, 'that pass read the PR ready, then set the text');
+  gh.set(7, { isDraft: true });
+  ticks(e, 4);
+  assert.deepEqual(readies(gh), []);
+  assert.equal(gh.view(7)['isDraft'], true);
+  assert.match(e.cb('status'), /PR {6}PR #7 draft/);
+});
+
+for (const x of [{ body: 'Their changes.\n' }, { title: 'Their title' }] as const) {
+  test(`a placeholder ${'title' in x ? 'title' : 'body'} someone changed before the first approval is not overwritten: both texts are shown, and pr restore puts yours there`, async (t) => {
+    const e = setup(t);
+    const { task, gh, q, head } = await waitingDraft(e);
+    gh.set(7, x);
+    e.cb('answer', `Q${q}`, '--approve');
+    await e.tickUntil('the item', () => /\[pr-body-edited\]/.test(e.cb('attention')) || edits(gh).length > 0);
+    ticks(e);
+    assert.deepEqual(edits(gh), []);
+    assert.deepEqual(readies(gh), []);
+    assert.match(e.cb('attention'), 'title' in x ? /\+ Their title/ : /\+ Their changes\./);
+    assert.equal(waitOf(e, task, head), undefined, 'not to merge yet');
+    // A retry is no way past it.
+    e.cbRaw({}, 'pr', 'retry', task);
+    ticks(e);
+    assert.deepEqual(edits(gh), []);
+    e.cb('pr', 'restore', task);
+    await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+    assert.equal(gh.view(7).title, 'Change feat/demo');
+    assert.match(String(gh.view(7).body), /The change on feat\/demo\./);
+  });
+}
+
+test('a newer approval goes over the text of the one before it, whose edit arrived though its answer was lost', async (t) => {
+  const e = setup(t);
+  const { gh, s, q } = await waitingDraft(e);
+  e.cb('config', 'set', 'pr-poll', '3600');
+  ticks(e);
+  gh.lose('edit-before');
+  e.cb('answer', `Q${q}`, '--approve');
+  await e.tickUntil('the failure', () => /\[publish\]/.test(e.cb('attention')));
+  gh.set(7, { title: 'Change feat/demo', body: '## Summary\n\nThe change on feat/demo.\n' });
+  const newer = s.askPrBody('A newer body.\n');
+  e.cb('answer', `Q${newer.id}`, '--approve');
+  await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+  assert.equal(gh.view(7).body, 'A newer body.\n');
+});
+
+test('the approved text set by hand after a failed edit, as [publish] offers, counts: the item goes and the PR is marked ready with no retry', async (t) => {
+  const e = setup(t);
+  const { gh, q } = await waitingDraft(e);
+  gh.lose('edit-before');
+  e.cb('answer', `Q${q}`, '--approve');
+  await e.tickUntil('the failure', () => /\[publish\]/.test(e.cb('attention')));
+  gh.set(7, { title: 'Change feat/demo', body: '## Summary\n\nThe change on feat/demo.\n' });
+  await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+  assert.equal(edits(gh).length, 1, 'Callboard sent no other edit');
+  ticks(e);
+  assert.doesNotMatch(e.cb('attention'), /\[publish\]|\[pr-body-edited\]/);
+  assert.doesNotMatch(e.cb('status'), /not approved yet/);
 });
 
 test('--draft sets the text and keeps the draft; a newer body leaves it one; pr ready, or a newer approval with --ready, marks it ready; --draft on a ready PR is refused', async (t) => {

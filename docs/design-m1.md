@@ -2637,7 +2637,10 @@ The approval then sets the approved title and body and marks the PR ready.
 - **Unapproved.** `draft_prs` keeps, by repository and number, each PR whose
   text the developer has not approved. `approved_at` is set only on evidence
   that GitHub has the approved text: Callboard's edit was answered, `pr
-  restore` or `pr keep` went through, or a poll reads it. Until then
+  restore` or `pr keep` went through, or a poll reads it, also when the
+  developer set it by hand after a failed edit. The first edit goes only over
+  the placeholder or an approval's text; changes someone made to it stay, and
+  raise `[pr-body-edited]`. Until then
   nothing asks anyone to merge the PR (`prHold`), a schedule does not merge
   it, the briefing is not posted, and the journal's close waits. The author
   is asked for the PR body as before, and hears of failing checks and
@@ -2651,7 +2654,8 @@ The approval then sets the approved title and body and marks the PR ready.
 - **Ready.** The text goes first. Then one child reads the PR's state, head,
   title, and body, and runs `gh pr ready` only on an open draft at the
   converged commit with the approved text. A request is settled once, by the
-  `ready` row in `publishes`, so a PR someone turns back into a draft stays
+  `ready` row in `publishes`, also by the first poll begun since that finds
+  the PR ready, so a PR someone turns back into a draft stays
   one. Text edited on GitHub in between, the title too, raises
   `[pr-body-edited]`, and the ready goes on after `pr restore` or `pr keep`.
 - **Failures** raise `[publish]`, as for any other step. An approval after a

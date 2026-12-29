@@ -408,6 +408,7 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
       failures, msg, msg, now(), later(backoff), row.task_id);
     return;
   }
+  settleSeenReady(c.db, row.task_id, polled, row.poll_started_at!);
   const fingerprint = createHash('sha256').update(JSON.stringify(polled)).digest('hex').slice(0, 16);
   const due = polled.state === 'MERGED' ? null
     : polled.state === 'CLOSED' ? later(CLOSED_INTERVAL_S)
@@ -476,6 +477,14 @@ export function readyWanted(db: DB, taskId: string, except = 0): { question: num
   if (!qn || qn.pr_ready !== 1 || !qn.pr_ready_at) return null;
   if (one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'ready' AND status = 'done' AND at >= ?", taskId, qn.pr_ready_at)) return null;
   return { question: qn.id, at: qn.pr_ready_at };
+}
+
+/** A poll begun since the request that found the PR ready settles it at once, whatever else the pass does or cannot do: the next poll may find it a draft again, which then stays one. */
+function settleSeenReady(db: DB, taskId: string, polled: { state: string | null; draft: boolean; head: string | null }, began: string): void {
+  if (polled.draft || polled.state !== 'OPEN') return;
+  const want = readyWanted(db, taskId);
+  if (!want || began < want.at) return;
+  run(db, "INSERT INTO publishes (task_id, step, commit_sha, question_id, status, at) VALUES (?, 'ready', ?, ?, 'done', ?)", taskId, polled.head, want.question, now());
 }
 
 /** Whether Callboard publishes the task's work: a pair task's, never a solo worker's. */
