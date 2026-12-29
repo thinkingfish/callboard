@@ -101,6 +101,7 @@ test('a TL;DR of two sentences is stored: abbreviations, versions, file names, c
     '**Retries stop.** Nothing waits on you.',
     'Reads https://example.com/a/b.html and/or CI/CD output. Done.',
     'Type /clear, or read https://example.com/a/b.yml#L12. It covers client/server and/or 24/7 use.',
+    'It runs bin/callboard at 16:9/4:3, on acme/demo#12 and https://example.com/bin/tool:12. Client/server: 2 of each.',
     `${words(25)}. ${words(25)}.`,
   ]) assert.equal(tldr(c, ok), null, ok);
 });
@@ -126,6 +127,9 @@ test('a TL;DR over the limit is refused, however it hides it: sentences, one lon
     ['It is at advisor.ts:67.', /names a file path or line, advisor\.ts:67/],
     ['See .github/workflows/check.yml#L12.', /names a file path or line, \.github\/workflows\/check\.yml#L12/],
     ['See check.yml#L12-L14.', /names a file path or line, check\.yml#L12-L14/],
+    ['See bin/callboard#L12.', /names a file path or line, bin\/callboard#L12/],
+    ['See `bin/callboard:12`.', /names a file path or line, bin\/callboard:12/],
+    ['See Makefile#L12-L14.', /names a file path or line, Makefile#L12-L14/],
     ['Run ./bin/callboard now.', /names a file path or line, \.\/bin\/callboard/],
     ['It is in `~/bin/callboard`.', /names a file path or line, ~\/bin\/callboard/],
     ['It is in /usr/bin/env.', /names a file path or line, \/usr\/bin\/env/],

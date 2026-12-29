@@ -67,13 +67,16 @@ export function hasList(text: string): boolean {
   return /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\S/m.test(text);
 }
 
-/** A name with an extension, and the line it may point at: a.ts, a.ts:12, check.yml#L12. */
+/** A name with an extension, and the line a path may point at: a.ts, a.ts:12, check.yml#L12. */
 const FILE = String.raw`[\w-]\.[a-z]\w{0,4}`;
 const LINE = String.raw`(?::\d|#L\d)`;
 const PLACES = [
   // A directory and an extension (src/a.ts), with or without a line; a file name with a line.
   new RegExp(`/[^/]*${FILE}(?:${LINE}.*)?$`, 'i'),
   new RegExp(`${FILE}${LINE}`, 'i'),
+  // A line, on a name with no extension: bin/callboard#L12, Makefile#L12, bin/callboard:12.
+  /[\w-]#L\d/i,
+  /\/[a-z_][\w.-]*:\d/i,
   // What is a path with no extension too: from ./, ../, or ~/, through a dot directory (.github/), or absolute (/usr/bin).
   /^(?:~|\.\.?)\/\w/,
   /(?:^|\/)\.[a-z][\w-]*\//i,
