@@ -1,12 +1,14 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-28
+prs: [184]
 ---
 
 # Follow a pending close and restart after a park
 
-Callboard task `callboard.208`, single PR on `pending-closes-and-reopening`.
+Callboard task `callboard.208`. [PR #184](https://github.com/thinkingfish/callboard/pull/184)
+merges the guides and this entry from `pending-closes-and-reopening`.
 
 [The close changes in PR #176](2026-12-26-close-answers.md) leave two gaps
 in what an operator can infer from a list. A developer can see convergence
@@ -22,3 +24,14 @@ Checked against callboard@7536c5e, including the quiet period in
 `test/e2e-publish.test.ts:650`, the merged item in
 `test/cli-close-answers.test.ts:127` and fresh sessions in
 `test/e2e-park.test.ts:625`. Each guide links to its evidence.
+
+## Result
+
+Review converged on `ce0058a`. The guides now show when to wait for
+the watcher, who can clear a blocking question and when to start fresh
+sessions. They recommend a new task after merge because the watcher can
+close a reopened merged task again.
+
+The quick check passed typechecking, 91 unit files and 38 CLI files.
+The docs-only scope required no end-to-end files. The decision chart
+rendered in both light and dark themes.
