@@ -71,7 +71,7 @@ text. Change it here, not in a harness-specific copy.
   long each tier took, and how many files the gate held back, if any,
   and for how long, puts its
   files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
-  if a test leaves a directory, tmux session, or tmux server behind. A
+  if a test leaves a directory, tmux session, tmux server, or claimed tag behind. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
   or `setup(t)` from `test/helpers.ts`, which remove it when the test
   ends. `setup(t)` turns the daily digest off, so no run that crosses
