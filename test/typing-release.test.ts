@@ -6,6 +6,7 @@
 // developer's own typing holds as before.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from '../src/spawn.ts';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
@@ -21,6 +22,14 @@ import { runInProcess } from './inprocess.ts';
 
 /** Runs a Callboard command as a session's hook or the developer's shell does, in this process (test/inprocess.ts), which spares starting Node. */
 const callboard = (args: string[], stdin?: string) => runInProcess(args, { cwd: process.cwd(), env: { ...process.env }, ...(stdin === undefined ? {} : { stdin }) });
+
+const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
+
+/** The same through bin/callboard, a process of its own that reads its real standard input, as a harness runs its hooks: one test of each harness takes it. */
+const binary: typeof callboard = (args, stdin) => {
+  const r = spawnSync(BIN, args, { env: process.env, encoding: 'utf8', input: stdin ?? '' });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, out: r.stdout + r.stderr };
+};
 const PID = 'demo.1.author';
 const S = 1000;
 const MIN = 60 * S;
@@ -44,7 +53,7 @@ interface World {
 }
 
 /** A delivery-on task with one live author session of the harness, with claude-lead delegated own-holds. The clock is frozen: only the test moves it. */
-function world(tc: Cleanup, harness: 'claude' | 'codex'): World {
+function world(tc: Cleanup, harness: 'claude' | 'codex', by = callboard): World {
   const home = tempDir(tc);
   process.env['CALLBOARD_HOME'] = home;
   process.env['TMPDIR'] = home;
@@ -87,7 +96,7 @@ function world(tc: Cleanup, harness: 'claude' | 'codex'): World {
     sessions: () => new Map(),
   } as unknown as TmuxAdapter;
   const command = (args: string[], input?: string) => {
-    const r = callboard(args, input);
+    const r = by(args, input);
     return { status: r.status, out: `${r.stdout}${r.stderr}` };
   };
   const hook = (ev: Record<string, unknown>) => assert.equal(command(['hook', 'claude', '--launch', '1'], JSON.stringify({ ...ev, session_id: 'thread-1', transcript_path: log })).status, 0);
@@ -134,7 +143,7 @@ const release = (w: World, agent = 'claude-lead') => {
 };
 
 test('Claude: a release before the pass that records the hold is remembered, so no [typed] item appears', (t) => {
-  const w = world(t, 'claude');
+  const w = world(t, 'claude', binary);
   announce(w);
   w.submits('Please rebase onto main.');
   const r = release(w);
@@ -251,7 +260,7 @@ test('Codex: typing announced before a turn longer than the claim\'s window is t
 });
 
 test('Codex: a release while the turn still runs is remembered until the turn ends', (t) => {
-  const w = world(t, 'codex');
+  const w = world(t, 'codex', binary);
   announce(w);
   w.takes('Please rebase onto main.');
   const r = release(w);
