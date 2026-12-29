@@ -1051,7 +1051,10 @@ briefing carries the values in effect for its task.
   `pr-body`, `prose`, `journal`, `review`, `diagram`, `comments`, or
   `page`. `commit.trailer`
   holds the lines to end every commit message with. `pr.footer` holds one
-  line to end every PR body with. `push.policy` is `ask` (the default) or
+  line to end every PR body with. `pr.draft-at-convergence` is `off` (the
+  default) or `on`, and is set only on a workspace or a repository, since
+  it makes work public before the developer approves its text
+  ([a draft at convergence](#a-draft-at-convergence)). `push.policy` is `ask` (the default) or
   `allowed`. `notes` is free text of at most 1000 characters, for short
   conventions; task-specific instructions still go in the brief. Values
   may not contain control characters or tabs, because briefings are typed
@@ -2530,7 +2533,8 @@ developer answers one question.
 asked on 2026-12-02 that the GitHub steps not depend on the author's
 session: an author in a lane has no credential, and a parked or ended one
 cannot push. Each pass, for each open pair task with an approved PR body,
-with delivery on or off and whether or not its sessions run:
+with delivery on or off and whether or not its sessions run (before an
+approval it publishes only [a draft at convergence](#a-draft-at-convergence)):
 
 - **Where origin pushes.** Callboard pushes only to a GitHub repository it
   can name from origin's fetch URL: the one it checks for private names
@@ -2612,8 +2616,63 @@ with delivery on or off and whether or not its sessions run:
   saves GitHub's as the developer's version of that question and approves
   it. Neither is delegated.
 
+#### A draft at convergence
+
+Requested by the developer on 2026-12-28, and off unless
+`pr.draft-at-convergence` is on for the workspace or the repository. When a
+pair task's review converges, Callboard pushes the commit and opens a draft
+PR without waiting for the PR body, so CI runs while the developer reads.
+The approval then sets the approved title and body and marks the PR ready.
+
+- **When.** Only with automatic delivery on, for a task that is not parked
+  or closed, for an implementation (never a plan), and for a round that
+  converged while the setting was on (`rounds.draft_ok`, kept when the round
+  is first seen): turning the setting on publishes nothing that had
+  converged before. The checks on where origin pushes, on private names, and
+  on empty branches are those of any other push. A later converged commit
+  goes to the same branch; an unconverged one is never pushed.
+- **What it says.** A fixed placeholder title and body
+  (`draftText`, `src/core/ghwrites.ts`) that hold nothing of the task but
+  the branch's name, which the push publishes in any case.
+- **Unapproved.** `draft_prs` keeps, by repository and number, each PR whose
+  text the developer has not approved. The draft belongs to the task it was
+  opened for: until that task's approval is on it, `callboard pr` refuses it
+  for another task, and a record another task has of it already (made while the
+  answer to the create was lost) is removed, with a `[signal-rejected]` item,
+  as soon as Callboard knows the PR is its own. That task then publishes its
+  own work. Recorded after the approval, the PR is handed over.
+  `approved_at` is set only on evidence
+  that GitHub has the approved text: Callboard's edit was answered, `pr
+  restore` or `pr keep` went through, or a poll reads it, also when the
+  developer set it by hand after a failed edit. The first edit goes only over
+  the placeholder or an approval's text; changes someone made to it stay, and
+  raise `[pr-body-edited]`. Until then
+  nothing asks anyone to merge the PR (`prHold`), a schedule does not merge
+  it, the briefing is not posted, and the journal's close waits. The author
+  is asked for the PR body as before, and hears of failing checks and
+  conflicts.
+- **The approval.** `callboard answer Q<n> --approve [--ready | --draft]`,
+  and two buttons in the console's dialog. A PR to be opened, or one whose
+  text was never approved, is marked ready unless the developer adds
+  `--draft`. An approved draft stays one unless they add `--ready` or run
+  `callboard pr ready <task>`, which is never delegated. A request not
+  carried out yet passes to a newer approval.
+- **Ready.** The text goes first. Then one child reads the PR's state, head,
+  title, and body, and runs `gh pr ready` only on an open draft at the
+  converged commit with the approved text. A request is settled once, by the
+  `ready` row in `publishes`, also by the first poll begun since that finds
+  the PR ready, so a PR someone turns back into a draft stays
+  one. Text edited on GitHub in between, the title too, raises
+  `[pr-body-edited]`, and the ready goes on after `pr restore` or `pr keep`.
+- **Failures** raise `[publish]`, as for any other step. An approval after a
+  draft that could not be opened opens the PR itself. A PR that may be
+  someone else's is named there and nowhere else, and counts as unapproved
+  if the developer records it.
+- **Close** leaves the draft open on GitHub and gives the command to close
+  it.
+
 **The PR watcher.** A task with a recorded PR is polled with `gh pr view
-<url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,body`,
+<url> --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,title,body,isDraft`,
 read-only. It polls at most every `pr-poll` seconds (default 120;
 `callboard config set pr-poll <s>`), and at once after the task's own
 push: a move of the local `origin/<branch>`, or a push Callboard made. A poll that

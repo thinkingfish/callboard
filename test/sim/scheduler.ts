@@ -43,6 +43,8 @@ export interface RunConfig {
    * out when Callboard holds the push. Null: no names, a private origin.
    */
   privateName: string | null;
+  /** With prFlow: the workspace has pr.draft-at-convergence on. Never drawn from a seed; npm run sim -- --drafts turns it on for every seed with prFlow. */
+  drafts?: boolean;
   /** How likely the developer is to type a prompt, or leave a draft, at each event. */
   dev: { type: number; draft: number; revise?: number };
   /** Random events before the run goes on fairly. */
@@ -202,6 +204,12 @@ class SimGh {
   open(): { n: number } | null {
     this.adopt();
     return this.pr?.state === 'OPEN' ? this.pr : null;
+  }
+
+  /** Whether the open PR is a draft, which GitHub does not merge. */
+  draft(): boolean {
+    const f = join(this.w.paths.ghDir, `text-${this.pr?.n}.json`);
+    return existsSync(f) && readFileSync(f, 'utf8').includes('"isDraft":true');
   }
 
   /** Merges the PR's head (origin/feat/demo, as Callboard pushed it) into main, as GitHub's merge button does. */
@@ -724,6 +732,7 @@ function setUp(w: World): void {
     writeFileSync(join(p.ghDir, 'visibility'), 'PUBLIC');
     cmds.unshift(['pref', 'set', 'privacy.names', w.privateName]);
   }
+  if (w.cfg.drafts) cmds.splice(cmds.findIndex((c) => c[0] === 'plan'), 0, ['pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'on']);
   if (w.cfg.schedule) {
     const brief = join(p.dir, 'nightly.md');
     writeFileSync(brief, 'Tidy the notes changed from {{since}} to {{until}}.\n');

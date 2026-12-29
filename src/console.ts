@@ -245,20 +245,22 @@ function namedFlags(flags: string[], allowed: string[], usage: string): { name: 
 const ACTIONS: Record<string, (a: string[]) => Planned> = {
   answer: (a) => {
     const n = qid(a[0]);
-    // The answer dialog's form: --approve, --comment=<text>, --body=<the edited body>.
+    // The answer dialog's form: --approve, --ready or --draft, --comment=<text>, --body=<the edited body>.
     // The body reaches callboard answer on stdin, so its size never meets a limit on arguments.
-    if (a.slice(1).some((x) => /^--(approve|comment|body|anyway)(=|$)/.test(x))) {
+    if (a.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft)(=|$)/.test(x))) {
       const argv = ['answer', `Q${n}`];
       let input: string | undefined;
       for (const x of a.slice(1)) {
         if (x === '--approve') argv.push('--approve');
         // Approve anyway: past the advisor's check of your edited body.
         else if (x === '--anyway') argv.push('--anyway');
+        // What the approval does with the PR: marks it ready, or keeps it a draft.
+        else if (x === '--ready' || x === '--draft') argv.push(x);
         else if (x.startsWith('--comment=')) argv.push(`--comment=${x.slice('--comment='.length)}`);
         else if (x.startsWith('--body=') && input === undefined) {
           input = x.slice('--body='.length);
           argv.push('--body', '-');
-        } else throw new HttpError(400, `answer takes --approve, --anyway, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
+        } else throw new HttpError(400, `answer takes --approve, --anyway, --ready, --draft, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
       }
       return { argv, target: { kind: 'question', id: n }, input };
     }

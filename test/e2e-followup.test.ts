@@ -109,7 +109,8 @@ test('a converged task goes to an open PR that Callboard pushes and opens on the
   assert.deepEqual(followUps(e, task).map((h) => `${h.kind}:${h.status}`), ['pr-body:sent', 'journal:sent']);
   assert.equal(rows(e, 'SELECT 1 FROM participants WHERE typed_at IS NOT NULL').length, 0);
   assert.equal(rows(e, 'SELECT 1 FROM questions').length, 1, 'the developer answered one question');
-  assert.deepEqual(rows<{ step: string; status: string }>(e, 'SELECT step, status FROM publishes ORDER BY id').map((r) => `${r.step}:${r.status}`), ['push:done', 'open:done', 'push:done']);
+  // The approval asked for a PR ready for review, and it opened as one: that request is settled with no second call.
+  assert.deepEqual(rows<{ step: string; status: string }>(e, 'SELECT step, status FROM publishes ORDER BY id').map((r) => `${r.step}:${r.status}`), ['push:done', 'open:done', 'ready:done', 'push:done']);
   assert.match(e.cb('status'), /PR\s+PR #7 open · checks passing \(https:\/\/github\.com\/acme\/demo\/pull\/7\)|PR\s+PR #7 open/);
   assert.ok(gh.calls().some((c) => c.startsWith('pr view https://github.com/acme/demo/pull/7 --json state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid')));
   assert.doesNotMatch(e.cb('attention'), /\[publish\]|\[pr-body-edited\]/);

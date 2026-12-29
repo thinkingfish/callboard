@@ -4,18 +4,18 @@ import { laneStatusLine } from './lanes.ts';
 import { type DB } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import {
-  type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow,
+  type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type PrRow, type QuestionRow, type ReportRow, type TaskRow,
   all, one, q, requesterOf, requesterText,
 } from './store.ts';
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
+import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
-import { maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
+import { draftAtConvergence, maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
@@ -26,8 +26,8 @@ import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBack
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
-import { ciJobs, parsePrUrl, prSummary } from './prwatch.ts';
-import { bodyDrift, openedBeside, publishProblem } from './publish.ts';
+import { ciJobs, parsePrUrl, prHold, prSummary, readyCommand, readyWanted, unapproved } from './prwatch.ts';
+import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
@@ -41,7 +41,7 @@ import { openDelegateQuestions, questionFiles } from './standing.ts';
 import { priceItems } from './usage.ts';
 import { scheduleItems, taskScheduleLines } from './schedule.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
-import { DEFERRED, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
+import { DEFERRED, deferring, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { taskName, titleBeyond } from './core/names.ts';
 import { ATTENTION_SECTIONS, attentionSection, bySection, type AttentionSection } from './core/attention.ts';
 
@@ -242,13 +242,16 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
       const pr = q.pr(c.db, t.id);
-      if (pr) out.push(`    PR      ${prSummary(pr)} (${pr.url})`);
+      const coming = pr ? null : draftComing(c.db, t);
+      if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})`);
+      else if (coming) out.push(`    PR      ${coming}`);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
       const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr) } : null;
       const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open);
       // Its reads may be older than the poll interval while GitHub is slow.
       const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
-      if (checked) out.push(`    Check   ${checked}${later}`);
+      const hold = open && prHold(c.db, pr!);
+      if (checked || hold) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}`].filter(Boolean).join(' ')}`);
       const parked = parkLine(c, t, clock);
       if (parked) {
         out.push(`    Parked  ${parked}`);
@@ -603,14 +606,27 @@ function answeredSince(db: DB, taskId: string, since: string): { waitEnded?: str
  * its PR is open at the converged commit, nothing conflicts, no check
  * fails, and no review came since the developer last looked. Undefined
  * otherwise: a push still to come, a failure, or a review is the
- * delegate's to follow up.
+ * delegate's to follow up. So is a PR whose title and body are not
+ * approved: the approval is what it waits on (developerWait).
  */
 export function mergeWait(db: DB, taskId: string, commit: string): string | undefined {
   const pr = q.pr(db, taskId);
   if (!pr || pr.state !== 'OPEN' || pr.head_oid !== commit) return undefined;
   if (pr.mergeable === 'CONFLICTING' || pr.checks === 'failing' || pr.error) return undefined;
   if (pr.review_at && pr.review_at > (pr.seen_at ?? '')) return undefined;
+  if (unapproved(db, pr)) return undefined;
+  if (pr.draft) return `PR #${pr.number}, a draft, to be marked ready (${readyWanted(db, taskId) ? 'by Callboard, as you asked' : readyCommand(db, pr)}), then your merge of it`;
   return pr.checks === 'pending' ? `its checks, then your merge of PR #${pr.number}` : `your merge of PR #${pr.number}`;
+}
+
+/** What the PR line of a task with no PR says while Callboard is to open a draft at its convergence, or null. */
+export function draftComing(db: DB, t: TaskRow): string | null {
+  const on = draftAtConvergence(db, t);
+  if (!on || !hasAuthor(db, t.id) || t.closed_at || deferring(t) || q.initiative(db, t.initiative_id)?.delivery !== 1 || approvedBody(db, t.id)) return null;
+  // Converged before it was on: that round opens none, and a later one does.
+  const last = one<{ verdict: string | null; draft_ok: number | null }>(db, 'SELECT verdict, draft_ok FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', t.id);
+  if (last?.verdict === 'converged' && !last.draft_ok) return null;
+  return `none yet: Callboard opens a draft once the review converges (pr.draft-at-convergence, ${on.from})`;
 }
 
 /** Who acknowledged a report or a convergence, from how it was recorded. */
@@ -703,25 +719,30 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
   } else if (failed) {
     const what = failed.step === 'push'
       ? `push ${failed.commit_sha!.slice(0, 10)}, the converged commit, to ${t.branch} on origin`
+      : failed.step === 'draft' ? `open a draft PR for ${t.branch}`
+      : failed.step === 'ready' ? `mark PR #${q.pr(c.db, t.id)!.number} ready for review`
       : failed.step === 'open' ? `open the PR for ${t.branch} with the body you approved in Q${failed.question_id}` : `set the body you approved in Q${failed.question_id} on the PR`;
     items.push({
       ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at,
       text: `Callboard could not ${what}: ${failed.error}. It tries again only when you ask; nothing was forced.`,
-      action: failed.command ? `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}` : `fix the cause, then: callboard pr retry ${t.id}`,
+      action: failed.step === 'draft' ? `${failed.command ? `if it is the task's PR, record it: ${failed.command}; or ` : ''}fix the cause, then: callboard pr retry ${t.id}, or turn drafts off: callboard pref set --repo ${t.repo} pr.draft-at-convergence off`
+        : failed.command ? `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}` : `fix the cause, then: callboard pr retry ${t.id}`,
     });
   }
   const pr = q.pr(c.db, t.id);
   if (!pr) return items;
   const drift = bodyDrift(c.db, pr);
   if (drift) {
-    const changed = drift.diff.filter((l) => l.op !== ' ');
+    const body = drift.diff.filter((l) => l.op !== ' ');
+    const changed = [...(drift.title ? [{ op: '-', text: drift.title.approved }, { op: '+', text: drift.title.github }] : []), ...body];
+    const what = drift.title ? (body.length ? 'a title and body' : 'a title') : 'a body';
     // Indented as attention indents an item's text.
     const shown = changed.slice(0, DRIFT_LINES).map((l) => `     ${l.op} ${l.text}`).join('\n');
     items.push({
-      ...base, key: `pr-body-edited:${t.id}:${pr.number}:${createHash('sha256').update(drift.github).digest('hex').slice(0, 12)}`, kind: 'pr-body-edited', at: pr.polled_at,
-      text: `PR #${pr.number} (${pr.url}) has a body that differs from the one you approved in Q${drift.qn.id}: someone edited it on GitHub. ` +
-        `${diffSummary(drift.approved, drift.github)} (- yours, + GitHub's):\n${shown}${changed.length > DRIFT_LINES ? `\n     … ${changed.length - DRIFT_LINES} more changed lines` : ''}`,
-      action: `put yours back: callboard pr restore ${t.id}; or keep GitHub's as the approved body: callboard pr keep ${t.id}`,
+      ...base, key: `pr-body-edited:${t.id}:${pr.number}:${createHash('sha256').update(drift.title ? JSON.stringify([drift.title.github, drift.github]) : drift.github).digest('hex').slice(0, 12)}`, kind: 'pr-body-edited', at: pr.polled_at,
+      text: `PR #${pr.number} (${pr.url}) has ${what} that differ${drift.title && body.length ? '' : 's'} from the one you approved in Q${drift.qn.id}: someone edited it on GitHub. ` +
+        `${body.length ? `${diffSummary(drift.approved, drift.github)} ` : ''}(- yours, + GitHub's):\n${shown}${changed.length > DRIFT_LINES ? `\n     … ${changed.length - DRIFT_LINES} more changed lines` : ''}`,
+      action: `put yours back: callboard pr restore ${t.id}; or keep GitHub's as the approved ${drift.title ? (body.length ? 'title and body' : 'title') : 'body'}: callboard pr keep ${t.id}`,
     });
   }
   const seen = pr.seen_at ?? '';
@@ -740,7 +761,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     } else if (waits) closing = ' Nothing waits on its close: Callboard closes it on its next pass.';
     items.push({
       ...base, key: `merged:${t.id}:${pr.number}`, kind: 'merged', at: pr.state_at, ...answeredSince(c.db, t.id, pr.state_at ?? ''),
-      text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}. Its author was told the work is done.${closing}`,
+      text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}${unapproved(c.db, pr) ? ', before you approved its title and body' : ''}. Its author was told the work is done.${closing}`,
       action,
     });
   } else if (pr.state === 'CLOSED' && (pr.state_at ?? '') > seen) {
@@ -886,9 +907,12 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const posts = b && b.audience === 'pr' && b.status !== 'failed' && b.status !== 'off' && !b.posted_url && !keptHere(c.db, b, true)
         ? ` Approving it also posts the advisor's briefing as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${t.id}.`
         : '';
+      const open = doc ? q.pr(c.db, t.id) : undefined;
+      const draft = open && open.state !== 'MERGED' && open.state !== 'CLOSED' && unapproved(c.db, open)
+        ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${posts}`, brief: `${from}; the question is in callboard attention`,
+        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
         action: doc
           ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'

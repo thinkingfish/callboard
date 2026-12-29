@@ -10,6 +10,7 @@
 // reached the spool before the pass (or command) that delivered. A lost hook
 // is a hold Callboard cannot keep, and no violation.
 import { resolve } from 'node:path';
+import { draftText } from '../../src/core/ghwrites.ts';
 import { eventState, hasStarted, holdingQuestions, taskSnapshot } from '../../src/engine.ts';
 import { predict, predictionKey, type SubmissionRef } from '../../src/core/predict.ts';
 import { all, one, q, type HandoffRow } from '../../src/store.ts';
@@ -67,7 +68,7 @@ export const INVARIANTS: Record<InvariantName, string> = {
   'stopped-item': 'Stopped without a signal: attention never lists a session as [stopped] when the developer typed into it after Callboard last prompted it, once Callboard has read the hook that reports the typing (the developer is there)',
   memory: "The advisor's memory: only the workspace's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs",
   pool: "The advisor's pool: no more live sessions in a workspace's slots than advisor.max-sessions, and a session on standby holds no case",
-  publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
+  publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body, but for a converged commit and a draft PR with a placeholder text where the workspace turned drafts at convergence on; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
   schedule: "A schedule's runs: at most one run of a schedule has an open task (no pile-ups); a run is queued or skipped only at one of the schedule's due times, after it counts from, each once, in order; and each run's window starts where the last run that succeeded before it ended, or at the schedule's start, and ends at its due time, so windows never skip or overlap",
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
@@ -198,15 +199,20 @@ function publishSeen(w: World): PublishSeen {
   return seen;
 }
 
-/** Publishing: after the developer's approval only, never forced, and only commits whose convergence was accepted. */
+/** The one thing gh may write before an approval, with drafts at convergence on: a draft whose text says nothing of the task. */
+const PLACEHOLDER = draftText('feat/demo');
+const DRAFT_CALL = `pr create --repo acme/demo --base main --head feat/demo --title ${PLACEHOLDER.title} --body ${PLACEHOLDER.body} --draft`;
+
+/** Publishing: after the developer's approval only (a draft at convergence apart), never forced, and only commits whose convergence was accepted. */
 function publishRules(w: World): Violation[] {
   const out: Violation[] = [];
   const seen = publishSeen(w);
   const approved = () => one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", w.taskId) !== undefined;
-  // The scripted gh logs every call; a PR is opened or edited only once a body is approved.
+  // The scripted gh logs every call; a PR is opened, edited, or marked ready only once a body is approved.
   const calls = readFileSync(join(w.paths.ghDir, 'calls.log'), 'utf8').split('\n').filter(Boolean);
   for (const c of calls.slice(seen.calls)) {
-    if (/^pr (create|edit)\b/.test(c) && !approved()) out.push({ inv: 'publish', text: `gh ${c.split(' --body-file')[0]} ran before the developer approved a PR body` });
+    if (w.cfg.drafts && c === DRAFT_CALL) continue;
+    if (/^pr (create|edit|ready)\b/.test(c) && !approved()) out.push({ inv: 'publish', text: `gh ${c.split(' --body-file')[0]} ran before the developer approved a PR body` });
   }
   seen.calls = calls.length;
   // A push writes a loose ref in the bare origin; nothing there packs it.
@@ -217,7 +223,7 @@ function publishRules(w: World): Violation[] {
   if (head === null) {
     out.push({ inv: 'publish', text: `feat/demo was deleted from origin; it was at ${seen.head!.slice(0, 10)}` });
   } else {
-    if (!approved()) out.push({ inv: 'publish', text: `${head.slice(0, 10)} reached origin's feat/demo before the developer approved a PR body` });
+    if (!approved() && !w.cfg.drafts) out.push({ inv: 'publish', text: `${head.slice(0, 10)} reached origin's feat/demo before the developer approved a PR body` });
     if (seen.head) {
       try {
         execFileSync('git', ['merge-base', '--is-ancestor', seen.head, head], { cwd: origin, stdio: 'ignore' });

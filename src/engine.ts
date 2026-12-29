@@ -17,7 +17,7 @@ import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, t
 import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, tipOf, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
-import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
+import { draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
 import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import { NOT_ANSWERING, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
@@ -34,10 +34,10 @@ import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObser
 import { docsReturnText } from './core/docs.ts';
 import { baseRefFor, blocks, checkCommit, forkPoint, githubSlug, hitsOf } from './privacy.ts';
 import { placesOf, redact } from './core/privacy.ts';
-import { failingChecks, parsePrUrl, watchPrs } from './prwatch.ts';
+import { dropOthersDrafts, failingChecks, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
-import { publishPass, settlePublishes } from './publish.ts';
+import { mayDraft, publishPass, settlePublishes } from './publish.ts';
 import { postBriefings, settlePosts } from './briefingpost.ts';
 import { GithubPending, githubBudget, githubStep } from './github.ts';
 import { progress } from './ticklock.ts';
@@ -460,7 +460,7 @@ export function isSolo(db: DB, taskId: string): boolean {
 }
 
 /** A pair task: one with an author (and a reviewer), whose branch Callboard pushes once its PR body is approved. */
-function hasAuthor(db: DB, taskId: string): boolean {
+export function hasAuthor(db: DB, taskId: string): boolean {
   return !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'author'", taskId);
 }
 
@@ -709,13 +709,19 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
   const slug = githubSlug(remoteOf(task.repo));
   if (slug && slug !== pr.repo) throw new Error(`pr for ${task.id}: ${url} is in ${pr.repo}, but the task's repository is ${slug}`);
   const had = q.pr(c.db, task.id);
-  if (had?.url === url) return;
+  // The same PR, however its URL is spelled, stays as it was recorded.
+  if (had && samePr(had.url, url)) return;
+  const at = String(d['at'] ?? now());
+  const other = othersDraft(c.db, task.id, pr, at);
+  if (other) throw new Error(`pr for ${task.id}: ${other}, so ${task.id} cannot record it as its own`);
   tx(c.db, () => {
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
     // A PR opened by hand carries the latest body the developer approved, if any: an edit on GitHub is compared with it.
     const approved = one<{ id: number }>(c.db, "SELECT MAX(id) AS id FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", task.id)?.id ?? null;
+    // A draft of Callboard's own, recorded again after another PR, is still its own; with no approved text on it, it carries none.
+    const draft = one<{ body_question: number | null; approved_at: string | null }>(c.db, 'SELECT body_question, approved_at FROM draft_prs WHERE repo = ? AND number = ? AND own = 1 AND task_id = ?', pr.repo, pr.number, task.id);
     run(c.db, 'INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      task.id, url, pr.repo, pr.number, String(d['at'] ?? now()), by?.id ?? (d['as'] as string | undefined) ?? null, approved);
+      task.id, url, pr.repo, pr.number, at, draft ? 'callboard' : by?.id ?? (d['as'] as string | undefined) ?? null, draft && !draft.approved_at ? draft.body_question : approved);
     logEvent(c.db, 'pr', `PR #${pr.number} recorded${had ? ` (replacing #${had.number})` : ''}: ${url}; Callboard watches it`, { task: task.id, participant: by?.id });
   });
   c.out(`PR #${pr.number} recorded for ${task.id}`);
@@ -855,14 +861,20 @@ function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'op
  * waits is raised when the review converges, for its commit; one still
  * unanswered goes back to waiting when a newer revision is submitted, so it
  * never holds that review; and at a convergence with no commits beyond the
- * base it is withdrawn. A no-pr decision that no longer fits the task (a
+ * base, or once the PR merged with no approved text, it is withdrawn. A no-pr decision that no longer fits the task (a
  * newer submission, a later convergence, commits, or a PR) is withdrawn too.
  */
 function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
   const state = bodyState(task, snap);
   const converged = snap.converged;
+  const pr = q.pr(c.db, task.id);
+  const merged = pr?.state === 'MERGED' && unapproved(c.db, pr) ? pr : null;
   for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting') ORDER BY id", task.id)) {
-    if (state === 'empty') {
+    if (merged) {
+      run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", qn.id);
+      logEvent(c.db, 'question-withdrawn', `Q${qn.id} withdrawn: PR #${merged.number} merged before you approved its title and body`, { task: task.id });
+      c.out(`question Q${qn.id} withdrawn on ${task.id}`);
+    } else if (state === 'empty') {
       run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", qn.id);
       logEvent(c.db, 'question-withdrawn', `Q${qn.id} withdrawn: ${EMPTY_BODY(task)}`, { task: task.id });
       c.out(`question Q${qn.id} withdrawn on ${task.id}`);
@@ -1340,12 +1352,13 @@ export function partCtx(p: ParticipantRow): P.PartCtx {
   return { role: p.role, agentName: p.agent_name, worktree: p.worktree, context: JSON.parse(p.context_json) as string[] };
 }
 
+/** Records each round once, with whether a draft PR may open on it: a setting turned on, or no longer overridden, later publishes nothing that had converged. */
 function recordRounds(c: Ctx, task: TaskRow, rounds: Round[]): void {
   for (const r of rounds) {
     const prev = one<{ hash: string }>(c.db, 'SELECT hash FROM rounds WHERE task_id = ? AND n = ?', task.id, r.n);
     if (!prev) {
-      run(c.db, 'INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, written, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        task.id, r.n, r.agent, r.role, r.verdict, r.commit, r.hash, r.written, now());
+      run(c.db, 'INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, written, seen_at, draft_ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        task.id, r.n, r.agent, r.role, r.verdict, r.commit, r.hash, r.written, now(), draftAtConvergence(c.db, task) ? 1 : 0);
       logEvent(c.db, 'round', `round ${r.n} by ${r.agent} as ${r.role}${r.verdict ? ` (verdict ${r.verdict})` : ''} at ${r.commit.slice(0, 10)}`, { task: task.id });
     } else if (prev.hash !== r.hash) {
       logEvent(c.db, 'round-changed', `round ${r.n} content changed after Callboard first read it`, { task: task.id });
@@ -1668,10 +1681,12 @@ export function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): vo
 }
 
 /** The task's PR as the answer to question `qid` names it, while it is open; opened when Callboard opened it with that question's body. */
-function prRef(db: DB, pr: PrRow | undefined, qid: number): { number: number; url: string; opened: boolean } | undefined {
+function prRef(db: DB, pr: PrRow | undefined, qid: number): { number: number; url: string; opened: boolean; drafted: boolean } | undefined {
   if (!pr || pr.state === 'MERGED' || pr.state === 'CLOSED') return undefined;
   const opened = !!one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'open' AND status = 'done' AND question_id = ?", pr.task_id, qid);
-  return { number: pr.number, url: pr.url, opened };
+  // Opened as a draft before any approval: this approval may be the one its journal close waits for.
+  const drafted = !!one(db, 'SELECT 1 FROM draft_prs WHERE repo = ? AND number = ?', pr.repo, pr.number);
+  return { number: pr.number, url: pr.url, opened, drafted };
 }
 
 // ---------------------------------------------------------------- after convergence
@@ -1753,11 +1768,13 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
 
   const key = `converged:${round.n}`;
   if (fresh) current.add(key);
+  // A draft whose text the developer has not approved: its body is still to be asked for, and what follows an approval waits.
+  const placeholder = !!pr && unapproved(c.db, pr);
   if (pr) {
     // Every convergence is briefed; with a PR open, Callboard's push, which the developer already approved, does not wait for it.
-    if (fresh) briefingGate(c, task, round);
-    // The journal entry is closed once the PR is open, so that its close names the PR and merges with the change.
-    const journal = fresh ? journalState(task.repo, task.base, round.commit, pr.number) : null;
+    if (fresh && !placeholder) briefingGate(c, task, round);
+    // The journal entry is closed once the PR is open with its approved text, so that its close names the PR and merges with the change.
+    const journal = fresh && !placeholder ? journalState(task.repo, task.base, round.commit, pr.number) : null;
     if (journal?.kind === 'open') {
       const k = `${key}:journal:${pr.number}`;
       current.add(k);
@@ -1779,13 +1796,13 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
         createFollowUp(c, task, k, 'rebase', author, n, pr.head_oid, (id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history, base }));
       }
     }
-    return current;
+    if (!placeholder || pr.state === 'MERGED') return current;
   }
   if (!fresh) return current;
   // Nothing beyond the base: no PR body, one decision instead (close with no PR, or send it back); the briefing is still offered.
   if (!hasCommits(task.repo, task.base, round.commit)) {
     briefingGate(c, task, round);
-    raiseNoPr(c, task, author, round);
+    if (!pr) raiseNoPr(c, task, author, round);
     return current;
   }
   // A body the developer approved (Callboard opens the PR), or one before them or waiting to be: nothing to draft.
@@ -1796,6 +1813,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   if (briefing === 'wait') return current;
   createFollowUp(c, task, key, 'pr-body', author, n, round.commit, (id) => P.convergedPrompt(t, {
     ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), briefing,
+    pr: pr && { number: pr.number, url: pr.url, ready: pr.draft === 0 }, drafting: !pr && mayDraft(c.db, task, round.n),
   }));
   return current;
 }
@@ -2096,8 +2114,10 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
     settleQuestions(c, task, snap);
     // The developer's approval of a PR body is what publishes, with delivery on or off and whatever its sessions are doing.
     // Neither waits for GitHub beyond the pass's budget, and what follows waits for neither.
+    // Before an approval, the setting publishes a converged round as a draft, but only as part of automatic delivery, and not for a parked task.
+    const early = delivery && !!snap.converged && !deferring(task) && mayDraft(c.db, task, snap.converged.n);
     checkOwed(c, task);
-    whenAnswered(() => githubStep(`publish:${task.id}`, { what: `publishing ${task.id}`, task: task.id }, () => publishPass(c, task, snap.converged?.commit ?? null)));
+    whenAnswered(() => githubStep(`publish:${task.id}`, { what: `publishing ${task.id}`, task: task.id }, () => publishPass(c, task, snap.converged?.commit ?? null, early)));
     // The advisor's briefing goes on the PR Callboard opened, as a comment.
     whenAnswered(() => githubStep(`post:${task.id}`, { what: `posting the briefing of ${task.id}`, task: task.id }, () => postBriefings(c, task)));
   }
@@ -2172,6 +2192,7 @@ function pass(ctx: Ctx): void {
     // First what an earlier pass asked of GitHub, for closed tasks too: a PR it opened is recorded before it is polled.
     settlePublishes(c);
     settlePosts(c);
+    dropOthersDrafts(c);
     watchPrs(c);
   } catch (e) {
     logEvent(c.db, 'error', `pull requests: ${(e as Error).message}`);

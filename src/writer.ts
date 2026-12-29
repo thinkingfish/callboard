@@ -1169,7 +1169,7 @@ export function taskStage(db: DB, taskId: string): string {
   const t = q.task(db, taskId);
   if (!t) return 'deleted';
   const pr = q.pr(db, t.id);
-  if (pr) return prSummary(pr)!;
+  if (pr) return prSummary(db, pr)!;
   if (t.closed_at) return `closed${t.outcome ? ` (${t.outcome})` : ''}`;
   const parts = q.participantsOf(db, t.id);
   const wait = parts.map((p) => waitOf(db, p.id)).find(Boolean);

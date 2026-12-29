@@ -12,7 +12,7 @@ import { tempDir } from './helpers.ts';
 import { parsePrUrl, prSummary, readHumanAt, readPoll, unsureAuthors } from '../src/prwatch.ts';
 import { maskedValue, prefKey, privateNames, renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
 import { entryPrs, entryStatus } from '../src/followup.ts';
-import { checksPrompt, convergedPrompt, conflictPrompt, prBodyAnswerPrompt, prBodyQuestion, type TaskCtx } from '../src/core/prompts.ts';
+import { briefing, checksPrompt, convergedPrompt, conflictPrompt, prBodyAnswerPrompt, prBodyQuestion, type TaskCtx } from '../src/core/prompts.ts';
 import { openDb } from '../src/db.ts';
 import { setPref } from '../src/prefs.ts';
 import { all } from '../src/store.ts';
@@ -112,9 +112,10 @@ test('a gh poll reads as state, head and the branch and repository it is in, fai
   assert.deepEqual(parsePrUrl('https://github.com/Acme/demo/pull/98'), { repo: 'acme/demo', number: 98 });
   assert.deepEqual(parsePrUrl('https://github.com/acme/demo/pull/98/files'), null);
   assert.equal(parsePrUrl('https://gitlab.com/acme/demo/-/merge_requests/1'), null);
-  const row = { number: 98, state: 'OPEN', checks: 'failing', mergeable: 'CONFLICTING', review_decision: 'CHANGES_REQUESTED', error: null } as PrRow;
-  assert.equal(prSummary(row), 'PR #98 open · checks failing · conflicts with its base · changes requested');
-  assert.equal(prSummary({ ...row, state: 'MERGED', merge_commit: '0123456789abcdef' }), 'PR #98 merged as 0123456789');
+  const db = openDb(':memory:');
+  const row = { task_id: 'demo.1', url: 'https://github.com/acme/demo/pull/98', recorded_at: '2026-01-01T00:00:00.000Z', repo: 'acme/demo', number: 98, state: 'OPEN', checks: 'failing', mergeable: 'CONFLICTING', review_decision: 'CHANGES_REQUESTED', error: null } as PrRow;
+  assert.equal(prSummary(db, row), 'PR #98 open · checks failing · conflicts with its base · changes requested');
+  assert.equal(prSummary(db, { ...row, state: 'MERGED', merge_commit: '0123456789abcdef' }), 'PR #98 merged as 0123456789');
 });
 
 test('a journal entry is closed when its frontmatter says shipped or no-go', () => {
@@ -150,6 +151,14 @@ test('each prompt names the next command, and none asks the author to push or op
   assert.match(comment, /ask again the same way: callboard ask --task cb\.27 --kind pr-body --title "<the PR title>" --file <path>/);
   assert.match(checksPrompt(t, { id: 3, number: 3, url: 'u', repo: 'o/r', head: 'h', failing: [{ name: 'test', run: null }] }), /gh pr checks 3 --repo o\/r, then gh run view <run id> --repo o\/r --log-failed/);
   assert.match(checksPrompt(t, { id: 3, number: 3, url: 'u', repo: 'o/r', head: 'h', failing: [] }), /When the review converges, Callboard pushes it to the PR\./);
+});
+
+test('with drafts on, the author is told that Callboard publishes at convergence, before the approval', () => {
+  const on = { ...t, pair: true, prefs: resolvePrefs([{ layer: 'client', scope: 'acme', key: 'pr.draft-at-convergence', value: 'on' }]) };
+  assert.match(renderPrefs(on.prefs, on), /- Callboard pushes this task's branch and opens a draft PR once its review converges, before the developer approves the PR's title and body: never push it yourself\. Before any other push, ask/);
+  const b = briefing(on, { role: 'author', agentName: 'a', worktree: '/w', context: [] });
+  assert.match(b, /Callboard itself pushes feat\/x and opens a draft PR with placeholder text once the review converges, pushes each later revision whose review converges, and sets the title and body once the developer approves them: never push this branch or open its PR yourself\./);
+  assert.match(b, /The branch is public from then on: add commits to it, and do not amend or rebase the ones pushed, since Callboard never force-pushes\./);
 });
 
 test('the private-name prompt rewrites from the commit where the branch forked, never from a base ref that may have moved on (review round 3, finding 1)', () => {

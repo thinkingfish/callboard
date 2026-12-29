@@ -219,6 +219,9 @@ export interface QuestionRow {
   title: string | null;
   /** For an approved pr-body question, the document version the developer approved. */
   approved_doc: number | null;
+  /** For an approved pr-body question, whether the approval asked for the PR to be ready (1) or a draft (0); null leaves it as it is. */
+  pr_ready: number | null;
+  pr_ready_at: string | null;
   /** A no-pr decision's converged review round. */
   round: number | null;
 }
@@ -301,8 +304,11 @@ export interface PrRow {
   failures: number;
   error: string | null;
   error_at: string | null;
-  /** The body as the watcher last read it; null before it was read. */
+  /** The title and body as the watcher last read them; null before they were read. */
+  title: string | null;
   body: string | null;
+  /** 1 while the PR is a draft on GitHub, as last polled, or as Callboard opened or marked it since. */
+  draft: number;
   /** The approved PR-body question whose body Callboard last set on the PR. */
   body_question: number | null;
   /** Why the repository keeps the base's history linear, as read when the PR began to conflict (linearHistory): its author rebases. Null: the author merges the base in. */
@@ -312,7 +318,7 @@ export interface PrRow {
 export interface PublishRow {
   id: number;
   task_id: string;
-  step: 'push' | 'open' | 'body';
+  step: 'push' | 'draft' | 'open' | 'body' | 'ready';
   commit_sha: string | null;
   question_id: number | null;
   status: 'done' | 'failed';

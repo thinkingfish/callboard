@@ -1,6 +1,6 @@
 // Exact text Callboard sends. Every handoff prompt starts with a nonce so the
 // harness's own records can prove whether it arrived.
-import { pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
+import { draftsAtConvergence, pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx } from './docs.ts';
 import { briefingLines, type BriefingNote } from './advisor.ts';
 import { describeRun, needCommand, needSentence, type CheckStanding, type NeedView } from './check.ts';
@@ -185,6 +185,9 @@ export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | u
   return t.check ? `No check of ${c} is recorded. ${converge}\n` : '';
 }
 
+/** Why a branch Callboard pushed before the approval is not rewritten. */
+const ADD_COMMITS = 'The branch is public from then on: add commits to it, and do not amend or rebase the ones pushed, since Callboard never force-pushes.';
+
 /**
  * The author's briefing only says that the steps to an open PR come later:
  * each one arrives as its own prompt when it is due (convergedPrompt, and
@@ -193,8 +196,11 @@ export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | u
 const PR_BODY = (t: TaskCtx) =>
   `When the review converges, Callboard tells you each next step through to an open PR: drafting the PR body and asking the developer to approve it` +
   `${t.journal ? ', then closing the journal entry with the PR number once the PR is open' : ''}. ` +
-  `Callboard itself pushes ${t.branch} and opens the PR once the developer approves the body, and pushes each later revision whose review converges: ` +
-  `never push this branch or open its PR yourself.\n`;
+  (draftsAtConvergence(t.prefs)
+    ? `Callboard itself pushes ${t.branch} and opens a draft PR with placeholder text once the review converges, pushes each later revision whose review converges, and sets the title and body once the developer approves them: ` +
+      `never push this branch or open its PR yourself. ${ADD_COMMITS}\n`
+    : `Callboard itself pushes ${t.branch} and opens the PR once the developer approves the body, and pushes each later revision whose review converges: ` +
+      `never push this branch or open its PR yourself.\n`);
 
 /**
  * A docs task's PR body says what the docs were checked against: each
@@ -507,7 +513,7 @@ export function implementPrompt(t: TaskCtx, a: { id: number; round: number; comm
  * copy kept when the question was raised. The asker's own file may have
  * changed since, so the PR uses this one.
  */
-export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; kind?: string | null; body?: string | null; approved?: boolean; pr?: { number: number; url: string; opened?: boolean } }): string {
+export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; kind?: string | null; body?: string | null; approved?: boolean; pr?: { number: number; url: string; opened?: boolean; drafted?: boolean } }): string {
   if (a.kind === 'pr-body') return prBodyAnswerPrompt(t, a);
   if (a.kind === 'no-pr') return noPrAnswerPrompt(t, a);
   return (
@@ -631,8 +637,10 @@ export interface ConvergedArgs {
   entries?: string[];
   /** pr-body: where the journal stands; its entry is closed once the PR is open. */
   journal?: 'open' | 'closed' | 'no-entry' | 'none';
-  /** journal: the open PR, whose number the entry's close names. */
-  pr?: { number: number; url: string };
+  /** journal: the open PR, whose number the entry's close names. pr-body: the draft that is open with placeholder text. */
+  pr?: { number: number; url: string; ready?: boolean };
+  /** pr-body: no PR is open yet, and Callboard opens a draft for this round. */
+  drafting?: boolean;
   /** private: where a private name is, never the name. */
   places?: string[];
   /** private: the commit the branch forked from, which an older commit's rewrite resets to (a base ref may have moved on since). */
@@ -653,7 +661,12 @@ function convergedHead(t: TaskCtx, a: ConvergedArgs): string {
 }
 
 /** The text of the PR-body question, which the developer reads in attention above the body itself. */
-export function prBodyQuestion(t: TaskCtx): string {
+export function prBodyQuestion(t: TaskCtx, onPr = false): string {
+  // The PR is open already, or a draft is being opened: the approval sets its text.
+  if (onPr) {
+    return `PR body for ${t.branch} is ready for your approval. Approving it lets Callboard set this title and body exactly on the PR, ` +
+      `and push again after each review of it converges. Answer 'open it', or say what to change.`;
+  }
   return `PR body for ${t.branch} is ready for your approval. Approving it lets Callboard push ${t.branch}, open the PR with this title and body exactly, ` +
     `and push again after each review of it converges. Answer 'open it', or say what to change.`;
 }
@@ -704,18 +717,24 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   const file = a.bodyFile ?? '<file>';
   // A repository without a journal hears nothing about one.
   const why = a.journal === 'closed' ? ', and the journal entry is closed' : a.journal === 'no-entry' ? ', and this branch changes no journal entry' : '';
-  const later = a.journal === 'open' ? ' Leave the journal entry open: once the PR is open, Callboard tells you to close it with the PR\'s number.' : '';
+  const later = a.journal === 'open' ? ` Leave the journal entry open: once the PR is open${a.pr || a.drafting ? ' with the approved text' : ''}, Callboard tells you to close it with the PR's number.` : '';
+  // Published before the approval: the branch is on GitHub, so its commits are not rewritten.
+  const onPr = !!a.pr || !!a.drafting;
+  const state = a.pr ? ` PR #${a.pr.number} (${a.pr.url}) is open ${a.pr.ready ? 'with a title and body the developer has not approved' : 'as a draft with placeholder text'}: Callboard pushed the reviewed commits to it. ${ADD_COMMITS}`
+    : a.drafting ? ` Callboard pushes the reviewed commits and opens a draft PR with placeholder text. ${ADD_COMMITS}`
+    : ` No PR is open yet${why}.`;
   return (
-    `${head} No PR is open yet${why}.\n` +
+    `${head}${state}\n` +
     briefingLines(a.briefing) +
     `\nNext: draft the PR body and ask the developer to approve it.\n` +
     `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed.` +
     (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +
     `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_WORKSPACE_NAMES}\n` +
     `3. Ask the developer to approve it, with the PR's title (a subject in the imperative mood):\n` +
-    `   callboard ask --task ${t.taskId} --kind pr-body --title "<the PR title>" --file ${file} "${prBodyQuestion(t)}"\n` +
+    `   callboard ask --task ${t.taskId} --kind pr-body --title "<the PR title>" --file ${file} "${prBodyQuestion(t, onPr)}"\n` +
     `   Callboard keeps a copy of the file as it is when you ask; the developer reads, and may edit, that copy.\n` +
-    `Then stop and wait. Do not push, and do not open the PR: once the developer approves, Callboard does both, with the approved copy exactly.${later} The answer arrives here.`
+    `Then stop and wait. ${onPr ? 'Do not push, and do not edit the PR: once the developer approves, Callboard sets the approved copy on it exactly.'
+      : 'Do not push, and do not open the PR: once the developer approves, Callboard does both, with the approved copy exactly.'}${later} The answer arrives here.`
   );
 }
 
@@ -728,7 +747,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
  */
 export function prBodyAnswerPrompt(
   t: TaskCtx,
-  a: { id: number; qid: number; question: string; answer: string; body?: string | null; approved?: boolean; pr?: { number: number; url: string; opened?: boolean } },
+  a: { id: number; qid: number; question: string; answer: string; body?: string | null; approved?: boolean; pr?: { number: number; url: string; opened?: boolean; drafted?: boolean } },
 ): string {
   const body = a.body ?? '<the file the answer names>';
   const head =
@@ -745,7 +764,7 @@ export function prBodyAnswerPrompt(
     return (
       head +
       `\nThe developer approved it. ${what}; you do nothing for it. Do not push, and do not edit the PR or its body on GitHub.\n` +
-      (t.journal && (!a.pr || a.pr.opened) ? `Once the PR is open, Callboard tells you to close the journal entry with its number.\n` : '') +
+      (t.journal && (!a.pr || a.pr.opened || a.pr.drafted) ? `Once the PR is open${a.pr?.drafted ? ' with this text' : ''}, Callboard tells you to close the journal entry with its number.\n` : '') +
       `Then stop. Callboard pushes each later revision whose review converges, and tells you if the PR's checks fail, if it conflicts with its base, or when it merges. ` +
       `If the body should change later, ask again the same way: on approval, Callboard sets the new one on the PR.`
     );
@@ -754,7 +773,7 @@ export function prBodyAnswerPrompt(
     head +
     (a.body ? `The body the developer answered about is Callboard's copy at ${a.body}; your own file may differ from it.\n` : '') +
     `\nThe developer did not approve it: the answer is a comment. Revise the body as it says, starting from ${body}, check it again (${PRIVATE_CHECK(t, '<path>')}), ` +
-    `and ask again the same way: callboard ask --task ${t.taskId} --kind pr-body --title "<the PR title>" --file <path> "${prBodyQuestion(t)}". Then stop and wait.`
+    `and ask again the same way: callboard ask --task ${t.taskId} --kind pr-body --title "<the PR title>" --file <path> "${prBodyQuestion(t, !!a.pr)}". Then stop and wait.`
   );
 }
 
