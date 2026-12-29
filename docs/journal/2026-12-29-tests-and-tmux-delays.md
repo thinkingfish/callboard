@@ -9,8 +9,10 @@ prs: [192]
 
 The `tests-and-tmux-delays` branch merges the guide updates for
 `callboard.216` in [PR #192](https://github.com/thinkingfish/callboard/pull/192).
-The guide covers PRs #186 and #187 and links to the implementation
-and regression tests at `callboard@6265166`.
+The guide covers PRs #186 and #187, with links to the implementation
+and regression tests at `callboard@6265166`. After the merge from main,
+it also covers partial passes from PR #190 and the list of open test
+files from PR #191, both documented against `callboard@63f0dd2`.
 
 ## Decisions
 
