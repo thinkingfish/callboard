@@ -1,7 +1,8 @@
 // Briefings for the tests: one in the structure the advisor writes now
 // (callboard.173's real briefing, rewritten by hand; the developer approved
-// it as the reference), and briefings stored before that structure, which
-// must still show, post, and count.
+// it as the reference; its TL;DR is over today's limit, and it is a docs
+// task's, so today it is only ever stored), a docs task's of two sections, and
+// briefings stored before that structure, which must still show, post, and count.
 
 /** The reference briefing: TL;DR, why, insight, an audience section each, Action Items, the validation addendum. */
 export const REFERENCE = [
@@ -68,7 +69,12 @@ export const OLD_DOCS = [
   ['What collaborators need to know', 'SUGGESTED-BODY-OPENING'],
 ].map(([h, b]) => `## ${h}\n${b}`).join('\n\n');
 
-/** A briefing in the new structure, built from its parts: each section's body names it. */
+/** A docs task's briefing as the advisor writes it now: Summary and Action Items. */
+export function docsBriefing(o: { summary?: string; actions?: string } = {}): string {
+  return `## Summary\n${o.summary ?? 'SUMMARY-NEW: the guide now says when to wait.'}\n\n## Action Items\n${o.actions ?? '**Read for yourself**\n- READ-NEW: the recovery steps. Read them.'}`;
+}
+
+/** A code change's briefing in the new structure, built from its parts: each section's body names it. */
 export function briefing(o: { tldr?: string; actions?: string; validation?: string; audiences?: string[] } = {}): string {
   return [
     `## TL;DR\n${o.tldr ?? 'TLDR-NEW: the idea and the work.'}`,

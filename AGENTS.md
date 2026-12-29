@@ -306,8 +306,10 @@ text. Change it here, not in a harness-specific copy.
   read in the console (`advisor consult`, items named `kind:id`), and checks
   a PR body the developer edited before the approval goes. Each briefing's
   depth follows what the developer already knows (`briefing.depth` is the
-  default). Code and docs briefings share sections
-  with guidance tailored to each kind (`sectionsFor` in `src/core/advisor.ts`).
+  default). A code change's briefing has six sections, a docs task's only
+  Summary and Action Items (`sectionsFor` in `src/core/advisor.ts`);
+  `openingProblems` there holds the limits on a TL;DR and a Summary, and
+  `src/core/prose.ts` counts their sentences and words.
   The PR-body prompt quotes none of the briefing. The author drafts the body.
   At close, the docs note becomes a proposed idea labeled `docs`.
   `advisor briefings` shows how often each briefing was read and questioned. `advisorHold`

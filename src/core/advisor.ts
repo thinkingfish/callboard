@@ -6,6 +6,7 @@
 // Pure: no I/O.
 import { handoffNonce } from './prompts.ts';
 import { BRIEFING_DEPTHS } from './prefs.ts';
+import { filePlace, hasList, sentences, sourceLabel, words } from './prose.ts';
 
 /** What one memory note is about. */
 export const MEMORY_KINDS = ['understands', 'decision', 'asks', 'depth', 'project'] as const;
@@ -48,47 +49,70 @@ export interface Note {
   source?: 'advisor' | 'developer';
 }
 
+/** The most a TL;DR holds, and a docs task's Summary: briefing submit refuses more. */
+export const TLDR_SENTENCES = 2;
+export const TLDR_WORDS = 50;
+export const SUMMARY_WORDS = 150;
+/** How Callboard counts sentences (src/core/prose.ts), as the prompt and the refusal say it. */
+const SENTENCE_RULE = 'a sentence ends at a period, !, ?, or … before a space, or at a blank line; abbreviations such as e.g., versions, file names, and code spans end none';
+
+const ACTIONS = {
+  key: 'actions', title: 'Action Items',
+  help: 'everything that may call for the developer\'s action, grouped under kinds, each kind a bold line followed by its items as a list, each item ending with the action you suggest',
+} as const;
+
 /**
- * A briefing's sections, in order, for a code change and a docs task alike:
- * the point first, what the change means for each of its readers, then
- * everything that may call for the developer's action in one place, and the
- * validation last, for a reader who wants it. key is what advisor ask
- * --section takes; docsHelp, where a docs task's briefing needs other words.
- * The audience section is one or more ## headings, each "If you …".
+ * A code change's briefing's sections, in order: the point first, what the
+ * change means for each of its readers, then everything that may call for
+ * the developer's action in one place, and the validation last, for a reader
+ * who wants it. key is what advisor ask --section takes. The audience
+ * section is one or more ## headings, each "If you …".
  */
 export const SECTIONS = [
   {
     key: 'tldr', title: 'TL;DR',
-    help: 'the idea and the work done, in a few lines, before any detail; when Action Items holds something the developer must not miss, say so here',
+    help: `at most two sentences and ${TLDR_WORDS} words, in plain words: what changes for the person reading, and anything in Action Items they must not miss. ` +
+      'It has no list, source label, file path, or line number: that evidence belongs in the sections below. Callboard refuses a TL;DR over either limit, or with any of those ' +
+      `(${SENTENCE_RULE}).\n` +
+      '   Good: "A failing operation now stops after three tries, and the status line says why. Action Items asks you whether three is enough."\n' +
+      '   Bad: "This PR adds a retry budget (`src/retry.ts:40`) [checked: git diff], threads it through the client, the queue, and the status line, and resolves six review findings: 1. ..."',
   },
   { key: 'why', title: 'Why it exists', help: "the problem in the developer's own terms, linked to the request, the brief, and the developer's earlier words" },
-  {
-    key: 'insight', title: 'The key insight', help: 'the one idea that makes the change work, or that the change hinges on',
-    docsHelp: 'the one idea the docs turn on, as their readers need it',
-  },
+  { key: 'insight', title: 'The key insight', help: 'the one idea that makes the change work, or that the change hinges on' },
   {
     key: 'audience', title: 'If you …',
     help: 'one section per reader the change affects, each titled for that reader, "If you are …" or "If you …" (such as "If you run leads across workspaces"): ' +
       'how the change affects that reader, what they see and do now, not a tour of the files',
-    docsHelp: 'one section per reader the docs are written for, each titled for that reader, "If you are …" or "If you …" (such as "If you are new to Callboard"): ' +
-      'what the docs now give that reader, where they start, and what they can now do',
   },
-  {
-    key: 'actions', title: 'Action Items',
-    help: 'everything that may call for the developer\'s action, grouped under kinds, each kind a bold line followed by its items as a list, each item ending with the action you suggest',
-  },
+  ACTIONS,
   {
     key: 'validation', title: 'Addendum: validation (optional)',
     help: 'terse: what was tested, by whom, at which commit; what the reviewer found and how each finding was resolved; what remains unverified',
-    docsHelp: 'terse: what the docs were checked against (the pinned revisions of the repositories they describe, which claims, by whom); the reader trials (each goal, what the reader reached, where it got stuck, what changed after); ' +
-      'the text-only and skills checks, and each failed check the developer accepted',
   },
+] as const;
+
+/**
+ * A docs task's briefing's sections. It has no validation addendum: the
+ * docs' pinned revisions, checks, and reader trials stay in callboard docs
+ * show and the review thread, and what they left open is an action item.
+ */
+export const DOCS_SECTIONS = [
+  {
+    key: 'summary', title: 'Summary',
+    help: `in plain words, what the docs now tell their readers, in at most ${SUMMARY_WORDS} words of prose, with no list or source label; name a page by its title. ` +
+      'Say so when Action Items holds something the developer must not miss. Callboard refuses a Summary over the limit, or with a list or a label',
+  },
+  ACTIONS,
 ] as const;
 
 /** The kinds Action Items groups its items under, each a bold line; the list is open, and a kind with no items is left out. */
 export const ACTION_KINDS = [
   { title: 'Review judgment calls', help: 'decisions the author or reviewer made that the developer might have made differently, each with its alternative: accept, or overrule' },
-  { title: 'Double-check risks', help: 'what to check or watch after the merge' },
+  {
+    title: 'Double-check risks', help: 'what to check or watch after the merge',
+    docsHelp: 'what the checks left open: each check that failed or never ran, one the developer accepted though it failed, a reader trial whose reader did not reach its goal, and a claim nobody checked against the code. ' +
+      'What passed needs no item: callboard docs show and the review thread keep it',
+  },
   {
     title: 'Read for yourself', help: "passages or code worth the developer's own read, and why",
     docsHelp: "the passages the developer should read before approving, and why: their own read is the final judgment on whether the docs are clear and helpful",
@@ -98,8 +122,8 @@ export const ACTION_KINDS = [
 ] as const;
 
 /**
- * The sections of briefings written before the structure above, read only
- * from storage: a briefing stored with them still shows, posts, and counts,
+ * The sections of briefings written before the structures above, read only
+ * from storage, as are a docs task's briefings written with SECTIONS: a briefing stored with them still shows, posts, and counts,
  * and a question the advisor asked under one of their keys still names it.
  */
 export const LEGACY_SECTIONS = [
@@ -119,32 +143,40 @@ export const LEGACY_SECTIONS = [
 /** What a briefing is about: a code change, or a docs task's documentation. */
 export type BriefingKind = 'code' | 'docs';
 
-export type SectionKey = (typeof SECTIONS)[number]['key'];
+export type SectionKey = (typeof SECTIONS)[number]['key'] | (typeof DOCS_SECTIONS)[number]['key'];
 export type StoredSectionKey = SectionKey | (typeof LEGACY_SECTIONS)[number]['key'];
 export interface Section { key: SectionKey; title: string; help: string }
 
-/** The sections, with each one's help for this kind of briefing. */
+/** The sections this kind of briefing has now, in order. */
 export function sectionsFor(kind: BriefingKind): readonly Section[] {
-  return SECTIONS.map((s) => ({ key: s.key, title: s.title, help: kind === 'docs' && 'docsHelp' in s ? s.docsHelp : s.help }));
+  return kind === 'docs' ? DOCS_SECTIONS : SECTIONS;
 }
 
-/** A section the advisor may ask about now, by key, with its help for kind (a code change's by default). */
+/** Every section, now and as stored, each key once. */
+const ALL_SECTIONS: readonly { key: StoredSectionKey; title: string }[] = [DOCS_SECTIONS[0], ...SECTIONS, ...LEGACY_SECTIONS];
+
+/** A section the advisor may ask about now, by key, in this kind of briefing (a code change's by default). */
 export function sectionOf(key: string, kind: BriefingKind = 'code'): Section | undefined {
   return sectionsFor(kind).find((s) => s.key === key);
 }
 
 /** The title of any section a stored briefing or question names, new or old. */
 export function sectionTitle(key: string): string | undefined {
-  return [...SECTIONS, ...LEGACY_SECTIONS].find((s) => s.key === key)?.title;
+  return ALL_SECTIONS.find((s) => s.key === key)?.title;
 }
 
 /** How many questions to the author served each section, by title: the sections now, in order, then old ones a stored question names; sections no question served are left out. */
 export function bySectionOf(sections: readonly (string | null)[]): [string, number][] {
-  return [...SECTIONS, ...LEGACY_SECTIONS].map((s) => [s.title, sections.filter((x) => x === s.key).length] as [string, number]).filter(([, n]) => n);
+  return ALL_SECTIONS.map((s) => [s.title, sections.filter((x) => x === s.key).length] as [string, number]).filter(([, n]) => n);
 }
 
-/** case.md's section on the task's readers: the audiences of the briefing's "If you …" sections. */
-export function readersLines(readers: readonly string[]): string[] {
+/** case.md's section on the task's readers: the audiences of the briefing's "If you …" sections, or of a docs task's Summary. */
+export function readersLines(readers: readonly string[], kind: BriefingKind = 'code'): string[] {
+  if (kind === 'docs') {
+    return readers.length
+      ? ['## Readers', '', 'The task declares these readers; Summary says what the docs now tell them:', '', ...readers.map((r) => `- ${r}`), '']
+      : ['## Readers', '', 'None declared: Summary says who the docs are for, and what they now tell them.', ''];
+  }
   return readers.length
     ? ['## Readers', '', 'The task declares these readers; write one "If you …" section for each:', '', ...readers.map((r) => `- ${r}`), '']
     : ['## Readers', '', 'None declared: name the readers the change affects, and write one "If you …" section for each.', ''];
@@ -160,6 +192,15 @@ export const DEPTH_HELP: Record<Depth, string> = {
   normal: 'each section in full, brief where they know the ground',
   deep: 'each section in full, with each concept behind the change explained from the code and its key paths walked through',
 };
+
+/** The same for a docs task's briefing: Summary keeps its limit at every depth. */
+const DOCS_DEPTH_HELP: Record<Depth, string> = {
+  short: 'Summary in two or three sentences, and Action Items in full',
+  normal: 'both sections in full',
+  deep: 'both sections in full, with what the developer needs to decide each action item explained from the docs and the code they describe',
+};
+
+const depthHelp = (kind: BriefingKind, d: Depth) => (kind === 'docs' ? DOCS_DEPTH_HELP : DEPTH_HELP)[d];
 
 /** A briefing's text is limited to this, by the command and again when Callboard ingests it. */
 export const BRIEFING_LIMIT = 64 * 1024;
@@ -210,10 +251,45 @@ function headingsOf(text: string): Set<string> {
 
 const isAudience = (h: string) => /^if you\b/.test(norm(h));
 
-/** The sections a briefing's ## headings leave out, by title: one of them is any "If you …" heading. The same for both kinds. */
-export function missingSections(text: string, _kind: BriefingKind = 'code'): string[] {
+/** The sections a briefing's ## headings leave out, by title: one of them is any "If you …" heading. */
+export function missingSections(text: string, kind: BriefingKind = 'code'): string[] {
   const found = headingsOf(text);
-  return SECTIONS.filter((s) => !(s.key === 'audience' ? [...found].some(isAudience) : found.has(norm(s.title)))).map((s) => s.title);
+  return sectionsFor(kind).filter((s) => !(s.key === 'audience' ? [...found].some(isAudience) : found.has(norm(s.title)))).map((s) => s.title);
+}
+
+/**
+ * What a briefing with every section still breaks: its opening, a TL;DR or
+ * a docs task's Summary, over its limit or holding what belongs below it,
+ * and any section a docs task's briefing has besides its two. Each problem
+ * reads after "the briefing: " and says what to cut.
+ */
+export function openingProblems(text: string, kind: BriefingKind): string[] {
+  const docs = kind === 'docs';
+  const out: string[] = [];
+  const { key, title } = sectionsFor(kind)[0]!;
+  const body = sectionText(text, key);
+  const cut = docs
+    ? 'Cut it to what the docs now tell their readers; what needs the developer goes in Action Items.'
+    : 'Cut it to what changes for the person reading and what in Action Items they must not miss; how it works and what was checked go in the sections below.';
+  if (!body) out.push(`the ${title} is empty. ${docs ? 'Say what the docs now tell their readers.' : 'Say what changes for the person reading.'}`);
+  else {
+    const s = sentences(body);
+    const w = words(body);
+    const most = docs ? SUMMARY_WORDS : TLDR_WORDS;
+    if (!docs && s > TLDR_SENTENCES) out.push(`the ${title} has ${s} sentences; the limit is ${TLDR_SENTENCES} (${SENTENCE_RULE}). ${cut}`);
+    if (w > most) out.push(`the ${title} has ${w} words; the limit is ${most}. ${cut}`);
+    if (hasList(body)) out.push(`the ${title} has a list. Write it as ${docs ? 'prose' : `at most ${TLDR_SENTENCES} sentences`}.`);
+    const label = sourceLabel(body);
+    if (label) out.push(`the ${title} has a source label, ${label}. Cut it: labels go in ${docs ? 'Action Items' : 'the sections below'}.`);
+    const place = docs ? null : filePlace(body);
+    if (place) out.push(`the ${title} names a file path or line, ${place}. Cut it: say what it is in plain words, and name it in the sections below.`);
+  }
+  if (docs) {
+    const known = new Set(DOCS_SECTIONS.map((x) => norm(x.title)));
+    const extra = headingList(text).filter((h) => !known.has(norm(h)));
+    if (extra.length) out.push(`a docs task's briefing has only Summary and Action Items; leave out: ${extra.join('; ')}.`);
+  }
+  return out;
 }
 
 /** One section's body, without its heading, or null when the briefing has no such section; an old key reads an old briefing's. The audience sections read as one. */
@@ -340,9 +416,9 @@ export interface Knows {
 }
 
 /** case.md's section on what the developer knows, which the advisor's depth follows. */
-export function knowsLines(k: Knows): string[] {
+export function knowsLines(k: Knows, kind: BriefingKind = 'code'): string[] {
   return [
-    `Your default depth: ${k.depth} (briefing.depth, ${k.depthFrom}): ${DEPTH_HELP[k.depth]}.`,
+    `Your default depth: ${k.depth} (briefing.depth, ${k.depthFrom}): ${depthHelp(kind, k.depth)}.`,
     `Their questions on this task: ${k.answered ? `${k.answered} answered` : 'none answered'}${k.open ? `, ${k.open} still open` : ''}; the brief and the answers are above.`,
     k.lastLooked
       ? `They last looked at this task ${k.lastLooked.ago}: ${k.lastLooked.what}. It was added ${k.added}.`
@@ -470,7 +546,7 @@ function briefingWork(a: { agentName: string }, k: CaseCtx, inCheckout: boolean)
     `You are not the author's reviewer: do not judge whether the change is correct beyond what the evidence shows, and do not edit code.\n` +
     (docs
       ? `This is a docs task: it changes documentation and code comments, for readers it names. The developer's own read is still the final judgment on whether the docs are clear and helpful for those readers; ` +
-        `your briefing tells them what the docs now give each reader, what to read themselves, and, in its addendum, how the docs were checked.\n`
+        `your briefing tells them what the docs now say, what to read themselves, and what the checks left open.\n`
       : '')
   );
 }
@@ -493,15 +569,17 @@ function briefingSteps(k: CaseCtx): string {
     `Write nothing there you would not put in the PR. The PR body is the author's: write the briefing for the developer, not as input for the body. ` +
     `Write it in Markdown, with these sections as ## headings, in this order:\n` +
     sections.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
-    `\nThe readers: case.md lists the task's readers under "Readers"; write an "If you …" section for each, or, with none declared, for each reader the change affects.\n` +
+    (docs
+      ? `\nThese two sections only. The readers: case.md lists the task's readers under "Readers".\n`
+      : `\nThe readers: case.md lists the task's readers under "Readers"; write an "If you …" section for each, or, with none declared, for each reader the change affects.\n`) +
     `Action Items' kinds, each a bold line, as **${ACTION_KINDS[0].title}**, with its items as a list below it:\n` +
     ACTION_KINDS.map((x) => `- **${x.title}**: ${docs && 'docsHelp' in x ? x.docsHelp : x.help}.`).join('\n') +
     `\nThe list is open: add a kind the change calls for. A kind with no items is left out; with no items at all, the section reads: None. ` +
-    `Put each item in one place: Action Items, not the other sections, holds what may need the developer. Keep the addendum terse; its heading tells the reader it is optional.\n` +
-    `\n${SOURCE_LABELS}\n` +
+    `Put each item in one place: Action Items, not ${docs ? 'Summary' : 'the other sections'}, holds what may need the developer.${docs ? '' : ' Keep the addendum terse; its heading tells the reader it is optional.'}\n` +
+    `\n${SOURCE_LABELS} This holds for every claim except in the ${sections[0]!.title}, which has no labels: label the claim where a section below ${docs ? 'depends on' : 'explains'} it.\n` +
     `\nIts depth follows what the developer already knows: case.md lists it under "What the developer already knows", beside the brief, and your notes add what earlier briefings taught you. ` +
     `Go shorter where they know the ground or looked recently, deeper where it is new to them or they have been away. ` +
-    `Their default is ${k.depth}: ${DEPTH_HELP[k.depth]}. The depths: ${DEPTHS.map((d) => `${d} (${DEPTH_HELP[d]})`).join('; ')}. ` +
+    `Their default is ${k.depth}: ${depthHelp(k.kind, k.depth)}. The depths: ${DEPTHS.map((d) => `${d} (${depthHelp(k.kind, d)})`).join('; ')}. ` +
     `They can always ask you for more in the console.\n` +
     `\nCallboard's copy of a briefing is deleted when the task closes; the comment on the PR stays. Before the close, the part worth keeping goes to the docs: write it to ${k.forDocs}, as the brief of a docs task, not as text to paste. ` +
     `Its first line is "# <title>": in one line, what the docs would do for their readers. Then these sections as ## headings:\n` +

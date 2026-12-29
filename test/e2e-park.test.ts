@@ -517,7 +517,7 @@ for (const sentFirst of [false, true]) {
       reviewer: [noteRule('reviewer')],
     });
     const briefingText = [
-      '## TL;DR', 'A failing operation in {task} gives up after three tries. [unverified]',
+      '## TL;DR', 'A failing operation in {task} gives up after three tries.',
       '## Why it exists', 'The developer asked for {task}. [author]',
       '## The key insight', 'A retry budget per operation. [checked] draft.md:1',
       '## If you run operations', 'A failing operation gives up after three tries. [unverified]',

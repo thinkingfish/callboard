@@ -9,7 +9,7 @@ import {
   readersLines, sectionTitle, sectionsFor, shownText, takePrompt,
   type CaseCtx, type Knows,
 } from '../src/core/advisor.ts';
-import { OLD_CODE, OLD_DOCS, REFERENCE, briefing } from './briefing-fixtures.ts';
+import { OLD_CODE, OLD_DOCS, REFERENCE, briefing, docsBriefing } from './briefing-fixtures.ts';
 import { convergedPrompt, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 
@@ -17,14 +17,14 @@ const full = briefing();
 
 test('a briefing in the new structure has every section as a ## heading, at least one "If you" section per audience; one in the old structure is refused', () => {
   assert.deepEqual(missingSections(REFERENCE), []);
-  assert.deepEqual(missingSections(REFERENCE, 'docs'), [], 'one structure for both kinds');
+  assert.deepEqual(missingSections(docsBriefing(), 'docs'), [], 'a docs task has two sections');
   assert.deepEqual(missingSections(full), []);
   assert.deepEqual(missingSections(briefing({ audiences: ['If you are new to Callboard', 'If you run leads across workspaces'] })), []);
   assert.deepEqual(missingSections(full.replace('## TL;DR', '## tl;dr').replace('## Action Items', '## action items')), [], 'any case');
   assert.deepEqual(missingSections(full.replace(/## The key insight\n/, '### The key insight\n')), ['The key insight']);
   assert.deepEqual(missingSections(briefing({ audiences: [] })), ['If you …']);
   assert.deepEqual(missingSections(OLD_CODE), ['TL;DR', 'If you …', 'Action Items', 'Addendum: validation (optional)']);
-  assert.deepEqual(missingSections(OLD_DOCS, 'docs'), ['TL;DR', 'Why it exists', 'The key insight', 'If you …', 'Action Items', 'Addendum: validation (optional)']);
+  assert.deepEqual(missingSections(OLD_DOCS, 'docs'), ['Summary', 'Action Items']);
   // A section's body ends at the next heading; the audience sections read as one.
   assert.equal(sectionText(full, 'tldr'), 'TLDR-NEW: the idea and the work.');
   assert.equal(sectionText(`${full}\n\n# Appendix\nnot this`, 'validation'), 'VALIDATION-NEW: tested at abc123.');
@@ -90,16 +90,19 @@ test('with CRLF line ends, a fence still closes: an old briefing posts without i
 
 test('the sections the advisor may ask about are the new ones; an old key still names its section for what was stored', () => {
   assert.deepEqual(SECTIONS.map((s) => s.key), ['tldr', 'why', 'insight', 'audience', 'actions', 'validation']);
-  assert.deepEqual(sectionsFor('docs').map((s) => s.title), sectionsFor('code').map((s) => s.title));
-  assert.notEqual(sectionOf('insight', 'docs')!.help, sectionOf('insight', 'code')!.help, 'a docs briefing has help of its own');
+  assert.deepEqual(sectionsFor('docs').map((s) => [s.key, s.title]), [['summary', 'Summary'], ['actions', 'Action Items']]);
+  assert.equal(sectionOf('insight', 'docs'), undefined);
+  assert.equal(sectionOf('summary', 'code'), undefined);
+  assert.equal(sectionTitle('summary'), 'Summary');
+  assert.equal(sectionTitle('insight'), 'The key insight', 'a docs question stored under it still names it');
   assert.equal(sectionOf('judgment'), undefined);
   assert.equal(sectionOf('says', 'docs'), undefined);
   assert.equal(sectionTitle('actions'), 'Action Items');
   assert.equal(sectionTitle('judgment'), 'Judgment calls');
   assert.equal(sectionTitle('trials'), 'The reader trials');
   // Questions count by section, new keys first, then old ones, as stored.
-  assert.deepEqual(bySectionOf(['open', 'actions', 'judgment', 'actions', 'says', null]),
-    [['Action Items', 2], ['Judgment calls', 1], ["Questions the advisor couldn't settle", 1], ['What the docs now say, and for whom', 1]]);
+  assert.deepEqual(bySectionOf(['open', 'actions', 'judgment', 'actions', 'says', 'summary', null]),
+    [['Summary', 1], ['Action Items', 2], ['Judgment calls', 1], ["Questions the advisor couldn't settle", 1], ['What the docs now say, and for whom', 1]]);
 });
 
 test("case.md names the task's declared readers, one audience section each, or says to name the readers the change affects", () => {
@@ -108,6 +111,9 @@ test("case.md names the task's declared readers, one audience section each, or s
     'The task declares these readers; write one "If you …" section for each:', '',
     '- A lead running several workspaces', '- A new user', '',
   ]);
+  // A docs task's briefing has no such section: Summary says what the docs now tell them.
+  assert.doesNotMatch([...readersLines(['A new user'], 'docs'), ...readersLines([], 'docs')].join('\n'), /If you/);
+  assert.match(readersLines(['A new user'], 'docs').join('\n'), /Summary[\s\S]*- A new user/);
   assert.deepEqual(readersLines([]), ['## Readers', '', 'None declared: name the readers the change affects, and write one "If you …" section for each.', '']);
 });
 
@@ -340,17 +346,35 @@ test("the briefing's depth follows what the developer knows, from the default br
     'You briefed them on this task before: round 3, yesterday, not read, with a note for the docs. Brief what changed since. Each note for the docs is proposed at close, so hand over only what is new since.');
 });
 
-test("a docs task's briefing has the same sections, with help of its own: the reader trials and checks go in the addendum, the developer's own read in Action Items", () => {
+test("the prompt states the TL;DR's exact rule, with a good and a bad example, and keeps its evidence in the sections below", () => {
+  const b = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: k });
+  assert.match(b, /## TL;DR\n {3}At most two sentences and 50 words/);
+  assert.match(b, /a sentence ends at a period, !, \?, or … before a space, or at a blank line/);
+  assert.match(b, /Good: "[^"]+"/);
+  assert.match(b, /Bad: "[^"]+"/);
+  assert.match(b, /no list, source label, file path, or line number/i);
+  assert.match(b, /Callboard refuses/);
+  assert.match(b, /Label each claim[^\n]*\[checked\]/);
+  assert.match(b, /except in the TL;DR/);
+});
+
+test("a docs task's briefing has two sections, Summary and Action Items, and Action Items carries what the checks left open", () => {
   const b = advisorBriefing({ client: 'acme', agentName: 'codex-advisor', worktree: k.checkout, memory: [], case: { ...k, kind: 'docs' } });
-  for (const s of SECTIONS) assert.ok(b.includes(`## ${s.title}\n`), s.title);
-  for (const s of sectionsFor('docs')) assert.ok(b.includes(s.help[0]!.toUpperCase() + s.help.slice(1)), s.key);
+  const sections = b.slice(b.indexOf('with these sections as ## headings'), b.indexOf("Action Items' kinds"));
+  assert.deepEqual([...sections.matchAll(/^## (.+)$/gm)].map((m) => m[1]), ['Summary', 'Action Items']);
+  assert.match(b, /## Summary\n {3}In plain words, what the docs now tell their readers, in at most 150 words/);
   assert.match(b, /This is a docs task.*The developer's own read is still the final judgment/);
-  assert.match(b, /the reader trials/);
-  assert.match(b, /text-only and skills checks/);
-  assert.match(b, /<section> is one of tldr, why, insight, audience, actions, validation\./);
+  assert.match(b, /\*\*Double-check risks\*\*: what the checks left open: .*failed.*reader/);
+  assert.match(b, /<section> is one of summary, actions\./);
   assert.match(b, /codex-reviewer edited it/);
   assert.match(b, /only what it left out, such as a gap a reader trial found outside its scope/);
-  assert.doesNotMatch(b, /What the docs now say|What to read yourself/);
+  assert.match(b, /except in the Summary/);
+  assert.match(b, /--kind docs/);
+  // "The key insight" is still a section of the note for the docs, a different text.
+  assert.doesNotMatch(b.slice(0, b.indexOf(k.forDocs)), /TL;DR|If you …|[Aa]ddendum|The key insight|Why it exists/);
+  // What case.md says of the depth names no section a docs briefing lacks.
+  const knows: Knows = { depth: 'short', depthFrom: 'the default', answered: 0, open: 0, added: 'today', lastLooked: null, earlier: [], related: [] };
+  assert.doesNotMatch(knowsLines(knows, 'docs').join('\n'), /TL;DR|addendum/);
 });
 
 test('the note for the docs is a docs brief: a "# title" line, then its four sections, each with something in it', () => {
