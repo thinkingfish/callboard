@@ -15,7 +15,7 @@ import { type HandoffRow, type InitiativeRow, type ParticipantRow, type Question
 import { docsStatusLines, labelOf } from './docs.ts';
 import { type AttentionSection, attentionSection } from './core/attention.ts';
 import { unlessStuck } from './adapters/tmux.ts';
-import { type AttentionItem, type WaitingTurn, ago, attention, clock, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
+import { type AttentionItem, type WaitingTurn, ago, attention, clock, draftComing, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { publishedOf, worktreeVerdict } from './close.ts';
@@ -187,7 +187,7 @@ export interface TaskView {
   docs: [string, string][];
   /** The read-only command that prints the whole review thread. */
   peek: string;
-  /** The task's PR on one line, as status prints it ("PR #98 merged"), and its URL; null without one. */
+  /** The task's PR on one line, as status prints it ("PR #98 merged"), and its URL; with none, that a draft opens at convergence (its URL ''), or null. */
   pr: { summary: string; url: string } | null;
   /** The advisor's briefing on the task's latest convergence, once one is due; null before. */
   briefing: BriefingView | null;
@@ -644,9 +644,11 @@ function taskState(p: Prediction | null, error: boolean, items: AttentionView[],
   return 'live';
 }
 
-function prOf(c: Ctx, taskId: string): TaskView['pr'] {
-  const pr = q.pr(c.db, taskId);
-  return pr ? { summary: prSummary(c.db, pr)!, url: pr.url } : null;
+function prOf(c: Ctx, t: TaskRow): TaskView['pr'] {
+  const pr = q.pr(c.db, t.id);
+  if (pr) return { summary: prSummary(c.db, pr)!, url: pr.url };
+  const coming = draftComing(c.db, t);
+  return coming === null ? null : { summary: coming, url: '' };
 }
 
 function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[] = []): TaskView {
@@ -658,7 +660,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     repo: t.repo, repoKey, branch: t.branch, base: t.base,
     template: templateOf(t, parts), derivedFrom: t.derived_from, delegates: delegateLines(c.db, t.id),
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
-    pr: prOf(c, t.id),
+    pr: prOf(c, t),
     briefing: briefingView(c, t.id),
     advisor: advisorHold(c.db, t.id),
     parked: parkedView(c, t),

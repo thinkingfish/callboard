@@ -1,6 +1,6 @@
 // Exact text Callboard sends. Every handoff prompt starts with a nonce so the
 // harness's own records can prove whether it arrived.
-import { pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
+import { draftsAtConvergence, pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx } from './docs.ts';
 import { briefingLines, type BriefingNote } from './advisor.ts';
 import { describeRun, needCommand, needSentence, type CheckStanding, type NeedView } from './check.ts';
@@ -185,6 +185,9 @@ export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | u
   return t.check ? `No check of ${c} is recorded. ${converge}\n` : '';
 }
 
+/** Why a branch Callboard pushed before the approval is not rewritten. */
+const ADD_COMMITS = 'The branch is public from then on: add commits to it, and do not amend or rebase the ones pushed, since Callboard never force-pushes.';
+
 /**
  * The author's briefing only says that the steps to an open PR come later:
  * each one arrives as its own prompt when it is due (convergedPrompt, and
@@ -193,8 +196,11 @@ export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | u
 const PR_BODY = (t: TaskCtx) =>
   `When the review converges, Callboard tells you each next step through to an open PR: drafting the PR body and asking the developer to approve it` +
   `${t.journal ? ', then closing the journal entry with the PR number once the PR is open' : ''}. ` +
-  `Callboard itself pushes ${t.branch} and opens the PR once the developer approves the body, and pushes each later revision whose review converges: ` +
-  `never push this branch or open its PR yourself.\n`;
+  (draftsAtConvergence(t.prefs)
+    ? `Callboard itself pushes ${t.branch} and opens a draft PR with placeholder text once the review converges, pushes each later revision whose review converges, and sets the title and body once the developer approves them: ` +
+      `never push this branch or open its PR yourself. ${ADD_COMMITS}\n`
+    : `Callboard itself pushes ${t.branch} and opens the PR once the developer approves the body, and pushes each later revision whose review converges: ` +
+      `never push this branch or open its PR yourself.\n`);
 
 /**
  * A docs task's PR body says what the docs were checked against: each

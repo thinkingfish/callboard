@@ -2,7 +2,7 @@
 // values in effect for a task or a scope. Only the developer's CLI writes
 // them; no agent signal reads or changes this table.
 import { logEvent, now, tx, type DB } from './db.ts';
-import { DEFAULT_MAX_ROUNDS, layerLabel, layerName, maskedValue, ONLY_ON, prefKey, resolvePrefs, winningRow, type Effective, type Layer, type PrefRow } from './core/prefs.ts';
+import { DEFAULT_MAX_ROUNDS, draftsAtConvergence, layerLabel, layerName, maskedValue, ONLY_ON, prefKey, resolvePrefs, winningRow, type Effective, type Layer, type PrefRow } from './core/prefs.ts';
 import { all, q, run, type TaskRow } from './store.ts';
 import { lanePathsRefusal, scratchExposure } from './lanes.ts';
 
@@ -74,6 +74,12 @@ export function prefsFor(db: DB, c: Chain): Effective[] {
 
 export function prefsForTask(db: DB, t: TaskRow): Effective[] {
   return prefsFor(db, chainForTask(db, t));
+}
+
+/** The layer that has Callboard open a draft PR when the task's review converges ('workspace acme'), or null when none does. */
+export function draftAtConvergence(db: DB, t: TaskRow): { from: string } | null {
+  const eff = prefsForTask(db, t);
+  return draftsAtConvergence(eff) ? { from: eff.find((e) => e.key === 'pr.draft-at-convergence')!.from! } : null;
 }
 
 /**

@@ -9,7 +9,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { mergeWait } from '../src/view.ts';
-import { basicInitiative, fakeGh, seededConverged, setup, type Env } from './helpers.ts';
+import { basicInitiative, fakeGh, seededConverged, seededPair, setup, type Env } from './helpers.ts';
 
 /** What a converged task's merge waits on, as a delegate's attention has it. */
 function waitOf(e: Env, task: string, commit: string): string | undefined {
@@ -58,4 +58,26 @@ test("the Check line of a draft says first that it is not to merge yet", (t) => 
   e.cb('tick');
   assert.match(e.cb('status'), /Check {3}/);
   assert.doesNotMatch(e.cb('status'), /Not to merge yet/);
+});
+
+const DRAFTS = 'pr.draft-at-convergence';
+
+test('the setting is a workspace\'s or a repository\'s, never global or an initiative\'s; a repository\'s off goes before its workspace\'s on; status says what it does and where it came from', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  for (const layer of [[], ['--initiative', 'demo']]) {
+    const r = e.cbRaw({}, 'pref', 'set', ...layer, DRAFTS, 'on');
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /pr\.draft-at-convergence is set only on a workspace or repo layer: it makes work public before you approve its text/);
+  }
+  seededPair(e, task);
+  assert.doesNotMatch(e.cb('status'), /none yet: Callboard opens a draft/);
+  e.cb('pref', 'set', '--workspace', 'acme', DRAFTS, 'on');
+  assert.match(e.cb('status'), /PR {6}none yet: Callboard opens a draft once the review converges \(pr\.draft-at-convergence, workspace acme\)/);
+  e.cb('pref', 'set', '--repo', e.repo, DRAFTS, 'off');
+  assert.doesNotMatch(e.cb('status'), /none yet: Callboard opens a draft/);
+  e.cb('pref', 'unset', '--repo', e.repo, DRAFTS);
+  assert.match(e.cb('status'), /workspace acme\)/);
+  e.cb('delivery', 'off', 'demo');
+  assert.doesNotMatch(e.cb('status'), /none yet: Callboard opens a draft/, 'with delivery off, Callboard only predicts');
 });

@@ -10,12 +10,12 @@ import {
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
+import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
-import { maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
+import { draftAtConvergence, maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
@@ -27,7 +27,7 @@ import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
 import { ciJobs, parsePrUrl, prHold, prSummary, readyCommand, unapproved } from './prwatch.ts';
-import { bodyDrift, openedBeside, publishProblem } from './publish.ts';
+import { approvedBody, bodyDrift, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
@@ -41,7 +41,7 @@ import { openDelegateQuestions, questionFiles } from './standing.ts';
 import { priceItems } from './usage.ts';
 import { scheduleItems, taskScheduleLines } from './schedule.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
-import { DEFERRED, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
+import { DEFERRED, deferring, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { taskName, titleBeyond } from './core/names.ts';
 import { ATTENTION_SECTIONS, attentionSection, bySection, type AttentionSection } from './core/attention.ts';
 
@@ -242,7 +242,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
       const pr = q.pr(c.db, t.id);
+      const coming = pr ? null : draftComing(c.db, t);
       if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})`);
+      else if (coming) out.push(`    PR      ${coming}`);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
       const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr) } : null;
       const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open);
@@ -615,6 +617,16 @@ export function mergeWait(db: DB, taskId: string, commit: string): string | unde
   if (unapproved(db, pr)) return undefined;
   if (pr.draft) return `PR #${pr.number}, a draft, to be marked ready (${readyCommand(pr)}), then your merge of it`;
   return pr.checks === 'pending' ? `its checks, then your merge of PR #${pr.number}` : `your merge of PR #${pr.number}`;
+}
+
+/** What the PR line of a task with no PR says while Callboard is to open a draft at its convergence, or null. */
+export function draftComing(db: DB, t: TaskRow): string | null {
+  const on = draftAtConvergence(db, t);
+  if (!on || !hasAuthor(db, t.id) || t.closed_at || deferring(t) || q.initiative(db, t.initiative_id)?.delivery !== 1 || approvedBody(db, t.id)) return null;
+  // Converged before it was on: that round opens none, and a later one does.
+  const last = one<{ verdict: string | null; draft_ok: number | null }>(db, 'SELECT verdict, draft_ok FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', t.id);
+  if (last?.verdict === 'converged' && !last.draft_ok) return null;
+  return `none yet: Callboard opens a draft once the review converges (pr.draft-at-convergence, ${on.from})`;
 }
 
 /** Who acknowledged a report or a convergence, from how it was recorded. */

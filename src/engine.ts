@@ -17,7 +17,7 @@ import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, t
 import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, tipOf, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
-import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
+import { draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
 import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import { NOT_ANSWERING, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
@@ -460,7 +460,7 @@ export function isSolo(db: DB, taskId: string): boolean {
 }
 
 /** A pair task: one with an author (and a reviewer), whose branch Callboard pushes once its PR body is approved. */
-function hasAuthor(db: DB, taskId: string): boolean {
+export function hasAuthor(db: DB, taskId: string): boolean {
   return !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'author'", taskId);
 }
 
@@ -1340,12 +1340,13 @@ export function partCtx(p: ParticipantRow): P.PartCtx {
   return { role: p.role, agentName: p.agent_name, worktree: p.worktree, context: JSON.parse(p.context_json) as string[] };
 }
 
+/** Records each round once, with whether a draft PR may open on it: a setting turned on, or no longer overridden, later publishes nothing that had converged. */
 function recordRounds(c: Ctx, task: TaskRow, rounds: Round[]): void {
   for (const r of rounds) {
     const prev = one<{ hash: string }>(c.db, 'SELECT hash FROM rounds WHERE task_id = ? AND n = ?', task.id, r.n);
     if (!prev) {
-      run(c.db, 'INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, written, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        task.id, r.n, r.agent, r.role, r.verdict, r.commit, r.hash, r.written, now());
+      run(c.db, 'INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, written, seen_at, draft_ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        task.id, r.n, r.agent, r.role, r.verdict, r.commit, r.hash, r.written, now(), draftAtConvergence(c.db, task) ? 1 : 0);
       logEvent(c.db, 'round', `round ${r.n} by ${r.agent} as ${r.role}${r.verdict ? ` (verdict ${r.verdict})` : ''} at ${r.commit.slice(0, 10)}`, { task: task.id });
     } else if (prev.hash !== r.hash) {
       logEvent(c.db, 'round-changed', `round ${r.n} content changed after Callboard first read it`, { task: task.id });

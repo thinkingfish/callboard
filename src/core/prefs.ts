@@ -57,6 +57,7 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'lanes.scratch': { layers: ['global'], why: 'every lane\'s scratch lies under one directory: callboard pref set lanes.scratch <dir>' },
   'delivery.default': { layers: ['global', 'client'], why: "it is read once, when an initiative is added, so it belongs to you or a workspace: callboard pref set [--workspace <workspace>] delivery.default shadow; an initiative's own delivery changes with callboard delivery on|off <initiative>" },
   'sessions.keep-days': { layers: ['global', 'client'], why: "a task's session logs are in its workspace's profiles, so how long they stay is yours or a workspace's: callboard pref set [--workspace <workspace>] sessions.keep-days 30" },
+  'pr.draft-at-convergence': { layers: ['client', 'repo'], why: "it makes work public before you approve its text, so it is turned on for one workspace or one repository at a time: callboard pref set --workspace <workspace> | --repo <path> pr.draft-at-convergence on" },
   'digest.at': { layers: ['global', 'client'], why: 'the daily digest is written per workspace, so its time is yours or a workspace\'s: callboard pref set [--workspace <workspace>] digest.at 18:00' },
   'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a workspace, or an initiative: callboard pref set [--workspace <workspace> | --initiative <id>] briefing.depth short' },
 };
@@ -130,6 +131,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
     help: 'a line to end every PR body with',
     default: null,
     check: (v) => plainText('pr.footer', v, { multiline: false, limit: VALUE_LIMIT }),
+  },
+  {
+    key: 'pr.draft-at-convergence',
+    help: 'on: when a pair task\'s review converges, Callboard pushes its branch and opens a draft PR with placeholder text, so that CI runs while you read; your approval sets the title and body and marks it ready. The diff, the commit messages, and the branch name are public from then on, without your approval. It covers reviews that converge after you turn it on. Set only with --workspace or --repo',
+    default: 'off',
+    check: (v) => {
+      const s = v.trim();
+      if (s !== 'on' && s !== 'off') throw new Error(`pr.draft-at-convergence is on or off, not "${v}"`);
+      return s;
+    },
   },
   {
     key: 'push.policy',
@@ -458,6 +469,11 @@ export function valueOf(eff: readonly Effective[], key: string): string | null {
   return eff.find((e) => e.key === key)?.value ?? null;
 }
 
+/** Whether Callboard opens a draft PR when a review converges, before the developer approves its text. */
+export function draftsAtConvergence(eff: readonly Effective[]): boolean {
+  return valueOf(eff, 'pr.draft-at-convergence') === 'on';
+}
+
 /** The names the developer marked private, or none. */
 export function privateNames(eff: readonly Effective[]): string[] {
   return (valueOf(eff, 'privacy.names') ?? '').split('\n').filter(Boolean);
@@ -495,9 +511,9 @@ export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean;
   if (footer) lines.push(`- End every PR body with:\n    ${footer}`);
   // A pair task's branch is pushed by Callboard (src/publish.ts); the policy covers any other push.
   if (repo.pair) {
-    lines.push(pushPolicy(eff) === 'allowed'
-      ? "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Any other push you may make without asking."
-      : "- Callboard pushes this task's branch once the developer approves its PR body: never push it yourself. Before any other push, ask the developer with callboard ask, and wait for the answer.");
+    const when = draftsAtConvergence(eff) ? "and opens a draft PR once its review converges, before the developer approves the PR's title and body" : 'once the developer approves its PR body';
+    lines.push(`- Callboard pushes this task's branch ${when}: never push it yourself. ` +
+      (pushPolicy(eff) === 'allowed' ? 'Any other push you may make without asking.' : 'Before any other push, ask the developer with callboard ask, and wait for the answer.'));
   } else if (repo.scheduled && repo.branch) {
     // A scheduled solo run: the developer's schedule is the permission on record for the routine's own branch and PR.
     // Whatever the push policy, a run pushes only its own branch, as its guardrails and its Scheduled run section say.
