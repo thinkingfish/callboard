@@ -28,7 +28,9 @@ each fixture by `schemaKey`, which ignores comments and spacing.
 - Main has had 55 schemas, and each had a fixture.
 - 29 fixtures matched none: they existed only partway through a branch.
 - `22-15f44e0` and `23-5412534` are one schema that differs in comments. The
-  commit 5412534 has the `src/db.ts` main had, so that file stays.
+  commit 5412534 has the `src/db.ts` main had, so the first trim (5601f96)
+  kept that file over the other. The second (a97d3ec) removed it with the
+  other 47 whose upgrade steps the seven files take.
 
 ## What was removed
 
@@ -159,6 +161,7 @@ Open until the PR is.
 
 ## Appendix: Skills Invoked
 
+- `superpowers:receiving-code-review`: the finding of review round 2.
 - `superpowers:test-driven-development`: the tests of the generator, the
   seven columns, and the upgrade steps.
 - `pr-guide` (beta): the PR body.
