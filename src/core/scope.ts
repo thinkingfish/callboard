@@ -21,9 +21,10 @@
 //
 // The quick check runs every unit and CLI file besides, but for those the
 // declaration says cannot notice the change: a quick class may name the only
-// tests that read its paths. No list of these goes stale silently: a run of
-// the tests fails when one of them reads what the declaration does not say it
-// reads (test/reads.ts).
+// tests that read its paths, and a set of tests kept apart (the test tools'
+// own) names all they cover, and runs only for a change that touches it. No
+// list of these goes stale silently: a run of the tests fails when one of
+// them reads what the declaration does not say it reads (test/reads.ts).
 
 /** The declaration's file, at the repository's top. */
 export const SCOPE_FILE = 'check-scope.json';
@@ -43,11 +44,20 @@ export interface PathClass {
   tests?: string[];
 }
 
+/** Tests set apart: unit and CLI files the quick check runs only when a change touches what they cover, or them. */
+export interface TestSet {
+  name: string;
+  tests: string[];
+  /** Globs of every file the tests read or load, themselves aside. A directory with a slash after it says only that they list it, whatever is in it. */
+  covers: string[];
+}
+
 /** What a repository declares about its quick check: the command, which takes end-to-end files as arguments, and its path classes. */
 export interface ScopeDecl {
   quick: string;
   /** Globs of the unit and CLI files, which the quick check runs whatever changed unless the rule leaves them out; without them it leaves none out. */
   unit?: string[];
+  apart?: TestSet[];
   classes: PathClass[];
 }
 
@@ -61,11 +71,17 @@ export function parseScopeDecl(text: string): ScopeDecl | { error: string } {
   } catch (e) {
     return { error: `${SCOPE_FILE} is not JSON: ${(e as Error).message}` };
   }
-  const o = j as { quick?: unknown; unit?: unknown; classes?: unknown };
+  const o = j as { quick?: unknown; unit?: unknown; apart?: unknown; classes?: unknown };
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((p) => typeof p === 'string');
   if (!o || typeof o !== 'object' || typeof o.quick !== 'string' || !o.quick.trim()) return { error: `${SCOPE_FILE} names no quick command ("quick")` };
   if (!Array.isArray(o.classes)) return { error: `${SCOPE_FILE} has no "classes" list` };
   if (o.unit !== undefined && !strings(o.unit)) return { error: `${SCOPE_FILE}: "unit" is a list of globs` };
+  const isSet = (v: unknown): v is TestSet => {
+    const a = v as Partial<TestSet> | null;
+    return !!a && typeof a.name === 'string' && strings(a.tests) && strings(a.covers);
+  };
+  if (o.apart !== undefined && !(Array.isArray(o.apart) && o.apart.every(isSet))) return { error: `${SCOPE_FILE}: "apart" is a list of sets of tests, each with a "name", its "tests", and the globs of what they read ("covers")` };
+  const apart = (o.apart as TestSet[] | undefined)?.map((a) => ({ name: a.name, tests: a.tests, covers: a.covers }));
   const classes: PathClass[] = [];
   for (const c of o.classes as unknown[]) {
     const k = c as Partial<PathClass>;
@@ -75,7 +91,7 @@ export function parseScopeDecl(text: string): ScopeDecl | { error: string } {
     if (k.tests !== undefined && (!strings(k.tests) || k.check !== 'quick')) return { error: `${SCOPE_FILE}: "tests" is a list of test files, on a class whose check is quick (${k.name})` };
     classes.push({ name: k.name, check: k.check as ClassCheck, paths: k.paths, ...(k.tests ? { tests: k.tests } : {}) });
   }
-  return { quick: o.quick.trim(), ...(o.unit ? { unit: o.unit } : {}), classes };
+  return { quick: o.quick.trim(), ...(o.unit ? { unit: o.unit } : {}), ...(apart ? { apart } : {}), classes };
 }
 
 /** A glob as a regular expression over a repository-relative path. */
@@ -110,7 +126,7 @@ export function isUnit(path: string, decl: ScopeDecl): boolean {
 }
 
 /** True when a pattern of the list takes the path in and no `!` pattern of it leaves the path out. */
-function matches(path: string, globs: string[]): boolean {
+export function matches(path: string, globs: string[]): boolean {
   const pos = globs.filter((p) => !p.startsWith('!'));
   const neg = globs.filter((p) => p.startsWith('!')).map((p) => p.slice(1));
   return pos.some((p) => globRe(p).test(path)) && !neg.some((p) => globRe(p).test(path));
@@ -272,17 +288,33 @@ export function scopeOf(changes: Change[], decl: ScopeDecl, map: MapState, unit:
 }
 
 /**
- * The unit and CLI files (of unit, those there are) a change need not run:
- * all but those that read what it touches, when every path it touches is of
- * a class that names the tests that read it. None when nothing changed, or a
- * path is in no class: nothing says what such a change can break.
+ * The unit and CLI files (of unit, those there are) a change need not run,
+ * and why. A set's tests, where the change touches nothing the set covers;
+ * and, where every path it touches is of a class that names the tests that
+ * read it, every other file. A test file the change touches always runs.
+ * None when nothing changed, or a path is in no class: nothing says what
+ * such a change can break.
  */
 function leftOut(changes: Change[], decl: ScopeDecl, unit: string[]): Left[] {
   const classes = changes.map((c) => classOf(c.path, decl));
-  if (!decl.unit || !changes.length || !classes.every((k) => k?.tests)) return [];
-  const run = new Set(classes.flatMap((k) => k!.tests!));
-  const files = unit.filter((f) => !run.has(f));
-  return files.length ? [{ why: `the change touches only ${[...new Set(classes.map((k) => k!.name))].join(' and ')}, which they do not read`, files }] : [];
+  if (!decl.unit || !changes.length || classes.includes(null)) return [];
+  const touched = new Set(changes.map((c) => c.path));
+  const run = new Set([...touched, ...classes.flatMap((k) => k!.tests ?? [])]);
+  const out: Left[] = [];
+  const setApart = new Set<string>();
+  for (const a of decl.apart ?? []) {
+    if (changes.some((c) => matches(c.path, a.covers))) {
+      for (const f of a.tests) run.add(f);
+      continue;
+    }
+    const files = unit.filter((f) => a.tests.includes(f) && !run.has(f) && !setApart.has(f));
+    for (const f of files) setApart.add(f);
+    if (files.length) out.push({ why: `${a.name}: the change touches nothing they cover`, files });
+  }
+  const rest = unit.filter((f) => !run.has(f) && !setApart.has(f));
+  if (rest.length && classes.every((k) => k!.tests)) out.push({ why: `the change touches only ${[...new Set(classes.map((k) => k!.name))].join(' and ')}, which they do not read`, files: rest });
+  // A test of two sets, one of which the change touches, runs.
+  return out.map((l) => ({ ...l, files: l.files.filter((f) => !run.has(f)) })).filter((l) => l.files.length);
 }
 
 function reasonFor(c: Change, decl: ScopeDecl, map: MapState): Reason {

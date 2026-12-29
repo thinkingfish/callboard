@@ -6,7 +6,7 @@
 // says so. Its name does not end in .test.ts, so the suite does not run it.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { classOf, SCOPE_FILE, type ScopeDecl } from '../src/core/scope.ts';
+import { classOf, matches, SCOPE_FILE, type ScopeDecl } from '../src/core/scope.ts';
 
 /**
  * What each test file read, by its path in the project: files by their
@@ -37,6 +37,8 @@ function classesRead(entry: string, decl: ScopeDecl): string[] {
 
 const shown = (entry: string) => (entry.startsWith('git ') ? `any file (${entry})` : entry);
 
+const some = (list: string[]) => `${list.slice(0, 5).map(shown).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`;
+
 /** What tests read that the declaration does not say they do, a line each. */
 export function undeclaredReads(reads: Map<string, Set<string>>, decl: ScopeDecl): string[] {
   const out: string[] = [];
@@ -49,7 +51,14 @@ export function undeclaredReads(reads: Map<string, Set<string>>, decl: ScopeDecl
       }
     }
     for (const [name, list] of found) {
-      out.push(`${test} reads ${list.slice(0, 3).map(shown).join(', ')}${list.length > 3 ? ` and ${list.length - 3} more` : ''}, of the class ${name} in ${SCOPE_FILE}, whose "tests" does not name it: a change to it alone would not run this test. Name the test there, or have it read a file of its own.`);
+      out.push(`${test} reads ${some(list)}, of the class ${name} in ${SCOPE_FILE}, whose "tests" does not name it: a change to it alone would not run this test. Name the test there, or have it read a file of its own.`);
+    }
+    for (const a of decl.apart ?? []) {
+      // A listing shows any file made there later, so the set covers it when it covers such a file, or names the listing
+      // itself (a path ending in a slash): its tests list the directory, and what is in it is nothing to them.
+      const covered = (e: string) => e === test || a.covers.includes(e) || (!e.startsWith('git ') && matches(e.endsWith('/') ? `${e === './' ? '' : e}any` : e, a.covers));
+      const beyond = a.tests.includes(test) ? [...entries].sort().filter((e) => !covered(e)) : [];
+      if (beyond.length) out.push(`${test} reads ${some(beyond)}, which "covers" of ${a.name} in ${SCOPE_FILE} does not take in: a change to it alone would not run this test. Add it there, or take the test out of the set.`);
     }
   }
   return out;

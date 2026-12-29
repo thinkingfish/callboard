@@ -620,9 +620,11 @@ delete env['CALLBOARD_CHECK_PARTIAL'];
 const leftFile = process.env['CALLBOARD_CHECK_LEFT'] ? resolve(process.env['CALLBOARD_CHECK_LEFT']) : null;
 delete env['CALLBOARD_CHECK_LEFT'];
 // What the tests read of the project, where its declaration says what some of them do not (test/reads.ts). A runner under
-// test whose project declares nothing leaves the outer run's record as it is, so what it loads counts for that test.
+// test whose project declares nothing leaves the outer run's record as it is.
 const decl = declaration();
-const readsDir = decl ? join(root, 'reads') : null;
+/** This runner runs under a test that is itself recorded, of the same project: what it and its files read counts for that test. */
+const recorded = !!env['CALLBOARD_TEST_READS_FILE'] && env['CALLBOARD_TEST_READS_ROOT'] === PROJECT;
+const readsDir = decl && !recorded ? join(root, 'reads') : null;
 const readsPreload = `--import=${pathToFileURL(join(import.meta.dirname, 'reads-preload.ts')).href}`;
 if (readsDir) {
   mkdirSync(readsDir);
@@ -800,7 +802,7 @@ function reportSpared(): boolean {
   }
 }
 
-/** The project's declaration, when it says which tests read some class of files; null otherwise. */
+/** The project's declaration, when it says what some tests read (a class's "tests", a set apart); null otherwise. */
 function declaration(): ScopeDecl | null {
   let text: string;
   try {
@@ -809,7 +811,7 @@ function declaration(): ScopeDecl | null {
     return null;
   }
   const d = parseScopeDecl(text);
-  return 'error' in d || !d.classes.some((c) => c.tests) ? null : d;
+  return 'error' in d || !(d.apart?.length || d.classes.some((c) => c.tests)) ? null : d;
 }
 
 /** The unit and CLI files the change's scope left out, by name, and why: most of them as all but those that ran. */

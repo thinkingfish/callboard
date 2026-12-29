@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ROOT, tempDir, WAIT_BUDGET_MS, waitFor } from './helpers.ts';
+import { ROOT, tempDir, WAIT_BUDGET_MS, waitUntil } from './base.ts';
 import { markTeardown, mergeCoverage, teardownName } from './coverage.ts';
 import { withStdio } from '../src/stdio.ts';
 import { bwrapStatus } from '../src/lanes.ts';
@@ -60,7 +60,7 @@ async function work(t: TestContext, dir: string, file: string | null, end: 'exit
   const exited = once(child, 'exit') as Promise<[number | null, string | null]>;
   if (end !== 'exit') {
     await ready(child);
-    if (end === 'idle') await waitFor('the process to write all it ran', () => markerOf(dir, child.pid!) === null);
+    if (end === 'idle') await waitUntil('the process to write all it ran', () => markerOf(dir, child.pid!) === null);
     child.kill('SIGTERM');
   }
   const [code, signal] = await exited;
@@ -200,7 +200,7 @@ test('the fixture exits by itself once the directory of the file it waits for is
     mkdirSync(join(tmp, name));
     return join(tmp, name, 'file');
   };
-  const exited = (p: ChildProcess) => waitFor('the fixture to exit', () => (p.exitCode !== null || p.signalCode !== null) && [p.exitCode, p.signalCode], { budget: 20_000 });
+  const exited = (p: ChildProcess) => waitUntil('the fixture to exit', () => (p.exitCode !== null || p.signalCode !== null) && [p.exitCode, p.signalCode], { budget: 20_000 });
   // Each waits at a gate in a directory of its own, removed as a test's temp directory is.
   const at = await Promise.all([['after', gone('a')], ['late', gone('b')], ['hold', gone('c'), join(tmp, 'go')]].map((args) => started(t, dir, 'test/e2e-a.test.ts', '/h/one', args)));
   // One past its gate, working until go, whose directory goes.
@@ -243,7 +243,7 @@ test('a process whose write fails writes no more until exit, then writes all it 
     const out = readLines(p);
     const exited = once(p, 'exit') as Promise<[number | null, string | null]>;
     // From a clean dump: its marker says idle, so the next callback has to mark while writes fail.
-    await waitFor('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
+    await waitUntil('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
     // The temp paths a write goes through, the dump's and the marker's, taken by directories: a write by path fails,
     // as in a directory that refuses new files, whatever the process's privileges (a chmod of the directory would not
     // stop one running as root). Only a marker kept open can still be set.
@@ -287,7 +287,7 @@ test('a write that fails keeps the marker as it was: work begun in the body stil
   const gate = join(dir, 'gate');
   const go = join(dir, 'go');
   const p = await started(t, dir, file, '/h/one', ['hold', gate, go]);
-  await waitFor('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
+  await waitUntil('the process to write all it ran', () => markerOf(dir, p.pid!) === null);
   const out = readLines(p);
   writeFileSync(gate, '');
   await out('working');

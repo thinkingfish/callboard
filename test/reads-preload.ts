@@ -118,6 +118,12 @@ if (DIR && ROOT && FILE) {
     wrap(fs.promises, n, how);
   }
 
+  const preload = `--import=${import.meta.url}`;
+  const traced = (env: NodeJS.ProcessEnv) => !!env['CALLBOARD_TEST_READS'] && !!env['NODE_OPTIONS']?.includes(preload);
+  const tracedEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
+    CALLBOARD_TEST_READS: DIR, CALLBOARD_TEST_READS_ROOT: ROOT, [FILE_VAR]: FILE, ...env, NODE_OPTIONS: env['NODE_OPTIONS']?.includes(preload) ? env['NODE_OPTIONS'] : `${env['NODE_OPTIONS'] ? `${env['NODE_OPTIONS']} ` : ''}${preload}`,
+  });
+
   /** Records what a started command is given: its arguments that are paths of the project, and the whole of it for git showing what files hold. */
   const command = (cmd: unknown, args: unknown[], opts: { cwd?: unknown } | undefined) => {
     if (typeof cmd !== 'string') return;
@@ -145,9 +151,11 @@ if (DIR && ROOT && FILE) {
     }
   };
   const started = (a: unknown[]) => recording(() => {
-    const args = Array.isArray(a[1]) ? a[1] : [];
-    const opts = a.slice(1).find((x) => x && typeof x === 'object' && !Array.isArray(x)) as { cwd?: unknown } | undefined;
-    command(a[0], args, opts);
+    const at = a.findIndex((x, i) => i > 0 && x && typeof x === 'object' && !Array.isArray(x));
+    const opts = (at < 0 ? undefined : a[at]) as { cwd?: unknown; env?: NodeJS.ProcessEnv } | undefined;
+    // A process given an environment of its own still records: a copy of its options, with these variables back.
+    if (opts?.env && !traced(opts.env)) a[at] = { ...opts, env: tracedEnv(opts.env) };
+    command(a[0], Array.isArray(a[1]) ? a[1] : [], opts);
   });
   for (const n of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) wrap(cp, n, started);
   syncBuiltinESMExports();

@@ -13,6 +13,7 @@ import {
 } from '../src/core/scope.ts';
 import { type CheckRecord, mergeCheckLine, needCommand, type NeedView, scopeRan, standingFor, submitCheckLine } from '../src/core/check.ts';
 import { reviewCheckLine, type TaskCtx } from '../src/core/prompts.ts';
+import { undeclaredReads } from './reads.ts';
 
 const decl = parseScopeDecl(readFileSync(join(ROOT, 'check-scope.json'), 'utf8')) as ScopeDecl;
 const noMap: MapState = { kind: 'none', why: 'no coverage map is recorded for the code at the merge base' };
@@ -235,7 +236,7 @@ const narrow = parseScopeDecl(JSON.stringify({
   quick: 'npm run check:quick --',
   unit: ['test/*.test.ts', '!test/e2e-*.test.ts'],
   classes: [
-    { name: 'docs', check: 'quick', paths: ['docs/**', '**/*.md'], tests: ['test/reads.test.ts'] },
+    { name: 'docs', check: 'quick', paths: ['docs/**', '**/*.md', '!src/**', '!test/**'], tests: ['test/reads.test.ts'] },
     { name: 'end-to-end test', check: 'self', paths: ['test/e2e-*.test.ts'] },
     { name: 'unit or CLI test', check: 'quick', paths: ['test/*.test.ts'] },
     { name: 'code', check: 'map', paths: ['src/**/*.ts', 'test/**/*.ts'] },
@@ -269,6 +270,43 @@ test('a run that left files out covers only a need that leaves them out too', ()
   assert.ok(!covers(need(['test/a.test.ts']), { kind: 'full' }));
 });
 
+const apart = parseScopeDecl(JSON.stringify({ ...narrow, apart: [{ name: 'tests of the runner', tests: ['test/runs.test.ts'], covers: ['test/run.ts', 'src/spawn.ts'] }] })) as ScopeDecl;
+
+test('tests of a set run only when the change touches what the set covers or the tests themselves; the others run as ever', () => {
+  const scope = (list: string) => scopeOf(pr(list), apart, noMap, UNIT);
+  const s = scope('M src/a.ts');
+  assert.deepEqual(s.left, [{ why: 'tests of the runner: the change touches nothing they cover', files: ['test/runs.test.ts'] }]);
+  assert.equal(s.need.kind, 'full', 'the map decides that, as before');
+  assert.deepEqual(scope('M test/x.test.ts').need, { kind: 'quick', e2e: [], left: ['test/runs.test.ts'] });
+  for (const list of ['M src/a.ts|M src/spawn.ts', 'M test/run.ts', 'M test/runs.test.ts', 'M package.json|M src/a.ts', '']) assert.deepEqual(scope(list).left, [], list);
+  // With docs only, its own reason, and the others theirs.
+  assert.deepEqual(scope('M docs/a.md').left, [
+    { why: 'tests of the runner: the change touches nothing they cover', files: ['test/runs.test.ts'] },
+    { why: 'the change touches only docs, which they do not read', files: ['test/cli-c.test.ts', 'test/x.test.ts'] },
+  ]);
+  assert.deepEqual(scope('M docs/a.md|M test/runs.test.ts').left, [], 'a test file is of a class that names no readers, so every file runs');
+});
+
+test('a set names its tests and what they cover, each in a list', () => {
+  const bad = (x: unknown) => (parseScopeDecl(JSON.stringify({ quick: 'x', unit: ['test/*'], apart: x, classes: [] })) as { error: string }).error;
+  assert.match(bad({}), /"apart"/);
+  assert.match(bad([{ name: 'a', tests: ['test/a.test.ts'] }]), /"covers"/);
+});
+
+test('what a test reads is held against the declaration: a set\'s test may read what the set covers and itself, any other a class\'s files only where the class names it', () => {
+  const said = (reads: Record<string, string[]>) => undeclaredReads(new Map(Object.entries(reads).map(([k, v]) => [k, new Set(v)])), apart).map((l) => l.replace(/:.*/s, ''));
+  assert.deepEqual(said({
+    'test/runs.test.ts': ['test/runs.test.ts', 'test/run.ts', 'src/spawn.ts'],
+    'test/reads.test.ts': ['docs/a.md', 'docs/', 'README.md', 'src/a.ts'],
+    'test/x.test.ts': ['src/a.ts', 'src/', 'package.json', 'test/run.ts'],
+  }), []);
+  assert.deepEqual(said({ 'test/runs.test.ts': ['src/a.ts', 'src/spawn.ts', 'src/', 'git show'] }), [
+    'test/runs.test.ts reads any file (git show), of the class docs in check-scope.json, whose "tests" does not name it',
+    'test/runs.test.ts reads any file (git show), src/, src/a.ts, which "covers" of tests of the runner in check-scope.json does not take in',
+  ]);
+  assert.deepEqual(said({ 'test/x.test.ts': ['./', 'docs/b.md'] }), ['test/x.test.ts reads ./, docs/b.md, of the class docs in check-scope.json, whose "tests" does not name it']);
+});
+
 test('a class may name the tests that read it only as a list of paths, on a quick class', () => {
   const bad = (c: object) => (parseScopeDecl(JSON.stringify({ quick: 'x', unit: ['test/*'], classes: [{ name: 'a', paths: ['a'], ...c }] })) as { error: string }).error;
   assert.match(bad({ check: 'quick', tests: 'test/a.test.ts' }), /"tests"/);
@@ -276,7 +314,7 @@ test('a class may name the tests that read it only as a list of paths, on a quic
 });
 
 test('every test file this repository\'s declaration names is there, and is a unit or CLI file', () => {
-  const named = decl.classes.flatMap((c) => c.tests ?? []);
+  const named = [...decl.classes.flatMap((c) => c.tests ?? []), ...(decl.apart ?? []).flatMap((a) => a.tests)];
   assert.ok(named.length > 0);
   for (const f of named) assert.ok(existsSync(join(ROOT, f)) && isUnit(f, decl), f);
 });

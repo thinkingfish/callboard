@@ -96,7 +96,7 @@ import { DEFAULT_E2E_RUNS, ORDER_FORMAT, requestsFor, type FirstRequest, type Ru
 import { nowMs } from '../src/clock.ts';
 import { dbPath } from '../src/paths.ts';
 import { procPaths, readCpu, readDisks, readMemory, type CpuTimes } from '../src/resources.ts';
-import { type OpenFile, type Waiter, before, flockHeld, queue, requestsIn, runsIn, ticketName, waitersIn } from '../src/testqueue.ts';
+import { type OpenFile, type Waiter, before, flockHeld, queue, requestsIn, runsIn, ticketName, waitersIn } from '../src/testqueuefiles.ts';
 
 const GiB = 1024 ** 3;
 /** The share of the cores that busy CPU, with a starting run projected, may reach. */
@@ -591,7 +591,7 @@ async function holdSlots(lockDir: string, ours: ReadonlySet<number>): Promise<Ho
   return got;
 }
 
-export type { Waiter } from '../src/testqueue.ts';
+export type { Waiter } from '../src/testqueuefiles.ts';
 
 /**
  * The Callboard session this run was started from: a session Callboard

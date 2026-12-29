@@ -157,6 +157,7 @@ test('a run fails when a test reads a file of a class that does not name it, whi
     'in the test\'s process': `import { readFileSync } from 'node:fs';\ntest('x', () => { readFileSync(${doc}); });`,
     'through a promise': `import { readFile } from 'node:fs/promises';\ntest('x', async () => { await readFile(${doc}); });`,
     'in a node process it starts': `import { execFileSync } from 'node:child_process';\ntest('x', () => { execFileSync(process.execPath, ['-e', 'require("fs").readFileSync(process.env.DOC)'], { env: { ...process.env, DOC: ${doc} } }); });`,
+    'in a node process given an environment of its own': `import { spawnSync } from 'node:child_process';\ntest('x', () => { spawnSync(process.execPath, ['-e', 'require("fs").readFileSync(process.env.DOC)'], { env: { PATH: process.env.PATH, NODE_OPTIONS: '--no-warnings', DOC: ${doc} } }); });`,
     'as another program\'s argument': `import { execFileSync } from 'node:child_process';\ntest('x', () => { execFileSync('cat', [${doc}]); });`,
     'in a listing of its directory': `import { readdirSync } from 'node:fs';\ntest('x', () => { readdirSync(${JSON.stringify(join(proj, 'docs'))}); });`,
     'from git': `import { execFileSync } from 'node:child_process';\ntest('x', () => { execFileSync('git', ['show', 'HEAD:docs/notes.md'], { cwd: ${JSON.stringify(proj)} }); });`,

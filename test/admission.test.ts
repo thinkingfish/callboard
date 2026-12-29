@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { spawnSync } from '../src/spawn.ts';
 import { chmodSync, existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tempDir } from './helpers.ts';
+import { tempDir } from './base.ts';
 import { added, admittedLine, before, capFor, DEFAULT, e2eLimit, gone, high, holdRoot, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, sweepOrphans, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
 
 const GiB = 1024 ** 3;

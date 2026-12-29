@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FakeMachine } from './admission.ts';
-import { meminfo, pressureFile, ROOT, tempDir } from './helpers.ts';
+import { meminfo, pressureFile, ROOT, tempDir } from './base.ts';
 
 /** Whether a process runs: it exists and is not a zombie, which has ended and waits for init to reap it. */
 export const alive = (pid: number) => {
