@@ -176,7 +176,7 @@ export async function quick(t: TestContext, dir: string, files: string[], env: N
   const probe = join(dir, `probe-quick-${readdirSync(dir).length}`);
   mkdirSync(probe);
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), ...(mode === 'full' ? [] : [mode]), ...files], {
-    env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick'), RUNNER_PROBE: probe, CALLBOARD_TEST_CPU_GATE: 'off', ...env },
+    env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_CHECK_MS: '200', CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick'), RUNNER_PROBE: probe, CALLBOARD_TEST_CPU_GATE: 'off', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';

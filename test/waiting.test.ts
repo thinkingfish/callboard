@@ -23,8 +23,10 @@ import { LOCK_READINGS, flockHeld, heldInProcLocks, lockKey, parseTicket, procLo
 import { DEFAULT, firstRequests, inProgress, waiters } from './admission.ts';
 import { ORDER_FORMAT } from '../src/core/testqueue.ts';
 import { frozenClock, tempDir, waitFor, type Cleanup } from './helpers.ts';
+import { runInProcess } from './inprocess.ts';
 
-const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
+/** Runs a Callboard command as a session's hook or the developer's shell does, in this process (test/inprocess.ts), which spares starting Node. */
+const callboard = (args: string[], stdin?: string) => runInProcess(args, { cwd: process.cwd(), env: { ...process.env }, ...(stdin === undefined ? {} : { stdin }) });
 const HARNESS = 1000;
 const COMMAND = 1001;
 
@@ -95,7 +97,7 @@ function world(tc: Cleanup): World {
   process.env['CALLBOARD_PROC'] = proc;
   tc.after(() => { delete process.env['CALLBOARD_PROC']; });
   // The author's turn ends right after its briefing, through the real hook command: it is idle on its turn.
-  const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'thread-1', 'input-messages': ['[callboard launch L1]\nYou are the author on Callboard task demo.1 ...'] })], { env: process.env });
+  const r = callboard(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'thread-1', 'input-messages': ['[callboard launch L1]\nYou are the author on Callboard task demo.1 ...'] })]);
   assert.equal(r.status, 0);
   const c = { db, adapter, out: () => {} };
   tick(c);

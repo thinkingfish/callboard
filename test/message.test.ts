@@ -5,7 +5,6 @@
 // on the message's own marker, never on the target's unrelated work.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from '../src/spawn.ts';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
@@ -18,8 +17,10 @@ import { writeSpool } from '../src/spool.ts';
 import { attention } from '../src/view.ts';
 import { deliverMessage } from '../src/message.ts';
 import { frozenClock, tempDir, type Cleanup } from './helpers.ts';
+import { runInProcess } from './inprocess.ts';
 
-const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
+/** Runs a Callboard command as a session's hook or the developer's shell does, in this process (test/inprocess.ts), which spares starting Node. */
+const callboard = (args: string[], stdin?: string) => runInProcess(args, { cwd: process.cwd(), env: { ...process.env }, ...(stdin === undefined ? {} : { stdin }) });
 
 interface World { c: Ctx; db: DB; sent: { ref: string; text: string }[] }
 
@@ -71,7 +72,7 @@ function world(tc: Cleanup): World {
 /** Codex's notify for a turn of launch n that ended, a second after what came before it. */
 function turnEnds(n: number, inputMessages: string[]): void {
   sleepSync(1000);
-  const r = spawnSync(BIN, ['hook', 'codex', '--launch', String(n), JSON.stringify({ type: 'agent-turn-complete', 'thread-id': `thread-${n}`, 'input-messages': inputMessages })], { env: process.env });
+  const r = callboard(['hook', 'codex', '--launch', String(n), JSON.stringify({ type: 'agent-turn-complete', 'thread-id': `thread-${n}`, 'input-messages': inputMessages })]);
   assert.equal(r.status, 0);
 }
 
