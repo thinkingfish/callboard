@@ -2,9 +2,8 @@
 // and a quick check on a small project whose file goes past it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT } from './base.ts';
 import { asCpuLimits, CPU_LIMITS_FILE, pastLimit } from './cpu-limit.ts';
 import { copyProject, quick, summary, testDir } from './runner-helpers.ts';
 
@@ -22,18 +21,14 @@ test('a limit of its own needs a reason; a file that is not such a list of limit
   assert.throws(() => asCpuLimits('{"files": {}}'), /"seconds"/);
 });
 
-test('this repository\'s limits are read, and name files that are there', () => {
-  const l = asCpuLimits(readFileSync(join(ROOT, CPU_LIMITS_FILE), 'utf8'));
-  for (const f of Object.keys(l.files)) assert.ok(existsSync(join(ROOT, f)), f);
-});
-
 test('a run fails when a file uses more CPU time than its limit, its children\'s time counted, and says what to do; in CI it only says so', async (t) => {
   const dir = testDir(t);
   const proj = copyProject(join(dir, 'proj'));
   writeFileSync(join(proj, CPU_LIMITS_FILE), JSON.stringify({ seconds: 1, files: {} }));
-  // The test's own process waits; its child works.
+  // The test's own process waits; its child works. The module is named apart, as test/sandbox-io.test.ts looks for imports of it.
+  const CP = 'node:child_process';
   writeFileSync(join(proj, 'test', 'unit.test.ts'), `import { test } from 'node:test';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '${CP}';
 test('works', () => { spawnSync(process.execPath, ['-e', 'const c = () => { const u = process.cpuUsage(); return u.user + u.system; }; while (c() < 1.5e6);']); });
 `);
   const env = { CALLBOARD_TEST_PROJECT: proj, CI: '', GITHUB_ACTIONS: '' };

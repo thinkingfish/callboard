@@ -13,6 +13,7 @@ import {
 } from '../src/core/scope.ts';
 import { type CheckRecord, mergeCheckLine, needCommand, type NeedView, scopeRan, standingFor, submitCheckLine } from '../src/core/check.ts';
 import { reviewCheckLine, type TaskCtx } from '../src/core/prompts.ts';
+import { asCpuLimits, CPU_LIMITS_FILE } from './cpu-limit.ts';
 import { undeclaredReads } from './reads.ts';
 
 const decl = parseScopeDecl(readFileSync(join(ROOT, 'check-scope.json'), 'utf8')) as ScopeDecl;
@@ -317,4 +318,9 @@ test('every test file this repository\'s declaration names is there, and is a un
   const named = [...decl.classes.flatMap((c) => c.tests ?? []), ...(decl.apart ?? []).flatMap((a) => a.tests)];
   assert.ok(named.length > 0);
   for (const f of named) assert.ok(existsSync(join(ROOT, f)) && isUnit(f, decl), f);
+});
+
+test("this repository's limits on a file's CPU time are read, and name files that are there", () => {
+  const l = asCpuLimits(readFileSync(join(ROOT, CPU_LIMITS_FILE), 'utf8'));
+  for (const f of Object.keys(l.files)) assert.ok(existsSync(join(ROOT, f)), f);
 });
