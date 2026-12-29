@@ -1,14 +1,14 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-28
 updated: 2026-12-28
-prs: []
+prs: [187]
 ---
 
 # Tests that do not fail or stall for reasons outside the change
 
 Callboard task `callboard.211`, for reports I363, I273, and I358.
-Single-PR lifecycle: branch `reliable-tests`.
+Single-PR lifecycle: the branch `reliable-tests` merges it.
 
 ## Goal
 
@@ -120,6 +120,29 @@ own probes and one thread of a program that is not a test (likely mise).
   ends is followed. Before, the first three failed with
   "the quick check ended within a minute".
 
+## Outcome
+
+[PR #187](https://github.com/thinkingfish/callboard/pull/187) carries the change
+on `reliable-tests`, and the three criteria hold:
+
+- git to github.com is refused at once, in a test's own process and in
+  Callboard's.
+- The whole suite passes with `CALLBOARD_TEST_MIDNIGHT=1`. That sweep ran at
+  `f492259`. After the later commits, which changed the runner and its tests,
+  only four files ran with the option again, at `ead21ae`: `midnight`,
+  `runner-left-output`, `runner-budget`, and `offline`. They passed.
+- The runner ends what a finished test file left holding its output, names it,
+  and leaves other processes alone.
+
+`callboard check` ran the full check on `9959b4c` with a clean tree, and it
+passed in 8m 44s: 1405 unit and CLI tests and 175 end-to-end tests. The review
+converged on that commit in round 5. Round 1 found the handed-on output and the
+midnight test's own flake; round 3 found that the test of the handed-on output
+could see the new process before its `exec` and fail, which `9959b4c` fixes.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: each part's tests failed first.
+- `superpowers:receiving-code-review`: the findings of review rounds 1 and 3.
+- `pr-guide`: the PR body.
+- `engineering-journal`: this entry's close.
