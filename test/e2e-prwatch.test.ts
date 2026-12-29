@@ -8,6 +8,7 @@
 // gh, need no session: they are in test/cli-prwatch.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { agentDid, basicInitiative, fakeGh, rows, seededConverged, setup, type Env, type Seeded } from './helpers.ts';
 
 const FOLLOW_UPS = "('journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged')";
@@ -191,6 +192,9 @@ test('a merged task that waits on the acknowledgment never waits for its idle se
   e.tmux('set-option', '-t', `${author.adapter_ref}:`, '@callboard_settle_ms', '100');
   e.cb('ack', task);
   await e.tickUntil('the task closed', () => rows(e, 'SELECT 1 FROM tasks WHERE id = ? AND closed_at IS NOT NULL', task).length === 1);
+  // The test made the author's worktree before its launch, so close keeps it: removing a pushed one is in cli-close-merged.test.ts.
+  assert.match(e.cb('log', task), /worktree-kept[^\n]*it existed before Callboard launched the session/);
+  assert.ok(existsSync(author.worktree));
 });
 
 test('a PR that conflicts with main is fixed by merging main in, and Callboard pushes the merge without force (I106)', async (t) => {

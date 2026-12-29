@@ -1,7 +1,8 @@
 // Closing and reopening in the simulator (invariant 5, test/sim/closing.ts):
-// named scenarios, each of a bug that was fixed or found here, and a few
-// seeds. Every invariant is checked after each event; a scenario drives the
-// run itself (test/sim/drive.ts) and also asserts what the developer sees.
+// named scenarios, each of a bug that was fixed or found here. Every invariant
+// is checked after each event; a scenario drives the run itself
+// (test/sim/drive.ts) and also asserts what the developer sees. Seeds are in
+// test/sim-close-seeds.test.ts;
 // npm run sim -- --closing --seeds N explores more.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +11,8 @@ import { join } from 'node:path';
 import { all, one } from '../src/store.ts';
 import type { ClosingConfig } from './sim/closing.ts';
 import { Drive } from './sim/drive.ts';
+import { typedHold } from './sim/invariants.ts';
+import { knownIssue } from './sim/known.ts';
 import type { Role } from './sim/harness.ts';
 import type { Ev } from './sim/scheduler.ts';
 
@@ -279,6 +282,46 @@ test('a session typed into after a close typed /exit into it is held once the ta
   d.tick();
   d.dev({ act: 'reopen' });
   d.dev({ act: 'close' });
+});
+
+/** The known issue it would be if Callboard typed /exit into the author now, over the developer's typing; undefined for a new failure. */
+function lostHold(d: Drive): string | undefined {
+  const a = d.w.actorOf('author')!;
+  const vs = typedHold(d.w, { seq: d.w.seq(), ref: a.ref, launchId: a.launchId, participant: a.caller.participant, text: '/exit', handoff: null, knownSeq: d.w.known(), inputBefore: '', accepted: true, problems: [] });
+  assert.equal(vs.length, 1, 'the hold is broken, known or not');
+  return knownIssue(vs[0]!.inv, vs[0]!.text)?.id;
+}
+
+test('only typing after a taken /exit, with a reopen since, is known issue I401: any other lost hold is a new failure', (t) => {
+  const never = closedMidPark(t);
+  never.finishTurn('author');
+  never.dev({ act: 'type', who: 'author' });
+  never.finishTurn('author');
+  never.tick();
+  assert.equal(lostHold(never), undefined, 'the close typed no /exit, and nobody reopened the task');
+  never.dev({ act: 'reopen' });
+  assert.equal(lostHold(never), undefined, 'reopened, but the typing came before any /exit');
+});
+
+test('typing after a taken /exit is known issue I401 only once the task is reopened', (t) => {
+  const d = converged(t);
+  d.w.actorOf('author')!.ignoreExit = true;
+  d.dev({ act: 'close' });
+  d.dev({ act: 'type', who: 'author' });
+  d.finishTurn('author');
+  d.tick();
+  assert.equal(lostHold(d), undefined, 'not reopened');
+  d.dev({ act: 'reopen' });
+  assert.equal(lostHold(d), 'I401');
+});
+
+test('closing a reopened task that was not started again leaves how its sessions ended as recorded', { todo: 'I400: they are recorded as ended again' }, (t) => {
+  const d = converged(t);
+  d.dev({ act: 'close' });
+  d.dev({ act: 'reopen' });
+  d.dev({ act: 'close' });
+  d.tick();
+  d.end();
 });
 
 test('a branch merged by hand into a main origin does not have brings no private name to a public origin', { todo: 'I399: the scan leaves out what the local main holds' }, (t) => {

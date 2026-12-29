@@ -356,7 +356,7 @@ function stoppedItem(w: World): Violation[] {
 }
 
 /** Invariant 1, for one delivery. */
-function typedHold(w: World, d: Delivery): Violation[] {
+export function typedHold(w: World, d: Delivery): Violation[] {
   const out: Violation[] = [];
   if (d.inputBefore.trim()) {
     out.push({ inv: 'typed-hold', text: `Callboard pasted into ${d.ref} while its input box held unsent text ("${d.inputBefore.slice(0, 40)}")` });
@@ -367,7 +367,7 @@ function typedHold(w: World, d: Delivery): Violation[] {
     if (t.ref !== d.ref || t.seq > d.seq || t.spooledSeq === null || t.spooledSeq >= d.knownSeq) continue;
     const released = w.releases.some((r) => r.participant === t.participant && r.seq > t.seq && r.seq < d.seq);
     if (!released) {
-      out.push({ inv: 'typed-hold', text: `${d.handoff !== null ? `H${d.handoff}` : JSON.stringify(d.text.slice(0, 20))} was typed into ${d.ref} at event seq ${d.seq}, but the developer typed into it at seq ${t.seq} (its hook reached the spool at seq ${t.spooledSeq}) and has not released it since${t.whileClosed ? '; the task was closed then, and reopened since' : ''}` });
+      out.push({ inv: 'typed-hold', text: `${d.handoff !== null ? `H${d.handoff}` : JSON.stringify(d.text.slice(0, 20))} was typed into ${d.ref} at event seq ${d.seq}, but the developer typed into it at seq ${t.seq} (its hook reached the spool at seq ${t.spooledSeq}) and has not released it since${w.closing?.forgets(t, d) ? '; a close had typed /exit into it before that, and the task was reopened since' : ''}` });
     }
   }
   return out;
