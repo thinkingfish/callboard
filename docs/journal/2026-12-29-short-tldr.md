@@ -1,9 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
-beta_skills: []
+prs: [195]
+beta_skills: [pr-guide]
 ---
 
 # Keep a briefing's TL;DR to two sentences, and make a docs briefing a plain summary
@@ -71,4 +71,32 @@ What it leaves out is in the sections below it already.
 
 ## Outcome
 
-Open: in review.
+Shipped by the branch `short-tldr`, PR #195: the limits in
+`src/core/advisor.ts` (`openingProblems`) and `src/core/prose.ts`, the two
+docs sections (`DOCS_SECTIONS`), and the digest's use of Summary.
+
+- `npm run check` passed at `77d962e`: 1464 unit and CLI tests and 175
+  end-to-end tests.
+- The review converged at round 5 on that commit. Round 1 found that a second
+  `## TL;DR` went unchecked, and that the path check missed `#L12`; round 3,
+  that it still missed a line on a name with no extension.
+- The tests of the limits and of the docs sections failed before the code.
+  Two tests came after it and were not seen failing: `advisor ask` by kind,
+  and a stored six-section docs briefing still showing.
+- Not measured: no live advisor has written a briefing under the new prompt,
+  so how often one is refused is unknown.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to name the gaps that affect a change's claims
+  put "no live advisor has written a briefing under the new prompt yet" beside
+  the test counts. The developer approved the body as written.
+
+## Appendix: Skills Invoked
+
+- `test-driven-development`: the limits, the docs sections, and the review fixes.
+- `receiving-code-review` and `review-exchange`: the review rounds.
+- `pr-guide` (beta): the description of PR #195.
+- `engineering-journal`: closing this entry.
