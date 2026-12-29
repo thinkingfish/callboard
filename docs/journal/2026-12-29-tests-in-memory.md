@@ -1,0 +1,115 @@
+---
+status: open
+opened: 2026-12-29
+updated: 2026-12-29
+prs: []
+---
+
+# Keep the tests' files in memory
+
+Callboard task `callboard.232`, branch `tests-in-memory`. Single-PR
+lifecycle.
+
+## Goal
+
+The developer asked for all test runs to move to `/dev/shm`, to protect the
+disks. `/tmp` is on the system disk on purpose, so nothing else moves. Speed
+is not the reason, and is not claimed here.
+
+## What was measured
+
+Each run was started by a wrapper that adopts and waits for every process the
+run leaves, so the kernel's count of bytes written covers them all, and that
+counts each `fsync` and `fdatasync` by the kind of file system it is on.
+Bytes are those handed to a disk's file system; "dropped" are those deleted
+or cut before they were written out.
+
+| Run | Bytes | Of those dropped | Flushes on a disk | Flushes in memory | Most kept at once |
+| --- | --- | --- | --- | --- | --- |
+| Full, before (6aeb96d) | 4,356 MB | 830 MB | 170,010 | 4 | 73 MB |
+| Quick, after | 4.1 MB | 4.0 MB | 0 | 121,181 | 11 MB |
+
+The quick check has no end-to-end files, so the two rows do not compare one
+to one. The full run after the change is added when this entry closes.
+
+Of the 73 MB, 69 MB was V8's coverage output, which only a full
+`callboard check` records.
+
+What still goes to the disk is small files made and removed at once: the
+claims of session tags in `/tmp/callboard-test-tags-<uid>`, which runs of
+every branch must share, tmux's sockets, the temporary standard input files
+of `src/spawn.ts`, and git's index lock in the checkout. The coverage map of
+a full `callboard check` passes through a directory in `/tmp` as before.
+
+## What changed
+
+`test/place.ts` decides where a run's root goes, for `test/run.ts` and for a
+process it did not start (a test file run on its own, `npm run sim`). Those
+two now make a `cb-run-*` root of their own, with its lock, where they used
+to put loose directories in `/tmp` that no later run could tell were dead.
+
+**Fallback.** The files go to the system temp directory, with one line that
+says why, when `/dev/shm`:
+
+- does not exist, or is not a tmpfs;
+- cannot hold a script and run it, tried with one, which finds a read-only
+  mount and a `noexec` one alike;
+- has less free than the limit below.
+
+They also go there when less memory is available than the limit above
+`resources.min-available`, below which Callboard starts no session.
+
+**Limit.** 512 MiB a run (`MEMORY_LIMIT`; `CALLBOARD_TEST_MEMORY_LIMIT` sets
+another), seven times the most a full run kept. Measuring a run's root walks
+all of it, so the runner reads what the whole file system holds twice a
+second, which is one call, and walks only when that has grown enough for the
+run to have passed its limit. A run over it stops as at Ctrl-C, exits 1, and
+names the largest directory and the test files it was running.
+
+**Leftovers.** A run removes the ended runs' roots in both places, by the
+lock that already told them apart. `callboard resources`, the sweep, and
+`callboard cleanup tests` look in `/dev/shm` too, at `cb-e2e-*`, `cb-test-*`,
+and `cb-run-*` directories only.
+
+**Admission.** A run's log line says where its files were (`files=`). Memory
+and disk are projected only from runs that kept theirs in the same place, so
+the first runs after this merges start from the defaults.
+
+## Decisions
+
+- **Tests never see the real `/dev/shm`.** Callboard under test runs
+  `cleanup tests`, which would find other runs' directories there. The runner
+  points `CALLBOARD_SHM` at a directory that does not exist, and a test about
+  it names one of its own.
+- **`TMPDIR` stays unset for the run.** Tests that need one set it, and only
+  the small files above follow it.
+- **The limit is looked at, not enforced.** A tmpfs quota needs root. A test
+  that writes several GB in half a second passes the limit before it is
+  seen; the mount's own size, half the memory, bounds it.
+- **A process that never returns to its event loop is not measured.** This
+  can hold for a test file run on its own, or `npm run sim --seed`, whose
+  watch runs in the process itself. `test/run.ts` watches from outside.
+- **No durability setting in `src/` changed.** SQLite flushes as before; a
+  tmpfs has nothing to do for it.
+
+## Validation
+
+Written first, and failing on the behavior before the change:
+
+- `test/place.test.ts`: where the files go, each reason to fall back, the
+  limit, and a file run on its own.
+- `test/runner-place.test.ts`: a whole run in memory, one with little memory
+  available, and one over its limit.
+- `test/admission.test.ts`: what a run is projected to add.
+- `test/cli-test-files.test.ts`: `callboard resources` and `cleanup tests`.
+
+CI follows the same rule: a GitHub runner has a `/dev/shm`. A run there that
+fell back would say so in its log.
+
+## Skill Feedback
+
+None yet.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development`: the tests above.

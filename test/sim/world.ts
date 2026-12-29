@@ -5,7 +5,6 @@
 // this process: the engine's tick, and the CLI's commands through main().
 import { execFileSync } from '../../src/spawn.ts';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { type ClockSource, useClockSource } from '../../src/clock.ts';
 import { type DB, openDb } from '../../src/db.ts';
@@ -14,6 +13,7 @@ import { runInProcess } from '../inprocess.ts';
 import type { Ctx } from '../../src/engine.ts';
 import type { TmuxAdapter } from '../../src/adapters/tmux.ts';
 import { meminfo, pressureFile } from '../helpers.ts';
+import { ownRoot } from '../place.ts';
 
 export const ROOT = resolve(import.meta.dirname, '..', '..');
 
@@ -85,9 +85,9 @@ export function runCli(argv: string[], o: { cwd: string; caller?: Caller | null;
   return { code: r.status, out: r.out };
 }
 
-/** Where a run's files go: CALLBOARD_TEST_TMP under npm test, else the system temp directory. */
+/** Where a run's files go: npm test's root, or one of this process's own, which its workers share (test/place.ts). */
 export function simTempRoot(): string {
-  return process.env['CALLBOARD_TEST_TMP'] || tmpdir();
+  return ownRoot();
 }
 
 export interface Paths {

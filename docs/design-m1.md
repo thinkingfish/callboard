@@ -4241,7 +4241,10 @@ a pass sweeps for what Callboard does not track and lists it as
   directory (and `CALLBOARD_TEST_TMP`), looking inside `claude-<uid>` at
   each session's directory; never the directory of a running Callboard
   session. `callboard cleanup temp <path>`.
-- test temp directories (`cb-e2e-*`, `cb-test-*`, `cb-run-*`), in total.
+- test temp directories (`cb-e2e-*`, `cb-test-*`, `cb-run-*`), in total,
+  in those two and in `/dev/shm`, where test runs keep their files by
+  default and where Callboard looks at nothing else. The report says how
+  much of it is in memory.
   `callboard cleanup tests` removes those untouched for an hour, so a run
   in progress keeps its own, and kills their homes' tmux sessions.
 - a converged or finished task whose sessions have all been idle for
@@ -4451,7 +4454,8 @@ unit files. It runs unit and CLI files together, `CALLBOARD_TEST_UNIT_CONCURRENC
 (default 4; at Node's default of 15 the load reached 50 on 16 cores and
 seven timing-dependent tests failed). It
 puts the run's files in a new `cb-run-*` directory under
-`CALLBOARD_TEST_TMP` (or the system temp directory), runs the suite, then
+`CALLBOARD_TEST_TMP` (or `/dev/shm`, or the system temp directory where that
+cannot hold it: `test/place.ts`), runs the suite, then
 `test/leftovers.check.ts`, which fails if any `cb-e2e-*` or `cb-test-*`
 directory, or any tmux session or server of a home the run made, is
 left, and finally removes the run's directory.
