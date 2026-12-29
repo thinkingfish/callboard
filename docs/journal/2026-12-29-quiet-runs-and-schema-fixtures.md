@@ -61,7 +61,8 @@ the same file still do.
 - **Comments and spacing do not count.** Main's history, the commits of
   merged branches included as before, has 90 texts but 82 schemas.
   The 29 older files stay as they are (`test/ideas.test.ts` names one), so
-  there are 84.
+  there were 84, and 85 with the schema of #188, which merged during this
+  task: the new test failed on the merge until its fixture was added.
 - **The generator only adds.** It never renames or removes a file.
 - **Both places show open files.** `callboard tests` answers at any time, but
   is refused in a lane, where only the run's output can be read. There a file
