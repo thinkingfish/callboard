@@ -1069,8 +1069,8 @@ CREATE TABLE IF NOT EXISTS writer_inputs (
   from_rev    TEXT,                  -- drift: its default branch was checked at this commit
   to_rev      TEXT,                  -- drift: and has moved to this one
   text        TEXT NOT NULL,         -- request: the developer's words; drift: what changed, and the docs that cite it; idea: its title
-  status      TEXT NOT NULL,         -- waiting | working | tasked | closed | failed
-  reason      TEXT,                  -- closed: why nothing needs to change; failed: why; waiting or working: what it waits on
+  status      TEXT NOT NULL,         -- waiting | working | tasked | closed | failed | dismissed
+  reason      TEXT,                  -- closed: why nothing needs to change; failed or dismissed: why it failed; waiting or working: what it waits on
   task_id     TEXT,                  -- tasked: the docs task it started
   launch_id   INTEGER,               -- the writer's session that took it
   created_at  TEXT NOT NULL,
@@ -1078,7 +1078,9 @@ CREATE TABLE IF NOT EXISTS writer_inputs (
   decided_at  TEXT,
   done_at     TEXT,                  -- its session's turn ended after the decision: its memory updates are in
   reopens     INTEGER NOT NULL DEFAULT 0, -- closed by Callboard because its idea stopped qualifying (label off, a blocker): the idea enters again once it qualifies
-  cancelled   INTEGER NOT NULL DEFAULT 0  -- closed by Callboard, not decided by the writer: its session's turn end, whenever it was, completes it
+  cancelled   INTEGER NOT NULL DEFAULT 0, -- closed by Callboard, not decided by the writer: its session's turn end, whenever it was, completes it
+  start_failures INTEGER NOT NULL DEFAULT 0, -- its sessions that failed to start, since it was queued or the developer last retried it
+  retry_at    TEXT                   -- waiting after a failed start: Callboard starts it again from then on
 );
 
 -- Each session of the writer and the input it was given: a signal or a note
@@ -1511,6 +1513,8 @@ export function setUp(db: DB): void {
   addColumn(db, 'advisor_checks', 'pr_ready', 'INTEGER');
   // A delegate's status may hold its items until a time (note --until).
   addColumn(db, 'delegate_notes', 'good_until', 'TEXT');
+  addColumn(db, 'writer_inputs', 'start_failures', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'writer_inputs', 'retry_at', 'TEXT');
   // Briefings read before reads were counted were read once.
   if (!(db.prepare('PRAGMA table_info(briefings)').all() as { name: string }[]).some((c) => c.name === 'reads')) {
     addColumn(db, 'briefings', 'reads', 'INTEGER NOT NULL DEFAULT 0');

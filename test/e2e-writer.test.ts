@@ -5,8 +5,8 @@
 // session, the developer's steps are refused, delegation or not.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { agentDid, basicInitiative, openGate, rows, setup, type Env } from './helpers.ts';
-import { writeFileSync } from 'node:fs';
+import { advance, agentDid, basicInitiative, openGate, rows, setup, type Env } from './helpers.ts';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const READER = 'a new user who wants to install it';
@@ -141,4 +141,24 @@ test("from the writer's session, the developer's steps are refused, with a deleg
   assert.notEqual(dev.status, 0);
   assert.match(dev.out, /only a workspace's writer runs this/);
   assert.equal(input(e, 1)!.status, 'working');
+});
+
+test('a session that exits at startup, as Codex does when the network is down, is started again by itself after a pause, and leaves no empty session', async (t) => {
+  const e = setup(t);
+  const prof = writerWorld(e, [{ match: "the developer's request, in their words", do: [{ cb: ['writer', 'close', '{input}', '--because', 'The guide covers it.'] }] }]);
+  const fail = join(prof, 'writer.fail');
+  writeFileSync(fail, 'Error: account/read failed: workspace routing discovery timed out');
+  e.cb('pref', 'set', '--workspace', 'acme', 'writer', 'on');
+  e.cb('writer', 'ask', '--workspace', 'acme', 'Document the config.');
+  await e.tickUntil('the first start failed', () => writerLaunches(e)[0]?.status === 'failed' && input(e, 1)!.status !== 'working');
+  assert.equal(input(e, 1)!.status, 'waiting');
+  assert.match(input(e, 1)!.reason!, /^its session L\d+ failed to start: .*account\/read failed: workspace routing discovery timed out.*; Callboard tries again at /);
+  assert.equal(writerSessions(e).length, 0, 'the failed session is cleared');
+  assert.doesNotMatch(e.cb('attention'), /writer-failed/);
+
+  // The network is back: the next start, once the pause is over, decides the input.
+  rmSync(fail);
+  advance(e, 5 * 60_000);
+  await e.tickUntil('W1 closed', () => input(e, 1)!.status === 'closed');
+  assert.equal(writerLaunches(e).length, 2);
 });

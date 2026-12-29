@@ -83,7 +83,7 @@ import {
   evidenceText, forDocsOf, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
 import {
-  WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
+  WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, dismissInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
 } from './writer.ts';
 import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
 import {
@@ -390,7 +390,10 @@ reason. It never edits docs itself. Each docs task's PR body, its verdicts, docs
                                         what it remembers of the docs (structure, voice, readers, your decisions), and
                                         (--log) each change with what prompted it. You never edit it: tell the writer
   writer restart [--workspace W]        end its session; the input it was on starts again in a fresh one
-  writer retry W<n>                     a failed input waits again
+  writer retry W<n>                     a failed input waits again; one paused after a failed start starts on the next pass.
+                                        Callboard tries a session that failed to start again by itself, after 5 minutes,
+                                        30 minutes, and 2 hours, and only then lists it in attention ([writer-failed])
+  writer dismiss W<n>                   leave a failed input for good: attention stops listing it (never delegated)
   Settings: callboard pref set [--workspace W] writer on|off (default off); writer.harness codex|claude|fake (default
             codex), writer.model M. It runs under the workspace's profile for that harness, counted apart from
             resources.max-sessions; a launch still waits for memory.
@@ -3712,7 +3715,13 @@ function dispatch(argv: string[], given: CliIo): void {
         say(attempt(() => retryInput(db, ref)));
         return;
       }
-      die('usage: writer status|memory|restart [--workspace W] (memory: [--log]) | writer ask [--workspace W] "<request>" | --file F|- | writer track|untrack <repo> [--workspace W] | writer retry W<n>; the writer runs writer task, close, remember, and forget');
+      if (sub === 'dismiss') {
+        const [ref] = a.positionals;
+        if (!ref || a.positionals.length !== 1) die('usage: writer dismiss W<n>');
+        say(attempt(() => dismissInput(db, ref)));
+        return;
+      }
+      die('usage: writer status|memory|restart [--workspace W] (memory: [--log]) | writer ask [--workspace W] "<request>" | --file F|- | writer track|untrack <repo> [--workspace W] | writer retry|dismiss W<n>; the writer runs writer task, close, remember, and forget');
     }
     case 'digest': {
       const a = args(rest, { workspace: { type: 'string' } });

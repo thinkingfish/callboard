@@ -55,9 +55,10 @@ export type InputKind = (typeof INPUT_KINDS)[number];
  * Where an input stands: waiting for the writer; working (a session has it);
  * tasked (it started a docs task); closed (nothing needed to change, with the
  * reason); failed (Callboard could not give it to a session, or the session
- * ended before deciding).
+ * ended before deciding); dismissed (it failed, and the developer chose not
+ * to try it again).
  */
-export type InputStatus = 'waiting' | 'working' | 'tasked' | 'closed' | 'failed';
+export type InputStatus = 'waiting' | 'working' | 'tasked' | 'closed' | 'failed' | 'dismissed';
 
 export const inputId = (n: number) => `W${n}`;
 
@@ -324,6 +325,7 @@ export function inputLine(i: { id: number; kind: InputKind; status: InputStatus;
   const state = i.status === 'tasked' ? `started ${i.task}${i.stage ? ` (${i.stage})` : ''}`
     : i.status === 'closed' ? `closed: ${i.reason ?? ''}`
       : i.status === 'failed' ? `failed: ${i.reason ?? ''}. To try again: callboard writer retry ${inputId(i.id)}`
+      : i.status === 'dismissed' ? `you dismissed it; it had failed: ${i.reason ?? ''}`
         : i.status === 'working' ? `the writer is on it${i.reason ? `; ${i.reason}` : ''}`
           : `waiting${i.reason ? `: ${i.reason}` : ''}`;
   return `${inputId(i.id)} ${what}${gist}, ${i.at}: ${state}`;

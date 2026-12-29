@@ -84,10 +84,10 @@ function collect(db: DB, client: string, since: string, until: string, open: Inp
       briefing: b ? { id: b.id, brief: b.brief ?? (text ? briefOf(text, kind) : null), flagged: b.flagged ?? (text ? flagOf(text) : null), url: comment?.url ?? null } : null,
     };
   });
-  // New by the cut, or changed since the digest last reported it.
+  // New by the cut, or changed since the digest last reported it. One the developer dismissed is no news to them.
   const drift = all<InputRow & { r_id: number | null; r_to: string | null; r_status: string | null }>(db,
     `SELECT w.*, d.input_id AS r_id, d.to_rev AS r_to, d.status AS r_status FROM writer_inputs w LEFT JOIN digest_inputs d ON d.input_id = w.id
-     WHERE w.client = ? AND w.kind = 'drift' ORDER BY w.id`, client)
+     WHERE w.client = ? AND w.kind = 'drift' AND w.status <> 'dismissed' ORDER BY w.id`, client)
     .filter((w) => (w.r_id === null ? Date.parse(w.created_at) <= Date.parse(until) : (w.to_rev ?? '') !== (w.r_to ?? '') || settled(w.status) !== settled(w.r_status ?? '')))
     .map((w): DigestDrift => ({ input: w.id, repo: w.repo ?? '', from: w.from_rev, to: w.to_rev, status: settled(w.status), task: w.task_id, reason: w.reason }));
   const ideas = all<{ id: number; title: string; proposed_by: string | null }>(db,

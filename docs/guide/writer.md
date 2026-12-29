@@ -2,7 +2,7 @@
 id: "writer"
 kind: "extension"
 requires: ["first-pair", "ideas"]
-teaches: ["pref set", "writer ask", "writer status", "writer track", "idea list", "idea show", "docs show", "docs helped", "digest helped", "verdict", "task add", "ask", "plan", "start", "log", "writer restart", "writer retry", "probe", "agents", "release"]
+teaches: ["pref set", "writer ask", "writer status", "writer track", "idea list", "idea show", "docs show", "docs helped", "digest helped", "verdict", "task add", "ask", "plan", "start", "log", "writer restart", "writer retry", "writer dismiss", "probe", "agents", "release"]
 for: ["operator"]
 ---
 
@@ -22,7 +22,11 @@ for: ["operator"]
 
    **For Codex**, run `callboard probe writer-orchard.writer`. The ID after **session** is the thread ID. Run `callboard agents --task writer-orchard` and read the profile directory at the end of the writer’s **type** line. That directory is the writer’s `CODEX_HOME`. Under it, find the rollout file `sessions/YYYY/MM/DD/rollout-<ts>-<thread>.jsonl` whose name ends in that thread ID followed by `.jsonl`. Look for a rejected call and check its output for the command and [approval reason](../agent-harnesses.md#9-sandbox-and-protected-paths).
 
-   Prompt the attached writer to decide W7, then [release it](attention.md) with `callboard release writer-orchard.writer` once it is idle. Or run `callboard writer restart --workspace orchard` to end the session and start the input over in a fresh one. The new session doesn’t inherit the old hold. Reserve `callboard writer retry W7` for **[writer-failed]**.
+   Prompt the attached writer to decide W7, then [release it](attention.md) with `callboard release writer-orchard.writer` once it is idle. Or run `callboard writer restart --workspace orchard` to end the session and start the input over in a fresh one. The new session doesn’t inherit the old hold. Reserve `callboard writer retry W7` for **[writer-failed]** and for a W7 that waits after a failed start.
+
+   **If the writer’s session fails to start**, as when the network is down, Callboard tries again by itself after 5 minutes, 30 minutes and 2 hours. Writer status shows W7 waiting, with the cause and the time of the next try. Later inputs wait behind it. Run `callboard writer retry W7` to try on the next pass instead.
+
+   **If [writer-failed] appears**, those tries ran out, or the failure wasn’t one that Callboard retries. Correct the cause it names, then run `callboard writer retry W7`. If W7 needs no docs now, for example because later work covered it, run `callboard writer dismiss W7`. Attention stops listing it, and writer status keeps it as dismissed.
 
    If the task has yet to launch, check `callboard log TASK`. If planning failed, correct the reported problem and plan and start the task yourself. If the task was planned but could not start, check its status before acting.
 4. To trace a request that led to an edit, find **from W7** in `callboard idea list --workspace orchard --label docs --all`. Open the matching idea with `callboard idea show I9` and read its tasks. Its brief is the writer’s account of the need. Writer status shows a shortened request (up to 70 characters) among the last ten decided inputs. Closing W7 without an edit creates no such idea.

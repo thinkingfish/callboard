@@ -57,6 +57,13 @@ export const DRIFT_EVERY_MS = 5 * 60_000;
 /** How long an input may wait, or a session work on it, before attention flags it. */
 export const WRITER_FLAG_AFTER_MS = 30 * 60_000;
 
+/**
+ * The wait after each session that failed to start: after the first, second,
+ * and third. The fourth failure asks the developer. A start mostly fails on
+ * what passes by itself, such as the network, and has decided nothing yet.
+ */
+export const START_BACKOFF_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
+
 const LIVE = ['requested', 'started', 'confirmed', 'unconfirmed', 'ambiguous'];
 
 export interface InputRow {
@@ -78,6 +85,8 @@ export interface InputRow {
   done_at: string | null;
   reopens: number;
   cancelled: number;
+  start_failures: number;
+  retry_at: string | null;
 }
 
 export interface WriterRepoRow {
@@ -606,7 +615,31 @@ function launchFor(db: DB, i: InputRow): LaunchRow | undefined {
   return one<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? AND requested_at >= ? ORDER BY id LIMIT 1', writerIds(i.client).participant, i.started_at);
 }
 
-/** An input in progress fails when its session failed or exited before the writer decided. */
+/** Whether a launch failed before its session took its first prompt: nothing was decided, noted, or asked in it. */
+function neverStarted(db: DB, launch: LaunchRow): boolean {
+  return launch.status === 'failed' && !one(db, "SELECT 1 FROM hook_events WHERE launch_id = ? AND event NOT IN ('SessionStart', 'SessionEnd')", launch.id);
+}
+
+/**
+ * The input's session failed to start: the input waits, and a pass starts it
+ * again once a growing pause is over; after the last pause it fails, which
+ * asks the developer. The empty session the failed start left goes first:
+ * nothing else ends it once another launch replaces it.
+ */
+function startFailed(c: Ctx, i: InputRow, launch: LaunchRow): void {
+  const db = c.db;
+  clearDeadPane(c, launch);
+  const cause = launch.cause ?? 'no cause recorded';
+  const wait = START_BACKOFF_MS[i.start_failures];
+  if (wait === undefined) {
+    return setInput(db, i, 'failed', `the writer's session L${launch.id} failed to start, as ${i.start_failures} before it did: ${cause}`, { decided_at: now() });
+  }
+  const at = new Date(nowMs() + wait).toISOString();
+  setInput(db, i, 'waiting', `its session L${launch.id} failed to start: ${cause}; Callboard tries again at ${localTime(at)}, or now with callboard writer retry ${inputId(i.id)}`,
+    { start_failures: i.start_failures + 1, retry_at: at, launch_id: null, started_at: null });
+}
+
+/** An input in progress fails when its session failed or exited before the writer decided; one whose session never started is tried again first. */
 function checkWorking(c: Ctx, i: InputRow): void {
   const db = c.db;
   const p = writerOf(db, i.client);
@@ -620,6 +653,7 @@ function checkWorking(c: Ctx, i: InputRow): void {
     run(db, 'UPDATE writer_inputs SET launch_id = ?, reason = NULL WHERE id = ?', launch.id, i.id);
     servedBy(db, launch.id, i.id);
   }
+  if (neverStarted(db, launch)) return startFailed(c, i, launch);
   if (['failed', 'superseded', 'ended'].includes(launch.status)) {
     return setInput(db, i, 'failed', `the writer's session L${launch.id} ${launch.status === 'failed' ? 'failed' : launch.status === 'ended' ? 'was ended' : 'was abandoned'} before it decided${launch.cause ? `: ${launch.cause}` : ''}`);
   }
@@ -708,7 +742,7 @@ function startFor(c: Ctx, client: string, i: InputRow): void {
   tx(db, () => {
     // Planned again: a launch that waits for memory is started by the watcher, which starts only planned, failed, or offline roles.
     run(db, "UPDATE participants SET worktree = ?, status = 'planned' WHERE id = ?", home, p.id);
-    setInput(db, i, 'working', null, { started_at: at, launch_id: null });
+    setInput(db, i, 'working', null, { started_at: at, launch_id: null, retry_at: null });
   });
   const r = launchParticipant(db, c.adapter, q.participant(db, p.id)!, { via: 'watcher', by: { by: 'callboard' } });
   if (r.outcome.startsWith('started')) {
@@ -721,6 +755,9 @@ function startFor(c: Ctx, client: string, i: InputRow): void {
     run(db, 'UPDATE writer_inputs SET reason = ? WHERE id = ?', `its session ${r.outcome}`, i.id);
     return;
   }
+  // tmux refused the session: as passing as a harness that exits at once. A launch with no row was blocked, by a setting only the developer changes.
+  const failed = r.launch ? one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', r.launch) : undefined;
+  if (failed && neverStarted(db, failed)) return startFailed(c, inputOf(db, i.id)!, failed);
   setInput(db, inputOf(db, i.id)!, 'failed', `the writer's launch was ${r.outcome}`, { decided_at: now() });
 }
 
@@ -753,8 +790,9 @@ function deliverAnswers(c: Ctx, client: string): void {
  * repositories its tasks merged into, takes in docs ideas, and checks the
  * tracked repositories for drift. Then: an input in progress fails when its
  * session does; a decided one holds the session until its turn ends; with
- * none in progress, the oldest waiting input starts a fresh session; and
- * with nothing left, an idle session ends.
+ * none in progress, the oldest waiting input starts a fresh session, or holds
+ * the queue while it pauses after a failed start, since the next would fail
+ * the same way; and with nothing left, an idle session ends.
  */
 export function driveWriter(c: Ctx, client: string): void {
   const db = c.db;
@@ -779,6 +817,7 @@ export function driveWriter(c: Ctx, client: string): void {
     OR (status IN ('tasked', 'closed') AND started_at IS NOT NULL AND done_at IS NULL)) ORDER BY id LIMIT 1`, client);
   if (busy) return;
   const next = on ? one<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'waiting' ORDER BY id LIMIT 1", client) : undefined;
+  if (next?.retry_at && next.retry_at > now()) return;
   const p = writerOf(db, client);
   if (next) {
     // A session the developer is typing into stays theirs until they release it.
@@ -1259,9 +1298,9 @@ export function inputView(db: DB, i: InputRow): { id: string; kind: InputKind; s
   };
 }
 
-/** Whether an input is finished: closed, failed, or its docs task closed or has its PR. */
+/** Whether an input is finished: closed, failed, dismissed, or its docs task closed or has its PR. */
 function finished(db: DB, i: InputRow): boolean {
-  if (i.status === 'closed' || i.status === 'failed') return true;
+  if (i.status === 'closed' || i.status === 'failed' || i.status === 'dismissed') return true;
   if (i.status !== 'tasked' || !i.task_id) return false;
   const t = q.task(db, i.task_id);
   return !t || !!t.closed_at || one<{ state: string | null }>(db, 'SELECT state FROM prs WHERE task_id = ?', t.id)?.state === 'MERGED';
@@ -1348,7 +1387,8 @@ export function inputForIdea(db: DB, n: number): ReturnType<typeof inputView> | 
 /**
  * callboard writer restart: ends the writer's session. An input in progress
  * goes back to wait, oldest first, and starts again in a fresh session on
- * the next pass; so does one that failed, with retry.
+ * the next pass; so does one that failed, with retry. One paused after a
+ * failed start starts at once.
  */
 export function restartWriter(c: Ctx, client: string): string {
   const db = c.db;
@@ -1357,7 +1397,8 @@ export function restartWriter(c: Ctx, client: string): string {
   if (p && live) endSession(c, p, live, 'restarted by the developer');
   if (p) dropWait(db, p.id);
   const back = all<InputRow>(db, "SELECT * FROM writer_inputs WHERE client = ? AND status = 'working'", client);
-  for (const i of back) setInput(db, i, 'waiting', 'you restarted the writer; it starts again in a fresh session', { launch_id: null, started_at: null });
+  for (const i of back) setInput(db, i, 'waiting', 'you restarted the writer; it starts again in a fresh session', { launch_id: null, started_at: null, start_failures: 0 });
+  run(db, "UPDATE writer_inputs SET retry_at = NULL, start_failures = 0, reason = NULL WHERE client = ? AND status = 'waiting' AND retry_at IS NOT NULL", client);
   // A decided input whose notes may be missing: the session that would add them is gone.
   run(db, "UPDATE writer_inputs SET done_at = ? WHERE client = ? AND started_at IS NOT NULL AND done_at IS NULL AND status IN ('tasked', 'closed')", now(), client);
   driveWriter(c, client);
@@ -1369,14 +1410,27 @@ export function restartWriter(c: Ctx, client: string): string {
   ].filter(Boolean).join('; ');
 }
 
-/** callboard writer retry W<n>: a failed input waits again, after those waiting. */
-export function retryInput(db: DB, ref: string): string {
+function namedInput(db: DB, ref: string): InputRow {
   const n = parseInputId(ref);
   const i = n === null ? undefined : inputOf(db, n);
   if (!i) throw new Error(`no writer input ${ref}; callboard writer status lists them`);
-  if (i.status !== 'failed') throw new Error(`${inputId(i.id)} is ${i.status}; only a failed input is retried`);
-  setInput(db, i, 'waiting', null, { launch_id: null, started_at: null, decided_at: null, done_at: null });
+  return i;
+}
+
+/** callboard writer retry W<n>: a failed input waits again, in its place by number; one paused after a failed start waits no longer. */
+export function retryInput(db: DB, ref: string): string {
+  const i = namedInput(db, ref);
+  if (i.status !== 'failed' && !(i.status === 'waiting' && i.retry_at)) throw new Error(`${inputId(i.id)} is ${i.status}; only a failed input is retried`);
+  setInput(db, i, 'waiting', null, { launch_id: null, started_at: null, decided_at: null, done_at: null, start_failures: 0, retry_at: null });
   return `${inputId(i.id)} waits for the writer again; it starts on the next pass when no other input is in progress`;
+}
+
+/** callboard writer dismiss W<n>: the developer leaves a failed input for good. The status and its event record the choice; nothing takes the input up again. */
+export function dismissInput(db: DB, ref: string): string {
+  const i = namedInput(db, ref);
+  if (i.status !== 'failed') throw new Error(`${inputId(i.id)} is ${i.status}; only a failed input is dismissed`);
+  setInput(db, i, 'dismissed', i.reason, { decided_at: now() });
+  return `${inputId(i.id)} dismissed: the writer will not take it, and attention no longer lists it`;
 }
 
 /** Writer work that needs the developer, for attention: its questions, failed inputs, and an input that has stalled. */
@@ -1401,7 +1455,7 @@ export function writerItems(c: Ctx, client?: string): { key: string; kind: strin
       out.push({
         key: `writer-failed:${inputId(i.id)}`, kind: 'writer-failed', initiative: ini, task: ids.task, at: i.decided_at ?? i.created_at, participant: p?.id,
         text: `The writer of ${cl} could not decide ${inputView(db, i).line.replace(/: failed: .*$/, '')}: ${i.reason}.`,
-        action: `callboard writer retry ${inputId(i.id)}; or leave it: callboard writer status --workspace ${cl} lists it`,
+        action: `callboard writer retry ${inputId(i.id)}; or, if it needs no docs now: callboard writer dismiss ${inputId(i.id)}`,
       });
     }
     for (const r of all<WriterRepoRow>(db, 'SELECT * FROM writer_repos WHERE client = ? AND untracked_at IS NULL AND result LIKE ? ORDER BY repo', cl, `${CONFLICT_PREFIX}%`)) {

@@ -5170,7 +5170,7 @@ turn it on: `callboard pref set --workspace W writer on`.
   command in full, and says in the same rule that `callboard writer close`
   and `callboard writer task` are its own: Codex's approval review reads
   the prompt, and rejects a command the rule could cover. `writer track`,
-  `untrack`, and `restart` are never delegated. Each signal carries the session it came
+  `untrack`, `restart`, and `dismiss` are never delegated. Each signal carries the session it came
   from: a decision from a session that has since ended decides nothing,
   even for an input a restart gave to the same writer, and a question or a
   note belongs to the input its session was given, from the moment its
@@ -5178,9 +5178,17 @@ turn it on: `callboard pref set --workspace W writer on`.
   input; a later session for that input reads it in its first prompt.
 - **Turned off,** the writer starts nothing new; an input whose session has
   not started yet waits again, and one whose session started finishes.
-- **When it goes wrong.** A session that fails or exits before deciding
-  fails its input (`[writer-failed]` in attention), and `writer retry W<n>`
-  queues it again. A turn that ended with no decision and no question
+- **When it goes wrong.** A session that failed to start (its launch failed
+  before it took a prompt, as when the network is down) decided nothing, so
+  Callboard starts the input again by itself after 5 minutes, 30 minutes,
+  and 2 hours. The input waits meanwhile, saying why and until when, and
+  the queue waits behind it, since the next start would fail the same way.
+  `writer retry W<n>` or `writer restart` starts it at once. The fourth
+  failure in a row fails the input. So does, at once, a launch that was
+  blocked by a setting, or a session that ran and then failed or exited
+  before deciding. A failed input is `[writer-failed]` in attention:
+  `writer retry W<n>` queues it again, and `writer dismiss W<n>` leaves it
+  for good, recorded as `dismissed`. A turn that ended with no decision and no question
   leaves the input in progress with that reason, shown as
   `[writer-waiting]`, as is an input worked on for over 30 minutes;
   `writer restart` ends the session, and the input starts again in a
