@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-27
-updated: 2026-12-27
-prs: []
+updated: 2026-12-28
+prs: [182]
 ---
 
 # Recognize a test file the runner is already ending
@@ -22,3 +22,11 @@ which processes and intervals count toward a file’s budget.
 Checked against `callboard@00d4a334ac:test/runner-budget.test.ts:25`
 through line 60. The next tier can pass, a clean exit can still fail a
 quick check, and shutdown waits for file cleanup already underway.
+
+## Outcome
+
+PR #182 merges the guide and design notes from `test-file-budgets`.
+Developers can now use the live warning to identify which processes
+the runner is ending and the summary to diagnose a failed check even
+when all assertions passed. The quick check on `70c2400` passed
+typechecking, all 91 unit files and all 37 CLI files.
