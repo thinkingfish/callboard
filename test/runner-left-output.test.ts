@@ -48,8 +48,13 @@ test('a process that hands the output on to another as it ends does not keep the
   const handed = Number(readFileSync(join(probeOf(dir), 'handed-pid'), 'utf8'));
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, new RegExp(`^  ${leftPid(dir)} sh -c `, 'm'));
-  assert.match(r.out, new RegExp(`^\\.\\./runner/left-output\\.ts: another process held its output since, so the runner ends it too:\n  ${handed} sleep 300$`, 'm'));
-  assert.match(r.out, /\n  ended, left holding the output of a file that had ended: \.\.\/runner\/left-output\.ts \(sh -c .*; sleep 300\)\n/);
+  // Its pid, whatever command it had when the runner first saw it: that may be before it became sleep. What the shell's own
+  // loop started in between may be named first.
+  const since = r.out.split('../runner/left-output.ts: another process held its output since, so the runner ends it too:\n').slice(1).join('');
+  const command = new RegExp(`^  ${handed} (.+)$`, 'm').exec(since)?.[1];
+  assert.ok(command, r.out);
+  const line = /^  ended, left holding the output of a file that had ended: \.\.\/runner\/left-output\.ts \((.*)\)$/m.exec(r.out)?.[1];
+  assert.ok(line?.includes(`; ${command}`), r.out);
   assert.ok(!alive(leftPid(dir)) && !alive(handed));
 });
 
