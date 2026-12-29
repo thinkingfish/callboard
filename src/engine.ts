@@ -161,7 +161,7 @@ function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind:
   if (client === undefined) throw new Error(`a ${kind} signal in spool directory ${dir}, which belongs to no workspace`);
   const workspaceOfTask = (id: string) => one<{ client: string }>(c.db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
   // Its workspace reads only what it would of a name nobody has (SignalRefused): a session does not learn what another workspace holds.
-  const other = (what: string, told = `a ${kind} signal names a session that is not one of workspace ${client}'s`) =>
+  const other = (what: string, told: string) =>
     new SignalRefused(`a ${kind} signal from workspace ${client}'s lane names ${what}, which is not workspace ${client}'s; a lane sends signals only for its own workspace`, told);
   const from = originOf(c.db, d, client).participant;
   const task = d['task'];
@@ -180,14 +180,14 @@ function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind:
     const p = q.participant(c.db, pid);
     if (p && workspaceOfTask(p.task_id) !== client) {
       const none = key === 'to' && from ? messageTarget(c.db, from.task_id, pid) : null;
-      throw other(`participant ${pid}`, none && 'refuse' in none ? none.refuse : undefined);
+      throw other(`participant ${pid}`, none && 'refuse' in none ? none.refuse : `unknown participant ${pid}`);
     }
   }
   for (const key of ['launch', 'session_launch']) {
     const id = Number(d[key]);
     if (!d[key] || !Number.isInteger(id)) continue;
     const l = one<{ task_id: string }>(c.db, 'SELECT p.task_id FROM launches l JOIN participants p ON p.id = l.participant_id WHERE l.id = ?', id);
-    if (l && workspaceOfTask(l.task_id) !== client) throw other(`launch L${id}`);
+    if (l && workspaceOfTask(l.task_id) !== client) throw other(`launch L${id}`, `unknown launch L${id}`);
   }
 }
 

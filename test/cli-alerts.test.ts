@@ -84,9 +84,10 @@ test('a lane\'s refused signal is its own workspace\'s, and never says there wha
   spool(e, { kind: 'ask', task: 'other.1', participant: 'demo.1.author', text: 'hello' }, 'acme');
   spool(e, { kind: 'ask', task: 'nope.1', participant: 'demo.1.author', text: 'hello' }, 'acme');
   spool(e, { kind: 'ask', task: 'demo.1', participant: 'other.1.author', text: 'hello' }, 'acme');
+  spool(e, { kind: 'ask', task: 'demo.1', participant: 'nope.1.author', text: 'hello' }, 'acme');
   e.cb('tick');
   const own = e.cb('attention', '--workspace', 'acme');
-  assert.equal(own.match(/\[signal-rejected\]/g)?.length, 5, own);
+  assert.equal(own.match(/\[signal-rejected\]/g)?.length, 6, own);
   // A task or session of another workspace reads as one that does not exist.
   const like = (s: string) => own.split('\n').filter((l) => l.includes(s)).map((l) => l.replaceAll(s, 'X').trim());
   assert.deepEqual(like('other.1.author'), like('nope.1.author'));
