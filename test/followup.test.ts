@@ -113,7 +113,7 @@ test('a gh poll reads as state, head and the branch and repository it is in, fai
   assert.deepEqual(parsePrUrl('https://github.com/acme/demo/pull/98/files'), null);
   assert.equal(parsePrUrl('https://gitlab.com/acme/demo/-/merge_requests/1'), null);
   const db = openDb(':memory:');
-  const row = { repo: 'acme/demo', number: 98, state: 'OPEN', checks: 'failing', mergeable: 'CONFLICTING', review_decision: 'CHANGES_REQUESTED', error: null } as PrRow;
+  const row = { task_id: 'demo.1', url: 'https://github.com/acme/demo/pull/98', recorded_at: '2026-01-01T00:00:00.000Z', repo: 'acme/demo', number: 98, state: 'OPEN', checks: 'failing', mergeable: 'CONFLICTING', review_decision: 'CHANGES_REQUESTED', error: null } as PrRow;
   assert.equal(prSummary(db, row), 'PR #98 open · checks failing · conflicts with its base · changes requested');
   assert.equal(prSummary(db, { ...row, state: 'MERGED', merge_commit: '0123456789abcdef' }), 'PR #98 merged as 0123456789');
 });
