@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { addColumn, openDb, setUp, type DB } from '../src/db.ts';
 import { tempDir, testRoot } from './helpers.ts';
@@ -150,9 +151,8 @@ function shape(db: DatabaseSync): Record<string, string[]> {
   return out;
 }
 
-test('a database created by any version main has had upgrades to the current schema and keeps its rows', () => {
+test('a database of each schema in the fixtures upgrades to the current schema and keeps its rows', () => {
   const files = fixtureNames();
-  assert.ok(files.length >= 55, `expected the historical schemas in ${FIXTURES}`);
   // In memory: openDb commits each change on its own, and on disk the waits for those commits were most of this test's time.
   const freshDb = openDb(':memory:');
   const fresh = shape(freshDb);
@@ -185,9 +185,9 @@ test('a database created by any version main has had upgrades to the current sch
 });
 
 /**
- * Columns that every schema main has had already holds, so no fixture lacks
- * them: only a home opened by a branch before it merged can (the schemas
- * are in git history: docs/journal/2026-12-29-trim-schema-fixtures.md).
+ * Columns that every schema main has had with their table already holds, so
+ * no fixture lacks them: only a home opened by a branch before it merged can
+ * (the schemas are in git history: docs/journal/2026-12-29-trim-schema-fixtures.md).
  */
 const BRANCH_ONLY: [table: string, column: string][] = [
   ['tasks', 'derived_from'],
@@ -207,6 +207,82 @@ test('a database a branch made before it merged gains the columns the branch add
   }
   assert.deepEqual({ ...(db.prepare('SELECT text, reopens, cancelled FROM writer_inputs').get() as object) }, { text: 'the setup guide', reopens: 0, cancelled: 0 });
   db.close();
+});
+
+/** A database that says `columns` of what each table holds, and tells `step` each column setUp adds and each table it rebuilds. */
+function watched(db: DatabaseSync, step: (s: string) => void, columns?: (real: object[]) => object[]): DB {
+  return new Proxy(db, {
+    get(target, prop) {
+      if (prop === 'exec') {
+        return (sql: string) => {
+          const added = /^ALTER TABLE (\w+) ADD COLUMN (\w+)/.exec(sql);
+          const rebuilt = /ALTER TABLE (\w+)_new RENAME TO/.exec(sql);
+          if (added) step(`${added[1]}.${added[2]}`);
+          if (rebuilt) step(`${rebuilt[1]} rebuilt`);
+          return target.exec(sql);
+        };
+      }
+      if (prop === 'prepare' && columns) {
+        return (sql: string) => {
+          const st = target.prepare(sql);
+          return sql.startsWith('PRAGMA table_info(') ? { all: () => columns(st.all()) } : st;
+        };
+      }
+      const v = Reflect.get(target, prop, target);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  }) as unknown as DB;
+}
+
+/** Every step setUp can take: it tries to add each column where a table seems to have none, and to rebuild where every column seems NOT NULL. */
+function allSteps(): Set<string> {
+  const steps = new Set<string>();
+  for (const columns of [() => [], (real: object[]) => real.map((c) => ({ ...c, notnull: 1 }))]) {
+    const db = openDb(':memory:');
+    setUp(watched(db, (s) => steps.add(s), columns));
+    db.close();
+  }
+  return steps;
+}
+
+/** Main's first schema, kept whatever steps it takes: it lacks every table made since, and allSteps does not look for those. */
+const FIRST = '06-4626aa1.sql';
+/** The one test/ideas.test.ts upgrades. It is not counted on here, so that test may change without this one. */
+const IDEAS = '29-5bf2a06.sql';
+
+test('every upgrade step has a fixture that takes it, and every fixture is needed', () => {
+  const files = fixtureNames().filter((f) => f !== IDEAS);
+  assert.ok(files.includes(FIRST), `${FIRST} is gone from ${FIXTURES}`);
+  const current = openDb(':memory:');
+  const key = schemaKey(schemaSql(current));
+  const fresh = shape(current);
+  current.close();
+  const takes = new Map<string, Set<string>>();
+  const needed = new Set([FIRST]);
+  for (const f of files) {
+    const text = readFileSync(join(FIXTURES, f), 'utf8');
+    if (schemaKey(text) === key) needed.add(f);
+    const db = new DatabaseSync(':memory:');
+    db.exec(text);
+    const steps = new Set<string>();
+    setUp(watched(db, (s) => steps.add(s)));
+    // One that does not reach the current schema shows a step setUp lacks: never one to delete.
+    if (!isDeepStrictEqual(shape(db), fresh)) needed.add(f);
+    db.close();
+    takes.set(f, steps);
+  }
+  const branchOnly = new Set(BRANCH_ONLY.map((c) => c.join('.')));
+  const steps = [...allSteps()].filter((s) => !branchOnly.has(s));
+  const untaken = (fs: string[]) => steps.filter((s) => !fs.some((f) => takes.get(f)!.has(s)));
+  assert.deepEqual(untaken(files), [], 'no fixture lacks what these upgrade steps add: bring back the one that did (git log --diff-filter=D --name-only -- test/fixtures/schemas)');
+  // The current schema's file comes first: the test below asks for it.
+  if (!fixtureKeys().has(key)) return;
+  let left = files;
+  for (const f of files.toReversed()) {
+    const without = left.filter((x) => x !== f);
+    if (!needed.has(f) && !untaken(without).length) left = without;
+  }
+  assert.deepEqual(files.filter((f) => !left.includes(f)), [], 'the other fixtures take every upgrade step these take: delete them (git rm) with your change');
 });
 
 test('the current schema has a fixture, so the next change to it is tested as an upgrade from this one', (t) => {
