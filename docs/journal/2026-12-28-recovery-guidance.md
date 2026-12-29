@@ -1,14 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-28
 updated: 2026-12-28
-prs: []
-beta_skills: [sharable-artifact]
+prs: [185]
+beta_skills: [sharable-artifact, pr-guide]
 ---
 
 # Decide when to wait and when to intervene
 
-Callboard task `callboard.209` on `callboard-recovery-guidance`, one PR.
+The `callboard-recovery-guidance` branch merges the documentation for
+Callboard task `callboard.209` in [PR #185](https://github.com/thinkingfish/callboard/pull/185).
 
 ## Goal and scope
 
@@ -52,6 +53,11 @@ and adds the runner’s four cleanup checks in assertion order. The
 guides give the recovery steps. Both design references summarize when
 a developer may need to release again.
 
+The editor ran two reader trials for each of the six troubleshooting
+goals. Review converged on `3c5ca4e` in round 9. On that revision,
+`npm run check:quick` passed typechecking, 91 unit files, 39 CLI files
+and the final cleanup check. The docs scope required no end-to-end files.
+
 ## Skill Feedback
 
 ### sharable-artifact (beta)
@@ -60,9 +66,16 @@ The existing HTML list can link directly to the numbered recovery procedure.
 Keeping the process details there avoids duplicating a changing command
 sequence in the overview.
 
+### pr-guide (beta)
+
+The PR body links directly to the checks before retrying a write or
+ending a test session. Both decisions depend on identifying the process
+or session first.
+
 ## Appendix: Skills Invoked
 
 - review-exchange
 - technical-prose
 - sharable-artifact (beta)
+- pr-guide (beta)
 - engineering-journal
