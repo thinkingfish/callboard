@@ -1,15 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-27
-updated: 2026-12-27
-prs: []
+updated: 2026-12-28
+prs: [183]
 ---
 
 # Show a stuck tmux in attention, and never read it as an ended session
 
-Callboard task `callboard.203`, from ideas I160 and I210. Branch
-`tmux-timeouts`. The plan converged in review round 5; this revision implements
-it. "As Built" says where the two differ.
+Callboard task `callboard.203`, from ideas I160 and I210. Single-PR lifecycle:
+the branch `tmux-timeouts` merges it. The plan converged in review round 5, and
+the implementation in round 8. "As Built" says where the two differ.
 
 ## Goal
 
@@ -316,8 +316,38 @@ to a wrong action. Each has a test that failed first:
 - Freeing an advisor gave its briefing to another before the calls that end
   the session. A restart, and a close, had the same order.
 
+## Outcome
+
+[PR #183](https://github.com/thinkingfish/callboard/pull/183) carries the change
+on `tmux-timeouts`. Every call the adapter makes to tmux ends within 10 s. A
+stuck tmux is listed as `[tmux]` in attention, and nothing is taken as ended,
+started again, or sent again because of it. The adapter reads tmux's output
+correctly without a UTF-8 locale.
+
+`callboard check` ran the full check on `f82a2c9` with a clean tree, and it
+passed: 1,311 unit and CLI tests and 169 end-to-end tests. The review converged
+on that commit in round 8 with no findings. The end-to-end test of a stopped
+server ran out its 60 s limit on `cc047c7`, the code before the change.
+
+That check does not cover the merge with main. Main had moved when the PR
+opened, and the branch conflicted with it in seven files. The resolution is a
+later revision, with its own check and review.
+
+## Deferred or Reopen Items
+
+- No test covers the console's 504, the writer's shutdown on a timeout, or the
+  new wording of `callboard say`.
+- If tmux is stuck while a task closes, the advisor's checkout may have to be
+  removed by hand.
+- Reopen the limit per call if passes are slow with no `[tmux]` listed: a tmux
+  that answers each call in just under 10 s never times out.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging` for the reproductions and probes.
 - `superpowers:test-driven-development` for the implementation.
 - `review-exchange` and `superpowers:receiving-code-review` for the rounds.
+- `pr-guide` for the pull request body.
+- `engineering-journal` for closing this entry.
+
+The session's context was compacted, so this list may be incomplete.
