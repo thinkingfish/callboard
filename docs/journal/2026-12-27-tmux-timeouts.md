@@ -329,9 +329,9 @@ passed: 1,311 unit and CLI tests and 169 end-to-end tests. The review converged
 on that commit in round 8 with no findings. The end-to-end test of a stopped
 server ran out its 60 s limit on `cc047c7`, the code before the change.
 
-That check does not cover the merge with main. Main had moved when the PR
-opened, and the branch conflicted with it in seven files. The resolution is a
-later revision, with its own check and review.
+That check does not cover the merge with main. Main had moved to `1ab9727` when
+the PR opened, and `git merge-tree` reports conflicts with it in nine files. The
+resolution is a later revision, with its own check and review.
 
 ## Deferred or Reopen Items
 
