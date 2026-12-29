@@ -142,3 +142,22 @@ test('a refusal says the same of another workspace\'s names as of names nobody h
   assert.match(own, /no session other\.1\.worker in workspace acme/);
   assert.doesNotMatch(own, /already task/);
 });
+
+test('a participant the lane does not have is told of to the session that sent it, whether another workspace has it or nobody does (I303)', (t) => {
+  const e = setup(t);
+  world(e);
+  e.cb('delivery', 'on', 'demo');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  const launch = db.prepare("INSERT INTO launches (participant_id, status, adapter_ref, requested_at) VALUES ('demo.1.author', 'confirmed', 'ref', ?)").run(new Date().toISOString()).lastInsertRowid;
+  db.prepare("UPDATE participants SET status = 'running' WHERE id = 'demo.1.author'").run();
+  db.close();
+  for (const x of ['other.1.author', 'nope.1.author']) spool(e, { kind: 'ask', task: 'demo.1', participant: x, launch: String(launch), text: 'hello' }, 'acme');
+  e.cb('tick');
+  const got = rows<{ client: string; task_id: string; participant_id: string | null; told: string; prompt: string | null }>(e,
+    `SELECT r.client, r.task_id, r.participant_id, r.told, h.prompt FROM rejected_signals r LEFT JOIN handoffs h ON h.id = r.handoff_id ORDER BY r.id`)
+    .map((r) => ({ ...r, told: r.told.replace(/(other|nope)\.1/, 'X'), prompt: r.prompt?.replace(/(other|nope)\.1/, 'X').replace(/H\d+/g, 'H') ?? null }));
+  assert.equal(got.length, 2);
+  assert.deepEqual(got[0], got[1]);
+  assert.equal(got[0]!.participant_id, 'demo.1.author');
+  assert.match(got[0]!.prompt!, /unknown participant X\.author/);
+});

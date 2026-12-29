@@ -44,10 +44,11 @@ export function originOf(db: DB, d: Record<string, unknown>, lane: string | null
     const w = workspaceOfTask(db, task);
     return w !== undefined && (lane === undefined || w === lane);
   };
-  let p = str('participant') ? q.participant(db, str('participant')) : undefined;
-  if (!p && str('launch')) p = one<ParticipantRow>(db, 'SELECT p.* FROM participants p JOIN launches l ON l.participant_id = p.id WHERE l.id = ?', Number(str('launch')));
-  if (!p && !str('participant') && str('as') && str('task')) p = one<ParticipantRow>(db, 'SELECT * FROM participants WHERE task_id = ? AND agent_name = ?', str('task'), str('as'));
-  const participant = p && ours(p.task_id) ? p : null;
+  // Another workspace's participant counts for no more than one nobody has, before anything falls back on it: who is told must not differ either.
+  const mine = (p: ParticipantRow | undefined) => (p && ours(p.task_id) ? p : null);
+  let participant = str('participant') ? mine(q.participant(db, str('participant'))) : null;
+  if (!participant && str('launch')) participant = mine(one<ParticipantRow>(db, 'SELECT p.* FROM participants p JOIN launches l ON l.participant_id = p.id WHERE l.id = ?', Number(str('launch'))));
+  if (!participant && !str('participant') && str('as') && str('task')) participant = mine(one<ParticipantRow>(db, 'SELECT * FROM participants WHERE task_id = ? AND agent_name = ?', str('task'), str('as')));
   // The sender's own task: one it named wrongly is in the reason.
   const task = participant?.task_id ?? (str('task') && ours(str('task')) ? str('task') : null);
   const named = str('workspace') && one(db, 'SELECT 1 FROM clients WHERE name = ?', str('workspace')) ? str('workspace') : null;
