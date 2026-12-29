@@ -1,14 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
+prs: [191]
+beta_skills: [pr-guide]
 ---
 
 # Show what a quiet test run waits on, and keep the schema fixtures current
 
 Callboard task `callboard.214`, branch `runner-small`, for reports I364,
-I237, and I13. Single-PR lifecycle.
+I237, and I13. Single-PR lifecycle: the branch `runner-small` merges it.
 
 ## Goal
 
@@ -91,3 +92,43 @@ Each test failed first, for the missing behavior:
 
 A column added to `CREATE TABLE` alone, as a trial, failed the current-schema
 test until the generator ran, and the upgrade test after it.
+
+## Outcome
+
+[PR #191](https://github.com/thinkingfish/callboard/pull/191) carries the
+change on `runner-small`, and the three goals hold:
+
+- `callboard tests` lists the files each run is still running, with the time
+  used and the budget, and the run's output names a file at each quarter of
+  its budget.
+- License files at the top of the repository take the quick check.
+- All 85 fixtures upgrade to the current schema, and the migration test fails
+  while the current schema has none.
+
+`callboard check` ran the full check on `1f73cef` with a clean tree, and it
+passed in 15m 45s: 95 unit, 40 CLI, and 42 end-to-end files. The review
+converged on that commit in round 3. Round 1 found that the schema comparison
+collapsed spaces inside quotes, which `1f73cef` fixes; its test failed first,
+with `'a b'` and `'a  b'` read as the same.
+
+## Limits
+
+- Open files are read from `/proc`, so only Linux shows them.
+- `test/cli-draft-pr.test.ts` is the one file slow enough to be named in some
+  passing runs. Shortening it is proposed as an idea.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: ranking what needs judgment put one choice first, that
+  each schema change now commits a fixture, ahead of the code to read. The
+  developer approved the body as written.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development`: each part's tests.
+- `superpowers:receiving-code-review`: the finding of review round 1.
+- `review-exchange`: the author's review round.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: this entry's close.
