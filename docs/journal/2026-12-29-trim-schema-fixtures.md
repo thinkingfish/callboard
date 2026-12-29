@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
+prs: [193]
 beta_skills: [pr-guide]
 ---
 
@@ -150,14 +151,26 @@ to rows already have.
 
 ## Outcome
 
-Open until the PR is.
+[PR #193](https://github.com/thinkingfish/callboard/pull/193) carries the
+change on `schema-trim`, the branch that merges it:
+
+- The upgrade test runs against seven schemas, 3,310 lines, where it had 85
+  and 53,904. `src/db.ts` is unchanged.
+- A test fails when an upgrade step has no fixture that takes it, or when a
+  fixture is no longer needed.
+- The generator adds the working tree's schema only.
+
+`callboard check` ran the full check on `aab9953` with a clean tree, and it
+passed: 97 unit, 40 CLI, and 42 end-to-end files. The review converged on
+that commit in round 4. Round 1 had converged on the 55 files. Round 2 found
+that this entry still said `23-5412534` stays, which `aab9953` corrects.
 
 ## Skill Feedback
 
 ### pr-guide (beta)
 
 - **Confirmation**: ranking what needs judgment put the lost coverage first,
-  ahead of the code to read.
+  ahead of the code to read. The developer approved the body as written.
 
 ## Appendix: Skills Invoked
 
