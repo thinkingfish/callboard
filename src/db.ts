@@ -1378,7 +1378,13 @@ CREATE TABLE IF NOT EXISTS rejected_signals (
   spool_name TEXT NOT NULL UNIQUE,
   reason     TEXT NOT NULL,
   payload    TEXT NOT NULL,
-  dismissed  INTEGER NOT NULL DEFAULT 0
+  dismissed  INTEGER NOT NULL DEFAULT 0,
+  -- Whose it is, for the views, as far as the sender can be trusted (src/rejected.ts); NULL when not known.
+  client         TEXT,
+  task_id        TEXT,
+  participant_id TEXT,
+  told           TEXT,                    -- the reason as its workspace reads it, when reason names what another workspace holds
+  handoff_id     INTEGER                  -- the handoff that tells the session that sent it
 );
 `;
 
@@ -1492,6 +1498,9 @@ export function setUp(db: DB): void {
   // The briefing in brief and what it left for the developer, taken when it is written, kept past the close for the digest.
   for (const col of ['brief', 'flagged']) addColumn(db, 'briefings', col, 'TEXT');
   digestInputs(db);
+  // Whose a refused signal is, and the handoff that tells its sender. Earlier rows stay the full view's alone.
+  for (const col of ['client', 'task_id', 'participant_id', 'told']) addColumn(db, 'rejected_signals', col, 'TEXT');
+  addColumn(db, 'rejected_signals', 'handoff_id', 'INTEGER');
   // The PR's base as polled, for status's Check line (src/check.ts).
   addColumn(db, 'prs', 'base_oid', 'TEXT');
   // Why a conflicting PR's repository keeps its base's history linear, so its author rebases instead of merging the base in.

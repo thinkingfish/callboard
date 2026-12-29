@@ -39,5 +39,8 @@ test('HEAD submitted from the author worktree is that worktree\'s commit; its ba
   assert.equal(s!.warning, null);
   assert.deepEqual(rejected(e), [`submit for ${task}: ${base.slice(0, 7)} ("HEAD~1") is the base of feat/demo; did you mean the branch tip ${tip.slice(0, 7)}?`]);
   assert.equal(subs(e).length, 1);
-  assert.match(e.cb('attention'), /\[signal-rejected\][\s\S]*is the base of feat\/demo; did you mean the branch tip/);
+  // The author, whose session runs, is told in it; the developer has nothing to do about it.
+  await e.tickUntil('the author told', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'signal-rejected' AND status = 'sent' AND to_participant = ?", `${task}.author`).length === 1);
+  assert.match(rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'signal-rejected'")[0]!.prompt, /Callboard refused the submission you sent for task [\s\S]*is the base of feat\/demo; did you mean the branch tip/);
+  assert.doesNotMatch(e.cb('attention'), /signal-rejected/);
 });

@@ -136,3 +136,31 @@ test('with delivery off, a merged, acknowledged task is left for the developer t
   assert.equal(closedAt(e, w.task), null);
   assert.match(mergedItem(e), /Delivery is off in demo, so Callboard leaves its close to you\. .*→ callboard close demo\.1/);
 });
+
+test('a task reopened after its PR merged stays open: the watcher leaves its close to the developer, and its item says so (I366)', async (t) => {
+  const e = setup(t);
+  const w = await published(e);
+  e.cb('ack', w.task);
+  await squashMerged(e, w);
+  if (!closedAt(e, w.task)) e.cb('tick');
+  assert.notEqual(closedAt(e, w.task), null);
+  e.cb('reopen', w.task);
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.equal(closedAt(e, w.task), null, 'open until the developer closes it');
+  assert.match(mergedItem(e), /You reopened demo\.1 after its PR merged, so Callboard leaves its close to you\. .*→ callboard close demo\.1/);
+  e.cb('close', w.task);
+  assert.notEqual(closedAt(e, w.task), null);
+});
+
+test('with the close left to the developer, the [merged] item names an open question that would refuse it (I366)', async (t) => {
+  const e = setup(t);
+  const w = await published(e);
+  e.cb('ack', w.task);
+  e.cb('delivery', 'off', 'demo');
+  await squashMerged(e, w);
+  e.cb('ask', '--task', w.task, '--as', 'fake-author', 'Which release?');
+  e.cb('tick');
+  const [qn] = rows<{ id: number }>(e, "SELECT id FROM questions WHERE status = 'open'");
+  assert.match(e.cbRaw({}, 'close', w.task).out, new RegExp(`Q${qn!.id}`), 'the close is refused');
+  assert.match(mergedItem(e), new RegExp(`It is refused until your answer to Q${qn!.id}.*→ callboard answer Q${qn!.id} .*; then: callboard close demo\\.1`));
+});

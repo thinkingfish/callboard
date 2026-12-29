@@ -13,12 +13,12 @@
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, all, one, q, run } from './store.ts';
-import { type Ctx, eventState, ownThread, ownThreadOf, signalSince, stateOfEvent, taskSnapshot, TURN_FAILED, typedHold } from './engine.ts';
+import { type Ctx, eventState, ownThread, ownThreadOf, signalSince, stateOfEvent, taskSnapshot, turnBegan, TURN_FAILED, typedHold } from './engine.ts';
 import { isTurn } from './core/predict.ts';
 import { readSpool } from './spool.ts';
 import { NOT_ANSWERING, composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { extractNonces } from './adapters/harness.ts';
-import { MESSAGE_KINDS, sayNonce } from './core/prompts.ts';
+import { ASIDE_KINDS, sayNonce } from './core/prompts.ts';
 import { claimTyping, holdCausedBy } from './delegate.ts';
 import { type Procs, idleBackground } from './background.ts';
 
@@ -198,8 +198,8 @@ export interface Stop {
   owed: Prompt;
   /**
    * When it stopped with nothing in flight: when it went idle after the last
-   * prompt, or, when background work it waited on ended later, when the
-   * watcher last saw that work making progress.
+   * prompt, or, when later, when its turn began, or when the watcher last
+   * saw background work it waited on making progress.
    */
   at: string;
   /** Its provider ended the turn with this error (a Codex turn that ran no notify). */
@@ -210,7 +210,9 @@ export interface Stop {
  * A launched session that stopped on its turn without a signal: idle after
  * the last prompt, which Callboard or a delegate gave it, with no signal
  * since the Callboard prompt that asked for one. Only on its own turn, or
- * when nobody holds the turn: not while another session of the task does.
+ * when nobody holds the turn: not while another session of the task does,
+ * nor, with nobody on turn, while a question of its own waits on the
+ * developer, whenever it asked: before a relaunch too.
  * Not while background work it waits on runs (a command, or a subagent or
  * task in its harness that still makes progress), and not when the
  * developer typed into it last, or holds it: the developer is there. A
@@ -225,11 +227,14 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const last = prompts[0];
   if (!last || last.speaker.who === 'developer') return null;
   if (typedHold(c.db, p) && !holdCausedBy(c.db, p)) return null;
-  // A relayed message, or its outcome, asks for nothing: the obligation is the Callboard prompt before them.
-  const owed = prompts.find((x) => x.speaker.who === 'callboard' && !isMessagePrompt(c.db, x.speaker));
+  // A relayed message, its outcome, or a refused signal's notice asks for nothing: the obligation is the Callboard prompt before them.
+  const owed = prompts.find((x) => x.speaker.who === 'callboard' && !isAside(c.db, x.speaker));
   if (!owed || !owesSignal(c.db, p, owed.speaker)) return null;
   if (signalled(c.db, p, promptStart(c.db, p, launch, owed))) return null;
-  if (othersTurn(c, p)) return null;
+  const turn = turnOf(c, p);
+  // Its own turn, which no pass has seen begin: Callboard has not prompted it for that turn yet.
+  if (turn.who === 'other' || (turn.who === 'own' && !turn.began)) return null;
+  if (turn.who === 'nobody' && awaitsAnswer(c.db, p)) return null;
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return null;
   // When it went idle: the first event after the last prompt that says so (Claude's later idle_prompt notification does not move it).
@@ -241,33 +246,42 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const bg = idleBackground(procs, p);
   if (bg && !bg.stale) return null;
   // Work that just ended: the harness is about to give the agent its result, so the wait counts from then.
-  const at = p.background_live_at && p.background_live_at > stop.at ? p.background_live_at : stop.at;
+  // Nor does a stop on its own turn count from before that turn began.
+  const at = [stop.at, p.background_live_at, turn.who === 'own' ? turn.began : null].filter((x): x is string => !!x).sort().at(-1)!;
   const error = stop.event === TURN_FAILED ? (JSON.parse(stop.payload) as { error?: string }).error : undefined;
   return { last, owed, at, ...(error ? { error } : {}) };
 }
 
 /**
- * Another session of the task holds the turn: one idle meanwhile waits on
- * it, as a resumed author does on the reviewer's turn, whatever prompt it
- * ended its turn on. With no turn holder (converged, or held for the
- * developer), the session's own prompt decides.
+ * Who holds the task's turn, seen from one session: another, which one idle
+ * meanwhile waits on, as a resumed author does on the reviewer's turn,
+ * whatever prompt it ended its turn on; itself, and since when (turnBegan);
+ * or nobody (converged, or held for the developer), when the session's own
+ * prompt decides. An unreadable thread hides nothing: nobody.
  */
-function othersTurn(c: Ctx, p: ParticipantRow): boolean {
+function turnOf(c: Ctx, p: ParticipantRow): { who: 'other' | 'nobody' } | { who: 'own'; began: string | null } {
   const task = q.task(c.db, p.task_id);
-  if (!task) return false;
   try {
-    const pr = taskSnapshot(c, task).prediction;
-    return isTurn(pr) && !!pr.target && pr.target.participantId !== p.id;
+    const pr = task && taskSnapshot(c, task).prediction;
+    if (!pr || !isTurn(pr) || !pr.target) return { who: 'nobody' };
+    return pr.target.participantId === p.id ? { who: 'own', began: turnBegan(c.db, p.task_id, pr) } : { who: 'other' };
   } catch {
-    return false; // An unreadable thread hides nothing.
+    return { who: 'nobody' };
   }
 }
 
-/** Whether a Callboard prompt is a message between tasks or its outcome (MESSAGE_KINDS), which owes no signal. */
-function isMessagePrompt(db: DB, s: Speaker): boolean {
+/** Whether a question the session asked is still open, or answered through Callboard with the answer not yet delivered to it. */
+function awaitsAnswer(db: DB, p: ParticipantRow): boolean {
+  return !!one(db, `SELECT 1 FROM questions x WHERE x.raised_by = ? AND x.task_id = ? AND (x.status IN ('open', 'waiting')
+    OR (x.status = 'answered' AND x.answered_via = 'callboard' AND NOT EXISTS
+      (SELECT 1 FROM handoffs h WHERE h.task_id = x.task_id AND h.trigger_key = 'answer:Q' || x.id AND h.status IN ('sent', 'cancelled'))))`, p.id, p.task_id);
+}
+
+/** Whether a Callboard prompt is a message between tasks, its outcome, or a refused signal's notice (ASIDE_KINDS), which owes no signal. */
+function isAside(db: DB, s: Speaker): boolean {
   if (s.who !== 'callboard' || s.kind !== 'handoff') return false;
   const h = one<{ kind: string }>(db, 'SELECT kind FROM handoffs WHERE id = ?', s.id);
-  return !!h && MESSAGE_KINDS.has(h.kind);
+  return !!h && ASIDE_KINDS.has(h.kind);
 }
 
 /** Minutes an unsignalled stop waits before attention lists it. */

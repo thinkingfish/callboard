@@ -530,6 +530,52 @@ export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question:
 /** The handoff kinds of a message between tasks' sessions (src/message.ts): neither is a turn of the review, and neither asks for a signal. */
 export const MESSAGE_KINDS: ReadonlySet<string> = new Set(['message', 'message-outcome']);
 
+/** The handoff kind that tells a session Callboard refused a signal it sent (src/rejected.ts). */
+export const SIGNAL_REJECTED = 'signal-rejected';
+
+/** The handoff kinds that are no turn of the review and ask for no signal of their own: what the session owed before them it still owes. */
+export const ASIDE_KINDS: ReadonlySet<string> = new Set([...MESSAGE_KINDS, SIGNAL_REJECTED]);
+
+/**
+ * The signals whose refusal is told to the session that sent them: each in
+ * words, and the command that sends it again. A handoff note is not one: the
+ * park that asked for it ends the session.
+ */
+export const SIGNAL_WORDS: Readonly<Record<string, { what: string; command: string }>> = {
+  submit: { what: 'submission', command: 'callboard submit' },
+  ask: { what: 'question', command: 'callboard ask' },
+  done: { what: 'report', command: 'callboard done' },
+  derive: { what: 'derived task', command: 'callboard derive' },
+  message: { what: 'message', command: 'callboard message send' },
+  pr: { what: 'pull request', command: 'callboard pr' },
+  idea: { what: 'idea', command: 'callboard idea propose' },
+  'advisor-answer': { what: "answer to the advisor's question", command: 'callboard advisor answer' },
+};
+
+export interface SignalRejectedArgs {
+  /** The handoff's ID, for its nonce. */
+  id: number;
+  task: string;
+  what: string;
+  /** A message's target, as the sender named it. */
+  to: string | null;
+  command: string;
+  reason: string;
+}
+
+/** What a session receives when Callboard refused a signal it sent. */
+export function signalRejectedPrompt(a: SignalRejectedArgs): string {
+  // The sender's own words are in both: neither may pass for a Callboard marker, or for a prompt's own lines.
+  const quoted = (s: string) => s.replace(/\s+/g, ' ').replace(/\[callboard/gi, '(callboard').trim().slice(0, 1000);
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `Callboard refused the ${a.what}${a.to ? ` to ${quoted(a.to)}` : ''} you sent for task ${a.task}, and recorded nothing of it.\n` +
+    `Why: ${quoted(a.reason)}\n` +
+    `If it is still needed, correct it and send it again with ${a.command}. If you have done so since, or no longer need it, carry on with your own work. ` +
+    `If you cannot correct it yourself, ask the developer: callboard ask --task ${a.task} "<what you need and why>"`
+  );
+}
+
 export interface MessageArgs {
   /** The handoff's ID, for its nonce. */
   id: number;

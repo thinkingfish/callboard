@@ -117,7 +117,7 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
    You can replace the quoted text with `--file PATH` or `--file -` for standard input. Keep working. When a message is delivered, declined or marked undelivered, Callboard types the outcome into your session with the message number. You’ll see any edits the developer delivered, any reason given for declining, or why delivery failed. Neither the message nor its outcome advances review or calls for a signal.
 
-   In a filesystem lane, a queued request can still be rejected without an outcome. If you hear nothing and the news still matters, raise it with `callboard ask`. Use `ask` for the developer’s judgment or permission too. For your own task’s sessions, use the [review exchange](review.md). See [which sessions can receive messages](lanes.md#messages-in-a-workspace).
+   In a filesystem lane, a queued request can still be rejected when the watcher reads it. Callboard then tells you why in your session, while automatic delivery is on, and you can correct it and send it again. Use `ask` for the developer’s judgment or permission too. For your own task’s sessions, use the [review exchange](review.md). See [which sessions can receive messages](lanes.md#messages-in-a-workspace).
 
    **As developer**, find **[message]** under **Questions for you** on the sender’s task, `harvest.1`. The item gives the message number, here X1. If the sender’s task closes, look on `harvest.2`. You can still deliver the request, but the closed sender gets no outcome.
 
@@ -163,7 +163,7 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
    If the output lists ended participants as planned again, run the displayed `callboard start harvest.1`. Their fresh sessions receive no note requests or shutdown commands from the old park. If it says `no ended sessions to plan again`, check `callboard status harvest.1` for what is still running or not yet started. Once the author’s session is running, type the requested changes there, then release the hold as in [First pair](first-pair.md#steps) step 3.
 
-   **If the closed task’s PR merged**, add a new task for the changes with `callboard task add`, as in [First pair](first-pair.md#steps) step 1. For a normal pair with automatic delivery on, the watcher closes a reopened merged task again on its next pass if the latest convergence is acknowledged and nothing else blocks close.
+   **If the closed task’s PR merged**, add a new task for the changes with `callboard task add`, as in [First pair](first-pair.md#steps) step 1. If you reopen the merged task anyway, it stays open until you run `callboard close harvest.1`. The watcher doesn’t close it again.
 
 9. Look for **[digest]** under **Finished work to read**. In the console, press `a` on it, type `:digest` for the first digest waiting there, or type `:digest D1` for a specific one. All three open only items still in Attention. Opening as developer records a read and clears the item. To dismiss it unread, use `:digest skip D1` or `callboard digest skip D1`. Nothing waits on it.
 
