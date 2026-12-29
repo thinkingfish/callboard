@@ -156,14 +156,19 @@ test('a run fails when a test reads a file of a class that does not name it, whi
     'in a node process given an environment of its own': `import { spawnSync } from 'node:child_process';\ntest('x', () => { spawnSync(process.execPath, ['-e', 'require("fs").readFileSync(process.env.DOC)'], { env: { PATH: process.env.PATH, NODE_OPTIONS: '--no-warnings', DOC: ${doc} } }); });`,
     'as another program\'s argument': `import { execFileSync } from 'node:child_process';\ntest('x', () => { execFileSync('cat', [${doc}]); });`,
     'in a listing of its directory': `import { readdirSync } from 'node:fs';\ntest('x', () => { readdirSync(${JSON.stringify(join(proj, 'docs'))}); });`,
+    'in a shell\'s script': `import { execSync } from 'node:child_process';\ntest('x', () => { execSync('cat docs/notes.md', { cwd: ${JSON.stringify(proj)} }); });`,
+    'in what follows -c': `import { execFileSync } from 'node:child_process';\ntest('x', () => { execFileSync('sh', ['-c', 'cat docs/notes.md'], { cwd: ${JSON.stringify(proj)} }); });`,
     'from git': `import { execFileSync } from 'node:child_process';\ntest('x', () => { execFileSync('git', ['show', 'HEAD:docs/notes.md'], { cwd: ${JSON.stringify(proj)} }); });`,
   };
   const files = Object.entries(cases).map(([what, text], i) => {
     writeFileSync(join(proj, 'test', `reads-${i}.test.ts`), reads(text));
     return { what, file: `test/reads-${i}.test.ts` };
   });
+  // Run in the project, and read nothing of it: a repository made elsewhere, a path that is empty, and text that names a file and a git command.
+  writeFileSync(join(proj, 'test', 'reads-nothing.test.ts'), reads(`import { execFileSync } from 'node:child_process';\nimport { readdirSync } from 'node:fs';\nimport { throws } from 'node:assert';\ntest('x', () => { execFileSync('git', ['init', '-q', '--bare', ${JSON.stringify(join(dir, 'other.git'))}]); throws(() => readdirSync('')); execFileSync('true', ['{"text": "run git show HEAD:docs/notes.md, or read docs/notes.md"}']); });`));
   const all = await quick(t, dir, [], { CALLBOARD_TEST_PROJECT: proj });
   assert.equal(all.code, 1, all.out);
+  assert.doesNotMatch(all.out, /reads-nothing\.test\.ts reads/);
   for (const { what, file } of files) {
     assert.match(summary(all.out), new RegExp(`\\n    ${file.replaceAll('.', '\\.')} reads (docs/notes\\.md|docs/|any file \\(git show\\)), of the class docs in check-scope\\.json, whose "tests" does not name it`), what);
     rmSync(join(proj, file));

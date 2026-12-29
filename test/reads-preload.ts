@@ -32,8 +32,8 @@ const FILE_VAR = 'CALLBOARD_TEST_READS_FILE';
 if (DIR && ROOT && !process.env[FILE_VAR] && process.env['NODE_TEST_CONTEXT'] && process.argv[1]?.endsWith('.ts')) process.env[FILE_VAR] = relative(ROOT, resolve(process.argv[1]));
 const FILE = process.env[FILE_VAR];
 
-/** The git commands that show no file's text, only names and commits. */
-const GIT_NAMES = new Set(['rev-parse', 'ls-files', 'status', 'config', 'symbolic-ref', 'merge-base', 'rev-list', 'branch', 'remote', 'check-ignore', 'version', '--version']);
+/** The git commands that show no file's text: names and commits only, or nothing. */
+const GIT_NAMES = new Set(['init', 'rev-parse', 'ls-files', 'status', 'config', 'symbolic-ref', 'merge-base', 'rev-list', 'branch', 'remote', 'check-ignore', 'version', '--version']);
 
 if (DIR && ROOT && FILE) {
   const { appendFileSync, statSync } = fs;
@@ -53,7 +53,8 @@ if (DIR && ROOT && FILE) {
   /** A path of the project as test/reads.ts reads it, or null: not of the project, or git's or npm's own. A directory ends in a slash. */
   const inProject = (p: unknown): string | null => {
     const path = p instanceof URL ? (p.protocol === 'file:' ? fileURLToPath(p) : null) : Buffer.isBuffer(p) ? p.toString() : typeof p === 'string' ? p : null;
-    if (path === null) return null;
+    // An empty path names nothing; resolve would make it the working directory.
+    if (!path) return null;
     // The cheap way out for the many paths elsewhere: an absolute path is resolved only when it is under the project.
     const abs = path.startsWith('/') && !path.startsWith(top) && !path.includes('..') ? path : resolve(path);
     if (abs === ROOT) return '';
@@ -125,17 +126,23 @@ if (DIR && ROOT && FILE) {
   });
 
   /** Records what a started command is given: its arguments that are paths of the project, and the whole of it for git showing what files hold. */
-  const command = (cmd: unknown, args: unknown[], opts: { cwd?: unknown } | undefined) => {
+  const command = (cmd: unknown, args: unknown[] | null, opts: { cwd?: unknown } | undefined) => {
     if (typeof cmd !== 'string') return;
     const cwd = opts?.cwd instanceof URL ? fileURLToPath(opts.cwd) : typeof opts?.cwd === 'string' ? opts.cwd : process.cwd();
-    const words = [cmd, ...args.filter((x): x is string => typeof x === 'string')].flatMap((w) => (/[\s'"=]/.test(w) && w.length < 20_000 ? [w, ...w.split(/[\s'"=;|&<>()]+/)] : [w]));
+    // A shell's script (exec's command, or what follows -c) is read word by word; any other argument is one path, or an
+    // option's after its equals sign. Text a program is given, a hook's payload say, may name files and commands and read none.
+    const script = (w: string) => [w, ...w.split(/[\s'"=;|&<>()]+/)];
+    const argv = (args ?? []).filter((x): x is string => typeof x === 'string');
+    const scripts = args ? argv.filter((_, k) => /^-\w*c$/.test(argv[k - 1] ?? '')).flatMap(script) : script(cmd);
+    const words = [cmd, ...argv.flatMap((w) => (/^--[\w-]+=/.test(w) ? [w.slice(w.indexOf('=') + 1)] : [w])), ...scripts];
     for (const w of words) {
       if (!w || w.startsWith('-')) continue;
       const abs = resolve(cwd, w);
       if (abs === ROOT || !abs.startsWith(top)) continue;
       if (statSync(abs, { throwIfNoEntry: false })) isRead(abs, isDir(abs.slice(top.length)));
     }
-    const git = words.findIndex((w) => /(?:^|\/)git$/.test(w));
+    // git itself, or in a script.
+    const git = words.findIndex((w, k) => (k === 0 || k >= words.length - scripts.length) && /(?:^|\/)git$/.test(w));
     if (git < 0) return;
     let at = resolve(cwd);
     let i = git + 1;
@@ -150,14 +157,14 @@ if (DIR && ROOT && FILE) {
       note(`git ${sub}`);
     }
   };
-  const started = (a: unknown[]) => recording(() => {
+  const started = (a: unknown[], shell: boolean) => recording(() => {
     const at = a.findIndex((x, i) => i > 0 && x && typeof x === 'object' && !Array.isArray(x));
     const opts = (at < 0 ? undefined : a[at]) as { cwd?: unknown; env?: NodeJS.ProcessEnv } | undefined;
     // A process given an environment of its own still records: a copy of its options, with these variables back.
     if (opts?.env && !traced(opts.env)) a[at] = { ...opts, env: tracedEnv(opts.env) };
-    command(a[0], Array.isArray(a[1]) ? a[1] : [], opts);
+    command(a[0], Array.isArray(a[1]) ? a[1] : shell ? null : [], opts);
   });
-  for (const n of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) wrap(cp, n, started);
+  for (const n of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) wrap(cp, n, (a) => started(a, n === 'exec' || n === 'execSync'));
   syncBuiltinESMExports();
 
   if (process.argv[1]) path(process.argv[1]);
