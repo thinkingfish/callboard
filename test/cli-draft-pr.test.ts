@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { neverDelegated } from '../src/delegate.ts';
 import { mergeWait } from '../src/view.ts';
+import { questionPr } from '../src/publish.ts';
+import type { QuestionRow } from '../src/store.ts';
 import { basicInitiative, fakeGh, rows, seededConverged, seededPair, setup, waitFor, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 /** What a converged task's merge waits on, as a delegate's attention has it. */
@@ -577,4 +579,54 @@ test('an approval given while the draft is closed on GitHub says that nothing is
 
 test('no delegate marks a PR ready', () => {
   assert.match(neverDelegated(['pr', 'ready', 'demo.1'])!, /ready/);
+});
+
+/** What the console's approval dialog shows of the question's PR. */
+function dialogPr(e: Env, q: number): ReturnType<typeof questionPr> {
+  const db = openDb(join(e.home, 'callboard.db'));
+  try {
+    return questionPr(db, rows<QuestionRow>(e, 'SELECT * FROM questions WHERE id = ?', q)[0]!);
+  } finally {
+    db.close();
+  }
+}
+
+test('the dialog names the draft, its checks, and the default; a draft the developer kept defaults to staying one, and a ready PR offers no choice', async (t) => {
+  const e = setup(t);
+  const { gh, s, q, head, task } = await waitingDraft(e);
+  gh.pr(7, { head, checks: 'passing', headRef: 'feat/demo' });
+  gh.set(7, { isDraft: true });
+  ticks(e);
+  assert.deepEqual(dialogPr(e, q), { line: 'PR #7 is open as a draft with placeholder text (checks passing).', choice: { ready: true, opens: false } });
+  e.cb('answer', `Q${q}`, '--approve', '--draft');
+  await e.tickUntil('the text', () => gh.view(7).title === 'Change feat/demo');
+  ticks(e);
+  const newer = s.askPrBody('A newer body.\n').id;
+  assert.deepEqual(dialogPr(e, newer), { line: 'PR #7 is a draft (checks passing).', choice: { ready: false, opens: false } });
+  e.cb('pr', 'ready', task);
+  await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+  ticks(e);
+  assert.deepEqual(dialogPr(e, newer), { line: 'PR #7 is open for review (checks passing).', choice: null });
+});
+
+test('with no PR the dialog offers to open it ready or as a draft', async (t) => {
+  const e = setup(t);
+  const { s } = drafting(e, { off: true });
+  s.converge();
+  assert.deepEqual(dialogPr(e, await asked(e, s)), { line: 'No PR is open yet.', choice: { ready: true, opens: true } });
+});
+
+test("a draft kept with an edited body stays the choice when you approve past the advisor's findings", async (t) => {
+  const e = setup(t);
+  const { gh, q } = await waitingDraft(e);
+  const body = join(e.dir, 'mine.md');
+  writeFileSync(body, 'In my words.\n');
+  e.cb('pref', 'set', 'advisor', 'on');
+  e.cb('answer', `Q${q}`, '--approve', '--draft', '--body', body);
+  e.cb('pref', 'set', 'advisor', 'off');
+  assert.equal(dialogPr(e, q)!.choice!.ready, false);
+  e.cb('answer', `Q${q}`, '--approve', '--anyway', '--body', body);
+  await e.tickUntil('the text', () => gh.view(7).body === 'In my words.\n');
+  ticks(e);
+  assert.deepEqual(readies(gh), []);
 });

@@ -24,6 +24,7 @@ import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
 import { prSummary } from './prwatch.ts';
+import { questionPr } from './publish.ts';
 import { delegatedSummary, holdCausedBy, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { type StandingPane, questionFiles, standingPanes } from './standing.ts';
 import { handoffCommand } from './core/standing.ts';
@@ -269,6 +270,8 @@ export interface QuestionView {
   asker: string | null;
   /** The copy of the document the developer reviews: Callboard's, fixed when the question was raised. */
   doc: { path: string; source: string | null; text: string } | null;
+  /** For a pr-body question, where the task's PR stands, and whether the approval marks it ready or keeps it a draft, with the default; no choice when it is ready already. */
+  pr: ReturnType<typeof questionPr>;
   /** How to reach the asker's session in a terminal (attachOf). */
   attach: AttachView;
   /** The delegate that asked a question naming no task (callboard ask --as A); null for a task's question. */
@@ -799,7 +802,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   if (qn.task_id === null) {
     const agent = qn.raised_by ?? 'the delegate';
     return {
-      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: null, doc: null, delegate: qn.raised_by,
+      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: null, doc: null, pr: null, delegate: qn.raised_by,
       handoff: qn.raised_by ? handoffCommand(qn.raised_by, qn.client ?? '') : null,
       files: questionFiles(c.db, qn.id).map((f) => ({ source: f.source, path: f.path, text: f.text })),
       attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
@@ -808,7 +811,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
     id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
-    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, delegate: null, handoff: null, files: [],
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }

@@ -703,25 +703,53 @@ export function draftRefusal(pr: PrRow | undefined): string | null {
   return pr && pr.draft === 0 && pr.state === 'OPEN' ? `PR #${pr.number} is ready for review already. To make it a draft again: gh pr ready --undo ${pr.url}; then approve` : null;
 }
 
+/** What an approval may do with the PR beyond setting its text: mark it ready, or keep it a draft. */
+export interface ReadyChoice {
+  /** The default. */
+  ready: boolean;
+  /** Whether the approval opens the PR. */
+  opens: boolean;
+}
+
 /**
- * Keeps with an approval what the developer chose for the PR, or the default:
- * a PR to be opened, or a draft whose text was never approved, is marked
- * ready; an approved draft is left as it is; and an earlier approval's
- * choice still to be carried out stands. A PR that is ready already needs
- * nothing. Run in the transaction that approves.
+ * The choice the approval of a PR body has, with its default: a PR to be
+ * opened, or a draft whose text was never approved, is marked ready; an
+ * approved draft stays one. A choice the developer made before that is still
+ * to be carried out stands: with this question's body while the advisor
+ * checked it, or with an earlier approval. Null when the PR is ready already,
+ * or is not Callboard's to publish.
  */
-export function requestReady(db: DB, qn: QuestionRow, ready?: boolean): void {
-  if (qn.kind !== 'pr-body' || !qn.task_id || !publishesFor(db, qn.task_id)) return;
+function readyChoice(db: DB, qn: QuestionRow): ReadyChoice | null {
+  if (qn.kind !== 'pr-body' || !qn.task_id || !publishesFor(db, qn.task_id)) return null;
   const pr = q.pr(db, qn.task_id);
-  const opening = !pr || unapproved(db, pr);
+  if (pr?.draft === 0 && pr.state === 'OPEN') return null;
+  const said = one<{ pr_ready: number }>(db, 'SELECT pr_ready FROM advisor_checks WHERE question_id = ? AND pr_ready IS NOT NULL ORDER BY id DESC LIMIT 1', qn.id);
   const before = one<{ pr_ready: number | null }>(db,
     "SELECT pr_ready FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'answered' AND approved_doc IS NOT NULL AND id != ? ORDER BY id DESC LIMIT 1", qn.task_id, qn.id);
-  let want: boolean | null;
-  if (pr?.draft === 0 && pr.state === 'OPEN') want = null;
-  else if (ready !== undefined) want = ready;
-  else if (opening) want = before?.pr_ready !== 0;
-  else want = readyWanted(db, qn.task_id, qn.id) ? true : null;
+  const ready = said ? said.pr_ready === 1 : !pr || unapproved(db, pr) ? before?.pr_ready !== 0 : readyWanted(db, qn.task_id, qn.id) !== null;
+  return { ready, opens: !pr };
+}
+
+/** Keeps with an approval what the developer chose for the PR, or the default (readyChoice). Run in the transaction that approves. */
+export function requestReady(db: DB, qn: QuestionRow, ready?: boolean): void {
+  const choice = readyChoice(db, qn);
+  const want = choice && (ready ?? choice.ready);
   run(db, 'UPDATE questions SET pr_ready = ?, pr_ready_at = ? WHERE id = ?', want === null ? null : want ? 1 : 0, now(), qn.id);
+}
+
+/** How the PR's checks stand, in words. */
+export const checksWord = (pr: PrRow): string => (pr.checks === 'failing' ? 'checks failing' : pr.checks === 'pending' ? 'checks running' : pr.checks === 'passing' ? 'checks passing' : 'no checks reported yet');
+
+/** For the approval dialog of a PR body: where the task's PR stands, and the choice the approval has. Null for any other question. */
+export function questionPr(db: DB, qn: QuestionRow): { line: string; choice: ReadyChoice | null } | null {
+  if (qn.kind !== 'pr-body' || !qn.task_id) return null;
+  const pr = q.pr(db, qn.task_id);
+  const choice = readyChoice(db, qn);
+  if (!pr) return { line: 'No PR is open yet.', choice };
+  if (pr.state === 'CLOSED') return { line: `PR #${pr.number} is closed on GitHub: Callboard publishes nothing until it is reopened.`, choice };
+  if (pr.state === 'MERGED') return { line: `PR #${pr.number} merged.`, choice: null };
+  const how = pr.draft === 0 ? 'open for review' : unapproved(db, pr) ? 'open as a draft with placeholder text' : pr.draft ? 'a draft' : 'open';
+  return { line: `PR #${pr.number} is ${how} (${checksWord(pr)}).`, choice };
 }
 
 /** callboard pr ready: the developer asks for the task's approved draft to be marked ready. */

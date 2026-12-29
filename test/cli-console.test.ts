@@ -509,6 +509,9 @@ test("a delegate's question that names no task is answered from its workspace's 
   assert.equal(item.question!.delegate, 'claude-lead');
   assert.deepEqual(item.question!.files.map((f) => [f.source, f.text]), [[brief, '# Draft brief\n\nAdd the thing.\n']]);
 
+  // The approval's flags reach callboard answer, which says what they go with; any other is refused here.
+  assert.match((await action(c, 'answer', ['Q1', '--approve', '--draft'])).output!, /Q1 carries no document to approve/);
+  assert.match((await action(c, 'answer', ['Q1', '--approve', '--ready'])).output!, /Q1 carries no document to approve/);
   let r = await action(c, 'answer', ['Q1', 'Yes, add it.']);
   assert.ok(r.ok, r.error ?? r.output);
   assert.match(r.output!, /Q1 answered; claude-lead reads it in callboard delegate handoff --as claude-lead --workspace acme/);

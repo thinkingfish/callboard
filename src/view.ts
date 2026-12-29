@@ -27,7 +27,7 @@ import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
 import { ciJobs, parsePrUrl, prHold, prSummary, readyCommand, readyWanted, unapproved } from './prwatch.ts';
-import { approvedBody, bodyDrift, openedBeside, publishProblem } from './publish.ts';
+import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
@@ -618,9 +618,6 @@ export function mergeWait(db: DB, taskId: string, commit: string): string | unde
   if (pr.draft) return `PR #${pr.number}, a draft, to be marked ready (${readyWanted(db, taskId) ? 'by Callboard, as you asked' : readyCommand(db, pr)}), then your merge of it`;
   return pr.checks === 'pending' ? `its checks, then your merge of PR #${pr.number}` : `your merge of PR #${pr.number}`;
 }
-
-/** How the PR's checks stand, in words. */
-const checksWord = (pr: PrRow): string => (pr.checks === 'failing' ? 'checks failing' : pr.checks === 'pending' ? 'checks running' : pr.checks === 'passing' ? 'checks passing' : 'no checks reported yet');
 
 /** What the PR line of a task with no PR says while Callboard is to open a draft at its convergence, or null. */
 export function draftComing(db: DB, t: TaskRow): string | null {
