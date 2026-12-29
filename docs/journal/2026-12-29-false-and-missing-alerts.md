@@ -65,6 +65,11 @@ workspace's view. Nothing else of the three reports was.
   refusal (`conflictWith`), and nothing searches the text.
 - **A lane's signal is its own workspace's,** whatever task or participant it
   claims, so a claim cannot make Callboard type into another workspace.
+- **Who is told gives nothing away either.** A lane's signal that named
+  another workspace's participant was told to nobody, while one naming
+  nobody's went to the session whose launch sent it (review round 3). Both
+  go to that session now: a participant the lane may not name is dropped
+  before Callboard looks for the sender.
 - **A reopen in the second of the merge counts as after it.** GitHub gives
   whole seconds, and the two times were compared as text, which put
   12:00:00.999Z before 12:00:00Z (review round 1).

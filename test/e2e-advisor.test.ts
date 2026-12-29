@@ -15,7 +15,7 @@ import { MEMORY_MAKER, agentDid, basicInitiative, fakeGh, openGate, rows, seeded
 import { writeSpool } from '../src/spool.ts';
 
 const BRIEFING = [
-  '## TL;DR', 'A failing operation in {task} now gives up after three tries. [unverified]',
+  '## TL;DR', 'A failing operation in {task} now gives up after three tries.',
   '## Why it exists', 'The developer asked for {task} to stop retrying forever. [author]',
   '## The key insight', 'A retry budget per operation, not per request. [checked] draft.md:1',
   '## If you run operations', 'A failing operation now gives up after three tries. [unverified]',

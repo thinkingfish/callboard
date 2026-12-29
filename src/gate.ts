@@ -180,6 +180,13 @@ export function waitOf(db: DB, participantId: string): WaitRow | undefined {
  */
 /** How the reason of a launch that waits for its base to be fetched begins, not for memory. */
 export const FETCH_WAIT = 'fetching origin/';
+/** How the reason of a launch that waits for tmux begins: while it cannot be asked, the role's last session may still run. */
+export const TMUX_WAIT = 'no answer to go by from tmux: ';
+
+/** What starts a waiting launch by itself, for a view; null when it waits for memory, which the developer can overrule. */
+export function waitsUntil(w: Pick<WaitRow, 'reason'>): string | null {
+  return w.reason.startsWith(FETCH_WAIT) ? 'the fetch ends' : w.reason.startsWith(TMUX_WAIT) ? 'tmux answers' : null;
+}
 
 export function holdLaunch(db: DB, p: ParticipantRow, via: string, g: Pick<Gate, 'reasons'>, by: Requester): WaitRow {
   const reason = g.reasons.join('; ');
@@ -477,7 +484,7 @@ export function recordTmux(c: Ctx, answered: boolean): void {
   if (answered === !since) return;
   setSetting(c.db, TMUX_STUCK, answered ? '' : now());
   if (answered) logEvent(c.db, 'tmux-answered', `tmux answers again; it had not since ${since}`);
-  else logEvent(c.db, 'tmux-stuck', 'tmux did not answer in time; nothing is typed, started, or ended until it does');
+  else logEvent(c.db, 'tmux-stuck', 'tmux did not answer, or could not be reached; nothing is typed, started, or ended until it does');
   c.out(answered ? 'tmux answers again' : 'tmux does not answer; shown in attention');
 }
 
@@ -489,7 +496,7 @@ function tmuxItem(c: Ctx): AttentionItem | null {
   return {
     key: `tmux:${since}`, kind: 'tmux', initiative: '-', task: '-', at: since,
     text: `tmux has not answered Callboard since ${clock(since)}. Until it does, Callboard types into no session and starts or ends none, and it takes none of them for ended: they may be running as before. This clears by itself once tmux answers.`,
-    action: `see whether tmux answers you: ${list}. If that hangs too, its server is stuck. Killing the server ends every session on it, so do that only if it does not recover`,
+    action: `see whether tmux answers you: ${list}. If that hangs, its server is stuck; if it fails, or does not list your sessions, their server may still run with its socket file gone. Killing the server ends every session on it, so do that only if it does not recover`,
   };
 }
 
@@ -782,8 +789,8 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   const waits = all<WaitRow & { task_id: string; client: string }>(c.db,
     `SELECT w.*, p.task_id, i.client FROM launch_waits w JOIN participants p ON p.id = w.participant_id JOIN tasks t ON t.id = p.task_id
      JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client)
-    // One waiting for a fetch needs nothing from anyone.
-    .filter((w) => !w.reason.startsWith(FETCH_WAIT));
+    // One waiting for a fetch needs nothing from anyone, and [tmux] says what one waiting for tmux needs.
+    .filter((w) => !waitsUntil(w));
   const t = viewThresholds(c.db, v);
   let m: Measured | null = null;
   const lowNow = (mm: Memory) => mm.available !== null && mm.available < t.minAvailable;

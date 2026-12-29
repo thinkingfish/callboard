@@ -214,7 +214,11 @@ text. Change it here, not in a harness-specific copy.
   adds a fixture: run `node test/fixtures/schemas/generate.ts` and commit
   the file it writes. `test/migration.test.ts` fails while the current
   schema has none, and upgrades every fixture to it, which finds a column
-  that only new databases get (`test/schemas.ts`).
+  that only new databases get (`test/schemas.ts`). The fixtures are few:
+  the current schema, and the older ones that between them take every
+  upgrade step. The same test fails when a step has no fixture that takes
+  it, and names each older fixture the others make unnecessary: delete it
+  in the same change, after adding the new one.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it, or freeze it (`CALLBOARD_TEST_CLOCK`).
@@ -333,8 +337,10 @@ text. Change it here, not in a harness-specific copy.
   read in the console (`advisor consult`, items named `kind:id`), and checks
   a PR body the developer edited before the approval goes. Each briefing's
   depth follows what the developer already knows (`briefing.depth` is the
-  default). Code and docs briefings share sections
-  with guidance tailored to each kind (`sectionsFor` in `src/core/advisor.ts`).
+  default). A code change's briefing has six sections, a docs task's only
+  Summary and Action Items (`sectionsFor` in `src/core/advisor.ts`);
+  `openingProblems` there holds the limits on a TL;DR and a Summary, and
+  `src/core/prose.ts` counts their sentences and words.
   The PR-body prompt quotes none of the briefing. The author drafts the body.
   At close, the docs note becomes a proposed idea labeled `docs`.
   `advisor briefings` shows how often each briefing was read and questioned. `advisorHold`

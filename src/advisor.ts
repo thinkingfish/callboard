@@ -39,7 +39,7 @@ import { callboardHome } from './paths.ts';
 import { forkPoint } from './privacy.ts';
 import { readThread } from './core/thread.ts';
 import { latestConverged } from './core/codediff.ts';
-import { dropWait, globalThresholds, launchGate, waitOf } from './gate.ts';
+import { dropWait, globalThresholds, launchGate, waitOf, waitsUntil } from './gate.ts';
 import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
@@ -50,7 +50,7 @@ import { insertProposal, localTime } from './ideas.ts';
 import { ideaId } from './core/ideas.ts';
 import {
   ANSWER_LIMIT, BRIEFING_LIMIT, CONSULT_LIMIT, DOCS_LABEL, DOCS_NOTE_LIMIT, MEMORY_KIND_HEADING, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, TOPIC_LIMIT,
-  advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, checkPrompt, consultPrompt, isDepth, isMemoryKind, itemKey, itemWords, knowsLines, memoryMakerStart, missingSections,
+  advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, checkPrompt, consultPrompt, isDepth, isMemoryKind, itemKey, itemWords, knowsLines, memoryMakerStart, missingSections, openingProblems,
   bySectionOf, parseDocsNote, parseFindings, parseItem, proposalLine, proposalsPrompt, readersLines, renderMemory, sectionOf, sectionText, sectionsFor, shownText, takePrompt,
   type AskedFor, type BriefingKind, type BriefingNote, type CaseBase, type CaseCtx, type Depth, type Item, type Knows, type MemoryKind, type Note, type ProposalView, type StoredSectionKey,
 } from './core/advisor.ts';
@@ -836,7 +836,7 @@ export const STANDBY_PAUSE_MS = 10 * 60_000;
 
 /** Why the machine has no room for a session that only waits: a launch waits for memory, or memory or pressure is past its threshold. Null when it has room. */
 function memoryShort(db: DB): string | null {
-  const w = one<{ participant_id: string; reason: string }>(db, 'SELECT participant_id, reason FROM launch_waits ORDER BY since LIMIT 1');
+  const w = all<{ participant_id: string; reason: string }>(db, 'SELECT participant_id, reason FROM launch_waits ORDER BY since').find((x) => !waitsUntil(x));
   if (w) return `${w.participant_id} waits to start: ${w.reason}`;
   const t = globalThresholds(db);
   const mem = readMemory();
@@ -1315,10 +1315,10 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
       ? qs.map((x) => `Q${x.id}${x.kind ? ` (${x.kind})` : ''}: ${x.text}\nAnswer: ${x.status === 'answered' ? (x.answer ?? '(answered in the terminal)') : '(not answered yet)'}\n`)
       : ['None: the developer was not asked anything on this task.', '']),
     ...(reports.length ? ['## Reports', '', ...reports.flatMap((r) => [`R${r.id} (${r.outcome}):`, r.text.trim(), ''])] : []),
-    ...readersLines(readersOf(db, task.id)),
+    ...readersLines(readersOf(db, task.id), briefingKind(db, task)),
     '## What the developer already knows',
     '',
-    ...knowsLines(knowsOf(db, task, round)).map((l) => `- ${l}`),
+    ...knowsLines(knowsOf(db, task, round), briefingKind(db, task)).map((l) => `- ${l}`),
     '',
     ...(isDocsTask(db, task)
       ? ['## Readers and checks (a docs task)', '', 'What Callboard holds about it, as callboard docs show tells the developer (so "you" there is the developer): its readers, the repositories it describes and their pinned revisions, its checks and the developer\'s decisions on them, the skills each role used, and the developer\'s reads. The reader trials are in the editor\'s rounds, in thread.md.', '', '```', ...docsShow(db, task, true), '```', '']
@@ -1619,6 +1619,8 @@ export function ingestBriefing(c: Ctx, d: Record<string, unknown>): void {
   const kind = briefingKind(c.db, q.task(c.db, taskId)!);
   const missing = missingSections(text, kind);
   if (missing.length) throw new Error(`briefing submit: the briefing has no ## heading for ${missing.join(', ')}`);
+  const problems = openingProblems(text, kind);
+  if (problems.length) throw new Error(`briefing submit: ${problems.join(' ')}`);
   const depth = String(d['depth'] ?? '');
   if (!isDepth(depth)) throw new Error(`briefing submit: --depth is short, normal, or deep, not "${depth}"`);
   const docs = forDocsOf(d);

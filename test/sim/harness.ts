@@ -382,7 +382,7 @@ export class Actor {
         return;
       }
       case 'brief': {
-        writeFileSync(s.file, SECTIONS.map((x) => `## ${x.title}\n${x.key} of ${s.task}. [unverified]`).join('\n\n'));
+        writeFileSync(s.file, SECTIONS.map((x) => `## ${x.title}\n${x.key} of ${s.task}.${x.key === 'tldr' ? '' : ' [unverified]'}`).join('\n\n'));
         const r = this.cli(['briefing', 'submit', '--task', s.task, '--file', s.file, '--depth', 'normal', '--no-docs', 'the simulated briefing has nothing for the docs']);
         this.log.push(`● callboard briefing submit: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
         return;

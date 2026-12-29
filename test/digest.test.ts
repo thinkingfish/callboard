@@ -17,7 +17,7 @@ import { parseMarkdown, type MdBlock, type MdInline } from '../src/core/markdown
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { frozenClock, tempDir, type Cleanup } from './helpers.ts';
-import { OLD_CODE, OLD_DOCS, REFERENCE, REFERENCE_TLDR, briefing } from './briefing-fixtures.ts';
+import { OLD_CODE, OLD_DOCS, REFERENCE, REFERENCE_TLDR, briefing, docsBriefing } from './briefing-fixtures.ts';
 
 const HOUR = 60 * 60_000;
 
@@ -205,6 +205,9 @@ test("the briefing in brief is its TL;DR, cut on a word at 800 characters; an ol
   assert.equal(briefOf(REFERENCE, 'docs'), REFERENCE_TLDR, 'the whole of the reference TL;DR, its pointer at Action Items included');
   assert.match(briefOf(REFERENCE, 'docs')!, /see Action Items\.$/);
   assert.equal(briefOf(briefing({ tldr: 'One.\n\nTwo.' }), 'code'), 'One. Two.');
+  assert.equal(briefOf(docsBriefing({ summary: 'One.\n\nTwo.' }), 'docs'), 'One. Two.', "a docs task's, its Summary");
+  const longest = Array.from({ length: 150 }, () => 'readers').join(' ');
+  assert.equal(briefOf(docsBriefing({ summary: longest }), 'docs'), longest, 'whole, at the longest Summary taken');
   const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
   const cut = briefOf(briefing({ tldr: words(200) }), 'code')!;
   assert.ok(cut.length <= 801 && cut.length > 700, `${cut.length} characters`);

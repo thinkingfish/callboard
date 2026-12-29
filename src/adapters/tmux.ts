@@ -4,7 +4,7 @@
 import { execFile } from 'node:child_process';
 import { spawnSync } from '../spawn.ts';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { nowMs } from '../clock.ts';
 import type { DeliveryResult, LaunchCommand, Pace, RuntimeAdapter, SessionInfo } from './types.ts';
 
@@ -80,6 +80,20 @@ const WORKING_LINE = [
   /^[^\s❯›>]\s[^\n]*\([^()\n]*esc to interrupt/im, // "• Working (2s • esc to interrupt) · …", "✻ Working… (esc to interrupt)"
   /^[\u2800-\u28ff]\s+[^\s\u2800-\u28ff]/m, // agy's braille spinner and phase: "⣾ Generating...", "⣟ Running command... 2s"
 ];
+/**
+ * What a narrow window leaves of either: cut anywhere, down to "· …" in
+ * Claude Code's mode line and "• Working (…" in Codex. Claude Code 2.1.358
+ * cuts it at 40 columns, Codex 0.179.0 under 33.
+ */
+const CUT_HINT = /(?:^|·)[ \t]*(?:e|es|esc|esc [a-z ]*)?…[ \t]*$/im;
+const CUT_WORKING_LINE = /^[•◦]\s[^\n(]*\((?:\d[^()\n]*)?…[ \t]*$/m;
+/**
+ * A window under this many columns may show no trace of a working line:
+ * Claude Code drops the hint whole at 22, and Codex's longest line,
+ * "◦ Reconnecting... waiting for network (…", is cut before its parenthesis
+ * under 40.
+ */
+export const MIN_COLS = 40;
 const DIALOG = [
   agyQuestion('Run this command\\?'),
   agyQuestion('Do you trust the contents of this project\\?'),
@@ -238,9 +252,19 @@ export const TMUX_PAUSE_MS = 10_000;
  */
 export class TmuxTimeout extends Error {}
 
+/**
+ * tmux failed at once, and nothing shows that its server has exited: its
+ * socket file may be gone or closed to Callboard while the server and its
+ * sessions run on, or a new server took the path. It says as little of a
+ * session as a timeout does, and callers treat it as one.
+ */
+export class TmuxUnreachable extends TmuxTimeout {}
+
 /** Why a session is not idle: text in its input box, whatever it says; and a screen that did not hold still. */
 export const UNSENT = 'input box holds unsent text';
 export const CHANGING = 'screen still changing';
+/** Why a session may not be idle: its window has no room for the line that would say it is at work. */
+export const TOO_NARROW = 'its window is too narrow to show whether it is busy; widen the terminal attached to it, or detach it';
 
 /** The words for a tmux that does not answer, in what Callboard says a prompt or a close waits for. */
 export const NOT_ANSWERING = 'tmux is not answering';
@@ -271,7 +295,9 @@ function limitMs(): number {
  */
 const KILL = 'SIGKILL';
 
-const INSPECT_FORMAT = '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_width}\t#{@callboard_settle_ms}\t#{@callboard_paste_ms}';
+/** The server that answers: its socket's path and its process ID, which tmux gives for a target that matches no session too. */
+const SERVER_FORMAT = '#{socket_path}\t#{pid}';
+const INSPECT_FORMAT = `${SERVER_FORMAT}\t#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_width}\t#{@callboard_settle_ms}\t#{@callboard_paste_ms}`;
 
 interface InspectHead {
   created: string;
@@ -283,12 +309,15 @@ interface InspectHead {
   paste: number | null;
 }
 
-/** display-message's answer for INSPECT_FORMAT, or null when it names no session. */
+/** display-message's answer for INSPECT_FORMAT, or null when its server has no such session; throws TmuxUnreachable when that server does not speak for the path. */
 function inspectHead(out: string): InspectHead | null {
-  const [created, launch, dead, status, width, settleMs, pasteMs] = out.trim().split('\t');
+  const [path, pid, created, launch, dead, status, width, settleMs, pasteMs] = out.replace(/\n$/, '').split('\t');
   // tmux 3.6 answers a target that matches no session, while its server runs, with empty fields and status 0:
   // a session has a creation time, so without one there is no session.
-  if (!created) return null;
+  if (!created) {
+    if (anotherServer(path, pid)) throw new TmuxUnreachable(ANOTHER_SERVER);
+    return null;
+  }
   return { created, launch, dead, status, width, settle: paceMs(settleMs), paste: paceMs(pasteMs) };
 }
 
@@ -327,6 +356,79 @@ export function socketListening(path: string): boolean {
   return text.split('\n').some((line) => line.trimEnd().endsWith(` ${path}`));
 }
 
+/** The words for a path where a server answers and another may still run (anotherServer). */
+const ANOTHER_SERVER = 'tmux answers, but an earlier server that it replaced at the same socket path may still run, with its sessions';
+
+/** The targets of a process's open files that are sockets, as "socket:[<inode>]"; none when they cannot be read. */
+function socketsOf(pid: string): string[] {
+  try {
+    return readdirSync(`/proc/${pid}/fd`).flatMap((fd) => {
+      try {
+        const to = readlinkSync(`/proc/${pid}/fd/${fd}`);
+        return to.startsWith('socket:') ? [to] : [];
+      } catch {
+        return []; // closed meanwhile
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+
+function mountNamespace(pid: string): string | null {
+  try {
+    return readlinkSync(`/proc/${pid}/ns/mnt`);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a server other than the one that answers (pid) still listens on
+ * its socket path: one whose socket file was removed, so a new server could
+ * take the path. The new one truthfully has none of the old one's sessions.
+ * A listener in another mount namespace is no such server: a lane has a
+ * /tmp of its own, and /proc/net/unix names its sockets alike. One nobody
+ * can be found to hold counts as such a server.
+ */
+function anotherServer(path: string | undefined, pid: string | undefined): boolean {
+  if (!path || !pid) return false; // a tmux too old to say
+  let text: string;
+  try {
+    text = readFileSync('/proc/net/unix', 'utf8');
+  } catch {
+    return false; // no such list here: the server's answer is all there is
+  }
+  // Num RefCount Protocol Flags Type St Inode Path; the flag marks a socket that listens, not one of its connections.
+  const listening = new Set(text.split('\n').filter((l) => l.endsWith(` ${path}`)).map((l) => l.trim().split(/\s+/))
+    .filter((f) => f[3] === '00010000').map((f) => `socket:[${f[6]}]`));
+  if (listening.size < 2) return false;
+  const here = mountNamespace(pid);
+  for (const other of readdirSync('/proc')) {
+    if (!/^\d+$/.test(other)) continue;
+    const ns = other === pid ? null : mountNamespace(other);
+    // A namespace that cannot be read explains nothing away.
+    if (other === pid || (ns !== null && here !== null && ns !== here)) for (const s of socketsOf(other)) listening.delete(s);
+  }
+  return listening.size > 0;
+}
+
+/**
+ * Whether a tmux command that failed says there is no such session: the
+ * server answered so, or it has exited, which only a path no process
+ * listens on proves. A server whose socket file was moved or removed still
+ * runs, with its sessions, and tmux then fails with the same words.
+ */
+function saysAbsent(stderr: string): boolean {
+  if (/can't find (?:session|window|pane)/.test(stderr)) return true;
+  // tmux 3.6 says "error connecting to <socket> (No such file or directory)", or "no server running on <socket>" for a socket no server holds.
+  const m = /(?:no server running on (.+)|error connecting to (.+) \((?:No such file or directory|Connection refused)\))$/m.exec(stderr);
+  return !!m && !socketListening((m[1] ?? m[2])!);
+}
+
+/** What a command that failed says, on one line. */
+const unreachable = (said: string) => new TmuxUnreachable(`tmux could not be reached, though its server may still run (${said.trim().split('\n')[0]})`);
+
 export class TmuxAdapter implements RuntimeAdapter {
   readonly name = 'tmux';
   /** The tmux server (-L name) this adapter runs sessions on; '' for the user's default server. */
@@ -335,7 +437,7 @@ export class TmuxAdapter implements RuntimeAdapter {
   private readonly timeoutMs: number;
   /** Until when, on Callboard's clock, calls fail at once: set by a timeout. */
   private pausedUntil = 0;
-  /** How many calls have run out of time, so a pass can tell whether one did since it began. */
+  /** How many calls had no answer to go by (TmuxTimeout, TmuxUnreachable), so a pass can tell whether one did since it began. */
   timeouts = 0;
 
   constructor(server = '', timeoutMs = limitMs()) {
@@ -364,6 +466,25 @@ export class TmuxAdapter implements RuntimeAdapter {
     this.timeouts++;
     this.pausedUntil = nowMs() + TMUX_PAUSE_MS;
     throw this.timedOut();
+  }
+
+  /** Runs a look at one session: null when tmux says there is none, and TmuxUnreachable, counted, when a failure does not tell. */
+  private look<T>(ask: () => T): T | null {
+    try {
+      return ask();
+    } catch (e) {
+      return this.noSession(e);
+    }
+  }
+
+  /** What a failed look says: null for no session, or it throws. */
+  private noSession(e: unknown): null {
+    if (e instanceof TmuxUnreachable) this.timeouts++;
+    if (e instanceof TmuxTimeout) throw e;
+    const said = (e as Error).message;
+    if (saysAbsent(said)) return null;
+    this.timeouts++;
+    throw unreachable(said);
   }
 
   private timedOut(ms = this.timeoutMs): TmuxTimeout {
@@ -421,32 +542,22 @@ export class TmuxAdapter implements RuntimeAdapter {
    * The session's identity and whether its harness is alive, without its
    * screen: what inspect returns, less the capture, for a caller that reads
    * no screen (one tmux call instead of two). As with inspect, null says
-   * there is no such session; a tmux that does not answer throws TmuxTimeout.
+   * there is no such session, and no answer to go by throws.
    */
   status(ref: string): Omit<SessionInfo, 'screen' | 'rawScreen' | 'width'> | null {
-    let line: string;
-    try {
-      line = this.tmux(['display-message', '-p', '-t', `=${ref}:`, '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}']).trim();
-    } catch (e) {
-      if (e instanceof TmuxTimeout) throw e;
-      return null;
-    }
-    const [created, launch, dead, status] = line.split('\t');
-    // As in inspect: without a creation time there is no session.
-    if (!created) return null;
-    return { tag: created, launchId: launch ? Number(launch) : null, alive: dead !== '1', exitStatus: dead === '1' && status ? Number(status) : null };
+    const head = this.look(() => inspectHead(this.tmux(['display-message', '-p', '-t', `=${ref}:`, INSPECT_FORMAT])));
+    if (!head) return null;
+    const { screen: _screen, rawScreen: _raw, width: _width, ...rest } = sessionInfo(head, '');
+    return rest;
   }
 
-  /** The session as tmux describes it now, or null when there is none. Throws TmuxTimeout when tmux does not answer. */
+  /**
+   * The session as tmux describes it now, or null when tmux says there is
+   * none, or has exited. Throws TmuxTimeout when tmux does not answer, and
+   * TmuxUnreachable when it fails in a way that does not tell.
+   */
   inspect(ref: string): SessionInfo | null {
-    let line: string;
-    try {
-      line = this.tmux(['display-message', '-p', '-t', `=${ref}:`, INSPECT_FORMAT]);
-    } catch (e) {
-      if (e instanceof TmuxTimeout) throw e;
-      return null;
-    }
-    const head = inspectHead(line);
+    const head = this.look(() => inspectHead(this.tmux(['display-message', '-p', '-t', `=${ref}:`, INSPECT_FORMAT])));
     if (!head) return null;
     let raw = '';
     try {
@@ -471,14 +582,12 @@ export class TmuxAdapter implements RuntimeAdapter {
         fail(new Error(`tmux ${args[0]}: ${String(stderr).trim() || err.message.split('\n')[0]}`));
       });
     });
-    let line: string;
+    let head: InspectHead | null;
     try {
-      line = await run(['display-message', '-p', '-t', `=${ref}:`, INSPECT_FORMAT]);
+      head = inspectHead(await run(['display-message', '-p', '-t', `=${ref}:`, INSPECT_FORMAT]));
     } catch (e) {
-      if (e instanceof TmuxTimeout) throw e;
-      return null;
+      head = this.noSession(e);
     }
-    const head = inspectHead(line);
     if (!head) return null;
     let raw = '';
     try {
@@ -495,6 +604,8 @@ export class TmuxAdapter implements RuntimeAdapter {
     const part = belowTranscript(info.screen);
     if (HINT.test(part) || WORKING_LINE.some((re) => re.test(info.screen))) return { idle: false, why: 'harness shows it is working' };
     for (const re of DIALOG) if (re.test(part)) return { idle: false, why: 'harness shows a dialog or permission prompt' };
+    // Before the draft: beside one, a cut line is still a sign of work.
+    if (CUT_HINT.test(part) || CUT_WORKING_LINE.test(info.screen) || (info.width !== undefined && info.width < MIN_COLS)) return { idle: false, why: TOO_NARROW };
     const draft = composerDraft(info.rawScreen);
     if (draft === null) return { idle: false, why: 'no input prompt visible' };
     // Not what it says: the reason is stored (a held handoff, the event log), and a draft is the developer's until they submit it.
@@ -568,43 +679,36 @@ export class TmuxAdapter implements RuntimeAdapter {
     return `tmux ${this.server ? `-L ${this.server} ` : ''}capture-pane -p -J -S -80 -t '=${ref}:'`;
   }
 
-  /** Ends a session. Throws TmuxTimeout when tmux does not answer: the session may still run, or end later. */
+  /** Ends a session, if there is one. Throws TmuxTimeout when tmux does not answer, or cannot be reached: the session may still run, or end later. */
   kill(ref: string): void {
-    this.spawn(['kill-session', '-t', `=${ref}`]);
+    const r = this.spawn(['kill-session', '-t', `=${ref}`]);
+    if (r.status === 0 || this.status(ref) === null) return;
+    this.timeouts++;
+    throw unreachable(String(r.stderr ?? ''));
   }
 
-  /**
-   * Whether tmux confirms there is no session named ref: its server answers
-   * and lists none by that name, or no server runs any longer. False when
-   * tmux could not be asked (a socket it may not open, a server that does
-   * not answer), so a query that failed at once, which status and inspect
-   * also read as null, is never taken for a session that has gone.
-   */
+  /** Whether tmux confirms there is no session named ref, as status does; false, not an error, when it could not be asked. */
   absent(ref: string): boolean {
-    let r: ReturnType<typeof spawnSync>;
-    try {
-      r = this.spawn(['list-sessions', '-F', '#{session_name}']);
-    } catch {
-      return false;
-    }
-    if (r.status === 0) return !String(r.stdout ?? '').split('\n').includes(ref);
-    // tmux 3.6 says "error connecting to <socket> (No such file or directory)", or "no server running on <socket>" for a socket no server holds.
-    const m = /^(?:no server running on (.+)|error connecting to (.+) \((?:No such file or directory|Connection refused)\))$/m.exec(String(r.stderr ?? ''));
-    if (!m) return false;
-    // A server whose socket file was moved or removed still runs, with its sessions, and tmux cannot reach it either: only a path no process listens on proves it gone.
-    return !socketListening((m[1] ?? m[2])!);
+    return unlessStuck(() => this.status(ref) === null, false);
   }
 
   /**
    * Every tmux session on the server: the process ID of its first pane, and
    * its working directory. Empty when no server runs. Throws TmuxTimeout
-   * when tmux does not answer.
+   * when tmux does not answer, and TmuxUnreachable when it cannot be
+   * reached or an earlier server may still run at its path: a pass, and a
+   * launch, which would start a new server, ask this first.
    */
   sessions(): Map<string, { pid: number | null; path: string }> {
     const out = new Map<string, { pid: number | null; path: string }>();
-    const r = this.spawn(['list-panes', '-a', '-F', '#{session_name}\t#{pane_pid}\t#{session_path}']);
-    for (const line of String(r.stdout ?? '').split('\n')) {
-      const [name, pid, path] = line.split('\t');
+    const lines = this.look(() => this.tmux(['list-panes', '-a', '-F', `${SERVER_FORMAT}\t#{session_name}\t#{pane_pid}\t#{session_path}`]).split('\n')) ?? [];
+    const [at, server] = (lines[0] ?? '').split('\t');
+    if (anotherServer(at, server)) {
+      this.timeouts++;
+      throw new TmuxUnreachable(ANOTHER_SERVER);
+    }
+    for (const line of lines) {
+      const [, , name, pid, path] = line.split('\t');
       if (name && !out.has(name)) out.set(name, { pid: pid ? Number(pid) : null, path: path ?? '' });
     }
     return out;

@@ -497,6 +497,8 @@ export function resumeTask(c: Ctx, t0: TaskRow, o: LaunchOpts = {}): { lines: st
   // A role waiting for memory keeps waiting: the watcher starts it once the task is no longer parked.
   const todo = q.participantsOf(c.db, t.id).filter((p) => p.status !== 'external' && !isLive(p) && !waitOf(c.db, p.id)
     && !!q.latestLaunch(c.db, p.id) && ['ended', 'offline', 'failed'].includes(p.status));
+  // Throws when tmux cannot be asked, as each launch would: the task then stays as it is, to resume later.
+  if (todo.length) c.adapter.sessions();
   run(c.db, 'UPDATE tasks SET resumed_at = ? WHERE id = ?', now(), t.id);
   logEvent(c.db, 'resumed', `resumed${s ? ` (parked ${s.kind === 'parked' && s.how === 'lost' ? 'as lost' : 'by park'} since ${s.since})` : ''}: fresh sessions for ${todo.map((p) => p.agent_name).join(', ') || 'no role'}`, { task: t.id });
   const results: StartResult[] = [];
