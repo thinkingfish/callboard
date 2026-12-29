@@ -4,7 +4,7 @@ import { laneStatusLine } from './lanes.ts';
 import { type DB } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import {
-  type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow,
+  type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type PrRow, type QuestionRow, type ReportRow, type TaskRow,
   all, one, q, requesterOf, requesterText,
 } from './store.ts';
 import { basename } from 'node:path';
@@ -619,6 +619,9 @@ export function mergeWait(db: DB, taskId: string, commit: string): string | unde
   return pr.checks === 'pending' ? `its checks, then your merge of PR #${pr.number}` : `your merge of PR #${pr.number}`;
 }
 
+/** How the PR's checks stand, in words. */
+const checksWord = (pr: PrRow): string => (pr.checks === 'failing' ? 'checks failing' : pr.checks === 'pending' ? 'checks running' : pr.checks === 'passing' ? 'checks passing' : 'no checks reported yet');
+
 /** What the PR line of a task with no PR says while Callboard is to open a draft at its convergence, or null. */
 export function draftComing(db: DB, t: TaskRow): string | null {
   const on = draftAtConvergence(db, t);
@@ -758,7 +761,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     } else if (waits) closing = ' Nothing waits on its close: Callboard closes it on its next pass.';
     items.push({
       ...base, key: `merged:${t.id}:${pr.number}`, kind: 'merged', at: pr.state_at, ...answeredSince(c.db, t.id, pr.state_at ?? ''),
-      text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}. Its author was told the work is done.${closing}`,
+      text: `PR #${pr.number} (${pr.url}) merged${pr.merge_commit ? ` as ${pr.merge_commit.slice(0, 10)}` : ''}${unapproved(c.db, pr) ? ', before you approved its title and body' : ''}. Its author was told the work is done.${closing}`,
       action,
     });
   } else if (pr.state === 'CLOSED' && (pr.state_at ?? '') > seen) {
@@ -904,9 +907,12 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const posts = b && b.audience === 'pr' && b.status !== 'failed' && b.status !== 'off' && !b.posted_url && !keptHere(c.db, b, true)
         ? ` Approving it also posts the advisor's briefing as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${t.id}.`
         : '';
+      const open = doc ? q.pr(c.db, t.id) : undefined;
+      const draft = open && open.state !== 'MERGED' && open.state !== 'CLOSED' && unapproved(c.db, open)
+        ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.` : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${posts}`, brief: `${from}; the question is in callboard attention`,
+        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
         action: doc
           ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'

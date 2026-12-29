@@ -5,7 +5,7 @@
 // to merge one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { mergeWait } from '../src/view.ts';
@@ -239,4 +239,113 @@ test('a draft whose answer was lost is found by its text and not opened again; o
   assert.equal(creates(gh).length, 2);
   assert.match(e.cb('status'), /PR #7 draft · title and body not approved yet/);
   assert.doesNotMatch(e.cb('attention'), /\[publish\]/);
+});
+
+/** Runs one statement on the test home's database. */
+function write(e: Env, sql: string, ...params: (string | number | null)[]): void {
+  const db = openDb(join(e.home, 'callboard.db'));
+  db.prepare(sql).run(...params);
+  db.close();
+}
+
+/** The open PR-body question, asked as Callboard's prompt says; its id. */
+async function asked(e: Env, s: Seeded): Promise<number> {
+  await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length === 1);
+  return s.askPrBody().id;
+}
+
+const handoffs = (e: Env, kind: string) => rows<{ prompt: string }>(e, 'SELECT prompt FROM handoffs WHERE kind = ? ORDER BY id', kind);
+
+test('with the draft open the author is still asked for the PR body, and hears of failing checks; the journal close and the briefing wait for the approval', async (t) => {
+  const e = setup(t);
+  mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });
+  writeFileSync(join(e.repo, 'docs', 'journal', 'README.md'), '# Journal\n');
+  e.git('add', 'docs');
+  e.git('commit', '-qm', 'Keep a journal');
+  const { task, gh, s } = drafting(e);
+  s.converge({ files: [{ file: 'docs/journal/2026-12-06-x.md', text: '---\nstatus: open\nprs: []\n---\n# X\n', message: 'Do X' }] });
+  await e.tickUntil('the draft', () => draftOpen(e));
+  const head = e.git('rev-parse', 'feat/demo');
+  write(e, `INSERT INTO briefings (task_id, round, commit_sha, client, status, text, created_at, written_at, depth, audience) VALUES (?, 1, ?, 'acme', 'written', ?, '2026-12-01T09:00:00.000Z', '2026-12-01T09:30:00.000Z', 'normal', 'pr')
+    ON CONFLICT (task_id, round) DO UPDATE SET status = 'written', reason = NULL, text = excluded.text, written_at = excluded.written_at, depth = excluded.depth, audience = excluded.audience`, task, head, '## Why it exists\nIt does.\n');
+  gh.pr(7, { head, checks: 'failing', headRef: 'feat/demo' });
+  const q = await asked(e, s);
+  const prompt = handoffs(e, 'pr-body')[0]!.prompt;
+  assert.match(prompt, /PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) is open as a draft with placeholder text: Callboard pushed the reviewed commits to it\./);
+  assert.match(prompt, /add commits to it, and do not amend or rebase the ones pushed, since Callboard never force-pushes\./);
+  assert.doesNotMatch(prompt, /No PR is open yet/);
+  assert.equal(handoffs(e, 'checks').length, 1, 'the author hears of the failure before the approval');
+  assert.equal(handoffs(e, 'journal').length, 0);
+  assert.equal(gh.comments(7).length, 0, 'the briefing waits');
+  assert.match(e.cb('briefing', 'show', task), /posts on PR #7 once you approve its title and body/);
+  const att = e.cb('attention');
+  assert.match(att, new RegExp(`Q${q} [\\s\\S]*PR #7 is open as a draft with placeholder text \\(checks failing\\)`));
+  assert.match(e.cbRaw({}, 'pr', 'restore', task).out, /you have not approved a title and body for .*PR #7 yet; approve them first: callboard answer Q/);
+  assert.match(e.cbRaw({}, 'pr', 'keep', task).out, /you have not approved a title and body for .*PR #7 yet/);
+
+  e.cb('answer', `Q${q}`, '--approve');
+  await e.tickUntil('the approved text', () => gh.view(7).title === 'Change feat/demo');
+  await e.tickUntil('the briefing', () => gh.comments(7).length === 1);
+  await e.tickUntil('the journal prompt', () => handoffs(e, 'journal').length === 1);
+  assert.match(gh.view(7).body!, /The change on feat\/demo\./);
+  assert.doesNotMatch(e.cb('status'), /not approved yet/);
+  assert.equal(creates(gh).length, 1);
+});
+
+test('the author recording another PR and then the draft again leaves the draft unapproved, held, and its body still asked for', async (t) => {
+  const e = setup(t);
+  const { task, gh, s } = drafting(e);
+  s.converge();
+  await e.tickUntil('the draft', () => draftOpen(e));
+  gh.pr(8, { head: e.git('rev-parse', 'feat/demo'), headRef: 'feat/demo' });
+  for (const n of [8, 7]) e.cb('pr', '--task', task, '--url', `https://github.com/acme/demo/pull/${n}`, '--as', 'fake-author');
+  e.cb('tick');
+  assert.match(e.cb('status'), /PR #7 draft · title and body not approved yet/);
+  assert.match(e.cb('status'), /Not to merge yet: you have not approved the title and body of PR #7/);
+  await asked(e, s);
+  assert.equal(waitOf(e, task, e.git('rev-parse', 'feat/demo')), undefined);
+});
+
+test('close leaves the draft open and says how to close it; a PR that may be someone else\'s is not named', async (t) => {
+  const e = setup(t);
+  const { task, gh, s } = drafting(e);
+  s.converge();
+  await e.tickUntil('the draft', () => draftOpen(e));
+  assert.match(e.cb('close', task), /PR #7 stays open on GitHub as a draft with placeholder text; to close it: gh pr close https:\/\/github\.com\/acme\/demo\/pull\/7/);
+  assert.ok(!gh.calls().some((c) => c.startsWith('pr close')));
+  assert.equal(gh.view(7)['state'], 'OPEN');
+
+  // A create that failed while someone opened a ready PR from the same branch.
+  const e2 = setup(t);
+  const two = drafting(e2);
+  two.gh.lose('create');
+  two.gh.hold('pr list --repo acme/demo --head feat/demo --base main --state all --limit 100 --json number,url');
+  e2.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
+  two.s.converge();
+  await e2.tickUntil('the create', () => creates(two.gh).length === 1);
+  two.gh.set(7, { title: 'Mine', body: 'By a collaborator', isDraft: false });
+  two.gh.hold(null);
+  e2.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
+  await e2.tickUntil('the failure', () => /\[publish\]/.test(e2.cb('attention')));
+  assert.match(e2.cb('attention'), /PR #7 was opened from feat\/demo since, and Callboard cannot tell that it is its own/);
+  assert.match(e2.cb('attention'), /→ if it is the task's PR, record it: callboard pr --task demo\.1 --url https:\/\/github\.com\/acme\/demo\/pull\/7;/);
+  assert.doesNotMatch(e2.cb('close', two.task), /PR #7|gh pr close/);
+  // Recorded, it counts as unapproved, whoever opened it.
+  e2.cb('reopen', two.task);
+  e2.cb('pr', '--task', two.task, '--url', 'https://github.com/acme/demo/pull/7');
+  e2.cb('tick');
+  assert.match(e2.cb('status'), /PR #7 open · title and body not approved yet/);
+  assert.doesNotMatch(e2.cb('close', two.task), /gh pr close/, 'nor is it said to be a draft Callboard left');
+});
+
+test('a draft merged before you approved its text says so, and its open question goes', async (t) => {
+  const e = setup(t);
+  const { gh, s } = drafting(e);
+  s.converge();
+  await e.tickUntil('the draft', () => draftOpen(e));
+  const q = await asked(e, s);
+  gh.pr(7, { head: e.git('rev-parse', 'feat/demo'), headRef: 'feat/demo', state: 'MERGED', mergeCommit: e.git('rev-parse', 'feat/demo') });
+  await e.tickUntil('the merge', () => /\[merged\]/.test(e.cb('attention')));
+  assert.match(e.cb('attention'), /PR #7 \([^)]*\) merged as [0-9a-f]{10}, before you approved its title and body\./);
+  assert.equal(rows<{ status: string }>(e, 'SELECT status FROM questions WHERE id = ?', q)[0]!.status, 'withdrawn');
 });

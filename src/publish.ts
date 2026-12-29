@@ -25,7 +25,7 @@ import { placesOf, redact, scanText } from './core/privacy.ts';
 import { githubRefPath } from './core/check.ts';
 import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, ownPr, sameBody, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
 import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
-import { parsePrUrl, pollAgain, samePr, viewerLogin } from './prwatch.ts';
+import { parsePrUrl, pollAgain, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
 import { storeVersion } from './documents.ts';
 import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
@@ -524,6 +524,14 @@ function setBody(c: Out, task: TaskRow, pr: PrRow, a: { qn: QuestionRow; doc: Do
 
 const viewText = (url: string) => ['pr', 'view', url, '--json', 'title,body'];
 
+/** The approved title and body are on the PR: one Callboard opened as a draft before the approval no longer waits for it. Only on evidence of that. */
+function textApproved(db: DB, task: TaskRow, url: string): void {
+  const pr = parsePrUrl(url)!;
+  if (run(db, 'UPDATE draft_prs SET approved_at = ? WHERE repo = ? AND number = ? AND approved_at IS NULL', now(), pr.repo, pr.number).changes) {
+    logEvent(db, 'publish', `PR #${pr.number} carries the title and body you approved`, { task: task.id });
+  }
+}
+
 /** What an edit was for: the approved title and body, and the text an earlier attempt found (null for a first attempt). */
 interface BodyCtx extends PrText {
   question: number;
@@ -543,13 +551,16 @@ function settleBody(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     c.out(`${task.id}: PR #${x.number} body not set: ${error}`);
   });
   /** The PR now carries this question's approval, with this body; a poll under way may have read the one before. */
-  const carries = (body: string) => {
+  const carries = (now: PrText) => {
     const pr = q.pr(c.db, task.id);
-    if (pr && samePr(pr.url, x.url)) run(c.db, 'UPDATE prs SET body_question = ?, body = ?, fingerprint = NULL, poll_started_at = NULL WHERE task_id = ?', x.question, body, task.id);
+    if (pr && samePr(pr.url, x.url)) run(c.db, 'UPDATE prs SET body_question = ?, title = ?, body = ?, fingerprint = NULL, poll_started_at = NULL WHERE task_id = ?', x.question, now.title, now.body, task.id);
+    const at = parsePrUrl(x.url)!;
+    run(c.db, 'UPDATE draft_prs SET body_question = ? WHERE repo = ? AND number = ?', x.question, at.repo, at.number);
   };
   const done = () => finish(() => {
     // The next poll reads the body afresh, whatever it read before.
-    carries(x.body);
+    carries(x);
+    textApproved(c.db, task, x.url);
     record(c, task, { step: 'body', commit_sha: null, question_id: x.question, status: 'done', error: null, command: null });
     logEvent(c.db, 'publish', `Callboard set the body you approved in Q${x.question} on PR #${x.number}`, { task: task.id });
     c.out(`${task.id}: PR #${x.number} carries the body of Q${x.question}`);
@@ -578,7 +589,7 @@ function settleBody(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   if (outcome === 'missing') return fail(said);
   finish(() => {
     // Someone else's text: it stays. The PR's body is compared with this approval from here on, so [pr-body-edited] offers both.
-    carries(text.body);
+    carries(text);
     const error = `someone edited PR #${x.number}'s title or body on GitHub while Callboard set the one you approved in Q${x.question}, so Callboard left it as it is`;
     record(c, task, { step: 'body', commit_sha: null, question_id: x.question, status: 'failed', error, command: null });
     logEvent(c.db, 'publish-failed', error, { task: task.id });
@@ -695,9 +706,27 @@ export function bodyDrift(db: DB, pr: PrRow | undefined): { qn: QuestionRow; app
   return { qn: on.qn, approved: on.doc.text, github: pr.body, diff: lineDiff(on.doc.text.replace(/\r\n?/g, '\n').trimEnd(), pr.body.replace(/\r\n?/g, '\n').trimEnd()) };
 }
 
+/** restore and keep choose between the approved text and GitHub's: with none approved yet, there is nothing to choose. */
+function refuseUnasked(db: DB, task: TaskRow, pr: PrRow | undefined): void {
+  if (!pr || pr.body_question !== null || !unapproved(db, pr)) return;
+  const open = q.openQuestions(db, task.id).find((x) => x.kind === 'pr-body');
+  throw new Error(`you have not approved a title and body for ${task.id}'s PR #${pr.number} yet${open ? `; approve them first: callboard answer Q${open.id} --approve` : ', and its author has not asked you to'}`);
+}
+
+/** The drafts Callboard opened for the task whose text the developer has not approved and that are not known to be closed, as its close names them. */
+export function draftsLeft(db: DB, task: TaskRow): string[] {
+  const pr = q.pr(db, task.id);
+  const left = all<{ number: number; url: string }>(db, 'SELECT number, url FROM draft_prs WHERE task_id = ? AND own = 1 AND approved_at IS NULL ORDER BY number', task.id)
+    .filter((d) => !(pr && samePr(pr.url, d.url) && (pr.state === 'MERGED' || pr.state === 'CLOSED')))
+    .map((d) => `PR #${d.number} stays open on GitHub as a draft with placeholder text; to close it: gh pr close ${d.url}`);
+  if (writeOf(db, task.id)?.step === 'draft') left.push(`Callboard is still opening a draft PR for ${task.branch}, which stays open on GitHub with placeholder text; callboard log ${task.id} gives its URL once it is open`);
+  return left;
+}
+
 /** callboard pr restore: puts the approved body back on the PR. */
 export function restoreBody(db: DB, task: TaskRow): string {
   const pr = q.pr(db, task.id);
+  refuseUnasked(db, task, pr);
   const drift = bodyDrift(db, pr);
   if (!pr || !drift) throw new Error(`${task.id}'s PR carries the body you approved; nothing to restore`);
   const on = bodyOnPr(db, pr)!;
@@ -716,6 +745,7 @@ export function restoreBody(db: DB, task: TaskRow): string {
 /** callboard pr keep: the body edited on GitHub becomes the approved one, saved as your version of it. */
 export function keepBody(db: DB, task: TaskRow): string {
   const pr = q.pr(db, task.id);
+  refuseUnasked(db, task, pr);
   const drift = bodyDrift(db, pr);
   if (!pr || !drift) throw new Error(`${task.id}'s PR carries the body you approved; nothing to keep`);
   const saved = tx(db, () => {

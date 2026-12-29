@@ -21,6 +21,7 @@ import { isAncestor } from './followup.ts';
 import { letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { gh } from './privacy.ts';
 import { privateInBody, prRemote, remoteHead } from './publish.ts';
+import { unapproved } from './prwatch.ts';
 import { postedText, postMarker } from './core/advisor.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
 import type { BriefingRow } from './advisor.ts';
@@ -76,6 +77,7 @@ export function postState(db: DB, b: BriefingRow): string | null {
   if (kept) return `kept here: ${kept}`;
   if (!pr) return 'Callboard posts it on the PR when it opens it';
   if (pr.recorded_by !== 'callboard') return null;
+  if (unapproved(db, pr)) return pr.state === 'MERGED' || pr.state === 'CLOSED' ? null : `posts on PR #${pr.number} once you approve its title and body`;
   if (!b.post_error) return pr.state === 'CLOSED' ? null : `posts on PR #${pr.number} once its head has commit ${b.commit_sha.slice(0, 10)}`;
   if (!b.post_attempts) return `not posted on PR #${pr.number}: ${b.post_error}`;
   if (!b.post_retry_at) return `not posted on PR #${pr.number} after ${b.post_attempts} attempts: ${b.post_error}. To try again: callboard pr retry ${b.task_id}`;
@@ -116,6 +118,8 @@ export function postBriefings(c: Out, task: TaskRow): void {
   // Open, or merged already: a PR that merges before the watcher first polls it still gets its briefing. Until that
   // first poll (the pass that opened it), its head is the commit Callboard pushed to it.
   if (!pr || pr.recorded_by !== 'callboard' || !(pr.state === null || pr.state === 'OPEN' || pr.state === 'MERGED')) return;
+  // With no approved text on the PR, nothing the developer was shown goes there.
+  if (unapproved(c.db, pr)) return;
   const head = pr.head_oid ?? (pr.state === null ? remoteHead(task.repo, pr.head_ref ?? task.branch) : null);
   if (!head) return;
   const due = all<BriefingRow>(c.db,
