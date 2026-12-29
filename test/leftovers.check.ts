@@ -23,7 +23,7 @@ test('the suite leaves no cb-e2e-* or cb-test-* directory, no tmux session, no t
   } catch {
     tags = [];
   }
-  const sessions = (spawnSync('tmux', ['list-sessions', '-F', '#{session_name}\t#{session_path}'], { encoding: 'utf8' }).stdout ?? '')
+  const sessions = (spawnSync('tmux', ['-u', 'list-sessions', '-F', '#{session_name}\t#{session_path}'], { encoding: 'utf8' }).stdout ?? '')
     .split('\n').filter(Boolean).map((l) => l.split('\t') as [string, string]);
   // Sessions on the default server working in this run's root and named
   // like a Callboard home's (a home this run made, or a demo). A session

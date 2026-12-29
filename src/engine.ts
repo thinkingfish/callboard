@@ -19,11 +19,11 @@ import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
 import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
-import type { TmuxAdapter } from './adapters/tmux.ts';
+import { NOT_ANSWERING, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
 import { startWaiting } from './launch.ts';
-import { recordPass, releaseScratch, sweep, trackMemory } from './gate.ts';
+import { recordPass, recordTmux, releaseScratch, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
 import { askAsDelegate } from './standing.ts';
 import { claimOf, endClaims, releaseCommand } from './delegate.ts';
@@ -61,6 +61,8 @@ export interface Ctx {
   db: DB;
   adapter: TmuxAdapter;
   out: (line: string) => void;
+  /** In a pass: whether tmux has stopped answering in it, after which it types nothing, though tmux may answer again. */
+  stuck?: () => boolean;
 }
 
 const sec = (iso: string | null) => (iso ? (nowMs() - Date.parse(iso)) / 1000 : Infinity);
@@ -1022,10 +1024,10 @@ export const NOT_STARTED = 'it did not start: ';
 /** How long an advisor's launch may go with no sign that it runs (no hook, and no record of its session) before a pass gives it up. */
 export const GIVE_UP_AFTER_MS = 10 * 60_000;
 
-/** Fails a launch that did not start, and ends its session, which is still open. */
+/** Ends the session of a launch that did not start, which is still open, and then fails the launch: with no answer from tmux nothing is recorded, so its work goes to no other session yet. */
 function failUnstarted(c: Ctx, launch: LaunchRow, p: ParticipantRow, why: string): void {
-  setLaunch(c, launch, p, 'failed', `${NOT_STARTED}${why}`, 'failed');
   if (c.adapter.inspect(launch.adapter_ref)?.launchId === launch.id) c.adapter.kill(launch.adapter_ref);
+  setLaunch(c, launch, p, 'failed', `${NOT_STARTED}${why}`, 'failed');
 }
 
 function lastLines(screen: string, n = 6): string {
@@ -1269,13 +1271,16 @@ export function deliverable(c: Ctx, p: ParticipantRow, o: { settle?: boolean } =
   if (held) return { ok: false, why: `${p.agent_name} was typed into at ${held.at} (${held.event}); Callboard will not type into it until: ${releaseCommand(c.db, p)}` };
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return { ok: false, why: `${p.agent_name} is ${ev.state === 'unknown' ? 'in an unknown state' : ev.state}` };
+  if (c.stuck?.()) return { ok: false, why: NOT_ANSWERING };
   if (o.settle === false) {
-    const info = c.adapter.status(p.adapter_ref!);
+    const info = unlessStuck(() => c.adapter.status(p.adapter_ref!), 'stuck' as const);
+    if (info === 'stuck') return { ok: false, why: NOT_ANSWERING };
     if (!info || info.tag !== p.adapter_tag) return { ok: false, why: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
     if (info.launchId !== launch.id) return { ok: false, why: `${p.adapter_ref} carries a different launch` };
     return { ok: true, why: 'idle by its hooks' };
   }
-  const settled = c.adapter.settledIdle(p.adapter_ref!);
+  const settled = unlessStuck(() => c.adapter.settledIdle(p.adapter_ref!), null);
+  if (!settled) return { ok: false, why: NOT_ANSWERING };
   if (!settled.info || settled.info.tag !== p.adapter_tag) return { ok: false, why: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
   if (settled.info.launchId !== launch.id) return { ok: false, why: `${p.adapter_ref} carries a different launch` };
   if (!settled.idle) return { ok: false, why: `${p.agent_name}: ${settled.why}` };
@@ -2047,6 +2052,14 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   const res = c.adapter.deliver(target.adapter_ref!, handoffText({ prompt: h.prompt, prefs }));
   const sentAt = now();
   crashPoint('after-send', target.role);
+  if (res.unsure) {
+    // It may have been typed, or be typed yet: as after a crash while sending, evidence settles it, or the developer does. Never sent again by itself.
+    run(c.db, "UPDATE handoffs SET status = 'uncertain', hold_reason = ? WHERE id = ?",
+      `tmux stopped answering while Callboard typed it, so it may or may not have arrived. Resolve with: callboard handoff resolve H${h.id} --delivered|--resend`, h.id);
+    logEvent(c.db, 'handoff-uncertain', `H${h.id} delivery uncertain: ${res.detail}`, { task: task.id, participant: target.id });
+    c.out(`H${h.id} delivery uncertain; shown in attention`);
+    return false;
+  }
   if (!res.accepted) {
     // Nothing was typed: no launch has it.
     run(c.db, "UPDATE handoffs SET status = 'pending', hold_reason = ?, sending_at = NULL, launch_id = NULL WHERE id = ?", `adapter refused: ${res.detail}`, h.id);
@@ -2118,12 +2131,43 @@ export function tick(c: Ctx): void {
   githubBudget(c.db, () => threadPass(() => pass(c)));
 }
 
-function pass(c: Ctx): void {
+/**
+ * The pass. It asks tmux once before any step that needs a session. When
+ * tmux does not answer then, or stops answering later, the pass takes no
+ * session for gone: it leaves out what is left that starts, ends, or judges
+ * one, does the rest, and records since when (recordTmux), which attention
+ * lists as [tmux]. Some steps handle a timeout themselves, so the adapter's
+ * count of them tells the pass too. Nor does it type anything after that,
+ * though tmux may answer again (deliverable, through Ctx.stuck): what it
+ * knows of the sessions is from before, and the next pass looks afresh.
+ */
+function pass(ctx: Ctx): void {
+  const c: Ctx = { ...ctx, stuck: () => (check(), stuck) };
+  const timeouts = c.adapter.timeouts;
+  let stuck = false;
+  const check = () => {
+    if (stuck || c.adapter.timeouts === timeouts) return;
+    stuck = true;
+    recordTmux(c, false);
+  };
+  /** Runs a step that needs tmux, unless tmux has stopped answering. */
+  const withTmux = (step: () => void) => {
+    check();
+    if (stuck) return;
+    try {
+      step();
+    } catch (e) {
+      if (!(e instanceof TmuxTimeout)) throw e;
+      stuck = true;
+      recordTmux(c, false);
+    }
+  };
   progress('taking in what sessions reported');
   ingestSpool(c);
   progress('looking at the sessions');
-  reconcileLaunches(c);
-  refreshParticipants(c);
+  withTmux(() => void c.adapter.sessions());
+  withTmux(() => reconcileLaunches(c));
+  withTmux(() => refreshParticipants(c));
   try {
     // First what an earlier pass asked of GitHub, for closed tasks too: a PR it opened is recorded before it is polled.
     settlePublishes(c);
@@ -2140,7 +2184,7 @@ function pass(c: Ctx): void {
       try {
         // Parking first: a park that ends the sessions now, or a task found lost, defers this pass's handoffs.
         // Park is the developer's explicit step, as close is, so it types its requests and /exit with delivery off too.
-        parkPass(c, task);
+        withTmux(() => parkPass(c, task));
         processTask(c, q.task(c.db, task.id)!, ini.delivery === 1);
       } catch (e) {
         logEvent(c.db, 'error', (e as Error).message, { task: task.id });
@@ -2163,15 +2207,19 @@ function pass(c: Ctx): void {
   // each read to its end first; background work reads the CPU
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
-  for (const [what, step] of [['answered closes', () => closeAnswered(c)], ['merged tasks', () => closeMerged(c)], ['left closes', () => finishLeftCloses(c)], ['schedules', () => schedulePass(c)], ['advisor', () => advise(c)], ['writer', () => writers(c)], ['digest', () => settleDigests(c)], ['waiting launches', () => startWaiting(c)], ['memory', () => trackMemory(c.db)], ['lane scratch', () => releaseScratch(c)], ['sweep', () => sweep(c)], ['usage', () => collectUsage(c)], ['session logs', () => sessionLogsStep(c)], ['background work', () => trackBackground(c)]] as const) {
+  // Those marked tmux start, end, or judge sessions, so they wait for a tmux that answers.
+  for (const [what, needs, step] of [['answered closes', 'tmux', () => closeAnswered(c)], ['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['usage', '', () => collectUsage(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
     progress(`doing its housekeeping (${what})`);
     try {
-      step();
+      if (needs) withTmux(step);
+      else step();
     } catch (e) {
       logEvent(c.db, 'error', `${what}: ${(e as Error).message}`);
       c.out(`error in ${what}: ${(e as Error).message}`);
     }
   }
+  check();
+  if (!stuck) recordTmux(c, true);
   recordPass(c.db);
 }
 

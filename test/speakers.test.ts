@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, run, q, type ParticipantRow } from '../src/store.ts';
 import { deliverable, describePrediction, eventState, ingestSpool, releaseHold, taskSnapshot, tick, typedHold, type Ctx } from '../src/engine.ts';
-import type { TmuxAdapter } from '../src/adapters/tmux.ts';
+import { TmuxTimeout, type TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { nowMs, sleepSync } from '../src/clock.ts';
 import { briefing, speakersSection, type TaskCtx } from '../src/core/prompts.ts';
@@ -738,4 +738,34 @@ test('a say that tmux did not take claims nothing: the developer\'s typing after
   tick(w.c);
   assert.ok(typedHold(w.db, author(w.db)));
   assert.equal(holdCausedBy(w.db, author(w.db)), null);
+});
+
+test('a message tmux stopped answering for is kept as typed and held, never refused as if it could be said again', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  (w.c.adapter as unknown as { deliver: unknown }).deliver = () => ({ accepted: false, unsure: true, detail: 'tmux did not answer within 10s' });
+  const r = say(w.c, author(w.db), 'claude-lead', 'Status?');
+  assert.ok(!('refuse' in r), JSON.stringify(r));
+  assert.equal(r.unsure, true);
+  assert.ok(one(w.db, 'SELECT 1 FROM says WHERE id = ?', r.id));
+  assert.equal(holdCausedBy(w.db, author(w.db)), 'claude-lead');
+  // It arrived after all.
+  turnEnds([`[claude-lead] Status?\n\n[callboard say M${r.id}]`]);
+  assert.ok(awaitSay(w.c, author(w.db), r.id, 1000).ok);
+});
+
+test('no session is called stopped while tmux does not answer: what it waits on in the background cannot be seen', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  minutes(w, 10);
+  assert.equal(stopped(w).length, 1);
+  (w.c.adapter as unknown as { sessions: unknown }).sessions = () => {
+    throw new TmuxTimeout('tmux did not answer within 10s');
+  };
+  assert.equal(stopped(w).length, 0, 'before a pass has recorded it');
+  tick(w.c);
+  assert.equal(stopped(w).length, 0);
+  assert.equal(attention(w.c)[0]?.kind, 'tmux');
 });

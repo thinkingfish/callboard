@@ -51,6 +51,8 @@ export interface SessionInfo {
 export interface DeliveryResult {
   accepted: boolean;
   detail: string;
+  /** Not accepted, yet the text may have arrived, or may still: the runtime stopped answering part way. Never a reason to type it again. */
+  unsure?: boolean;
 }
 
 export interface RuntimeAdapter {

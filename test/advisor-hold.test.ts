@@ -3,13 +3,14 @@
 // session took a question or check of yours on it; then the session serving
 // it now, else the one that briefed it or last answered you. No tmux: the
 // rows a pool of two sessions leaves, written directly.
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
-import { advisorHold, driveAdvisor, overdueWork } from '../src/advisor.ts';
-import { all, run } from '../src/store.ts';
+import { advisorHold, briefingsOnClose, driveAdvisor, freeAdvisor, overdueWork, restartAdvisor } from '../src/advisor.ts';
+import { all, one, q, run } from '../src/store.ts';
+import { TmuxTimeout } from '../src/adapters/tmux.ts';
 import { agyTranscript } from '../src/adapters/harness.ts';
 import { reconcileLaunches, type Ctx } from '../src/engine.ts';
 import { tempDir } from './helpers.ts';
@@ -92,6 +93,74 @@ test('a task with no briefing is held by the session that answered your question
   assert.equal(h.item, 'brief:demo.1');
   assert.deepEqual(h.read, ['your 1 question to it on this task (C1), 0 answered', 'its notes on you and the project, which every advisor session reads']);
   assert.equal(advisorHold(db, 'demo.2'), null);
+});
+
+test('freeing an advisor while tmux does not answer frees nothing: its briefing stays with it, its session as recorded', (t) => {
+  const db = pool(t);
+  brief(db, 'briefing', 'advisor-acme.advisor');
+  serve(db, 1, 'demo.1', 'briefing:demo.1', 1);
+  const silent = () => {
+    throw new TmuxTimeout('tmux did not answer within 10s');
+  };
+  const c = { db, out: () => {}, adapter: { status: silent, inspect: silent, sessions: silent, kill: silent } } as unknown as Ctx;
+  assert.throws(() => freeAdvisor(c, 'advisor-acme.advisor'), TmuxTimeout);
+  assert.deepEqual({ ...one(db, 'SELECT status, advisor FROM briefings')! }, { status: 'briefing', advisor: 'advisor-acme.advisor' });
+  assert.deepEqual({ ...one(db, 'SELECT status FROM launches WHERE id = 1')! }, { status: 'confirmed' });
+});
+
+/** A pool whose first advisor writes a briefing, on an adapter that shows each session live, but for what the test makes silent. */
+function writing(t: TestContext, silent: (what: 'inspect' | 'kill', ref: string) => boolean) {
+  // A home of its own: a close removes the task's case directory under it.
+  const home = tempDir(t);
+  const was = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = home;
+  t.after(() => {
+    if (was === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = was;
+  });
+  const db = pool(t);
+  run(db, "UPDATE clients SET codex_profile = ? WHERE name = 'acme'", home);
+  brief(db, 'briefing', 'advisor-acme.advisor');
+  serve(db, 1, 'demo.1', 'briefing:demo.1', 1);
+  const killed: string[] = [];
+  const look = (ref: string) => ({ tag: 't', launchId: Number(ref.slice(1)), alive: true, exitStatus: null, screen: '', rawScreen: '' });
+  const ask = (what: 'inspect' | 'kill', ref: string) => {
+    if (silent(what, ref)) throw new TmuxTimeout('tmux did not answer within 10s');
+  };
+  const adapter = {
+    status: look, sessions: () => new Map(),
+    inspect: (ref: string) => (ask('inspect', ref), look(ref)),
+    kill: (ref: string) => (ask('kill', ref), void killed.push(ref)),
+  };
+  const c = { db, out: () => {}, adapter } as unknown as Ctx;
+  const held = () => ({
+    briefing: { ...one(db, 'SELECT status, advisor FROM briefings')! },
+    launch: one<{ status: string }>(db, 'SELECT status FROM launches WHERE id = 1')!.status,
+  });
+  return { db, c, killed, held };
+}
+const KEPT = { briefing: { status: 'briefing', advisor: 'advisor-acme.advisor' }, launch: 'confirmed' };
+
+for (const late of ['inspect', 'kill'] as const) {
+  test(`freeing an advisor whose tmux stops answering at the ${late} frees nothing: its briefing is not given to another while it may still write it`, (t) => {
+    const w = writing(t, (what) => what === late);
+    assert.throws(() => freeAdvisor(w.c, 'advisor-acme.advisor'), TmuxTimeout);
+    assert.deepEqual(w.held(), KEPT);
+  });
+}
+
+test('restarting the advisor while tmux stops answering part way records no session as ended, so no briefing fails for it', (t) => {
+  const w = writing(t, (_what, ref) => ref === 'r2');
+  assert.throws(() => restartAdvisor(w.c, 'acme'), TmuxTimeout);
+  assert.deepEqual(w.held(), KEPT);
+});
+
+test("a close goes on when tmux does not answer for the advisor's session that serves the task: it is left, and so is its checkout", (t) => {
+  const w = writing(t, () => true);
+  const lines = briefingsOnClose(w.c, q.task(w.db, 'demo.1')!);
+  assert.match(lines.join('\n'), /advisor-acme\.advisor: tmux is not answering/);
+  assert.equal(w.held().launch, 'confirmed');
+  assert.ok(one(w.db, "SELECT 1 FROM advisor_sessions WHERE participant = 'advisor-acme.advisor' AND task_id = 'demo.1'"));
 });
 
 /** A context whose runtime has no sessions. */
@@ -181,5 +250,18 @@ test('an advisor launch with no sign that it runs after ten minutes is given up,
   const { c, launch, killed } = oldAgyLaunch(t, 'unconfirmed', false);
   reconcileLaunches(c);
   driveAdvisor(c, 'acme');
+  assert.deepEqual([launch(), killed], ['failed', ['r1']]);
+});
+
+test('giving up an advisor launch while tmux does not answer records nothing, so its work goes to no other session yet', (t) => {
+  const { c, launch, killed } = oldAgyLaunch(t, 'unconfirmed', false);
+  const kill = c.adapter.kill;
+  c.adapter.kill = () => {
+    throw new TmuxTimeout('tmux did not answer within 10s');
+  };
+  assert.throws(() => reconcileLaunches(c), TmuxTimeout);
+  assert.deepEqual([launch(), killed], ['unconfirmed', []]);
+  c.adapter.kill = kill;
+  reconcileLaunches(c);
   assert.deepEqual([launch(), killed], ['failed', ['r1']]);
 });

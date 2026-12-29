@@ -23,6 +23,7 @@ import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { closeTask } from './close.ts';
 import { setReaders } from './docs.ts';
+import { TmuxTimeout } from './adapters/tmux.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { getTemplate, planTask, repoRoot, shapeOf, startTask, type TemplateRole } from './launch.ts';
 import { journalState } from './followup.ts';
@@ -212,6 +213,7 @@ export function schedulePass(c: Ctx): void {
       const ini = q.initiative(c.db, s.initiative_id);
       if (!s.removed_at && !s.paused_at && ini?.lifecycle === 'active') dueStep(c, s);
     } catch (e) {
+      if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
       // GitHub has not answered yet: a later pass goes on.
       if (e instanceof GithubPending) continue;
       logEvent(c.db, 'error', `schedule ${s.name}: ${(e as Error).message}`);

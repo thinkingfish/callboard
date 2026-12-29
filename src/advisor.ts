@@ -30,6 +30,7 @@ import { join, resolve, sep } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run } from './store.ts';
+import { NOT_ANSWERING, TmuxTimeout } from './adapters/tmux.ts';
 import { GIVE_UP_AFTER_MS, NOT_STARTED, deliverable, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
 import { prefsFor, prefsForTask } from './prefs.ts';
@@ -498,6 +499,7 @@ export function advise(c: Ctx): void {
   try {
     shedStandby(c);
   } catch (e) {
+    if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
     logEvent(c.db, 'error', `advisor standby: ${(e as Error).message}`);
     c.out(`error in the advisors' standby: ${(e as Error).message}`);
   }
@@ -512,6 +514,7 @@ export function advise(c: Ctx): void {
     try {
       driveAdvisor(c, client);
     } catch (e) {
+      if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
       logEvent(c.db, 'error', `advisor for ${client}: ${(e as Error).message}`);
       c.out(`error in the advisor for ${client}: ${(e as Error).message}`);
     }
@@ -587,6 +590,7 @@ export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> =
     try {
       place(c, client, u);
     } catch (e) {
+      if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
       failUnit(c, u, `Callboard could not give it to an advisor: ${(e as Error).message.split('\n')[0]}`);
     }
   }
@@ -1212,13 +1216,26 @@ function deliverOwn(c: Ctx, client: string): void {
 
 /** Ends an advisor's current session at once: it is idle (or the developer said restart), so nothing is lost. */
 function endAdvisorSession(c: Ctx, p: ParticipantRow, launch: LaunchRow, why: string): void {
+  killAdvisorSession(c, launch);
+  tx(c.db, () => recordAdvisorEnd(c.db, p, launch, why));
+}
+
+/**
+ * The part of an end that needs tmux, and throws when it does not answer. A
+ * caller that hands the session's work on does this first, so a session that
+ * may still run keeps its work. A kill that lands after all is found by a
+ * later pass, which hands the work on as for any session that exited.
+ */
+function killAdvisorSession(c: Ctx, launch: LaunchRow): void {
   const info = launch.adapter_ref ? c.adapter.inspect(launch.adapter_ref) : null;
   if (info && info.launchId === launch.id) c.adapter.kill(launch.adapter_ref);
-  tx(c.db, () => {
-    run(c.db, "UPDATE launches SET status = 'ended', cause = ?, resolved_at = ? WHERE id = ?", why, now(), launch.id);
-    run(c.db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ?", now(), p.id);
-    logEvent(c.db, 'session-ended', `L${launch.id} advisor ${p.harness} ${launch.adapter_ref}: ${why}`, { task: p.task_id, participant: p.id });
-  });
+}
+
+/** Records the end of a session killAdvisorSession ended; the caller holds the transaction. */
+function recordAdvisorEnd(db: DB, p: ParticipantRow, launch: LaunchRow, why: string): void {
+  run(db, "UPDATE launches SET status = 'ended', cause = ?, resolved_at = ? WHERE id = ?", why, now(), launch.id);
+  run(db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ?", now(), p.id);
+  logEvent(db, 'session-ended', `L${launch.id} advisor ${p.harness} ${launch.adapter_ref}: ${why}`, { task: p.task_id, participant: p.id });
 }
 
 function git(cwd: string, args: string[]): string {
@@ -2324,6 +2341,7 @@ export function freeAdvisor(c: Ctx, ref: string): string {
   const latest = q.latestLaunch(db, p.id);
   if (!latest || !LIVE.includes(latest.status) || !slotState(c, p).live) throw new Error(`${p.agent_name} is not running; nothing to free`);
   if (onStandby(slotState(c, p))) return `${p.agent_name} is on standby, so it is free already: the next briefing or question takes it at once.`;
+  killAdvisorSession(c, latest);
   const was: string[] = [];
   const skip = new Set<string>();
   tx(db, () => {
@@ -2346,8 +2364,8 @@ export function freeAdvisor(c: Ctx, ref: string): string {
         was.push(k === 'C' ? `answering your question C${r.id}, which goes to the next free session` : `checking your PR body (K${r.id}), which goes to the next free session`);
       }
     }
+    recordAdvisorEnd(db, p, latest, 'freed by the developer for other work');
   });
-  endAdvisorSession(c, p, latest, 'freed by the developer for other work');
   dropWait(db, p.id);
   const before = new Set(waitingUnits(db, client).map(unitKey));
   driveAdvisor(c, client, skip);
@@ -2369,15 +2387,18 @@ export function restartAdvisor(c: Ctx, client: string): string {
   const db = c.db;
   const first = ensureAdvisor(db, client, 1);
   const slots = advisorsOf(db, client);
-  for (const p of slots) {
-    const latest = q.latestLaunch(db, p.id);
-    if (latest && LIVE.includes(latest.status)) endAdvisorSession(c, p, latest, 'restarted by the developer');
-    dropWait(db, p.id);
-  }
   // The memory-maker too: the proposals it was given go to the next one, which starts on the next pass.
   const mm = memoryMakerOf(db, client);
-  const mmLaunch = mm ? q.latestLaunch(db, mm.id) : undefined;
-  if (mm && mmLaunch && LIVE.includes(mmLaunch.status)) endAdvisorSession(c, mm, mmLaunch, 'restarted by the developer');
+  const live = [...slots, ...(mm ? [mm] : [])].flatMap((p) => {
+    const launch = q.latestLaunch(db, p.id);
+    return launch && LIVE.includes(launch.status) ? [{ p, launch }] : [];
+  });
+  // Every session is killed before any end is recorded: a tmux that stops answering part way fails no briefing.
+  for (const { launch } of live) killAdvisorSession(c, launch);
+  tx(db, () => {
+    for (const { p, launch } of live) recordAdvisorEnd(db, p, launch, 'restarted by the developer');
+  });
+  for (const p of slots) dropWait(db, p.id);
   if (mm) {
     dropWait(db, mm.id);
     cancelMemoryHandoffs(db, mm, 'the developer restarted the advisor');
@@ -2458,7 +2479,16 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
     const here = s?.task_id === task.id || (!!checkout && resolve(p.worktree) === resolve(checkout));
     if (!here) continue;
     if (launch && LIVE.includes(launch.status)) {
-      endAdvisorSession(c, p, launch, `its task ${task.id} closed`);
+      try {
+        endAdvisorSession(c, p, launch, `its task ${task.id} closed`);
+      } catch (e) {
+        if (!(e instanceof TmuxTimeout)) throw e;
+        // The close is recorded, and goes on: the session keeps its slot and its checkout, and is replaced as any idle one is.
+        lines.push(`${p.id}: ${NOT_ANSWERING}, so its session is left; the next work that needs its slot replaces it`);
+        if (checkout) lines.push(`worktree ${checkout}: kept; that session may still use it`);
+        inCheckout = true;
+        continue;
+      }
       lines.push(`${p.id}: session ended; it served ${task.id}. A fresh one starts for the next briefing or question`);
     }
     dropWait(db, p.id);

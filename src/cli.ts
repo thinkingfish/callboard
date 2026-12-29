@@ -19,7 +19,7 @@ import { needWords, reasonLines } from './core/scope.ts';
 import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
-import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, adapterNow } from './adapters/tmux.ts';
+import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, TmuxTimeout, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, answeredClose, answeredCloseReason, beginClose, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
@@ -830,6 +830,9 @@ function freshenSessions(c: Ctx, say: (s: string) => void = c.out): void {
       reconcileLaunches(c);
       refreshParticipants(c);
     });
+  } catch (e) {
+    if (!(e instanceof TmuxTimeout)) throw e;
+    say(`sessions not brought up to date first: ${e.message}; going on with what the last pass recorded`);
   } finally {
     lock.release();
   }
@@ -2689,6 +2692,16 @@ export function renamedArgs(argv: string[]): { argv: string[]; note: string | nu
 }
 
 export function main(argv: string[], given: CliIo = {}): void {
+  try {
+    dispatch(argv, given);
+  } catch (e) {
+    // What needed an answer from tmux stopped there, before it recorded anything on a guess.
+    if (e instanceof TmuxTimeout) die(`${e.message}, so this command stopped. See whether tmux answers you, then run it again: callboard attention says since when it has not`);
+    throw e;
+  }
+}
+
+function dispatch(argv: string[], given: CliIo): void {
   io = given;
   acting = null;
   self = null;
@@ -4758,6 +4771,9 @@ export function main(argv: string[], given: CliIo = {}): void {
       logDelegated(db, acting!, `say M${r.id} to ${p0.agent_name}: "${excerpt(text, 60)}"`, p0.task_id, p0.id);
       const got = awaitSay(c, p0, r.id, Math.min(receiptTimeout(db), 30) * 1000);
       const release = `callboard release ${p0.id} --as ${acting!.agent}`;
+      if (!got.ok && r.unsure) {
+        die(`M${r.id} may have been typed into ${p0.agent_name}: tmux stopped answering part way, and ${got.why}. Look before you say it again: ${c.adapter.attachCommand(p0.adapter_ref!)}. Delivery to it is held until: ${release}`);
+      }
       if (!got.ok) {
         die(`M${r.id} was typed into ${p0.agent_name}, but ${got.why}. Look: ${c.adapter.attachCommand(p0.adapter_ref!)}. Delivery to it is held until: ${release}`);
       }

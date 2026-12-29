@@ -11,14 +11,14 @@ import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
 import { deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
-import { composerDraft } from './adapters/tmux.ts';
+import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, viewOf, waitOf, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
+import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
@@ -303,7 +303,7 @@ export function delegateLines(db: DB, taskId: string): string[] {
  * then the developer looks at the session and says what happened.
  */
 function unconfirmedItem(c: Ctx, t: { id: string; ini_name: string }, h: HandoffRow, to: ParticipantRow): AttentionItem {
-  const info = to.adapter_ref ? c.adapter.inspect(to.adapter_ref) : null;
+  const info = to.adapter_ref ? unlessStuck(() => c.adapter.inspect(to.adapter_ref!), null) : null;
   const name = sessionName(c.db, to);
   const where = to.adapter_ref ? c.adapter.attachCommand(to.adapter_ref) : `${name}'s session`;
   // A hint only: a busy screen can show a submitted prompt where a draft would be.
@@ -800,7 +800,8 @@ export function sessionName(db: DB, part: ParticipantRow): string {
  */
 export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: ParticipantRow, procs: () => Procs): AttentionItem | null {
   const stop = unsignalledStop(c, part, procs);
-  if (!stop || nowMs() - Date.parse(stop.at) < stoppedAfterMinutes(c.db) * 60_000) return null;
+  // Without tmux, what a session waits on in the background cannot be seen, so none is called stopped.
+  if (!stop || procsUnknown(c, procs) || nowMs() - Date.parse(stop.at) < stoppedAfterMinutes(c.db) * 60_000) return null;
   const who = sessionName(c.db, part);
   const last = describePrompt(c.db, stop.last.speaker);
   const owed = describePrompt(c.db, stop.owed.speaker);
@@ -813,6 +814,11 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
     action: `read its last reply without taking over: ${c.adapter.readCommand(part.adapter_ref!)}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
       `The item clears when it sends a signal or you type into it`,
   };
+}
+
+/** Whether tmux does not answer, so a session's background work is unknown. Asks procs only once the caller has. */
+function procsUnknown(c: Ctx, procs: () => Procs): boolean {
+  return tmuxStuckSince(c.db) !== null || !!procs().unanswered;
 }
 
 /**
@@ -835,7 +841,7 @@ function closeWaitsItem(c: Ctx, t: TaskRow & { ini_name: string }, a: NonNullabl
   if (a.soon) return null;
   // Every session is ready by its hooks and the close still waits: what its screen shows is why.
   const waits = a.waits.length ? a.waits : a.ready.flatMap((p) => {
-    const info = c.adapter.inspect(p.adapter_ref!);
+    const info = unlessStuck(() => c.adapter.inspect(p.adapter_ref!), null);
     const s = info ? c.adapter.screenLooksIdle(info) : null;
     return s && !s.idle ? [{ what: `${sessionName(c.db, p)} to be ready for /exit: ${s.why}`, command: null }] : [];
   });
@@ -951,7 +957,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         if (receiptOverdue(c.db, h)) items.push(unconfirmedItem(c, t, h, to));
       } else if (h.status === 'uncertain') {
         items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
-      } else if (h.hold_reason && !/^waiting: (.* is (working|idle)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
+      } else if (h.hold_reason && !/^waiting: (tmux is not answering$|.* is (working|idle)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
         // A typed hold is listed once, as the [typed] item above. A prompt behind an answer is not listed: the answer's own item says what holds both.
         items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
       }
@@ -1017,7 +1023,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     const left = () => one<{ detail: string }>(c.db, "SELECT detail FROM events WHERE participant_id = ? AND kind = 'session-left' ORDER BY id DESC LIMIT 1", part.id)?.detail ?? 'not ended by callboard close';
     // One the watcher still ends: what it waits on now, not what the close met.
     const ready = pending ? deliverable(c, part, { settle: false }) : null;
-    const info = ready?.ok ? c.adapter.inspect(l.adapter_ref) : null;
+    const info = ready?.ok ? unlessStuck(() => c.adapter.inspect(l.adapter_ref), null) : null;
     const why = !ready ? left() : ready.ok ? (info ? c.adapter.screenLooksIdle(info).why : left()) : ready.why;
     // The watcher finishes the close once none of the task's sessions runs (finishLeftCloses).
     const running = leftover.filter((x) => x.task.id === t.id && !x.exited).map((x) => sessionName(c.db, x.p));
@@ -1084,9 +1090,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   // the rest, and converged, finished, and no-go tasks last: they are news, not
   // blockers. Oldest first within a kind.
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
-  // A stopped watcher comes first: until it runs, nothing else moves.
+  // A stopped watcher, or a tmux that does not answer, comes first: until it runs, nothing else moves.
   // A stopped session may hold a question, so it comes right after the questions asked properly.
-  const rank = (k: string) => (k === 'watcher' || k === 'lock' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k === 'close-waits' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
+  const rank = (k: string) => (k === 'watcher' || k === 'lock' || k === 'tmux' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k === 'close-waits' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));
@@ -1220,6 +1226,7 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
       // Idle, but waiting on work it started (a check waiting for a test run, a build, a subagent) that still makes
       // progress: waiting, not an idle turn, until it has waited longer than waiting-after.
       const bg = idleBackground(procs, part);
+      if (procsUnknown(c, procs)) continue;
       const waitedMs = nowMs() - Date.parse(quiet);
       if (bg && !bg.stale && waitedMs <= waitMin * 60_000) {
         waiting.push({

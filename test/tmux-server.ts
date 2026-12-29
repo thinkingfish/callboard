@@ -79,9 +79,9 @@ export interface Session {
   path: string;
 }
 
-/** The sessions on the tmux server at a socket; none when no server runs there. */
+/** The sessions on the tmux server at a socket; none when no server runs there. With -u: without a UTF-8 locale tmux writes a format's tabs as "_". */
 export function sessionsOn(socket: string): Session[] {
-  const out = spawnSync('tmux', ['-S', socket, 'list-sessions', '-F', '#{pid}\t#{session_id}\t#{session_name}\t#{session_path}'], { encoding: 'utf8' }).stdout ?? '';
+  const out = spawnSync('tmux', ['-u', '-S', socket, 'list-sessions', '-F', '#{pid}\t#{session_id}\t#{session_name}\t#{session_path}'], { encoding: 'utf8' }).stdout ?? '';
   return out.split('\n').filter(Boolean).map((l) => {
     const [server = '', id = '', name = '', path = ''] = l.split('\t');
     return { server, id, name, path };

@@ -5,12 +5,19 @@
 // rows a confirmed, idle reviewer leaves, written directly.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
+import { execFileSync } from '../src/spawn.ts';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
-import { all, one, run } from '../src/store.ts';
+import { all, one, q, run } from '../src/store.ts';
 import { reconcileLaunches, tick, type Ctx } from '../src/engine.ts';
-import type { TmuxAdapter } from '../src/adapters/tmux.ts';
+import { removeEndedScratch, homeTagOf } from '../src/gate.ts';
+import { writeSpool } from '../src/spool.ts';
+import { attention } from '../src/view.ts';
+import { abandonLaunch, launchParticipant } from '../src/launch.ts';
+import { attachOf } from '../src/board.ts';
+import { runInProcess } from './inprocess.ts';
+import { TmuxTimeout, type TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
 
@@ -26,7 +33,9 @@ interface World {
   /** The session as the pass's refresh sees it (inspect), and as it is just before typing (settledIdle). */
   seen: { inspect: SessionInfo | null; settled: SessionInfo | null };
   /** The adapter's answer to the next send. */
-  refuse: { detail: string | null };
+  refuse: { detail: string | null; unsure?: boolean };
+  /** What tmux does not answer: every call, or only the look just before typing. */
+  silent: { all: boolean; settled: boolean };
 }
 
 /** A delivery-on task whose Claude reviewer is confirmed and idle, with the first review due. */
@@ -55,19 +64,30 @@ function world(tc: Cleanup): World {
   run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('stop-1', ?, 1, 'demo.1.reviewer', 'claude', 'Stop', 'sess-1', '{}')", AT);
   run(db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('demo.1', 'abc', 'abc0000000000000000000000000000000000000', '[]', 0, ?)", AT);
   const info: SessionInfo = { tag: 'tag', launchId: 1, alive: true, exitStatus: null, screen: '❯', rawScreen: '❯ ' };
-  const w: World = { c: undefined as unknown as Ctx, db, sent: [], seen: { inspect: info, settled: info }, refuse: { detail: null } };
+  const w: World = { c: undefined as unknown as Ctx, db, sent: [], seen: { inspect: info, settled: info }, refuse: { detail: null }, silent: { all: false, settled: false } };
+  const ask = (silent = w.silent.all) => {
+    if (!silent) return;
+    adapter.timeouts++;
+    throw new TmuxTimeout('tmux did not answer within 10s');
+  };
   const adapter = {
-    inspect: () => w.seen.inspect,
+    timeouts: 0,
+    server: 'cb-test-stub',
+    inspect: () => (ask(), w.seen.inspect),
+    status: () => (ask(), w.seen.inspect),
     screenLooksIdle: () => ({ idle: true, why: 'empty input prompt with no dialog' }),
-    settledIdle: () => ({ idle: true, why: 'empty input prompt with no dialog', info: w.seen.settled }),
+    settledIdle: () => (ask(w.silent.all || w.silent.settled), { idle: true, why: 'empty input prompt with no dialog', info: w.seen.settled }),
     deliver: (_ref: string, text: string) => {
-      if (w.refuse.detail) return { accepted: false, detail: w.refuse.detail };
+      if (w.refuse.detail) return { accepted: false, detail: w.refuse.detail, ...(w.refuse.unsure ? { unsure: true } : {}) };
       w.sent.push(text);
       return { accepted: true, detail: 'pasted and submitted' };
     },
     attachCommand: (ref: string) => `tmux attach -t '=${ref}'`,
-    sessions: () => new Map(),
-  } as unknown as TmuxAdapter;
+    sessions: () => (ask(), new Map()),
+    kill: () => ask(),
+    launch: () => (ask(), 'tag-new'),
+    commandProblem: () => null,
+  } as unknown as TmuxAdapter & { timeouts: number };
   w.c = { db, adapter, out: () => {} };
   return w;
 }
@@ -119,4 +139,173 @@ test('a launch recorded as requested with no session fails, and its role with it
   reconcileLaunches(w.c);
   const l3 = one<{ status: string; cause: string }>(w.db, 'SELECT status, cause FROM launches WHERE id = 3')!;
   assert.deepEqual({ ...l3 }, { status: 'ambiguous', cause: 'a session named ref-3 exists but carries launch 9' });
+});
+
+// ---------------------------------------------------------------- a tmux that does not answer
+
+const reviewer = (db: DB) => ({ ...one<{ status: string; state: string; verified: number }>(db, "SELECT status, state, verified FROM participants WHERE id = 'demo.1.reviewer'")! });
+const stuckItems = (w: World) => attention(w.c).filter((i) => i.kind === 'tmux');
+
+test('a pass whose tmux does not answer ends, takes no session for gone, and says so in attention until tmux answers', (t) => {
+  const w = world(t);
+  run(w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES ('demo.1.helper', 'demo.1', 'helper', 'claude', '/r', 'h', '/p/claude', 'launching')");
+  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (2, 'demo.1.helper', 'requested', 'ref-2', ?)", AT);
+  const before = reviewer(w.db);
+  w.silent.all = true;
+  tick(w.c);
+  tick(w.c);
+  assert.deepEqual(reviewer(w.db), before);
+  assert.deepEqual({ ...one(w.db, 'SELECT status, cause FROM launches WHERE id = 2')! }, { status: 'requested', cause: null });
+  assert.deepEqual({ ...review(w.db) }, { status: 'pending', hold_reason: 'waiting: tmux is not answering' });
+  assert.equal(w.sent.length, 0);
+  assert.deepEqual(all(w.db, "SELECT detail FROM events WHERE kind = 'error'"), [], 'one problem, not an error for each task and step');
+  assert.ok(one(w.db, "SELECT 1 FROM settings WHERE key = 'last_pass_at'"), 'the pass went through to its end');
+  const items = attention(w.c);
+  assert.equal(items[0]?.kind, 'tmux', 'first: nothing moves until it answers');
+  assert.equal(items[0]?.section, 'wrong');
+  assert.match(items[0]!.text, /tmux has not answered Callboard/);
+  assert.match(items[0]!.action, /list-sessions/);
+  assert.equal(items.filter((i) => i.kind === 'tmux').length, 1);
+  assert.deepEqual(items.filter((i) => i.kind === 'handoff-blocked'), [], 'not once more for every prompt that waits');
+
+  w.silent.all = false;
+  tick(w.c);
+  assert.deepEqual(stuckItems(w), []);
+  assert.equal(review(w.db).status, 'sent');
+  assert.equal(w.sent.length, 1);
+});
+
+test('a tmux that stops answering just before Callboard would type holds the prompt, and is reported', (t) => {
+  const w = world(t);
+  w.silent.settled = true;
+  tick(w.c);
+  assert.deepEqual({ ...review(w.db) }, { status: 'pending', hold_reason: 'waiting: tmux is not answering' });
+  assert.equal(stuckItems(w).length, 1);
+});
+
+test('a prompt tmux stopped answering for is uncertain: never typed again by itself, and settled by its receipt', (t) => {
+  const w = world(t);
+  Object.assign(w.refuse, { detail: 'tmux did not answer within 10s', unsure: true });
+  tick(w.c);
+  const h = one<{ id: number; status: string; launch_id: number; sending_at: string }>(w.db, "SELECT id, status, launch_id, sending_at FROM handoffs WHERE kind = 'first-review'")!;
+  assert.equal(h.status, 'uncertain');
+  assert.equal(h.launch_id, 1);
+  assert.ok(h.sending_at);
+  assert.match(review(w.db).hold_reason!, new RegExp(`tmux stopped answering while Callboard typed it.*callboard handoff resolve H${h.id} --delivered\\|--resend`));
+  w.refuse.detail = null;
+  tick(w.c);
+  tick(w.c);
+  assert.equal(w.sent.length, 0, 'not sent again');
+  assert.equal(review(w.db).status, 'uncertain');
+  // It had arrived: the session's prompt hook reports its marker.
+  writeSpool('hook', { launch: 1, harness: 'claude', event: 'UserPromptSubmit', session_id: 'sess-1', typed: false, nonces: [`[callboard handoff H${h.id}]`], at: new Date().toISOString() });
+  tick(w.c);
+  assert.equal(review(w.db).status, 'sent');
+  assert.equal(w.sent.length, 0);
+});
+
+test("a live session's scratch stays while tmux does not answer", (t) => {
+  const w = world(t);
+  const lanes = join(process.env['CALLBOARD_HOME']!, 'lanes');
+  const dir = join(lanes, 'acme', `${homeTagOf(process.env['CALLBOARD_HOME']!)}demo-1-reviewer-L1`);
+  mkdirSync(dir, { recursive: true });
+  w.silent.all = true;
+  assert.throws(() => removeEndedScratch(w.c, [lanes]), TmuxTimeout);
+  assert.ok(existsSync(dir));
+});
+
+test('a launch tmux did not answer for stays requested, refuses a second, and is settled by the next look', (t) => {
+  const w = world(t);
+  // A solo task: one role, and no review thread.
+  const profile = join(process.env['CALLBOARD_HOME']!, 'fake-profile');
+  mkdirSync(profile);
+  const repo = join(process.env['CALLBOARD_HOME']!, 'two');
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
+  execFileSync('git', ['branch', 'feat/two'], { cwd: repo });
+  run(w.db, "UPDATE clients SET fake_profile = ? WHERE name = 'acme'", profile);
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('demo.2', 'demo', ?, 'feat/two', ?)", repo, AT);
+  run(w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES ('demo.2.worker', 'demo.2', 'worker', 'fake', ?, 'fake-worker', ?, 'planned')", join(repo, '.callboard-worktrees', 'feat-two-worker'), profile);
+  const p = () => q.participant(w.db, 'demo.2.worker')!;
+  w.silent.all = true;
+  const r = launchParticipant(w.db, w.c.adapter, p(), { force: true });
+  assert.ok(r.launch, r.outcome);
+  assert.match(r.outcome, /^started .*tmux did not answer/);
+  const l = () => ({ ...one<{ status: string; adapter_ref: string }>(w.db, 'SELECT status, adapter_ref FROM launches WHERE id = ?', r.launch!)! });
+  assert.equal(l().status, 'requested');
+  assert.equal(p().status, 'launching');
+  assert.match(launchParticipant(w.db, w.c.adapter, p(), { force: true }).outcome, /^refused: launch L\d+ is requested/);
+  assert.throws(() => abandonLaunch(w.db, w.c.adapter, r.launch!), TmuxTimeout);
+  assert.equal(l().status, 'requested', 'giving it up changes nothing while its session may be coming up');
+  // tmux answers, and the session is there.
+  w.silent.all = false;
+  w.seen.inspect = { ...w.seen.inspect!, launchId: r.launch! };
+  reconcileLaunches(w.c);
+  assert.equal(l().status, 'started');
+  assert.equal(p().adapter_tag, 'tag');
+});
+
+test('while tmux does not answer, the attach line says so and does not call the session gone', (t) => {
+  const w = world(t);
+  w.silent.all = true;
+  const a = attachOf(w.c, 'demo.1.reviewer', 'reviewer');
+  assert.match(a.note, /tmux is not answering/);
+  assert.doesNotMatch(a.note, /is gone/);
+});
+
+test('callboard cleanup of a session refuses with a plain error while tmux does not answer, and keeps the finding', (t) => {
+  const w = world(t);
+  run(w.db, "INSERT INTO cleanup_findings (key, kind, subject, detail, found_at) VALUES ('session:cb1a2b-demo-9-author-L9', 'session', 'cb1a2b-demo-9-author-L9', 'left over', ?)", AT);
+  w.silent.all = true;
+  const r = runInProcess(['cleanup', 'session', 'cb1a2b-demo-9-author-L9'], { cwd: process.env['CALLBOARD_HOME']!, env: { ...process.env }, adapter: w.c.adapter, db: w.db });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /tmux did not answer within 10s, so this command stopped/);
+  assert.doesNotMatch(r.stderr, /\n\s+at /, 'no stack trace');
+  assert.ok(one(w.db, "SELECT 1 FROM cleanup_findings WHERE key = 'session:cb1a2b-demo-9-author-L9'"));
+});
+
+/** A message the developer delivered to the reviewer: a handoff that goes with delivery off too. */
+const message = (db: DB) =>
+  run(db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at) VALUES ('demo.1', 'message:X1', 'message', 'demo.1.reviewer', 'feat/x', 0, 'News.', 'pending', ?)", AT);
+
+/** Its first question to tmux in a pass goes unanswered; every later one is answered, as once the adapter's pause is over. */
+function firstAskSilent(w: World): () => void {
+  const a = w.c.adapter as unknown as { timeouts: number; sessions: () => Map<string, unknown> };
+  const answers = a.sessions;
+  a.sessions = () => {
+    a.timeouts++;
+    throw new TmuxTimeout('tmux did not answer within 10s');
+  };
+  return () => void (a.sessions = answers);
+}
+
+for (const delivery of [1, 0]) {
+  test(`a pass that found tmux stuck types nothing for the rest of it, though tmux answers again, with delivery ${delivery ? 'on' : 'off'}: the next pass does`, (t) => {
+    const w = world(t);
+    run(w.db, 'UPDATE initiatives SET delivery = ?', delivery);
+    if (!delivery) message(w.db);
+    const answers = firstAskSilent(w);
+    tick(w.c);
+    assert.equal(w.sent.length, 0);
+    const h = () => one<{ status: string; hold_reason: string | null }>(w.db, 'SELECT status, hold_reason FROM handoffs ORDER BY id LIMIT 1')!;
+    assert.deepEqual({ ...h() }, { status: 'pending', hold_reason: 'waiting: tmux is not answering' }, 'made, and waiting');
+    answers();
+    tick(w.c);
+    assert.equal(w.sent.length, 1);
+    assert.equal(h().status, 'sent');
+  });
+}
+
+test('a send tmux stopped answering for is the last of its pass, though tmux answers the next', (t) => {
+  const w = world(t);
+  message(w.db);
+  const a = w.c.adapter as unknown as { timeouts: number; deliver: (ref: string, text: string) => object };
+  let typed = 0;
+  a.deliver = () => {
+    if (typed++) return { accepted: true, detail: 'pasted and submitted' };
+    a.timeouts++;
+    return { accepted: false, unsure: true, detail: 'tmux did not answer within 10s' };
+  };
+  tick(w.c);
+  assert.equal(typed, 1);
 });

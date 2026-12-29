@@ -2,9 +2,10 @@
 // harness processes survive a Callboard restart and the developer can attach
 // and answer in the native TUI.
 import { execFile } from 'node:child_process';
-import { execFileSync, spawnSync } from '../spawn.ts';
+import { spawnSync } from '../spawn.ts';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { nowMs } from '../clock.ts';
 import type { DeliveryResult, LaunchCommand, Pace, RuntimeAdapter, SessionInfo } from './types.ts';
 
 /**
@@ -45,18 +46,14 @@ export function serverArgs(server: string): string[] {
   return server ? ['-L', server] : [];
 }
 
-function tmuxOn(server: string, args: string[], input?: string): string {
-  args = [...serverArgs(server), ...args];
-  try {
-    return execFileSync('tmux', args, {
-      encoding: 'utf8',
-      input,
-      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-    });
-  } catch (e) {
-    const err = e as { stderr?: string };
-    throw new Error(`tmux ${args[serverArgs(server).length]}: ${(err.stderr ?? '').trim() || (e as Error).message.split('\n')[0]}`);
-  }
+/**
+ * The arguments of every tmux command Callboard runs and reads: -u, so tmux
+ * takes the client for UTF-8 whatever the locale. Without a UTF-8 locale,
+ * and outside tmux, it writes each tab of a format as "_", and the fields
+ * the formats here separate with tabs run together.
+ */
+export function clientArgs(server: string, args: string[]): string[] {
+  return ['-u', ...serverArgs(server), ...args];
 }
 
 function sleepMs(ms: number): void {
@@ -154,12 +151,28 @@ export function composerDraft(raw: string): string | null {
   const plain = lines.map(stripSgr);
   const at = inputBoxLine(plain);
   if (at < 0) return null;
-  const box = lines.slice(at, Math.max(boxEnd(plain, at), at + 1)).join('\n');
+  return boxLines(lines.slice(at, Math.max(boxEnd(plain, at), at + 1))).find((l) => l !== '') ?? '';
+}
+
+/**
+ * All the text in the harness's input box, its lines joined with newlines
+ * and blank ones at its end dropped; or null when it cannot be read whole:
+ * no input box is visible, or it is not drawn between two rules.
+ */
+export function inputBoxText(raw: string): string | null {
+  const lines = raw.split('\n');
+  const plain = lines.map(stripSgr);
+  const at = inputBoxLine(plain);
+  const end = at < 0 ? -1 : boxEnd(plain, at);
+  return end < 0 ? null : boxLines(lines.slice(at, end)).join('\n').trimEnd();
+}
+
+/** The text of an input box's lines, each trimmed: without its marker, the dim placeholder, and agy's grey hint. */
+function boxLines(lines: string[]): string[] {
   // Drop dim spans (SGR 2 ... reset) and agy's grey hint, then the marker, then remaining codes.
-  const undimmed = box.replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
+  const undimmed = lines.join('\n').replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
     .replace(/\x1b\[38;5;246m[\s\S]*?(?=\x1b\[(?:0|39)?m|$)/g, '');
-  const text = stripSgr(undimmed).replace(/^\s*[❯›>]/, '').split('\n').map((l) => l.replace(/[\s\u00a0]+/g, ' ').trim());
-  return text.find((l) => l !== '') ?? '';
+  return stripSgr(undimmed).replace(/^\s*[❯›>]/, '').split('\n').map((l) => l.replace(/[\s\u00a0]+/g, ' ').trim());
 }
 
 /**
@@ -211,11 +224,52 @@ export function adapterNow(setting: () => string): () => TmuxAdapter {
   };
 }
 
-/** How long the console waits for tmux to describe a session before it says tmux does not answer. */
-export const INSPECT_TIMEOUT_MS = 10_000;
+/** How long Callboard waits for tmux to run one command before it says tmux does not answer. A healthy tmux takes milliseconds. */
+export const TMUX_TIMEOUT_MS = 10_000;
+/** The variable that sets another limit, in milliseconds, for a test. */
+export const TMUX_TIMEOUT_ENV = 'CALLBOARD_TMUX_TIMEOUT_MS';
+/** How long after a timeout the adapter's calls fail at once instead of asking again. */
+export const TMUX_PAUSE_MS = 10_000;
 
-/** tmux did not answer in time: a server that is stuck, not a session that is gone. */
+/**
+ * tmux did not answer in time: a server that is stuck, not a session that
+ * is gone. The command may still have reached the server, which then runs
+ * it once it goes on, so what it asked for may yet happen.
+ */
 export class TmuxTimeout extends Error {}
+
+/** Why a session is not idle: text in its input box, whatever it says; and a screen that did not hold still. */
+export const UNSENT = 'input box holds unsent text';
+export const CHANGING = 'screen still changing';
+
+/** The words for a tmux that does not answer, in what Callboard says a prompt or a close waits for. */
+export const NOT_ANSWERING = 'tmux is not answering';
+
+/**
+ * What ask reads from tmux, or otherwise when tmux does not answer: for a
+ * view, or a step that takes no answer for no news. Never for a caller that
+ * would read otherwise as a session that has gone.
+ */
+export function unlessStuck<T, U>(ask: () => T, otherwise: U): T | U {
+  try {
+    return ask();
+  } catch (e) {
+    if (e instanceof TmuxTimeout) return otherwise;
+    throw e;
+  }
+}
+
+function limitMs(): number {
+  const v = process.env[TMUX_TIMEOUT_ENV];
+  return v && /^[1-9]\d*$/.test(v) ? Number(v) : TMUX_TIMEOUT_MS;
+}
+
+/**
+ * How a client that runs out of time is ended. tmux's client catches
+ * SIGTERM, Node's default, and exits 0 having printed nothing, which reads
+ * as an answer.
+ */
+const KILL = 'SIGKILL';
 
 const INSPECT_FORMAT = '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_width}\t#{@callboard_settle_ms}\t#{@callboard_paste_ms}';
 
@@ -278,16 +332,42 @@ export class TmuxAdapter implements RuntimeAdapter {
   /** The tmux server (-L name) this adapter runs sessions on; '' for the user's default server. */
   readonly server: string;
 
-  constructor(server = '') {
+  private readonly timeoutMs: number;
+  /** Until when, on Callboard's clock, calls fail at once: set by a timeout. */
+  private pausedUntil = 0;
+  /** How many calls have run out of time, so a pass can tell whether one did since it began. */
+  timeouts = 0;
+
+  constructor(server = '', timeoutMs = limitMs()) {
     this.server = server;
+    this.timeoutMs = timeoutMs;
   }
 
+  /** Runs a tmux command and returns its output; throws what tmux said when it fails, and TmuxTimeout when it does not answer. */
   private tmux(args: string[], input?: string): string {
-    return tmuxOn(this.server, args, input);
+    const r = this.spawn(args, input);
+    if (r.status !== 0) throw new Error(`tmux ${args[0]}: ${String(r.stderr ?? '').trim() || r.error?.message.split('\n')[0] || `exited with ${r.status ?? r.signal}`}`);
+    return String(r.stdout);
   }
 
-  private spawn(args: string[]): ReturnType<typeof spawnSync> {
-    return spawnSync('tmux', [...serverArgs(this.server), ...args], { encoding: 'utf8' });
+  /**
+   * Runs a tmux command, whatever its exit status. Throws TmuxTimeout when
+   * tmux does not answer within the limit, and at once for a while after
+   * that: a pass that asks about thirty sessions waits for one timeout, not
+   * thirty, and sends a stuck server no more commands to run later.
+   */
+  private spawn(args: string[], input?: string): ReturnType<typeof spawnSync> {
+    if (nowMs() < this.pausedUntil) throw this.timedOut();
+    const r = spawnSync('tmux', clientArgs(this.server, args), { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: this.timeoutMs, killSignal: KILL });
+    // The error, not the status: see KILL.
+    if ((r.error as NodeJS.ErrnoException | undefined)?.code !== 'ETIMEDOUT') return r;
+    this.timeouts++;
+    this.pausedUntil = nowMs() + TMUX_PAUSE_MS;
+    throw this.timedOut();
+  }
+
+  private timedOut(ms = this.timeoutMs): TmuxTimeout {
+    return new TmuxTimeout(`tmux did not answer within ${ms / 1000}s`);
   }
 
   /**
@@ -311,12 +391,14 @@ export class TmuxAdapter implements RuntimeAdapter {
     // Create the session with a placeholder, keep dead panes so a failed
     // harness leaves its exit status and output, stamp the launch ID, then
     // start the harness.
-    // If anything after creation fails, remove the half-made session.
-    const cleanup = () => this.spawn(['kill-session', '-t', `=${ref}`]);
+    // If anything after creation fails, remove the half-made session. Not
+    // when tmux does not answer: the session may be coming up, and the
+    // caller finds out once tmux answers.
+    const cleanup = () => this.kill(ref);
     try {
       this.create(ref, launchId, cmd);
     } catch (e) {
-      if (!/duplicate session/.test((e as Error).message)) cleanup();
+      if (!(e instanceof TmuxTimeout) && !/duplicate session/.test((e as Error).message)) cleanup();
       throw e;
     }
     const info = this.inspect(ref);
@@ -338,13 +420,15 @@ export class TmuxAdapter implements RuntimeAdapter {
   /**
    * The session's identity and whether its harness is alive, without its
    * screen: what inspect returns, less the capture, for a caller that reads
-   * no screen (one tmux call instead of two).
+   * no screen (one tmux call instead of two). As with inspect, null says
+   * there is no such session; a tmux that does not answer throws TmuxTimeout.
    */
   status(ref: string): Omit<SessionInfo, 'screen' | 'rawScreen' | 'width'> | null {
     let line: string;
     try {
       line = this.tmux(['display-message', '-p', '-t', `=${ref}:`, '#{session_created}\t#{@callboard_launch}\t#{pane_dead}\t#{pane_dead_status}']).trim();
-    } catch {
+    } catch (e) {
+      if (e instanceof TmuxTimeout) throw e;
       return null;
     }
     const [created, launch, dead, status] = line.split('\t');
@@ -353,11 +437,13 @@ export class TmuxAdapter implements RuntimeAdapter {
     return { tag: created, launchId: launch ? Number(launch) : null, alive: dead !== '1', exitStatus: dead === '1' && status ? Number(status) : null };
   }
 
+  /** The session as tmux describes it now, or null when there is none. Throws TmuxTimeout when tmux does not answer. */
   inspect(ref: string): SessionInfo | null {
     let line: string;
     try {
       line = this.tmux(['display-message', '-p', '-t', `=${ref}:`, INSPECT_FORMAT]);
-    } catch {
+    } catch (e) {
+      if (e instanceof TmuxTimeout) throw e;
       return null;
     }
     const head = inspectHead(line);
@@ -365,7 +451,8 @@ export class TmuxAdapter implements RuntimeAdapter {
     let raw = '';
     try {
       raw = this.tmux(captureArgs(ref, head.dead));
-    } catch {
+    } catch (e) {
+      if (e instanceof TmuxTimeout) throw e;
       raw = '';
     }
     return sessionInfo(head, raw);
@@ -376,11 +463,11 @@ export class TmuxAdapter implements RuntimeAdapter {
    * every page from one loop. A tmux that does not answer within timeoutMs
    * is an error, never a session that is not there.
    */
-  async inspectAsync(ref: string, timeoutMs = INSPECT_TIMEOUT_MS): Promise<SessionInfo | null> {
+  async inspectAsync(ref: string, timeoutMs = this.timeoutMs): Promise<SessionInfo | null> {
     const run = (args: string[]) => new Promise<string>((ok, fail) => {
-      execFile('tmux', [...serverArgs(this.server), ...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+      execFile('tmux', clientArgs(this.server, args), { encoding: 'utf8', timeout: timeoutMs, killSignal: KILL, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
         if (!err) return ok(stdout);
-        if ((err as { killed?: boolean }).killed) return fail(new TmuxTimeout(`tmux did not answer within ${timeoutMs / 1000}s`));
+        if ((err as { killed?: boolean }).killed) return fail(this.timedOut(timeoutMs));
         fail(new Error(`tmux ${args[0]}: ${String(stderr).trim() || err.message.split('\n')[0]}`));
       });
     });
@@ -411,7 +498,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     const draft = composerDraft(info.rawScreen);
     if (draft === null) return { idle: false, why: 'no input prompt visible' };
     // Not what it says: the reason is stored (a held handoff, the event log), and a draft is the developer's until they submit it.
-    if (draft) return { idle: false, why: 'input box holds unsent text' };
+    if (draft) return { idle: false, why: UNSENT };
     return { idle: true, why: 'empty input prompt with no dialog' };
   }
 
@@ -424,21 +511,31 @@ export class TmuxAdapter implements RuntimeAdapter {
     sleepMs((a.pace ?? DEFAULT_PACE).settleMs);
     const b = this.inspect(ref);
     if (!b || b.tag !== a.tag) return { idle: false, why: 'session changed', info: b };
-    if (b.screen !== a.screen) return { idle: false, why: 'screen still changing', info: b };
+    if (b.screen !== a.screen) return { idle: false, why: CHANGING, info: b };
     return { ...this.screenLooksIdle(b), info: b };
   }
 
+  /**
+   * Types a prompt and submits it. When tmux stops answering once the paste
+   * was asked for, the text may be in the input box, submitted, or still on
+   * its way: the result is unsure, and nothing more is sent.
+   */
   deliver(ref: string, text: string): DeliveryResult {
+    let pasted = false;
     const buf = `callboard-${process.pid}-${randomBytes(4).toString('hex')}`;
     try {
       this.tmux(['load-buffer', '-b', buf, '-'], text);
+      pasted = true;
       // -p: bracketed paste, so newlines do not submit early.
       this.tmux(['paste-buffer', '-p', '-d', '-b', buf, '-t', `=${ref}:`]);
       sleepMs(this.pasteMs(ref));
       this.tmux(['send-keys', '-t', `=${ref}:`, 'Enter']);
       return { accepted: true, detail: 'pasted and submitted' };
     } catch (e) {
-      this.spawn(['delete-buffer', '-b', buf]);
+      if (e instanceof TmuxTimeout) return { accepted: false, detail: e.message, ...(pasted ? { unsure: true } : {}) };
+      try {
+        this.spawn(['delete-buffer', '-b', buf]);
+      } catch { /* the buffer stays; what the paste's failure said still holds */ }
       return { accepted: false, detail: (e as Error).message.split('\n')[0] ?? 'tmux error' };
     }
   }
@@ -458,7 +555,7 @@ export class TmuxAdapter implements RuntimeAdapter {
       this.tmux(['send-keys', '-t', `=${ref}:`, '-l', keys]);
       return { accepted: true, detail: 'typed' };
     } catch (e) {
-      return { accepted: false, detail: (e as Error).message.split('\n')[0] ?? 'tmux error' };
+      return { accepted: false, detail: (e as Error).message.split('\n')[0] ?? 'tmux error', ...(e instanceof TmuxTimeout ? { unsure: true } : {}) };
     }
   }
 
@@ -471,6 +568,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     return `tmux ${this.server ? `-L ${this.server} ` : ''}capture-pane -p -J -S -80 -t '=${ref}:'`;
   }
 
+  /** Ends a session. Throws TmuxTimeout when tmux does not answer: the session may still run, or end later. */
   kill(ref: string): void {
     this.spawn(['kill-session', '-t', `=${ref}`]);
   }
@@ -479,11 +577,16 @@ export class TmuxAdapter implements RuntimeAdapter {
    * Whether tmux confirms there is no session named ref: its server answers
    * and lists none by that name, or no server runs any longer. False when
    * tmux could not be asked (a socket it may not open, a server that does
-   * not answer), so a failed query, which status and inspect also read as
-   * null, is never taken for a session that has gone.
+   * not answer), so a query that failed at once, which status and inspect
+   * also read as null, is never taken for a session that has gone.
    */
   absent(ref: string): boolean {
-    const r = this.spawn(['list-sessions', '-F', '#{session_name}']);
+    let r: ReturnType<typeof spawnSync>;
+    try {
+      r = this.spawn(['list-sessions', '-F', '#{session_name}']);
+    } catch {
+      return false;
+    }
     if (r.status === 0) return !String(r.stdout ?? '').split('\n').includes(ref);
     // tmux 3.6 says "error connecting to <socket> (No such file or directory)", or "no server running on <socket>" for a socket no server holds.
     const m = /^(?:no server running on (.+)|error connecting to (.+) \((?:No such file or directory|Connection refused)\))$/m.exec(String(r.stderr ?? ''));
@@ -494,7 +597,8 @@ export class TmuxAdapter implements RuntimeAdapter {
 
   /**
    * Every tmux session on the server: the process ID of its first pane, and
-   * its working directory. Empty when no server runs.
+   * its working directory. Empty when no server runs. Throws TmuxTimeout
+   * when tmux does not answer.
    */
   sessions(): Map<string, { pid: number | null; path: string }> {
     const out = new Map<string, { pid: number | null; path: string }>();

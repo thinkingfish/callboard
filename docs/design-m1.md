@@ -4308,6 +4308,18 @@ for it; `status` opens with it;
 status bar shows it. Each says how to free it, `kill <pid>`, and when no
 watcher runs either.
 
+A tmux that does not answer cannot hold a pass, or the lock, for longer
+than a call's limit. Every tmux command Callboard reads runs with a 10 s
+timeout, and then throws `TmuxTimeout`: no answer is never read as "no
+such session". The adapter's later calls fail at once for 10 s. The pass
+leaves out each step that starts, ends, or judges a session, does the
+rest, and records since when, which attention lists as `[tmux]`, first
+under "Something looks wrong". A prompt cut off while it was typed is
+`uncertain`, a launch stays `requested`, and `/exit` is typed once per
+launch by the watcher: a close leaves that session running, and a park
+ends it after `close-grace` when it is idle or holds only that `/exit` in
+its input box.
+
 `submit`, `ask`, `done`, and the other agent signals take no lock: they
 write to the spool, and the next pass takes them in. They were never
 blocked by the watcher. A signal the pass refuses is listed in the

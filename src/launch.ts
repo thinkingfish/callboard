@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { type DB, getSetting, homeId, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type Requester, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { agyProfile, askCodexSkillServers, buildLaunch, profileSelection, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
-import type { TmuxAdapter } from './adapters/tmux.ts';
+import { TmuxTimeout, type TmuxAdapter } from './adapters/tmux.ts';
 import type { LaunchCommand } from './adapters/types.ts';
 import { briefing, INLINE_BRIEFING_MAX } from './core/prompts.ts';
 import { renderPrefs } from './core/prefs.ts';
@@ -873,6 +873,12 @@ function launchIn(
     tag = adapter.launch(launch.adapter_ref, launchId, cmd);
   } catch (e) {
     const cause = (e as Error).message.split('\n')[0] ?? 'adapter error';
+    if (e instanceof TmuxTimeout) {
+      // It may be coming up, and would read its briefing file and write its scratch: the launch stays requested, which
+      // refuses another, until a pass tmux answers finds the session or records that none started (reconcileLaunches).
+      logEvent(db, 'launch-unanswered', `L${launchId} ${p.role}: ${cause}; the next pass that tmux answers looks for ${launch.adapter_ref}`, { task: p.task_id, participant: p.id });
+      return { participant: p.id, launch: launchId, outcome: `started ${launch.adapter_ref}, perhaps: ${cause}. Callboard looks for the session once tmux answers; do not start it again meanwhile` };
+    }
     // The session never started, so nothing will read the briefing file or write its scratch.
     if (file) rmSync(file, { force: true });
     if (scratch) removeScratch(scratch);

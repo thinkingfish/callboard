@@ -1385,6 +1385,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       const { p, ref } = await ownSession(body?.participant);
       const r = c.adapter.deliver(ref, text);
       touch();
+      if (r.unsure) throw new HttpError(504, `tmux stopped answering while Callboard typed this, so it may or may not have reached ${p.agent_name}. Look at the session before you send it again`);
       sendJson(res, r.accepted ? 200 : 502, {
         ok: r.accepted,
         detail: r.accepted

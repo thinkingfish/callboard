@@ -53,6 +53,7 @@ import { type DB, getSetting } from './db.ts';
 import { nowIso } from './clock.ts';
 import { type ProcTable, cmdline, processAgeS, processTable, processTimes, stdinOf, treeCpu, treeOf } from './resources.ts';
 import { type ParticipantRow, all, one, run } from './store.ts';
+import { unlessStuck } from './adapters/tmux.ts';
 import { oneLine, pendingWork, secondsSince, workLabel } from './inharness.ts';
 import { queuePlace } from './testqueue.ts';
 
@@ -223,6 +224,8 @@ export interface Procs {
   pane: (ref: string) => number | null;
   table: ProcTable | null;
   db?: DB;
+  /** tmux did not answer, so no session's processes could be looked into: that none shows says nothing. */
+  unanswered?: boolean;
 }
 
 /**
@@ -233,8 +236,8 @@ export function lazyProcs(c: { db: DB; adapter: { sessions: () => Map<string, { 
   let p: Procs | null = null;
   return () => {
     if (!p) {
-      const panes = c.adapter.sessions();
-      p = { pane: (ref) => panes.get(ref)?.pid ?? null, table: processTable(procDir), db: c.db };
+      const panes = unlessStuck(() => c.adapter.sessions(), null);
+      p = { pane: (ref) => panes?.get(ref)?.pid ?? null, table: processTable(procDir), db: c.db, ...(panes ? {} : { unanswered: true }) };
     }
     return p;
   };

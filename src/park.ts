@@ -11,11 +11,13 @@
 // created but held), and items only a live session could resolve are not
 // shown.
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
-import { nowMs } from './clock.ts';
+import { nowMs, sleepSync } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { type Ctx, describePrediction, eventState, handoffText, isSolo, releaseHold, sendHandoff, signalSince, taskCtx, taskSnapshot, typedHold } from './engine.ts';
 import * as P from './core/prompts.ts';
-import { clearDeadPane, endLaunchedSession } from './close.ts';
+import { CHANGING, DEFAULT_PACE, NOT_ANSWERING, TmuxTimeout, UNSENT, inputBoxText } from './adapters/tmux.ts';
+import type { SessionInfo } from './adapters/types.ts';
+import { clearDeadPane, closeGrace, endLaunchedSession, exitTyped } from './close.ts';
 import { prSummary } from './prwatch.ts';
 import { labelOf } from './docs.ts';
 import { launchParticipant, type LaunchOpts, type StartResult } from './launch.ts';
@@ -285,6 +287,11 @@ function promptQueued(launchId: number): boolean {
     && !(data['typed'] === false && !Array.isArray(data['messages'])));
 }
 
+/** Of those, the ones that had their one /exit and show something Callboard did not send: left running until the developer exits them or clears their box. */
+function exitBlocked(db: DB, t: TaskRow): ParticipantRow[] {
+  return stillRunning(db, t).filter(({ p, launch }) => exitTyped(db, p, launch.id) && exitNews(db, p, launch.id)?.kind === 'exit-blocked').map(({ p }) => p);
+}
+
 /** Of those, the ones the developer typed into: left running until released. */
 function heldOpen(db: DB, t: TaskRow): ParticipantRow[] {
   return stillRunning(db, t).filter(({ p }) => typedHold(db, p)).map(({ p }) => p);
@@ -300,11 +307,55 @@ function heldOpen(db: DB, t: TaskRow): ParticipantRow[] {
 function busyUnaccounted(c: Ctx, t: TaskRow, p: ParticipantRow): boolean {
   if (eventState(c.db, p).state === 'working') return false;
   const s = c.adapter.settledIdle(p.adapter_ref!);
-  if (!s.info || s.idle) return false;
+  if (!s.info || !s.info.alive || s.idle) return false;
   if (!one(c.db, "SELECT 1 FROM events WHERE participant_id = ? AND kind = 'park-busy' AND at >= ?", p.id, t.parked_at!)) {
     logEvent(c.db, 'park-busy', `${p.agent_name} left running for now: it is busy (${s.why}) with nothing Callboard sent it in progress, perhaps a prompt the developer typed; it is ended once that turn ends`, { task: t.id, participant: p.id });
   }
   return true;
+}
+
+/** What a park last found of a session that had its one /exit: its grace runs (exit-awaited), or its screen shows something Callboard did not send (exit-blocked). */
+function exitNews(db: DB, p: ParticipantRow, launchId: number): { kind: 'exit-awaited' | 'exit-blocked'; at: string } | undefined {
+  return one(db, "SELECT kind, at FROM events WHERE participant_id = ? AND kind IN ('exit-awaited', 'exit-blocked') AND detail LIKE ? ORDER BY id DESC LIMIT 1", p.id, `L${launchId} %`);
+}
+
+/**
+ * Whether the input box holds /exit and nothing else, and holds still: what
+ * a paste whose Enter never came leaves. It does not say who typed it, and
+ * need not: the session's only unsent text asks for what the park does
+ * next. settledIdle looks once at a box with text in it, so this looks
+ * again after the session's settle time.
+ */
+function onlyExitTyped(c: Ctx, ref: string, seen: { why: string; info: SessionInfo }): boolean {
+  if (seen.why !== UNSENT || inputBoxText(seen.info.rawScreen) !== '/exit') return false;
+  sleepSync((seen.info.pace ?? DEFAULT_PACE).settleMs);
+  const again = c.adapter.inspect(ref);
+  return !!again && again.tag === seen.info.tag && again.screen === seen.info.screen && inputBoxText(again.rawScreen) === '/exit';
+}
+
+/**
+ * What a park may do with a session that had its one /exit. 'over': its
+ * grace is over, so kill it, though it runs. 'ended': the look found no
+ * session of this launch running, so clean up after it; since a look can
+ * also fail, that is no leave to kill one that turns out to run. 'wait':
+ * nothing yet. An /exit tmux did not answer
+ * for may have run only when tmux went on, so the grace counts from the
+ * first pass that finds the session idle, or with that /exit unsubmitted in
+ * its box, and every pass until then looks again. One that shows anything
+ * else is the developer's: left alone, and said once (exit-blocked).
+ */
+function exitOver(c: Ctx, t: TaskRow, p: ParticipantRow, launch: LaunchRow): 'over' | 'ended' | 'wait' {
+  const s = c.adapter.settledIdle(p.adapter_ref!);
+  if (!s.info || !s.info.alive || s.info.launchId !== launch.id) return 'ended';
+  if (s.why === CHANGING) return 'wait';
+  const news = exitNews(c.db, p, launch.id);
+  const free = eventState(c.db, p).state !== 'working' && (s.idle || onlyExitTyped(c, p.adapter_ref!, { why: s.why, info: s.info }));
+  if (free && news?.kind === 'exit-awaited') return nowMs() - Date.parse(news.at) >= closeGrace(c.db) * 1000 ? 'over' : 'wait';
+  if (free) logEvent(c.db, 'exit-awaited', `L${launch.id} ${p.role}: /exit typed earlier; ended ${closeGrace(c.db)}s from now unless it exits first`, { task: t.id, participant: p.id });
+  else if (news?.kind !== 'exit-blocked') {
+    logEvent(c.db, 'exit-blocked', `L${launch.id} ${p.role}: /exit typed earlier, but it shows something Callboard did not send (${s.why}); left running`, { task: t.id, participant: p.id });
+  }
+  return 'wait';
 }
 
 /**
@@ -314,6 +365,9 @@ function busyUnaccounted(c: Ctx, t: TaskRow, p: ParticipantRow): boolean {
  * they release it, and so is one with a prompt hook still in the spool,
  * until a pass has read it; a later pass ends either. A session whose
  * harness had exited is ended too, which kills the tmux session it left.
+ * Each launch is typed one /exit: a session an earlier one did not end is
+ * ended once its grace is over (exitOver). When tmux does not answer, the
+ * rest wait for a pass it answers.
  */
 function shutdown(c: Ctx, t: TaskRow): string[] {
   const lines: string[] = [];
@@ -321,9 +375,19 @@ function shutdown(c: Ctx, t: TaskRow): string[] {
     const p = q.participant(c.db, was.id)!;
     const launch = q.latestLaunch(c.db, p.id)!;
     if (launch.requested_at > t.parked_at!) continue;
-    if (isLive(p) && (typedHold(c.db, p) || promptQueued(launch.id) || busyUnaccounted(c, t, p))) continue;
+    if (isLive(p) && (typedHold(c.db, p) || promptQueued(launch.id))) continue;
     if (!isLive(p) && !isLost(c.db, p)) continue;
-    lines.push(endLaunchedSession(c, p, launch));
+    const given = isLive(p) && exitTyped(c.db, p, launch.id);
+    let exit: ReturnType<typeof exitOver> | null = null;
+    try {
+      if (given) exit = exitOver(c, t, p, launch);
+      if (exit ? exit === 'wait' : isLive(p) && busyUnaccounted(c, t, p)) continue;
+    } catch (e) {
+      if (!(e instanceof TmuxTimeout)) throw e;
+      lines.push(`${NOT_ANSWERING}, so ${p.agent_name}'s session is not ended yet; the watcher ends it once tmux answers`);
+      break;
+    }
+    lines.push(endLaunchedSession(c, p, launch, exit ? { exitOver: exit === 'over' } : {}));
   }
   return lines;
 }
@@ -420,6 +484,10 @@ export function resumeTask(c: Ctx, t0: TaskRow, o: LaunchOpts = {}): { lines: st
     const held = heldOpen(c.db, t);
     if (held.length) {
       throw new Error(`${t.id} is parked, but you typed into ${held.map((p) => p.agent_name).join(', ')}, so ${held.length === 1 ? 'that session' : 'those sessions'} still ${held.length === 1 ? 'runs' : 'run'}; hand ${held.length === 1 ? 'it' : 'them'} back (${held.map((p) => `callboard release ${p.id}`).join('; ')}), and once Callboard has ended ${held.length === 1 ? 'it' : 'them'}, run callboard resume ${t.id}`);
+    }
+    const blocked = exitBlocked(c.db, t);
+    if (blocked.length) {
+      throw new Error(`${t.id} is parked, but ${endingWords(c, t)} (${blocked.map((p) => c.adapter.attachCommand(p.adapter_ref!)).join('; ')}); then run callboard resume ${t.id} again`);
     }
     const ending = stillRunning(c.db, t);
     if (ending.length) {
@@ -605,6 +673,10 @@ function endingWords(c: Ctx, t: TaskRow): string | null {
   if (held.length) {
     return `you typed into ${held.map((p) => sessionName(c.db, p)).join(', ')}, so Callboard ends ${held.length === 1 ? 'that session' : 'those sessions'} once you hand ${held.length === 1 ? 'it' : 'them'} back: ${held.map((p) => `callboard release ${p.id}`).join('; ')}`;
   }
+  const blocked = exitBlocked(c.db, t);
+  if (blocked.length) {
+    return blocked.map((p) => `Callboard typed /exit into ${sessionName(c.db, p)}, tmux did not confirm it, and the session now shows something Callboard did not send, so Callboard leaves it running until you exit it, or clear its input box`).join('; ');
+  }
   const busy = running.filter((p) => one(c.db, "SELECT 1 FROM events WHERE participant_id = ? AND kind = 'park-busy' AND at >= ?", p.id, t.parked_at!));
   if (busy.length) {
     return `${busy.map((p) => sessionName(c.db, p)).join(', ')} ${busy.length === 1 ? 'is' : 'are'} busy with something Callboard did not send, perhaps what you typed, so Callboard ends ${busy.length === 1 ? 'it' : 'them'} once that turn ends; `
@@ -648,11 +720,14 @@ export function parkedItem(c: Ctx, t: TaskRow & { ini_name: string }, clock: (is
   const ending = endingWords(c, t);
   if (ending) {
     const held = heldOpen(c.db, t);
+    const blocked = held.length ? [] : exitBlocked(c.db, t);
     return {
-      key: `parked-ending:${t.id}:${s.since}${held.length ? ':held' : ''}`, kind: 'parked', initiative: t.ini_name, task: t.id, at: s.since, noPush: !held.length,
-      waitsOn: held.length ? `your release of ${held.map((p) => sessionName(c.db, p)).join(', ')}` : 'the watcher ending its sessions',
+      key: `parked-ending:${t.id}:${s.since}${held.length ? ':held' : blocked.length ? ':exit' : ''}`, kind: 'parked', initiative: t.ini_name, task: t.id, at: s.since, noPush: !held.length && !blocked.length,
+      waitsOn: held.length ? `your release of ${held.map((p) => sessionName(c.db, p)).join(', ')}` : blocked.length ? `you to exit ${blocked.map((p) => sessionName(c.db, p)).join(', ')}` : 'the watcher ending its sessions',
       text: `${title} is parked: ${ending}.`,
-      action: held.length ? held.map((p) => `callboard release ${p.id}`).join('; ') : 'nothing: the watcher ends them',
+      action: held.length ? held.map((p) => `callboard release ${p.id}`).join('; ')
+        : blocked.length ? `look in ${blocked.map((p) => c.adapter.attachCommand(p.adapter_ref!)).join(' and ')}: exit there, or clear the input box and Callboard ends it`
+          : 'nothing: the watcher ends them',
     };
   }
   const review = pr && pr.state === 'OPEN' && pr.review_at && pr.review_at > (pr.seen_at ?? '') ? pr : null;

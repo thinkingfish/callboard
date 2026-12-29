@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { EXIT_CONFIRM_KEY, agyStartupError, agyTranscript, agyTurns, buildLaunch, confirmStartup, exitConfirmation, extractNonces, findAgyTranscript, isHarnessInternal, judgePrompts, judgeThread, profileSelection, queuedAt, rolloutSource, sessionTempDir, takenAt, unjudgedFrom } from '../src/adapters/harness.ts';
-import { TMUX_COMMAND_MAX, TmuxAdapter, stripSgr } from '../src/adapters/tmux.ts';
+import { TMUX_COMMAND_MAX, TmuxAdapter, stripSgr, inputBoxText } from '../src/adapters/tmux.ts';
 import { briefingFileOf } from '../src/core/prompts.ts';
 import { tempDir } from './helpers.ts';
 
@@ -459,6 +459,22 @@ test('a queued Claude prompt\'s time is when it was queued; one that did not wai
   assert.deepEqual(queuedAt(join(f, 'missing'), 'rebase', now(600)), []);
   writeFileSync(f, [op(0, 'enqueue', 'go on'), op(5, 'an-operation-not-known')].join('\n'));
   assert.deepEqual(queuedAt(f, 'go on', now(600)), [], 'the queue may have been emptied');
+});
+
+test('an /exit left unsubmitted in the input box is unsent text, and is read whole where the box is drawn between two rules', () => {
+  // Pasted as Callboard pastes a prompt, with no Enter; each harness then draws its command menu.
+  for (const [name, whole] of [
+    ['claude-exit-unsent.txt', '/exit'], // Claude Code 2.1.358: the menu is above the box
+    ['codex-exit-unsent.txt', '/exit'], // Codex 0.179.0: above it too
+    ['agy-exit-unsent.txt', null], // agy 1.6.4: right below it, so where the box ends cannot be told
+  ] as const) {
+    assert.deepEqual(looks(fixture(name)), { idle: false, why: 'input box holds unsent text' }, name);
+    assert.equal(inputBoxText(fixture(name)), whole, name);
+  }
+  const rule = '─'.repeat(20);
+  assert.equal(inputBoxText(`${rule}\n❯ /exit\n  and more\n${rule}`), '/exit\nand more');
+  assert.equal(inputBoxText(`${rule}\n❯ /exit\n\n${rule}`), '/exit');
+  assert.equal(inputBoxText('❯ /exit'), null, 'without rules, what else the box holds cannot be told');
 });
 
 /** A line of agy 1.6.4's transcript_full.jsonl. */

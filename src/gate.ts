@@ -13,6 +13,7 @@ import { all, one, q, run, type FindingRow, type ParticipantRow, type Requester,
 import { prefsFor, prefsForTask } from './prefs.ts';
 import { formatBytes, parseBytes, valueOf, type Effective } from './core/prefs.ts';
 import { diskUsage, processTable, readMemory, tmpfsUsage, treeRss, type Memory, type Tmpfs } from './resources.ts';
+import { unlessStuck } from './adapters/tmux.ts';
 import { taskSnapshot, type Ctx } from './engine.ts';
 import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
 import { ago, clock, idleAfterMinutes, plural, type AttentionItem } from './view.ts';
@@ -225,7 +226,8 @@ export function sessionUses(c: Ctx, client?: string | null): SessionUse[] {
     `SELECT p.*, i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
      WHERE p.status IN ${LIVE_PARTS} AND p.adapter_ref IS NOT NULL`).filter((r) => client == null || r.client === client);
   if (!rows.length) return [];
-  const panes = c.adapter.sessions();
+  // Without an answer from tmux, the memory each holds is unknown.
+  const panes = unlessStuck(() => c.adapter.sessions(), new Map<string, { pid: number | null }>());
   const table = processTable();
   const endings = new Map<string, string | null>();
   const endedOf = (t: TaskRow): string | null => {
@@ -458,6 +460,37 @@ function lockItem(db: DB, full: boolean): AttentionItem | null {
   const h = stuckHolder(db);
   if (!h) return null;
   return { key: `lock:${h.pid}:${h.stuckSince}`, kind: 'lock', initiative: '-', task: '-', at: new Date(h.stuckSince).toISOString(), text: stuckLine(h, full), action: stuckAction(h) };
+}
+
+// ---------------------------------------------------------------- a tmux that does not answer
+
+const TMUX_STUCK = 'tmux_stuck_since';
+
+/** Since when the watcher's passes have had no answer from tmux; null when the last one did. */
+export function tmuxStuckSince(db: DB): string | null {
+  return getSetting(db, TMUX_STUCK, '') || null;
+}
+
+/** Records what a pass found: tmux answered all through it, or it did not. The first pass without an answer sets the time. */
+export function recordTmux(c: Ctx, answered: boolean): void {
+  const since = tmuxStuckSince(c.db);
+  if (answered === !since) return;
+  setSetting(c.db, TMUX_STUCK, answered ? '' : now());
+  if (answered) logEvent(c.db, 'tmux-answered', `tmux answers again; it had not since ${since}`);
+  else logEvent(c.db, 'tmux-stuck', 'tmux did not answer in time; nothing is typed, started, or ended until it does');
+  c.out(answered ? 'tmux answers again' : 'tmux does not answer; shown in attention');
+}
+
+/** [tmux]: the tmux server does not answer. It stops every workspace's sessions, so every view lists it. */
+function tmuxItem(c: Ctx): AttentionItem | null {
+  const since = tmuxStuckSince(c.db);
+  if (!since) return null;
+  const list = `tmux ${c.adapter.server ? `-L ${c.adapter.server} ` : ''}list-sessions`;
+  return {
+    key: `tmux:${since}`, kind: 'tmux', initiative: '-', task: '-', at: since,
+    text: `tmux has not answered Callboard since ${clock(since)}. Until it does, Callboard types into no session and starts or ends none, and it takes none of them for ended: they may be running as before. This clears by itself once tmux answers.`,
+    action: `see whether tmux answers you: ${list}. If that hangs too, its server is stuck. Killing the server ends every session on it, so do that only if it does not recover`,
+  };
 }
 
 // ---------------------------------------------------------------- sweep
@@ -744,6 +777,8 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   else if (health.stale) {
     items.push({ key: `watcher:${health.lastPass ?? 'never'}`, kind: 'watcher', initiative: '-', task: '-', at: health.lastPass, text: watcherLine(health, v), action: watcherAction(health) });
   }
+  const tmux = tmuxItem(c);
+  if (tmux) items.push(tmux);
   const waits = all<WaitRow & { task_id: string; client: string }>(c.db,
     `SELECT w.*, p.task_id, i.client FROM launch_waits w JOIN participants p ON p.id = w.participant_id JOIN tasks t ON t.id = p.task_id
      JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client)

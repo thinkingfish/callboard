@@ -14,7 +14,7 @@ import { deliverable, isSolo, noPrStale, taskSnapshot, typedHold, type Ctx, type
 import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
 import { ackedAt, answerCommand, blockedByQuestion, endingAck, endingBehindQuestion, endingOf, endingText, questionRef } from './view.ts';
-import { composerDraft } from './adapters/tmux.ts';
+import { NOT_ANSWERING, TmuxTimeout, composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { EXIT_CONFIRM_KEY, exitConfirmation, pathSlug } from './adapters/harness.ts';
 import { diskUsage } from './resources.ts';
 import { fmt } from './gate.ts';
@@ -78,7 +78,8 @@ function launchedParticipants(db: DB, task: TaskRow): Launched[] {
  */
 function sessionState(c: Ctx, launch: LaunchRow): 'gone' | 'foreign' | 'dead' | 'live' | 'unknown' {
   if (!launch.adapter_ref) return 'gone';
-  const info = c.adapter.status(launch.adapter_ref);
+  const info = unlessStuck(() => c.adapter.status(launch.adapter_ref), 'unknown' as const);
+  if (info === 'unknown') return info;
   if (!info) return c.adapter.absent(launch.adapter_ref) ? 'gone' : 'unknown';
   if (info.launchId !== launch.id) return 'foreign';
   return info.alive ? 'live' : 'dead';
@@ -114,7 +115,7 @@ export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
     }
   }
   if (o.force) return out;
-  for (const { l, why } of notReadyToExit(c, task)) {
+  for (const { l, why } of notReadyToExit(c, task, { automatic: !!o.waitReady })) {
     if (o.only && !o.only.includes(l.p.id)) continue;
     out.push(`${l.p.id} (${l.launch.adapter_ref}) is not ready to exit: ${why}. Callboard types /exit only into a session it would deliver to. ` +
       `Finish in ${c.adapter.attachCommand(l.launch.adapter_ref)} and close again, or pass --force to kill the session.`);
@@ -126,12 +127,15 @@ export function closeRefusals(c: Ctx, task: TaskRow, o: CloseOpts): string[] {
  * The task's live sessions that a close would not type /exit into, each with
  * why: the ones that refuse a close without --force. With `settle: false`,
  * by the checks that do not wait for a screen to settle (deliverable).
+ * With `automatic`, for a close the watcher makes: it types /exit into a
+ * launch once, so a session that had its /exit holds nothing up, whatever
+ * its screen shows; the close leaves it running (exitGiven).
  */
-function notReadyToExit(c: Ctx, task: TaskRow, settle = true): { l: Launched; why: string }[] {
+function notReadyToExit(c: Ctx, task: TaskRow, o: { settle?: boolean; automatic: boolean }): { l: Launched; why: string }[] {
   const out: { l: Launched; why: string }[] = [];
   for (const l of launchedParticipants(c.db, task)) {
-    if (sessionState(c, l.launch) !== 'live') continue;
-    const d = deliverable(c, l.p, { settle });
+    if (sessionState(c, l.launch) !== 'live' || (o.automatic && exitGiven(c.db, l))) continue;
+    const d = deliverable(c, l.p, { settle: o.settle });
     if (!d.ok) out.push({ l, why: d.why });
   }
   return out;
@@ -183,7 +187,7 @@ export function mergedCloseWaits(c: Ctx, task: TaskRow): CloseWait[] | { off: st
   }
   if (parkState(task)?.kind === 'parking') waits.push({ what: 'its park, which is collecting the sessions\' notes', command: null });
   // Without waiting for a screen to settle: attention and every pass read this. closeTask settles each session before it types /exit.
-  for (const { l, why } of notReadyToExit(c, task, false)) waits.push({ what: `${l.p.id} (${l.p.agent_name}) to be ready for /exit: ${why}`, command: null });
+  for (const { l, why } of notReadyToExit(c, task, { settle: false, automatic: true })) waits.push({ what: `${l.p.id} (${l.p.agent_name}) to be ready for /exit: ${why}`, command: null });
   return waits;
 }
 
@@ -223,7 +227,8 @@ export const answeredCloseReason = (t: TaskRow): string => `no PR: ${t.branch} h
 /**
  * An open task the developer answered "close it" about, which could not be
  * closed then, or null. `waits`: what the close waits on; `ready`: its live
- * sessions that wait for nothing by the checks that do not sleep; `soon`:
+ * sessions that wait for nothing by the checks that do not sleep, but for one
+ * that had its /exit, which the close leaves running; `soon`:
  * nothing is needed from the developer yet, since only sessions finishing
  * their turn hold it, for no longer than a park gives them. `overtaken`: why
  * the answer closes nothing for now, because the author has gone on: it
@@ -242,11 +247,11 @@ export function answeredClose(c: Ctx, task: TaskRow, given?: TaskSnapshot): { qn
   // The converged commit is empty, but the branch may have moved since: closing would drop work nobody has seen.
   if (branchHasCommits(task.repo, task.base, task.branch)) return { qn, overtaken: `${task.branch} has commits beyond ${task.base} now, not submitted for review`, review: false };
   const questions = questionWaits(c.db, endingBehindQuestion(c.db, task.id, snap)?.questions ?? []);
-  const busy = notReadyToExit(c, task, false);
+  const busy = notReadyToExit(c, task, { settle: false, automatic: true });
   const waits = [...questions, ...busy.map(({ l, why }) => ({
     what: `${l.p.agent_name} to be ready for /exit: ${why}`, command: typedHold(c.db, l.p) ? releaseCommand(c.db, l.p) : null,
   }))];
-  const ready = launchedParticipants(c.db, task).filter((l) => l.p.status !== 'ended' && !busy.some((b) => b.l.p.id === l.p.id) && sessionState(c, l.launch) === 'live').map((l) => l.p);
+  const ready = launchedParticipants(c.db, task).filter((l) => l.p.status !== 'ended' && !busy.some((b) => b.l.p.id === l.p.id) && !exitGiven(c.db, l) && sessionState(c, l.launch) === 'live').map((l) => l.p);
   return { qn, waits, ready, soon: !questions.length && busy.every(({ l }) => finishing(c.db, l.p, qn.answered_at!)) && nowMs() - Date.parse(qn.answered_at!) <= parkTimeout(c.db) * 1000 };
 }
 
@@ -281,6 +286,11 @@ export function closeAnswered(c: Ctx): void {
 export function exitTyped(db: DB, p: ParticipantRow, launchId: number): boolean {
   return !!one(db, `SELECT 1 FROM events WHERE participant_id = ? AND kind = 'exit-typed' AND detail LIKE ?
     AND id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = ? AND kind = 'reopen'), 0)`, p.id, `L${launchId} %`, p.task_id);
+}
+
+/** Whether the watcher leaves this live session to a later exit, or to the developer: it had its one /exit, and the developer has not typed into it since. */
+function exitGiven(db: DB, l: Launched): boolean {
+  return exitTyped(db, l.p, l.launch.id) && !typedHold(db, l.p);
 }
 
 /**
@@ -376,7 +386,7 @@ function awaitExitStatus(c: Ctx, ref: string, launchId: number): { end: SessionE
   const until = nowMs() + EXIT_STATUS_WAIT_MS;
   while (nowMs() < until) {
     sleepSync(50);
-    const s = c.adapter.status(ref);
+    const s = unlessStuck(() => c.adapter.status(ref), null);
     // No answer from tmux is no news: only a confirmed absence ends the wait as gone.
     if (!s && !c.adapter.absent(ref)) continue;
     const end = endOf(s, launchId);
@@ -398,14 +408,22 @@ export function screenQuote(screen: string, max = 8): string {
   return text ? `"${text}"` : '(nothing)';
 }
 
-/** Ends one launched session: /exit, wait for the harness to exit, then kill the tmux session. */
-function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOutcome {
+/**
+ * Ends one launched session: /exit, wait for the harness to exit, then kill
+ * the tmux session. With exitOver set, it had an earlier /exit, and is typed
+ * no other: a session still live is killed when that /exit had its grace
+ * (true), and left as it is when not (false). A tmux that stops answering
+ * part way leaves the session as it is recorded: never ended on a guess.
+ */
+function endSession(c: Ctx, l: Launched, o: CloseOpts & { exitOver?: boolean }, grace: number): SessionOutcome {
   const { p, launch } = l;
   const ref = launch.adapter_ref;
   const who = `${p.id} (${p.agent_name}, ${p.harness}, ${ref})`;
-  const state = sessionState(c, l.launch);
+  let state = sessionState(c, l.launch);
   // The background commands under a live session, read before it ends: stopped once it has, so none outlives it (I104).
-  const left: LeftRunning[] = state === 'live' ? leftRunning(c.adapter.sessions().get(ref)?.pid) : [];
+  const panes = state === 'live' ? unlessStuck(() => c.adapter.sessions(), null) : new Map<string, { pid: number | null }>();
+  if (!panes) state = 'unknown';
+  const left: LeftRunning[] = state === 'live' ? leftRunning(panes?.get(ref)?.pid) : [];
   const ended = (what: string): SessionOutcome => {
     const stopped = stopLeftRunning(left);
     const how = stopped.length ? `${what}; ${stoppedText(stopped)}` : what;
@@ -417,6 +435,23 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
       logEvent(c.db, 'session-ended', `L${launch.id} ${p.role} ${p.harness} ${ref}: ${how}`, { task: p.task_id, participant: p.id });
     });
     return { participant: p.id, ended: true, line: `${who}: ${how}` };
+  };
+
+  /** The session left running, as recorded in the event log. */
+  const stays = (how: string, hint = ''): SessionOutcome => {
+    logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, ended: false, line: `${who}: ${how}${hint}` };
+  };
+  /** Kills the tmux session, which ends it; or, when tmux does not answer, leaves it: the kill may still land, and a later look tells. */
+  const killed = (how: string): SessionOutcome => {
+    try {
+      c.adapter.kill(ref);
+    } catch (e) {
+      if (!(e instanceof TmuxTimeout)) throw e;
+      if (o.waitReady) return { participant: p.id, ended: false, line: `${who}: ${NOT_ANSWERING}`, notReady: NOT_ANSWERING };
+      return stays(`${NOT_ANSWERING}, so its tmux session may not have been killed; left as it is`, '; close again once tmux answers');
+    }
+    return ended(how);
   };
 
   if (state === 'gone') return ended('no session left to end');
@@ -433,18 +468,16 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
     logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, ended: false, line: `${who}: ${how}` };
   }
-  if (state === 'dead') {
-    c.adapter.kill(ref);
-    return ended('the harness had already exited; tmux session killed');
-  }
+  if (state === 'dead') return killed('the harness had already exited; tmux session killed');
+  if (o.exitOver) return killed(`/exit typed earlier; no exit within ${grace}s; killed`);
+  if (o.exitOver === false) return { participant: p.id, ended: false, line: `${who}: /exit typed earlier, and it still runs; left for a later look` };
+  // The watcher types /exit into a launch once. The close goes on without this session, which [close-left] lists.
+  if (o.waitReady && exitGiven(c.db, l)) return { participant: p.id, ended: false, line: `${who}: /exit typed earlier, and it still runs; left running` };
 
   // Re-checked here: the session may have changed since the refusal pass.
   const d = deliverable(c, p);
   if (!d.ok) {
-    if (o.force) {
-      c.adapter.kill(ref);
-      return ended(`killed with --force without /exit (${d.why})`);
-    }
+    if (o.force) return killed(`killed with --force without /exit (${d.why})`);
     // Nothing typed and nothing left over: the close that waits for it tries again.
     if (o.waitReady) return { participant: p.id, ended: false, line: `${who}: not ready for /exit: ${d.why}`, notReady: d.why };
     const how = `not ended: ${d.why}; left running`;
@@ -455,11 +488,13 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   const since = now();
   const t0 = nowMs();
   const res = c.adapter.deliver(ref, '/exit');
+  if (res.unsure) {
+    // It may exit yet, or have /exit in its input box: no second /exit from the watcher, and no kill, even with --force, before tmux answers.
+    logEvent(c.db, 'exit-typed', `L${launch.id} ${p.role}: /exit typed into ${ref}, unconfirmed: ${res.detail}`, { task: p.task_id, participant: p.id });
+    return stays(`/exit may have been typed, but tmux stopped answering (${res.detail}); left running`, '; look at it once tmux answers');
+  }
   if (!res.accepted) {
-    if (o.force) {
-      c.adapter.kill(ref);
-      return ended(`/exit could not be typed (${res.detail}); killed with --force`);
-    }
+    if (o.force) return killed(`/exit could not be typed (${res.detail}); killed with --force`);
     // Nothing reached the session: the close that waits for it tries again.
     if (o.waitReady) return { participant: p.id, ended: false, line: `${who}: /exit could not be typed (${res.detail})`, notReady: `/exit could not be typed (${res.detail})` };
     const how = `/exit could not be typed (${res.detail}); left running`;
@@ -477,7 +512,7 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   let confirmed: string | null = null;
   const deadline = t0 + grace * 1000;
   for (;;) {
-    const info = c.adapter.inspect(ref);
+    const info = unlessStuck(() => c.adapter.inspect(ref), null);
     // No answer from tmux is no news, not a session gone: look again until the grace runs out.
     const unread = !info && !c.adapter.absent(ref);
     if (!unread && (!info || info.launchId !== launch.id || !info.alive)) {
@@ -506,15 +541,12 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
 
   const typed = `/exit typed${confirmed ? `; ${confirmed}` : ''}`;
   if (hookAt === null && deadAt === null) {
-    const after = c.adapter.inspect(ref);
+    const after = unlessStuck(() => c.adapter.inspect(ref), null);
     const draft = after ? composerDraft(after.rawScreen) : null;
     const stuck = draft && /\/exit/.test(draft) ? '; /exit is sitting unsubmitted in the input box' : '';
     // What the session shows, so the developer knows what it waits on without attaching.
     const shows = after ? `; its screen ends with: ${screenQuote(after.screen)}` : '';
-    if (o.force) {
-      c.adapter.kill(ref);
-      return ended(`${typed}; no exit within ${grace}s${stuck}; killed with --force${shows}`);
-    }
+    if (o.force) return killed(`${typed}; no exit within ${grace}s${stuck}; killed with --force${shows}`);
     const how = `${typed}; no exit within ${grace}s${stuck}; left running${shows}`;
     logEvent(c.db, 'session-left', `L${launch.id} ${p.role}: ${how}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, ended: false, line: `${who}: ${how}. Close it in ${c.adapter.attachCommand(ref)}, or: callboard close ${p.task_id} --force` };
@@ -531,11 +563,8 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts, grace: number): SessionOu
   if (end === 'gone') parts.push(`session gone after ${secs(deadAt! - t0)}`);
   else if (deadAt !== null) parts.push(`pane dead after ${secs(deadAt - t0)} (${exitStatus !== null ? `exit status ${exitStatus}` : `tmux recorded no exit status within ${secs(EXIT_STATUS_WAIT_MS)}`})`);
   else parts.push('pane still alive 2s after SessionEnd');
-  if (end !== 'gone') {
-    c.adapter.kill(ref);
-    parts.push('tmux session killed');
-  }
-  return ended(parts.join('; '));
+  if (end === 'gone') return ended(parts.join('; '));
+  return killed([...parts, 'tmux session killed'].join('; '));
 }
 
 /**
@@ -553,10 +582,11 @@ export function clearDeadPane(c: Ctx, launch: LaunchRow): void {
  * Ends one launched session for callboard park, as close would with
  * --force: /exit when the session would take it, killed when it does not
  * exit within close-grace or would not take it. Park checks for a typed
- * hold first, and asks the session for its note before this.
+ * hold first, and asks the session for its note before this. For a session
+ * that had its /exit, exitOver says whether its grace is over: see endSession.
  */
-export function endLaunchedSession(c: Ctx, p: ParticipantRow, launch: LaunchRow): string {
-  return endSession(c, { p, launch }, { force: true }, closeGrace(c.db)).line;
+export function endLaunchedSession(c: Ctx, p: ParticipantRow, launch: LaunchRow, o: { exitOver?: boolean } = {}): string {
+  return endSession(c, { p, launch }, { force: true, ...o }, closeGrace(c.db)).line;
 }
 
 function git(cwd: string, args: string[]): string {
