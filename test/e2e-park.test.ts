@@ -194,8 +194,8 @@ test('park stops the background work its session left running, a test run waitin
   await e.tickUntil('the author ended', () => part(e, `${task}.author`).status === 'ended');
   const ended = rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'session-ended'")[0]!.detail;
   assert.match(ended, /; stopped the background work it left running: "/);
-  // The fake agent's shell runs each command as `<command>; true`.
-  assert.match(ended, /"echo \$\$ > \S+build\.pid; tail -f \/dev\/null; true"/);
+  // A command is cut at 80 characters, and how much of it follows the path depends on where the tests' files are.
+  assert.match(ended, /"echo \$\$ > \S+build\.pid; tail -f [^"]*"/);
   assert.match(ended, /"echo \$\$ > \S+run\.pid; flock[^"]*" \(a test run waiting in the queue\)/);
   await waitFor('the background work ended', () => pids().every((pid) => !running(pid)), { env: e });
   assert.equal(flockHeld(ticket), false);

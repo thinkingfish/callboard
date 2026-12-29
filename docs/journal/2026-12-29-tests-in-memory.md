@@ -27,10 +27,14 @@ or cut before they were written out.
 | Run | Bytes | Of those dropped | Flushes on a disk | Flushes in memory | Most kept at once |
 | --- | --- | --- | --- | --- | --- |
 | Full, before (6aeb96d) | 4,356 MB | 830 MB | 170,010 | 4 | 73 MB |
+| Full, after (b1cc9da) | 7.4 MB | 6.6 MB | 0 | 172,465 | 72 MB |
 | Quick, after | 4.1 MB | 4.0 MB | 0 | 121,181 | 11 MB |
 
-The quick check has no end-to-end files, so the two rows do not compare one
-to one. The full run after the change is added when this entry closes.
+Each full run had one failure, which changes no figure. Before, a lane test
+found the measuring checkout, which lay under `/tmp`. After, a park test
+expected the end of a command that Callboard cuts at 80 characters, which a
+path 5 characters longer pushed past the cut; the test no longer depends on
+it. No other test depended on the length of the path.
 
 Of the 73 MB, 69 MB was V8's coverage output, which only a full
 `callboard check` records.
