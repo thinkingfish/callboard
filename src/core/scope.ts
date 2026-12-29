@@ -317,6 +317,33 @@ function leftOut(changes: Change[], decl: ScopeDecl, unit: string[]): Left[] {
   return out.map((l) => ({ ...l, files: l.files.filter((f) => !run.has(f)) })).filter((l) => l.files.length);
 }
 
+/**
+ * The scope of what changed since a commit whose full check passed, when
+ * every path is of a class that names the tests that read it (docs): the
+ * full check it needs was run there, and only those tests can tell what came
+ * after. Null for any other change. The declaration is the base's (decl) and
+ * that commit's (then), a full check having held it to what its tests read:
+ * a path, and a file left out, must be so by both, so the branch can neither
+ * widen the class nor leave out a test it taught to read docs.
+ */
+export function scopeSince(changes: Change[], decl: ScopeDecl, then: ScopeDecl, unit: string[]): Scope | null {
+  if (!changes.length || ![decl, then].every((d) => docsAlone(changes, d))) return null;
+  const none: MapState = { kind: 'none', why: '' };
+  const scope = scopeOf(changes, decl, none, unit);
+  const also = new Set(scopeOf(changes, then, none, unit).left.flatMap((l) => l.files));
+  const left = scope.left.map((l) => ({ ...l, files: l.files.filter((f) => also.has(f)) })).filter((l) => l.files.length);
+  const files = left.flatMap((l) => l.files).sort();
+  return { need: { kind: 'quick', e2e: [], ...(files.length ? { left: files } : {}) }, reasons: scope.reasons, left };
+}
+
+/** Whether every path is of a class that names the tests that read it, by this declaration. */
+export function docsAlone(changes: Change[], decl: ScopeDecl): boolean {
+  return changes.every((c) => {
+    const k = classOf(c.path, decl);
+    return k?.check === 'quick' && !!k.tests;
+  });
+}
+
 function reasonFor(c: Change, decl: ScopeDecl, map: MapState): Reason {
   const k = classOf(c.path, decl);
   const r = (needs: Reason['needs'], detail: string, e2e: string[] = []): Reason => ({ path: c.path, class: k?.name ?? null, needs, e2e, detail });

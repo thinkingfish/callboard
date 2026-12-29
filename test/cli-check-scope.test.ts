@@ -143,6 +143,109 @@ test('callboard check --quick records the files its run says it left out; the re
   assert.ok(records()[2]!.partial);
 });
 
+/** A repository whose branch changes the engine, with a full check that passes unless FAIL is set; a commit's full run, and what it needs. */
+function engineBranch(t: Parameters<typeof tempDir>[0], decl: object = NARROW) {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme', {}) });
+  commit(e.repo, {
+    'package.json': JSON.stringify({ name: 'demo', private: true, scripts: { check: 'node check.js' } }),
+    'check.js': "process.exit(process.env.FAIL ? 1 : 0);\n",
+    'quick.js': "const fs = require('node:fs'); if (process.env.LEAVES) fs.writeFileSync(process.env.CALLBOARD_CHECK_LEFT, process.env.LEAVES);\n",
+    'check-scope.json': JSON.stringify(decl), 'src/engine.ts': '', 'test/unit.test.ts': '', 'test/other.test.ts': '',
+  }, 'scope');
+  git(e.repo, 'checkout', '-qb', 'feat/engine');
+  commit(e.repo, { 'src/engine.ts': 'export const x = 1;\n' }, 'engine');
+  const head = () => git(e.repo, 'rev-parse', 'HEAD');
+  const full = (env: Record<string, string> = {}) => e.cbRaw(env, 'check', '--task', task, '--as', 'claude-author');
+  return { e, task, head, full, need: () => needView(e.repo, head(), 'main')!.need };
+}
+const DOCS_ONLY = { kind: 'quick', e2e: [], left: ['test/other.test.ts'] };
+
+test('a commit that adds only docs to one whose full check passed needs only the docs check, and submit, check --quick, and the Check line name that run', (t) => {
+  const { e, task, head, full, need } = engineBranch(t);
+  const base = git(e.repo, 'rev-parse', 'main');
+  const checked = head();
+  assert.equal(full().status, 0);
+  assert.deepEqual(need(), { kind: 'full' }, 'the commit it ran on is covered by it as it is');
+  commit(e.repo, { 'docs/journal.md': 'closed\n' }, 'journal');
+  assert.deepEqual(need(), DOCS_ONLY);
+
+  const builds = `Only docs changed since ${checked.slice(0, 12)}, whose full check it builds on: \`npm run check\` passed on a clean tree`;
+  const said = () => e.cbRaw({}, 'submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author').out;
+  const submitted = said();
+  assert.ok(submitted.includes(builds), submitted);
+  assert.match(submitted, /No recorded check covers it; the reviewer runs callboard check --task \S+ --quick --base main before it converges/);
+  const pr = { number: 7, repo: 'acme/demo', head: head(), base, polledAt: null };
+  assert.ok(mergeCheck(e.repo, 'feat/engine', 'main', pr)!.includes(builds));
+
+  const ran = e.cbRaw({ LEAVES: JSON.stringify(['test/other.test.ts']) }, 'check', '--task', task, '--quick', '--as', 'claude-reviewer');
+  assert.equal(ran.status, 0, ran.out);
+  assert.match(said(), /A recorded check covers it: /);
+  assert.match(mergeCheck(e.repo, 'feat/engine', 'main', pr)!, /may reuse this run/);
+
+  // The PR's base moved: the Check line asks for the whole change's check again, on the merged tree.
+  git(e.repo, 'checkout', '-q', 'main');
+  commit(e.repo, { 'src/other.ts': '' }, 'moved');
+  const moved = mergeCheck(e.repo, 'feat/engine', 'main', { ...pr, base: git(e.repo, 'rev-parse', 'main') })!;
+  assert.match(moved, /needs the full check/);
+  assert.doesNotMatch(moved, /builds on/);
+  // And so does a branch that merged it.
+  git(e.repo, 'checkout', '-q', 'feat/engine');
+  git(e.repo, 'merge', '-q', '--no-edit', 'main');
+  assert.deepEqual(need(), { kind: 'full' });
+});
+
+test('a full check is built on only where it passed whole on a clean tree, is the latest there, and only docs changed since, by the declaration of the base and of that commit', (t) => {
+  const { e, head, full, need } = engineBranch(t);
+  const engine = head();
+  // On a tree that was not clean, or failed: not built on.
+  writeFileSync(join(e.repo, 'docs.txt'), 'x\n');
+  full();
+  rmSync(join(e.repo, 'docs.txt'));
+  commit(e.repo, { 'docs/a.md': 'a\n' }, 'a');
+  assert.deepEqual(need(), { kind: 'full' }, 'unclean');
+  git(e.repo, 'checkout', '-q', engine);
+  assert.equal(full().status, 0);
+  git(e.repo, 'checkout', '-q', 'feat/engine');
+  assert.deepEqual(need(), DOCS_ONLY);
+  // A later full run that failed goes before the one that passed.
+  assert.notEqual(full({ FAIL: '1' }).status, 0);
+  assert.deepEqual(need(), { kind: 'full' }, 'the full check failed on the commit itself');
+  commit(e.repo, { 'docs/b.md': 'b\n' }, 'b');
+  assert.deepEqual(need(), { kind: 'full' }, 'or on one between');
+  assert.equal(full().status, 0);
+  commit(e.repo, { 'test/unit.test.ts': '// more\n' }, 'test');
+  assert.deepEqual(need(), { kind: 'full' }, 'a test changed since');
+  // A commit that widens what counts as docs cannot make its own later change smaller, nor can the base's for one that narrowed it.
+  const wide = { ...NARROW, classes: NARROW.classes.toReversed().map((c) => (c.name === 'docs' ? { ...c, paths: ['**'] } : c)).filter((c) => c.name === 'docs') };
+  commit(e.repo, { 'check-scope.json': JSON.stringify(wide) }, 'widen');
+  assert.equal(full().status, 0);
+  commit(e.repo, { 'src/engine.ts': 'export const x = 2;\n' }, 'engine again');
+  assert.deepEqual(need(), { kind: 'full' });
+  const reads = { ...NARROW, classes: NARROW.classes.map((c) => (c.name === 'docs' ? { ...c, tests: ['test/unit.test.ts', 'test/other.test.ts'] } : c)) };
+  commit(e.repo, { 'check-scope.json': JSON.stringify(reads) }, 'one more test reads docs');
+  assert.equal(full().status, 0);
+  commit(e.repo, { 'docs/c.md': 'c\n' }, 'c');
+  assert.deepEqual(need(), { kind: 'quick', e2e: [] }, 'a test that came to read docs on this branch runs');
+});
+
+test('check:quick on docs added to a commit whose full check passed runs only the tests that read docs, and names that commit', async (t) => {
+  const dir = testDir(t);
+  const proj = project(t, NARROW);
+  commit(proj, { 'src/engine.ts': 'export const x = 1;\n', 'package.json': JSON.stringify({ type: 'module', private: true, scripts: { check: 'true' } }) }, 'engine');
+  const checked = git(proj, 'rev-parse', 'HEAD');
+  const env = { ...inherited(), CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TASK: 'demo.1' };
+  const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'src', 'cli.ts'), 'check', '--task', 'demo.1', '--as', 'claude-author'], { cwd: proj, encoding: 'utf8', env });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  // Not committed yet, as an author runs it.
+  mkdirSync(join(proj, 'docs'), { recursive: true });
+  writeFileSync(join(proj, 'docs', 'journal.md'), 'closed\n');
+  const q = await quick(t, dir, [], { CALLBOARD_TEST_PROJECT: proj });
+  assert.equal(q.code, 0, q.out);
+  assert.deepEqual(q.ran, ['unit']);
+  assert.ok(summary(q.out).includes(`Only docs changed since ${checked.slice(0, 12)}, whose full check it builds on: \`npm run check\` passed`), summary(q.out));
+});
+
 test('a run fails when a test reads a file of a class that does not name it, whichever process reads it, and names both', async (t) => {
   const dir = testDir(t);
   const proj = project(t, NARROW);

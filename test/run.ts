@@ -105,6 +105,7 @@ import { type Left as LeftOut, needWords, parseScopeDecl, reasonLines, SCOPE_FIL
 import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
 import { admit, announce, E2E_RUNS, holdRoot, openFiles, quickWhy, sweepOrphans, runCost, runSession } from './admission.ts';
 import { commonGitDir } from '../src/check.ts';
+import { builtOnSentence } from '../src/core/check.ts';
 import { writeCoverageMap } from './coverage.ts';
 import { asCpuLimits, CPU_LIMITS_FILE, type CpuLimits, cpuTimes, pastLimit, pastLimitLine } from './cpu-limit.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
@@ -885,7 +886,8 @@ function scopeLines(): string[] {
   const head = need.kind === 'full'
     ? `  scope: this change needs the full check (${at}), which a quick check does not cover: run callboard check --task ${process.env['CALLBOARD_TASK'] ?? '<task>'}. Why:`
     : `  scope: this change needs ${needWords(need)} (${at}). Why:`;
-  return [head, ...(scoped.scope.reasons.length ? reasonLines(scoped.scope.reasons) : ['no change']).map((l) => `    ${l}`)];
+  const on = scoped.on ? [`  ${builtOnSentence(scoped.on)}`] : [];
+  return [head, ...(scoped.scope.reasons.length ? reasonLines(scoped.scope.reasons) : ['no change']).map((l) => `    ${l}`), ...on];
 }
 
 /** What a quick check ran and how each part ended, for a review round to quote. */
