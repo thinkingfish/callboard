@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { spawnSync } from '../src/spawn.ts';
 import { setup } from './helpers.ts';
+import { noSockets } from './sockets.ts';
 
 test('git that would contact github.com is refused before it tries, in the test\'s process and in Callboard\'s', (t) => {
   const e = setup(t);
@@ -19,6 +20,7 @@ test('git that would contact github.com is refused before it tries, in the test\
 });
 
 test('any other program that would reach the network is sent to a proxy that refuses it at once', async (t) => {
+  if (noSockets(t)) return;
   const e = setup(t);
   for (const env of [process.env, e.env]) {
     const proxies = new Set(['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'].map((k) => env[k]));

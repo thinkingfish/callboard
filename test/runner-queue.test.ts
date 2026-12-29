@@ -14,6 +14,7 @@ import { moveFirst, testQueueView } from '../src/testqueue.ts';
 import { taskKey } from '../src/core/testqueue.ts';
 import { ROOT } from './helpers.ts';
 import { atEnd, logLines, machine, quick, runner, testDir, until } from './runner-helpers.ts';
+import { noSockets } from './sockets.ts';
 
 test('the cap holds, and a run killed with kill -9 frees its place', async (t) => {
   const dir = testDir(t);
@@ -105,6 +106,7 @@ test('a waiting run is listed with its place and why it waits, moves to running 
 });
 
 test('a waiting run is listed by the files it runs: each path once, a glob as the files it takes in, options as none, and with no end-to-end file as that', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
   const q = queueOf(t, dir);
@@ -184,6 +186,7 @@ test('a task\'s request moves only the earliest of its runs waiting, started fro
 });
 
 test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them, and ahead of the third', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const m = machine(t, dir);
   const slot = join(dir, 'callboard-test-slot-1.lock');
@@ -218,6 +221,7 @@ test('two runs with end-to-end files start side by side, and a third waits; a un
 });
 
 test('CALLBOARD_TEST_E2E_RUNS=1 runs one run with end-to-end files at a time, however idle the machine', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const env = { ...machine(t, dir).env, CALLBOARD_TEST_E2E_RUNS: '1' };
   const a = runner(t, dir, 'a', env, 'e2e-still-running.ts');
@@ -231,6 +235,7 @@ test('CALLBOARD_TEST_E2E_RUNS=1 runs one run with end-to-end files at a time, ho
 });
 
 test("a run with end-to-end files waits while an older runner holds its slot", async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const m = machine(t, dir);
   // The runner before this one: a flock on slot 1 for its whole run, nothing written into it.

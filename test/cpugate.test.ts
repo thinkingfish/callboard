@@ -8,6 +8,7 @@ import { connect } from 'node:net';
 import { type CpuTimes } from '../src/resources.ts';
 import { controller, gateAddress, gateLine, gateWhy, GATE_MS, mayStart, openGate } from './cpugate.ts';
 import { tempDir } from './helpers.ts';
+import { noSockets } from './sockets.ts';
 
 /** A machine of 16 cores whose busy cores the test sets, and a clock the test moves; the counters advance with it. */
 function simulated(busy: number) {
@@ -126,6 +127,7 @@ test('mayStart: the ceiling is 80 % of the cores, with the files just started an
 });
 
 test('the gate grants a file over its socket, learns that it ended when its connection closes, and says how long it held each file', async (t) => {
+  if (noSockets(t)) return;
   const dir = tempDir(t);
   // A machine whose counters move with real time, at 15 of 16 cores busy.
   const start = Date.now();

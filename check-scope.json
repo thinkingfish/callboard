@@ -6,7 +6,7 @@
       "check": "full",
       "paths": [
         "test/run.ts", "test/helpers.ts", "test/inprocess.ts", "test/fake-agent.ts", "test/tmux-server.ts", "test/admission.ts",
-        "test/cpugate.ts", "test/cpugate-preload.ts", "test/tier-times.ts", "test/file-budget.ts", "test/left-output.ts", "test/output-preload.ts", "test/offline.ts", "test/leftovers.check.ts", "test/coverage.ts", "test/coverage-preload.ts"
+        "test/cpugate.ts", "test/cpugate-preload.ts", "test/tier-times.ts", "test/file-budget.ts", "test/left-output.ts", "test/output-preload.ts", "test/offline.ts", "test/sockets.ts", "test/leftovers.check.ts", "test/coverage.ts", "test/coverage-preload.ts"
       ]
     },
     {

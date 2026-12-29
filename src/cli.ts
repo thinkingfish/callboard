@@ -14,7 +14,7 @@ import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
 import { checkCommandAt, commonGitDir, readCoverageMap, runCheck } from './check.ts';
-import { type CheckRecord, describeRun, submitCheckLine } from './core/check.ts';
+import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
 import { needWords, reasonLines } from './core/scope.ts';
 import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
@@ -2775,6 +2775,7 @@ function dispatch(argv: string[], given: CliIo): void {
     void running.then((r) => {
       process.stdout.write(`\ncallboard check: recorded for ${r.commit.slice(0, 12)}: ${describeRun(r)}\n`);
       if (r.map) process.stdout.write('callboard check: kept the coverage map of the end-to-end files for this commit\'s code; a quick check of a change from it runs only the end-to-end files that ran the changed code\n');
+      else if (r.partial) process.stdout.write(`callboard check: this run does not cover the commit: it left out what its log names; ${RUN_WHOLE.replace('run it', 'run it again')}\n`);
       else if (plan.map && r.result === 'pass' && r.clean) process.stdout.write('callboard check: the run wrote no coverage map, so changes from this code still need the full check wherever they touch mapped code\n');
       if (!r.clean) process.stdout.write('callboard check: a run on a tree that was not clean does not count for the commit; commit or remove the changes and run it again\n');
       process.exitCode = r.result === 'pass' ? 0 : (r.exit || 1);

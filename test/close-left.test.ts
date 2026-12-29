@@ -22,6 +22,7 @@ import { closeAnswered, closeMerged, closeTask, finishLeftCloses, leftoverSessio
 import { TmuxAdapter, TmuxTimeout, stripSgr } from '../src/adapters/tmux.ts';
 import { attention } from '../src/view.ts';
 import { frozenClock, tempDir } from './helpers.ts';
+import { noSockets } from './sockets.ts';
 
 const AT = '2026-12-01T10:00:00.000Z';
 
@@ -158,6 +159,7 @@ test('a close that cannot read a session at all leaves it, and its worktree, for
 });
 
 test('tmux says a session is absent only when its server answers without it, or no process listens on its socket any longer; a server it cannot reach is not proof', (t) => {
+  if (noSockets(t)) return;
   // tmux keeps its sockets under TMUX_TMPDIR/tmux-<uid>; this test's own, so no real server is touched.
   const dir = tempDir(t);
   const was = process.env['TMUX_TMPDIR'];

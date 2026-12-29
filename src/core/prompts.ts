@@ -3,7 +3,7 @@
 import { pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx } from './docs.ts';
 import { briefingLines, type BriefingNote } from './advisor.ts';
-import { describeRun, needCommand, needSentence, type CheckStanding, type NeedView } from './check.ts';
+import { describeRun, needCommand, needSentence, RUN_WHOLE, type CheckStanding, type NeedView } from './check.ts';
 import { scheduledSection, type ScheduledCtx } from './schedule.ts';
 
 export interface TaskCtx {
@@ -167,6 +167,7 @@ export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | u
         `Run it again only if you doubt the recorded result, and say why in your round.\n`;
     }
     const standing = s.kind === 'failed' ? `The recorded check that covers it failed: ${describeRun(s.record)}.`
+      : s.kind === 'partial' ? `No recorded check covers it: the latest, ${describeRun(s.record)}, does not cover what it left out. When you run the check, ${RUN_WHOLE}.`
       : s.kind === 'unclean' ? `No recorded check covers it: the latest, ${describeRun(s.record)}, ran with changes that are not in the commit.`
       : 'No recorded check covers it.';
     return `${head} ${standing} Run the specific tests that bear on a finding. Before you sign --verdict converged, run ${needCommand(t.taskId, t.need)} on this commit, ` +
@@ -181,6 +182,7 @@ export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | u
   const how = t.check ? ` with callboard check --task ${t.taskId}, which runs \`${t.check}\` and records the result for the lead's check before merging to reuse` : '';
   const converge = `Run the specific tests that bear on a finding. If the repository's agent instructions keep a full check for converging on this revision, run it on this commit${how ? `${how},` : ''} before you sign --verdict converged, and converge only if it passes; a failure is a finding.`;
   if (s.kind === 'failed') return `Recorded check of ${c}: ${describeRun(s.record)}. ${converge}\n`;
+  if (s.kind === 'partial') return `No check of ${c} counts: the latest, ${describeRun(s.record)}, does not cover what it left out. When you run the check, ${RUN_WHOLE}. ${converge}\n`;
   if (s.kind === 'unclean') return `No check of ${c} counts: the latest, ${describeRun(s.record)}, ran with changes that are not in the commit. ${converge}\n`;
   return t.check ? `No check of ${c} is recorded. ${converge}\n` : '';
 }

@@ -10,6 +10,7 @@ import { spawnSync } from '../src/spawn.ts';
 import { TmuxAdapter, TmuxTimeout } from '../src/adapters/tmux.ts';
 import { useClockSource } from '../src/clock.ts';
 import { sleep, tempDir, waitFor } from './helpers.ts';
+import { noSockets } from './sockets.ts';
 import { killServer } from './tmux-server.ts';
 
 const LIMIT_MS = 400;
@@ -70,6 +71,7 @@ function server(t: TestContext): Stuck {
 
 for (const what of ['inspect', 'status', 'settledIdle', 'sessions', 'kill'] as const) {
   test(`${what} on a tmux that does not answer throws TmuxTimeout within the limit`, (t) => {
+    if (noSockets(t)) return;
     const s = server(t);
     s.stop();
     const t0 = performance.now();
@@ -79,6 +81,7 @@ for (const what of ['inspect', 'status', 'settledIdle', 'sessions', 'kill'] as c
 }
 
 test('a session on a tmux that does not answer is not absent', (t) => {
+  if (noSockets(t)) return;
   const s = server(t);
   s.stop();
   assert.equal(s.a.absent(s.ref), false);
@@ -86,12 +89,14 @@ test('a session on a tmux that does not answer is not absent', (t) => {
 });
 
 test("the console's inspectAsync rejects when tmux does not answer, and does not take the session for gone", async (t) => {
+  if (noSockets(t)) return;
   const s = server(t);
   s.stop();
   await assert.rejects(s.a.inspectAsync(s.ref, LIMIT_MS), TmuxTimeout);
 });
 
 test('after a timeout the adapter fails at once for a while, then asks again', (t) => {
+  if (noSockets(t)) return;
   const s = server(t);
   s.stop();
   assert.throws(() => s.a.inspect(s.ref), TmuxTimeout);
@@ -105,6 +110,7 @@ test('after a timeout the adapter fails at once for a while, then asks again', (
 });
 
 test('a prompt that could not be loaded was not typed; one whose paste went unanswered may have been, and arrives once', async (t) => {
+  if (noSockets(t)) return;
   const s = server(t);
   s.stop();
   const first = s.a.deliver(s.ref, 'never typed');
@@ -128,6 +134,7 @@ test('a prompt that could not be loaded was not typed; one whose paste went unan
 });
 
 test('an Enter that went unanswered leaves the prompt unsure too', (t) => {
+  if (noSockets(t)) return;
   const s = server(t);
   const real = s.a as unknown as { tmux: (args: string[], input?: string) => string };
   const tmux = real.tmux.bind(s.a);
@@ -140,6 +147,7 @@ test('an Enter that went unanswered leaves the prompt unsure too', (t) => {
 });
 
 test('a launch that went unanswered leaves its session to come up: the next look finds it, once', (t) => {
+  if (noSockets(t)) return;
   const s = server(t);
   const ref = `cbunit-${process.pid}-reviewer-L2`;
   s.stop();
@@ -152,6 +160,7 @@ test('a launch that went unanswered leaves its session to come up: the next look
 });
 
 test("without a UTF-8 locale the adapter still reads a session's tag, launch, and path", (t) => {
+  if (noSockets(t)) return;
   // tmux takes a client inside tmux for UTF-8 whatever its locale says, so $TMUX goes too.
   const keys = ['LANG', 'LC_ALL', 'LC_CTYPE', 'TMUX'];
   const saved = keys.map((k) => [k, process.env[k]] as const);

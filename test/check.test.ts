@@ -2,7 +2,7 @@
 // which run counts for a commit, and what the author and reviewer are told.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkCommandOf, checkEntryOf, checkStanding, mergeCheckLine, ruleTargets, submitCheckLine, type CheckRecord } from '../src/core/check.ts';
+import { checkCommandOf, checkEntryOf, checkStanding, describeRun, mergeCheckLine, ruleTargets, standingFor, standingWords, submitCheckLine, type CheckRecord } from '../src/core/check.ts';
 import { briefing, catchUpPrompt, findingsPrompt, firstReviewPrompt, reReviewPrompt, reviewCheckLine, type PartCtx, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 
@@ -124,4 +124,40 @@ test('the check command comes with the file that declares it, read the way make 
   assert.deepEqual(checkEntryOf(files({ Makefile: 'check:\n' })), { command: 'make check', file: 'Makefile' });
   assert.deepEqual(checkEntryOf(files({ GNUmakefile: 'check:\n', Makefile: 'check:\n' })), { command: 'make check', file: 'GNUmakefile' });
   assert.equal(checkEntryOf(files({ GNUmakefile: 'all:\n', Makefile: 'check:\n' })), null, 'make reads GNUmakefile only');
+});
+
+const left = (o: Partial<CheckRecord> = {}) => run({ partial: { why: 'this process may not open a socket', tests: ['test/a.test.ts: one', 'test/a.test.ts: two'], files: ['test/e2e-a.test.ts'] }, ...o });
+const LATER = '2026-12-03T11:00:00.000Z';
+
+test('a pass that left tests out counts for nothing, whatever it left out; a failure counts though it left some out', () => {
+  assert.deepEqual(checkStanding([left()]), { kind: 'partial', record: left() });
+  assert.deepEqual(checkStanding([run({}), left({ started_at: LATER })]), { kind: 'passed', record: run({}) }, 'an earlier whole pass still counts');
+  assert.equal(checkStanding([run({ result: 'fail', exit: 1 }), left({ started_at: LATER })]).kind, 'failed', 'a partial pass does not answer an earlier failure');
+  assert.equal(checkStanding([run({}), left({ started_at: LATER, result: 'fail', exit: 1 })]).kind, 'failed');
+  assert.equal(checkStanding([left({ clean: false, unclean: 'x' })]).kind, 'unclean');
+  // A quick need too, with no end-to-end file: the tests left out may be the ones it needs.
+  assert.equal(standingFor([left({ scope: { kind: 'quick', e2e: [] } })], { kind: 'quick', e2e: [] }).kind, 'partial');
+  assert.equal(standingFor([left({ scope: { kind: 'quick', e2e: [] } })], { kind: 'full' }).kind, 'none', 'its scope would not cover the need whole either');
+});
+
+test('the review request, submit, status, and the log say a partial pass covers nothing and ask for a run that leaves nothing out', () => {
+  const s = checkStanding([left()]);
+  const ran = '`npm run check` passed in part on a clean tree, leaving out 2 tests and 1 test file (this process may not open a socket)';
+  assert.ok(describeRun(left()).startsWith(ran), describeRun(left()));
+  assert.ok(describeRun(left({ result: 'fail', exit: 1 })).startsWith('`npm run check` failed on a clean tree, leaving out 2 tests and 1 test file ('), 'a failure says what it left out too');
+  const nv = { need: { kind: 'full' as const }, baseRef: 'main', base: 'b'.repeat(40), why: [] };
+  for (const line of [reviewCheckLine({ ...t, need: nv }, C, s), reviewCheckLine(t, C, s), submitCheckLine(C, s, 'npm run check', nv, 'demo.1'), submitCheckLine(C, s, 'npm run check')]) {
+    assert.ok(line.includes(ran), line);
+    assert.match(line, /does not cover what it left out/);
+    assert.match(line, /outside the agent's sandbox/);
+    assert.doesNotMatch(line, /not to run it again|need not run|do not run the full suite again|Do not run it again/);
+  }
+  const pr = { kind: 'pr' as const, number: 4, repo: 'acme/demo', head: C, base: 'd'.repeat(40), baseRef: 'main', polledAt: null, contained: true };
+  for (const line of [mergeCheckLine(pr, s), mergeCheckLine(pr, s, nv)]) {
+    assert.match(line, /its only check(?: that covers it)? passed in part, which does not cover what it left out: /);
+    assert.match(line, /The check before merging runs (?:in full|the full check)/);
+    assert.doesNotMatch(line, /may reuse/);
+  }
+  assert.match(mergeCheckLine({ kind: 'no-pr', tip: C }, s), /passed in part, which does not cover what it left out/);
+  assert.equal(standingWords(s), 'no counted check: the latest passed in part, leaving out 2 tests and 1 test file');
 });

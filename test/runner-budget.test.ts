@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TIMES_FILE } from './file-times.ts';
 import { alive, atEnd, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
+import { noSockets } from './sockets.ts';
 
 /** The pids the held-open fixture recorded: its own, and its child's. */
 function heldPids(dir: string): number[] {
@@ -23,6 +24,7 @@ function leftNothing(t: TestContext, dir: string): void {
 }
 
 test('a unit file whose tests passed but which a child keeps running is ended once past its budget, with a child that ignores SIGTERM; the run fails, names both, and goes on', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const run = await quick(t, dir, ['../runner/held-open.ts', 'test/e2e-pass.test.ts'], { ...machine(t, dir).env, ...BUDGET, RUNNER_STUBBORN: '1' }, 'full');
   assert.equal(run.code, 1, run.out);
@@ -35,6 +37,7 @@ test('a unit file whose tests passed but which a child keeps running is ended on
 });
 
 test('an end-to-end file that outlives its budget fails its tier, though it exits 0 when it is ended, and a quick check\'s summary names it', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const q = await quick(t, dir, ['../runner/e2e-held-open.ts'], BUDGET);
   assert.equal(q.code, 1, q.out);

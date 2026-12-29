@@ -67,6 +67,10 @@
 //   would wait for it, and the run and its place with it. The run names it
 //   and its file, whose result stays what its tests gave.
 // - No test reaches the network (test/offline.ts).
+// - Where sockets are refused, as in an agent's sandbox, the run leaves out
+//   the tests marked as needing one and the end-to-end files, names them,
+//   and says it passed only in part (test/sockets.ts). Never in CI, and never
+//   for a probe that fails any other way.
 // - CALLBOARD_TEST_MIDNIGHT=1 starts every test home's clock a minute before
 //   midnight (startOffset in test/helpers.ts), to find tests that fail when
 //   a run crosses it.
@@ -100,6 +104,7 @@ import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, ti
 import { type Left, outputWatch } from './left-output.ts';
 import { offline } from './offline.ts';
 import type { FileTime } from './tier-times.ts';
+import { NO_SOCKETS_VAR, socketProblem } from './sockets.ts';
 import { sweepRun } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -382,7 +387,17 @@ const ruled = scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? 
 const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...ruled, ...named])] : paths.length ? paths : suite;
 const unitFiles = all.filter((f) => tierOf(f) === 'unit');
 const cliFiles = all.filter((f) => tierOf(f) === 'cli');
-const e2eFiles = all.filter(isE2e);
+// Whether this run may open a socket (test/sockets.ts). Only a refusal, outside CI, leaves tests out.
+const problem = await socketProblem();
+const inCi = [process.env['CI'], process.env['GITHUB_ACTIONS']].some((v) => v && v !== 'false' && v !== '0');
+/** Why the run leaves out the tests that need a socket, or null when it leaves none out. */
+const noSocketsWhy = problem?.refused && !inCi ? `this process may not open a socket (${problem.error})` : null;
+if (problem && !noSocketsWhy) process.stderr.write(`this process cannot open a socket (${problem.error}), ${problem.refused ? 'and CI leaves no test out' : 'which no sandbox\'s refusal explains'}, so every test runs\n`);
+const e2eGiven = all.filter(isE2e);
+const e2eFiles = noSocketsWhy ? [] : e2eGiven;
+/** The end-to-end files the run leaves out. */
+const e2eLeft = noSocketsWhy ? e2eGiven : [];
+if (noSocketsWhy) process.stderr.write(`${noSocketsWhy}, so this run leaves out the tests that need one and names them at the end\n`);
 // The unit phase starts its files longest first unless the run passes node --test options of its own, on its command
 // line or in NODE_OPTIONS (see the top of this file).
 const ordered = given.every((a) => a.files) && !inheritsTestOptions(process.env['NODE_OPTIONS']);
@@ -538,11 +553,18 @@ delete env['CALLBOARD_TEST_GATE'];
 const outputsDir = join(root, 'outputs');
 mkdirSync(outputsDir);
 const outputArgs = ['--import', join(import.meta.dirname, 'output-preload.ts')];
+// Where the tests that need a socket say they left themselves out; set only where this run's own probe was refused one.
+const socketTests = join(root, 'socket-tests');
+delete env[NO_SOCKETS_VAR];
+if (noSocketsWhy) env[NO_SOCKETS_VAR] = socketTests;
+// Where callboard check reads what the run left out. No test sees it.
+const partialOut = process.env['CALLBOARD_CHECK_PARTIAL'] ? resolve(process.env['CALLBOARD_CHECK_PARTIAL']) : null;
+delete env['CALLBOARD_CHECK_PARTIAL'];
 // The base a session's change is measured against was read above (scoped); a test reads its own repositories' bases.
 delete env['CALLBOARD_CHECK_BASE'];
 // A full run of the whole suite that callboard check asks for a coverage map records one of its end-to-end tier
 // (test/coverage-preload.ts in each process, merged by test/coverage.ts). No test sees the request.
-const mapOut = !QUICK && !paths.length && process.env['CALLBOARD_COVERAGE_MAP'] ? resolve(process.env['CALLBOARD_COVERAGE_MAP']) : null;
+const mapOut = !QUICK && !paths.length && !noSocketsWhy && process.env['CALLBOARD_COVERAGE_MAP'] ? resolve(process.env['CALLBOARD_COVERAGE_MAP']) : null;
 delete env['CALLBOARD_COVERAGE_MAP'];
 const coverageDir = mapOut ? join(root, 'coverage') : null;
 const coverageEnv: NodeJS.ProcessEnv = coverageDir
@@ -585,8 +607,10 @@ const first = await files([...unitFiles, ...cliFiles], UNIT, {}, kept);
 const unit = first.tier('unit', unitFiles);
 const cli = first.tier('cli', cliFiles);
 if (stopping) await halt();
-// What the phase teaches of its files' times, for the next run's order: each file that passed and left nothing holding its output, less what the gate held it.
-if (kept && first.times) recordTimes(kept.dir, kept.project, PROJECT, ownTimes(first.times.filter((x) => !leftHolding.some((l) => l.file === relative(PROJECT, x.file))), gate?.held() ?? new Map(), (f) => relative(PROJECT, f)));
+/** The tests that left themselves out: each one's file and name. */
+const testsLeft = leftOut();
+// What the phase teaches of its files' times, for the next run's order: each file that passed whole and left nothing holding its output, less what the gate held it.
+if (kept && first.times) recordTimes(kept.dir, kept.project, PROJECT, ownTimes(first.times.filter((x) => !leftHolding.some((l) => l.file === relative(PROJECT, x.file)) && !testsLeft.some((l) => l.file === relative(PROJECT, x.file))), gate?.held() ?? new Map(), (f) => relative(PROJECT, f)));
 const last = await files(e2eFiles, E2E, coverageEnv);
 const e2e = last.tier('e2e', e2eFiles);
 /** The coverage map written for callboard check: how many files it maps, and which test files' coverage is incomplete. */
@@ -601,11 +625,15 @@ if (mapOut && coverageDir) {
 }
 if (stopping) await halt();
 // Each process's own status counts, whatever its tiers say: a failure no tier was blamed for still fails the run.
-const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code;
+const partial = testsLeft.length + e2eLeft.length > 0;
+/** Every file given was left out: such a run checked nothing. */
+const ranNothing = e2eLeft.length > 0 && !unitFiles.length && !cliFiles.length;
+const reported = !partial || reportPartial();
+const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code || (ranNothing || !reported ? 1 : 0);
 const took = seconds(Date.now() - started);
 const held = gate ? gateLine(gate.stats()) : null;
 // A quick check says the same in its summary, at the end.
-process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `Suite took ${took}:\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
+process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `${suiteHead()}\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
 const check = await node(['--test', join(ROOT, 'test', 'leftovers.check.ts')], env);
 if (stopping) await halt();
 admission?.finished();
@@ -666,6 +694,39 @@ async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, k
   };
 }
 
+/** The tests that recorded that they left themselves out (noSockets in test/sockets.ts), by file and name. */
+function leftOut(): { file: string; name: string }[] {
+  if (!noSocketsWhy || !existsSync(socketTests)) return [];
+  const all = readFileSync(socketTests, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { file: string; name: string });
+  const key = (x: { file: string; name: string }) => `${x.file}: ${x.name}`;
+  return all.map((x) => ({ file: relative(PROJECT, x.file), name: x.name })).sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+}
+
+/** Tells callboard check what the run left out (PartialRun in src/core/check.ts), when it runs this; false when it cannot, as its record would call the run whole. */
+function reportPartial(): boolean {
+  if (!partialOut) return true;
+  try {
+    writeFileSync(partialOut, JSON.stringify({ why: noSocketsWhy, tests: testsLeft.map((x) => `${x.file}: ${x.name}`), files: e2eLeft }));
+    return true;
+  } catch (e) {
+    process.stderr.write(`cannot write what this run left out to ${partialOut}: ${(e as Error).message}\n`);
+    return false;
+  }
+}
+
+/** Everything the run left out, by name, for its summary: no line when it left nothing out. */
+function leftOutLines(): string[] {
+  if (!partial) return [];
+  return [`  left out, as ${noSocketsWhy}, for a run outside the agent's sandbox:`, ...testsLeft.map((x) => `    ${x.file}: ${x.name}`), ...e2eLeft.map((f) => `    ${f}`)];
+}
+
+/** A full run's first line. One that left tests out says how it ended here, as its tiers alone would read as a whole pass. */
+function suiteHead(): string {
+  if (ranNothing) return `Suite failed, in ${took}: every file it was given needs a socket, so it ran nothing`;
+  if (partial) return failed ? `Suite failed, in ${took}, and left tests out` : `Suite passed in part, in ${took}: it does not cover what it left out`;
+  return `Suite took ${took}:`;
+}
+
 /** The files and leftover processes the run ended, for its summary: no line when there are none. */
 function endedLines(): string[] {
   const left = leftHolding.map((l) => `  ended, left holding the output of a file that had ended: ${l.file} (${l.commands.join('; ')})`);
@@ -680,7 +741,8 @@ function tierLines(): string[] {
     `  unit and CLI files, ${UNIT} at once:`,
     `    unit files: ${result(unitFiles, unit)}`,
     `    CLI files: ${result(cliFiles, cli)}`,
-    `  end-to-end files, ${E2E} at once: ${result(e2eFiles, e2e)}`,
+    e2eLeft.length ? `  end-to-end files: none run, ${e2eLeft.length} left out` : `  end-to-end files, ${E2E} at once: ${result(e2eFiles, e2e)}`,
+    ...leftOutLines(),
     ...endedLines(),
     ...(held ? [`  CPU gate: ${held}`] : []),
     ...(mapped ? [`  coverage map: ${'error' in mapped ? `not written: ${mapped.error}` : `${mapped.files} files${mapped.incomplete.length ? `; incomplete for ${mapped.incomplete.join(', ')}, which run for every mapped change` : ''}${mapped.cut.length ? `; a signal ended a process of ${mapped.cut.length} more file${mapped.cut.length === 1 ? '' : 's'} once all it ran was written` : ''}`}`] : []),
@@ -708,12 +770,13 @@ function quickSummary(): string {
     return `every one in test/ (${suite.filter((f) => tierOf(f) === kind).length})${extra.length ? `, and ${extra.join(', ')}` : ''}`;
   };
   return [
-    `Quick check ${failed || check ? 'failed' : 'passed'} (npm run check:quick, outside the test queue, ${took}):`,
+    `Quick check ${failed || check ? 'failed' : partial ? 'passed in part' : 'passed'} (npm run check:quick, outside the test queue, ${took}):${partial ? ' it does not cover what it left out' : ''}`,
     `  typecheck (tsc --noEmit): ${result(types)}`,
     `  unit files: ${unitFiles.length ? `${result(unit)}, ${every(unitFiles, 'unit')}` : 'none'}`,
     `  CLI files: ${cliFiles.length ? `${result(cli)}, ${every(cliFiles, 'cli')}` : 'none'}`,
-    e2eFiles.length ? `  end-to-end files: ${result(e2e)}, ${e2eFiles.length} (${E2E} at once):` : scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? '  end-to-end files: none: the change needs none, and none were named' : '  end-to-end files: none named',
+    e2eLeft.length ? `  end-to-end files: none run, ${e2eLeft.length} left out` : e2eFiles.length ? `  end-to-end files: ${result(e2e)}, ${e2eFiles.length} (${E2E} at once):` : scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? '  end-to-end files: none: the change needs none, and none were named' : '  end-to-end files: none named',
     ...e2eFiles.map((f) => `    ${f}${ruled.includes(f) ? (named.includes(f) ? ' (the scope gives it, and named)' : ' (the scope gives it)') : ''}`),
+    ...leftOutLines(),
     ...endedLines(),
     ...scopeLines(),
     ...(held ? [`  CPU gate: ${held}`] : []),

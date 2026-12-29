@@ -14,6 +14,7 @@ import { gateListening } from './cpugate.ts';
 import { TIMES_FILE } from './file-times.ts';
 import { ROOT } from './helpers.ts';
 import { alive, inherited, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
+import { noSockets } from './sockets.ts';
 
 test('a runner sent SIGTERM stops its tests, then removes its directory and frees its place', async (t) => {
   const dir = testDir(t);
@@ -72,6 +73,7 @@ test('a quick check with no files named runs the typecheck and every unit and CL
 });
 
 test('a quick check runs the end-to-end files named, two at once, and says which', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const q = await quick(t, dir, ['./test/e2e-pass.test.ts']);
   assert.equal(q.code, 0, q.out);
@@ -80,6 +82,7 @@ test('a quick check runs the end-to-end files named, two at once, and says which
 });
 
 test('a quick check fails when a file it names fails, and still runs the rest', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const q = await quick(t, dir, ['test/e2e-fail.test.ts', 'test/e2e-pass.test.ts']);
   assert.equal(q.code, 1, q.out);
@@ -96,6 +99,7 @@ test('a failing CLI file fails the CLI tier and the check, and the unit tier sti
 });
 
 test('a full run says how each tier ended and how long it took', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const env = machine(t, dir).env;
   const run = await quick(t, dir, ['test/unit.test.ts', 'test/cli-pass.test.ts', 'test/e2e-pass.test.ts'], env, 'full');
@@ -198,6 +202,7 @@ test('a quick check that names a file that does not exist fails at once, naming 
 });
 
 test('npm test passes its arguments on to node --test in their order: a glob, each file it takes in run in its own tier, a test name filter, an option and its value, and a reporter', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const env = machine(t, dir).env;
   const glob = await quick(t, dir, ['test/e2e-pas*.test.ts'], env, 'full');
@@ -255,6 +260,7 @@ test('npm test passes its arguments on to node --test in their order: a glob, ea
 });
 
 test('a quick check starts at once while a full run holds the only place and another waits, and leaves no trace in admission', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
   const a = runner(t, dir, 'a', env, 'e2e-still-running.ts');
@@ -283,6 +289,7 @@ const busy = (t: TestContext, dir: string, cpu: number) => {
 };
 
 test('on a busy CPU a quick check runs its files one at a time, finishes, says it held one back, and leaves no trace in admission', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const q = await quick(t, dir, [], { ...busy(t, dir, 15), RUNNER_OVERLAP_MS: '1500' });
   assert.equal(q.code, 0, q.out);
@@ -310,6 +317,7 @@ test('CALLBOARD_TEST_CPU_GATE=off runs a quick check\'s files at once on a busy 
 });
 
 test('a full run on a busy CPU holds its files back too, and says so with its tiers', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const run = await quick(t, dir, ['test/unit.test.ts', 'test/cli-pass.test.ts'], { ...busy(t, dir, 15), RUNNER_OVERLAP_MS: '1500' }, 'full');
   assert.equal(run.code, 0, run.out);
@@ -322,6 +330,7 @@ test('a full run on a busy CPU holds its files back too, and says so with its ti
 });
 
 test('where the run\'s root is too long a path for a socket, the gate listens in the abstract namespace, and its files still reach it', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const long = join(dir, 'a-temp-directory-whose-path-is-too-long-for-a-unix-socket-'.padEnd(90, 'x'));
   mkdirSync(long);
@@ -332,6 +341,7 @@ test('where the run\'s root is too long a path for a socket, the gate listens in
 });
 
 test('a quick check sent SIGTERM while its gate measures its first window removes its directory and its lock', async (t) => {
+  if (noSockets(t)) return;
   const dir = testDir(t);
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), '--quick'], {
     env: { ...inherited(), ...busy(t, dir, 0.5), CALLBOARD_TEST_GATE_FIRST_MS: '60000', CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick') },

@@ -162,6 +162,16 @@ and records it, so the reviewer of that commit does not run it again.
   run is recorded as not clean.
 - **Which run counts.** The latest run on a clean tree. A run with
   uncommitted changes never counts, since it did not test the commit.
+- **A run that left tests out (callboard.213).** A check command that
+  cannot run some tests where it is, such as those that need a socket in
+  Codex's sandbox, writes what it left out to the file
+  `CALLBOARD_CHECK_PARTIAL` names, as JSON: `why`, `tests`, and `files`.
+  The record keeps it (`partial`), and a report Callboard cannot read still
+  marks the run partial. A partial pass covers no need, keeps no coverage
+  map, and takes the place of no earlier run: `submit`, the review request,
+  and `status` say what it left out and ask for a run outside the sandbox.
+  A partial failure counts as a failure. A command that writes nothing left
+  nothing out.
 - **What each side is told.** `submit` prints the submitted commit's
   standing, and the submission's event records it. Each run says who ran
   it. A review request (first review, re-review, or catch-up) for a commit

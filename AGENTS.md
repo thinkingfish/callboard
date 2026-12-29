@@ -100,7 +100,13 @@ text. Change it here, not in a harness-specific copy.
   network (`test/offline.ts`): git speaks only to repositories on this
   machine, and programs that read the proxy variables are refused at once.
   A test that needs another git protocol sets `GIT_ALLOW_PROTOCOL` in the
-  environment it uses. The Callboard
+  environment it uses. Where sockets are refused (`listen` fails with EPERM,
+  as in Codex's sandbox), a run leaves out the end-to-end files and each
+  test marked as needing one, names them, and says it passed in part
+  (`test/sockets.ts`). A unit or CLI test that serves the console, starts a
+  tmux server, connects to a socket, or starts a runner on end-to-end files
+  begins with `if (noSockets(t)) return;`. CI leaves nothing out, nor does
+  a run whose probe fails any other way: it says so and runs every test. The Callboard
   commands a test runs with `e.cb` and its kin run in the test's own
   process, against that test's environment (`test/inprocess.ts`); only
   `watch`, `console`, `notify-run`, `check`, `lanes run`, and a simulated
@@ -173,6 +179,8 @@ text. Change it here, not in a harness-specific copy.
   longer; `test/left-output.ts` what a file that has ended left holding its
   output, which `test/output-preload.ts` records in each file's process;
   `test/offline.ts` the environment that keeps tests off the network;
+  `test/sockets.ts` the probe for whether sockets are refused, and the mark
+  of a test that needs one;
   `test/tmux-server.ts` names, kills, and checks
   each test environment's tmux server, and says which tags a test home may
   take and which sessions a run may kill.
@@ -434,6 +442,10 @@ say what the scope is, why, and whether a recorded run covers it.
   the PR's next push. CI starts only once the PR is open, when Callboard
   first pushes a pair task's branch, so the author's and reviewer's
   checks above are unchanged.
+- A run that passed in part, as in an agent's sandbox, covers nothing for
+  any of these: it is recorded with what it left out, and the commit still
+  needs a run outside the sandbox. An author or reviewer who cannot make
+  one says so in the round and does not count the partial one.
 - Anyone may run the full check (`callboard check --task <task>`) at any
   time.
 
