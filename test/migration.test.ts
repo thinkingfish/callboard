@@ -209,6 +209,14 @@ test('schemas that differ only in comments and spacing are the same; one more co
   assert.notEqual(schemaKey(sql), schemaKey('CREATE TABLE a (id INTEGER, b TEXT, c TEXT);'));
 });
 
+test('what quotes hold is part of the schema: spacing, commas, comment marks, and escaped quotes in a default or a name', () => {
+  const key = (def: string) => schemaKey(`CREATE TABLE t (s TEXT DEFAULT ${def}, n TEXT);`);
+  for (const [a, b] of [["'a b'", "'a  b'"], ["'a,b'", "'a, b'"], ["'a -- b'", "'a -- c'"], ["'it''s  a'", "'it''s a'"], ["'/* a */'", "'/* b */'"]] as const) assert.notEqual(key(a), key(b), `${a} and ${b}`);
+  for (const [l, r] of ['""', '``', '[]']) assert.notEqual(schemaKey(`CREATE TABLE t (${l}a b${r} TEXT);`), schemaKey(`CREATE TABLE t (${l}a  b${r} TEXT);`), `${l}${r}`);
+  // Outside them, comments and spacing still do not count, whatever quotes a comment holds.
+  assert.equal(schemaKey("CREATE TABLE t ( -- the row's  (own)\n  s TEXT DEFAULT 'a  b' /* it's\n two lines */ );"), "CREATE TABLE t(s TEXT DEFAULT 'a  b');");
+});
+
 test("advisor_questions from before the advisor answered the developer's questions loses its NOT NULLs, once, and keeps its rows", (t) => {
   const path = join(tempDir(t), 'callboard.db');
   openDb(path).close();

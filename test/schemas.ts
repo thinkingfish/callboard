@@ -18,8 +18,16 @@ export function schemaSql(db: DatabaseSync): string {
     .map((r) => `${r.sql};`).join('\n\n');
 }
 
-/** A schema's text without its comments and spacing: two schemas are the same when these are. No string in the schema holds "--". */
-export const schemaKey = (sql: string): string => sql.replace(/--.*$/gm, '').replace(/\s+/g, ' ').replace(/ ?([(),;]) ?/g, '$1').trim();
+/** What SQL quotes, kept as it is: a string or a name, a doubled quote inside it included. */
+const QUOTED = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/.source;
+const COMMENT_OR_SPACE = new RegExp(`(${QUOTED})|--.*|/\\*[^]*?\\*/|\\s+`, 'g');
+const SPACE = new RegExp(`(${QUOTED})|\\s*([(),;])\\s*|\\s+`, 'g');
+
+/** A schema's text without the comments and spacing outside its quotes: two schemas are the same when these are. */
+export const schemaKey = (sql: string): string => sql
+  .replace(COMMENT_OR_SPACE, (_, quoted?: string) => quoted ?? ' ')
+  .replace(SPACE, (_, quoted?: string, mark?: string) => quoted ?? mark ?? ' ')
+  .trim();
 
 /** Each fixture's schemaKey. */
 export const fixtureKeys = (): Set<string> => new Set(fixtureNames().map((f) => schemaKey(readFileSync(join(FIXTURES, f), 'utf8'))));

@@ -58,7 +58,8 @@ the same file still do.
   Two PRs that both change the schema each add a file, and the second to
   merge adds one for the two together: CI, which checks the merge with the
   base, asks for it.
-- **Comments and spacing do not count.** Main's history, the commits of
+- **Comments and spacing do not count**, except inside quotes: a default's
+  spaces are its value (review round 1). Main's history, the commits of
   merged branches included as before, has 90 texts but 82 schemas.
   The 29 older files stay as they are (`test/ideas.test.ts` names one), so
   there were 84, and 85 with the schema of #188, which merged during this
@@ -67,8 +68,10 @@ the same file still do.
 - **Both places show open files.** `callboard tests` answers at any time, but
   is refused in a lane, where only the run's output can be read. There a file
   is named at a quarter, half, and three quarters of its budget. A quarter is
-  at least five minutes. The recorded times have one file near that (290 s)
-  and the rest under three minutes, so a passing run adds no line.
+  at least five minutes. The recorded times have one file near that,
+  `test/cli-draft-pr.test.ts` (290 s), and the rest under three minutes. The
+  full check on 34463bd passed and named that file once; most passing runs
+  add no line.
 - **The console's board leaves open files out.** It is pushed when it
   changes, and these times change every few seconds.
 - `NOTICE*` and `AUTHORS*` join `LICENSE*` in the docs class, at the top
