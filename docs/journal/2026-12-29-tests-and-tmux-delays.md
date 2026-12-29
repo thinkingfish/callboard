@@ -1,14 +1,15 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
+prs: [192]
 ---
 
 # Diagnose delays after a test passes or a watcher pass finishes
 
-On `tests-and-tmux-delays`, task `callboard.216` updates the operator
-guide after PRs #186 and #187. The guide links to the implementation
+The `tests-and-tmux-delays` branch merges the guide updates for
+`callboard.216` in [PR #192](https://github.com/thinkingfish/callboard/pull/192).
+The guide covers PRs #186 and #187 and links to the implementation
 and regression tests at `callboard@6265166`.
 
 ## Decisions
@@ -25,7 +26,12 @@ waiting guides point to the same tmux check at the point of delay.
 Waiting step 4 also explains why a launch request can outlive a timeout
 and why the operator should check its outcome before retrying.
 
-## Verification
+## Outcome and verification
 
-Compared the messages and decisions with the pinned runner and watcher
-code and their tests. This change affects documentation only.
+The guide now explains which cleanup warnings can accompany a passing
+check and how to avoid starting a second agent after a tmux timeout.
+The changes affect documentation only.
+
+I checked the guidance against the pinned runner and watcher code and
+their tests. On `43dab6f`, `npm run check:quick` passed typechecking,
+all 95 unit files and all 39 CLI files. The runner found no leftovers.
