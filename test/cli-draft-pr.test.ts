@@ -420,104 +420,110 @@ for (const x of [{ body: 'Their changes.\n' }, { title: 'Their title' }] as cons
   });
 }
 
-for (const how of ['recording it now', 'already on record'] as const) {
-  test(`another task cannot take the draft Callboard opened for this one, nor change its approval: ${how}`, async (t) => {
-    const e = setup(t);
-    const { task, gh, q, head } = await waitingDraft(e);
-    gh.set(7, { body: 'Their changes.\n' });
-    e.cb('answer', `Q${q}`, '--approve');
-    await e.tickUntil('the item', () => /\[pr-body-edited\]/.test(e.cb('attention')));
-    const approval = () => rows(e, 'SELECT approved_doc, title FROM questions WHERE id = ?', q);
-    const draft = () => rows(e, 'SELECT task_id, own, body_question, approved_at FROM draft_prs');
-    const [approved, held] = [approval(), draft()];
-    e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/second', '--title', 'Second');
-    const two = seededPair(e, 'demo.2');
-    const url = 'https://github.com/acme/demo/pull/7';
-    if (how === 'recording it now') {
-      e.cb('pr', '--task', 'demo.2', '--url', url);
-      e.cb('tick');
-      assert.deepEqual(rows(e, "SELECT 1 FROM prs WHERE task_id = 'demo.2' AND number = 7"), []);
-      assert.match(e.cb('attention'), /pr for demo\.2: PR #7 is the draft Callboard opened for demo\.1/);
-    } else {
-      // As recorded before Callboard refused it, or before a lost create of demo.1's was found to be this PR.
-      write(e, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question) VALUES ('demo.2', ?, 'acme/demo', 7, '2026-01-01T00:00:00.000Z', 'callboard', ?)", url, q);
-      ticks(e);
-      assert.equal(waitOf(e, 'demo.2', head), undefined, 'not to merge yet');
-      assert.match(e.cb('status', 'demo.2'), /PR #7 is the draft Callboard opened for demo\.1/);
-      for (const sub of ['keep', 'restore', 'ready']) {
-        const r = e.cbRaw({}, 'pr', sub, 'demo.2');
-        assert.notEqual(r.status, 0, `pr ${sub}`);
-        assert.match(r.out, /PR #7 is the draft Callboard opened for demo\.1/);
-      }
-      // Its own approval, whose text is what GitHub has, neither edits the PR nor ends the wait.
-      two.commit('second.md', 'v1\n');
-      two.submit();
-      two.review('converged');
-      ticks(e);
-      const own = two.askPrBody('Their changes.\n');
-      gh.set(7, { title: 'Change feat/second' });
-      // Neither the dialog nor the item says that approving does anything to that PR.
-      const why = /PR #7 is the draft Callboard opened for demo\.1, whose title and body you have not approved: Callboard changes nothing there for demo\.2/;
-      assert.match(dialogPr(e, own.id)!.line, why);
-      const item = e.cb('attention').split('\n').find((l) => l.includes(`Q${own.id}`) && l.includes('the body to approve'))!;
-      assert.match(item, why);
-      assert.doesNotMatch(item, /Approving marks it ready/);
-      e.cb('answer', `Q${own.id}`, '--approve');
-      ticks(e);
-    }
-    assert.deepEqual(edits(gh), []);
-    assert.deepEqual(readies(gh), []);
-    assert.deepEqual(approval(), approved);
-    assert.deepEqual(draft(), held);
-    // The task it was opened for goes on as before.
-    e.cb('pr', 'restore', task);
-    await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
-    assert.match(String(gh.view(7).body), /The change on feat\/demo\./);
-  });
+const URL7 = 'https://github.com/acme/demo/pull/7';
+const recordOf = (e: Env, task: string) => rows<{ number: number }>(e, 'SELECT number FROM prs WHERE task_id = ?', task).map((r) => r.number);
+/** What attention says of a record of demo.1's draft that Callboard took from demo.2. */
+const TAKEN = /\[signal-rejected\][^\n]*\n[^\n]*PR #7 is not demo\.2's: Callboard opened it as a draft for demo\.1/;
+
+/** A second pair task in the same repository, its author's worktree made. */
+function second(e: Env): Seeded {
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/second', '--title', 'Second');
+  return seededPair(e, 'demo.2');
 }
 
+test('another task cannot record the draft Callboard opened for this one, until its approved text is on it; then recording it hands the PR over, and changes nothing on it', async (t) => {
+  const e = setup(t);
+  const { gh, q } = await waitingDraft(e);
+  second(e);
+  e.cb('pr', '--task', 'demo.2', '--url', URL7);
+  e.cb('tick');
+  assert.deepEqual(recordOf(e, 'demo.2'), []);
+  assert.match(e.cb('attention'), /pr for demo\.2: PR #7 is the draft Callboard opened for demo\.1, whose title and body you have not approved/);
+  e.cb('answer', `Q${q}`, '--approve');
+  await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+  e.cb('pr', '--task', 'demo.2', '--url', URL7);
+  ticks(e);
+  assert.deepEqual(recordOf(e, 'demo.2'), [7]);
+  assert.equal(rows<{ recorded_by: string | null }>(e, "SELECT recorded_by FROM prs WHERE task_id = 'demo.2'")[0]!.recorded_by, null, 'not as one Callboard opened for it');
+  assert.match(String(gh.view(7).body), /The change on feat\/demo\./);
+});
+
 for (const by of ['callboard', 'manual'] as const) {
-  test(`a task that had another's draft on record never gets its text there once that one is approved, until it records the PR again (${by} record)`, async (t) => {
+  test(`a record another task has of the draft goes: that task publishes its own work, and neither its approval nor the draft's merge crosses over (${by} record)`, async (t) => {
     const e = setup(t);
     const { task, gh, q } = await waitingDraft(e);
     gh.set(7, { body: 'Their changes.\n' });
     e.cb('answer', `Q${q}`, '--approve');
     await e.tickUntil('the item', () => /\[pr-body-edited\]/.test(e.cb('attention')));
-    e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/second', '--title', 'Second');
-    const two = seededPair(e, 'demo.2');
-    const url = 'https://github.com/acme/demo/pull/7';
+    const approval = () => rows(e, 'SELECT approved_doc, title FROM questions WHERE id = ?', q);
+    const approved = approval();
+    const two = second(e);
     write(e, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question) VALUES ('demo.2', ?, 'acme/demo', 7, '2026-01-01T00:00:00.000Z', ?, ?)",
-      url, by === 'callboard' ? 'callboard' : null, by === 'callboard' ? q : null);
+      URL7, by === 'callboard' ? 'callboard' : null, by === 'callboard' ? q : null);
+    ticks(e);
+    assert.deepEqual(recordOf(e, 'demo.2'), []);
+    assert.match(e.cb('attention'), TAKEN);
+    assert.match(e.cb('attention'), /once PR #7 carries the title and body you approve for demo\.1, callboard pr --task demo\.2 --url https:\/\/github\.com\/acme\/demo\/pull\/7 hands it over/);
+    // Its own review opens its own PR, and its own approval goes there.
+    gh.createNumber(9);
     two.commit('second.md', 'v1\n');
     two.submit();
     two.review('converged');
-    ticks(e);
+    await e.tickUntil('its own draft', () => recordOf(e, 'demo.2')[0] === 9);
     const own = two.askPrBody('The second change.\n');
     e.cb('answer', `Q${own.id}`, '--approve');
-    // A review under way: no push, whose checks would stop it, comes before the edit.
-    two.commit('later.md', 'next revision\n');
-    two.submit();
+    await e.tickUntil('its text', () => gh.view(9).body === 'The second change.\n');
+    assert.deepEqual(approval(), approved);
+    assert.equal(gh.view(7).body, 'Their changes.\n');
     e.cb('pr', 'restore', task);
-    ticks(e, 5);
-    assert.ok(edits(gh).every((c) => c.includes('--title Change feat/demo') || !c.includes('--title')), edits(gh).join('\n'));
-    assert.equal(gh.view(7).title, 'Change feat/demo');
-    assert.match(String(gh.view(7).body), /The change on feat\/demo\./);
-    assert.equal(gh.view(7)['isDraft'], false, 'the first task goes on to ready');
-    assert.equal(waitOf(e, task, e.git('rev-parse', 'feat/demo')), 'your merge of PR #7');
-    // The second task has no say over it, and says how to hand it over.
-    const why = /PR #7 is the one Callboard opened for demo\.1, and was recorded for demo\.2 before you approved its title and body \(to hand it to demo\.2: callboard pr --task demo\.2 --url https:\/\/github\.com\/acme\/demo\/pull\/7\)/;
-    assert.match(e.cb('status', 'demo.2'), why);
-    for (const sub of ['keep', 'restore', 'ready']) assert.match(e.cbRaw({}, 'pr', sub, 'demo.2').out, why);
-    // Recorded again, it is handed over: compared with the second task's text, never overwritten by itself.
-    e.cb('pr', '--task', 'demo.2', '--url', url);
+    await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
     ticks(e);
-    assert.doesNotMatch(e.cb('status', 'demo.2'), /Callboard opened for demo\.1/);
-    assert.match(e.cb('attention'), /\[pr-body-edited\].*demo\.2|demo\.2.*\[pr-body-edited\]/);
     assert.match(String(gh.view(7).body), /The change on feat\/demo\./);
-    e.cb('pr', 'restore', 'demo.2');
-    assert.match(String(gh.view(7).body), /The second change\./);
+    // The first task's PR merges: that finishes the first task alone.
+    e.cb('ack', 'demo.2');
+    gh.set(7, { state: 'MERGED', mergedAt: '2026-12-28T00:00:00Z', mergeCommit: { oid: e.git('rev-parse', 'feat/demo') } });
+    ticks(e, 4);
+    assert.deepEqual(rows<{ task_id: string }>(e, "SELECT task_id FROM handoffs WHERE kind = 'pr-merged'").map((h) => h.task_id), ['demo.1']);
+    assert.equal(rows(e, "SELECT 1 FROM tasks WHERE id = 'demo.2' AND closed_at IS NULL").length, 1);
+    assert.doesNotMatch(e.cb('attention'), /\[merged\][^\n]*demo\.2/);
   });
 }
+
+test("a merge of the draft does not finish a task that had it on record, whatever that task's own PR", async (t) => {
+  const e = setup(t);
+  const { gh } = await waitingDraft(e);
+  const two = second(e);
+  e.cb('pref', 'set', '--workspace', 'acme', DRAFTS, 'off');
+  two.commit('second.md', 'v1\n');
+  two.submit();
+  two.review('converged');
+  ticks(e);
+  e.cb('ack', 'demo.2');
+  write(e, "INSERT INTO prs (task_id, url, repo, number, recorded_at) VALUES ('demo.2', ?, 'acme/demo', 7, '2026-01-01T00:00:00.000Z')", URL7);
+  gh.set(7, { state: 'MERGED', mergedAt: '2026-12-28T00:00:00Z', mergeCommit: { oid: e.git('rev-parse', 'feat/demo') } });
+  ticks(e, 4);
+  assert.equal(rows(e, "SELECT 1 FROM tasks WHERE id = 'demo.2' AND closed_at IS NULL").length, 1);
+  assert.deepEqual(rows(e, "SELECT 1 FROM handoffs WHERE task_id = 'demo.2' AND kind = 'pr-merged'"), []);
+  assert.doesNotMatch(e.cb('attention'), /\[merged\][^\n]*demo\.2/);
+});
+
+test('another task that recorded the PR while the answer to its create was lost loses the record once Callboard finds the PR is its draft', async (t) => {
+  const e = setup(t);
+  const { gh, s } = drafting(e);
+  second(e);
+  gh.lose('create');
+  gh.hold('pr list --repo acme/demo --head feat/demo --base main --state all --limit 100 --json number,url');
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
+  s.converge();
+  await e.tickUntil('the create', () => creates(gh).length === 1);
+  e.cb('pr', '--task', 'demo.2', '--url', URL7);
+  await e.tickUntil("the other task's record", () => recordOf(e, 'demo.2')[0] === 7);
+  gh.hold(null);
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
+  await e.tickUntil('the draft', () => recordOf(e, 'demo.1')[0] === 7);
+  assert.deepEqual(recordOf(e, 'demo.2'), [], 'in the same pass');
+  assert.match(e.cb('attention'), TAKEN);
+});
 
 test('a newer approval goes over the text of the one before it, whose edit arrived though its answer was lost', async (t) => {
   const e = setup(t);

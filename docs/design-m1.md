@@ -2635,13 +2635,13 @@ The approval then sets the approved title and body and marks the PR ready.
   (`draftText`, `src/core/ghwrites.ts`) that hold nothing of the task but
   the branch's name, which the push publishes in any case.
 - **Unapproved.** `draft_prs` keeps, by repository and number, each PR whose
-  text the developer has not approved. The hold on merging goes with the PR,
-  but the draft belongs to the task it was opened for: until that task's
-  approval is on it, `callboard pr` refuses it for another task, and for one
-  that has it on record already Callboard publishes nothing there and refuses
-  `pr keep`, `restore`, and `ready`. The approval does not hand the PR
-  over: such a record stays blocked, and its task does not merge the PR,
-  until `callboard pr` records it for that task again. `approved_at` is set only on evidence
+  text the developer has not approved. The draft belongs to the task it was
+  opened for: until that task's approval is on it, `callboard pr` refuses it
+  for another task, and a record another task has of it already (made while the
+  answer to the create was lost) is removed, with a `[signal-rejected]` item,
+  as soon as Callboard knows the PR is its own. That task then publishes its
+  own work. Recorded after the approval, the PR is handed over.
+  `approved_at` is set only on evidence
   that GitHub has the approved text: Callboard's edit was answered, `pr
   restore` or `pr keep` went through, or a poll reads it, also when the
   developer set it by hand after a failed edit. The first edit goes only over

@@ -34,7 +34,7 @@ import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObser
 import { docsReturnText } from './core/docs.ts';
 import { baseRefFor, blocks, checkCommit, forkPoint, githubSlug, hitsOf } from './privacy.ts';
 import { placesOf, redact } from './core/privacy.ts';
-import { failingChecks, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
+import { dropOthersDrafts, failingChecks, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { mayDraft, publishPass, settlePublishes } from './publish.ts';
@@ -709,10 +709,10 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
   const slug = githubSlug(remoteOf(task.repo));
   if (slug && slug !== pr.repo) throw new Error(`pr for ${task.id}: ${url} is in ${pr.repo}, but the task's repository is ${slug}`);
   const had = q.pr(c.db, task.id);
-  const recorded = { ...pr, task_id: task.id, url, recorded_at: String(d['at'] ?? now()) };
-  // The same PR, however its URL is spelled, stays as it was recorded; another task's, recorded again since that one's approval, is this one's now.
-  if (had && samePr(had.url, url) && !(othersDraft(c.db, had) && !othersDraft(c.db, recorded))) return;
-  const other = othersDraft(c.db, recorded);
+  // The same PR, however its URL is spelled, stays as it was recorded.
+  if (had && samePr(had.url, url)) return;
+  const at = String(d['at'] ?? now());
+  const other = othersDraft(c.db, task.id, pr, at);
   if (other) throw new Error(`pr for ${task.id}: ${other}, so ${task.id} cannot record it as its own`);
   tx(c.db, () => {
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
@@ -721,7 +721,7 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
     // A draft of Callboard's own, recorded again after another PR, is still its own; with no approved text on it, it carries none.
     const draft = one<{ body_question: number | null; approved_at: string | null }>(c.db, 'SELECT body_question, approved_at FROM draft_prs WHERE repo = ? AND number = ? AND own = 1 AND task_id = ?', pr.repo, pr.number, task.id);
     run(c.db, 'INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      task.id, url, pr.repo, pr.number, recorded.recorded_at, draft ? 'callboard' : by?.id ?? (d['as'] as string | undefined) ?? null, draft && !draft.approved_at ? draft.body_question : approved);
+      task.id, url, pr.repo, pr.number, at, draft ? 'callboard' : by?.id ?? (d['as'] as string | undefined) ?? null, draft && !draft.approved_at ? draft.body_question : approved);
     logEvent(c.db, 'pr', `PR #${pr.number} recorded${had ? ` (replacing #${had.number})` : ''}: ${url}; Callboard watches it`, { task: task.id, participant: by?.id });
   });
   c.out(`PR #${pr.number} recorded for ${task.id}`);
@@ -868,7 +868,7 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
   const state = bodyState(task, snap);
   const converged = snap.converged;
   const pr = q.pr(c.db, task.id);
-  const merged = pr?.state === 'MERGED' && unapproved(c.db, pr) && !othersDraft(c.db, pr) ? pr : null;
+  const merged = pr?.state === 'MERGED' && unapproved(c.db, pr) ? pr : null;
   for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting') ORDER BY id", task.id)) {
     if (merged) {
       run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", qn.id);
@@ -2192,6 +2192,7 @@ function pass(ctx: Ctx): void {
     // First what an earlier pass asked of GitHub, for closed tasks too: a PR it opened is recorded before it is polled.
     settlePublishes(c);
     settlePosts(c);
+    dropOthersDrafts(c);
     watchPrs(c);
   } catch (e) {
     logEvent(c.db, 'error', `pull requests: ${(e as Error).message}`);

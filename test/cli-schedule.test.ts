@@ -318,7 +318,7 @@ test('auto-merge leaves a draft PR alone, saying so, and merges it once it is ma
   assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/11 --squash --match-head-commit ${head}`]);
 });
 
-test("auto-merge leaves alone a PR Callboard opened as another task's draft, recorded for the run before that one's text was approved", (t) => {
+for (const state of ['open', 'merged'] as const) test(`a run's record of a PR Callboard opened as another task's draft goes: auto-merge neither merges it nor takes its merge for the run's (${state})`, (t) => {
   const e = setup(t);
   const gh = fakeGh(e);
   const brief = workspace(e);
@@ -338,6 +338,7 @@ test("auto-merge leaves alone a PR Callboard opened as another task's draft, rec
     db.close();
   };
   approvedAt('2099-01-01T00:00:00.000Z');
+  if (state === 'merged') gh.set(11, { state: 'MERGED', mergedAt: '2026-12-28T00:00:00Z', mergeCommit: { oid: e.git('rev-parse', 'main') } });
   const report = join(e.dir, 'report.md');
   writeFileSync(report, 'Ran the routine; PR open.\n');
   e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
@@ -345,12 +346,9 @@ test("auto-merge leaves alone a PR Callboard opened as another task's draft, rec
   e.cb('tick');
   const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
   assert.deepEqual(merges(), []);
-  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][^\\n]*\\n[^\\n]*PR #11 is the one Callboard opened for ${other.replace('.', '\\.')}, and was recorded for ${id.replace('.', '\\.')} before you approved`));
-  // Approved before the run's record: the PR is the run's to merge.
-  approvedAt('2026-01-02T00:00:00.000Z');
-  e.cb('tick');
-  e.cb('tick');
-  assert.equal(merges().length, 1);
+  assert.deepEqual(rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', id), []);
+  assert.match(e.cb('attention'), new RegExp(`PR #11 is not ${id.replace('.', '\\.')}'s: Callboard opened it as a draft for ${other.replace('.', '\\.')}`));
+  assert.deepEqual(rows(e, "SELECT 1 FROM events WHERE detail LIKE '%PR #11 merged%'"), []);
 });
 
 test('auto-merge merges only the run\'s own PR, with every check succeeded: another branch, another base, or a cancelled check holds it; a head with no checks waits first; a removed schedule\'s held merge stays in attention', (t) => {
