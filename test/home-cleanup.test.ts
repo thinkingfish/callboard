@@ -6,9 +6,9 @@
 // no longer empty when it removes it; the cleanup then stopped too.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { removeHomeDir, tempDir } from './helpers.ts';
+import { removeHomeDir, rows, savedHome, setup, tempDir } from './helpers.ts';
 
 /** A test's directory as setup leaves it, in short: a repository and a home with its spool. */
 function testDir(root: string): { dir: string; home: string } {
@@ -80,4 +80,30 @@ test('a directory that keeps coming back fails the cleanup at its deadline, with
       hookWrites(home);
     },
   }), /came back after its removal until the deadline/);
+});
+
+test('savedHome puts the home, its repository, and its environment back as they were, each time it is asked', (t) => {
+  const e = setup(t);
+  writeFileSync(join(e.repo, 'a.txt'), 'kept\n');
+  e.git('add', 'a.txt');
+  e.git('commit', '-qm', 'Keep');
+  const head = e.git('rev-parse', 'HEAD');
+  const digest = () => rows<{ value: string }>(e, "SELECT value FROM prefs WHERE key = 'digest.at'").map((r) => r.value);
+  const before = digest();
+  const back = savedHome(t, e);
+  for (let i = 0; i < 2; i++) {
+    e.git('rm', '-q', 'a.txt');
+    e.git('commit', '-qm', 'Drop');
+    writeFileSync(join(e.dir, 'new.txt'), '');
+    e.cb('pref', 'set', 'digest.at', '09:00');
+    assert.notDeepEqual(digest(), before);
+    e.env['EXTRA'] = '1';
+    back();
+    assert.equal(e.git('rev-parse', 'HEAD'), head);
+    assert.equal(e.git('status', '--porcelain'), '');
+    assert.equal(readFileSync(join(e.repo, 'a.txt'), 'utf8'), 'kept\n');
+    assert.equal(existsSync(join(e.dir, 'new.txt')), false);
+    assert.deepEqual(digest(), before);
+    assert.equal(e.env['EXTRA'], undefined);
+  }
 });

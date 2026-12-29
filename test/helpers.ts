@@ -10,8 +10,9 @@ import { createServer } from 'node:net';
 import { type ClientRequest, type IncomingMessage, type RequestOptions, request } from 'node:http';
 import { after, beforeEach } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
+import { stripTypeScriptTypes } from 'node:module';
 import { basename, join, resolve } from 'node:path';
 import { runInProcess } from './inprocess.ts';
 import { ensureExclude } from '../src/launch.ts';
@@ -971,6 +972,29 @@ function endProcessesOf(home: string): void {
 }
 
 /**
+ * Keeps a copy of a test home's whole directory and environment as they are
+ * now, and returns what puts them back, at the same paths, once the home's
+ * processes have ended. A file whose tests all start from one long
+ * preparation makes it once and puts it back before each of them (a subtest
+ * of the test that owns the home), so each starts from it untouched by the
+ * one before. The home may have no session running.
+ */
+export function savedHome(t: Cleanup, e: Env): () => void {
+  const copy = tempDir(t, 'cb-test-saved-');
+  const env = { ...e.env };
+  const copyAll = (from: string, to: string) => cpSync(from, to, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+  endProcessesOf(e.home);
+  copyAll(e.dir, copy);
+  return () => timed('restore', () => {
+    endProcessesOf(e.home);
+    for (const n of readdirSync(e.dir)) rmSync(join(e.dir, n), { recursive: true, force: true });
+    copyAll(copy, e.dir);
+    for (const k of Object.keys(e.env)) delete e.env[k];
+    Object.assign(e.env, env);
+  });
+}
+
+/**
  * A process that holds the tick lock for what, as a command of this
  * Callboard does (the kernel lock, its pid, and a sidecar), as if it took
  * it at since; killed at cleanup if it still runs. Killing it lets go.
@@ -1215,6 +1239,20 @@ export async function fakeAgy(t: Cleanup, e: Env, profile: string): Promise<void
 }
 
 /**
+ * test/fake-gh.ts, and the one file of ours it imports, as JavaScript.
+ * A pass that polls starts gh several times, and Node takes longer to load
+ * its type stripper than to run the fake: the types are stripped here, once
+ * in each test file's process.
+ */
+function fakeGhPrograms(): Record<string, string> {
+  const js = (...path: string[]) => stripTypeScriptTypes(readFileSync(join(ROOT, ...path), 'utf8'));
+  const gh = js('test', 'fake-gh.ts').replace("'../src/spawn.ts'", "'./spawn.mjs'");
+  if (/from '\.[^']*\.ts'/.test(gh)) throw new Error('test/fake-gh.ts imports a file that fakeGhPrograms does not copy');
+  return { 'fake-gh.mjs': gh, 'spawn.mjs': js('src', 'spawn.ts') };
+}
+let ghPrograms: Record<string, string> | null = null;
+
+/**
  * A fake gh first on Callboard's PATH, and an origin on github.com for the
  * test's repository, so Callboard treats it as a GitHub repository. A push
  * to origin goes to a bare repository in the test's directory
@@ -1225,7 +1263,8 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
   const bin = join(e.dir, 'gh-bin');
   mkdirSync(dir, { recursive: true });
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, 'gh'), `#!/bin/sh\nexec node ${JSON.stringify(join(ROOT, 'test', 'fake-gh.ts'))} "$@"\n`, { mode: 0o755 });
+  for (const [name, text] of Object.entries((ghPrograms ??= fakeGhPrograms()))) writeFileSync(join(bin, name), text);
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\nexec node ${JSON.stringify(join(bin, 'fake-gh.mjs'))} "$@"\n`, { mode: 0o755 });
   writeFileSync(join(dir, 'calls.log'), '');
   e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
   e.env['FAKE_GH_DIR'] = dir;

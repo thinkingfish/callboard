@@ -3,7 +3,7 @@
 // it ready, with no session: tasks converge seeded (seededConverged), with
 // fake gh and a bare origin. Also a draft anyone else opened: nobody is told
 // to merge one.
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { neverDelegated } from '../src/delegate.ts';
 import { mergeWait } from '../src/view.ts';
 import { questionPr } from '../src/publish.ts';
 import type { QuestionRow } from '../src/store.ts';
-import { basicInitiative, fakeGh, rows, seededConverged, seededPair, setup, waitFor, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { basicInitiative, fakeGh, rows, savedHome, seededConverged, seededPair, setup, waitFor, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 /** What a converged task's merge waits on, as a delegate's attention has it. */
 function waitOf(e: Env, task: string, commit: string): string | undefined {
@@ -109,6 +109,15 @@ function onOrigin(e: Env, gh: FakeGh, branch = 'feat/demo'): string | null {
 const creates = (gh: FakeGh) => gh.calls().filter((c) => c.startsWith('pr create'));
 const draftOpen = (e: Env) => rows(e, 'SELECT 1 FROM prs WHERE number = 7').length === 1;
 
+/** The home of demo.1 with its draft open: before its PR-body question ('open'), or with that before the developer ('asked'), where q is its id. */
+type Drafted = ReturnType<typeof drafting> & { e: Env; q: number; head: string };
+const onDrafts: { from: 'open' | 'asked'; name: string; fn: (d: Drafted, t: TestContext) => void | Promise<void> }[] = [];
+
+/** A test that starts from a draft open. All of them run in one home, at the end of the file, each from the same saved state of it. */
+function onDraft(from: 'open' | 'asked', name: string, fn: (d: Drafted, t: TestContext) => void | Promise<void>): void {
+  onDrafts.push({ from, name, fn });
+}
+
 test('a converged review is pushed and opened as a draft whose text gives nothing of the task away; a later converged commit goes to it, an unconverged one does not', async (t) => {
   const e = setup(t);
   const { task, gh, s } = drafting(e);
@@ -185,11 +194,7 @@ test('removing a repository\'s off publishes nothing that converged under it; th
   await e.tickUntil('the draft', () => draftOpen(e));
 });
 
-test('the setting turned off again stops the pushes to a draft not approved yet, and leaves the draft', async (t) => {
-  const e = setup(t);
-  const { gh, s } = drafting(e);
-  s.converge();
-  await e.tickUntil('the draft', () => draftOpen(e));
+onDraft('open', 'the setting turned off again stops the pushes to a draft not approved yet, and leaves the draft', async ({ e, gh, s }) => {
   const first = onOrigin(e, gh);
   e.cb('pref', 'set', '--workspace', 'acme', DRAFTS, 'off');
   s.commit('draft.md', 'v2\n');
@@ -295,11 +300,7 @@ test('with the draft open the author is still asked for the PR body, and hears o
   assert.equal(creates(gh).length, 1);
 });
 
-test('the author recording another PR and then the draft again leaves the draft unapproved, held, and its body still asked for', async (t) => {
-  const e = setup(t);
-  const { task, gh, s } = drafting(e);
-  s.converge();
-  await e.tickUntil('the draft', () => draftOpen(e));
+onDraft('open', 'the author recording another PR and then the draft again leaves the draft unapproved, held, and its body still asked for', async ({ e, task, gh, s }) => {
   gh.pr(8, { head: e.git('rev-parse', 'feat/demo'), headRef: 'feat/demo' });
   for (const n of [8, 7]) e.cb('pr', '--task', task, '--url', `https://github.com/acme/demo/pull/${n}`, '--as', 'fake-author');
   e.cb('tick');
@@ -309,11 +310,7 @@ test('the author recording another PR and then the draft again leaves the draft 
   assert.equal(waitOf(e, task, e.git('rev-parse', 'feat/demo')), undefined);
 });
 
-test('close leaves the draft open and says how to close it; a PR that may be someone else\'s is not named', async (t) => {
-  const e = setup(t);
-  const { task, gh, s } = drafting(e);
-  s.converge();
-  await e.tickUntil('the draft', () => draftOpen(e));
+onDraft('open', 'close leaves the draft open and says how to close it; a PR that may be someone else\'s is not named', async ({ e, task, gh, s }, t) => {
   assert.match(e.cb('close', task), /PR #7 stays open on GitHub as a draft with placeholder text; to close it: gh pr close https:\/\/github\.com\/acme\/demo\/pull\/7/);
   assert.ok(!gh.calls().some((c) => c.startsWith('pr close')));
   assert.equal(gh.view(7)['state'], 'OPEN');
@@ -341,11 +338,7 @@ test('close leaves the draft open and says how to close it; a PR that may be som
   assert.doesNotMatch(e2.cb('close', two.task), /gh pr close/, 'nor is it said to be a draft Callboard left');
 });
 
-test('a draft merged before you approved its text says so, and its open question goes', async (t) => {
-  const e = setup(t);
-  const { gh, s } = drafting(e);
-  s.converge();
-  await e.tickUntil('the draft', () => draftOpen(e));
+onDraft('open', 'a draft merged before you approved its text says so, and its open question goes', async ({ e, gh, s }) => {
   const q = await asked(e, s);
   gh.pr(7, { head: e.git('rev-parse', 'feat/demo'), headRef: 'feat/demo', state: 'MERGED', mergeCommit: e.git('rev-parse', 'feat/demo') });
   await e.tickUntil('the merge', () => /\[merged\]/.test(e.cb('attention')));
@@ -357,17 +350,7 @@ const readies = (gh: FakeGh) => gh.calls().filter((c) => c.startsWith('pr ready'
 const edits = (gh: FakeGh) => gh.calls().filter((c) => c.startsWith('pr edit'));
 const ticks = (e: Env, n = 3) => { for (let i = 0; i < n; i++) e.cb('tick'); };
 
-/** A draft open and polled, with its PR-body question before the developer. */
-async function waitingDraft(e: Env): Promise<ReturnType<typeof drafting> & { q: number; head: string }> {
-  const d = drafting(e);
-  d.s.converge();
-  await e.tickUntil('the draft', () => draftOpen(e));
-  return { ...d, q: await asked(e, d.s), head: e.git('rev-parse', 'feat/demo') };
-}
-
-test('approving sets the text on the draft, then marks it ready; a PR someone turns back into a draft stays one', async (t) => {
-  const e = setup(t);
-  const { task, gh, q, head } = await waitingDraft(e);
+onDraft('asked', 'approving sets the text on the draft, then marks it ready; a PR someone turns back into a draft stays one', async ({ e, task, gh, q, head }) => {
   e.cb('answer', `Q${q}`, '--approve');
   await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
   const order = gh.calls().filter((c) => /^pr (edit|ready)/.test(c)).map((c) => c.split(' ')[1]);
@@ -383,9 +366,7 @@ test('approving sets the text on the draft, then marks it ready; a PR someone tu
   assert.equal(waitOf(e, task, head), 'PR #7, a draft, to be marked ready (callboard pr ready demo.1), then your merge of it');
 });
 
-test('a PR marked ready on GitHub in the pass that sets the approved text settles the request: turned back into a draft, it stays one', async (t) => {
-  const e = setup(t);
-  const { gh, q } = await waitingDraft(e);
+onDraft('asked', 'a PR marked ready on GitHub in the pass that sets the approved text settles the request: turned back into a draft, it stays one', async ({ e, gh, q }) => {
   e.cb('answer', `Q${q}`, '--approve');
   gh.set(7, { isDraft: false });
   e.cb('tick');
@@ -398,9 +379,7 @@ test('a PR marked ready on GitHub in the pass that sets the approved text settle
 });
 
 for (const x of [{ body: 'Their changes.\n' }, { title: 'Their title' }] as const) {
-  test(`a placeholder ${'title' in x ? 'title' : 'body'} someone changed before the first approval is not overwritten: both texts are shown, and pr restore puts yours there`, async (t) => {
-    const e = setup(t);
-    const { task, gh, q, head } = await waitingDraft(e);
+  onDraft('asked', `a placeholder ${'title' in x ? 'title' : 'body'} someone changed before the first approval is not overwritten: both texts are shown, and pr restore puts yours there`, async ({ e, task, gh, q, head }) => {
     gh.set(7, x);
     e.cb('answer', `Q${q}`, '--approve');
     await e.tickUntil('the item', () => /\[pr-body-edited\]/.test(e.cb('attention')) || edits(gh).length > 0);
@@ -431,9 +410,7 @@ function second(e: Env): Seeded {
   return seededPair(e, 'demo.2');
 }
 
-test('another task cannot record the draft Callboard opened for this one, until its approved text is on it; then recording it hands the PR over, and changes nothing on it', async (t) => {
-  const e = setup(t);
-  const { gh, q } = await waitingDraft(e);
+onDraft('asked', 'another task cannot record the draft Callboard opened for this one, until its approved text is on it; then recording it hands the PR over, and changes nothing on it', async ({ e, gh, q }) => {
   second(e);
   e.cb('pr', '--task', 'demo.2', '--url', URL7);
   e.cb('tick');
@@ -449,9 +426,7 @@ test('another task cannot record the draft Callboard opened for this one, until 
 });
 
 for (const by of ['callboard', 'manual'] as const) {
-  test(`a record another task has of the draft goes: that task publishes its own work, and neither its approval nor the draft's merge crosses over (${by} record)`, async (t) => {
-    const e = setup(t);
-    const { task, gh, q } = await waitingDraft(e);
+  onDraft('asked', `a record another task has of the draft goes: that task publishes its own work, and neither its approval nor the draft's merge crosses over (${by} record)`, async ({ e, task, gh, q }) => {
     gh.set(7, { body: 'Their changes.\n' });
     e.cb('answer', `Q${q}`, '--approve');
     await e.tickUntil('the item', () => /\[pr-body-edited\]/.test(e.cb('attention')));
@@ -489,9 +464,7 @@ for (const by of ['callboard', 'manual'] as const) {
   });
 }
 
-test("a merge of the draft does not finish a task that had it on record, whatever that task's own PR", async (t) => {
-  const e = setup(t);
-  const { gh } = await waitingDraft(e);
+onDraft('asked', "a merge of the draft does not finish a task that had it on record, whatever that task's own PR", async ({ e, gh }) => {
   const two = second(e);
   e.cb('pref', 'set', '--workspace', 'acme', DRAFTS, 'off');
   two.commit('second.md', 'v1\n');
@@ -525,9 +498,7 @@ test('another task that recorded the PR while the answer to its create was lost 
   assert.match(e.cb('attention'), TAKEN);
 });
 
-test('a newer approval goes over the text of the one before it, whose edit arrived though its answer was lost', async (t) => {
-  const e = setup(t);
-  const { gh, s, q } = await waitingDraft(e);
+onDraft('asked', 'a newer approval goes over the text of the one before it, whose edit arrived though its answer was lost', async ({ e, gh, s, q }) => {
   e.cb('config', 'set', 'pr-poll', '3600');
   ticks(e);
   gh.lose('edit-before');
@@ -540,9 +511,7 @@ test('a newer approval goes over the text of the one before it, whose edit arriv
   assert.equal(gh.view(7).body, 'A newer body.\n');
 });
 
-test('the approved text set by hand after a failed edit, as [publish] offers, counts: the item goes and the PR is marked ready with no retry', async (t) => {
-  const e = setup(t);
-  const { gh, q } = await waitingDraft(e);
+onDraft('asked', 'the approved text set by hand after a failed edit, as [publish] offers, counts: the item goes and the PR is marked ready with no retry', async ({ e, gh, q }) => {
   gh.lose('edit-before');
   e.cb('answer', `Q${q}`, '--approve');
   await e.tickUntil('the failure', () => /\[publish\]/.test(e.cb('attention')));
@@ -554,9 +523,7 @@ test('the approved text set by hand after a failed edit, as [publish] offers, co
   assert.doesNotMatch(e.cb('status'), /not approved yet/);
 });
 
-test('--draft sets the text and keeps the draft; a newer body leaves it one; pr ready, or a newer approval with --ready, marks it ready; --draft on a ready PR is refused', async (t) => {
-  const e = setup(t);
-  const { task, gh, s, q } = await waitingDraft(e);
+onDraft('asked', '--draft sets the text and keeps the draft; a newer body leaves it one; pr ready, or a newer approval with --ready, marks it ready; --draft on a ready PR is refused', async ({ e, task, gh, s, q }) => {
   assert.match(e.cbRaw({}, 'pr', 'ready', task).out, new RegExp(`you have not approved a title and body for demo\\.1's PR #7 yet; approve them first: callboard answer Q${q} --approve`));
   assert.match(e.cbRaw({}, 'answer', `Q${q}`, '--approve', '--ready', '--draft').out, /--ready and --draft/);
   assert.match(e.cbRaw({}, 'answer', `Q${q}`, '--comment', 'Shorter', '--draft').out, /--draft goes with --approve/);
@@ -613,9 +580,7 @@ for (const flags of [[], ['--draft']]) {
   });
 }
 
-test("the choice waits with the advisor's check of an edited body and goes with the approval it sends", async (t) => {
-  const e = setup(t);
-  const { gh, q } = await waitingDraft(e);
+onDraft('asked', "the choice waits with the advisor's check of an edited body and goes with the approval it sends", async ({ e, gh, q }) => {
   const body = join(e.dir, 'mine.md');
   writeFileSync(body, 'In my words.\n');
   e.cb('pref', 'set', 'advisor', 'on');
@@ -634,9 +599,7 @@ test("the choice waits with the advisor's check of an edited body and goes with 
 });
 
 for (const how of ['ready', 'ready-before', 'refused'] as const) {
-  test(`a ready ${how === 'ready' ? 'whose answer was lost is read back, not repeated' : `${how === 'refused' ? 'GitHub refused' : 'that never arrived'} waits for a retry`}`, async (t) => {
-    const e = setup(t);
-    const { task, gh, q } = await waitingDraft(e);
+  onDraft('asked', `a ready ${how === 'ready' ? 'whose answer was lost is read back, not repeated' : `${how === 'refused' ? 'GitHub refused' : 'that never arrived'} waits for a retry`}`, async ({ e, task, gh, q }) => {
     if (how === 'refused') gh.failReady('GraphQL: no permission');
     else gh.lose(how);
     e.cb('answer', `Q${q}`, '--approve');
@@ -661,9 +624,7 @@ for (const how of ['ready', 'ready-before', 'refused'] as const) {
   });
 }
 
-test('a request to mark it ready that is not done yet is kept by a newer approval', async (t) => {
-  const e = setup(t);
-  const { gh, s, q } = await waitingDraft(e);
+onDraft('asked', 'a request to mark it ready that is not done yet is kept by a newer approval', async ({ e, gh, s, q }) => {
   gh.failReady('GraphQL: no permission');
   e.cb('answer', `Q${q}`, '--approve');
   await e.tickUntil('the failure', () => /could not mark PR #7 ready/.test(e.cb('attention')));
@@ -679,9 +640,7 @@ for (const x of [
   { edit: { body: 'Their body.\n' }, settle: 'keep', title: 'Change feat/demo', body: 'Their body.\n' },
   { edit: { title: 'Their title' }, settle: 'restore', title: 'Change feat/demo', body: null },
 ] as const) {
-  test(`a ${'title' in x.edit ? 'title' : 'body'} edited after the last poll holds ready until pr ${x.settle}`, async (t) => {
-    const e = setup(t);
-    const { task, gh, q } = await waitingDraft(e);
+  onDraft('asked', `a ${'title' in x.edit ? 'title' : 'body'} edited after the last poll holds ready until pr ${x.settle}`, async ({ e, task, gh, q }) => {
     ticks(e);
     e.cb('config', 'set', 'pr-poll', '3600');
     ticks(e);
@@ -707,9 +666,7 @@ for (const x of [
 }
 
 for (const how of ['keep', 'restore', 'poll'] as const) {
-  test(`a first edit lost before GitHub took it, with the text changed by someone else meanwhile, keeps the hold and shows both until ${how === 'poll' ? 'a poll reads yours' : `pr ${how}`}`, async (t) => {
-    const e = setup(t);
-    const { task, gh, q, head } = await waitingDraft(e);
+  onDraft('asked', `a first edit lost before GitHub took it, with the text changed by someone else meanwhile, keeps the hold and shows both until ${how === 'poll' ? 'a poll reads yours' : `pr ${how}`}`, async ({ e, task, gh, q, head }) => {
     gh.lose('edit-before');
     e.cb('answer', `Q${q}`, '--approve');
     // No pass waits for GitHub, so the edit is lost, and the text changed, before a pass reads the PR back.
@@ -737,9 +694,7 @@ for (const how of ['keep', 'restore', 'poll'] as const) {
   });
 }
 
-test('an approval given while the draft is closed on GitHub says that nothing is published until it is reopened', async (t) => {
-  const e = setup(t);
-  const { gh, q } = await waitingDraft(e);
+onDraft('asked', 'an approval given while the draft is closed on GitHub says that nothing is published until it is reopened', async ({ e, gh, q }) => {
   gh.set(7, { state: 'CLOSED' });
   await e.tickUntil('the close', () => /\[pr-closed\]/.test(e.cb('attention')));
   assert.match(e.cb('answer', `Q${q}`, '--approve'), /PR #7 is closed on GitHub, so Callboard publishes nothing until it is reopened: gh pr reopen https:\/\/github\.com\/acme\/demo\/pull\/7/);
@@ -762,9 +717,7 @@ function dialogPr(e: Env, q: number): ReturnType<typeof questionPr> {
   }
 }
 
-test('the dialog names the draft, its checks, and the default; a draft the developer kept defaults to staying one, and a ready PR offers no choice', async (t) => {
-  const e = setup(t);
-  const { gh, s, q, head, task } = await waitingDraft(e);
+onDraft('asked', 'the dialog names the draft, its checks, and the default; a draft the developer kept defaults to staying one, and a ready PR offers no choice', async ({ e, gh, s, q, head, task }) => {
   gh.pr(7, { head, checks: 'passing', headRef: 'feat/demo' });
   gh.set(7, { isDraft: true });
   ticks(e);
@@ -787,9 +740,7 @@ test('with no PR the dialog offers to open it ready or as a draft', async (t) =>
   assert.deepEqual(dialogPr(e, await asked(e, s)), { line: 'No PR is open yet.', choice: { ready: true, opens: true } });
 });
 
-test("a draft kept with an edited body stays the choice when you approve past the advisor's findings", async (t) => {
-  const e = setup(t);
-  const { gh, q } = await waitingDraft(e);
+onDraft('asked', "a draft kept with an edited body stays the choice when you approve past the advisor's findings", async ({ e, gh, q }) => {
   const body = join(e.dir, 'mine.md');
   writeFileSync(body, 'In my words.\n');
   e.cb('pref', 'set', 'advisor', 'on');
@@ -800,4 +751,22 @@ test("a draft kept with an edited body stays the choice when you approve past th
   await e.tickUntil('the text', () => gh.view(7).body === 'In my words.\n');
   ticks(e);
   assert.deepEqual(readies(gh), []);
+});
+
+test('with a draft open', async (t) => {
+  // Opened, polled, and asked about once: a dozen passes, which each test would otherwise repeat.
+  const e = setup(t);
+  const d = drafting(e);
+  d.s.converge();
+  await e.tickUntil('the draft', () => draftOpen(e));
+  const head = e.git('rev-parse', 'feat/demo');
+  const open = savedHome(t, e);
+  const q = await asked(e, d.s);
+  const states = { open, asked: savedHome(t, e) };
+  for (const x of onDrafts) {
+    await t.test(x.name, async (st) => {
+      states[x.from]();
+      await x.fn({ ...d, e, q, head }, st);
+    });
+  }
 });

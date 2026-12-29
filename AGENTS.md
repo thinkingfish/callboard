@@ -53,7 +53,11 @@ text. Change it here, not in a harness-specific copy.
   Killing the runner outright (SIGKILL) frees its queue place but skips
   cleanup. Tests can keep running and the directory can remain for a
   later run to sweep. Step 5 also explains how to identify surviving
-  tests with `pgrep -af 'node.*test'` before signaling them.
+  tests with `pgrep -af 'node.*test'` before signaling them. While it stops
+  tests, the runner keeps the process that reads their output paused
+  (state `T` in `ps`), so they can finish reporting and cleaning up; a
+  runner killed outright just then leaves it so, and `kill -CONT <pid>`
+  lets it end.
   The runner executes unit and CLI files
   together, eight at once (`CALLBOARD_TEST_UNIT_CONCURRENCY`), the
   longest first by the times they took when they last passed (a file
@@ -78,7 +82,9 @@ text. Change it here, not in a harness-specific copy.
   if a test leaves a directory, tmux session, tmux server, or claimed tag behind. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
   or `setup(t)` from `test/helpers.ts`, which remove it when the test
-  ends. `setup(t)` turns the daily digest off, so no run that crosses
+  ends. A file whose tests all start from one long preparation makes it
+  once and puts it back before each (`savedHome`, as in
+  `test/cli-draft-pr.test.ts`). `setup(t)` turns the daily digest off, so no run that crosses
   its default time gets one; a test about the digest sets `digest.at` on
   its workspace. Each home takes no real home's tag, and its sessions run on a
   tmux server of its own (`e.server`, `e.tmux(...)`), never the developer's.
