@@ -667,6 +667,11 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     dropWait(db, p.id);
     return { participant: p.id, launch: null, outcome: closed };
   }
+  const last = q.latestLaunch(db, p.id);
+  const lost = last?.status === 'confirmed' && p.status === 'offline';
+  if (last && !lost && LIVE.includes(last.status)) {
+    return { participant: p.id, launch: last.id, outcome: `refused: launch L${last.id} is ${last.status}; resolve it first` };
+  }
   // Before anything changes, and with --force too: while tmux cannot be asked, the role's last session may still run in
   // the worktree, and a launch would start a new tmux server beside its own. A later pass starts it.
   try {
@@ -678,17 +683,14 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${w.reason}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, launch: null, outcome: `waiting: ${w.reason}. Callboard starts it by itself once tmux answers, unless its session still runs` };
   }
-  const last = q.latestLaunch(db, p.id);
   // The first launch since callboard resume carries its predecessor's note and unfinished prompts; read before that session is superseded.
   const resume = resumeFor({ db, adapter, out: () => {} }, p);
   // Any other relaunch: what the previous session took in and never finished is sent again to the new one.
   const owed = resume ? [] : owedOnRelaunch(db, p);
-  if (last && last.status === 'confirmed' && p.status === 'offline') {
+  if (last && lost) {
     // The confirmed session has exited; a new launch replaces it, and the empty tmux session it left goes.
     clearDeadPane({ db, adapter, out: () => {} }, last);
     run(db, "UPDATE launches SET status = 'superseded', resolved_at = ? WHERE id = ?", now(), last.id);
-  } else if (last && LIVE.includes(last.status)) {
-    return { participant: p.id, launch: last.id, outcome: `refused: launch L${last.id} is ${last.status}; resolve it first` };
   }
   const chk = checkProfile(db, p);
   if (!chk.ok) {

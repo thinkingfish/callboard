@@ -407,7 +407,8 @@ function anotherServer(path: string | undefined, pid: string | undefined): boole
   for (const other of readdirSync('/proc')) {
     if (!/^\d+$/.test(other)) continue;
     const ns = other === pid ? null : mountNamespace(other);
-    if (other === pid || (ns !== null && ns !== here)) for (const s of socketsOf(other)) listening.delete(s);
+    // A namespace that cannot be read explains nothing away.
+    if (other === pid || (ns !== null && here !== null && ns !== here)) for (const s of socketsOf(other)) listening.delete(s);
   }
   return listening.size > 0;
 }

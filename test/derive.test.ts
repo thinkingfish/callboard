@@ -50,8 +50,8 @@ function world(tc: Cleanup): World {
     run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES (?, 'demo.1', ?, 'claude', ?, ?, 'external')",
       `demo.1.${role}`, role, src, `me-${role}`);
   }
-  // Nothing these tests reach starts a session: a call on the adapter would fail the test.
-  const c = { db, adapter: {} as TmuxAdapter, out: () => {} };
+  // Nothing these tests reach starts a session: a launch asks which run, and any other call on the adapter would fail the test.
+  const c = { db, adapter: { sessions: () => new Map() } as unknown as TmuxAdapter, out: () => {} };
   const propose = (d: Record<string, unknown>, by: string | null = 'demo.1.author') =>
     proposeDerivation(c, q.task(db, 'demo.1')!, by ? q.participant(db, by)! : null, { note: 'Continue there.', repo: target, branch: 'feat/x', ...d });
   return { c, db, home, target, propose };

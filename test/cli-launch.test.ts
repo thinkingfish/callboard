@@ -21,7 +21,7 @@ test('a launch tmux fails partway is recorded failed with its cause, its half-ma
     'case "$*" in',
     '  *new-session*) exit 0 ;;',
     '  *respawn-pane*) echo "create window failed: fork failed: Resource temporarily unavailable" >&2; exit 1 ;;',
-    '  *) echo "no server running" >&2; exit 1 ;;',
+    '  *) echo "error connecting to /tmp/cb-no-such/stub (No such file or directory)" >&2; exit 1 ;;',
     'esac',
     '',
   ].join('\n'), { mode: 0o755 });
@@ -55,7 +55,7 @@ function failingTmux(e: ReturnType<typeof setup>): void {
     'case "$*" in',
     '  *new-session*) exit 0 ;;',
     '  *respawn-pane*) echo "create window failed" >&2; exit 1 ;;',
-    '  *) echo "no server running" >&2; exit 1 ;;',
+    '  *) echo "error connecting to /tmp/cb-no-such/stub (No such file or directory)" >&2; exit 1 ;;',
     'esac',
     '',
   ].join('\n'), { mode: 0o755 });
