@@ -96,11 +96,12 @@ text. Change it here, not in a harness-specific copy.
   the next local midnight, to find tests that fail when a run crosses it: a
   sweep of the whole suite with it passes. That clock can be a day ahead of
   the real one, so a test that gives Callboard a time, or a file's
-  modification time, takes it from `clockNow(e)`. No test reaches the
-  network (`test/offline.ts`): git speaks only to repositories on this
-  machine, and programs that read the proxy variables are refused at once.
-  A test that needs another git protocol sets `GIT_ALLOW_PROTOCOL` in the
-  environment it uses. The Callboard
+  modification time, takes it from `clockNow(e)`. Tests default to local Git
+  repositories and a refusing proxy for tools that honor proxy variables,
+  with localhost exempt (`test/offline.ts`). A test that needs another Git
+  protocol sets `GIT_ALLOW_PROTOCOL` in the environment of that command.
+  For HTTP or HTTPS, also add the required host to `no_proxy` and
+  `NO_PROXY` there or the proxy still refuses the connection. The Callboard
   commands a test runs with `e.cb` and its kin run in the test's own
   process, against that test's environment (`test/inprocess.ts`); only
   `watch`, `console`, `notify-run`, `check`, `lanes run`, and a simulated
