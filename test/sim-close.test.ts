@@ -16,7 +16,7 @@ import type { Ev } from './sim/scheduler.ts';
 const ownTurn = (who: Role): Ev[] => [{ k: 'own-turn', who }, { k: 'actor', who }];
 const worktree = (d: Drive, who: Role) => d.w.actorOf(who)!.cwd;
 const idle = (d: Drive) => (['author', 'reviewer'] as const).every((who) => d.status(who).state === 'idle' && !d.w.actorOf(who)!.busy);
-const waitsOnAuthor = /Callboard closes demo\.1 once nothing waits on its close: it waits on demo\.1\.author \(claude-author\) to be ready for \/exit: [^.;]+\. → nothing/;
+const waitsOnAuthor = /Callboard closes demo\.1 once nothing waits on its close: it waits on demo\.1\.author \(claude-author\) to be ready for \/exit: [^.;]+\. → nothing: Callboard closes it once that ends \(callboard close demo\.1 says what closing it now would take\)/;
 
 /** The review converged, and both sessions are idle at their prompts. */
 function converged(t: TestContext, closing: Partial<ClosingConfig> = {}): Drive {
@@ -50,6 +50,7 @@ function closedMidPark(t: TestContext): Drive {
   d.dev({ act: 'by-hand' });
   d.dev({ act: 'close' }, { 'close-checked': [{ k: 'dev', a: { act: 'park', now: false } }, { k: 'actor', who: 'author' }, { k: 'actor', who: 'reviewer' }] });
   assert.ok(d.task().closed_at, 'the close went on');
+  assert.match(d.w.printed, /demo\.1\.author \([^)]*\): not ended: claude-author is working/);
   assert.deepEqual(d.sessions(), ['author', 'reviewer'], 'both were in a turn, and were left running');
   d.tick();
   assert.deepEqual(d.sessions(), ['author', 'reviewer'], 'still working: not ended');
@@ -71,10 +72,11 @@ test('a merged task waits for the acknowledgment, then for its author to finish 
   d.tick();
   assert.equal(d.task().closed_at, null, 'not closed while its author works');
   assert.match(d.text(), waitsOnAuthor);
+  assert.doesNotMatch(d.text(), /acknowledgment|docs/, 'only what still waits');
   d.finishTurn('author');
   d.until('the task closed', () => !!d.task().closed_at);
   assert.deepEqual(d.sessions(), []);
-  assert.equal(d.events('exit-typed'), 2);
+  assert.match(d.history(), /session-ended[^\n]*L1 author[^\n]*\/exit typed/);
   d.end();
 });
 
@@ -93,6 +95,7 @@ test('a merged task whose author turns busy after the close checked it stays ope
   d.finishTurn('author');
   d.until('the task closed', () => !!d.task().closed_at);
   assert.deepEqual(d.sessions(), []);
+  assert.match(d.history(), /session-ended[^\n]*L1 author[^\n]*\/exit typed/);
   assert.doesNotMatch(d.text(), /close-left/);
   d.end();
 });
@@ -106,7 +109,7 @@ test('a task closed while its sessions write a park\'s notes: once the notes are
   assert.deepEqual(d.sessions(), [], 'the pass ends the sessions the close left');
   assert.equal(d.status('author').status, 'ended');
   assert.deepEqual(trees.filter((x) => existsSync(x)), [], 'their clean worktrees are removed, as by any close');
-  assert.equal(d.events('exit-typed'), 2);
+  assert.match(d.history(), /session-ended[^\n]*L1 author[^\n]*\/exit typed/);
   assert.deepEqual(notes(d).sort(), ['NOTE-author', 'NOTE-reviewer'], 'the notes they were asked for are kept, not refused');
   assert.equal(one(d.w.db, 'SELECT 1 FROM rejected_signals'), undefined);
   assert.deepEqual(d.items(), []);
@@ -165,6 +168,8 @@ test('a session a close left running that exits later is cleaned up by the next 
   d.dev({ act: 'close' });
   assert.deepEqual(d.sessions(), ['author']);
   assert.ok(existsSync(tree), 'its worktree stays while it runs');
+  assert.match(d.w.printed, /\/exit typed; no exit within 15s; left running/);
+  assert.match(d.w.printed, /worktree [^\n]*: kept; demo\.1\.author's session was not ended/);
   d.dev({ act: 'exit', who: 'author' });
   d.finishTurn('author');
   assert.match(d.text(), /demo\.1 is closed; claude-author has since exited\. Callboard finishes the close on its next pass: it removes the tmux session, and the worktree when that loses nothing\. → nothing; or finish the close now: callboard close demo\.1/);
@@ -172,6 +177,8 @@ test('a session a close left running that exits later is cleaned up by the next 
   assert.equal(d.status('author').status, 'ended');
   assert.deepEqual(d.sessions(), [], 'the dead tmux session is killed');
   assert.ok(!existsSync(tree), 'the clean worktree, its commit in main, is removed');
+  assert.match(d.history(), /session-ended[^\n]*the harness had already exited; tmux session killed/);
+  assert.match(d.history(), /worktree-removed/);
   assert.doesNotMatch(d.text(), /close-left/);
   d.tick();
   assert.equal(d.events('session-ended'), 2, 'each session ended once');
@@ -261,4 +268,22 @@ test('a reopened task whose PR merged stays open', { todo: 'I366: the next pass 
   assert.equal(d.task().closed_at, null);
   d.tick();
   assert.equal(d.task().closed_at, null);
+});
+
+test('a session typed into after a close typed /exit into it is held once the task is reopened', { todo: 'I401: the reopen forgets the typing' }, (t) => {
+  const d = converged(t);
+  d.w.actorOf('author')!.ignoreExit = true;
+  d.dev({ act: 'close' });
+  d.dev({ act: 'type', who: 'author' });
+  d.finishTurn('author');
+  d.tick();
+  d.dev({ act: 'reopen' });
+  d.dev({ act: 'close' });
+});
+
+test('a branch merged by hand into a main origin does not have brings no private name to a public origin', { todo: 'I399: the scan leaves out what the local main holds' }, (t) => {
+  const d = new Drive(t, { prFlow: true, privateName: 'Zanzibar', findingsRounds: 1 });
+  d.until('the review to begin', () => d.w.actorOf('reviewer')!.busy && !d.w.actorOf('author')!.busy);
+  d.dev({ act: 'by-hand' });
+  d.until('the PR to open', () => !!one(d.w.db, 'SELECT 1 FROM prs'));
 });

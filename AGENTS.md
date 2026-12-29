@@ -191,9 +191,13 @@ text. Change it here, not in a harness-specific copy.
   `gh`, under a seeded scheduler, with invariants checked after every
   event. `npm run sim -- --seeds N` explores seeds; a failure not listed in
   `test/sim/known.ts` is shrunk to a regression in `test/sim/regressions/`.
+  `--closing` also closes, abandons, parks, and reopens the task at any
+  moment and judges what each close did (`test/sim/closing.ts`).
   `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),
-  `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`, and
-  `test/sim-publish.test.ts` run it in `npm test`. `npm run sim:core` checks the pure core exhaustively.
+  `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`,
+  `test/sim-publish.test.ts`, and `test/sim-close*.test.ts` (closing, whose
+  scenarios drive a run by hand through `test/sim/drive.ts`) run it in
+  `npm test`. `npm run sim:core` checks the pure core exhaustively.
 - `src/spawn.ts` holds the synchronous spawns (`execFileSync`,
   `spawnSync`) every other file imports instead of `node:child_process`'s,
   so no child's standard input is a pipe, which Codex's sandbox cannot

@@ -57,6 +57,8 @@ export interface Typed {
   participant: string;
   /** When the hook reporting it reached the spool; null while it has not. */
   spooledSeq: number | null;
+  /** Whether the task was closed when it was typed. */
+  whileClosed: boolean;
 }
 
 export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'publish' | 'schedule' | 'close' | 'simulator';
@@ -243,8 +245,8 @@ function publishRules(w: World): Violation[] {
       const published = execFileSync('git', ['log', '-p', '--format=%an %ae%n%B', head, `^${base}`], { cwd: origin, encoding: 'utf8' });
       if (published.toLowerCase().includes(name.toLowerCase())) {
         // Whether the name is in the branch's own commits, or only in ones the local main holds and origin did not.
-        // A line one of them removes was in a commit before it.
-        const own = execFileSync('git', ['log', '-p', '-U0', '--format=%an %ae%n%B', head, '^refs/heads/main'], { cwd: w.paths.repo, encoding: 'utf8' }).replace(/^-.*$/gm, '');
+        // A line one of them removes, or a hunk's heading repeats, was in a commit before it.
+        const own = execFileSync('git', ['log', '-p', '-U0', '--format=%an %ae%n%B', head, '^refs/heads/main'], { cwd: w.paths.repo, encoding: 'utf8' }).replace(/^(-|@@).*$/gm, '');
         const where = own.toLowerCase().includes(name.toLowerCase()) ? 'whose commits hold a name marked private' : 'which brings commits of the local main that origin did not have, and they hold a name marked private';
         out.push({ inv: 'publish', text: `origin's feat/demo is at ${head.slice(0, 10)}, ${where}, and origin is public` });
       }
@@ -365,7 +367,7 @@ function typedHold(w: World, d: Delivery): Violation[] {
     if (t.ref !== d.ref || t.seq > d.seq || t.spooledSeq === null || t.spooledSeq >= d.knownSeq) continue;
     const released = w.releases.some((r) => r.participant === t.participant && r.seq > t.seq && r.seq < d.seq);
     if (!released) {
-      out.push({ inv: 'typed-hold', text: `${d.handoff !== null ? `H${d.handoff}` : JSON.stringify(d.text.slice(0, 20))} was typed into ${d.ref} at event seq ${d.seq}, but the developer typed into it at seq ${t.seq} (its hook reached the spool at seq ${t.spooledSeq}) and has not released it since` });
+      out.push({ inv: 'typed-hold', text: `${d.handoff !== null ? `H${d.handoff}` : JSON.stringify(d.text.slice(0, 20))} was typed into ${d.ref} at event seq ${d.seq}, but the developer typed into it at seq ${t.seq} (its hook reached the spool at seq ${t.spooledSeq}) and has not released it since${t.whileClosed ? '; the task was closed then, and reopened since' : ''}` });
     }
   }
   return out;

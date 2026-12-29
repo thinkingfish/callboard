@@ -10,16 +10,11 @@
 //                                   sweep deletes a file, before the rest
 //                                   of its launch's files go.
 // CALLBOARD_CRASH_ROLE=<role>       limits the crash to one role.
-// And pause points, for reproducing a race inside one command:
-// CALLBOARD_PAUSE_AT=close-checked  with CALLBOARD_PAUSE_DIR=<dir>: a close
-//                                   that found every session ready for
-//                                   /exit writes <dir>/close-checked.waiting
-//                                   and waits, before it ends any session,
-//                                   until <dir>/close-checked.open exists.
-// In one process, a test sets a hook instead (onPausePoint), which runs at
-// each point; the simulator lets the world act there.
-import { existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// And pause points, for reproducing a race inside one command: a test in
+// the same process sets a hook (onPausePoint), which runs at each point. The
+// simulator lets the world act there.
+// close-checked                     a close found every session ready for
+//                                   /exit, and has not ended any yet.
 
 export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink';
 
@@ -40,12 +35,6 @@ export function onPausePoint(f: ((point: PausePoint) => void) | null): void {
   hook = f;
 }
 
-/** Waits at `point`, in wall time, while CALLBOARD_PAUSE_AT names it, until the test opens it. */
 export function pausePoint(point: PausePoint): void {
-  if (hook) return hook(point);
-  const dir = process.env['CALLBOARD_PAUSE_DIR'];
-  if (process.env['CALLBOARD_PAUSE_AT'] !== point || !dir) return;
-  writeFileSync(join(dir, `${point}.waiting`), '');
-  const cell = new Int32Array(new SharedArrayBuffer(4));
-  while (!existsSync(join(dir, `${point}.open`))) Atomics.wait(cell, 0, 0, 50);
+  hook?.(point);
 }

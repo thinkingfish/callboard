@@ -441,7 +441,7 @@ export class World implements RuntimeHost, ActorHost {
 
   newTyped(ref: string, launchId: number, participant: string, _text: string): number {
     const id = this.typed.length + 1;
-    this.typed.push({ id, seq: this.seq(), ref, launchId, participant, spooledSeq: null });
+    this.typed.push({ id, seq: this.seq(), ref, launchId, participant, spooledSeq: null, whileClosed: this.closing?.closed ?? false });
     return id;
   }
 
@@ -510,11 +510,15 @@ export class World implements RuntimeHost, ActorHost {
 
   // ------------------------------------------------------------ the developer's commands
 
+  /** What the developer's last command printed. */
+  printed = '';
+
   dev(argv: string[]): CliResult {
     this.knownSeq = this.seq();
     const done = this.closing?.command(argv);
     const r = runCli(argv, { cwd: this.paths.repo, adapter: this.runtime, db: this.db });
     done?.();
+    this.printed = r.out;
     this.note(`  $ callboard ${argv.join(' ')} → ${r.code}${r.code ? `:\n${r.out.trim().split('\n').map((l) => `      ${l}`).join('\n')}` : ''}`);
     return r;
   }

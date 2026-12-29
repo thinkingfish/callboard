@@ -8,7 +8,7 @@ import { attention, attentionText, type AttentionItem } from '../../src/view.ts'
 import { one } from '../../src/store.ts';
 import type { ClosingConfig } from './closing.ts';
 import type { DevAct } from './developer.ts';
-import { type HarnessKind, type Role, WELL_BEHAVED } from './harness.ts';
+import { type Role, WELL_BEHAVED } from './harness.ts';
 import { checkInvariants } from './invariants.ts';
 import { describeEv, type Entry, type Ev, finish, type RunConfig, setUp, SimFailure, World } from './scheduler.ts';
 import { enterWorld, makePaths, removePaths, SimClock } from './world.ts';
@@ -23,11 +23,11 @@ export class Drive {
   private readonly log: Entry[] = [];
   private readonly cfg: RunConfig;
 
-  constructor(t: TestContext, o: { prFlow?: boolean; author?: HarnessKind; closing?: Partial<ClosingConfig> } = {}) {
+  constructor(t: TestContext, o: { prFlow?: boolean; privateName?: string; findingsRounds?: number; closing?: Partial<ClosingConfig> } = {}) {
     const mis = { ...WELL_BEHAVED };
     this.cfg = {
-      seed: 5, author: { harness: o.author ?? 'claude', mis }, reviewer: { harness: 'claude', mis }, findingsRounds: 0, concurrency: 0,
-      prFlow: o.prFlow ?? false, privateName: null, dev: { type: 1, draft: 0 }, maxEvents: 0, fairEvents: 0, closing: { ...QUIET, ...o.closing },
+      seed: 5, author: { harness: 'claude', mis }, reviewer: { harness: 'claude', mis }, findingsRounds: o.findingsRounds ?? 0, concurrency: 0,
+      prFlow: o.prFlow ?? false, privateName: o.privateName ?? null, dev: { type: 1, draft: 0 }, maxEvents: 0, fairEvents: 0, closing: { ...QUIET, ...o.closing },
     };
     const paths = makePaths();
     const clock = new SimClock();
@@ -121,6 +121,11 @@ export class Drive {
 
   events(kind: string): number {
     return one<{ n: number }>(this.w.db, 'SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND kind = ?', this.w.taskId, kind)!.n;
+  }
+
+  /** The task's log, as the developer reads it. */
+  history(): string {
+    return this.w.dev(['log', this.w.taskId]).out;
   }
 
   /** The names of the task's sessions tmux still holds, dead panes included. */

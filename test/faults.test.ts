@@ -1,5 +1,4 @@
-// The pause points of src/faults.ts, in one process: a test sets a hook that
-// runs at the point, instead of the files a spawned command waits on.
+// The pause points of src/faults.ts: a test sets a hook that runs at the point.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { onPausePoint, pausePoint } from '../src/faults.ts';

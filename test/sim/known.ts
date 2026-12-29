@@ -13,7 +13,20 @@ export interface Known {
   what: string;
 }
 
-export const KNOWN: Known[] = [];
+export const KNOWN: Known[] = [
+  {
+    id: 'I366', inv: 'close', match: /A close has a cause: the watcher closed \S+, but its merge and its acknowledgment both came before its last reopen/,
+    what: 'the watcher closes a reopened task whose PR merged again on its next pass (random runs reopen no such task: closingChoices in developer.ts)',
+  },
+  {
+    id: 'I399', inv: 'publish', match: /which brings commits of the local main that origin did not have, and they hold a name marked private/,
+    what: 'the scan for private names leaves out commits the local base holds and origin does not, which the push publishes',
+  },
+  {
+    id: 'I401', inv: 'typed-hold', match: /has not released it since; the task was closed then, and reopened since/,
+    what: 'typing into a session a close typed /exit into holds nothing, also once the task is reopened',
+  },
+];
 
 export function knownIssue(inv: InvariantName, message: string): Known | undefined {
   return KNOWN.find((k) => k.inv === inv && k.match.test(message));

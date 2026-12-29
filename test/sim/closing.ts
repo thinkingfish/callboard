@@ -131,6 +131,10 @@ export class Closing {
     return this.acked.seq >= 0 && this.acked.round === this.latestRound();
   }
 
+  get closed(): boolean {
+    return this.closedMs !== null;
+  }
+
   get isMerged(): boolean {
     return this.merged >= 0;
   }

@@ -579,8 +579,10 @@ export class Actor {
   /** Runs the hook command the harness was configured with: callboard hook, in-process. */
   private send(h: Hook): void {
     const launch = ['--launch', String(this.launchId)];
-    if (this.kind === 'claude') this.host.cli(['hook', 'claude', ...launch], { cwd: this.cwd, caller: this.caller, stdin: JSON.stringify(h.payload) });
-    else this.host.cli(['hook', 'codex', ...launch, JSON.stringify(h.payload)], { cwd: this.cwd, caller: this.caller });
+    // A hook that lands after the session ended and its worktree went still reports: callboard hook reads nothing there.
+    const cwd = existsSync(this.cwd) ? this.cwd : join(this.cwd, '..', '..');
+    if (this.kind === 'claude') this.host.cli(['hook', 'claude', ...launch], { cwd, caller: this.caller, stdin: JSON.stringify(h.payload) });
+    else this.host.cli(['hook', 'codex', ...launch, JSON.stringify(h.payload)], { cwd, caller: this.caller });
     this.host.fact({ k: 'hook', ref: this.ref, launchId: this.launchId, event: h.event, typed: h.typed, lost: false, ...(h.thread ? { thread: h.thread } : {}) });
   }
 
