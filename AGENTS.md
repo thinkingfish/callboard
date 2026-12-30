@@ -77,9 +77,18 @@ text. Change it here, not in a harness-specific copy.
   holds the file's output once the file has ended (`test/left-output.ts`),
   and names it; the file's result stands. It says how
   long each tier took, and how many files the gate held back, if any,
-  and for how long, puts its
-  files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
-  if a test leaves a directory, tmux session, tmux server, or claimed tag behind. A
+  and for how long, and fails
+  if a test leaves a directory, tmux session, tmux server, or claimed tag behind.
+  It keeps the tests' files in memory, under `/dev/shm`, to spare the disk
+  (`test/place.ts`), as do a test file run on its own and `npm run sim`;
+  `CALLBOARD_TEST_TMP` names another directory. Where `/dev/shm` is missing,
+  is no tmpfs, runs no scripts, or has less free than a run may keep there,
+  or where less memory is available than that above
+  `resources.min-available`, the files go under the system temp directory,
+  and one line says so and why; systems other than Linux always use that. GitHub's runners
+  have a `/dev/shm`, so CI follows the same rule. A run that keeps more than
+  512 MiB in memory (`CALLBOARD_TEST_MEMORY_LIMIT`) is stopped and fails,
+  naming the largest directory and the test files it was running. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
   or `setup(t)` from `test/helpers.ts`, which remove it when the test
   ends. A file whose tests all start from one long preparation makes it
@@ -188,6 +197,8 @@ text. Change it here, not in a harness-specific copy.
   `test/file-budget.ts` how long a test file may run, and which have run
   longer; `test/left-output.ts` what a file that has ended left holding its
   output, which `test/output-preload.ts` records in each file's process;
+  `test/place.ts` where the tests' files go, and the limit on what a run
+  keeps in memory;
   `test/offline.ts` the environment that keeps tests off the network;
   `test/sockets.ts` the probe for whether sockets are refused, and the mark
   of a test that needs one;

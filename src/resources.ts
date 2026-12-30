@@ -17,12 +17,15 @@ export interface ProcPaths {
   stat: string;
   diskstats: string;
   proc: string;
+  /** The machine's shared memory, a tmpfs, where test runs keep their files (test/place.ts). */
+  shm: string;
 }
 
 /**
  * Where the figures are read from. Tests point Callboard at fake files with
  * CALLBOARD_MEMINFO, CALLBOARD_PRESSURE, CALLBOARD_MOUNTS, CALLBOARD_STAT,
- * and CALLBOARD_DISKSTATS, and at a fake process table with CALLBOARD_PROC.
+ * and CALLBOARD_DISKSTATS, at a fake process table with CALLBOARD_PROC, and
+ * at a directory in place of /dev/shm with CALLBOARD_SHM.
  */
 export function procPaths(env: NodeJS.ProcessEnv = process.env): ProcPaths {
   return {
@@ -32,6 +35,7 @@ export function procPaths(env: NodeJS.ProcessEnv = process.env): ProcPaths {
     stat: env['CALLBOARD_STAT'] || '/proc/stat',
     diskstats: env['CALLBOARD_DISKSTATS'] || '/proc/diskstats',
     proc: env['CALLBOARD_PROC'] || '/proc',
+    shm: env['CALLBOARD_SHM'] || '/dev/shm',
   };
 }
 

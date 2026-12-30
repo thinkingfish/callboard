@@ -54,7 +54,7 @@ import { askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, req
 import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
-import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
+import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, testDirsIn, testRoots, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { githubBudget, sayGone } from './github.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, progress, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
@@ -890,21 +890,14 @@ function cleanupCommand(c: Ctx, rest: string[], say: (s: string) => void): void 
     return;
   }
   if (sub === 'tests') {
-    const roots = [...new Set([tmpdir(), testTmpRoot()].map((r) => resolve(r)))];
+    const roots = testRoots();
     const sessions = c.adapter.sessions();
     let removed = 0;
     let kept = 0;
     let bytes = 0;
     let killed = 0;
     for (const root of roots) {
-      let names: string[] = [];
-      try {
-        names = readdirSync(root).filter((n) => TEST_DIR.test(n));
-      } catch {
-        continue;
-      }
-      for (const n of names) {
-        const dir = join(root, n);
+      for (const dir of testDirsIn(root)) {
         // A run still going touches its home's database every tick.
         const homes = [dir, join(dir, 'home'), ...safeDirs(dir).map((d) => join(dir, d, 'home'))];
         const touched = Math.max(...[dir, ...homes, ...homes.map((h) => join(h, 'callboard.db'))].map(mtimeMs));

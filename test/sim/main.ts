@@ -19,6 +19,7 @@ import { shrink, writeRegression } from './shrink.ts';
 import { knownIssue } from './known.ts';
 import type { InvariantName } from './invariants.ts';
 import { failedSeed, type Line, workerResult } from './workers.ts';
+import { simTempRoot } from './world.ts';
 
 const a = parseArgs({
   options: {
@@ -56,6 +57,8 @@ if (a.values.worker) {
   process.exit(0);
 }
 
+// Made here, before the workers start: they put their seeds' files in it, and it goes when this process ends.
+simTempRoot();
 const jobs = Math.max(1, Math.min(Number(a.values.jobs ?? 4), count));
 const lines: Line[] = [];
 const t0 = Date.now();
