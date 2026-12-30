@@ -507,7 +507,8 @@ CREATE TABLE launch_waits (
   requested_by   TEXT,              -- who asked for it, as launches.requested_by; the launch carries it on
   requested_agent TEXT,
   reason         TEXT NOT NULL,     -- why it waits, as of checked_at
-  checked_at     TEXT NOT NULL
+  checked_at     TEXT NOT NULL,
+  short_since    TEXT               -- since when a shortage (memory, pressure) has held it, as each pass finds; NULL while only the session limit does, or nothing
 );
 
 CREATE TABLE launches (

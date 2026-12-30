@@ -28,6 +28,7 @@ for: ["operator"]
 4. **Before merging**, heed `Not to merge yet:` even without check evidence. Wait for [approved text and ready status](publication.md#steps). A qualifying `pull_request` run from the draft can still count after ready with unchanged head and base. Don’t assume CI ran or will rerun. Apply all the live checks below. A hosted partial rerun replaces particular jobs, independently of local omissions.
 5. **If you are ready to merge**, open the task’s **Check** line. Suppose the task was created against main but the PR now targets release. Confirm the live PR head and target using the command on that line. Query the tip of **release**. To rely on CI, the latest run of the [check workflow](#set-up-hosted-checks) on this head must end in `success`. Every job must pass and name the live head merged with that target tip. After a partial rerun, Callboard finds the latest attempt for each display name and counts every job with that name in that attempt. A skipped, neutral, failed or notice-free job that still counts rules out relying on CI, even if the run is green.
 
+   - **Conflicts with open PR** names another open PR in your workspace, into the same target, whose head conflicts with this one, and the files. Nobody else is told. Either can merge first. The other may then conflict with the target, depending on where each branch left it. If it does, Callboard asks its author to fix it once GitHub reports the conflict.
    - **Running** means GitHub shows an unfinished job. **Has not ended as last polled** means the jobs seen so far passed, but a dependent job may still start or Callboard may lack the completed job list. In either case, wait for another PR poll. The normal interval is 120 seconds (`callboard config set pr-poll <seconds>`). Repeated poll failures can extend the wait.
    - **The merge need not wait for CI** means only `docs/journal/` changed since an earlier commit that CI passed on in full, merged with the current target tip, and the latest recorded check of the live head passed. Run both commands on the line. If both match, you can merge while CI still runs. **The merge waits for CI** names the condition that is missing. If it is the head’s own check, run `callboard check --task harvest.1 --quick`. A [scheduled auto-merge](schedules.md) always waits for CI on the head.
    - **Ended** with a conclusion other than `success` means you need to inspect and resolve the run or check the merge locally.
@@ -81,6 +82,14 @@ When the target moves, CI’s pass on the PR no longer shows what a merge would 
 At most two of these runs are in progress in a repository. Others wait their turn.
 
 The workflow must be in `.github/workflows/check.yml`, and must accept `workflow_dispatch` on the default branch and on the PR’s branch. Copy the `workflow_dispatch` inputs, `run-name` and the merge step from [Callboard’s workflow](https://github.com/thinkingfish/callboard/blob/main/.github/workflows/check.yml), with its [merge script](https://github.com/thinkingfish/callboard/blob/main/.github/merge-checked.sh). The script fetches without credentials, so it works as is only for a public repository.
+
+## Let the quick check pick its tests
+
+Where CI runs the full check, your quick command can choose its own test files, such as those that bear on what changed since the last pass. Add `"picks": true` to `check-scope.json`. It takes effect for changes whose merge base has it. `callboard check --task harvest.1 --quick` then runs the command without the files the scope would give, and takes the names of any test files you want added.
+
+The command reports what it did in two files, before it returns. In `CALLBOARD_CHECK_PICK` it writes the commit it measured from and the end-to-end files it ran, such as `{"from":"<full commit ID>","e2e":["test/e2e-one.test.ts"]}`. In `CALLBOARD_CHECK_LEFT` it lists the unit and CLI files it left out. The record then reads “picked for what changed since” that commit. Follow those commits back to see what each run covered.
+
+A pick is a guess, so it counts only as far as it ran what the change needs. The rest waits for CI. Where your machine runs the full check, `picks` changes nothing.
 
 ## Report local omissions
 

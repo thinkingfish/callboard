@@ -8,7 +8,7 @@ import { relative, resolve } from 'node:path';
 
 interface Event {
   type: string;
-  data: { file?: string; name?: string; nesting?: number; success?: boolean; details?: { duration_ms?: number; passed?: boolean; error?: { failureType?: string; message?: string; cause?: { message?: string } } } };
+  data: { file?: string; name?: string; nesting?: number; success?: boolean; skip?: string | boolean; details?: { duration_ms?: number; passed?: boolean; error?: { failureType?: string; message?: string; cause?: { message?: string } } } };
 }
 
 /** One test file's result: its path, when it ended (ms since the epoch), its own duration, and whether it failed. */
@@ -17,6 +17,8 @@ export interface FileTime {
   end: number;
   ms: number;
   failed: boolean;
+  /** It skipped a test, so what it ran is not all it runs. */
+  skipped?: true;
   /** The tests of it that failed, and the first lines of why; absent when none is named. */
   failures?: { name: string; message: string }[];
 }
@@ -47,6 +49,7 @@ export default async function* tierTimes(source: AsyncIterable<Event>): AsyncGen
   const files = new Map<string, FileTime>();
   // Kept apart until the end: a test a helper declares names the helper, which is no file of the run.
   const failures = new Map<string, NonNullable<FileTime['failures']>>();
+  const skipped = new Set<string>();
   const of = (file: string) => {
     const f = files.get(file) ?? { file, end: 0, ms: 0, failed: false };
     files.set(file, f);
@@ -65,11 +68,14 @@ export default async function* tierTimes(source: AsyncIterable<Event>): AsyncGen
       const f = of(file);
       if (type === 'test:fail' || data.details?.passed === false) f.failed = true;
       if (data.details?.duration_ms !== undefined) f.ms = data.details.duration_ms;
+    } else if (type === 'test:pass' && data.skip !== undefined && data.skip !== false) {
+      skipped.add(file);
     } else if (type === 'test:fail' && data.name !== undefined && data.details?.error?.failureType !== 'subtestsFailed') {
       const error = data.details?.error;
       failures.set(file, [...(failures.get(file) ?? []), { name: data.name, message: (error?.cause?.message ?? error?.message ?? '').slice(0, MESSAGE) }]);
     }
   }
   for (const f of files.values()) if (failures.has(f.file)) f.failures = failures.get(f.file)!;
+  for (const f of files.values()) if (skipped.has(f.file)) f.skipped = true;
   yield `${JSON.stringify([...files.values()])}\n`;
 }
