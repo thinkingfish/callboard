@@ -1,18 +1,19 @@
 {
   "quick": "npm run check:quick --",
+  "picks": true,
   "unit": ["test/*.test.ts", "!test/e2e-*.test.ts"],
   "apart": [
     {
       "name": "tests of the test tools",
       "tests": [
-        "test/admission.test.ts", "test/cpu-limit.test.ts", "test/cpugate.test.ts", "test/file-budget.test.ts", "test/file-times.test.ts", "test/leftovers.test.ts",
-        "test/place.test.ts", "test/runner.test.ts", "test/runner-admission.test.ts", "test/runner-lanes.test.ts", "test/runner-left-output.test.ts", "test/runner-place.test.ts", "test/runner-sandbox.test.ts", "test/sockets.test.ts", "test/testlanes.test.ts"
+        "test/admission.test.ts", "test/cpu-limit.test.ts", "test/cpugate.test.ts", "test/file-budget.test.ts", "test/file-times.test.ts", "test/leftovers.test.ts", "test/pick.test.ts",
+        "test/place.test.ts", "test/runner.test.ts", "test/runner-changed.test.ts", "test/runner-admission.test.ts", "test/runner-lanes.test.ts", "test/runner-left-output.test.ts", "test/runner-place.test.ts", "test/runner-sandbox.test.ts", "test/sockets.test.ts", "test/testlanes.test.ts"
       ],
       "covers": [
         "test/*.ts", "!test/*.test.ts", "!test/helpers.ts", "!test/inprocess.ts", "!test/fake-*.ts", "test/", "test/fixtures/quick/**", "test/fixtures/runner/**",
-        "test/fixtures/sockets/**", "test/fixtures/refuse-listen.cjs", "test/cpu-limits.json", "check-scope.json", "package.json", "test/**/package.json", "tsconfig.json",
-        "src/check.ts", "src/clock.ts", "src/paths.ts", "src/resources.ts", "src/scope.ts", "src/spawn.ts", "src/stdio.cjs", "src/stdio.ts", "src/testqueuefiles.ts",
-        "src/core/check.ts", "src/core/ci.ts", "src/core/colors.ts", "src/core/lanes.ts", "src/core/prefs.ts", "src/core/schedule.ts", "src/core/scope.ts",
+        "test/fixtures/sockets/**", "test/fixtures/refuse-listen.cjs", "test/areas.json", "test/cpu-limits.json", "check-scope.json", "package.json", "test/**/package.json", "tsconfig.json",
+        "src/check.ts", "src/clock.ts", "src/copies.cjs", "src/copies-preload.cjs", "src/copies.ts", "src/paths.ts", "src/resources.ts", "src/scope.ts", "src/spawn.ts", "src/stdio.cjs", "src/stdio.ts", "src/testqueuefiles.ts",
+        "src/core/check.ts", "src/core/ci.ts", "src/core/cirun.ts", "src/core/colors.ts", "src/core/lanes.ts", "src/core/prefs.ts", "src/core/schedule.ts", "src/core/scope.ts",
         "src/core/sessionlogs.ts", "src/core/testqueue.ts"
       ]
     },
@@ -21,9 +22,9 @@
       "tests": ["test/runner-budget.test.ts", "test/runner-queue.test.ts"],
       "covers": [
         "test/*.ts", "!test/*.test.ts", "!test/helpers.ts", "!test/inprocess.ts", "!test/fake-*.ts", "test/", "test/fixtures/quick/**", "test/fixtures/runner/**",
-        "test/cpu-limits.json", "check-scope.json", "package.json", "test/**/package.json", "tsconfig.json",
-        "src/check.ts", "src/clock.ts", "src/colors.ts", "src/db.ts", "src/paths.ts", "src/resources.ts", "src/scope.ts", "src/spawn.ts", "src/stdio.cjs", "src/stdio.ts",
-        "src/store.ts", "src/testqueue.ts", "src/testqueuefiles.ts", "src/core/check.ts", "src/core/ci.ts", "src/core/colors.ts", "src/core/document.ts",
+        "test/areas.json", "test/cpu-limits.json", "check-scope.json", "package.json", "test/**/package.json", "tsconfig.json",
+        "src/check.ts", "src/clock.ts", "src/colors.ts", "src/copies.cjs", "src/copies-preload.cjs", "src/copies.ts", "src/db.ts", "src/paths.ts", "src/resources.ts", "src/scope.ts", "src/spawn.ts", "src/stdio.cjs", "src/stdio.ts",
+        "src/store.ts", "src/testqueue.ts", "src/testqueuefiles.ts", "src/core/check.ts", "src/core/ci.ts", "src/core/cirun.ts", "src/core/colors.ts", "src/core/document.ts",
         "src/core/lanes.ts", "src/core/names.ts", "src/core/prefs.ts", "src/core/schedule.ts", "src/core/scope.ts", "src/core/sessionlogs.ts", "src/core/testqueue.ts"
       ]
     }
@@ -35,7 +36,7 @@
       "paths": [
         "test/run.ts", "test/helpers.ts", "test/base.ts", "test/inprocess.ts", "test/fake-agent.ts", "test/tmux-server.ts", "test/admission.ts", "test/place.ts",
         "test/cpugate.ts", "test/cpugate-preload.ts", "test/tier-times.ts", "test/file-budget.ts", "test/left-output.ts", "test/output-preload.ts", "test/offline.ts", "test/sockets.ts", "test/leftovers.check.ts", "test/coverage.ts", "test/coverage-preload.ts",
-        "test/reads.ts", "test/reads-preload.ts", "test/cpu-limit.ts", "test/parts.ts"
+        "test/reads.ts", "test/reads-preload.ts", "test/cpu-limit.ts", "test/parts.ts", "test/areas.ts", "test/pick.ts", "test/changed.ts", "test/blocks.ts", "test/blocks-preload.ts"
       ]
     },
     {
@@ -62,7 +63,7 @@
     {
       "name": "unit or CLI test",
       "check": "quick",
-      "paths": ["test/*.test.ts", "test/cpu-limits.json", "test/ci-times.json"]
+      "paths": ["test/*.test.ts", "test/areas.json", "test/cpu-limits.json", "test/ci-times.json"]
     },
     {
       "name": "code",

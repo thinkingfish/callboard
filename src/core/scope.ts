@@ -61,6 +61,8 @@ export interface ScopeDecl {
   /** Globs of the unit and CLI files, which the quick check runs whatever changed unless the rule leaves them out; without them it leaves none out. */
   unit?: string[];
   apart?: TestSet[];
+  /** Where CI runs the full check, the quick command picks its own files, a guess at what bears on what changed since the last pass, and tells callboard check (CALLBOARD_CHECK_PICK). */
+  picks?: true;
   classes: PathClass[];
 }
 
@@ -74,7 +76,7 @@ export function parseScopeDecl(text: string): ScopeDecl | { error: string } {
   } catch (e) {
     return { error: `${SCOPE_FILE} is not JSON: ${(e as Error).message}` };
   }
-  const o = j as { quick?: unknown; unit?: unknown; apart?: unknown; classes?: unknown };
+  const o = j as { quick?: unknown; unit?: unknown; apart?: unknown; picks?: unknown; classes?: unknown };
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((p) => typeof p === 'string');
   if (!o || typeof o !== 'object' || typeof o.quick !== 'string' || !o.quick.trim()) return { error: `${SCOPE_FILE} names no quick command ("quick")` };
   if (!Array.isArray(o.classes)) return { error: `${SCOPE_FILE} has no "classes" list` };
@@ -94,7 +96,7 @@ export function parseScopeDecl(text: string): ScopeDecl | { error: string } {
     if (k.tests !== undefined && (!strings(k.tests) || k.check !== 'quick')) return { error: `${SCOPE_FILE}: "tests" is a list of test files, on a class whose check is quick (${k.name})` };
     classes.push({ name: k.name, check: k.check as ClassCheck, paths: k.paths, ...(k.tests ? { tests: k.tests } : {}) });
   }
-  return { quick: o.quick.trim(), ...(o.unit ? { unit: o.unit } : {}), ...(apart ? { apart } : {}), classes };
+  return { quick: o.quick.trim(), ...(o.unit ? { unit: o.unit } : {}), ...(apart ? { apart } : {}), ...(o.picks === true ? { picks: true as const } : {}), classes };
 }
 
 /** A glob as a regular expression over a repository-relative path. */

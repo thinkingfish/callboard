@@ -384,7 +384,7 @@ test('park --now ends a park in progress; a role waiting to start waits for the 
   e.cb('tick');
   assert.equal(rows(e, 'SELECT 1 FROM launches WHERE participant_id = ?', `${task}.reviewer`).length, 0);
   assert.equal(rows(e, 'SELECT 1 FROM launch_waits WHERE participant_id = ?', `${task}.reviewer`).length, 1);
-  assert.match(e.cb('status'), /waiting to start since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; the task is parked, so it starts once it is resumed \(callboard resume demo\.1\) and memory is available/);
+  assert.match(e.cb('status'), /waiting to start since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; the task is parked, so it starts once it is resumed \(callboard resume demo\.1\) and there is room/);
   assert.doesNotMatch(e.cb('attention'), /\[waiting: memory\]/);
 
   // A PR closed without merging has its own item; once the developer has seen it, the task, parked on purpose with nothing new, is off the list again.

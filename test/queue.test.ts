@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, now } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
@@ -15,7 +15,7 @@ import { buildBoard } from '../src/board.ts';
 import { attention, statusText } from '../src/view.ts';
 import { addAfter, mergedInto } from '../src/queue.ts';
 import { setHeld } from '../src/tasks.ts';
-import { ROOT, fileTempDir } from './helpers.ts';
+import { ROOT, fileTempDir, meminfo } from './helpers.ts';
 
 const dir = fileTempDir();
 // This home's own, so the tick lock that attention and status read is never the developer's.
@@ -197,6 +197,8 @@ test('a launch the memory gate holds has started the task: the console shows the
   participant('cb.30.reviewer', 'reviewer', 'planned');
   assert.deepEqual(itemsFor('cb.30'), ['ready'], 'before the start, it is ready');
   run(db, "INSERT INTO launch_waits (participant_id, since, via, reason, checked_at) VALUES ('cb.30.author', ?, 'start', '1 GiB of memory is available', ?)", now(), now());
+  writeFileSync(join(dir, 'meminfo'), meminfo({ available: 1 }));
+  process.env['CALLBOARD_MEMINFO'] = join(dir, 'meminfo');
   const items = itemsFor('cb.30');
   assert.ok(items.includes('waiting: memory'), `waiting: memory in ${items.join(', ')}`);
   assert.ok(!items.includes('ready'), `no [ready] in ${items.join(', ')}`);
@@ -204,5 +206,5 @@ test('a launch the memory gate holds has started the task: the console shows the
   assert.notEqual(t.state, 'planned');
   assert.equal(t.start, null, 'a started task has no Start line');
   assert.doesNotMatch(t.stage, /planned|queued/);
-  assert.equal(t.sessions.find((s) => s.id === 'cb.30.author')!.waiting, 'waiting to start: 1 GiB of memory is available');
+  assert.equal(t.sessions.find((s) => s.id === 'cb.30.author')!.waiting, 'waiting to start: 1 GiB of memory is available, below the 4 GiB threshold (resources.min-available)');
 });

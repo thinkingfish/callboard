@@ -19,7 +19,7 @@ import { type AttentionItem, type WaitingTurn, ago, attention, clock, draftComin
 import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { publishedOf, worktreeVerdict } from './close.ts';
-import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, watchCommand, watcherHealth, watcherLine } from './gate.ts';
+import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, waitingStage, watchCommand, watcherHealth, watcherLine } from './gate.ts';
 import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, settleCarries, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
@@ -724,15 +724,16 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
   }
   const mine = items.filter((i) => i.task === t.id);
   const waits = notStartedLines(c.db, t.id, snap.prediction, client);
+  const held = waitingStage(c.db, t);
   return {
     ...base,
     briefing: briefingView(c, t.id, snap.converged?.round.n ?? null),
     bridge: snap.bridge,
-    stage: waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo),
+    stage: waits?.stage ?? held ?? stage(snap.rounds, snap.prediction, snap.solo),
     next: describePrediction(snap.prediction),
     start: waits?.start ?? null,
     who: whoNext(snap.prediction),
-    state: base.parked && !ended(snap.prediction) ? 'parked' : taskState(snap.prediction, false, mine, waiting.some((w) => w.task === t.id)),
+    state: base.parked && !ended(snap.prediction) ? 'parked' : taskState(snap.prediction, false, mine, !!held || waiting.some((w) => w.task === t.id)),
     sessions: snap.parts.map((p) => sessionView(c, p, snap.prediction, questions, pending, procs)),
     thread: threadRows(c, t, snap.rounds),
     docs: docsStatusLines(c.db, t, snap.rounds, snap.prediction.next === 'converged' ? snap.prediction.round.n : null).map((l) => {
@@ -825,9 +826,6 @@ export function consoleAct(i: AttentionItem, closed = false): ConsoleAct {
     case 'close-left':
     case 'merged':
       return { command: `close ${i.task}`, run: null };
-    case 'waiting: memory':
-      // waiting:<task>.<role>:<since>
-      return { command: `start ${i.task} --role ${k[1]!.slice(i.task.length + 1)} --force`, run: null };
     case 'hold-no-verdict':
       return { command: `verdict ${i.task} ${k[2]} `, run: null };
     case 'hold-round-cap':
@@ -840,8 +838,11 @@ export function consoleAct(i: AttentionItem, closed = false): ConsoleAct {
     case 'behavior-change':
     case 'skills':
       return { command: `verdict ${i.task} ${i.kind} `, run: null };
-    default:
-      return { command: null, run: i.action };
+    default: {
+      // A launch short of memory: start it now. One on the session limit: close what is done, the first command it offers.
+      const now = i.kind.startsWith('waiting: ') ? /callboard (start \S+(?: --role \w+)? --force)/.exec(i.action)?.[1] ?? /callboard (close [^;]+)/.exec(i.action)?.[1] : undefined;
+      return now ? { command: now, run: null } : { command: null, run: i.action };
+    }
   }
 }
 

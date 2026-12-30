@@ -15,7 +15,7 @@
 // GithubPending through (letPending): "not answered yet" is no answer.
 //
 // A write is settled by the step that asked for it (publish.ts,
-// briefingpost.ts, schedule.ts), by what its row says it was for. A task has
+// briefingpost.ts, schedule.ts, cirun.ts), by what its row says it was for. A task has
 // at most one at a time.
 //
 // Outside githubBudget (a command that holds no lock), a read runs as an
@@ -56,7 +56,7 @@ export function letPending(e: unknown): void {
   if (e instanceof GithubPending) throw e;
 }
 
-export type WriteStep = 'push' | 'draft' | 'open' | 'body' | 'ready' | 'comment' | 'merge';
+export type WriteStep = 'push' | 'draft' | 'open' | 'body' | 'ready' | 'comment' | 'merge' | 'dispatch' | 'cancel';
 
 export interface CallRow {
   id: number;

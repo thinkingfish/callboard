@@ -957,8 +957,8 @@ and a branch that exists, before anything runs. "Add and plan" runs
 `task add --hold` (the brief on stdin) and `plan`, and shows the plan as
 `plan` prints it. The task is added held so that no delegate with `ready`
 plans or starts it while the developer reads the plan. Then *Start now*
-runs `start`, so a launch waits as `[waiting: memory]` while memory is
-short, and the start ends the hold; *Queue* runs `task unhold`, leaving
+runs `start`, so a launch waits while memory is short or the session
+limit is reached, and the start ends the hold; *Queue* runs `task unhold`, leaving
 the task planned, with its `--after`, and `[ready]` once it has nothing
 left to wait for; *Hold* runs nothing more, so it stays held until the
 developer releases it (`:unhold`); *Discard* runs `task discard`. Esc at
@@ -1364,6 +1364,7 @@ worktree paths, and git metadata mean the same thing on both sides.
 | C's profiles (`claude_profile`, `codex_profile`, `fake_profile`; for the default Claude profile, `~/.claude` and `~/.claude.json`) | read-write | logins, transcripts, and rollouts; Callboard reads the transcripts from outside. A profile the developer's own sessions also use (below) gives the lane more than C's |
 | tools: `~/.local/bin`, `~/.cargo/bin`, `~/.gitconfig`, `~/.config/git`, and the directory each harness, node, and git really live in when outside the system (Claude Code's `~/.local/bin/claude` links into `~/.local/share/claude/versions`) | read-only | the harnesses, node, git |
 | the Callboard checkout's `bin/`, `src/`, and `package.json` (and `test/fake-agent.ts` for a fake profile) | read-only | `callboard` and its hooks; never the whole checkout, whose `.callboard-worktrees/` hold other tasks |
+| copies of that `src/`'s files with their types stripped, `$CALLBOARD_HOME/code/lanes/<checkout>/own`, bound at `$CALLBOARD_HOME/code/own` | read-only | a start strips nothing (see Stripped copies of the sources) |
 | `lanes.shared` and C's `lanes.paths` | read-only (a `lanes.paths` entry ending in `:rw`, read-write) | see below |
 | `$CALLBOARD_HOME/spool/<C>`, bound at `$CALLBOARD_HOME/spool` | read-write | signals and hook events |
 | `$CALLBOARD_HOME/status/<C>`, bound at `$CALLBOARD_HOME/status` | read-write | the status line's figures (`callboard statusline`) |
@@ -2968,6 +2969,27 @@ way, the recorded one stays, and `[publish]` names the one opened.
   prompt says it is a rebase and gives
   `git range-diff <fork>..<old> <base>..<new>`, and its convergence needs a
   force push, which Callboard leaves to the developer (`[publish]`).
+  The prompt lists the files, from `git merge-tree` of the PR's head and the
+  base (`src/conflicts.ts`), fetched first as a launch fetches it. When git
+  finds no conflict or cannot tell, the prompt lists none: GitHub says there
+  is one.
+- **A conflict during a review** interrupts nobody. When the reviewer signs
+  findings, Callboard fetches the base (the open PR's, else the task's) and
+  tries the merge with the branch's tip. If it conflicts, the findings prompt
+  names the files and asks for the merge in the same revision, with a PR or
+  without one. Where the base's history is linear, it names the files and
+  asks for no merge, since the rebase needs a submission of its own. The
+  prompt waits for a slow fetch for later passes, at most 60 seconds. After a
+  fetch that fails, the base as last fetched stands. A round that converges
+  leaves the conflict to the prompt above. With delivery off, `callboard
+  relay show` fetches the base and reads its rules the same way, and waits.
+- **A conflict with another open PR** of the workspace, into the same base, is
+  a note on the `Check` line of `callboard status`, with the files, and
+  prompts nobody. It says that the second to merge may conflict, since two
+  heads that conflict can still merge one after the other when they left the
+  base at different points. Only tasks still watched are compared, since a
+  closed one keeps its PR as last polled. It is left out while either PR conflicts with the base
+  itself, or when a head is not in the repository.
 - **Failing checks.** When a check on the head (the converged commit)
   concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the
   author gets the failing check names and `gh run view <run> --log-failed`,
@@ -4374,7 +4396,7 @@ the developer's shell) show the full breakdown, by workspace and task. A
 view the developer narrows with `--workspace W`, and any run from a session
 Callboard launched (it carries `CALLBOARD_PARTICIPANT`), is scoped to one
 workspace: `resources`, the status bar line, the watcher warning, and the
-`[waiting: memory]`, `[memory]`, and `[cleanup]` items show that workspace's
+`[waiting: ...]`, `[memory]`, and `[cleanup]` items show that workspace's
 sessions, waits, and leftovers only, and the rest as one figure,
 "everything else on this machine": total memory, less available memory,
 less the sessions shown. That figure includes processes that are not
@@ -4391,26 +4413,67 @@ commands for agent sessions is a separate task.
 **The gate.** Every launch goes through `launchParticipant`: `start`,
 `retry`, a derived task's start, and a launch that was waiting. A tmux check can
 defer even a forced start before resource checks, and a pending base
-fetch can defer it afterward. Only resource waits offer force and
-`[waiting: memory]`. When a resource
-threshold is not met, the launch is not made. Callboard records it in
+fetch can defer it afterward. Only a launch the gate holds offers force,
+and only the gate's waits become `[waiting: ...]` items. When a threshold
+of the gate's is not met, the launch is not made. Callboard records it in
 `launch_waits` (since when, what asked for it, and why), and the
 participant keeps its status. `start` prints `waiting:` with the reason
-and the command that starts it anyway. Attention lists it as
-`[waiting: memory]`: available memory against the threshold, the largest
-consumers (Callboard's sessions by task, ended tasks whose sessions are
-all idle first, and tmpfs), and what the developer can do, with commands:
-close a task that is done, raise the threshold
-(`callboard pref set resources.min-available <smaller size>`), or start it
-now (`callboard start <task> --role <role> --force`). `status` shows the
-same on the participant's line. A task with a waiting launch has
+and the command that starts it anyway. A task with a waiting launch has
 started: it is not "planned, not started", and a task queued `--after`
 another is not listed as `[ready]` once its launch waits, so the two
 items never appear together. The session limit counts participants
 that are launching, running, unconfirmed, or ambiguous.
 
+**Shortage and policy.** Each reason the gate gives has a kind
+(`WaitReason` in `src/gate.ts`). Memory, another workspace's reserve, and
+pressure are a `shortage`: nobody chose it. The session limit is a
+`policy`: the developer chose how much runs at once, so a wait on it is
+Callboard doing as told. When both hold a launch, both are said. `status`,
+`resources`, the console, and attention say each reason in the same words,
+worked out afresh rather than read from `launch_waits`, whose text is from
+the last try: "session limit: 2nd in line, 12 of 12 sessions
+(resources.max-sessions)".
+
+`src/launchwaits.ts` decides what a wait asks, and of whom. There is one
+item for a task, labeled with its causes:
+
+| Wait | Item | Whose |
+| --- | --- | --- |
+| shortage | `[waiting: memory]`, `[waiting: pressure]`, or with `and session limit` when both hold | the delegate that started the task, else the developer |
+| session limit only | none; its place in line is in `status`, `resources`, and the console | |
+| session limit, and the delegate that started the task may close a finished one | `[waiting: session limit]`, with that close | that delegate |
+| session limit, and every session holding a place waits on the developer | `[waiting: you]`, one for the workspace, naming that work | the developer |
+
+A shortage item gives the largest consumers (Callboard's sessions by task,
+ended tasks whose sessions are all idle first, and tmpfs) and the commands
+that help: close a task that is done, change the threshold on the layer that
+set it, or start the task now (`callboard start <task> --force`). A session
+that works, is starting, was just prompted, or went quiet within
+`stopped-after` may still free its place, so `[waiting: you]` is not
+raised while one does. Neither is it raised for a turn that has only gone
+quiet: `idle-after` lists that. A session whose next turn is a role's whose
+own launch waits for a place does count: neither goes on without the
+other, so the item offers to start that role now.
+
+An item is dated from when someone could first act, not from when the
+launch began to wait, since a delegate's time to answer
+(`delegate-stale`) counts from there. For a shortage that is when it
+began: each pass keeps it in `launch_waits.short_since`, and clears it when
+no shortage holds the launch, or nobody is told of one: its task is parked,
+or it waits for a fetch or tmux. No item is older than its task's last
+resume. For the session limit it is when the delegate
+could first close the finished task; under `cleanup`, once the task has sat
+idle for `idle-after`. The text says since when the launch has waited.
+
+A prompt held because its session's own launch waits is not listed as
+`[handoff-blocked]`: it goes once the session starts, and the launch's item
+says so when that needs someone.
+
 **Starting by itself.** Each pass calls `startWaiting`, which judges the
-oldest waiting launch first and starts it once eligible, rechecking tmux, resources and fetch. It
+oldest waiting launch first and starts it once eligible, rechecking tmux,
+resources and fetch. A shortage of the oldest holds every launch behind it,
+since the machine is one. A session limit holds only the launches it
+counts, those of its own workspace's tasks. It
 starts one per pass, and none while another launch is still requested or
 started, so the memory a new session takes shows in the next judgement.
 The developer's own `start` is judged on its own, not queued behind
@@ -5662,6 +5725,47 @@ callboard schedule list|show|pause|resume|rm
   invariant holds after every event: at most one run of a schedule has an
   open task, runs come only at its due times and in order, and each
   queued run's window starts where the last successful one ended.
+
+## Stripped copies of the sources (callboard.247)
+
+Node strips the types from about 100 files each time `callboard` starts, which
+was most of a start's CPU time. `bin/callboard` now loads
+`src/copies-preload.cjs` first. For each `.ts` file of the checkout's `src/`
+and `test/`, it reads the source, takes its SHA-256, and gives Node the copy of
+that name. With no such copy, it strips the source and writes one. There is
+still no build step.
+
+- **Never old code.** A copy's name is its source's content, so an edit, a
+  pull, or a branch switch gives another name, whatever the files' times say.
+  Node still finds modules in the real tree, so a deleted file is not found.
+- **Paths, lines, and columns** are the source's: a module keeps its source's
+  URL, and stripping leaves spaces.
+- **Whole copies only.** A copy is written to a file of its own and renamed. It
+  ends with a line that names its source's hash, and one without that line is
+  not used.
+- **Failures change nothing.** A copy that cannot be read or written leaves the
+  file to be stripped in memory, as before.
+
+| Under `<home>/code/` (mode 0700) | Holds |
+| --- | --- |
+| `own/<node version>/` | copies from every checkout that uses this home |
+| `lanes/<checkout>/own/` | what a lane sees: copies of the installed checkout's sources as they are now, and nothing else |
+| `tmp/` | files being written |
+
+**Lanes.** A copy keeps its source's comments and strings, so the store in
+`own/` would show a lane text from checkouts it does not see. A lane gets its
+own directory instead, read-only. Callboard fills it before each lane starts,
+removing every copy that matches no current source. If that fails, the lane
+starts with no copies and strips in memory. A watcher pass fills it again when
+a source changed. Until that pass, a running lane can still read the text as it
+was just before the edit. A link inside `src/` is not followed.
+
+**Old copies.** Once a day a pass removes copies written over 30 days ago, and
+the lanes' directory of a checkout that is gone. A running process has its code
+in memory, and strips what it loads later, so removal breaks nothing.
+
+Node's compile cache would save a little more, but it matches a file by size
+and CRC-32, not by content, so it is not used.
 
 ## Stored data
 

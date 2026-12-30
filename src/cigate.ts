@@ -7,6 +7,7 @@ import { getSetting, setSetting, type DB } from './db.ts';
 import { chainForTask, ciDecides } from './prefs.ts';
 import { type CiPass, type CiVerdict, ciVerdict } from './core/ci.ts';
 import { duration } from './core/check.ts';
+import { askedFor } from './cirun.ts';
 import { hasCommits, isAncestor } from './followup.ts';
 import type { Convergence } from './core/predict.ts';
 import { factsOf } from './policy.ts';
@@ -187,19 +188,29 @@ export function ciTrouble(db: DB, task: TaskRow, on: Convergence): { key: string
  * What a merge Callboard makes itself lacks where CI runs the full check, or
  * null when it lacks nothing, or this machine runs it: CI passed on the PR's
  * head merged with its base as polled, or a full check of a head that
- * contains that base is recorded here. That only a journal changed since a
+ * contains that base is recorded here. A run asked for (callboard ci run)
+ * speaks for CI when it is the latest on that head and base. That only a journal changed since a
  * pass spares a lead the wait, never this. moved: CI passed on the head, but
- * on another base, so nothing more is coming and the developer decides.
+ * on another base, or the latest run asked for did not pass, so nothing
+ * more is coming and the developer decides.
  */
 export function mergeLacks(db: DB, task: TaskRow, pr: PrRow): { why: string; moved: boolean; fix?: string } | null {
   if (!ciDecides(db, task)) return null;
   const head = pr.head_oid!;
   const v = ciVerdict(ciJobs(pr), head);
-  if (v.kind === 'passed' && v.pass.base === pr.base_oid) return null;
+  const asked = askedFor(db, pr).decides;
+  if (asked ? asked.outcome === 'passed' : v.kind === 'passed' && v.pass.base === pr.base_oid) return null;
   if (pr.base_oid && standingOf(task.repo, head).kind === 'passed' && isAncestor(task.repo, pr.base_oid, head)) return null;
+  if (asked?.outcome === null) return { why: `the run of CI asked for on PR #${pr.number} at ${asked.askedAt} has not ended`, moved: false };
+  if (asked) {
+    return {
+      why: `the run of CI asked for on PR #${pr.number} at ${asked.askedAt} ${asked.outcome === 'failed' ? 'failed' : asked.why}`, moved: true,
+      fix: `${asked.run ? `see gh run view ${asked.run} --repo ${pr.repo}, then ` : ''}ask again: callboard ci run ${task.id}; or have the author fix it and submit, which CI then runs on`,
+    };
+  }
   if (v.kind !== 'passed') return { why: `CI, which runs the full check here, has not passed on PR #${pr.number}'s head`, moved: false };
   return {
     why: `CI passed on PR #${pr.number} merged with ${pr.base_ref} at ${v.pass.base.slice(0, 12)}, and ${pr.base_ref} is at ${pr.base_oid?.slice(0, 12) ?? 'an unknown commit'} now`, moved: true,
-    fix: `check it on ${pr.base_ref} as it is now: merge ${pr.base_ref} into ${task.branch} and have the author submit it, which CI then runs on; or run callboard check --task ${task.id} on that merge and merge the PR yourself: gh pr merge ${pr.url} --squash --match-head-commit ${head}`,
+    fix: `check it on ${pr.base_ref} as it is now: callboard ci run ${task.id}, where the workflow takes it; or merge ${pr.base_ref} into ${task.branch} and have the author submit it, which CI then runs on; or run callboard check --task ${task.id} on that merge and merge the PR yourself: gh pr merge ${pr.url} --squash --match-head-commit ${head}`,
   };
 }

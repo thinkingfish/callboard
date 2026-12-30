@@ -191,6 +191,37 @@ CREATE TABLE briefings (
   UNIQUE (task_id, round)
 );
 
+CREATE TABLE ci_runs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  request      TEXT NOT NULL UNIQUE,  -- the ID in the run's title, by which a run whose answer was lost is found
+  repeat_of    INTEGER REFERENCES ci_runs(id),  -- the lost request this one was made again for
+  task_id      TEXT NOT NULL REFERENCES tasks(id),
+  repo         TEXT NOT NULL,         -- owner/name on GitHub
+  branch       TEXT NOT NULL,
+  head         TEXT NOT NULL,
+  base_ref     TEXT NOT NULL,
+  base         TEXT NOT NULL,
+  after_task   TEXT,                  -- a stacked run: the task whose PR's head goes into the base first
+  after_commit TEXT,
+  after_tree   TEXT,                  -- the tree that gave, as the run's jobs name it
+  asked_by     TEXT NOT NULL,         -- developer, or the delegate
+  asked_at     TEXT NOT NULL,
+  sent_at      TEXT,
+  run          TEXT,                  -- the Actions run
+  attempt      INTEGER,               -- its latest attempt as last read, from 1, and when that began
+  attempt_at   TEXT,
+  moot         TEXT,                  -- why nobody needs it any more
+  cancel_at    TEXT,
+  outcome      TEXT,                  -- passed | failed | cancelled | unreadable | lost | refused; NULL: under way
+  why          TEXT,
+  jobs_json    TEXT,                  -- [ActionsJob] of the run that ended
+  ended_at     TEXT,
+  reading_at   TEXT,                  -- when the read now under way began
+  due_at       TEXT,                  -- no read before this
+  error        TEXT,                  -- the last failure to read it, until a read succeeds
+  error_at     TEXT                   -- when reads began to fail
+);
+
 CREATE TABLE cleanup_findings (
   key      TEXT PRIMARY KEY,
   kind     TEXT NOT NULL,           -- session | temp | tests
@@ -375,7 +406,7 @@ CREATE TABLE github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
   task_id    TEXT,
-  step       TEXT,               -- a write: push | draft | open | body | ready | comment | merge; NULL: a read
+  step       TEXT,               -- a write: push | draft | open | body | ready | comment | merge | dispatch | cancel; NULL: a read
   what       TEXT NOT NULL,      -- in words, for whoever asks what a pass waits on
   ctx_json   TEXT,               -- a write: what it was for
   started_at TEXT NOT NULL
@@ -483,7 +514,8 @@ CREATE TABLE launch_waits (
   requested_by   TEXT,              -- who asked for it, as launches.requested_by; the launch carries it on
   requested_agent TEXT,
   reason         TEXT NOT NULL,     -- why it waits, as of checked_at
-  checked_at     TEXT NOT NULL
+  checked_at     TEXT NOT NULL,
+  short_since    TEXT               -- since when a shortage (memory, pressure) has held it, as each pass finds; NULL while only the session limit does, or nothing
 );
 
 CREATE TABLE launches (

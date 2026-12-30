@@ -27,7 +27,7 @@ import { launchParticipant, planTask, repoRoot, resolveProfile, startTask } from
 import { prefsFor } from './prefs.ts';
 import { valueOf } from './core/prefs.ts';
 import { callboardHome, expandHome } from './paths.ts';
-import { dropWait, waitOf } from './gate.ts';
+import { dropWait, heldLaunch, waitOf, waitText } from './gate.ts';
 import { laneOn, otherWorkspacesRepo, realPath } from './lanes.ts';
 import { clearDeadPane } from './close.ts';
 import { within } from './core/lanes.ts';
@@ -1227,8 +1227,8 @@ export function taskStage(db: DB, taskId: string): string {
   if (pr) return prSummary(db, pr)!;
   if (t.closed_at) return `closed${t.outcome ? ` (${t.outcome})` : ''}`;
   const parts = q.participantsOf(db, t.id);
-  const wait = parts.map((p) => waitOf(db, p.id)).find(Boolean);
-  if (wait) return `waiting to start: ${wait.reason}`;
+  const wait = parts.map((p) => heldLaunch(db, p.id)).find(Boolean);
+  if (wait) return `waiting to start: ${waitText([wait])}`;
   if (parts.some((p) => q.latestLaunch(db, p.id))) {
     const pred = q.lastPrediction(db, t.id);
     return pred ? `running: ${pred.reason}` : 'running';

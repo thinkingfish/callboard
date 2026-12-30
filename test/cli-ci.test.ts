@@ -55,7 +55,7 @@ test('status shows CI\'s run on the polled head beside the recorded check, and C
   gh.pr(4, { head, base: moved, ci: { run: 9001, checked: { head, base: main }, jobs } });
   e.cb('tick');
   assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9001: unit and CLI passed in 6m 00s, end-to-end passed in 14m 00s), not on its base as polled, main at ${moved.slice(0, 12)}, ` +
-    'so it does not stand in for the check before merging; CI runs again on the PR\'s next push, merged with its base then.'), checkLine(e));
+    'so it does not stand in for the check before merging; CI runs again on the PR\'s next push, merged with its base then, or now if you ask: callboard ci run <task>.'), checkLine(e));
   assert.equal(annotationReads(gh).length, 2, 'a finished job\'s annotations are read once');
   assert.deepEqual(runReads(gh), ['api repos/acme/demo/actions/runs/9001'], 'an ended run is asked about once');
   assert.equal(jobListReads(gh).length, 1, 'and its jobs listed once');
@@ -152,7 +152,7 @@ test('CI stands in when it ran on the base branch\'s tip as polled, though gh\'s
   gh.pr(4, { head, base: main, ci: { run: 9008, checked: { head, base: main }, jobs: jobs(93) } });
   e.cb('tick');
   assert.ok(checkLine(e).endsWith(`CI passed on it merged with main at ${main.slice(0, 12)} (run 9008: unit and CLI passed in 6m 00s, end-to-end passed in 14m 00s), not on its base as polled, main at ${moved.slice(0, 12)}, ` +
-    'so it does not stand in for the check before merging; CI runs again on the PR\'s next push, merged with its base then.'), checkLine(e));
+    'so it does not stand in for the check before merging; CI runs again on the PR\'s next push, merged with its base then, or now if you ask: callboard ci run <task>.'), checkLine(e));
 });
 
 test('a PR into another branch than the task\'s base is judged on that branch\'s tip, and the lead confirms the PR still targets it', (t) => {

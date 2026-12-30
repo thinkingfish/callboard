@@ -32,6 +32,7 @@ import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWri
 import { dropOthersDrafts, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
 import { storeVersion } from './documents.ts';
+import { copiesArgs } from './copies.ts';
 import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
 import { lineDiff, type DiffLine } from './core/document.ts';
 
@@ -296,7 +297,7 @@ function settlePush(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
 function guarded(task: TaskRow, spec: WriteSpec): Pick<Parameters<typeof startWrite>[1], 'command' | 'files'> {
   return {
     files: { 'spec.json': JSON.stringify(spec) },
-    command: (dir) => ({ file: process.execPath, args: [fileURLToPath(new URL('./ghwrite.ts', import.meta.url)), dir], cwd: task.repo, env: pushEnv(task.repo) }),
+    command: (dir) => ({ file: process.execPath, args: [...copiesArgs(), fileURLToPath(new URL('./ghwrite.ts', import.meta.url)), dir], cwd: task.repo, env: pushEnv(task.repo) }),
   };
 }
 

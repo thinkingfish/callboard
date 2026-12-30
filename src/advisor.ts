@@ -40,7 +40,8 @@ import { callboardHome } from './paths.ts';
 import { forkPoint } from './privacy.ts';
 import { readThread } from './core/thread.ts';
 import { latestConverged } from './core/codediff.ts';
-import { dropWait, globalThresholds, launchGate, waitOf, waitsUntil } from './gate.ts';
+import { dropWait, globalThresholds, heldLaunches, isShort, launchGate, waitOf, waitText } from './gate.ts';
+import { deferring } from './park.ts';
 import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
@@ -892,10 +893,10 @@ function takeStandby(c: Ctx, client: string, p: ParticipantRow, u: Unit, task: T
 const STANDBY_SHED_AT = 'advisor_standby_shed_at';
 export const STANDBY_PAUSE_MS = 10 * 60_000;
 
-/** Why the machine has no room for a session that only waits: a launch waits for memory, or memory or pressure is past its threshold. Null when it has room. */
-function memoryShort(db: DB): string | null {
-  const w = all<{ participant_id: string; reason: string }>(db, 'SELECT participant_id, reason FROM launch_waits ORDER BY since').find((x) => !waitsUntil(x));
-  if (w) return `${w.participant_id} waits to start: ${w.reason}`;
+/** Why the machine has no room for a session that only waits: a launch waits for memory, or memory or pressure is past its threshold. A launch that waits only on its workspace's session limit, or has room now, says nothing of memory. Null when it has room. The machine is one, so a launch of any workspace counts, but only one of `client`, whose record and status say this, is named. */
+function memoryShort(db: DB, client: string): string | null {
+  const w = heldLaunches(db).find((x) => !x.until && isShort(x.gate.reasons));
+  if (w) return w.client === client ? `${w.p.id} waits to start: ${waitText([w])}` : 'a launch in another workspace waits for memory';
   const t = globalThresholds(db);
   const mem = readMemory();
   if (mem.available !== null && mem.available < t.minAvailable) return 'memory is below resources.min-available';
@@ -909,10 +910,9 @@ function memoryShort(db: DB): string | null {
  * oldest first.
  */
 export function shedStandby(c: Ctx): void {
-  const why = memoryShort(c.db);
-  if (!why) return;
   const sb = allStandby(c)[0];
-  if (!sb) return;
+  const why = sb && memoryShort(c.db, sb.client);
+  if (!why) return;
   endAdvisorSession(c, sb.p, sb.launch, `on standby; ended to free memory (${why})`);
   run(c.db, 'DELETE FROM advisor_sessions WHERE participant = ?', sb.p.id);
   setSetting(c.db, STANDBY_SHED_AT, now());
@@ -927,8 +927,11 @@ function refillBlocked(c: Ctx, client: string): string | null {
   if (!q.initiative(db, advisorIds(client).initiative)) return 'the advisor is not set up yet';
   const prof = resolveProfile(db, client, advisorSettings(db, client).harness);
   if (!prof.ok) return prof.problem!;
-  const short = memoryShort(db);
+  const short = memoryShort(db, client);
   if (short) return short;
+  // Work goes first: a waiting launch with room starts later in the pass, and standby starting before it would put it off.
+  const next = heldLaunches(db).find((x) => !x.until && x.gate.ok && !deferring(x.task));
+  if (next) return `${next.client === client ? next.p.id : 'a launch in another workspace'} is about to start`;
   const shed = getSetting(db, STANDBY_SHED_AT, '');
   if (shed && nowMs() - Date.parse(shed) < STANDBY_PAUSE_MS) return `standby was ended to free memory ${ago(shed)}`;
   // One launch at a time, as the watcher starts waiting ones, so the memory a new session takes shows before the next is judged.

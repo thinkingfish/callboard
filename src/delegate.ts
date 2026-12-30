@@ -11,6 +11,7 @@ import { holdingQuestions, releaseHold, taskSnapshot, typedHold, type Ctx } from
 import { notReadyReason, readyItem } from './queue.ts';
 import { resourceItems } from './gate.ts';
 import { waitingRunTask } from './testqueue.ts';
+import { CI_RUN_USAGE, ciRunArgs } from './cirun.ts';
 import { type AttentionItem, blockedByQuestion } from './view.ts';
 
 /** What a delegation can cover. The list is fixed. */
@@ -23,7 +24,7 @@ export function isDelegationKind(s: string): s is DelegationKind {
 
 /** Each kind: what it lets the delegate do, in the developer's words. */
 export const KIND_HELP: Record<DelegationKind, string> = {
-  converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
+  converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, a run of CI asked for on the PR (callboard ci run), and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
   ready: 'planning and starting a task once it is [ready] (not held, and nothing left to wait for: no task, or only tasks that have closed or merged), subject to the memory gate (callboard plan, callboard start, never --force), and retrying or abandoning a launch the delegate itself started (callboard retry, callboard launch abandon). Covers [ready], and the launch problems of launches it started',
   'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's workspace (callboard cleanup temp). Covers those [cleanup] items",
@@ -418,6 +419,10 @@ export function delegateCommand(db: DB, i: AttentionItem, agent: string): string
       return f ? `callboard cleanup temp ${f.subject} ${as}` : i.action;
     }
     default:
+      if (i.kind.startsWith('waiting: ')) {
+        return i.delegateCloses?.length ? `callboard close ${i.delegateCloses.join(' ')} ${as}`
+          : `callboard note ${i.task} "<what you do about it>" ${as}; Callboard starts it once there is room, and starting it sooner is the developer's`;
+      }
       return i.action;
   }
 }
@@ -438,6 +443,11 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     const by = l ? requesterOf(l) : null;
     return by?.by === 'delegate' ? coveringTask(db, 'ready', i.task, by.agent)[0] ?? null : null;
   }
+  // So is a launch that waits, except where only the developer's own work can free a place.
+  if (i.kind.startsWith('waiting: ') && i.kind !== 'waiting: you') {
+    const agent = waitDelegate(db, i.task);
+    return agent ? coveringTask(db, 'ready', i.task, agent)[0]! : null;
+  }
   if (i.kind === 'typed') {
     const p = q.participant(db, i.key.split(':')[1] ?? '');
     const by = p ? holdCausedBy(db, p) : null;
@@ -450,6 +460,14 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     return all<DelegationRow>(db, "SELECT * FROM delegations WHERE kind = 'cleanup' AND layer = 'client' AND client = ? ORDER BY set_at, id", f.client)[0] ?? null;
   }
   return null;
+}
+
+/** The delegate a waiting task's [waiting: ...] item goes to: the one that asked for all its waiting launches, while its ready delegation covers the task. */
+export function waitDelegate(db: DB, task: string): string | null {
+  const by = all<{ requested_by: string | null; requested_agent: string | null }>(db,
+    'SELECT w.requested_by, w.requested_agent FROM launch_waits w JOIN participants p ON p.id = w.participant_id WHERE p.task_id = ?', task).map(requesterOf);
+  const agent = by[0]?.by === 'delegate' ? by[0].agent : null;
+  return agent && by.every((b) => b?.by === 'delegate' && b.agent === agent) && coveringTask(db, 'ready', task, agent).length ? agent : null;
 }
 
 /** The launch a launch-problem item (launch-failed:L<id>, ...) is about. */
@@ -596,7 +614,7 @@ export interface Acting {
 const positionals = (tokens: string[]) => tokens.filter((t) => !t.startsWith('-'));
 const hasFlag = (tokens: string[], ...names: string[]) => tokens.some((t) => names.some((n) => t === `--${n}` || t.startsWith(`--${n}=`)));
 
-const COVERED = 'the kinds are converged (ack, close), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), cleanup (close, cleanup temp), park (park, resume), and tests (tests first); every delegate may post status with note, and name a task it covers with task name';
+const COVERED = 'the kinds are converged (ack, close, ci run), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), cleanup (close, cleanup temp), park (park, resume), and tests (tests first); every delegate may post status with note, and name a task it covers with task name';
 
 /**
  * Whether a delegation lets agent take the action argv names (without
@@ -674,6 +692,16 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
         return none(s.p.next === 'converged' || s.p.next === 'finished' ? `${agent} holds no delegation to ${cmd} ${id}` : `${id} has not converged`);
       }
       return { agent, kind, tasks };
+    }
+    case 'ci': {
+      const named = ciRunArgs(rest);
+      if (!named) return { refuse: `usage: ${CI_RUN_USAGE} --as ${agent}` };
+      const tasks = [named.task, ...(named.after === null ? [] : [named.after])];
+      for (const id of tasks) {
+        if (!taskScope(db, id)) return { refuse: `ci run: no task ${id}` };
+        if (!mine('converged', id)) return none(`${agent} holds no converged delegation for ${id}`);
+      }
+      return { agent, kind: 'converged', tasks };
     }
     case 'plan':
     case 'start': {
