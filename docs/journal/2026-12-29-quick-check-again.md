@@ -70,6 +70,17 @@ splits only what a shell runs, and leaves Node and `callboard` to record
 what they read themselves. The cases are in
 `test/cli-check-scope.test.ts`.
 
+The first review found two more:
+
+- An end-to-end test that read docs was told to add its name to the class,
+  which silenced the check and still ran no end-to-end file for docs. It is
+  now refused, named or not, and told to read a fixture.
+- `node -e 1 <word>` failed when the word was too long for a file's name,
+  and counted as a read when it was a file's name. The word is now ignored.
+
+Fixing the second showed a third: a word too long for a name in a shell's
+script dropped every read of that command. It now drops only the word.
+
 ## Docs after a full check, for this branch
 
 The rule reads the declaration at the merge base, whose `docs` class names
@@ -162,6 +173,11 @@ missing import.
 - The recorder's false reports: `reads-nothing.test.ts reads ./, any file
   (git init)`, and then `reads docs/notes.md, any file (git show)` for text
   alone, each before its fix.
+- From the first review: `an end-to-end test may not read a class's files
+  even where the class names it` failed as the message said to name the
+  test; `a run fails when a test reads a file of a class that does not name
+  it` failed on `node -e` with `ENAMETOOLONG` and a read of
+  `docs/notes.md`, and again, that fixed, on the long word in a script.
 
 All pass after. The trims change no behavior, so they have no test of
 their own: the same tests pass before and after.

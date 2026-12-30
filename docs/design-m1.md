@@ -240,7 +240,9 @@ decisions.
   in no class, or no change at all, leaves nothing out. Every run records
   the files each test opens, lists, or loads, in its own process and those
   it starts, and fails when a test reads what the declaration does not say
-  it reads, so neither list goes stale silently. A need and a record name
+  it reads, so neither list goes stale silently. An end-to-end test may not
+  read a class that names its `tests`, even named there, since the quick
+  check runs none for such a path. A need and a record name
   the files left out (`left`), and a run covers a need only when the need
   leaves out all the run did. The record holds what the runner says it left
   out (`CALLBOARD_CHECK_LEFT`), and an older Callboard passes over it.

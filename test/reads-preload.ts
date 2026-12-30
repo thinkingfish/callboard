@@ -62,13 +62,15 @@ if (DIR && ROOT && FILE) {
     const rel = abs.slice(top.length);
     return /(?:^|\/)(?:\.git|node_modules)(?:\/|$)/.test(rel) ? null : rel;
   };
-  const isDir = (rel: string) => {
+  /** What is at a path, if anything: a word that could name no file (one too long, say) names none. */
+  const there = (abs: string) => {
     try {
-      return statSync(join(ROOT, rel), { throwIfNoEntry: false })?.isDirectory() ?? false;
+      return statSync(abs, { throwIfNoEntry: false });
     } catch {
-      return false;
+      return undefined;
     }
   };
+  const isDir = (rel: string) => there(join(ROOT, rel))?.isDirectory() ?? false;
   /** Runs a recording, once at a time: the calls it makes itself are not the test's. */
   const recording = (fn: () => void) => {
     if (writing) return;
@@ -150,7 +152,7 @@ if (DIR && ROOT && FILE) {
       if (!w || w.startsWith('-')) continue;
       const abs = resolve(cwd, w);
       if (abs === ROOT || !abs.startsWith(top)) continue;
-      if (statSync(abs, { throwIfNoEntry: false })) isRead(abs, isDir(abs.slice(top.length)));
+      if (there(abs)) isRead(abs, isDir(abs.slice(top.length)));
     }
     // With no command, git is only a word of a script (command -v git).
     if (!sub) return;
@@ -161,7 +163,7 @@ if (DIR && ROOT && FILE) {
     }
     // A repository inside the project's directory but not its own (a test's) has a .git of its own on the way up.
     if ((at === ROOT || at.startsWith(top)) && !GIT_NAMES.has(sub)) {
-      for (let d = at; d !== ROOT; d = resolve(d, '..')) if (statSync(join(d, '.git'), { throwIfNoEntry: false })) return;
+      for (let d = at; d !== ROOT; d = resolve(d, '..')) if (there(join(d, '.git'))) return;
       note(`git ${sub}`);
     }
   };
@@ -177,8 +179,9 @@ if (DIR && ROOT && FILE) {
   for (const n of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) wrap(cp, n, (a) => started(a, n === 'exec' || n === 'execSync'));
   syncBuiltinESMExports();
 
-  // With -e, the first argument is only a word.
-  if (process.argv[1] && statSync(process.argv[1], { throwIfNoEntry: false })) path(process.argv[1]);
+  // The script Node runs. With -e or -p there is none, and the first argument is only a word.
+  const evaluated = process.execArgv.some((a) => /^(?:-e|-p|-pe|--eval|--print)(?:=|$)/.test(a));
+  if (process.argv[1] && !evaluated) recording(() => { if (there(process.argv[1]!)) isRead(process.argv[1], false); });
   registerHooks({
     resolve(specifier, context, next) {
       const r = next(specifier, context);

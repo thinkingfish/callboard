@@ -156,7 +156,8 @@ text. Change it here, not in a harness-specific copy.
   `covers`. Every run records what each test opens
   (`test/reads-preload.ts`), and fails when a test reads what the
   declaration does not say it reads (`test/reads.ts`). Add the test or the
-  path there, as the failure says. A test of the test tools imports
+  path there, as the failure says. An end-to-end test may not read a
+  class that names its `tests`, such as docs: it reads a fixture. A test of the test tools imports
   `test/base.ts`, not `test/helpers.ts`, which loads all of `src/`. A full `npm test` that
   `callboard check` runs also records the coverage map of the end-to-end
   files (`test/coverage-preload.ts` in each process, merged by

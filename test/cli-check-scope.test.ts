@@ -263,6 +263,7 @@ test('a run fails when a test reads a file of a class that does not name it, whi
     'in a listing of its directory': `import { readdirSync } from 'node:fs';\ntest('x', () => { readdirSync(${JSON.stringify(join(proj, 'docs'))}); });`,
     'in a shell\'s script': `import { execSync } from '${CP}';\ntest('x', () => { execSync('cat docs/notes.md', { cwd: ${JSON.stringify(proj)} }); });`,
     'in what follows -c': `import { execFileSync } from '${CP}';\ntest('x', () => { execFileSync('sh', ['-c', 'cat docs/notes.md'], { cwd: ${JSON.stringify(proj)} }); });`,
+    'in a shell\'s script with a word too long to be a path': `import { execFileSync } from '${CP}';\ntest('x', () => { execFileSync('sh', ['-c', ': ' + 'a'.repeat(300) + '; cat docs/notes.md'], { cwd: ${JSON.stringify(proj)} }); });`,
     'from git': `import { execFileSync } from '${CP}';\ntest('x', () => { execFileSync('git', ['show', 'HEAD:docs/notes.md'], { cwd: ${JSON.stringify(proj)} }); });`,
   };
   const files = Object.entries(cases).map(([what, text], i) => {
@@ -270,9 +271,9 @@ test('a run fails when a test reads a file of a class that does not name it, whi
     return { what, file: `test/reads-${i}.test.ts` };
   });
   // Run in the project, and read nothing of it: a repository made and cloned elsewhere, a path that is
-  // empty, names from git, a word that is also a directory's, and text that names a file and a git command. A Node that
+  // empty, names from git, a word given to node -e that is also a file's or a directory's name or too long for one, and text that names a file and a git command. A Node that
   // strips no types runs as ever.
-  writeFileSync(join(proj, 'test', 'reads-nothing.test.ts'), reads(`import { execFileSync } from '${CP}';\nimport { readdirSync } from 'node:fs';\nimport { throws } from 'node:assert';\ntest('reads nothing', () => { execFileSync('git', ['init', '-q', '--bare', ${JSON.stringify(join(dir, 'other.git'))}]); throws(() => readdirSync('')); execFileSync('git', ['ls-files', 'docs']); execFileSync('git', ['clone', '-q', ${JSON.stringify(join(dir, 'other.git'))}, ${JSON.stringify(join(dir, 'clone'))}], { stdio: 'ignore' }); execFileSync(process.execPath, ['-e', '1', 'docs']); execFileSync(process.execPath, ['--no-experimental-strip-types', '-e', '1'], { env: {} }); execFileSync('true', ['{"text": "run git show HEAD:docs/notes.md, or read docs/notes.md"}']); });`));
+  writeFileSync(join(proj, 'test', 'reads-nothing.test.ts'), reads(`import { execFileSync } from '${CP}';\nimport { readdirSync } from 'node:fs';\nimport { throws } from 'node:assert';\ntest('reads nothing', () => { execFileSync('git', ['init', '-q', '--bare', ${JSON.stringify(join(dir, 'other.git'))}]); throws(() => readdirSync('')); execFileSync('git', ['ls-files', 'docs']); execFileSync('git', ['clone', '-q', ${JSON.stringify(join(dir, 'other.git'))}, ${JSON.stringify(join(dir, 'clone'))}], { stdio: 'ignore' }); for (const how of ['-e', '-p', '--eval', '--print']) for (const word of ['docs', 'docs/notes.md', 'a'.repeat(300)]) execFileSync(process.execPath, [how, '1', word]); execFileSync(process.execPath, ['--eval=1', 'docs/notes.md']); execFileSync(process.execPath, ['--no-experimental-strip-types', '-e', '1'], { env: {} }); execFileSync('true', ['{"text": "run git show HEAD:docs/notes.md, or read docs/notes.md"}']); });`));
   const all = await quick(t, dir, [], { CALLBOARD_TEST_PROJECT: proj });
   assert.equal(all.code, 1, all.out);
   assert.doesNotMatch(all.out, /reads-nothing\.test\.ts reads/);

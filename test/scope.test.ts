@@ -308,6 +308,17 @@ test('what a test reads is held against the declaration: a set\'s test may read 
   assert.deepEqual(said({ 'test/x.test.ts': ['./', 'docs/b.md'] }), ['test/x.test.ts reads ./, docs/b.md, of the class docs in check-scope.json, whose "tests" does not name it']);
 });
 
+test('an end-to-end test may not read a class\'s files even where the class names it, as the quick check runs none for them; it is told to read a fixture', () => {
+  const named = { ...narrow, classes: narrow.classes.map((c) => (c.tests ? { ...c, tests: [...c.tests, 'test/e2e-read.test.ts'] } : c)) };
+  assert.deepEqual(scopeOf(pr('M docs/a.md'), named, noMap, UNIT).need, { kind: 'quick', e2e: [], left: without('test/reads.test.ts') }, 'naming it does not run it');
+  for (const d of [narrow, named]) {
+    const said = undeclaredReads(new Map([['test/e2e-read.test.ts', new Set(['docs/a.md'])], ['test/reads.test.ts', new Set(['docs/a.md'])]]), d);
+    assert.equal(said.length, 1, said.join('\n'));
+    assert.match(said[0]!, /^test\/e2e-read\.test\.ts reads docs\/a\.md, of the class docs in check-scope\.json: .*no end-to-end file.*fixture/);
+    assert.doesNotMatch(said[0]!, /Name the test/);
+  }
+});
+
 test('a class may name the tests that read it only as a list of paths, on a quick class', () => {
   const bad = (c: object) => (parseScopeDecl(JSON.stringify({ quick: 'x', unit: ['test/*'], classes: [{ name: 'a', paths: ['a'], ...c }] })) as { error: string }).error;
   assert.match(bad({ check: 'quick', tests: 'test/a.test.ts' }), /"tests"/);

@@ -6,7 +6,7 @@
 // says so. Its name does not end in .test.ts, so the suite does not run it.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { classOf, matches, SCOPE_FILE, type ScopeDecl } from '../src/core/scope.ts';
+import { classOf, isUnit, matches, SCOPE_FILE, type ScopeDecl } from '../src/core/scope.ts';
 
 /**
  * What each test file read, by its path in the project: files by their
@@ -47,10 +47,15 @@ export function undeclaredReads(reads: Map<string, Set<string>>, decl: ScopeDecl
     for (const e of [...entries].sort()) {
       for (const name of classesRead(e, decl)) {
         const c = decl.classes.find((k) => k.name === name)!;
-        if (c.tests && !c.tests.includes(test)) found.set(name, [...(found.get(name) ?? []), e]);
+        // A class's tests are unit and CLI files: the quick check runs no end-to-end file for it, named there or not.
+        if (c.tests && !(c.tests.includes(test) && isUnit(test, decl))) found.set(name, [...(found.get(name) ?? []), e]);
       }
     }
     for (const [name, list] of found) {
+      if (!isUnit(test, decl)) {
+        out.push(`${test} reads ${some(list)}, of the class ${name} in ${SCOPE_FILE}: a change to it alone runs no end-to-end file, so not this test, whatever "tests" names. Have it read a fixture of its own, or check the file in a unit or CLI test.`);
+        continue;
+      }
       out.push(`${test} reads ${some(list)}, of the class ${name} in ${SCOPE_FILE}, whose "tests" does not name it: a change to it alone would not run this test. Name the test there, or have it read a file of its own.`);
     }
     for (const a of decl.apart ?? []) {
