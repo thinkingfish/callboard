@@ -40,9 +40,15 @@ export function copiesArgs(): string[] {
   return existsSync(COPIES_PRELOAD) ? ['--require', COPIES_PRELOAD] : [];
 }
 
-/** A worker thread's options: this process's, which it would inherit, less a preload that is no longer there. */
+/**
+ * A worker thread's options: this process's, which it would inherit, less a
+ * preload that is no longer there. The launcher names the preload by way of
+ * bin/, and Node keeps the option as given, so paths are compared resolved.
+ */
 export function workerArgs(args: readonly string[] = process.execArgv): string[] {
-  return args.filter((a, i) => existsSync(COPIES_PRELOAD) || !(a === COPIES_PRELOAD || (a === '--require' && args[i + 1] === COPIES_PRELOAD)));
+  if (existsSync(COPIES_PRELOAD)) return [...args];
+  const isPreload = (path: string | undefined) => path !== undefined && resolve(path) === COPIES_PRELOAD;
+  return args.filter((a, i) => !(a === '--require' && isPreload(args[i + 1])) && !(args[i - 1] === '--require' && isPreload(a)) && !(a.startsWith('--require=') && isPreload(a.slice('--require='.length))));
 }
 
 /** Where a checkout's copies for lanes are: own/, which a lane sees, and beside it which checkout it is for. */

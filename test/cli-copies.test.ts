@@ -212,6 +212,8 @@ test('CALLBOARD_CODE_DIR moves the copies only inside a test run\'s directory', 
 function lanedHome(t: Cleanup): Env {
   const e = setup(t);
   delete e.env['CALLBOARD_CODE_DIR'];
+  // On here, whatever the run was started with.
+  delete e.env['CALLBOARD_CODE_COPIES'];
   e.cb('workspace', 'set', 'customer', '--fake', e.profile('customer'));
   e.cb('initiative', 'add', 'work', '--workspace', 'customer', '--name', 'Work', '--repo', e.repo, '--delivery', 'off');
   e.cb('pref', 'set', '--workspace', 'customer', 'lanes.enabled', 'on');
@@ -354,7 +356,9 @@ test('under npm test, a test file\'s own process runs copies from the run\'s dir
   assert.ok(process.execArgv.includes(join(ROOT, 'src', 'copies-preload.cjs')), process.execArgv.join(' '));
   const dir = process.env['CALLBOARD_CODE_DIR'];
   assert.ok(dir, 'the run names a directory for copies');
-  assert.ok(filesUnder(join(dir, 'own')).length > 100, 'a copy of every source');
+  // A run started with copies off, to compare, writes none.
+  if (process.env['CALLBOARD_CODE_COPIES'] === 'off') assert.deepEqual(filesUnder(dir), []);
+  else assert.ok(filesUnder(join(dir, 'own')).length > 100, 'a copy of every source');
 });
 
 test('a program Callboard starts is given the preload only while it is there', async (t) => {
@@ -364,7 +368,9 @@ test('a program Callboard starts is given the preload only while it is there', a
   assert.deepEqual(workerArgs(['--a', '--require', preload, '--require', 'x.cjs']), ['--a', '--require', preload, '--require', 'x.cjs']);
   // An older branch under a running watcher: a checkout of its own, whose preload is gone by the time it is asked.
   const c = small(t);
-  c.write('cli.ts', "import { copiesArgs, workerArgs } from './copies.ts';\nimport { rmSync } from 'node:fs';\nconst p = copiesArgs()[1]!;\nrmSync(p);\nconsole.log(copiesArgs().length, workerArgs(['--a', '--require', p, '--require', 'x.cjs']).join(' '));\n");
   copyFileSync(join(ROOT, 'src', 'copies.ts'), join(c.dir, 'src', 'copies.ts'));
-  assert.equal(c.start(), '0 --a --require x.cjs');
+  c.write('cli.ts', "import { copiesArgs, workerArgs } from './copies.ts';\nimport { rmSync } from 'node:fs';\nimport { Worker } from 'node:worker_threads';\nconst p = copiesArgs()[1]!;\nrmSync(p);\nconsole.log(copiesArgs().length, workerArgs(['--a', '--require', p, `--require=${p}`, '--require', 'x.cjs']).join(' '));\n"
+    // With the options the launcher itself gave this process, spelled as it spells them.
+    + "new Worker(\"console.log('worker runs')\", { eval: true, execArgv: workerArgs() }).on('error', (e) => console.log(e.message.split('\\n')[0]));\n");
+  assert.equal(c.start(), '0 --a --require x.cjs\nworker runs');
 });

@@ -40,17 +40,36 @@ median wall and mean CPU:
 | `callboard status` | 656 ms, CPU 883 ms | 302 ms, CPU 310 ms | 65% less |
 | First start, no copies (12 runs of `help`) | 517 ms, CPU 778 ms | 541 ms, CPU 831 ms | 7% more |
 
-Wall time is 51% to 54% less. The 203 unit and CLI files with a new time used
-1739 s of CPU, against 2027 s when they last passed before (14% less). The
-runner's records give these, from different runs. The whole suite was not run
-again on the implementation: CI does that. The prototype's 27% stands for it.
+Wall time is 51% to 54% less.
 
-All criteria below are met, the whole test run's on the prototype's figure.
+**Tests.** The same nine test files (four of them end-to-end), on one commit
+with copies off and on by turns, all CPU time in each run's cgroup:
+
+| | Off | On |
+|---|---|---|
+| First pair | 104 s | 70 s |
+| Second pair | 95 s | 86 s |
+
+That is 22% less on average, but the pairs differ widely (33% and 10%), and
+nine files are not the suite.
+
+**Against the criteria below:**
+
+- The three commands meet theirs, and so does the first start.
+- The whole test run's is not verified on the implementation. The decision to
+  go on rested on the prototype, which saved 27% of a whole run. That one
+  reached every Node process through `NODE_OPTIONS`. The implementation reaches
+  the test files' processes, `bin/callboard`, and the children given
+  `copiesArgs()`. The whole suite is left to CI, which does not measure this.
+
+An earlier version of this entry gave 14% less for "203 unit and CLI files".
+That was wrong: it compared the runner's records, which every worktree of the
+repository shares, so they held end-to-end files and other tasks' runs.
 
 The tests that an edited, switched, or deleted source never runs old code pass
 without copies too. Against a loader that names a copy by its path, all three
-fail: `'one 1'` where `'two 1'` is expected, twice, and the deleted module
-still runs.
+fail: after the edit it prints `'one 1'`, not `'two 1'`; after the switch back,
+`'two 1'`, not `'one 1'`; and the deleted module still runs.
 
 ## Goal
 
