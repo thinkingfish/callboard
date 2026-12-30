@@ -9,7 +9,7 @@ import { TMUX_COMMAND_MAX, TmuxAdapter, adapterNow, commandBytes, respawnArgs, t
 import { buildLaunch } from '../src/adapters/harness.ts';
 import { noSockets } from './sockets.ts';
 import { killServer } from './tmux-server.ts';
-import { tempDir } from './helpers.ts';
+import { tempDir } from './base.ts';
 
 function withEnv(t: TestContext, vars: Record<string, string | undefined>): void {
   const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));

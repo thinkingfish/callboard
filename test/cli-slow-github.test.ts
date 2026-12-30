@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { useProcDir } from '../src/github.ts';
-import { ROOT, advance, basicInitiative, clockNow, fakeGh, processesOf, rows, seededConverged, seededPair, setup, waitFor, type Env, type FakeGh } from './helpers.ts';
+import { ROOT, advance, basicInitiative, clockNow, fakeGh, processesOf, rows, savedHome, seededConverged, seededPair, setup, waitFor, type Env, type FakeGh } from './helpers.ts';
 
 /** Three tasks more, each with an open PR that is due. */
 function openPrs(e: Env, gh: FakeGh): void {
@@ -176,6 +176,18 @@ test('a poll answered passes later keeps the time it began, and one overtaken by
   assert.ok(pr(e, task)!.poll_started_at! > second, 'the task pushed: what the first read brings may be from before it');
 });
 
+/**
+ * The tests of a write to GitHub, each with the state it starts from: demo.1
+ * converged with its PR body asked for (asked), or its PR #7 open (open).
+ * One test at the end makes both once and puts the state back before each
+ * (savedHome), as converging and opening is most of what each would do.
+ */
+const writes: { state: 'asked' | 'open'; name: string; fn: (w: Writes, t: TestContext) => void | Promise<void> }[] = [];
+type Writes = { e: Env } & ReturnType<typeof converged> & Awaited<ReturnType<typeof withNewBody>>;
+function from(state: 'asked' | 'open', name: string, fn: (w: Writes, t: TestContext) => void | Promise<void>): void {
+  writes.push({ state, name, fn });
+}
+
 /** demo.1 converged with its PR body asked for; approve() answers it. */
 function converged(e: Env): { gh: FakeGh; task: string; commit: string; approve: () => void } {
   const gh = fakeGh(e);
@@ -208,9 +220,7 @@ async function writeUntil(e: Env, gh: FakeGh, step: keyof typeof COMMANDS, what:
   await waitFor(what, holds, { env: e });
 }
 
-test('a push and a PR that take many passes happen once each, though the task closes meanwhile', async (t) => {
-  const e = setup(t);
-  const { gh, task, approve } = converged(e);
+from('asked', 'a push and a PR that take many passes happen once each, though the task closes meanwhile', async ({ e, gh, task, approve }, t) => {
   approve();
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '20';
   gh.slow(400);
@@ -232,9 +242,7 @@ for (const [how, lose] of [
   ['its process killed', (gh: FakeGh) => gh.lose('create')],
   ['a failure said after GitHub took it', (gh: FakeGh) => gh.failAfter('create', 'net/http: TLS handshake timeout')],
 ] as const) {
-  test(`a PR GitHub opened, its answer lost (${how}), is found and recorded, not opened again`, async (t) => {
-    const e = setup(t);
-    const { gh, task, approve } = converged(e);
+  from('asked', `a PR GitHub opened, its answer lost (${how}), is found and recorded, not opened again`, async ({ e, gh, task, approve }, t) => {
     approve();
     lose(gh);
     await e.tickUntil('the PR recorded', () => pr(e, task));
@@ -245,9 +253,7 @@ for (const [how, lose] of [
   });
 }
 
-test('a PR whose answer was lost and that someone closed before the recovery is recorded as closed, and no second one opens', async (t) => {
-  const e = setup(t);
-  const { gh, task, approve } = converged(e);
+from('asked', 'a PR whose answer was lost and that someone closed before the recovery is recorded as closed, and no second one opens', async ({ e, gh, task, approve }, t) => {
   approve();
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   gh.lose('create');
@@ -259,9 +265,7 @@ test('a PR whose answer was lost and that someone closed before the recovery is 
   assert.match(items(e), /\[pr-closed\]/);
 });
 
-test('with another PR from the branch, or none listed, a lost open asks: nothing is taken over, and a second create waits for the retry', async (t) => {
-  const e = setup(t);
-  const { gh, task, commit, approve } = converged(e);
+from('asked', 'with another PR from the branch, or none listed, a lost open asks: nothing is taken over, and a second create waits for the retry', async ({ e, gh, task, commit, approve }, t) => {
   approve();
   // The connection fails before GitHub has it, and someone opens one by hand before Callboard looks.
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
@@ -290,9 +294,7 @@ test('with another PR from the branch, or none listed, a lost open asks: nothing
   assert.equal(pr(e, task)!.number, 7);
 });
 
-test('a push whose process was killed is pushed again, and the PR opens once', async (t) => {
-  const e = setup(t);
-  const { gh, task, commit, approve } = converged(e);
+from('asked', 'a push whose process was killed is pushed again, and the PR opens once', async ({ e, gh, task, commit, approve }, t) => {
   approve();
   e.cb('delivery', 'on', 'demo');
   // The push was recorded, and its process never started: the watcher died in between.
@@ -307,13 +309,12 @@ test('a push whose process was killed is pushed again, and the PR opens once', a
   assert.deepEqual([done(e, 'push'), done(e, 'open'), creates(gh)], [1, 1, 1]);
 });
 
-/** demo.1 with PR #7 open, and a new body approved whose edit has not gone yet; the title and body on the PR now. */
-async function withNewBody(e: Env): Promise<{ gh: FakeGh; task: string; old: string; approveNew: (text: string) => number }> {
-  const { gh, task, approve } = converged(e);
+/** Opens demo.1's PR #7: its body now, and what approves a new one, whose edit has not gone yet. */
+async function withNewBody(e: Env, { gh, task, approve }: ReturnType<typeof converged>): Promise<{ old: string; approveNew: (text: string) => number }> {
   approve();
   await e.tickUntil('the PR', () => pr(e, task)?.state === 'OPEN');
   return {
-    gh, task, old: gh.view(7).body!,
+    old: gh.view(7).body!,
     approveNew(text) {
       const file = join(e.dir, `body-${text.length}.md`);
       writeFileSync(file, text);
@@ -326,9 +327,7 @@ async function withNewBody(e: Env): Promise<{ gh: FakeGh; task: string; old: str
   };
 }
 
-test('an edit GitHub took, its answer lost, is done: no second edit', async (t) => {
-  const e = setup(t);
-  const { gh, task, approveNew } = await withNewBody(e);
+from('open', 'an edit GitHub took, its answer lost, is done: no second edit', async ({ e, gh, task, approveNew }, t) => {
   gh.lose('edit');
   const q = approveNew('The new body.\n');
   await e.tickUntil('the edit recorded', () => pr(e, task)!.body_question === q);
@@ -338,9 +337,7 @@ test('an edit GitHub took, its answer lost, is done: no second edit', async (t) 
   assert.doesNotMatch(items(e), /\[publish\]|\[pr-body-edited\]/);
 });
 
-test("a collaborator's edit made after a lost one stays, and the developer is offered both, a newer approval waiting behind it", async (t) => {
-  const e = setup(t);
-  const { gh, task, approveNew } = await withNewBody(e);
+from('open', "a collaborator's edit made after a lost one stays, and the developer is offered both, a newer approval waiting behind it", async ({ e, gh, task, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   gh.lose('edit');
   approveNew('The new body.\n');
@@ -363,9 +360,7 @@ test("a collaborator's edit made after a lost one stays, and the developer is of
   assert.equal(gh.view(7).body, 'A newer body yet.\n');
 });
 
-test('an edit that never arrived is not sent again by itself, nor by a retry over an edit made after the recovery read', async (t) => {
-  const e = setup(t);
-  const { gh, task, old, approveNew } = await withNewBody(e);
+from('open', 'an edit that never arrived is not sent again by itself, nor by a retry over an edit made after the recovery read', async ({ e, gh, task, old, approveNew }, t) => {
   gh.lose('edit-before');
   approveNew('The new body.\n');
   // Its answer, and the recovery's read of the old text, come in passes after they were asked for.
@@ -390,9 +385,7 @@ test('an edit that never arrived is not sent again by itself, nor by a retry ove
   assert.match(items(e), /\[pr-body-edited\]/);
 });
 
-test('an edit that never arrived, and nobody else touched, goes once on the retry', async (t) => {
-  const e = setup(t);
-  const { gh, task, old, approveNew } = await withNewBody(e);
+from('open', 'an edit that never arrived, and nobody else touched, goes once on the retry', async ({ e, gh, task, old, approveNew }, t) => {
   gh.lose('edit-before');
   const q = approveNew('The new body.\n');
   await e.tickUntil('the failure', () => /\[publish\]/.test(items(e)));
@@ -437,9 +430,7 @@ async function heldEdit(e: Env, gh: FakeGh): Promise<number> {
   return Number(readFileSync(join(e.home, 'github', String(id), 'pid'), 'utf8').trim());
 }
 
-test('a write whose wrapper alone died still counts as under way while gh runs: nothing settles before it ends, and it lands on no later edit of Callboard\'s', async (t) => {
-  const e = setup(t);
-  const { gh, task, approveNew } = await withNewBody(e);
+from('open', 'a write whose wrapper alone died still counts as under way while gh runs: nothing settles before it ends, and it lands on no later edit of Callboard\'s', async ({ e, gh, task, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   const q = approveNew('The new body.\n');
   const pid = await heldEdit(e, gh);
@@ -467,9 +458,7 @@ function procOf(t: TestContext, e: Env, pids: number[]): string {
   return dir;
 }
 
-test('a gh the write starts while Callboard ends it is ended in the same pass', async (t) => {
-  const e = setup(t);
-  const { gh, old, approveNew } = await withNewBody(e);
+from('open', 'a gh the write starts while Callboard ends it is ended in the same pass', async ({ e, gh, old, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   approveNew('The new body.\n');
   await heldEdit(e, gh);
@@ -497,9 +486,7 @@ test('a gh the write starts while Callboard ends it is ended in the same pass', 
   assert.equal(gh.view(7).body, old);
 });
 
-test('a write is not settled while a process of it cannot be told, in the midst of its exec', async (t) => {
-  const e = setup(t);
-  const { gh, approveNew } = await withNewBody(e);
+from('open', 'a write is not settled while a process of it cannot be told, in the midst of its exec', async ({ e, gh, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   approveNew('The new body.\n');
   const wrapper = await heldEdit(e, gh);
@@ -519,9 +506,7 @@ test('a write is not settled while a process of it cannot be told, in the midst 
   await e.tickUntil('it to be settled', () => !writing(e, 'body'));
 });
 
-test('a process that never shows an environment, in the session of a write past its limit, is never signalled: the developer is asked, and a process of the write itself still holds it', async (t) => {
-  const e = setup(t);
-  const { gh, task, approveNew } = await withNewBody(e);
+from('open', 'a process that never shows an environment, in the session of a write past its limit, is never signalled: the developer is asked, and a process of the write itself still holds it', async ({ e, gh, task, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   approveNew('The new body.\n');
   const wrapper = await heldEdit(e, gh);
@@ -572,9 +557,7 @@ test('a process that never shows an environment, in the session of a write past 
   await e.tickUntil('it to be settled', () => !writing(e, 'body'));
 });
 
-test('a write past its limit is ended, whole, before it is settled', async (t) => {
-  const e = setup(t);
-  const { gh, old, approveNew } = await withNewBody(e);
+from('open', 'a write past its limit is ended, whole, before it is settled', async ({ e, gh, old, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   approveNew('The new body.\n');
   await heldEdit(e, gh);
@@ -588,9 +571,7 @@ test('a write past its limit is ended, whole, before it is settled', async (t) =
 });
 
 for (const lost of [false, true]) {
-  test(`a PR recorded by hand while Callboard's own open was under way stays the task's, and the one opened is shown (${lost ? 'its answer lost' : 'its answer on file'})`, async (t) => {
-    const e = setup(t);
-    const { gh, task, commit, approve } = converged(e);
+  from('asked', `a PR recorded by hand while Callboard's own open was under way stays the task's, and the one opened is shown (${lost ? 'its answer lost' : 'its answer on file'})`, async ({ e, gh, task, commit, approve }, t) => {
     approve();
     e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
     if (lost) gh.failAfter('create', 'net/http: TLS handshake timeout');
@@ -613,9 +594,7 @@ for (const lost of [false, true]) {
   });
 }
 
-test('where processes cannot be read, a stale write whose group number is in use is never signalled: the write stays guarded, and the developer is asked', (t) => {
-  const e = setup(t);
-  const { gh, task, commit, approve } = converged(e);
+from('asked', 'where processes cannot be read, a stale write whose group number is in use is never signalled: the write stays guarded, and the developer is asked', ({ e, gh, task, commit, approve }, t) => {
   // A reboot left a push behind, and its group's number belongs to some other job now.
   const group = 424242;
   const db = new DatabaseSync(join(e.home, 'callboard.db'), { timeout: 5000 });
@@ -654,9 +633,7 @@ test('where processes cannot be read, a stale write whose group number is in use
   assert.doesNotMatch(items(e), /\[publish\]/);
 });
 
-test('the PR Callboard opened, recorded by hand in another spelling of its URL, is no conflict', async (t) => {
-  const e = setup(t);
-  const { gh, task, approve } = converged(e);
+from('asked', 'the PR Callboard opened, recorded by hand in another spelling of its URL, is no conflict', async ({ e, gh, task, approve }, t) => {
   approve();
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   await writeUntil(e, gh, 'open', 'GitHub to open #7', () => gh.view(7).title);
@@ -670,9 +647,7 @@ test('the PR Callboard opened, recorded by hand in another spelling of its URL, 
   assert.equal(done(e, 'open'), 1);
 });
 
-test('following the opened PR from the conflict item, by another spelling of its URL, clears the item', async (t) => {
-  const e = setup(t);
-  const { gh, task, commit, approve } = converged(e);
+from('asked', 'following the opened PR from the conflict item, by another spelling of its URL, clears the item', async ({ e, gh, task, commit, approve }, t) => {
   approve();
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   await writeUntil(e, gh, 'open', 'GitHub to open #7', () => gh.view(7).title);
@@ -684,4 +659,18 @@ test('following the opened PR from the conflict item, by another spelling of its
   e.cb('tick');
   assert.equal(pr(e, task)!.number, 7);
   assert.doesNotMatch(items(e), /\[publish\]|gh pr close/);
+});
+
+test('a write to GitHub', async (t) => {
+  const e = setup(t);
+  const task = converged(e);
+  const asked = savedHome(t, e);
+  const body = await withNewBody(e, task);
+  const states = { asked, open: savedHome(t, e) };
+  for (const x of writes) {
+    await t.test(x.name, async (st) => {
+      states[x.state]();
+      await x.fn({ e, ...task, ...body }, st);
+    });
+  }
 });

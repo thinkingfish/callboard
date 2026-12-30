@@ -231,6 +231,32 @@ decisions.
   every end-to-end file; otherwise the quick check with the union of
   their end-to-end files. Each path's class and what it asked is the
   reason shown.
+- **The unit and CLI files it leaves out** (callboard.226). The quick check
+  runs every unit and CLI file but those the declaration says the change
+  cannot break. A `quick` class may name the only tests that read its paths
+  (`tests`, on docs); a change to such paths alone runs those. A set of
+  tests may stand `apart` with all it `covers` (the test tools' own); it
+  runs when the change touches a covered path or one of its tests. A path
+  in no class, or no change at all, leaves nothing out. Every run records
+  the files each test opens, lists, or loads, in its own process and those
+  it starts, and fails when a test reads what the declaration does not say
+  it reads, so neither list goes stale silently. An end-to-end test may not
+  read a class that names its `tests`, even named there, since the quick
+  check runs none for such a path. A need and a record name
+  the files left out (`left`), and a run covers a need only when the need
+  leaves out all the run did. The record holds what the runner says it left
+  out (`CALLBOARD_CHECK_LEFT`), and an older Callboard passes over it.
+- **Docs added after a full check** (callboard.226, asked for by the
+  developer on 2026-12-29). `scopeFor` walks back from the tip to the merge
+  base for the nearest commit whose full check has a result on a clean
+  tree. Where it passed, contains the merge base, and every path changed
+  since is of a class that names its readers (docs), the scope is that of
+  what changed since (`scopeSince`), and the lines name the run (`on`). A
+  path must be docs, and a test left out, both by the merge base's
+  declaration and by that commit's: a branch can neither widen the class
+  for its own later change nor leave out a test it taught to read docs.
+  `mergeCheck` takes the whole change's scope for a PR head that does not
+  contain its polled base.
 - **The coverage map.** A full `callboard check` of a commit whose code has
   no map records one: `test/coverage-preload.ts` in every process of the
   end-to-end tier writes the functions that ran (V8's binary function

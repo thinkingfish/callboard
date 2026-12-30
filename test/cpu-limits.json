@@ -1,0 +1,11 @@
+{
+  "seconds": 75,
+  "files": {
+    "test/cli-draft-pr.test.ts": { "seconds": 280, "why": "used 187 s when the limit was set: tests of a PR's whole course; trimmed under a task of its own" },
+    "test/runner.test.ts": { "seconds": 135, "why": "used 90 s: each test starts the runner, with node --test and tsc, on a project" },
+    "test/cli-slow-github.test.ts": { "seconds": 110, "why": "used 75 s: 20 tests of writes cut short, each several passes with gh and its wrapper as processes" },
+    "test/cli-check-scope.test.ts": { "seconds": 100, "why": "used 67 s: each test runs quick or full checks on a project" },
+    "test/cli-console.test.ts": { "seconds": 95, "why": "used 64 s: serves the console to many tests" },
+    "test/cli-publish-briefing.test.ts": { "seconds": 90, "why": "used 61 s: 16 tests of posting and its retries, each a dozen passes" }
+  }
+}
