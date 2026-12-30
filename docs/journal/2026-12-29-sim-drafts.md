@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
+prs: [204]
+beta_skills: [pr-guide]
 ---
 
 # Run the simulator with draft PRs on
@@ -97,5 +98,35 @@ not ok 2 - drafts change nothing in the run a seed names: ...
 
 ## Left for later
 
-Proposed as an idea: `npm run sim` can lose the end of its output, the result
-included, when that is a pipe.
+Proposed as ideas, not fixed here:
+
+- `npm run sim` can lose the end of its output, the result included, when that
+  is a pipe.
+- A park test in `test/e2e-park.test.ts` fails when the test files are in
+  `/dev/shm`, because it depends on the length of the temp path.
+
+## Outcome
+
+Shipped: branch `sim-drafts` merges as PR #204. `npm test` and CI now run seed 58
+with draft PRs on, no seed in use changed, and nothing in `src/` changed.
+
+- The review converged in round 1 on `2a33890`, with no findings.
+- The reviewer's full check passed on that commit in 12m 26s, with the default
+  temp root. The author's full check there, with the test files in `/dev/shm`,
+  failed one test, the park test above. Run alone, that file fails under
+  `/dev/shm` and passes under `/tmp`.
+- The new file took about 11 s by itself. The time of a whole run before and
+  after was not compared.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation** — "Report validation at its actual strength" kept the
+  author's failed full check in the body, beside the reviewer's pass.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development` — the tests against a stub first.
+- `pr-guide` (beta) — the PR body.
+- `engineering-journal` — closing this entry.
