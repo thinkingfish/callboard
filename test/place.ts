@@ -22,6 +22,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, statfsSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { testCodeDir } from '../src/copies.ts';
 import { formatBytes, parseBytes } from '../src/core/prefs.ts';
 import { diskUsage, procPaths, readMemory } from '../src/resources.ts';
 import { spawnSync } from '../src/spawn.ts';
@@ -126,9 +127,9 @@ export function makeRoot(say: (line: string) => void): { root: string; lock: Dat
   return { root, lock: holdRoot(root), memory: place.memory };
 }
 
-/** What the processes a run starts see of its place: its root, and no /dev/shm, so that Callboard under test neither counts nor removes other runs' files there. */
-export function placeEnv(root: string): { CALLBOARD_TEST_TMP: string; CALLBOARD_SHM: string } {
-  return { CALLBOARD_TEST_TMP: root, CALLBOARD_SHM: join(root, 'no-shm') };
+/** What the processes a run starts see of its place: its root, and no /dev/shm, so that Callboard under test neither counts nor removes other runs' files there. They share one directory of stripped sources (src/copies.ts), an outer run's where a test starts this one: a copy is named by its content, so it is right for both. */
+export function placeEnv(root: string, outer: NodeJS.ProcessEnv = process.env): { CALLBOARD_TEST_TMP: string; CALLBOARD_SHM: string; CALLBOARD_CODE_DIR: string } {
+  return { CALLBOARD_TEST_TMP: root, CALLBOARD_SHM: join(root, 'no-shm'), CALLBOARD_CODE_DIR: testCodeDir(outer) ?? join(root, 'code') };
 }
 
 let own: { root: string; lock: DatabaseSync } | null = null;

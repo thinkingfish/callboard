@@ -1364,6 +1364,7 @@ worktree paths, and git metadata mean the same thing on both sides.
 | C's profiles (`claude_profile`, `codex_profile`, `fake_profile`; for the default Claude profile, `~/.claude` and `~/.claude.json`) | read-write | logins, transcripts, and rollouts; Callboard reads the transcripts from outside. A profile the developer's own sessions also use (below) gives the lane more than C's |
 | tools: `~/.local/bin`, `~/.cargo/bin`, `~/.gitconfig`, `~/.config/git`, and the directory each harness, node, and git really live in when outside the system (Claude Code's `~/.local/bin/claude` links into `~/.local/share/claude/versions`) | read-only | the harnesses, node, git |
 | the Callboard checkout's `bin/`, `src/`, and `package.json` (and `test/fake-agent.ts` for a fake profile) | read-only | `callboard` and its hooks; never the whole checkout, whose `.callboard-worktrees/` hold other tasks |
+| copies of that `src/`'s files with their types stripped, `$CALLBOARD_HOME/code/lanes/<checkout>/own`, bound at `$CALLBOARD_HOME/code/own` | read-only | a start strips nothing (see Stripped copies of the sources) |
 | `lanes.shared` and C's `lanes.paths` | read-only (a `lanes.paths` entry ending in `:rw`, read-write) | see below |
 | `$CALLBOARD_HOME/spool/<C>`, bound at `$CALLBOARD_HOME/spool` | read-write | signals and hook events |
 | `$CALLBOARD_HOME/status/<C>`, bound at `$CALLBOARD_HOME/status` | read-write | the status line's figures (`callboard statusline`) |
@@ -5722,6 +5723,47 @@ callboard schedule list|show|pause|resume|rm
   invariant holds after every event: at most one run of a schedule has an
   open task, runs come only at its due times and in order, and each
   queued run's window starts where the last successful one ended.
+
+## Stripped copies of the sources (callboard.247)
+
+Node strips the types from about 100 files each time `callboard` starts, which
+was most of a start's CPU time. `bin/callboard` now loads
+`src/copies-preload.cjs` first. For each `.ts` file of the checkout's `src/`
+and `test/`, it reads the source, takes its SHA-256, and gives Node the copy of
+that name. With no such copy, it strips the source and writes one. There is
+still no build step.
+
+- **Never old code.** A copy's name is its source's content, so an edit, a
+  pull, or a branch switch gives another name, whatever the files' times say.
+  Node still finds modules in the real tree, so a deleted file is not found.
+- **Paths, lines, and columns** are the source's: a module keeps its source's
+  URL, and stripping leaves spaces.
+- **Whole copies only.** A copy is written to a file of its own and renamed. It
+  ends with a line that names its source's hash, and one without that line is
+  not used.
+- **Failures change nothing.** A copy that cannot be read or written leaves the
+  file to be stripped in memory, as before.
+
+| Under `<home>/code/` (mode 0700) | Holds |
+| --- | --- |
+| `own/<node version>/` | copies from every checkout that uses this home |
+| `lanes/<checkout>/own/` | what a lane sees: copies of the installed checkout's sources as they are now, and nothing else |
+| `tmp/` | files being written |
+
+**Lanes.** A copy keeps its source's comments and strings, so the store in
+`own/` would show a lane text from checkouts it does not see. A lane gets its
+own directory instead, read-only. Callboard fills it before each lane starts,
+removing every copy that matches no current source. If that fails, the lane
+starts with no copies and strips in memory. A watcher pass fills it again when
+a source changed. Until that pass, a running lane can still read the text as it
+was just before the edit. A link inside `src/` is not followed.
+
+**Old copies.** Once a day a pass removes copies written over 30 days ago, and
+the lanes' directory of a checkout that is gone. A running process has its code
+in memory, and strips what it loads later, so removal breaks nothing.
+
+Node's compile cache would save a little more, but it matches a file by size
+and CRC-32, not by content, so it is not used.
 
 ## Stored data
 

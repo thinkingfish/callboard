@@ -101,6 +101,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { spawnSync } from '../src/spawn.ts';
 import { withStdio } from '../src/stdio.ts';
+import { copiesArgs, fillStore } from '../src/copies.ts';
 import { createRequire } from 'node:module';
 import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
@@ -711,12 +712,19 @@ if (memory) {
 // Every Node process of the run loads src/stdio.ts first, so what one prints reaches the pipe that reads it inside an
 // agent's sandbox: the test files' reports to node --test, and the output of the children a test reads.
 const env: NodeJS.ProcessEnv = offline(withStdio({ ...process.env, ...placeEnv(root) }));
+// They start from stripped copies of the sources, as a user's commands do. A copy that cannot be made leaves its file to the process that loads it.
+// A run that a test starts shares the outer run's, which that one filled.
+try {
+  if (env['CALLBOARD_CODE_DIR'] === join(root, 'code')) fillStore(ROOT, env);
+} catch (e) {
+  process.stderr.write(`cannot keep stripped copies of the sources in ${env['CALLBOARD_CODE_DIR']}: ${(e as Error).message}\n`);
+}
 delete env['CALLBOARD_TEST_GATE'];
 delete env['CALLBOARD_TEST_TIMES'];
 /** Where each test file's process records its output (test/output-preload.ts), for watchBudgets. */
 const outputsDir = join(root, 'outputs');
 mkdirSync(outputsDir);
-const outputArgs = ['--import', join(import.meta.dirname, 'output-preload.ts')];
+const outputArgs = [...copiesArgs(), '--import', join(import.meta.dirname, 'output-preload.ts')];
 // Where the tests that need a socket say they left themselves out; set only where this run's own probe was refused one.
 const socketTests = join(root, 'socket-tests');
 delete env[NO_SOCKETS_VAR];

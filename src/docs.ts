@@ -18,6 +18,7 @@ import { ALWAYS, codexSkillCall, describeWhen, parseDeclared, resolveSkills, sam
 import { classify, codeHunks, commentsChanged, isScript, parseHunks, sameCode, syntaxFor } from './core/textonly.ts';
 import { currentExchangeStart, settleCarries, type DocsBlock, type SubmissionRef } from './core/predict.ts';
 import type { Round } from './core/thread.ts';
+import { copiesArgs } from './copies.ts';
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
@@ -386,7 +387,7 @@ export function hasTypescript(root: string): boolean {
  */
 export function transpileSame(root: string, files: { name: string; before: string; after: string }[]): boolean[] | null {
   if (!files.length) return [];
-  const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', TRANSPILE, root], {
+  const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', ...copiesArgs(), TRANSPILE, root], {
     input: JSON.stringify(files), encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024,
   });
   if (r.status !== 0) return null;
