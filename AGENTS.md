@@ -46,7 +46,9 @@ text. Change it here, not in a harness-specific copy.
   use `pgrep -af 'test/run.ts'` in the same session to find the Node
   runner. For any other run in a lane, ask the developer. Confirm the run
   is yours (`docs/guide/waiting.md`, step 5) before issuing `kill <pid>` once.
-  Allow about 25 seconds for the tests to stop, then time for cleanup.
+  Allow about 31 seconds of possible waits with a confirmed pause
+  (1 + 5 + 25), about 25 without /proc, plus cleanup. These are estimates, not exit
+  deadlines.
   During shutdown the runner ignores further SIGINT and SIGTERM while it
   waits for tests to stop. It then sweeps its directory, releases any
   admission and removes its listing (quick checks appear outside the queue).
@@ -56,8 +58,8 @@ text. Change it here, not in a harness-specific copy.
   tests with `pgrep -af 'node.*test'` before signaling them. While it stops
   tests, the runner keeps the process that reads their output paused
   (state `T` in `ps`), so they can finish reporting and cleaning up; a
-  runner killed outright just then leaves it so, and `kill -CONT <pid>`
-  lets it end.
+  runner killed outright just then leaves it stopped. Follow step 5 to verify the reader before
+  using `kill -CONT <pid>`.
   The runner executes unit and CLI files
   together, eight at once (`CALLBOARD_TEST_UNIT_CONCURRENCY`), the
   longest first by the times they took when they last passed (a file
@@ -83,17 +85,28 @@ text. Change it here, not in a harness-specific copy.
   (`test/place.ts`), as do a test file run on its own and `npm run sim`;
   `CALLBOARD_TEST_TMP` names another directory. Where `/dev/shm` is missing,
   is no tmpfs, runs no scripts, or has less free than a run may keep there,
-  or where less memory is available than that above
-  `resources.min-available`, the files go under the system temp directory,
+  or where known available memory is below
+  `resources.min-available` plus the limit, the files go under the system temp directory,
   and one line says so and why; systems other than Linux always use that. GitHub's runners
   have a `/dev/shm`, so CI follows the same rule. A run that keeps more than
   512 MiB in memory (`CALLBOARD_TEST_MEMORY_LIMIT`) is stopped and fails,
-  naming the largest directory and the test files it was running. A
+  naming the largest directory and, for the runner, any known open files.
+  For example, `CALLBOARD_TEST_MEMORY_LIMIT=256MiB npm test` also changes
+  both placement checks (default memory threshold 4 GiB + 512 MiB).
+  The runner creates a child root even under `CALLBOARD_TEST_TMP`.
+  Standalone helpers and simulation use an override directly, without a
+  new root, sweep or watcher. Otherwise they create a root on demand and
+  watch it on tmpfs. Only the runner adds “Running then”. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
   or `setup(t)` from `test/helpers.ts`, which remove it when the test
   ends. A file whose tests all start from one long preparation makes it
   once and puts it back before each (`savedHome`, as in
-  `test/cli-draft-pr.test.ts`). `setup(t)` turns the daily digest off, so no run that crosses
+  `test/cli-draft-pr.test.ts`). Save a home without running sessions
+  and restore before each sequential subtest. That file's `onDraft` cases
+  run under “with a draft open”. A child title alone can miss the case.
+  Run `npm test -- --test-name-pattern='with a draft open' test/cli-draft-pr.test.ts`
+  and verify your case appears. This selects the group, not the whole file.
+  Quick checks accept file paths only. `setup(t)` turns the daily digest off, so no run that crosses
   its default time gets one; a test about the digest sets `digest.at` on
   its workspace. Each home takes no real home's tag, and its sessions run on a
   tmux server of its own (`e.server`, `e.tmux(...)`), never the developer's.
@@ -142,17 +155,22 @@ text. Change it here, not in a harness-specific copy.
 - `npm run check`: runs both, the full check. The reviewer runs it before
   converging, and the lead before merging, when the change's scope needs
   it (see Review exchange).
-- `npm run check:quick -- [test/e2e-<name>.test.ts ...]`: runs
-  `tsc --noEmit`, the unit and CLI files, and the end-to-end files the
-  change's scope gives (see Which check a round needs), with any named
+- `npm run check:quick -- [test/<name>.test.ts ...]`: runs
+  `tsc --noEmit`, the unit and CLI files, and existing end-to-end files the
+  quick scope gives (see Which check a round needs), with any named
   besides, two at once (`CALLBOARD_TEST_CONCURRENCY`). It leaves out the
   unit and CLI files `check-scope.json` says the change cannot break: for
   docs alone, all but the tests that read docs; for a change that touches
   nothing they cover, the test tools' own tests. It names what it left out
-  and why, and runs every file when it cannot tell what changed. It never
+  and why, and explains the scope in the summary.
+  Named paths add files, even an otherwise omitted unit or CLI file.
+  With unknown scope it selects all unit and CLI files and only named
+  end-to-end files. Full or unknown scope still needs the full check.
+  Socket omissions apply after selection. See “The unit and CLI files it
+  leaves out” in `docs/design-m1.md`. It never
   enters the test queue: it starts at once, takes no place, and writes no
-  admission log line, whatever else runs (`callboard tests` lists it,
-  outside the queue). Everything else is as in
+  admission log line, whatever else runs. A separate lock lets
+  `callboard tests` list it outside the queue when announcement succeeds. Everything else is as in
   `npm test`: its own temp root, a tmux server per test home, the CPU gate
   (while it holds files back, `callboard tests` says how many the check
   runs at once), and the leftovers check. It ends with a summary of what it ran, and how each
@@ -228,7 +246,9 @@ text. Change it here, not in a harness-specific copy.
   `test/base.ts` the helpers that need nothing of Callboard's own;
   `test/place.ts` where the tests' files go, and the limit on what a run
   keeps in memory;
-  `test/offline.ts` the environment that keeps tests off the network;
+  `test/offline.ts` the environment that limits Git to file and sets
+  a refusing proxy at 127.0.0.1:9 with localhost exempt. Programs that
+  ignore proxy variables can still connect;
   `test/sockets.ts` the probe for whether sockets are refused, and the mark
   of a test that needs one;
   `test/tmux-server.ts` names, kills, and checks
@@ -582,8 +602,7 @@ convention.
   Self-evident one-line changes need none.
 - Close the entry (`shipped` or `no-go`) in the revision that merges,
   naming the branch and the PR's number in its `prs:` frontmatter. The PR
-  opens first: Callboard opens it once the developer approves its body,
-  and then asks for the close, in one docs-only commit that the reviewer
+  opens first. Once it carries approved text, Callboard asks for the close, in one docs-only commit that the reviewer
   gets as a catch-up. There is no separate commit for the PR number.
 
 ## Signals to Callboard
@@ -607,7 +626,7 @@ convention.
   approval Callboard pushes the branch and opens the PR with them, and
   pushes each later converged revision. Where `pr.draft-at-convergence` is
   on, a draft is open before the approval, which then sets its text and
-  marks it ready: add commits, and do not rewrite pushed ones. Authors never push a pair task's
+  normally marks it ready. Add commits, and do not rewrite pushed ones. Authors never push a pair task's
   branch or open its PR.
 - `callboard derive --task <task> --repo <path> --branch <name> --note-file <file> [--input <path>]...`:
   hand work that has to continue in another repo or branch to a new task.
