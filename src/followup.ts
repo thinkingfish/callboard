@@ -1,19 +1,20 @@
 // What the engine reads from git to decide an author's next step after
 // convergence: whether the branch's journal entry is closed, how a reviewer
 // compares a rebased branch with its old head, and where a PR body goes.
-import { execFileSync } from './spawn.ts';
+import { exactGit, execFileSync } from './spawn.ts';
 import { dirname, join } from 'node:path';
+import { JOURNAL } from './core/scope.ts';
 import { forkPoint } from './privacy.ts';
 
 function git(repo: string, args: string[]): string | null {
   try {
-    return execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return execFileSync('git', args, { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return null;
   }
 }
 
-const JOURNAL = 'docs/journal';
+export { JOURNAL };
 /** Statuses that close an entry (engineering-journal). */
 const CLOSED = new Set(['shipped', 'no-go', 'abandoned', 'superseded']);
 
@@ -39,11 +40,20 @@ export function keepsJournal(repo: string, base: string, branch: string): boolea
   return [base, branch].some((ref) => git(repo, ['cat-file', '-e', `${ref}:${JOURNAL}`]) !== null);
 }
 
+/** Whether an entry's status closes it. */
+export const isClosed = (text: string): boolean => CLOSED.has(entryStatus(text) ?? '');
+
 /** The PR numbers an entry's frontmatter names in prs:. */
 export function entryPrs(text: string): number[] {
   const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   const v = fm ? /^prs:[ \t]*(.*)$/m.exec(fm[1]!)?.[1] ?? '' : '';
   return [...v.replace(/(^|\s)#.*$/, '').matchAll(/\d+/g)].map((m) => Number(m[0]));
+}
+
+/** The entries' paths a branch adds or changes from its fork point to `ref`; null when git cannot say. Read with -z: git quotes a name such as é.md otherwise, and it would be dropped. */
+export function changedEntries(repo: string, fork: string, ref: string): string[] | null {
+  return git(repo, ['diff', '-z', '--name-only', '--diff-filter=AMR', fork, ref, '--', JOURNAL])
+    ?.split('\0').filter((f) => f.endsWith('.md') && f !== `${JOURNAL}/README.md`) ?? null;
 }
 
 /**
@@ -56,12 +66,11 @@ export function journalState(repo: string, base: string, commit: string, pr?: nu
   if (git(repo, ['cat-file', '-e', `${commit}:${JOURNAL}`]) === null) return { kind: 'none' };
   const fork = forkPoint(repo, base, commit);
   if (!fork) return { kind: 'no-entry' };
-  const changed = (git(repo, ['diff', '--name-only', '--diff-filter=AMR', fork, commit, '--', JOURNAL]) ?? '')
-    .split('\n').filter((f) => f.endsWith('.md') && f !== `${JOURNAL}/README.md`);
+  const changed = changedEntries(repo, fork, commit) ?? [];
   if (!changed.length) return { kind: 'no-entry' };
   const open = changed.filter((f) => {
     const text = git(repo, ['show', `${commit}:${f}`]) ?? '';
-    return !CLOSED.has(entryStatus(text) ?? '') || (pr !== undefined && !entryPrs(text).includes(pr));
+    return !isClosed(text) || (pr !== undefined && !entryPrs(text).includes(pr));
   });
   return open.length ? { kind: 'open', entries: open } : { kind: 'closed' };
 }
@@ -70,8 +79,7 @@ export function journalState(repo: string, base: string, commit: string, pr?: nu
 export function branchEntries(repo: string, base: string, ref: string): string[] {
   const fork = forkPoint(repo, base, ref);
   if (!fork) return [];
-  return (git(repo, ['diff', '--name-only', '--diff-filter=AMR', fork, ref, '--', JOURNAL]) ?? '')
-    .split('\n').filter((f) => f.endsWith('.md') && f !== `${JOURNAL}/README.md`).map((f) => f.slice(JOURNAL.length + 1));
+  return (changedEntries(repo, fork, ref) ?? []).map((f) => f.slice(JOURNAL.length + 1));
 }
 
 /** The repository's shared git directory, which every worktree of it names alike; null outside git. */

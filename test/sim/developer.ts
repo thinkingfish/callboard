@@ -8,7 +8,7 @@ import { receiptOverdue, typedHold } from '../../src/engine.ts';
 import { all, one, q, type HandoffRow, type ParticipantRow } from '../../src/store.ts';
 import { parkRefusal, resumeRefusal } from '../../src/park.ts';
 import { hasWork, toStart } from './closing.ts';
-import type { Role } from './harness.ts';
+import { SIM_ENTRY, type Role } from './harness.ts';
 import { SIM_SCHEDULE, type World } from './scheduler.ts';
 import { gitEnvAt, gitIn } from './world.ts';
 
@@ -84,6 +84,16 @@ export const TYPED_LIMIT = 3;
 /** How many questions the developer asks the advisor in one run, at most. */
 export const CONSULT_LIMIT = 2;
 
+/** With a journal, the developer merges once the PR's head closes the entry, as the merge steps say. */
+function journalClosed(w: World): boolean {
+  if (!w.journal) return true;
+  try {
+    return /^status: shipped$/m.test(gitIn(w.paths.repo, ['show', `refs/remotes/origin/feat/demo:${SIM_ENTRY}`]));
+  } catch {
+    return false;
+  }
+}
+
 /** The developer's possible actions now, each with how likely it is to be taken. */
 export function devChoices(w: World, essentialOnly: boolean): { w: number; x: DevAct }[] {
   const out: { w: number; x: DevAct }[] = [];
@@ -135,7 +145,7 @@ export function devChoices(w: World, essentialOnly: boolean): { w: number; x: De
     out.push({ w: cfg.revise, x: { act: 'revise' } }, { w: cfg.revise, x: { act: 'author-asks' } });
   }
   const pr = w.gh.open();
-  if (pr && !w.gh.draft() && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', w.taskId)) out.push({ w: 1, x: { act: 'merge' } });
+  if (pr && !w.gh.draft() && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', w.taskId) && journalClosed(w)) out.push({ w: 1, x: { act: 'merge' } });
   // Closed once its PR merged, or, without the PR flow, once the review converged.
   const merged = one<{ state: string }>(w.db, 'SELECT state FROM prs WHERE task_id = ?', w.taskId)?.state === 'MERGED';
   if (merged || (!w.cfg.prFlow && shown?.next === 'converged')) out.push({ w: 1, x: { act: 'close' } });

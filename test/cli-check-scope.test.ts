@@ -195,6 +195,46 @@ test('a commit that adds only docs to one whose full check passed needs only the
   assert.deepEqual(need(), { kind: 'full' });
 });
 
+test('a journal close on a commit whose full check and CI passed: the Check line asks for the quick check, and once it passed the merge need not wait for CI', (t) => {
+  const { e, task, head, full } = engineBranch(t);
+  const base = git(e.repo, 'rev-parse', 'main');
+  const checked = head();
+  const passed = { head: checked, base, run: '9' };
+  const line = () => mergeCheck(e.repo, 'feat/engine', 'main', { number: 7, repo: 'acme/demo', head: head(), base, polledAt: null, passed })!;
+  commit(e.repo, { 'docs/journal/a.md': 'closed\n' }, 'close');
+  assert.match(line(), /but no check of it is recorded\. Once callboard check --task <task> passes on it/, 'with no full check to build on, only the full one will do');
+  git(e.repo, 'checkout', '-q', checked);
+  assert.equal(full().status, 0);
+  git(e.repo, 'checkout', '-q', 'feat/engine');
+  assert.match(line(), /The merge waits for CI: .* but no check of it is recorded\. Once callboard check --task <task> --quick --base [0-9a-f]{12,40} passes on it, the merge need not wait\.$/);
+  assert.equal(e.cbRaw({}, 'check', '--task', task, '--quick', '--as', 'claude-author').status, 0);
+  assert.match(line(), /The merge need not wait for CI on it: run 9 passed on /);
+});
+
+test('a commit that changes code beside the journal waits for CI, though a local replacement or graft shows only the journal changing', (t) => {
+  const { e, head, full } = engineBranch(t);
+  const base = git(e.repo, 'rev-parse', 'main');
+  const checked = head();
+  const line = () => mergeCheck(e.repo, 'feat/engine', 'main', { number: 7, repo: 'acme/demo', head: head(), base, polledAt: null, passed: { head: checked, base, run: '9' } })!;
+  commit(e.repo, { 'docs/journal/a.md': 'closed\n' }, 'close');
+  const close = head();
+  git(e.repo, 'checkout', '-q', '-B', 'feat/engine', checked);
+  commit(e.repo, { 'docs/journal/a.md': 'closed\n', 'src/engine.ts': 'export const x = 2;\n' }, 'more than the close');
+  assert.equal(full().status, 0);
+  assert.doesNotMatch(line(), /need not wait/);
+  git(e.repo, 'replace', head(), close);
+  assert.equal(git(e.repo, 'diff', '--name-only', checked, head()), 'docs/journal/a.md', 'plain git is taken in');
+  assert.doesNotMatch(line(), /need not wait/);
+  git(e.repo, 'replace', '-d', head());
+  // A close that is no descendant of the commit CI passed on, but for a graft.
+  const loose = git(e.repo, 'commit-tree', `${close}^{tree}`, '-p', base, '-m', 'close, off the base');
+  git(e.repo, 'reset', '-q', '--hard', loose);
+  assert.equal(full().status, 0);
+  mkdirSync(join(e.repo, '.git', 'info'), { recursive: true });
+  writeFileSync(join(e.repo, '.git', 'info', 'grafts'), `${loose} ${checked}\n`);
+  assert.doesNotMatch(line(), /need not wait/);
+});
+
 test('a full check is built on only where it passed whole on a clean tree, is the latest there, and only docs changed since, by the declaration of the base and of that commit', (t) => {
   const { e, head, full, need } = engineBranch(t);
   const engine = head();

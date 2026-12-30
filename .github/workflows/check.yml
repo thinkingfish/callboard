@@ -8,7 +8,9 @@
 # Callboard's PR poll reads it (src/core/ci.ts), and status's Check line says
 # whether CI passed on the PR's head merged with its base as polled, which
 # the lead may merge on in place of the local full check (AGENTS.md, Review
-# exchange). The suite starts no Claude or Codex session and needs no secret.
+# exchange). A commit that only changes the journal can merge on the pass of
+# the commit before it, so a push that cancels that run (below) costs the
+# lead the wait. The suite starts no Claude or Codex session and needs no secret.
 name: check
 
 on:

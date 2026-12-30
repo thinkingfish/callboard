@@ -196,8 +196,12 @@ test('a conflicting PR is fixed by merging its base, pushed by Callboard as any 
 test('the journal prompt comes once the PR is open, names the entry and the PR number for its prs:, never an index row', () => {
   const close = convergedPrompt(t, { id: 9, round: 4, commit: 'c0ffee', reviewer: 'r', stage: 'journal', entries: ['docs/journal/2026-11-29-x.md'], pr: { number: 12, url: 'https://github.com/o/r/pull/12' } });
   assert.match(close, /PR #12 \(https:\/\/github\.com\/o\/r\/pull\/12\) is open: Callboard pushed the reviewed commits to it\./);
-  assert.match(close, /1\. Close docs\/journal\/2026-11-29-x\.md with the engineering-journal skill: set its status to shipped \(or no-go\), record the result, name the branch feat\/x as the one that merges it, and set prs: \[12\] in its frontmatter\.\n/);
-  assert.match(close, /when it converges, Callboard pushes it to the PR\. Do not push it yourself\./);
+  assert.match(close, /1\. In the frontmatter of docs\/journal\/2026-11-29-x\.md, set status to shipped \(or no-go\) and updated to today's date, and add 12 to prs, on one line: prs: \[12\] when it was empty\. Change nothing else/);
+  assert.match(close, /2\. Commit only that, in one commit\.\n3\. Submit it, with no --note: callboard submit --task cb\.27 --revision HEAD\n/);
+  assert.match(close, /Callboard checks the commit itself and pushes it to the PR, with no review\. Any other change, or a note, sends it to the reviewer first\. Do not push it yourself\./);
+  assert.doesNotMatch(close, /record the result|catch-up|--quick/);
+  const quick = convergedPrompt(t, { id: 9, round: 4, commit: 'c0ffee', reviewer: 'r', stage: 'journal', entries: ['a.md'], quick: true, pr: { number: 12, url: 'u' } });
+  assert.match(quick, /3\. Run callboard check --task cb\.27 --quick on it: once that passes, the merge may not have to wait for CI to run again\.\n4\. Submit it/);
   const approved = prBodyAnswerPrompt(t, { id: 2, qid: 5, question: 'q', answer: 'open it', approved: true });
   for (const p of [close, approved]) assert.doesNotMatch(p, /README|index|row/i);
 });

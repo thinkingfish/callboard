@@ -14,7 +14,7 @@ import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOv
 import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
-import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
+import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, carriedWords, type Convergence, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { chainForTask, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
@@ -26,7 +26,7 @@ import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBack
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
-import { ciJobs, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
+import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
@@ -75,7 +75,7 @@ export function clock(iso: string): string {
 export function stage(rounds: Round[], p: Prediction, solo: boolean): string {
   if (solo) return p.next === 'finished' ? `solo: ${p.report.outcome === 'no-go' ? 'no-go' : 'finished'}, report R${p.report.id} ${ago(p.report.at)}` : 'solo: no review; the worker reports when it is done';
   const reviewerRounds = rounds.filter((r) => r.role === 'reviewer').length;
-  if (p.next === 'converged') return `review converged at round ${p.round.n} (commit ${p.round.commit.slice(0, 10)})`;
+  if (p.next === 'converged') return `review converged at round ${p.round.n} (commit ${p.round.commit.slice(0, 10)})${carriedWords(p)}`;
   if (p.next === 'author' && p.kind === 'implement') return `plan converged at round ${p.round!.n} (commit ${p.round!.commit.slice(0, 10)}); implementation`;
   if (rounds.length === 0) return p.next === 'reviewer' ? 'submitted; awaiting first review' : 'implementation';
   return `agent review: ${rounds.length} round(s), ${reviewerRounds} by the reviewer`;
@@ -249,7 +249,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})`);
       else if (coming) out.push(`    PR      ${coming}`);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
-      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr) } : null;
+      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr), passed: ciPassed(pr) } : null;
       const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open);
       // Its reads may be older than the poll interval while GitHub is slow.
       const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
@@ -468,10 +468,10 @@ export interface TaskFilter {
  * the developer until acknowledged (callboard ack, or close), and close ends
  * the task.
  */
-export type Ending = { kind: 'converged'; round: Round } | { kind: 'finished'; report: ReportRow };
+export type Ending = ({ kind: 'converged' } & Convergence) | { kind: 'finished'; report: ReportRow };
 
 export function endingOf(db: DB, p: Prediction): Ending | null {
-  if (p.next === 'converged') return { kind: 'converged', round: p.round };
+  if (p.next === 'converged') return { kind: 'converged', round: p.round, commit: p.commit, carried: p.carried };
   if (p.next === 'finished') {
     const report = q.report(db, p.report.id);
     return report ? { kind: 'finished', report } : null;
@@ -489,7 +489,7 @@ export function endingBehindQuestion(db: DB, taskId: string, snap: Pick<TaskSnap
   const p = snap.prediction;
   if (p.next !== 'waiting-on-yao' || p.why !== 'question') return null;
   const report = snap.converged ? undefined : q.currentReport(db, taskId);
-  const end: Ending | null = snap.converged ? { kind: 'converged', round: snap.converged } : report ? { kind: 'finished', report } : null;
+  const end: Ending | null = snap.converged ? { kind: 'converged', ...snap.converged } : report ? { kind: 'finished', report } : null;
   if (!end) return null;
   const holding = new Set(holdingQuestions(db, taskId).map((x) => x.id));
   return { end, questions: q.openQuestions(db, taskId).filter((x) => holding.has(x.id)) };
@@ -520,7 +520,7 @@ export function blockedByQuestion(db: DB, taskId: string, snap: Pick<TaskSnapsho
 
 /** One line on how a task ended: "converged at round 3 (commit abc)", "finished (report R1)", or "no-go (report R1)". */
 export function endingText(e: Ending): string {
-  if (e.kind === 'converged') return `converged at round ${e.round.n} (commit ${e.round.commit.slice(0, 10)})`;
+  if (e.kind === 'converged') return `converged at round ${e.round.n} (commit ${e.commit.slice(0, 10)})`;
   return `${e.report.outcome === 'no-go' ? 'no-go' : 'finished'} (report R${e.report.id})`;
 }
 
@@ -562,7 +562,8 @@ export function endedTasks(c: Ctx, f: TaskFilter): { task: TaskRow; end: Ending 
  * Converged is not done: the developer still reads it, opens a PR, merges,
  * and closes the task.
  */
-function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number }, round: Round, rounds: Round[], submissions: SubmissionRef[]): AttentionItem | null {
+function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number }, on: Convergence, rounds: Round[], submissions: SubmissionRef[]): AttentionItem | null {
+  const { round } = on;
   if (ackedAt(c.db, t.id, round.n)) return null;
   const exchange = exchangeRounds(rounds, submissions, round);
   const reviewerRounds = exchange.filter((r) => r.role === 'reviewer').length;
@@ -588,8 +589,8 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const b = briefingOf(c.db, t.id, round.n);
   const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
   return {
-    key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, round.commit, seen),
-    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}; ${yours}.${against}${ask}${briefed}`,
+    key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, on.commit, seen),
+    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${against}${ask}${briefed}`,
     action: `callboard ack ${t.id}`,
   };
 }
@@ -1047,7 +1048,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const waiting = answered ? closeWaitsItem(c, t, answered) : null;
       if (waiting) items.push(waiting);
       if (p.next === 'converged' && !answered) {
-        const item = convergedItem(c, t, p.round, snap.rounds, snap.submissions);
+        const item = convergedItem(c, t, p, snap.rounds, snap.submissions);
         if (item) items.push(item);
       }
       if (p.next === 'finished') {
