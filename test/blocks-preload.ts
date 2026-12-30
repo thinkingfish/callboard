@@ -22,10 +22,12 @@ const ROOT = process.env['CALLBOARD_TEST_BLOCKS_ROOT'];
 const FILE_VAR = 'CALLBOARD_TEST_BLOCKS_FILE';
 if (DIR && ROOT && !process.env[FILE_VAR] && process.env['NODE_TEST_CONTEXT'] && process.argv[1]?.endsWith('.test.ts')) process.env[FILE_VAR] = relative(ROOT, resolve(process.argv[1]));
 const file = process.env[FILE_VAR];
+/** A program of a package (tsc, npm): it runs none of the project's files, and recording it would take most of its time. */
+const foreign = /\/node_modules\//.test(process.argv[1] ?? '');
 /** The files run without it: what they time by the clock, it slows. */
 const skipped = (process.env['CALLBOARD_TEST_BLOCKS_SKIP'] ?? '').split(',');
 
-if (DIR && ROOT && file && !skipped.includes(file)) {
+if (DIR && ROOT && file && !foreign && !skipped.includes(file)) {
   const session = new Session();
   session.connect();
   session.post('Profiler.enable');

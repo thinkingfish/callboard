@@ -757,7 +757,9 @@ if (coverageDir) mkdirSync(coverageDir);
 // What each file runs of the project (test/blocks-preload.ts), for later picks, where the project declares areas. A run with
 // node --test options of its own may run some of a file's tests, so it records none, and CI keeps nothing between runs. The
 // end-to-end tier is left out while the coverage map is recorded: two recorders in a process would each reset what the other reads.
-const areas = repoTop(PROJECT) ? areasIn(PROJECT) : null;
+// So does a runner that a test of this same project started: what it runs is that test's, whose record it is in.
+const inTest = !!process.env['NODE_TEST_CONTEXT'] && PROJECT === ROOT;
+const areas = !inTest && repoTop(PROJECT) ? areasIn(PROJECT) : null;
 const blocksDir = areas && ordered && !inCi ? join(root, 'blocks') : null;
 /** The files that are as HEAD has them, by blob. */
 const committed = () => {
@@ -767,6 +769,7 @@ const committed = () => {
 };
 const committedFirst = blocksDir ? committed() : null;
 if (blocksDir) {
+  // A runner under test on a project of its own records that project's files, not the outer run's.
   mkdirSync(blocksDir);
   delete env['CALLBOARD_TEST_BLOCKS_FILE'];
   Object.assign(env, { CALLBOARD_TEST_BLOCKS: blocksDir, CALLBOARD_TEST_BLOCKS_ROOT: PROJECT, CALLBOARD_TEST_BLOCKS_SKIP: areas!.unrecorded.join(',') });
