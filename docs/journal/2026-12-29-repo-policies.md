@@ -236,6 +236,9 @@ preference, so a permission could spread between clones; the conflict is now
 recorded. And a `[policy]` item went by an origin read up to ten minutes
 before; it now reads it again.
 
+Round 10 found that such a read still used a kept answer of `ssh -G`. That
+answer is no longer kept apart from the folder's address.
+
 ## Risks
 
 - **Accepted by the developer:** another repository could take over a renamed

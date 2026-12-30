@@ -17,25 +17,19 @@ import { all, one, run } from './store.ts';
 /** How long an address read from git is used, while the repository's config file stays as it was. */
 const ADDRESS_MS = 10 * 60_000;
 
-const sshHosts = new Map<string, SshHost | null>();
-
-/** What this machine's SSH settings make of a host. It connects to nothing. */
+/** What this machine's SSH settings make of a host. It connects to nothing. Its answer is kept only as part of a folder's address, so a fresh read asks again. */
 function sshHost(host: string): SshHost | null {
-  if (!sshHosts.has(host)) {
-    let found: SshHost | null = null;
-    try {
-      found = parseSshHost(execFileSync('ssh', ['-G', host], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
-    } catch {
-      /* no ssh here: the host as the URL names it */
-    }
-    sshHosts.set(host, found);
+  try {
+    return parseSshHost(execFileSync('ssh', ['-G', host], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
+  } catch {
+    // No ssh here: the host as the URL names it.
+    return null;
   }
-  return sshHosts.get(host)!;
 }
 
 const known = new Map<string, { config: string; at: number; address: string | null }>();
 
-/** The address of the repository in a folder, from origin's URL as git gives it, or null without one. fresh reads git again, for a decision to publish. */
+/** The address of the repository in a folder, from origin's URL as git gives it, or null without one. fresh reads git, and ssh's settings, again, for a decision to publish. */
 export function addressAt(path: string, o: { fresh?: boolean } = {}): string | null {
   let config = '';
   try {

@@ -4,7 +4,7 @@
 // again, and what Callboard knows of the repository, which no session reads.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { NEEDS_REASON } from '../src/core/prefs.ts';
@@ -350,4 +350,24 @@ test("a policy's commands go by origin as it is, not as it was last read", (t) =
   const after = e.cb('attention');
   assert.match(after, /<a clone of github\.com\/acme\/demo>/);
   assert.ok(!after.includes(`--repo ${a} `) && !after.includes(`--repo ${e.repo} `), after);
+});
+
+test("a policy's commands go by what ssh's settings make of origin's host now", (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  const key = policy(t, 'review.max-rounds');
+  const bin = join(e.dir, 'fake-ssh');
+  mkdirSync(bin);
+  const work = (host: string) => writeFileSync(join(bin, 'ssh'), `#!/bin/sh\nprintf 'user git\\nhostname ${host}\\nport 22\\n'\n`, { mode: 0o755 });
+  work('one.example');
+  e.env['PATH'] = `${bin}:${e.env['PATH'] ?? process.env['PATH']}`;
+  const a = clone(e, 'a', 'git@work:acme/a.git');
+  e.cb('pref', 'set', '--workspace', 'acme', '--repo', a, key, '5', '--because', 'cheap CI');
+  advance(e, 93 * DAY);
+  assert.ok(e.cb('attention').includes(`--repo ${a} `));
+  assert.match(e.cb('pref', 'show', '--workspace', 'acme', '--repo', a), /for repo one\.example\/acme\/a /);
+  work('two.example');
+  const after = e.cb('attention');
+  assert.match(after, /<a clone of one\.example\/acme\/a>/);
+  assert.ok(!after.includes(`--repo ${a} `), after);
 });
