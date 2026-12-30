@@ -374,8 +374,10 @@ kept the machine full: a load of 18 before and 24 after.
 
 The loads differ, so this is no comparison of the two. It does show the
 cost of the rule asked for, to start when there is room: **on a machine that
-other work keeps full, quick checks now wait, and so do runs of one file**,
-where they used to start at once and slow the rest.
+other work keeps full, quick checks now wait**, where they used to start at
+once and slow the rest. A run of one file waited its turn and for room before
+too, 42 of its 45 seconds here. How much of its longer wait after comes from
+the new rules, and how much from the load, these rounds do not say.
 
 ## Scope
 
