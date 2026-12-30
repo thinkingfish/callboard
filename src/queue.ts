@@ -297,21 +297,32 @@ function openWaits(db: DB, id: string): string[] {
 /**
  * Every wait between open tasks, one line each, with the command that makes it
  * a place in the queue, or, for a task of another initiative, whose queue is
- * another, the one that clears it. A view of one workspace names no other's task.
+ * another, the one that clears it; then what those commands do. A view of one
+ * workspace names no other's task.
  */
 export function waitsList(db: DB, client?: string): string[] {
   const tasks = all<TaskRow & { client: string }>(db, `SELECT DISTINCT t.*, i.client FROM task_after a JOIN tasks t ON t.id = a.task_id JOIN initiatives i ON i.id = t.initiative_id
     WHERE t.closed_at IS NULL AND i.lifecycle = 'active' ORDER BY t.initiative_id, t.created_at, t.rowid`).filter((t) => !client || t.client === client);
-  return tasks.flatMap((t) => {
+  let places = false;
+  let clears = false;
+  const list = tasks.flatMap((t) => {
     const on = openWaits(db, t.id);
     return on.map((o) => {
       const ini = q.initiative(db, q.task(db, o)!.initiative_id)!;
       const waits = `${withName(db, t.id)} waits for`;
+      if (ini.id === t.initiative_id) places = true;
+      else clears = true;
       if (client && ini.client !== client) return `${waits} ${OTHER_WORKSPACE_TASK}: no place in this queue can stand for it. callboard task later without --workspace names it, with the command that clears it`;
       if (ini.id !== t.initiative_id) return `${waits} ${withName(db, o)}, of initiative ${ini.id}, so no place in this queue can stand for it. To clear the wait: ${clearWait(t.id, o)}`;
       return `${waits} ${withName(db, o)}: callboard task later ${t.id}${on.length > 1 ? ` --for ${o}` : ''}`;
     });
   });
+  if (!list.length) return ['No task waits for an open task.'];
+  // Only the commands listed are explained, each by its own effect: a cleared wait leaves no order behind.
+  return [...list, 'A wait whose task depends on the other stays as it is. For one that only meant "later":',
+    ...(places ? ['callboard task later <task> puts it behind the other in the queue.'] : []),
+    ...(clears ? ['callboard task after <task> --clear <other> keeps no order between the two.'] : []),
+    'After that the task no longer waits for the other. One that waits for nothing else can start at once, even before the other. To keep it back: callboard task hold <task>'];
 }
 
 /**

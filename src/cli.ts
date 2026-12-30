@@ -3226,9 +3226,7 @@ function dispatch(argv: string[], given: CliIo): void {
         try {
           if (a.positionals.length) for (const l of makeLater(c, a.positionals, only[0])) say(l);
           else {
-            const list = waitsList(db, a.values.workspace);
-            for (const l of list) say(l);
-            say(list.length ? 'A wait whose task depends on the other stays as it is. One that only meant "later": run its command, which keeps the task behind the other in the queue.' : 'No task waits for an open task.');
+            for (const l of waitsList(db, a.values.workspace)) say(l);
           }
         } catch (e) {
           die((e as Error).message);

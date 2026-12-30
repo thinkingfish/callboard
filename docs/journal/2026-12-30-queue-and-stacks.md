@@ -314,7 +314,10 @@ What differs from the plan:
   board that read a task's readiness from its display text, where a task ID
   can hold the same words. `task later` now refuses the wait and gives the
   command that clears it, the listing hides the task, and both views read the
-  same readiness.
+  same readiness. Round 6 found
+  that the listing still promised a place in the queue after either command. It
+  now says that clearing keeps no order, and that after either one the task may
+  start at once.
 
 Proposed as an idea, not built: a start that joins the line behind the launches
 already waiting for a session.

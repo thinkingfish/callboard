@@ -101,6 +101,8 @@ test('task later lists the waits, and turns them into places; what can start now
   const list = e.cb('task', 'later');
   assert.match(list, /demo\.2 name 2 waits for demo\.1 .*: callboard task later demo\.2\n/);
   assert.match(list, /demo\.4 name 4 waits for demo\.3 name 3: callboard task later demo\.4 --for demo\.3\n/);
+  assert.match(list, /callboard task later <task> puts it behind the other in the queue\.\nAfter that .* can start at once/);
+  assert.doesNotMatch(list, /--clear/, 'no wait here needs clearing');
   const said = e.cb('task', 'later', 'demo.3', 'demo.2');
   assert.match(said, /demo\.3 no longer waits for demo\.2/);
   assert.match(said, /demo\.2 no longer waits for demo\.1/);
@@ -154,14 +156,18 @@ test('task later in one workspace never names another workspace\'s task, alone o
 test('a wait for another initiative\'s task has no place to become: not offered, and refused with its whole batch', (t) => {
   const e = acrossInitiatives(t);
   e.cb('task', 'after', 'demo.1', 'side.1');
+  const alone = e.cb('task', 'later');
+  assert.doesNotMatch(alone, /behind the other/, 'clearing promises no order');
+  assert.match(alone, /\ncallboard task after <task> --clear <other> keeps no order between the two\.\nAfter that .* can start at once, even before the other\. To keep it back: callboard task hold <task>\n$/);
   link(e, '23');
   const list = e.cb('task', 'later');
+  assert.match(list, /callboard task later <task> puts it behind the other in the queue\.\ncallboard task after <task> --clear <other> keeps no order between the two\.\n/, 'each command with its own effect');
   assert.match(list, /demo\.1 .* waits for side\.1 .*initiative side.*callboard task after demo\.1 --clear side\.1\n/);
   assert.doesNotMatch(list, /task later demo\.1/);
   const waits = () => rows<{ task_id: string; after: string }>(e, 'SELECT task_id, after FROM task_after ORDER BY task_id').map((r) => `${r.task_id}>${r.after}`);
   const before = listed(e);
   for (const batch of [['demo.2', 'demo.1'], ['demo.1', 'demo.2']]) {
-    assert.match(refusal(e, 'task', 'later', ...batch), /demo\.1 waits for side\.1, of initiative side.*callboard task after demo\.1 --clear side\.1/);
+    assert.match(refusal(e, 'task', 'later', ...batch), /demo\.1 waits for side\.1, of initiative side.*nothing keeps demo\.1 behind side\.1: callboard task after demo\.1 --clear side\.1/);
     assert.deepEqual(waits(), ['demo.1>side.1', 'demo.2>demo.3'], 'both waits survive');
     assert.equal(listed(e), before, 'and the order stays');
   }

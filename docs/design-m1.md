@@ -894,8 +894,8 @@ draw what those give, so both show the same order and the same next task.
   are settled together, so their order in the command does not matter. A
   wait for another initiative's task has no place to become, since each
   initiative has a queue of its own. The list gives the command that clears
-  it instead, and `task later` refuses it, changing nothing for any task
-  named.
+  it instead, which leaves no order between the two, as the list says, and
+  `task later` refuses it, changing nothing for any task named.
 - **A stack** is a chain of open tasks of one initiative, each depending on
   the one below. It is worked out from the links and not stored. Links are
   taken oldest first; one joins two tasks when the upper has none below it
