@@ -153,6 +153,24 @@ test('task later in one workspace never names another workspace\'s task, alone o
   assert.match(e.cb('task', 'later'), /demo\.1 .* waits for gx\.1 .*callboard task after demo\.1 --clear gx\.1/, "the developer's full view names it");
 });
 
+test('task later refuses a workspace that does not exist, rather than say that nothing waits', (t) => {
+  const e = acrossInitiatives(t);
+  e.cb('task', 'after', 'demo.1', 'demo.2');
+  const said = refusal(e, 'task', 'later', '--workspace', 'acmee');
+  assert.match(said, /no workspace acmee/);
+  assert.doesNotMatch(said, /No task waits/);
+});
+
+test('task later refuses an empty workspace, rather than list every workspace\'s tasks', (t) => {
+  const e = acrossInitiatives(t);
+  e.cb('task', 'after', 'demo.1', 'gx.1');
+  for (const empty of [['--workspace', ''], ['--workspace=']]) {
+    const said = refusal(e, 'task', 'later', ...empty);
+    assert.match(said, /no workspace/);
+    assert.doesNotMatch(said, /demo\.1|gx|hush/i);
+  }
+});
+
 test('a wait for another initiative\'s task has no place to become: not offered, and refused with its whole batch', (t) => {
   const e = acrossInitiatives(t);
   e.cb('task', 'after', 'demo.1', 'side.1');

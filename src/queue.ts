@@ -302,7 +302,7 @@ function openWaits(db: DB, id: string): string[] {
  */
 export function waitsList(db: DB, client?: string): string[] {
   const tasks = all<TaskRow & { client: string }>(db, `SELECT DISTINCT t.*, i.client FROM task_after a JOIN tasks t ON t.id = a.task_id JOIN initiatives i ON i.id = t.initiative_id
-    WHERE t.closed_at IS NULL AND i.lifecycle = 'active' ORDER BY t.initiative_id, t.created_at, t.rowid`).filter((t) => !client || t.client === client);
+    WHERE t.closed_at IS NULL AND i.lifecycle = 'active' ORDER BY t.initiative_id, t.created_at, t.rowid`).filter((t) => client === undefined || t.client === client);
   let places = false;
   let clears = false;
   const list = tasks.flatMap((t) => {
@@ -312,7 +312,7 @@ export function waitsList(db: DB, client?: string): string[] {
       const waits = `${withName(db, t.id)} waits for`;
       if (ini.id === t.initiative_id) places = true;
       else clears = true;
-      if (client && ini.client !== client) return `${waits} ${OTHER_WORKSPACE_TASK}: no place in this queue can stand for it. callboard task later without --workspace names it, with the command that clears it`;
+      if (client !== undefined && ini.client !== client) return `${waits} ${OTHER_WORKSPACE_TASK}: no place in this queue can stand for it. callboard task later without --workspace names it, with the command that clears it`;
       if (ini.id !== t.initiative_id) return `${waits} ${withName(db, o)}, of initiative ${ini.id}, so no place in this queue can stand for it. To clear the wait: ${clearWait(t.id, o)}`;
       return `${waits} ${withName(db, o)}: callboard task later ${t.id}${on.length > 1 ? ` --for ${o}` : ''}`;
     });

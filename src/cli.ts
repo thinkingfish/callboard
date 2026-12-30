@@ -3223,11 +3223,9 @@ function dispatch(argv: string[], given: CliIo): void {
         const a = args(rest.slice(1), { for: { type: 'string', multiple: true }, workspace: { type: 'string' } });
         const only = a.values.for ?? [];
         if (only.length > 1 || (a.positionals.length ? a.values.workspace !== undefined : only.length)) die('usage: task later [--workspace W] | task later <task>... [--for <other>]');
+        const ws = knownWorkspace(db, a.values.workspace);
         try {
-          if (a.positionals.length) for (const l of makeLater(c, a.positionals, only[0])) say(l);
-          else {
-            for (const l of waitsList(db, a.values.workspace)) say(l);
-          }
+          for (const l of a.positionals.length ? makeLater(c, a.positionals, only[0]) : waitsList(db, ws)) say(l);
         } catch (e) {
           die((e as Error).message);
         }
