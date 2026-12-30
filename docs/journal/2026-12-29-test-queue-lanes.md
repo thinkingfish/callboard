@@ -235,10 +235,16 @@ place:
   them), or when it is a slow run (run it outside).
 - It leaves no ticket. It says so, and that later runs may go before it.
   Nothing bounds that; the deferred item below would.
-- It cannot write the bound's count. A listed slow run that could go and
-  finds the place held by a process that is no listed run adds one line's
-  cost, once for each holder. One that comes and goes between two checks,
-  10 s apart, goes uncounted.
+- It reads the bound's count and yields by it, but cannot write it. So the
+  first listed slow run charges it: at a check that finds the place held by a
+  process that is no listed run, it adds one line's cost, once for each
+  holder. It does so whenever its lane's limit would let it go, **whether or
+  not it needs the quick place itself**: the holder's own hold on the place,
+  and the CPU it uses, are no reason to leave it uncounted. A slow quick
+  check would otherwise never be passed by the rule's count, and a stream of
+  sandboxed checks could take the place ahead of it for ever. After two such
+  holders the next unlisted run yields, and the slow run takes the place. A
+  holder that comes and goes between two checks, 10 s apart, goes uncounted.
 - `callboard tests` and the other runs show the held place as a run in
   progress, "in a sandbox, not listed".
 
@@ -275,6 +281,10 @@ Failing first, with fake times, loads, and clocks:
   two unlisted quick checks started together, and an unlisted and a listed
   one in either order, never overlap; a missing lock file fails at once and
   says what to do.
+- Core and runner, from review round 3: a slow quick check waits first in its
+  lane, with room and its lane's limit clear, while unlisted runs take the
+  place one after another. Each holder is charged once, however many checks
+  see it; the third yields, and the slow quick check starts.
 - `callboard tests`, the console's pane, and the waiting session.
 
 `test/runner.test.ts` has a test that a quick check starts at once and leaves
@@ -308,6 +318,9 @@ Round 1 found that the lanes' limits, being estimates, let two whole-tier
 quick checks go at once, and that sandboxed runs excluded nobody. The first
 plan gave the fast lane a capacity of one line, and let a sandboxed run only
 read the queue. The quick place replaces both.
+
+Round 3 found that a slow quick check, which needs the place itself, never
+counted a sandboxed run that held it. It now does.
 
 ## Appendix: Skills Invoked
 
