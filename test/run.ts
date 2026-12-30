@@ -93,6 +93,7 @@ import { withStdio } from '../src/stdio.ts';
 import { createRequire } from 'node:module';
 import { existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
+import { testTmpRoot } from '../src/gate.ts';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { needWords, reasonLines } from '../src/core/scope.ts';
@@ -116,7 +117,8 @@ const args = process.argv.slice(2);
 const QUICK = args[0] === '--quick';
 /** What callboard tests lists this run as. */
 const KIND = QUICK ? 'quick' : 'run';
-const base = process.env['CALLBOARD_TEST_TMP'] || tmpdir();
+// The real path, as testRoot in test/helpers.ts gives it.
+const base = process.env['CALLBOARD_TEST_TMP'] || realpathSync(testTmpRoot());
 const lockDir = process.env['XDG_RUNTIME_DIR'] || tmpdir();
 
 function count(name: string, fallback: number): number;

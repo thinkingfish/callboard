@@ -8,22 +8,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { leftRunning, stopLeftRunning, stoppedText } from '../src/background.ts';
 import { cmdline, processTable, treeOf } from '../src/resources.ts';
 import { spawnSync } from '../src/spawn.ts';
 import { flockHeld } from '../src/testqueue.ts';
 import { tempDir, waitFor } from './helpers.ts';
-
-/** Whether a process runs: it exists and is not a zombie waiting to be reaped. */
-function running(pid: number): boolean {
-  try {
-    return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return false;
-  }
-}
+import { running } from './processes.ts';
 
 /** A command as a harness runs one: a shell running a script, as a direct child, with no terminal; its tail is a process under it. */
 function command(t: { after: (fn: () => void) => void }) {

@@ -7,9 +7,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, basicInitiative, rows, setup, waitFor, type Env } from './helpers.ts';
+import { openFiles } from './processes.ts';
 
 const BIN = join(ROOT, 'bin', 'callboard');
 
@@ -22,20 +23,8 @@ async function dbLockHolder(e: Env): Promise<ChildProcess> {
   return p;
 }
 
-/** Whether a process has the file open: /proc names it by its real path, so file must be one. */
-function hasOpen(pid: number, file: string): boolean {
-  try {
-    return readdirSync(`/proc/${pid}/fd`).some((fd) => {
-      try {
-        return readlinkSync(`/proc/${pid}/fd/${fd}`) === file;
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    return false;
-  }
-}
+/** Whether a process has the file open: the system names it by its real path, so file must be one. */
+const hasOpen = (pid: number, file: string) => [...openFiles(pid).values()].includes(file);
 
 /**
  * Runs a command while the database is locked: it must still be running
@@ -53,7 +42,7 @@ async function runWhileLocked(e: Env, args: string[]): Promise<{ status: number 
     r({ status, out });
   }));
   e.stopFirst(() => child.kill('SIGKILL'));
-  // A test directory reached through a symlink (CALLBOARD_TEST_TMP may be one) is named by its real path in /proc.
+  // A test directory reached through a symlink (CALLBOARD_TEST_TMP may be one) is named by its real path there.
   const file = realpathSync(join(e.home, 'callboard.db'));
   await waitFor(`${args.join(' ')} to open the database, or end`, () => ended || hasOpen(child.pid!, file));
   assert.equal(ended, false, `${args.join(' ')} waits for the lock, but it ended while the database was locked:\n${out}`);

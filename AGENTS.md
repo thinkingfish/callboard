@@ -78,7 +78,8 @@ text. Change it here, not in a harness-specific copy.
   and names it; the file's result stands. It says how
   long each tier took, and how many files the gate held back, if any,
   and for how long, puts its
-  files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
+  files under `CALLBOARD_TEST_TMP` or the system temp directory (on macOS,
+  `/private/tmp`, whose path leaves room for a socket's), and fails
   if a test leaves a directory, tmux session, tmux server, or claimed tag behind. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
   or `setup(t)` from `test/helpers.ts`, which remove it when the test
@@ -194,6 +195,9 @@ text. Change it here, not in a harness-specific copy.
   `test/tmux-server.ts` names, kills, and checks
   each test environment's tmux server, and says which tags a test home may
   take and which sessions a run may kill.
+- `test/processes.ts` is what tests ask the system about processes (whether
+  one runs, its open files, a Callboard home's): `/proc` on Linux, `ps` and
+  `lsof` on macOS.
 - `test/sim/` holds the deterministic simulator: the real engine and CLI,
   in process, against a simulated runtime, harnesses, developer, clock, and
   `gh`, under a seeded scheduler, with invariants checked after every

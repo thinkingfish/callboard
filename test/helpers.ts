@@ -10,11 +10,12 @@ import { createServer } from 'node:net';
 import { type ClientRequest, type IncomingMessage, type RequestOptions, request } from 'node:http';
 import { after, beforeEach } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { availableParallelism, loadavg, tmpdir } from 'node:os';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { availableParallelism, loadavg } from 'node:os';
 import { stripTypeScriptTypes } from 'node:module';
 import { basename, join, resolve } from 'node:path';
 import { runInProcess } from './inprocess.ts';
+import { testTmpRoot } from '../src/gate.ts';
 import { ensureExclude } from '../src/launch.ts';
 import { TEST_CLOCK, advanceClock, clockText, parseClock } from '../src/clock.ts';
 import { claimTag, defaultSocket, killServer, killSessions, ownSharedSessions, releaseTag, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
@@ -22,6 +23,7 @@ import { claimTag, defaultSocket, killServer, killSessions, ownSharedSessions, r
 import { markTeardown } from './coverage.ts';
 import { offline } from './offline.ts';
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
+import { processesOf } from './processes.ts';
 
 export const ROOT = resolve(import.meta.dirname, '..');
 
@@ -139,9 +141,12 @@ export function sleep(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** Where tests put their temp files: CALLBOARD_TEST_TMP when set (test/run.ts sets it per run), else the system temp directory. */
+/**
+ * Where tests put their temp files: CALLBOARD_TEST_TMP when set (test/run.ts sets it per run), else the system temp
+ * directory (testTmpRoot), by its real path, which git answers with: macOS's /tmp and /var are links.
+ */
 export function testRoot(): string {
-  return process.env['CALLBOARD_TEST_TMP'] || tmpdir();
+  return process.env['CALLBOARD_TEST_TMP'] || realpathSync(testTmpRoot());
 }
 
 /** The part of a test context the helpers use: node:test's TestContext has it. */
@@ -898,22 +903,6 @@ export function seededPair(e: Env, taskId?: string): Seeded {
     },
   };
   return s;
-}
-
-/** This user's processes started with this Callboard home: its tmux server, sessions, hooks, and notify runners. */
-export function processesOf(home: string): { pid: number; cmd: string }[] {
-  const want = `\0CALLBOARD_HOME=${home}\0`;
-  const found: { pid: number; cmd: string }[] = [];
-  for (const p of readdirSync('/proc')) {
-    if (!/^\d+$/.test(p) || Number(p) === process.pid) continue;
-    try {
-      if (!`\0${readFileSync(`/proc/${p}/environ`, 'utf8')}`.includes(want)) continue;
-      found.push({ pid: Number(p), cmd: readFileSync(`/proc/${p}/cmdline`, 'utf8').replace(/\0+/g, ' ').trim() });
-    } catch {
-      /* gone, or not ours */
-    }
-  }
-  return found;
 }
 
 /**

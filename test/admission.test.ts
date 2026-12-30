@@ -208,7 +208,8 @@ test('the startup sweep says which orphaned root it could not remove, and passes
   assert.equal(said.length, 1, said.join('\n'));
   // The path as given, which may hold characters a pattern reads specially (CALLBOARD_TEST_TMP is the developer's to choose).
   assert.ok(said[0]!.startsWith(`could not remove the orphaned test root ${stuck}: `), said[0]);
-  assert.match(said[0]!, /EACCES/);
+  // Removing the tree, macOS goes on to the directory that is not empty, and says that.
+  assert.match(said[0]!, process.platform === 'darwin' ? /EACCES|ENOTEMPTY/ : /EACCES/);
   assert.ok(existsSync(join(stuck, 'cb-e2e-x', 'callboard.db')), 'left as it was');
   rmSync(stuck, { recursive: true });
   // Removed by another runner between being judged orphaned and being swept: gone either way, and nothing said.

@@ -510,9 +510,13 @@ export const SWEEP_EVERY_S = 300;
 const SWEPT_AT = 'swept_at';
 export const TEST_TEMP = 'test_temp';
 
-/** The roots a test run puts its temp files under. */
+/**
+ * The root a test run puts its temp files under. A user's temp directory on
+ * macOS has a path so long that a socket two directories below it has no room
+ * for its own (103 characters), so there it is /private/tmp.
+ */
 export function testTmpRoot(): string {
-  return process.env['CALLBOARD_TEST_TMP'] || tmpdir();
+  return process.env['CALLBOARD_TEST_TMP'] || (/^\/(private\/)?var\/folders\//.test(tmpdir()) ? '/private/tmp' : tmpdir());
 }
 
 function tempRoots(): string[] {

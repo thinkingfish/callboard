@@ -12,11 +12,12 @@ import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { execFileSync } from '../src/spawn.ts';
 import { type IncomingHttpHeaders } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WORKER_GATE } from '../src/consoleworker.ts';
 import { AUTHOR_STD, ROOT, advance, basicInitiative, clockNow, consoleRequest, fakeGh, frozenClock, rows, setup, waitFor, type Env } from './helpers.ts';
+import { zombiesOf } from './processes.ts';
 import { noSockets } from './sockets.ts';
 
 const procs: ChildProcess[] = [];
@@ -207,22 +208,6 @@ test("a request made after the test's own process was held past the console's ke
   assert.equal((await http(c, 'GET', '/api/health')).status, 200);
 });
 
-/** The process's children that exited and were not reaped: what an event loop that never runs leaves behind. */
-function zombies(pid: number): string[] {
-  const out: string[] = [];
-  for (const d of readdirSync('/proc')) {
-    if (!/^\d+$/.test(d)) continue;
-    try {
-      const stat = readFileSync(`/proc/${d}/stat`, 'utf8');
-      const [state, ppid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (state === 'Z' && Number(ppid) === pid) out.push(stat.slice(0, stat.lastIndexOf(')') + 1));
-    } catch {
-      /* it went */
-    }
-  }
-  return out;
-}
-
 /** A request that must answer while a board build is held: one that waits on the build fails here, not at the test's timeout. */
 function prompt<T>(what: string, p: Promise<T>): Promise<T> {
   return Promise.race([p, new Promise<never>((_, fail) => setTimeout(() => fail(new Error(`${what} did not answer while the board build was held`)), 30_000).unref())]);
@@ -258,8 +243,8 @@ test('a board build that does not finish holds up no request: the page, the usag
   assert.equal((JSON.parse(usage.body) as { ok: boolean }).ok, true);
   const add = await prompt('task add', action(c, 'task', ['add', 'demo', `--repo=${e.repo}`, '--branch=while-held', '--template=fakepair', '--title=Added while the board was held']));
   assert.equal(add.ok, true, add.output);
-  // The action's command exited, and the console reaped it.
-  await waitFor('no unreaped children of the console', () => zombies(c.proc.pid!).length === 0, { env: e });
+  // The action's command exited, and the console reaped it: an event loop that never runs leaves it a zombie.
+  await waitFor('no unreaped children of the console', () => zombiesOf(c.proc.pid!).length === 0, { env: e });
   assert.equal(sse.boards.length, shown, 'no board came while the build was held');
 
   // The page hears how old its board is once the build has run a while.

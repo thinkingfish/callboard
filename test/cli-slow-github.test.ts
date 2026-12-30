@@ -10,7 +10,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { useProcDir } from '../src/github.ts';
-import { ROOT, advance, basicInitiative, clockNow, fakeGh, processesOf, rows, seededConverged, seededPair, setup, waitFor, type Env, type FakeGh } from './helpers.ts';
+import { ROOT, advance, basicInitiative, clockNow, fakeGh, rows, seededConverged, seededPair, setup, waitFor, type Env, type FakeGh } from './helpers.ts';
+import { processesOf } from './processes.ts';
 
 /** Three tasks more, each with an open PR that is due. */
 function openPrs(e: Env, gh: FakeGh): void {
@@ -456,6 +457,9 @@ test('a write whose wrapper alone died still counts as under way while gh runs: 
   assert.equal(edits(gh), 1);
 });
 
+/** What Callboard does with a write's processes where it can read them; what it does where it cannot is tested below. */
+const needsProc = { skip: existsSync('/proc/self/environ') ? false : 'reads processes in /proc' };
+
 /** A process directory that shows only these processes (and the reader's own), for as long as the test runs. */
 function procOf(t: TestContext, e: Env, pids: number[]): string {
   const dir = join(e.dir, 'proc');
@@ -467,7 +471,7 @@ function procOf(t: TestContext, e: Env, pids: number[]): string {
   return dir;
 }
 
-test('a gh the write starts while Callboard ends it is ended in the same pass', async (t) => {
+test('a gh the write starts while Callboard ends it is ended in the same pass', needsProc, async (t) => {
   const e = setup(t);
   const { gh, old, approveNew } = await withNewBody(e);
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
@@ -497,7 +501,7 @@ test('a gh the write starts while Callboard ends it is ended in the same pass', 
   assert.equal(gh.view(7).body, old);
 });
 
-test('a write is not settled while a process of it cannot be told, in the midst of its exec', async (t) => {
+test('a write is not settled while a process of it cannot be told, in the midst of its exec', needsProc, async (t) => {
   const e = setup(t);
   const { gh, approveNew } = await withNewBody(e);
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
@@ -519,7 +523,7 @@ test('a write is not settled while a process of it cannot be told, in the midst 
   await e.tickUntil('it to be settled', () => !writing(e, 'body'));
 });
 
-test('a process that never shows an environment, in the session of a write past its limit, is never signalled: the developer is asked, and a process of the write itself still holds it', async (t) => {
+test('a process that never shows an environment, in the session of a write past its limit, is never signalled: the developer is asked, and a process of the write itself still holds it', needsProc, async (t) => {
   const e = setup(t);
   const { gh, task, approveNew } = await withNewBody(e);
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
@@ -572,7 +576,7 @@ test('a process that never shows an environment, in the session of a write past 
   await e.tickUntil('it to be settled', () => !writing(e, 'body'));
 });
 
-test('a write past its limit is ended, whole, before it is settled', async (t) => {
+test('a write past its limit is ended, whole, before it is settled', needsProc, async (t) => {
   const e = setup(t);
   const { gh, old, approveNew } = await withNewBody(e);
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';

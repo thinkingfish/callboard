@@ -9,20 +9,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { join } from 'node:path';
 import type { FakeMachine } from './admission.ts';
 import { meminfo, pressureFile, ROOT, tempDir } from './helpers.ts';
+import { procOf, running } from './processes.ts';
 
 /** Whether a process runs: it exists and is not a zombie, which has ended and waits for init to reap it. */
-export const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  try {
-    return !/^\d+ \(.*\) [ZX] /s.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return process.platform !== 'linux'; // on Linux, gone since the signal
-  }
-};
+export const alive = running;
 
 /** Each test's stops: what must end before its directory is removed. */
 export const stops = new WeakMap<TestContext, (() => unknown)[]>();
@@ -146,8 +136,7 @@ export function runner(t: TestContext, dir: string, name: string, env: NodeJS.Pr
     const pid = testPid();
     if (pid && alive(pid)) {
       try {
-        const pgrp = Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]!.split(' ')[2]);
-        process.kill(-pgrp, 'SIGKILL');
+        process.kill(-procOf(pid)!.pgid, 'SIGKILL');
       } catch {
         process.kill(pid, 'SIGKILL');
       }

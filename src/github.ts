@@ -310,7 +310,7 @@ function sweepCalls(db: DB): void {
 }
 
 /** Writes its pid, runs the command given after its directory, and leaves the status last, whole. */
-const WRAPPER = 'echo $$ >"$0/pid"; "$@" >"$0/out" 2>"$0/err" </dev/null; echo $? >"$0/status.tmp"; mv "$0/status.tmp" "$0/status"';
+export const WRAPPER = 'echo $$ >"$0/pid"; "$@" >"$0/out" 2>"$0/err" </dev/null; echo $? >"$0/status.tmp"; mv "$0/status.tmp" "$0/status"';
 
 interface Command {
   file: string;

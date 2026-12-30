@@ -13,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { MEMORY_MAKER, advance, agentDid, atPrompt, basicInitiative, cbPaused, fakeGh, openGate, rows, seededConverged, setup, tempDir, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
 import { DEFERRED } from '../src/park.ts';
 import { flockHeld, ticketName, waitersIn } from '../src/testqueue.ts';
+import { running } from './processes.ts';
 
 interface P { id: string; status: string; state: string; adapter_ref: string | null; worktree: string }
 interface T { parked_at: string | null; parked_how: string | null; park_requested_at: string | null; resumed_at: string | null }
@@ -135,15 +136,6 @@ test('park asks each session for a handoff note, ends the sessions, and keeps th
   // A second resume has nothing to start.
   assert.match(e.cbRaw({}, 'resume', task).out, /is not parked, and none of its sessions has ended/);
 });
-
-/** Whether a process runs: it exists and is not a zombie waiting to be reaped. */
-function running(pid: number): boolean {
-  try {
-    return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return false;
-  }
-}
 
 test('park stops the background work its session left running, a test run waiting in the queue included, and says what it stopped', async (t) => {
   const e = setup(t);

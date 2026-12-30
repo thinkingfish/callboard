@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { agentDid, agentEvents, busyFactor, processesOf, tempDir, waitFor } from './helpers.ts';
+import { processesOf } from './processes.ts';
+import { agentDid, agentEvents, busyFactor, tempDir, waitFor } from './helpers.ts';
 
 /** The run's root as this file found it: each test puts it back. */
 const ROOT = process.env['CALLBOARD_TEST_TMP'];
@@ -70,10 +71,12 @@ test("a fake agent's markers are read per session and role, oldest first, and a 
 
 test("a home's processes are found by the home in their environment, and only that home", async (t) => {
   const home = join(tempDir(t), 'home');
-  const child = spawn('sleep', ['30'], { env: { ...process.env, CALLBOARD_HOME: home }, stdio: 'ignore' });
+  // Not sleep: macOS hides the environment of the programs it ships.
+  const args = ['-e', 'setTimeout(() => {}, 30000)'];
+  const child = spawn(process.execPath, args, { env: { ...process.env, CALLBOARD_HOME: home }, stdio: 'ignore' });
   t.after(() => child.kill('SIGKILL'));
   const found = await waitFor('the child listed', () => processesOf(home).find((p) => p.pid === child.pid));
-  assert.equal(found.cmd, 'sleep 30');
+  assert.equal(found.cmd, [process.execPath, ...args].join(' '));
   assert.deepEqual(processesOf(`${home}x`), []);
   assert.deepEqual(processesOf(home.slice(0, -1)), []);
   child.kill('SIGKILL');

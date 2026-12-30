@@ -7,12 +7,13 @@ import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { closeSync, openSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { pipesDropOutput, STDIO_PRELOAD, withStdio } from '../src/stdio.ts';
 import { ROOT, tempDir } from './helpers.ts';
+import { openFiles } from './processes.ts';
 
 /** The files that may take execFileSync, spawnSync, or execSync from node:child_process: the helper, the test helper that counts its calls, and this file, whose patterns name them. */
 const ALLOWED = new Set(['src/spawn.ts', 'test/thread-reads.ts', 'test/sandbox-io.test.ts']);
@@ -70,15 +71,17 @@ test('every synchronous spawn in src/ and test/ goes through src/spawn.ts, so no
   assert.deepEqual(offenders, [], 'import execFileSync and spawnSync from src/spawn.ts instead: Codex\'s sandbox fails a synchronous spawn whose standard input is a pipe');
 });
 
-/** Where a child's standard input leads, as readlink(1) reads it. */
-const stdinOf = (opts: Omit<SpawnSyncOptions, 'encoding'> = {}) => spawnSync('readlink', ['/proc/self/fd/0'], { ...opts, encoding: 'utf8' }).stdout.trim();
+/** Where a child's standard input leads: as readlink(1) reads it in /proc, or, on macOS, as lsof(8) names it. */
+const MAC = process.platform === 'darwin';
+const READ: [string, string[]] = MAC ? ['sh', ['-c', 'lsof -a -p $$ -d 0 -Fn | sed -n s/^n//p']] : ['readlink', ['/proc/self/fd/0']];
+const stdinOf = (opts: Omit<SpawnSyncOptions, 'encoding'> = {}) => spawnSync(...READ, { ...opts, encoding: 'utf8' }).stdout.trim();
 
 test('a synchronous spawn with no input reads /dev/null, whatever stdio says of the other streams', () => {
   assert.equal(stdinOf(), '/dev/null');
   assert.equal(stdinOf({ stdio: 'pipe' }), '/dev/null');
   assert.equal(stdinOf({ stdio: ['pipe', 'pipe', 'ignore'] }), '/dev/null');
   assert.equal(stdinOf({ input: '' }), '/dev/null');
-  assert.equal(execFileSync('readlink', ['/proc/self/fd/0'], { encoding: 'utf8' }).trim(), '/dev/null');
+  assert.equal(execFileSync(...READ, { encoding: 'utf8' }).trim(), '/dev/null');
   // Arguments may be left out, as node:child_process allows.
   assert.equal(spawnSync('true', { encoding: 'utf8' }).status, 0);
   assert.equal(execFileSync('pwd', { cwd: '/', encoding: 'utf8' }).trim(), '/');
@@ -89,7 +92,7 @@ test('a synchronous spawn with input reads it from a file, which is gone once th
   assert.equal(execFileSync('cat', [], { input: 'hello\n', encoding: 'utf8' }), 'hello\n');
   assert.equal(spawnSync('cat', [], { input: Buffer.from('bytes'), encoding: 'utf8' }).stdout, 'bytes');
   // Standard input is a file, not a pipe.
-  assert.match(stdinOf({ input: 'x' }), /callboard-stdin-.*\(deleted\)$/);
+  assert.match(stdinOf({ input: 'x' }), MAC ? /callboard-stdin-/ : /callboard-stdin-.*\(deleted\)$/);
   // A child that fails still has its input closed after it.
   assert.equal(spawnSync('sh', ['-c', 'cat; exit 3'], { input: 'in', encoding: 'utf8' }).status, 3);
   assert.deepEqual(readdirSync(tmpdir()).filter((f) => f.startsWith(`callboard-stdin-${process.pid}-`)), before);
@@ -97,7 +100,7 @@ test('a synchronous spawn with input reads it from a file, which is gone once th
 
 test('a caller that chooses its standard input keeps it', () => {
   assert.equal(stdinOf({ stdio: ['ignore', 'pipe', 'pipe'] }), '/dev/null');
-  assert.equal(stdinOf({ stdio: ['inherit', 'pipe', 'pipe'] }), readlinkSync('/proc/self/fd/0'));
+  assert.equal(stdinOf({ stdio: ['inherit', 'pipe', 'pipe'] }), openFiles(process.pid).get(0));
 });
 
 const STDIO = pathToFileURL(STDIO_PRELOAD).href;

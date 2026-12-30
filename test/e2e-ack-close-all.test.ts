@@ -66,8 +66,11 @@ test('close --all lists sessions and worktrees, refuses without --yes when no te
 
   // On a terminal it asks; anything but yes closes nothing.
   const onTty = (answer: string) => {
-    const cmd = `${join(ROOT, 'bin', 'callboard')} close --all --initiative demo`;
-    const s = spawnSync('script', ['-qec', cmd, '/dev/null'], { input: `${answer}\n`, env: e.env, encoding: 'utf8' });
+    const cmd = [join(ROOT, 'bin', 'callboard'), 'close', '--all', '--initiative', 'demo'];
+    // script(1) gives it a terminal; macOS's needs one of its own, so there expect(1), which macOS ships, does.
+    const s = process.platform === 'darwin'
+      ? spawnSync('expect', ['-c', `set timeout 60; spawn ${cmd.join(' ')}; expect {\\[y/N\\]} { send "${answer}\\r" }; expect eof; exit [lindex [wait] 3]`], { env: e.env, encoding: 'utf8' })
+      : spawnSync('script', ['-qec', cmd.join(' '), '/dev/null'], { input: `${answer}\n`, env: e.env, encoding: 'utf8' });
     return { status: s.status, out: s.stdout + s.stderr };
   };
   const no = onTty('n');

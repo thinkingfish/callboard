@@ -5,9 +5,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from '../src/spawn.ts';
-import { readdirSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, setup } from './helpers.ts';
+import { openFiles } from './processes.ts';
 
 const BIN = join(ROOT, 'bin', 'callboard');
 
@@ -39,13 +39,7 @@ test('a command refused in process exits and says what the binary does: writer a
 test('a signal refused from a session leaves none of the database open in the process that ran it', (t) => {
   const e = setup(t);
   e.cb('status');
-  const open = () => readdirSync('/proc/self/fd').filter((fd) => {
-    try {
-      return readlinkSync(`/proc/self/fd/${fd}`).startsWith(e.home);
-    } catch {
-      return false;
-    }
-  });
+  const open = () => [...openFiles(process.pid).values()].filter((f) => f.startsWith(e.home));
   const agent = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1', CALLBOARD_LAUNCH: '1' };
   // Each is refused only after its check has opened the database.
   for (const [args, says] of [

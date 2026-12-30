@@ -160,7 +160,8 @@ test('a close that cannot read a session at all leaves it, and its worktree, for
 
 test('tmux says a session is absent only when its server answers without it, or no process listens on its socket any longer; a server it cannot reach is not proof', (t) => {
   if (noSockets(t)) return;
-  // tmux keeps its sockets under TMUX_TMPDIR/tmux-<uid>; this test's own, so no real server is touched.
+  // tmux keeps its sockets under TMUX_TMPDIR/tmux-<uid>; this test's own, so no real server is touched. Short names:
+  // a socket's path has at most 103 characters on macOS, whose temp directories are long.
   const dir = tempDir(t);
   const was = process.env['TMUX_TMPDIR'];
   process.env['TMUX_TMPDIR'] = dir;
@@ -180,18 +181,18 @@ test('tmux says a session is absent only when its server answers without it, or 
   });
   const header = 'Num       RefCount Protocol Flags    Type St Inode Path\n';
   writeFileSync(listening, header);
-  assert.equal(new TmuxAdapter('cb-absent-none').absent('demo-1-author'), true, 'no server runs');
+  assert.equal(new TmuxAdapter('cb-none').absent('demo-1-author'), true, 'no server runs');
   // The socket's file was moved or removed while its server, and the session, still run: tmux cannot connect, but that is not proof.
-  writeFileSync(listening, `${header}0000000000000000: 00000002 00000000 00010000 0001 01 1532826917 ${join(sockets, 'cb-absent-none')}\n`);
-  assert.equal(new TmuxAdapter('cb-absent-none').absent('demo-1-author'), false, 'a server still listens on the path');
+  writeFileSync(listening, `${header}0000000000000000: 00000002 00000000 00010000 0001 01 1532826917 ${join(sockets, 'cb-none')}\n`);
+  assert.equal(new TmuxAdapter('cb-none').absent('demo-1-author'), false, 'a server still listens on the path');
   // No /proc to look in: nothing proves the server gone.
   process.env['CALLBOARD_PROC_NET_UNIX'] = join(dir, 'no-such-file');
-  assert.equal(new TmuxAdapter('cb-absent-none').absent('demo-1-author'), false, 'no way to tell');
+  assert.equal(new TmuxAdapter('cb-none').absent('demo-1-author'), false, 'no way to tell');
   process.env['CALLBOARD_PROC_NET_UNIX'] = listening;
   // A socket tmux cannot open: permission denied, as for a socket of another user's.
-  writeFileSync(join(sockets, 'cb-absent-denied'), '');
-  chmodSync(join(sockets, 'cb-absent-denied'), 0);
-  assert.equal(new TmuxAdapter('cb-absent-denied').absent('demo-1-author'), false, 'a server that cannot be reached');
+  writeFileSync(join(sockets, 'cb-deny'), '');
+  chmodSync(join(sockets, 'cb-deny'), 0);
+  assert.equal(new TmuxAdapter('cb-deny').absent('demo-1-author'), false, 'a server that cannot be reached');
 });
 
 test('a left session still running keeps the close unfinished', (t) => {

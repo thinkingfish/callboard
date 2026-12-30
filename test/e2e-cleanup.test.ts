@@ -8,6 +8,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from '../src/spawn.ts';
+import { running } from './processes.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -63,15 +64,7 @@ function startDefault(t: { after: (fn: () => void) => void }, name: string, cwd:
  */
 function waitGone(pid: number): void {
   const end = Date.now() + 10_000 * busyFactor();
-  for (;;) {
-    let stat: string;
-    try {
-      stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    } catch {
-      return;
-    }
-    // The state follows the command, which is in parentheses and may hold any character.
-    if (stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z')) return;
+  while (running(pid)) {
     if (Date.now() > end) throw new Error(`process ${pid} still runs`);
     sleep(5);
   }

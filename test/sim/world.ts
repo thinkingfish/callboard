@@ -4,8 +4,8 @@
 // actors, and the developer. Callboard itself is the real code, called in
 // this process: the engine's tick, and the CLI's commands through main().
 import { execFileSync } from '../../src/spawn.ts';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { testTmpRoot } from '../../src/gate.ts';
 import { join, resolve } from 'node:path';
 import { type ClockSource, useClockSource } from '../../src/clock.ts';
 import { type DB, openDb } from '../../src/db.ts';
@@ -87,7 +87,7 @@ export function runCli(argv: string[], o: { cwd: string; caller?: Caller | null;
 
 /** Where a run's files go: CALLBOARD_TEST_TMP under npm test, else the system temp directory. */
 export function simTempRoot(): string {
-  return process.env['CALLBOARD_TEST_TMP'] || tmpdir();
+  return process.env['CALLBOARD_TEST_TMP'] || realpathSync(testTmpRoot());
 }
 
 export interface Paths {

@@ -107,7 +107,7 @@ test('callboard statusline keeps the launch\'s figures and prints the profile\'s
   const dir = tempDir(t);
   const profile = join(dir, 'profile');
   mkdirSync(profile);
-  writeFileSync(join(profile, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'printf "mine:%s" "$(wc -c)"' } }));
+  writeFileSync(join(profile, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'printf "mine:%s" "$(wc -c | tr -cd 0-9)"' } }));
   const saved = { home: process.env['CALLBOARD_HOME'], cfg: process.env['CLAUDE_CONFIG_DIR'] };
   process.env['CALLBOARD_HOME'] = join(dir, 'home');
   process.env['CLAUDE_CONFIG_DIR'] = profile;
