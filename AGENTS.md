@@ -132,6 +132,11 @@ text. Change it here, not in a harness-specific copy.
   crash (`CALLBOARD_CRASH_AT`) are spawned (`spawned` in
   `test/helpers.ts`), and a test that checks the binary
   itself spawns it (`cbAsync`, `spawn(BIN)`).
+  In a home whose fake `gh` is `fakeGh(e, { here: true })`, those commands'
+  calls to GitHub are answered in that process too (`test/gh-here.ts`), but
+  for a call that is to be lost, held, slowed, or not waited for;
+  `gh.real()` starts `gh` for every call from there on, and
+  `CALLBOARD_TEST_GH=spawn` in every test.
   `CALLBOARD_TEST_SPAWN=1` spawns every command, and
   `CALLBOARD_TEST_PROFILE=<file>` writes where each test's time went. A test that
   waits for a real process waits for what happened, with `waitFor` or
@@ -298,7 +303,8 @@ text. Change it here, not in a harness-specific copy.
   branches for private names; `src/followup.ts` reads the git state the
   engine's post-convergence prompts depend on, and whether a repository
   keeps an engineering journal, which decides whether any prompt names
-  one. `test/fake-gh.ts` stands in for `gh` in tests.
+  one. `test/fake-gh.ts` stands in for `gh` in tests, as a program or a
+  function (`test/cli-gh-here.test.ts` holds both to the same answers).
 - `src/github.ts` makes the calls to GitHub under the tick lock: each is a
   child of its own, which the holder waits for only while its budget lasts
   (3 s in all; `CALLBOARD_GITHUB_WAIT_MS` in a test home) and whose answer a
@@ -308,7 +314,8 @@ text. Change it here, not in a harness-specific copy.
   flight at a time, settled by what its row says it was for.
   `src/ghwrite.ts` is the child that opens a PR, edits one's text, or marks
   one ready: it reads,
-  checks, and writes in one process. `src/core/ghwrites.ts` holds the rules
+  checks, and writes in one process (`src/guardedwrite.ts`, which a test can
+  also run in its own). `src/core/ghwrites.ts` holds the rules
   for a write whose answer was lost.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
 - `src/check.ts` is `callboard check`: it runs the repository's check

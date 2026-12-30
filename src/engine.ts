@@ -1799,18 +1799,20 @@ function prRef(db: DB, pr: PrRow | undefined, qid: number): { number: number; ur
  */
 const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
 
-function createFollowUp(c: Ctx, task: TaskRow, key: string, kind: string, to: ParticipantRow, lastRound: number, commit: string | null, compose: (id: number) => string): void {
+function createFollowUp(c: Ctx, task: TaskRow, ctx: () => P.TaskCtx, key: string, kind: string, to: ParticipantRow, lastRound: number, commit: string | null, compose: (t: P.TaskCtx, id: number) => string): void {
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key);
   if (existing) {
-    if (superseded(existing)) revive(c, task, existing, null, commit, compose(existing.id));
+    if (superseded(existing)) revive(c, task, existing, null, commit, compose(ctx(), existing.id));
     return;
   }
+  // Read before the transaction: it asks git about ten questions, and nothing else could write the database meanwhile.
+  const t = ctx();
   tx(c.db, () => {
     // round stays NULL: an author's read position says nothing about whether a follow-up arrived.
     const r = run(c.db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, commit_sha, prompt, status, created_at)
        VALUES (?, ?, ?, ?, ?, NULL, ?, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, lastRound, commit, now());
-    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(r.lastId), r.lastId);
+    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(t, r.lastId), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${kind} to ${to.agent_name} (${key})`, { task: task.id, participant: to.id });
   });
 }
@@ -1835,14 +1837,16 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   const current = new Set<string>();
   const author = snap.parts.find((x) => x.role === 'author');
   if (!author || snap.solo) return current;
-  const t = taskCtx(c.db, task);
+  // What a prompt says of the task, read from git: only when one is written, as nearly every pass writes none.
+  let made: P.TaskCtx | null = null;
+  const ctx = () => (made ??= taskCtx(c.db, task));
   // The highest round number signed, each follow-up's base_round.
   const n = lastRoundNumber(snap.rounds);
   const pr = q.pr(c.db, task.id);
   if (pr?.state === 'MERGED') {
     const key = `pr-merged:${pr.number}`;
     current.add(key);
-    createFollowUp(c, task, key, 'pr-merged', author, n, pr.merge_commit, (id) => P.prMergedPrompt(t, { id, number: pr.number, url: pr.url, sha: pr.merge_commit }));
+    createFollowUp(c, task, ctx, key, 'pr-merged', author, n, pr.merge_commit, (t, id) => P.prMergedPrompt(t, { id, number: pr.number, url: pr.url, sha: pr.merge_commit }));
     return current;
   }
   if (pr?.state === 'CLOSED') return current; // The developer decides; [pr-closed] tells them.
@@ -1859,7 +1863,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     if (!fresh) return current;
     const key = `converged:${round.n}:private`;
     current.add(key);
-    createFollowUp(c, task, key, 'private', author, n, round.commit, (id) => P.convergedPrompt(t, {
+    createFollowUp(c, task, ctx, key, 'private', author, n, round.commit, (t, id) => P.convergedPrompt(t, {
       ...base, id, stage: 'private', fork: forkPoint(task.repo, task.base, round.commit) ?? undefined, places: placesOf(hitsOf(check!)), remote: check!.remote ? redact(check!.remote, hitsOf(check!).map((h) => h.name)) : undefined,
       publicity: check!.visibility === 'public' ? 'public' : 'possibly public',
     }));
@@ -1878,14 +1882,14 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     if (journal?.kind === 'open') {
       const k = `${key}:journal:${pr.number}`;
       current.add(k);
-      createFollowUp(c, task, k, 'journal', author, n, round.commit, (id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries, pr: { number: pr.number, url: pr.url } }));
+      createFollowUp(c, task, ctx, k, 'journal', author, n, round.commit, (t, id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries, pr: { number: pr.number, url: pr.url } }));
     }
     if (pr.state === 'OPEN' && pr.head_oid === round.commit) {
       const failing = failingChecks(pr);
       if (pr.checks === 'failing' && failing.length) {
         const k = `checks:${pr.head_oid}`;
         current.add(k);
-        createFollowUp(c, task, k, 'checks', author, n, pr.head_oid, (id) => P.checksPrompt(t, { id, number: pr.number, url: pr.url, repo: pr.repo, head: pr.head_oid!, failing }));
+        createFollowUp(c, task, ctx, k, 'checks', author, n, pr.head_oid, (t, id) => P.checksPrompt(t, { id, number: pr.number, url: pr.url, repo: pr.repo, head: pr.head_oid!, failing }));
       }
       if (pr.mergeable === 'CONFLICTING') {
         // The PR's base as polled: it may have been retargeted from the task's. A retarget is told again, at the same head.
@@ -1893,7 +1897,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
         const k = `rebase:${pr.head_oid}${base === task.base ? '' : `:${base}`}`;
         current.add(k);
         // Kind rebase, as before merging the base in became the fix: the key and the kind stay, so a conflict already told is not told again.
-        createFollowUp(c, task, k, 'rebase', author, n, pr.head_oid, (id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history, base }));
+        createFollowUp(c, task, ctx, k, 'rebase', author, n, pr.head_oid, (t, id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history, base }));
       }
     }
     if (!placeholder || pr.state === 'MERGED') return current;
@@ -1911,7 +1915,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   // The developer is briefed before the body is drafted: the prompt waits for the advisor, and says when it could not brief.
   const briefing = briefingGate(c, task, round);
   if (briefing === 'wait') return current;
-  createFollowUp(c, task, key, 'pr-body', author, n, round.commit, (id) => P.convergedPrompt(t, {
+  createFollowUp(c, task, ctx, key, 'pr-body', author, n, round.commit, (t, id) => P.convergedPrompt(t, {
     ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), briefing,
     pr: pr && { number: pr.number, url: pr.url, ready: pr.draft === 0 }, drafting: !pr && mayDraft(c.db, task, round.n),
   }));
