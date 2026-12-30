@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type { WriteSpec } from '../src/core/ghwrites.ts';
 import { spawnSync } from '../src/spawn.ts';
 import { answerHere } from './gh-here.ts';
-import { basicInitiative, fakeGh, ROOT, rows, seededConverged, setup, type Env, type FakeGh } from './helpers.ts';
+import { basicInitiative, fakeGh, ROOT, rows, seededConverged, setup, spawned, type Env, type FakeGh } from './helpers.ts';
 
 const URL7 = 'https://github.com/acme/demo/pull/7';
 const REPO = 'repos/acme/demo';
@@ -150,9 +150,11 @@ test('a plain call to GitHub starts no gh; one that is to be held, lost, slowed,
   await e.tickUntil('the draft', () => rows(e, 'SELECT 1 FROM prs WHERE number = 7').length === 1);
   e.cb('tick');
   assert.ok(gh.calls().some((c) => c.startsWith('pr create')) && gh.calls().some((c) => c.startsWith('pr view')), 'GitHub was asked');
+  // A tick in a process of its own has no answers given here, and CALLBOARD_TEST_GH=spawn asks for none.
+  const programs = spawned(['tick'], e.env) || process.env['CALLBOARD_TEST_GH'] === 'spawn';
   const n = started();
-  // With every call on the real path, as the variable asks, there is nothing given here to tell apart.
-  if (process.env['CALLBOARD_TEST_GH'] !== 'spawn') assert.equal(n, 0, 'and no gh started');
+  if (programs) assert.ok(n > 0, 'every call started gh');
+  else assert.equal(n, 0, 'and no gh started');
 
   gh.slow(1);
   e.cb('tick');
