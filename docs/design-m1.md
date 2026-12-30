@@ -3781,12 +3781,15 @@ unreaped. The console now builds the board in a `worker_threads` worker
 (`src/consoleworker.ts`) with a read-only connection of its own, running
 `buildBoard` unchanged, and serves everything else from the last board the
 worker sent. One build runs at a time: a change while one runs is covered
-by one more build after it, never a queue of them. Pull requests are still
+by one more build after it, never a queue of them. That build starts after
+a pause as long as the last one took, at most 5 s, unless a request or a
+page's own action waits for it (`src/core/boardage.ts`). Pull requests are still
 fetched on the main thread: a build gets a copy of their cache and names
 the sections it found missing or stale. The page gets a `state` event
-beside the board; while a build has run over 3 s, after one failed, or for
-a minute after the worker stopped and was started again, a banner says how
-old the board is and why. A worker that keeps stopping is started again
+beside the board; once the board shown is over 30 s old, after a build
+failed, or after the worker stopped, a notice in the workspace bar says
+how old the board is and why, until a fresh board comes. A build that is
+only slow says nothing. A worker that keeps stopping is started again
 after 1 s, then 2 s, and so on up to a minute. The usage pane's pivot runs
 in a second worker, so it waits on no build; a read that takes over 20 s
 answers with an error, and its worker is replaced. `GET /api/board`, for
@@ -3813,9 +3816,9 @@ keyed by `--workspace`. A restarted console takes the same token and, when
 it is free, the same port, so an open page reconnects by itself.
 `callboard console --new-token` (and `watch --console --new-token`)
 replaces the token. While the page can't reach the console, or the
-console refuses its token, a banner across the top says "This page lost
-its connection; what you see may be out of date", says whether it will
-reconnect by itself or the URL changed, and points to the URL
+console refuses its token, a notice in the workspace bar says
+"connection lost" and, opened (a click, `!`, or `:notice`), whether it
+will reconnect by itself or the URL changed, and points to the URL
 `callboard console` printed; the board is dimmed until the stream is
 back.
 

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from '../src/spawn.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { alive, logLines, machine, QUICK_PROJECT, recordCosts, startQuick, type Started, testDir, until } from './runner-helpers.ts';
+import { alive, logLines, machine, quick, QUICK_PROJECT, recordCosts, startQuick, type Started, testDir, until } from './runner-helpers.ts';
 import { noSockets } from './sockets.ts';
 
 const HOLD = { RUNNER_HOLD: '1' };
@@ -220,4 +220,18 @@ test('a slow quick check is passed by at most two sandboxed runs: each that hold
   assert.equal(three.ran(), false);
   await ends(slow);
   await until('then the third', three.ran);
+});
+
+test("a part of CI's tests, alone on its machine, waits in no queue: it starts at its first check, with no file on record and the machine busy", async (t) => {
+  if (noSockets(t)) return;
+  const dir = testDir(t);
+  const m = machine(t, dir);
+  m.set({ cpu: 15.5, disk: 95, pressure: 60, available: 1 });
+  const times = join(dir, 'ci-times.json');
+  writeFileSync(times, '{}');
+  const q = await quick(t, dir, ['test/e2e-pass.test.ts'], { ...m.env, CI: 'true', CALLBOARD_TEST_TIMES: times }, 'full');
+  assert.equal(q.code, 0, q.out);
+  assert.doesNotMatch(q.out, /waiting/);
+  assert.match(logLines(dir)[0]!, / admitted .* waited=[0-2]s by=alone /);
+  assert.match(q.out, /^file time: test\/e2e-pass\.test\.ts \d+ ms$/m);
 });

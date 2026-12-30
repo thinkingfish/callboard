@@ -209,6 +209,8 @@ text. Change it here, not in a harness-specific copy.
   request waits on either; `src/consolelog.ts` its record of itself (each
   action and what it waited on, its requests, and the times its event loop
   was held up), which the console health view shows.
+  `src/core/boardage.ts` says when the board shown is old enough for the
+  page's notice, and how long the console pauses between two builds.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes. With
   `--harness agy` (`fakeAgy` in `test/helpers.ts`) it draws agy's screens
@@ -220,6 +222,12 @@ text. Change it here, not in a harness-specific copy.
   `test/tier-times.ts` its reporter of when each file ended;
   `test/ordered.ts` the process that starts the unit and CLI files in the
   order given, longest first by the times `test/file-times.ts` keeps;
+  `test/parts.ts` how CI's six jobs divide the test files, by the times in
+  `test/ci-times.json`, which `node test/parts.ts --refresh` rewrites from
+  CI's last passing runs (do so when one part's tests take over 1.3 times
+  as long as another's of the same kind); a run given them
+  (`CALLBOARD_TEST_TIMES`) starts end-to-end files longest first too, and
+  prints each file's time;
   `test/cpugate.ts` its CPU gate, which `test/cpugate-preload.ts`
   makes each test file's process wait for;
   `test/file-budget.ts` how long a test file may run, and which have run

@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # Admit test runs by estimated cost, in a fast and a slow lane
@@ -315,6 +315,10 @@ As designed. What the design left open:
   pid tells such a run, just ending, from one in a sandbox.
 - Where the holder cannot be named, as `/proc/locks` hides those of another
   pid namespace, it is charged once until the place is seen free.
+
+- **CI waits in no queue.** Each of its six jobs (#206) has a machine to
+  itself, and a run always starts when no other is in progress. A test holds
+  that for a part with no records on a busy machine.
 
 ## Before and after
 
