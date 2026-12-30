@@ -387,6 +387,11 @@ text. Change it here, not in a harness-specific copy.
   a change's scope from git (its paths against its merge base, the
   declaration there, and the map recorded for that code), and
   `src/core/scope.ts` holds the rule.
+- `src/conflicts.ts` reads which files a merge would conflict on, with
+  `git merge-tree`: a branch against its base, for the findings and conflict
+  prompts, and a PR against the workspace's other open PRs, for the `Check`
+  line. It never fetches; `onFreshBase` in `src/engine.ts` does, before a
+  prompt is made. `src/core/conflicts.ts` holds how the files are named.
 - `src/cigate.ts` holds what waits on CI where it runs the full check
   (`check.full`): the briefing, the PR body, and a merge Callboard makes
   itself; the failures its author is told of; attention's `[ci]` item; and the

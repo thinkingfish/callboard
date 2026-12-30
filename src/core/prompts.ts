@@ -1,5 +1,6 @@
 // Exact text Callboard sends. Every handoff prompt starts with a nonce so the
 // harness's own records can prove whether it arrived.
+import { type Clash, conflictLines } from './conflicts.ts';
 import { draftsAtConvergence, pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx, roleName } from './docs.ts';
 import { briefingLines, type BriefingNote } from './advisor.ts';
@@ -529,16 +530,25 @@ export function catchUpPrompt(
 export function findingsPrompt(
   t: TaskCtx,
   p: PartCtx,
-  a: { id: number; round: number; commit: string; reviewer: string },
+  /** clash: the branch conflicts with its base, which the author settles in the revision that answers the findings. */
+  a: { id: number; round: number; commit: string; reviewer: string; clash?: Clash | null },
 ): string {
+  const c = a.clash;
+  // Where the base's history is linear, the rebase waits for the convergence: it needs a submission that names the old head.
+  const steps = [
+    `Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n`,
+    `Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.${t.docs?.textOnly ? ' A note is yours to take or leave: say in one line which you took.' : ''}\n`,
+    ...(c && !c.linear ? [`In the same revision, merge ${c.base} in: ${c.from === c.base ? '' : 'git fetch origin, then '}git merge ${c.from}, and resolve the conflicts in that one merge commit. Do not rebase: the reviewer compares with the commit they reviewed. Point the reviewer at the resolution in your round: git show --remerge-diff <the merge commit>\n`] : []),
+    `Commit your fixes, ${authorCheckStep(t)}, then sign one round:\n` +
+      `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round}${bridgeBase(t)} -F <file>\n`,
+  ];
   return (
     `${handoffNonce(a.id)}\n` +
     `${a.reviewer} signed review round ${a.round} on ${t.branch} (commit ${a.commit}) with verdict findings.\n` +
+    (c ? `${c.base} has moved since this branch left it, and the two now conflict. ${conflictLines(c.from, c.files)}` : '') +
+    (c?.linear ? `Do not merge ${c.base} in or rebase in this revision: the repository keeps ${c.base}'s history linear (${c.linear}). Callboard asks for the rebase once the review converges and the PR is open.\n` : '') +
     `\nSteps:\n` +
-    `1. Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
-    `2. Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.${t.docs?.textOnly ? ' A note is yours to take or leave: say in one line which you took.' : ''}\n` +
-    `3. Commit your fixes, ${authorCheckStep(t)}, then sign one round:\n` +
-    `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round}${bridgeBase(t)} -F <file>\n` +
+    steps.map((s, i) => `${i + 1}. ${s}`).join('') +
     `Signing the round returns the work to the same reviewer.\n` +
     SIGNALS(t)
   );
@@ -943,19 +953,21 @@ export function checksPrompt(
 }
 
 /**
- * A task's open PR conflicts with its base: the author merges the base into
+ * A task's open PR conflicts with its base, in files (none when git could
+ * not tell): the author merges the base into
  * the branch, which Callboard then pushes as any converged revision, with no
  * history rewritten. Only where the repository keeps the base's history
  * linear (linear: why, as src/prwatch.ts read it) does the author rebase, and
  * the rebased branch then needs a force push that Callboard leaves to the
  * developer.
  */
-export function conflictPrompt(t: TaskCtx, a: { id: number; number: number; url: string; old: string; linear: string | null; base?: string }): string {
+export function conflictPrompt(t: TaskCtx, a: { id: number; number: number; url: string; old: string; linear: string | null; base?: string; files?: readonly string[] }): string {
   // The PR's base as polled, which a retarget may have moved off the task's.
   const base = a.base ?? t.base;
   const head =
     `${handoffNonce(a.id)}\n` +
-    `PR #${a.number} (${a.url}) now conflicts with ${base}: changes merged into ${base} after your last push. The PR's head is ${a.old}.\n`;
+    `PR #${a.number} (${a.url}) now conflicts with ${base}: changes merged into ${base} after your last push. The PR's head is ${a.old}.\n` +
+    conflictLines(`origin/${base}`, a.files ?? []);
   if (!a.linear) {
     return (
       head +

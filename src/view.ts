@@ -20,6 +20,7 @@ import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, waitsUntil, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
+import { otherPrConflicts } from './conflicts.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
@@ -255,7 +256,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       // Its reads may be older than the poll interval while GitHub is slow.
       const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
       const hold = open && prHold(c.db, pr!);
-      if (checked || hold) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}`].filter(Boolean).join(' ')}`);
+      // Only the lead is told of a conflict with another open PR: neither author has anything to fix until one of them merges.
+      const beside = open && !snap.solo ? otherPrConflicts(c.db, t, pr!) : null;
+      if (checked || hold || beside) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}${later && beside ? '.' : ''}`, beside].filter(Boolean).join(' ')}`);
       const parked = parkLine(c, t, clock);
       if (parked) {
         out.push(`    Parked  ${parked}`);

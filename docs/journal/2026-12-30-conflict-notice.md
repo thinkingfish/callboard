@@ -8,9 +8,8 @@ updated: 2026-12-30
 
 Callboard task `callboard.253`, branch `ci-conflicts`, which merges this entry.
 Single-PR lifecycle. It implements "The conflict notice", PR 4 of the plan in
-`docs/journal/2026-12-30-ci-first.md` (branch `ci-first`, task `callboard.233`),
-which converged there after three rounds. Implementation starts once that branch
-merges, from main after it.
+`docs/journal/2026-12-30-ci-first.md` (task `callboard.233`, merged as PR #215),
+which converged there after three rounds. This branch builds on main after it.
 
 ## Goal
 
@@ -35,7 +34,7 @@ Written before the implementation.
 
 ## Evidence
 
-Read on `ci-first` at `8bdae89`.
+Read on `ci-first` at `8bdae89`, and checked again on main at `bde7fcd`.
 
 - `ensureFollowUps` (`src/engine.ts`) creates the conflict prompt only once the
   review has converged and the PR's head is the converged commit, once for each
@@ -52,8 +51,8 @@ Read on `ci-first` at `8bdae89`.
 
 ## Design
 
-- **One reader**, `src/conflicts.ts`: fetch the base, then
-  `git merge-tree --write-tree --name-only -z` of the base and the commit. It
+- **One reader**, `src/conflicts.ts`: `git merge-tree --write-tree --name-only -z`
+  of the base and the commit, once the engine has fetched the base. It
   gives the files, none, or unknown. Exit status 1 is a conflict. Any other
   failure is unknown, and the text then names no file.
 - **The conflict prompt** lists the files. When git finds no conflict or cannot
@@ -84,10 +83,46 @@ conflict prompt follows once the PR is open, which with drafts on is at once.
   the reviewer's turn; the conflict prompt after a convergence; a slow fetch; the
   `Check` line.
 
+## Decisions made while implementing
+
+- **The branch's tip is tried, not the commit reviewed.** An author may merge the
+  base in while the review goes on, and must not then be told of a conflict that is
+  gone. The conflict prompt still reads the PR's head, which it names.
+- **The rule for a linear history is read with the findings.** A poll reads it only
+  once GitHub reports the conflict, and there may be no PR yet. So the findings prompt
+  asks GitHub itself, only when the branch conflicts. If GitHub cannot say, the
+  author merges, as in the conflict prompt.
+- **`ensureHandoff` may now wait for a fetch.** Only new findings do. The rest of the
+  pass goes on, and nothing is written before the answer. `callboard relay show`
+  and a prompt made anew read the base as last fetched.
+- **Names are quoted**, on one line each, at most 30 in a prompt and 5 on the `Check`
+  line, then a count.
+
+This follows the plan of `callboard.233`. It adds the linear-history case for
+findings, which that plan does not mention.
+
 ## Outcome
 
-Open: nothing is implemented yet.
+Done on `ci-conflicts`.
+
+| Criterion | Shown by |
+| --- | --- |
+| 1. Every file and no other | `test/conflicts.test.ts`, and the conflict prompt in `test/cli-conflicts.test.ts` |
+| 2. Nobody interrupted | The first case of `test/cli-conflicts.test.ts`: main moves, three passes, no new handoff |
+| 3. Findings bring the files | The same case, without a PR; the retargeted PR's case; the two controls without a conflict |
+| 4. No fetch blocks a prompt | The failed and the slow fetch there. The tests of the reader cover a repository with no origin |
+| 5. Another PR is only a note | The last case there |
+
+Not shown: a conflict on a real PR. Two costs are not measured: a findings
+prompt now makes one fetch, and `callboard status` tries one merge for each pair
+of open PRs into one base. `git merge-tree` also writes objects, which git's own cleanup
+removes.
+
+Open: an author sent on to implement a converged plan is not told of a conflict then.
+The findings on the implementation, or the conflict prompt after it converges, are the
+first to say so. The plan does not ask for more.
 
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
+- `superpowers:test-driven-development`: the tests, seen failing first against a reader that knew nothing.

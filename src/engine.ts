@@ -22,7 +22,9 @@ import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmSta
 import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
-import { startWaiting } from './launch.ts';
+import { fetchBase, startWaiting } from './launch.ts';
+import { baseTip, commitAt, tryMerge } from './conflicts.ts';
+import type { Clash } from './core/conflicts.ts';
 import { recordPass, recordTmux, releaseScratch, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
 import { askAsDelegate } from './standing.ts';
@@ -34,7 +36,7 @@ import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObser
 import { docsReturnText } from './core/docs.ts';
 import { baseRefFor, blocks, checkCommit, forkPoint, githubSlug, hitsOf } from './privacy.ts';
 import { placesOf, redact } from './core/privacy.ts';
-import { dropOthersDrafts, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
+import { dropOthersDrafts, linearHistory, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
@@ -1617,11 +1619,47 @@ export function describePrediction(p: Prediction): string {
   return `nobody, waiting on Yao (${p.why}): ${p.reason}`;
 }
 
-function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, id: number, rounds: Round[]): string {
+/** The base a task's branch merges into: its open PR's as polled, which a retarget may have moved off the task's; else the task's. */
+const mergeBase = (task: TaskRow, pr: PrRow | undefined): string => (pr && pr.state !== 'CLOSED' && pr.base_ref) || task.base;
+
+/**
+ * How a task's branch conflicts with its base, as last fetched; null when it
+ * does not, or git cannot tell. The branch's tip is read, not the commit
+ * reviewed: the author may have merged the base in since. readLinear asks
+ * GitHub for the base's rules, unless the poll that saw the conflict did.
+ */
+function clashOf(c: Ctx, task: TaskRow, commit: string, readLinear = false): Clash | null {
+  const pr = q.pr(c.db, task.id);
+  if (pr?.state === 'MERGED') return null;
+  const base = mergeBase(task, pr);
+  const tip = baseTip(task.repo, base);
+  if (!tip) return null;
+  const m = tryMerge(task.repo, commitAt(task.repo, `refs/heads/${task.branch}`) ?? commit, tip.commit);
+  if (m.kind !== 'conflict') return null;
+  const slug = pr?.repo ?? githubSlug(remoteOf(task.repo));
+  const linear = pr?.mergeable === 'CONFLICTING' || !readLinear || !slug ? pr?.linear_history ?? null : linearHistory(slug, base);
+  return { base, from: tip.name, files: m.files, linear };
+}
+
+/**
+ * Runs read once the base is fetched, for a prompt that names the files that
+ * conflict with it. A fetch that fails leaves the base as last fetched. While
+ * origin has not answered, this throws GithubPending, and a later pass asks
+ * again: the prompt waits for it at most READ_LIMIT_MS.
+ */
+function onFreshBase<T>(task: TaskRow, base: string, key: string, read: () => T): T {
+  return githubStep(`conflict:${task.id}:${key}`, { what: `fetching ${base} for ${task.id}`, task: task.id }, () => {
+    fetchBase(task.repo, base);
+    return read();
+  });
+}
+
+/** clash: how the branch conflicts with its base, for findings; left out, it is read with what was last fetched. */
+function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, id: number, rounds: Round[], clash?: Clash | null): string {
   const t = taskCtx(c.db, task);
   const pc = partCtx(target);
   if (p.kind === 'findings') {
-    return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
+    return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent, clash: clash === undefined ? clashOf(c, task, p.round!.commit) : clash });
   }
   if (p.kind === 'implement') {
     return P.implementPrompt(t, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
@@ -1726,19 +1764,23 @@ function handoffCommit(p: Turn): string | null {
 }
 
 /** Makes a turn's handoff that was never sent anew, as of the rounds there are: what it asks, and the round after which an answer counts. */
-function remake(c: Ctx, task: TaskRow, p: Turn, h: HandoffRow, rounds: Round[]): void {
+function remake(c: Ctx, task: TaskRow, p: Turn, h: HandoffRow, rounds: Round[], clash?: Clash | null): void {
   run(c.db, 'UPDATE handoffs SET kind = ?, round = ?, base_round = ?, round_hash = ?, commit_sha = ?, prompt = ? WHERE id = ?',
-    p.kind!, p.round?.n ?? null, lastRoundNumber(rounds), p.round?.hash ?? null, handoffCommit(p), composePrompt(c, task, p, q.participant(c.db, h.to_participant)!, h.id, rounds), h.id);
+    p.kind!, p.round?.n ?? null, lastRoundNumber(rounds), p.round?.hash ?? null, handoffCommit(p), composePrompt(c, task, p, q.participant(c.db, h.to_participant)!, h.id, rounds, clash), h.id);
 }
 
+/** Makes the turn's handoff. Findings wait for the base to be fetched, since their prompt names what conflicts with it: until then this throws GithubPending. */
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
   if (!isTurn(p)) return;
   if (!p.trigger || !p.target) return;
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
+  // Before any row is written: a fetch that is not answered yet leaves nothing half made.
+  const clash = p.kind === 'findings' && (!existing || superseded(existing))
+    ? onFreshBase(task, mergeBase(task, q.pr(c.db, task.id)), p.trigger, () => clashOf(c, task, p.round!.commit, true)) : undefined;
   if (existing) {
     if (superseded(existing)) {
       // Rounds may have been signed since it was queued: a verdict the developer gave later, on the plan's round.
-      remake(c, task, p, existing, rounds);
+      remake(c, task, p, existing, rounds, clash);
       const made = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE id = ?', existing.id)!;
       revive(c, task, existing, p.kind === 'first-review' && !p.submission ? NEEDS_SUBMISSION : null, made.commit_sha, made.prompt);
       return;
@@ -1778,7 +1820,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)`,
       task.id, p.trigger!, p.kind!, target.id, task.branch, p.round?.n ?? null, lastRoundNumber(rounds),
       handoffCommit(p), p.round?.hash ?? null, hold, now());
-    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds), r.lastId);
+    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds, clash), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${p.kind} to ${target.agent_name} (${p.trigger})`, { task: task.id, participant: target.id });
   });
 }
@@ -1934,11 +1976,19 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
       }
       if (pr.mergeable === 'CONFLICTING') {
         // The PR's base as polled: it may have been retargeted from the task's. A retarget is told again, at the same head.
-        const base = pr.base_ref ?? task.base;
+        const base = mergeBase(task, pr);
         const k = `rebase:${pr.head_oid}${base === task.base ? '' : `:${base}`}`;
         current.add(k);
+        // Which files: read once, for the prompt that is made now. None when git finds no conflict or cannot tell, since GitHub says there is one.
+        const told = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, k);
+        const files = told && !superseded(told) ? [] : onFreshBase(task, base, k, () => {
+          const tip = baseTip(task.repo, base);
+          // The prompt names origin's branch: a local one, where origin's was never fetched, may differ.
+          const m = tip && tip.name !== base && tryMerge(task.repo, pr.head_oid!, tip.commit);
+          return m?.kind === 'conflict' ? m.files : [];
+        });
         // Kind rebase, as before merging the base in became the fix: the key and the kind stay, so a conflict already told is not told again.
-        createFollowUp(c, task, ctx, k, 'rebase', author, n, pr.head_oid, (t, id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history, base }));
+        createFollowUp(c, task, ctx, k, 'rebase', author, n, pr.head_oid, (t, id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history, base, files }));
       }
     }
     if (!placeholder || pr.state === 'MERGED') return current;
@@ -2280,7 +2330,7 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
     sendMessageHandoffs(c, task);
     return;
   }
-  ensureHandoff(c, task, snap.prediction, snap.rounds);
+  whenAnswered(() => ensureHandoff(c, task, snap.prediction, snap.rounds));
   // Null while GitHub has not answered: the follow-ups made before stay as they are.
   let followUps: Set<string> | null = null;
   whenAnswered(() => {
