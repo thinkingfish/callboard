@@ -298,6 +298,11 @@ export function onlyPolicy(reasons: readonly WaitReason[]): boolean {
   return reasons.length > 0 && reasons.every((r) => r.kind === 'policy');
 }
 
+/** Whether a shortage is among what holds a launch. */
+export function isShort(reasons: readonly WaitReason[]): boolean {
+  return reasons.some((r) => r.kind === 'shortage');
+}
+
 /** Why launches of one task wait, in words, as status, attention, and resources all say it: each cause, with their places in line under the session limit. */
 export function waitText(held: readonly HeldLaunch[]): string {
   const h = held[0]!;
@@ -925,6 +930,16 @@ export function trackMemory(db: DB): void {
   const since = getSetting(db, LOW_SINCE, '');
   if (low && !since) setSetting(db, LOW_SINCE, now());
   if (!low && since) setSetting(db, LOW_SINCE, '');
+  trackShortages(db, mem);
+}
+
+/** Keeps since when a shortage has held each waiting launch: whoever is told of it has had only that long to act, however long the launch has waited its turn. */
+export function trackShortages(db: DB, mem: Memory = readMemory()): void {
+  for (const h of heldLaunches(db, mem)) {
+    const short = isShort(h.gate.reasons);
+    if (short && !h.w.short_since) run(db, 'UPDATE launch_waits SET short_since = ? WHERE participant_id = ?', now(), h.p.id);
+    if (!short && h.w.short_since) run(db, 'UPDATE launch_waits SET short_since = NULL WHERE participant_id = ?', h.p.id);
+  }
 }
 
 /**

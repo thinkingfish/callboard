@@ -22,7 +22,7 @@ import { checksDirFor } from './check.ts';
 import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
-import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, startsOnce, waitOf, waitText, waitsUntil, workspaceOfTask } from './gate.ts';
+import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, startsOnce, trackShortages, waitOf, waitText, waitsUntil, workspaceOfTask } from './gate.ts';
 import { agyLaneFor, bwrapStatus, harnessLaned, inLane, keyringStatus, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
@@ -723,6 +723,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
       const before = waitOf(db, p.id);
       const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', g.reasons.map((r) => r.text), by);
       if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${w.reason}`, { task: p.task_id, participant: p.id });
+      trackShortages(db);
       // As it stands in line, which the row just recorded gives it.
       const held = heldLaunch(db, p.id);
       return {

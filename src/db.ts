@@ -545,7 +545,8 @@ CREATE TABLE IF NOT EXISTS launch_waits (
   requested_by   TEXT,              -- who asked for it, as launches.requested_by; the launch carries it on
   requested_agent TEXT,
   reason         TEXT NOT NULL,     -- why it waits, as of checked_at
-  checked_at     TEXT NOT NULL
+  checked_at     TEXT NOT NULL,
+  short_since    TEXT               -- since when a shortage (memory, pressure) has held it, as each pass finds; NULL while only the session limit does, or nothing
 );
 
 -- What the watcher's sweep found that Callboard does not track: tmux
@@ -1465,6 +1466,7 @@ export function setUp(db: DB): void {
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
   for (const t of ['launches', 'launch_waits']) for (const col of ['requested_by', 'requested_agent']) addColumn(db, t, col, 'TEXT');
+  addColumn(db, 'launch_waits', 'short_since', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   // Workspaces from before they had colors get one each, the oldest first.
   addColumn(db, 'clients', 'color', 'TEXT');

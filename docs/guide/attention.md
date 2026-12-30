@@ -70,10 +70,12 @@ A launch waits for one of two reasons. Memory or pressure is a **shortage**: nob
 | --- | --- |
 | **[waiting: memory]**, **[waiting: pressure]** | The machine is short. Close a task the item names as done, change the threshold or start the task now with the command shown. |
 | **[waiting: memory and session limit]** | Both hold the launch. The item gives the figures and commands for each. |
-| **[waiting: you]** | Every session that holds a place under the session limit waits on you, so nothing can free one without you. The item names that work: a question to answer, a PR to merge or a finished task to close. |
+| **[waiting: you]** | Every session that holds a place under the session limit waits on you, so nothing can free one without you. The item names that work: a question to answer, a PR to merge, a finished task to close or a reviewer to start now because its author holds the last place. |
 | **[waiting: session limit]** | A lead started the task and can free a place by closing a finished one. The lead gets this item. You see it only if the lead goes quiet. |
 
-An ordinary wait on the session limit is never an item. If a lead with the `ready` grant started the task, shortages go to that lead too, and return to you after `delegate-stale` without an update. **[waiting: you]** is always yours.
+An ordinary wait on the session limit is never an item. If a lead with the `ready` grant started the task, shortages go to that lead too, and return to you after `delegate-stale` without an update. That time counts from when the shortage began, not from when the launch began to wait. **[waiting: you]** is always yours.
+
+A prompt for a session that is still waiting to start is not listed as **[handoff-blocked]**. Callboard sends it once the session starts.
 
 ## Steps
 

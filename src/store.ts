@@ -149,6 +149,8 @@ export interface WaitRow {
   checked_at: string;
   requested_by: 'developer' | 'delegate' | 'callboard' | null;
   requested_agent: string | null;
+  /** Since when a shortage has held it; null while none does. */
+  short_since: string | null;
 }
 
 export interface FindingRow {

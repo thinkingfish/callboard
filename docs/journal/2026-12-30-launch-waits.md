@@ -51,12 +51,24 @@ three more things treated the session limit as memory:
   and a cause: memory, pressure, or session limit. Memory another workspace
   reserved is a shortage. The reserve is a setting, but what is short is
   memory, and what ends the wait is the same.
-- **No schema change.** The views work out the reason when they show it, so
-  `launch_waits` needs no new column.
+- **The reason is worked out when shown,** not stored: the stored text is
+  from the last try. Since when a shortage has held a launch cannot be
+  worked out later, so each pass keeps it in `launch_waits.short_since`.
 - **Items by who can act.** A shortage is an item as before. For the session
   limit alone, a delegate that started the task gets an item only while it
-  may close a finished task, and its time to answer counts from when that
-  task went quiet. Otherwise there is none.
+  may close a finished task. Otherwise there is none.
+- **An item is dated from when someone could first act.** The first version
+  dated a shortage from when the launch began to wait, and a close from when
+  the task went quiet. Review found that both could be past `delegate-stale`
+  the first time the delegate saw them, so they went straight to the
+  developer.
+- **A prompt for a session whose launch waits is no `[handoff-blocked]`
+  item.** Review found that a pair whose reviewer waited its turn still
+  raised one. The one real block is an author that holds a place its
+  reviewer needs. That counts as waiting on the developer, and the item
+  offers to start the reviewer now.
+- **Standby refills after waiting work.** Once a place frees, the waiting
+  launch starts before one more advisor goes on standby.
 - **`[waiting: you]` is one for the workspace,** not one for each waiting
   task: they all wait on the same work. It needs every session that holds a
   place to wait on the developer. A session that works, was just prompted,

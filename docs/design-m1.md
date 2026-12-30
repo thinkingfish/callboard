@@ -4302,7 +4302,21 @@ set it, or start the task now (`callboard start <task> --force`). A session
 that works, is starting, was just prompted, or went quiet within
 `stopped-after` may still free its place, so `[waiting: you]` is not
 raised while one does. Neither is it raised for a turn that has only gone
-quiet: `idle-after` lists that.
+quiet: `idle-after` lists that. A session whose next turn is a role's whose
+own launch waits for a place does count: neither goes on without the
+other, so the item offers to start that role now.
+
+An item is dated from when someone could first act, not from when the
+launch began to wait, since a delegate's time to answer
+(`delegate-stale`) counts from there. For a shortage that is when it
+began: each pass keeps it in `launch_waits.short_since`, and clears it when
+no shortage holds the launch. For the session limit it is when the delegate
+could first close the finished task; under `cleanup`, once the task has sat
+idle for `idle-after`. The text says since when the launch has waited.
+
+A prompt held because its session's own launch waits is not listed as
+`[handoff-blocked]`: it goes once the session starts, and the launch's item
+says so when that needs someone.
 
 **Starting by itself.** Each pass calls `startWaiting`, which judges the
 oldest waiting launch first and starts it once its thresholds are met. A

@@ -39,7 +39,8 @@ import { callboardHome } from './paths.ts';
 import { forkPoint } from './privacy.ts';
 import { readThread } from './core/thread.ts';
 import { latestConverged } from './core/codediff.ts';
-import { dropWait, globalThresholds, heldLaunches, launchGate, onlyPolicy, waitOf, waitText } from './gate.ts';
+import { dropWait, globalThresholds, heldLaunches, isShort, launchGate, waitOf, waitText } from './gate.ts';
+import { deferring } from './park.ts';
 import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
@@ -834,9 +835,9 @@ function takeStandby(c: Ctx, client: string, p: ParticipantRow, u: Unit, task: T
 const STANDBY_SHED_AT = 'advisor_standby_shed_at';
 export const STANDBY_PAUSE_MS = 10 * 60_000;
 
-/** Why the machine has no room for a session that only waits: a launch waits for memory, or memory or pressure is past its threshold. A launch that waits only on its workspace's session limit says nothing of memory. Null when it has room. */
+/** Why the machine has no room for a session that only waits: a launch waits for memory, or memory or pressure is past its threshold. A launch that waits only on its workspace's session limit, or has room now, says nothing of memory. Null when it has room. */
 function memoryShort(db: DB): string | null {
-  const w = heldLaunches(db).find((x) => !x.until && !onlyPolicy(x.gate.reasons));
+  const w = heldLaunches(db).find((x) => !x.until && isShort(x.gate.reasons));
   if (w) return `${w.p.id} waits to start: ${waitText([w])}`;
   const t = globalThresholds(db);
   const mem = readMemory();
@@ -871,6 +872,9 @@ function refillBlocked(c: Ctx, client: string): string | null {
   if (!prof.ok) return prof.problem!;
   const short = memoryShort(db);
   if (short) return short;
+  // Work goes first: a waiting launch with room starts later in the pass, and standby starting before it would put it off.
+  const next = heldLaunches(db).find((x) => !x.until && x.gate.ok && !deferring(x.task));
+  if (next) return `${next.p.id} is about to start`;
   const shed = getSetting(db, STANDBY_SHED_AT, '');
   if (shed && nowMs() - Date.parse(shed) < STANDBY_PAUSE_MS) return `standby was ended to free memory ${ago(shed)}`;
   // One launch at a time, as the watcher starts waiting ones, so the memory a new session takes shows before the next is judged.

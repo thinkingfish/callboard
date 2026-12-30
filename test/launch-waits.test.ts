@@ -13,9 +13,9 @@ import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { attention, attentionText, statusText, type AttentionItem } from '../src/view.ts';
 import { delegatedText } from '../src/view.ts';
 import { checkDelegated, isHeld, isYours } from '../src/delegate.ts';
-import { resourcesText } from '../src/gate.ts';
+import { resourcesText, trackMemory } from '../src/gate.ts';
 import { startWaiting } from '../src/launch.ts';
-import { shedStandby } from '../src/advisor.ts';
+import { shedStandby, statusLines } from '../src/advisor.ts';
 import { buildBoard, consoleAct } from '../src/board.ts';
 import { meminfo, pressureFile, ROOT, tempDir, type Cleanup } from './helpers.ts';
 
@@ -132,7 +132,7 @@ test('memory that is short is one item for the task, labeled memory, and pressur
   w.memory(1.5);
   const items = w.items();
   assert.deepEqual(items.map((i) => [i.kind, i.task, i.section]), [['waiting: memory', 'demo.3', 'wrong']]);
-  assert.match(items[0]!.text, /^author fake-author and reviewer fake-reviewer of demo\.3 wait to start \(start\): 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Largest consumers: /);
+  assert.match(items[0]!.text, /^author fake-author and reviewer fake-reviewer of demo\.3 wait to start \(start, since [^)]+\): 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Largest consumers: /);
   assert.match(items[0]!.action, /raise the threshold: callboard pref set resources\.min-available <smaller size>; or start it now: callboard start demo\.3 --force$/);
   assert.doesNotMatch(items[0]!.action, /max-sessions/);
   assert.deepEqual(consoleAct(items[0]!), { command: 'start demo.3 --force', run: null });
@@ -167,8 +167,21 @@ test("a delegate's launch short of memory is the delegate's, and comes back to t
   assert.ok(isHeld(i!));
   assert.match(delegatedText(w.c, attention(w.c)), /\[waiting: memory\] Initiative demo · demo\.3/);
   assert.doesNotMatch(i!.delegated!.command, /--force/, 'starting past the gate stays the developer\'s');
-  run(w.db, 'UPDATE launch_waits SET since = ?', ago(45));
-  assert.ok(isYours(w.items()[0]!), 'no status for 45 minutes');
+  // It has waited its turn for an hour, and memory only now ran short: the delegate's time to answer starts now.
+  run(w.db, 'UPDATE launch_waits SET since = ?', ago(60));
+  assert.deepEqual([w.items()[0]!.delegated!.stale, w.items()[0]!.delegated!.quietMin], [false, 0]);
+  assert.match(w.items()[0]!.text, /wait to start \(start, since [^)]*\d\d:\d\d\)/, 'how long it has waited is still said');
+  trackMemory(w.db);
+  const short = () => all<{ s: string | null }>(w.db, 'SELECT short_since AS s FROM launch_waits').map((x) => x.s);
+  const since = short();
+  assert.ok(since.every(Boolean));
+  trackMemory(w.db);
+  assert.deepEqual(short(), since, 'a shortage keeps the time it began');
+  run(w.db, 'UPDATE launch_waits SET short_since = ?', ago(31));
+  assert.ok(isYours(w.items()[0]!), 'short for 31 minutes with no status');
+  w.memory(64);
+  trackMemory(w.db);
+  assert.deepEqual(short(), [null, null], 'and one that ended is forgotten');
 });
 
 test("a delegate is told of a wait on the session limit only when it can close a finished task", (t) => {
@@ -180,9 +193,10 @@ test("a delegate is told of a wait on the session limit only when it can close a
   // It has waited an hour, and only now can the delegate do something.
   w.waits('demo.3', { by: 'claude-lead', min: 60 });
   assert.deepEqual(w.items(), []);
-  run(w.db, "UPDATE participants SET state = 'idle', state_at = ? WHERE id = 'demo.2.worker'", ago(40));
-  run(w.db, "INSERT INTO reports (task_id, by_participant, text, at) VALUES ('demo.2', 'demo.2.worker', 'Result: done.', ?)", ago(40));
-  run(w.db, "INSERT INTO delegate_notes (task_id, agent, text, at) VALUES ('demo.3', 'claude-lead', 'started it', ?)", ago(5));
+  run(w.db, "UPDATE participants SET state = 'idle', state_at = ? WHERE id = 'demo.2.worker'", ago(29));
+  run(w.db, "INSERT INTO reports (task_id, by_participant, text, at) VALUES ('demo.2', 'demo.2.worker', 'Result: done.', ?)", ago(29));
+  assert.deepEqual(w.items(), [], 'cleanup lets it close the task only once attention lists it as idle');
+  run(w.db, "UPDATE participants SET state_at = ? WHERE id = 'demo.2.worker'", ago(31));
   const [i, ...more] = w.items();
   assert.equal(more.length, 0);
   assert.deepEqual([i!.kind, i!.task, i!.section], ['waiting: session limit', 'demo.3', 'housekeeping']);
@@ -192,6 +206,9 @@ test("a delegate is told of a wait on the session limit only when it can close a
   assert.doesNotMatch(i!.text, /memory/);
   assert.equal(i!.delegated!.command, 'callboard close demo.2 --as claude-lead');
   assert.ok(!('refuse' in checkDelegated(w.c, ['close', 'demo.2'], 'claude-lead')), 'and the command it is given is one it may run');
+  assert.ok(i!.delegated!.quietMin <= 1, 'it could do nothing before the 30 minutes were up');
+  run(w.db, "UPDATE participants SET state_at = ? WHERE id = 'demo.2.worker'", ago(62));
+  assert.ok(isYours(w.items()[0]!), 'and 32 minutes later it is the developer\'s');
 });
 
 test('when every place is held by work that waits on the developer, one item says which work, and it is theirs', (t) => {
@@ -261,6 +278,12 @@ test('a wait on the session limit ends no advisor on standby, since memory is no
   const shed = () => !one(w.db, "SELECT 1 FROM advisor_sessions WHERE item = 'standby'");
   shedStandby(w.c);
   assert.ok(!shed());
+  w.limit(3);
+  shedStandby(w.c);
+  assert.ok(!shed(), 'nor does a place that frees before the launch is tried again');
+  run(w.db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor.standby', '2', ?)", ago(1));
+  run(w.db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor.harness', 'fake', ?)", ago(1));
+  assert.match(statusLines(w.c, 'acme').join('\n'), /standby refills when it may \(now: demo\.3\.\w+ is about to start\)/, 'work with room starts before one more standby');
   w.memory(1.5);
   shedStandby(w.c);
   assert.ok(shed(), 'and short memory still does');
@@ -291,6 +314,38 @@ test('a converged review holds its places for the developer until its PR merges,
   assert.match(text(), /demo\.1 \(your merge of PR #7\)/);
   run(w.db, "UPDATE prs SET checks = 'failing'");
   assert.equal(text(), '', 'a failing check is its author\'s to fix');
+});
+
+test('a prompt for a session whose launch waits its turn is no item, until the session it waits on can free no place', (t) => {
+  const w = world(t);
+  w.limit(2);
+  w.session('demo.1');
+  w.waits('demo.3', { by: 'claude-lead' });
+  const repo = q.task(w.db, 'demo.3')!.repo;
+  execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
+  // The author runs and has submitted; its reviewer still waits for a place.
+  run(w.db, "DELETE FROM launch_waits WHERE participant_id = 'demo.3.author'");
+  run(w.db, "UPDATE participants SET status = 'running', adapter_ref = 'ref-a', state = 'idle', state_at = ? WHERE id = 'demo.3.author'", ago(5));
+  run(w.db, "INSERT INTO launches (participant_id, status, adapter_ref, requested_at) VALUES ('demo.3.author', 'confirmed', 'ref-a', ?)", ago(60));
+  const head = execFileSync('git', ['rev-parse', 'feat/w'], { cwd: repo, encoding: 'utf8' }).trim();
+  run(w.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('demo.3', 'HEAD', ?, '[]', 0, ?)", head, ago(6));
+  run(w.db, `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at, hold_reason)
+             VALUES ('demo.3', 'submission:1', 'first-review', 'demo.3.reviewer', 'feat/w', 0, 'p', 'pending', ?, 'waiting: fake-reviewer is planned')`, ago(6));
+  const mine = () => attention(w.c).filter((i) => i.task === 'demo.3');
+  assert.deepEqual(mine().map((i) => i.kind), [], 'demo.1 works, and will free a place');
+  // The author now holds the only place, and cannot go on without its reviewer.
+  run(w.db, "UPDATE tasks SET closed_at = ? WHERE id = 'demo.1'", ago(1));
+  run(w.db, "UPDATE participants SET status = 'ended' WHERE id = 'demo.1.worker'");
+  w.limit(1);
+  const [i, ...more] = mine();
+  assert.equal(more.length, 0);
+  assert.equal(i!.kind, 'waiting: you');
+  assert.ok(isYours(i!));
+  assert.match(i!.text, /demo\.3 \(its reviewer waits for a place too\)/);
+  assert.match(i!.action, /^start it now: callboard start demo\.3 --role reviewer --force; or raise the session limit: callboard pref set --workspace acme resources\.max-sessions 2$/);
+  // A reviewer that is planned with no launch waiting is a real block.
+  run(w.db, 'DELETE FROM launch_waits');
+  assert.deepEqual(mine().map((x) => x.kind), ['handoff-blocked']);
 });
 
 test('the raise command names the layer that set the limit', (t) => {
