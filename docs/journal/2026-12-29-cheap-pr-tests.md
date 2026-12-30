@@ -1,15 +1,16 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
-updated: 2026-12-29
-prs: []
+updated: 2026-12-30
+prs: [207]
+beta_skills: [pr-guide]
 ---
 
 # Make the PR tests cheap, and check the PR decision over every case
 
-Callboard task `callboard.231`, branch `cheap-pr-tests`. The plan
-converged in review round 3. Steps 1 and 2 are built here, as PR 1; step 3 is a
-task of its own. The times in the plan are from a scratch copy; what was built
+Callboard task `callboard.231`. The branch `cheap-pr-tests` merges this entry,
+in PR #207. The plan converged in review round 3. Steps 1 and 2 are built here,
+as PR 1; step 3 is a task of its own. The times in the plan are from a scratch copy; what was built
 is under "What PR 1 did".
 
 ## Goal
@@ -18,6 +19,20 @@ is under "What PR 1 did".
   now.
 - What Callboard does next with a task's PR is one function, and a test checks
   its rules in every case.
+
+## Outcome
+
+The first goal is met: 203 s to 108 s, with every test and assertion kept. The
+second is not part of this PR: step 3 was handed to a derived task, on the
+branch `pr-decision`, with this entry and the planning sketches.
+
+- The full check passed on `2827685`: 103 unit, 43 CLI, and 42 end-to-end files.
+  CI passed on that commit merged with main at `0c568e3`.
+- Review round 4 found that the new test of which calls start `gh` failed under
+  `CALLBOARD_TEST_SPAWN=1`, where a tick has a process of its own and cannot use
+  the answers given in the test's. The test now expects `gh` to start there
+  (`2827685`). Round 6 converged.
+- Not measured: what step 1 saves the live watcher.
 
 ## What PR 1 did
 
@@ -353,3 +368,25 @@ setting is two facts, with a rule for every push.
 2. Are two tests that are real throughout enough in this file, given
    `cli-slow-github` and the simulator?
 3. Is a rule missing from the list in step 3?
+
+## Deferred or Reopen Items
+
+- Step 3, on the branch `pr-decision`, once PR #207 has merged.
+- Step 4, proposed as an idea: git answers that can never change.
+- `cli-publish-briefing` (120 s) could take GitHub's answers in its own process
+  too. Nothing is filed for it.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: "Name gaps that affect the claims of this change" put what
+  the tests no longer run in a section of its own, before the validation.
+
+## Appendix: Skills Invoked
+
+The record is incomplete: the effort's first session was compacted.
+
+- `review-exchange`: answering rounds 1 and 4.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: closing this entry.
