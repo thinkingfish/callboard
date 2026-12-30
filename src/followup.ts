@@ -1,14 +1,14 @@
 // What the engine reads from git to decide an author's next step after
 // convergence: whether the branch's journal entry is closed, how a reviewer
 // compares a rebased branch with its old head, and where a PR body goes.
-import { execFileSync } from './spawn.ts';
+import { exactGit, execFileSync } from './spawn.ts';
 import { dirname, join } from 'node:path';
 import { JOURNAL } from './core/scope.ts';
 import { forkPoint } from './privacy.ts';
 
 function git(repo: string, args: string[]): string | null {
   try {
-    return execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return execFileSync('git', args, { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return null;
   }

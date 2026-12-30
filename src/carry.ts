@@ -6,7 +6,7 @@
 // Git gives the facts here, and src/core/carry.ts judges the text. Anything
 // not recognized, and any failure to read it, refuses the commit, which is
 // then reviewed as any other.
-import { execFileSync } from './spawn.ts';
+import { exactGit, execFileSync } from './spawn.ts';
 import { type DB } from './db.ts';
 import { closeProblem, type Note, notesProblem, readNotes } from './core/carry.ts';
 import type { CarryKind, Convergence } from './core/predict.ts';
@@ -30,9 +30,9 @@ export type CarryResult =
   /** tell: the commit looks like one meant to carry over, so the log says why it does not. */
   | { carry: null; why: string; tell: boolean };
 
-/** Git's answer, byte for byte. It throws where git fails. Replacement refs are off: what is pushed is the commit itself. */
+/** Git's answer, byte for byte. It throws where git fails. It reads the commits a push sends (exactGit). */
 const raw = (repo: string, ...args: string[]): Buffer =>
-  execFileSync('git', ['--no-replace-objects', ...args], { cwd: repo, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  execFileSync('git', args, { cwd: repo, env: exactGit(), encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
 
 /** A commit's parents as the commit names them, whatever grafts say. */
 function parentsOf(repo: string, commit: string): string[] {

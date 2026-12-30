@@ -147,6 +147,34 @@ test('a second commit, a merge, a commit off the tip, and a replaced one are rev
   refused(w, merge, /it is a merge/);
 });
 
+test("neither a replaced commit nor a graft makes another effort's entry one the branch had changed", (t) => {
+  const w = world(t);
+  w.write(A, CLOSED);
+  w.write('docs/journal/old.md', entry({ status: 'shipped', updated: '2026-12-02', prs: '[7]', body: 'Another effort.\n' }));
+  const c = w.commit();
+  const other = /old\.md is not an entry the branch had changed/;
+  refused(w, c, other);
+  // main, as this repository alone sees it, never had old.md: then the branch would seem to add it.
+  const main = w.git('rev-parse', 'main');
+  w.git('checkout', '-q', '--detach', 'main');
+  w.git('rm', '-q', 'docs/journal/old.md');
+  const without = w.git('commit-tree', w.git('write-tree'), '-m', 'Without old.md');
+  w.git('reset', '-q', '--hard');
+  w.git('checkout', '-q', 'feat');
+  w.git('replace', main, without);
+  assert.match(w.git('diff', '--name-status', 'main', 'feat'), /A\tdocs\/journal\/old\.md/, 'plain git is taken in');
+  refused(w, c, other);
+  w.git('replace', '-d', main);
+  // A graft that gives the converged commit an older parent, from before old.md, moves the fork point back.
+  w.git('update-ref', 'refs/heads/older', without);
+  const child = w.git('commit-tree', 'main^{tree}', '-p', without, '-m', 'main, after old.md');
+  w.git('update-ref', 'refs/heads/main', child);
+  mkdirSync(join(w.repo, '.git', 'info'), { recursive: true });
+  writeFileSync(join(w.repo, '.git', 'info', 'grafts'), `${w.tip} ${without}\n`);
+  assert.equal(w.git('merge-base', 'main', 'feat'), without, 'plain git is taken in');
+  assert.equal(check(w, c).carry, null);
+});
+
 test('a change beyond modified entries the branch had changed is reviewed', (t) => {
   const w = world(t, { [A]: entry(), 'docs/journal/b.md': entry({ status: 'shipped', prs: '[7]' }) });
   const close = () => w.write(A, CLOSED);

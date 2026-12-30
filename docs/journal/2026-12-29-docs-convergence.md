@@ -510,6 +510,15 @@ Differences from the plan:
   what the merge waits for, the `Check` line names the quick command if an
   earlier full check allows it, and the full one if not.
 
+- The prompt for the close asks for the quick check only where one can run on
+  it. Where CI alone ran the full check, nothing recorded lets the close
+  build on it, and the merge waits for CI.
+- Review found that a local replacement ref could make a changed file look
+  unchanged to parts of the checks. The carry, the fork point, the private-name
+  scan, and the `Check` line's journal comparison now read the commits a
+  push sends, without replacement refs or grafts (`exactGit` in
+  `src/spawn.ts`).
+
 Not known yet: whether docs tasks take fewer rounds.
 
 ### Commands

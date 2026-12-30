@@ -16,7 +16,7 @@ const ENTRY = 'docs/journal/2026-12-06-x.md';
 const entry = (status: string, prs: string, text = 'Results: 3 of 3.\n') => `---\nstatus: ${status}\nupdated: 2026-12-06\nprs: ${prs}\n---\n# X\n\n${text}`;
 
 /** A pair task converged at round 1 with its entry open, its PR body approved, and PR #7 open. */
-async function opened(e: Env): Promise<{ task: string; s: Seeded; gh: FakeGh; reviewed: string }> {
+async function opened(e: Env, converged: (task: string) => void = () => {}): Promise<{ task: string; s: Seeded; gh: FakeGh; reviewed: string }> {
   mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });
   writeFileSync(join(e.repo, 'docs', 'journal', 'README.md'), '# Journal\n');
   e.git('add', 'docs');
@@ -27,6 +27,7 @@ async function opened(e: Env): Promise<{ task: string; s: Seeded; gh: FakeGh; re
   const s = seededPair(e, task);
   s.converge({ files: [{ file: 'draft.md', text: 'v1\n' }, { file: ENTRY, text: entry('open', '[]') }] });
   const reviewed = e.git('rev-parse', s.branch);
+  converged(task);
   await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length === 1);
   const q = s.askPrBody();
   e.cb('answer', `Q${q.id}`, '--approve');
@@ -124,4 +125,32 @@ test("the commit that takes a converged docs round's notes keeps the convergence
   s.submit();
   e.cb('tick');
   assert.equal(reviews(e), n + 1);
+});
+
+test('the prompt to close the journal asks for the quick check only where one can run on the close', async (t) => {
+  const prompt = (e: Env) => rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'journal'")[0]?.prompt;
+  // Left to CI; recorded; and recorded where the docs class does not name the tests that read it, so nothing builds on the record.
+  for (const [checked, tests, quick] of [[false, ['test/a.test.ts'], false], [true, ['test/a.test.ts'], true], [true, undefined, false]] as const) {
+    const e = setup(t);
+    // A repository whose code needs the full check, and whose docs need the quick one.
+    writeFileSync(join(e.repo, 'package.json'), JSON.stringify({ name: 'demo', private: true, scripts: { check: 'node -e 0' } }));
+    writeFileSync(join(e.repo, 'check-scope.json'), JSON.stringify({ quick: 'node -e 0 --', classes: [{ name: 'docs', check: 'quick', paths: ['docs/**'], tests }, { name: 'text', check: 'full', paths: ['*.md'] }] }));
+    e.git('add', '.');
+    e.git('commit', '-qm', 'Declare the checks');
+    // The full check of the converged commit, before the PR opens.
+    const { task, reviewed } = await opened(e, (task) => {
+      if (!checked) return;
+      e.git('checkout', '-q', '--detach', 'feat/demo');
+      e.cb('check', '--task', task);
+      e.git('checkout', '-q', 'main');
+    });
+    await e.tickUntil('the journal prompt', () => prompt(e) !== undefined);
+    assert.equal(/--quick/.test(prompt(e)!), quick, `${reviewed}: ${prompt(e)}`);
+    // What the prompt says is what the close needs.
+    e.git('checkout', '-q', '--detach', 'feat/demo');
+    writeFileSync(join(e.repo, ENTRY), entry('shipped', '[7]'));
+    e.git('commit', '-qam', 'Close the journal entry');
+    const ran = e.cbRaw({}, 'check', '--task', task, '--quick');
+    assert.equal(ran.status === 0, quick, ran.out);
+  }
 });

@@ -46,7 +46,7 @@ import { progress } from './ticklock.ts';
 import { settleDigests } from './digest.ts';
 import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
-import { needView, standingWith } from './scope.ts';
+import { needView, quickAfter, standingWith } from './scope.ts';
 import { collectUsage } from './agents.ts';
 import { sessionLogsStep } from './sessionlogs.ts';
 import { trackBackground } from './background.ts';
@@ -1904,7 +1904,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     if (journal?.kind === 'open') {
       const k = `${key}:journal:${pr.number}`;
       current.add(k);
-      createFollowUp(c, task, k, 'journal', author, n, commit, (id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries, quick: !!needView(task.repo, commit, task.base), pr: { number: pr.number, url: pr.url } }));
+      createFollowUp(c, task, k, 'journal', author, n, commit, (id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries, quick: quickAfter(task.repo, commit, task.base, journal.entries), pr: { number: pr.number, url: pr.url } }));
     }
     if (pr.state === 'OPEN' && pr.head_oid === commit) {
       const failing = failingChecks(pr);

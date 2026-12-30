@@ -72,3 +72,10 @@ export const spawnSync = ((command: string, args?: unknown, options?: unknown) =
   const [a, o] = split(args, options);
   return withStdin(o, (opts) => cp.spawnSync(command, a, opts as cp.SpawnSyncOptions));
 }) as typeof cp.spawnSync;
+
+/**
+ * The environment for a git command that reads commits as they are, which is
+ * what a push sends: a repository's replacement refs and grafts can show it
+ * others in their place, on this machine alone.
+ */
+export const exactGit = (): NodeJS.ProcessEnv => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null' });

@@ -729,7 +729,7 @@ export interface ConvergedArgs {
   stage: ConvergedStage;
   /** journal: the entries this branch changed that are not closed with the PR's number yet. */
   entries?: string[];
-  /** journal: the repository declares a quick check, whose run on the close can spare the merge a wait for CI. */
+  /** journal: a quick check can run on the close (quickAfter in src/scope.ts), which can spare the merge a wait for CI. */
   quick?: boolean;
   /** pr-body: where the journal stands; its entry is closed once the PR is open. */
   journal?: 'open' | 'closed' | 'no-entry' | 'none';
