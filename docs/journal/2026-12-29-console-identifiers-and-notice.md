@@ -1,7 +1,7 @@
 ---
 status: shipped
 opened: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30
 prs: [205]
 beta_skills: [pr-guide]
 ---
@@ -46,8 +46,13 @@ Three changes to the console the developer asked for on 2026-12-29:
 
 - **One rule for both views.** `itemRef` (`src/core/attention.ts`) gives an
   item's own number when its key carries one and its command makes the
-  developer type it: Q306, S12, X3, D4, H5, W6. A launch's L number is left
-  out, since its command names the session.
+  developer type it: Q306, S12, X3, D4, H5, W6.
+- **Correction, 2026-12-30.** `itemRef` includes a launch number like L12
+  when it appears in both the key and the action. For `launch-failed`,
+  `retry` names the participant, so L12 stays in the item text. For
+  `launch-unconfirmed` and `launch-ambiguous`, `launch abandon L12` puts
+  L12 in the heading too.
+  [callboard@b1e70c9:src/core/attention.ts:59](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/core/attention.ts#L59) · [callboard@b1e70c9:src/view.ts:971](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/view.ts#L971) · [callboard@b1e70c9:src/view.ts:973](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/view.ts#L973) · [callboard@b1e70c9:src/view.ts:975](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/view.ts#L975)
 - **The order is task, item, PR**: `[decision] callboard.229 · Q306 · #198
   draft`. An item of no task shows its number in place of the old `-`.
 - **A PR's state is a word** (`draft`, `merged`, `closed`; nothing while it is
