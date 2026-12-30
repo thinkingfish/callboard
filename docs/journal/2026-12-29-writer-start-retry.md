@@ -44,11 +44,17 @@ From the brief:
 
 ## Design and Implementation
 
-- **What counts as a failed start.** The launch is `failed`, and it
-  sent no hook event besides its session's start and end
-  (`neverStarted` in `src/writer.ts`). The second condition covers a session
-  that took its prompt and died before a pass confirmed it: it may have
-  left notes or questions. The error's text is not matched: harness wording
+- **What counts as a failed start.** The launch is `failed`, and nothing
+  says its session took its first prompt (`neverStarted` in
+  `src/writer.ts`). A session that took it and died before a pass confirmed
+  the launch may have left notes or questions. Three things say it did: a
+  hook event besides its session's start and end; for Codex, a rollout with
+  the launch's prompt in it (`tookPrompt` in `src/engine.ts`); and a question
+  or note recorded from it. Codex needs the rollout because it reports
+  nothing before its first turn ends or asks for approval; review round 1
+  found that hook events alone let such a session start again. A rollout
+  that cannot say whose it is counts as taken, since asking the developer is
+  the safe mistake. The error's text is not matched: harness wording
   changes, and a cause that does not pass by itself costs three starts.
 - **What is not retried.** A launch blocked by a setting (no profile, a
   command too long, no lane), one refused because the last start's session

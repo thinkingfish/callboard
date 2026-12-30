@@ -22,7 +22,7 @@ import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { TmuxTimeout } from './adapters/tmux.ts';
-import { ensureAnswerHandoffs, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
+import { ensureAnswerHandoffs, eventState, sendHandoff, settleHandoffs, tookPrompt, typedHold, type Ctx } from './engine.ts';
 import { launchParticipant, planTask, repoRoot, resolveProfile, startTask } from './launch.ts';
 import { prefsFor } from './prefs.ts';
 import { valueOf } from './core/prefs.ts';
@@ -615,9 +615,16 @@ function launchFor(db: DB, i: InputRow): LaunchRow | undefined {
   return one<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? AND requested_at >= ? ORDER BY id LIMIT 1', writerIds(i.client).participant, i.started_at);
 }
 
-/** Whether a launch failed before its session took its first prompt: nothing was decided, noted, or asked in it. */
+/**
+ * Whether a launch failed before its session took its first prompt: nothing
+ * was decided, noted, or asked in it. What it sent Callboard counts by
+ * itself, whatever the harness's own records say.
+ */
 function neverStarted(db: DB, launch: LaunchRow): boolean {
-  return launch.status === 'failed' && !one(db, "SELECT 1 FROM hook_events WHERE launch_id = ? AND event NOT IN ('SessionStart', 'SessionEnd')", launch.id);
+  if (launch.status !== 'failed' || tookPrompt(db, launch)) return false;
+  return !one(db, 'SELECT 1 FROM writer_memory_log WHERE launch_id = ?', launch.id)
+    && !one(db, `SELECT 1 FROM writer_questions w JOIN questions x ON x.id = w.question_id JOIN writer_sessions s ON s.input_id = w.input_id
+      WHERE s.launch_id = ? AND x.created_at >= ?`, launch.id, launch.requested_at);
 }
 
 /**

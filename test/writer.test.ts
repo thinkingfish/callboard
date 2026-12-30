@@ -18,7 +18,7 @@ import {
   checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, workspaceRepos, collectIdeas, driveWriter, ensureWriter, dismissInput, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
   inputOf, inputsOf, requestDocs, restartWriter, retryInput, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, writerView, type TaskAsk,
 } from '../src/writer.ts';
-import { nowIso, useClockSource } from '../src/clock.ts';
+import { nowIso, nowMs, useClockSource } from '../src/clock.ts';
 import { citeNeedles, isDocPath, writerBriefing, type WriterCtx } from '../src/core/writer.ts';
 import { branchFor } from '../src/tasks.ts';
 import { tempDir } from './helpers.ts';
@@ -909,6 +909,69 @@ test("a start refused because the failed one's session still runs asks the devel
   assert.equal(i.status, 'failed');
   assert.match(i.reason!, /^the writer's launch was refused: L1's session .* still runs; .*callboard launch abandon L1$/);
   assert.equal(launchCount(db), 1);
+});
+
+test('a Codex session that took its first prompt and exited in that turn, which no hook tells, is not started again by itself', (t) => {
+  /** A Codex session with no hook event fails at startup, after how; what became of W1. */
+  const after = (how: (w: World, launch: number) => void) => {
+    const w = world(t);
+    clockOf(t, w);
+    setPref(w.db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+    requestDocs(w.db, 'acme', 'first');
+    driveWriter(starting(w), 'acme');
+    assert.equal(q.participant(w.db, 'writer-acme.writer')!.harness, 'codex');
+    how(w, inputOf(w.db, 1)!.launch_id!);
+    failStart(w.db);
+    driveWriter(starting(w), 'acme');
+    return inputOf(w.db, 1)!;
+  };
+  /** A rollout of the day in the writer's profile, whose first user message names a launch. */
+  const rollout = (w: World, first: object, launch: number) => {
+    const d = new Date(nowMs());
+    const day = join(w.dir, 'profile', 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+    mkdirSync(day, { recursive: true });
+    const said = { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `[callboard launch L${launch}]\nYou are the writer.` }] } };
+    writeFileSync(join(day, 'rollout-2026-12-01T12-00-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001.jsonl'), `${JSON.stringify(first)}\n${JSON.stringify(said)}\n`);
+  };
+  const meta = (source: unknown) => ({ type: 'session_meta', payload: { id: 'x', source } });
+  const ranThenFailed = { status: 'failed', reason: `the writer's session L1 failed before it decided: ${NET}` };
+  const outcome = (i: { status: string; reason: string | null }) => ({ status: i.status, reason: i.reason });
+
+  assert.deepEqual(outcome(after((w, l) => rollout(w, meta('cli'), l))), ranThenFailed, 'its rollout has the prompt');
+  assert.deepEqual(outcome(after((w, l) => rollout(w, { type: 'event_msg' }, l))), ranThenFailed, 'a rollout that does not say whose it is, but has the prompt');
+  // What it sent Callboard says so too, with no rollout to read.
+  assert.deepEqual(outcome(after((w, l) => {
+    run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (7, 'writer-acme', 'writer-acme.writer', 'Cover the flag?', 'open', ?)", nowIso());
+    noteWriterQuestion(w.db, q.participant(w.db, 'writer-acme.writer')!, 7, l);
+  })), ranThenFailed, 'it asked a question');
+  assert.deepEqual(outcome(after((w, l) => {
+    run(w.db, "INSERT INTO writer_notes (id, client, kind, topic, text, created_at, updated_at) VALUES (1, 'acme', 'voice', 'tone', 'Plain.', ?, ?)", nowIso(), nowIso());
+    run(w.db, "INSERT INTO writer_memory_log (client, note_id, action, after, prompted_by, input_id, launch_id, at) VALUES ('acme', 1, 'add', 'Plain.', 'W1', 1, ?, ?)", l, nowIso());
+  })), ranThenFailed, 'it kept a note');
+
+  assert.equal(after(() => {}).status, 'waiting', 'nothing says it took its prompt');
+  assert.equal(after((w, l) => rollout(w, meta('cli'), l + 10)).status, 'waiting', "another launch's rollout says nothing of it");
+});
+
+test('a question an earlier session asked for the input does not keep a later failed start from being tried again', (t) => {
+  const w = world(t);
+  const { db } = w;
+  const advance = clockOf(t, w);
+  const c = starting(w);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  driveWriter(c, 'acme');
+  run(db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (7, 'writer-acme', 'writer-acme.writer', 'Cover the flag?', 'open', ?)", nowIso());
+  noteWriterQuestion(db, q.participant(db, 'writer-acme.writer')!, 7, 1);
+  failStart(db);
+  driveWriter(c, 'acme');
+  assert.equal(inputOf(db, 1)!.status, 'failed');
+  advance(60_000);
+  retryInput(db, 'W1');
+  driveWriter(c, 'acme');
+  failStart(db);
+  driveWriter(c, 'acme');
+  assert.deepEqual([launchCount(db), inputOf(db, 1)!.status, inputOf(db, 1)!.start_failures], [2, 'waiting', 1]);
 });
 
 test('writer retry, and writer restart, start a paused input at once, with its tries counted afresh', (t) => {
