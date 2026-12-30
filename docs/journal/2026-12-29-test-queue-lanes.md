@@ -417,13 +417,19 @@ between: a slow run that joins a line with no other now starts the count
 again. Each has a test that failed first, in
 `test/runner-lanes.test.ts` or `test/runner-sandbox.test.ts`.
 
-CI then failed one test on `7955295`, and it was a fault of the queue. A quick
-check that was ending could be charged as a sandboxed one, a whole line, so
-the slow lane's first run went a pass early. For a moment the place was held
-with nobody seen to hold it: `flock`'s command kept the lock after `flock`
-itself had gone, or the lock was freed between two looks. Now only `flock`
-holds a lock (`flock -o`), and the second look is repeated. On two cores the
-test failed 1 time in 6 before, and 0 in 18 after.
+CI then failed one test on `7955295`, and it was a fault of the queue. A run
+that ends gives up its run lock and the quick place one after the other. A
+waiter that looked in between found the place held, but by the time it asked
+who held it the place was free, so it took the run for a sandboxed one and
+charged a whole line. The slow lane's first run then went a pass early. On two
+cores the test failed 1 time in 6. A test now forces that moment, with a
+`flock` that lets go late, and fails every time on `7955295`.
+
+Three changes follow. A holder nobody can name is looked for again. A listed
+run whose run lock is gone no longer counts as holding the place, or a full
+run with room could go ahead of the quick check that is next. And only `flock`
+holds a lock, not the command it runs (`flock -o`), so a lock goes with the
+process that `/proc/locks` names.
 
 ## Appendix: Skills Invoked
 

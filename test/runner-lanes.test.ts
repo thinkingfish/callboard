@@ -5,7 +5,8 @@
 // test/testlanes.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from '../src/spawn.ts';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { alive, ends, FULL, logLines, machine, quick, said, testDir, until, world } from './runner-helpers.ts';
 import { noSockets } from './sockets.ts';
@@ -89,6 +90,52 @@ test('a quick check goes before a full run that asked first, and once quick chec
   assert.equal(passed(), 0, 'the count starts again');
   await ends(full);
   await until('then the fourth', d.ran);
+});
+
+/**
+ * A flock that forces the moment a quick check ends: its quick place stays held for 0.7 s after its run lock is free,
+ * and whoever then finds the place held gets that answer only once it is free, so nothing names its holder any more.
+ */
+const ENDING_FLOCK = `#!/usr/bin/env bash
+real=REAL
+case "$*" in
+  *quick-place.lock\\ true)
+    "$real" "$@"; s=$?
+    if [ $s = 75 ]; then until "$real" -n "\${@: -2:1}" true; do sleep 0.02; done; echo looked >>"$0.looked"; fi
+    exit $s ;;
+  *quick-place.lock\\ -c\\ *)
+    exec 9<>"\${@: -3:1}"
+    "$real" -w 2 -E 75 9 || exit 75
+    trap 'sleep 0.7; exit' TERM
+    echo held
+    while kill -0 $PPID 2>/dev/null; do sleep 0.05 9<&-; done ;;
+  *) exec "$real" "$@" ;;
+esac
+`;
+
+test('a quick check that is just ending is not charged for as a sandboxed one: the next quick check still goes before the full run', async (t) => {
+  if (noSockets(t)) return;
+  const { dir, start } = world(t);
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  const real = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(bin, 'flock'), ENDING_FLOCK.replace('REAL', real), { mode: 0o755 });
+  const env = { PATH: `${bin}:${process.env['PATH']}` };
+  const a = start([], '--quick', { env });
+  await until('the first quick check runs', a.ran);
+  const full = start(FULL, 'full', { env });
+  await until('the full run waits', () => said(full));
+  const b = start([], '--quick', { env });
+  await until('the second waits', () => said(b));
+  await ends(a);
+  await until('the second or the full run goes', () => b.ran() || full.ran());
+  const c = start([], '--quick', { env });
+  await until('the third waits, or runs', () => said(c) || c.ran());
+  await ends(b);
+  await until('the third or the full run goes', () => c.ran() || full.ran());
+  assert.ok(existsSync(join(bin, 'flock.looked')), 'a run looked at the place just as it was freed');
+  assert.equal(full.ran(), false, full.out());
+  assert.equal((JSON.parse(readFileSync(join(dir, 'callboard-test-lanes.json'), 'utf8')) as { passed: number }).passed.toFixed(2), '50.70');
 });
 
 test('a quick check killed with kill -9 frees the quick place', async (t) => {

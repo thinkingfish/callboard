@@ -333,7 +333,7 @@ test('in progress beside the listed runs: an older runner\'s quick check, and a 
   assert.deepEqual(kinds(), [[0, 'fast', true, 'unlisted']]);
   assert.match(inProgress(dir, suite, false)[0]!.unlisted!, new RegExp(`^${place.pid}:\\d+$`), 'the process that holds it, and when it started');
   writeFileSync(join(dir, 'callboard-test-quick-place.lock'), String(place.pid));
-  assert.deepEqual(kinds(), [[0, 'fast', true, '']], 'a listed run\'s that is just ending is not taken for one');
+  assert.deepEqual(kinds(), [], 'a listed run that is just ending, its run lock gone first, holds nobody');
   const listed = await lock('callboard-test-run-21.lock', JSON.stringify({ pid: 21, started: 1, e2e: false, lane: 'fast', coreMin: 22, line: 30, quick: true, place: true, filesAt: null }));
   assert.deepEqual(kinds(), [[21, 'fast', true, '']], 'a listed run\'s hold is its own');
   await listed.release();

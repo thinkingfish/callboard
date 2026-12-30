@@ -294,8 +294,9 @@ export function runsIn(dir: string, held: (file: string) => boolean, free?: (fil
   }
   if (names.includes(PLACE_LOCK) && !listed && held(join(dir, PLACE_LOCK))) {
     const unlisted = placeHolder(join(dir, PLACE_LOCK));
-    // Asked again when nothing names the holder: freed since, it has none.
-    if (unlisted !== UNKNOWN_HOLDER || held(join(dir, PLACE_LOCK))) out.push({ pid: 0, started: 0, e2e: false, lane: 'fast', place: true, ...(unlisted ? { unlisted } : {}) });
+    // A listed run whose run lock is gone has ended, though its place lock goes a moment later: it holds nobody, or a slow
+    // run could go ahead of the fast one that is next. Asked again when nothing names the holder: freed since, it has none.
+    if (unlisted && (unlisted !== UNKNOWN_HOLDER || held(join(dir, PLACE_LOCK)))) out.push({ pid: 0, started: 0, e2e: false, lane: 'fast', place: true, unlisted });
   }
   return out;
 }
