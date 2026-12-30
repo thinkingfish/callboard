@@ -935,10 +935,15 @@ export function trackMemory(db: DB): void {
   trackShortages(db, mem);
 }
 
-/** Keeps since when a shortage has held each waiting launch: whoever is told of it has had only that long to act, however long the launch has waited its turn. */
+/**
+ * Keeps since when a shortage has held each waiting launch: whoever is told of
+ * it has had only that long to act, however long the launch has waited its
+ * turn. None while nobody is told: its task is parked, or it waits for a fetch
+ * or tmux.
+ */
 export function trackShortages(db: DB, mem: Memory = readMemory()): void {
   for (const h of heldLaunches(db, mem)) {
-    const short = isShort(h.gate.reasons);
+    const short = !h.until && !deferring(h.task) && isShort(h.gate.reasons);
     if (short && !h.w.short_since) run(db, 'UPDATE launch_waits SET short_since = ? WHERE participant_id = ?', now(), h.p.id);
     if (!short && h.w.short_since) run(db, 'UPDATE launch_waits SET short_since = NULL WHERE participant_id = ?', h.p.id);
   }

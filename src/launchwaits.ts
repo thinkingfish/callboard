@@ -155,6 +155,8 @@ export function launchWaitItems(c: Ctx, client: string | undefined, others: read
     const start = `start it now: callboard start ${task.id}${held.length === 1 ? ` --role ${held[0]!.p.role}` : ''} --force`;
     const closes = agent ? closableBy(c, holders(cl), agent, others) : [];
     const delegateCloses = closes.map(({ h }) => h.task.id);
+    // Nobody could act on it while its task was parked, so no item is older than the resume.
+    const from = latest([w.since, task.resumed_at]);
     if (!onlyPolicy(gate.reasons)) {
       m ??= measure(c, v);
       // Another workspace's reservation is not this view's to change, so no command for it.
@@ -163,7 +165,7 @@ export function launchWaitItems(c: Ctx, client: string | undefined, others: read
       const done = holders(cl).filter((h) => h.done).slice(0, 2).map((h) => `close a task that is done: callboard close ${h.task.id}`);
       items.push({
         // Dated from the shortage, not the wait: before it nobody had anything to do. Not seen by a pass yet, it began just now.
-        ...base, key: `waiting:${task.id}:${w.since}`, at: latest([w.since, w.short_since ?? nowIso()]), delegateCloses,
+        ...base, key: `waiting:${task.id}:${w.since}`, at: latest([from, w.short_since ?? nowIso()]), delegateCloses,
         text: `${whoWaits(held)}: ${waitText(held)}. Largest consumers: ${consumersLine(v, m.tasks, m.tmpfs, m.mem)}. Callboard starts it by itself once there is room, oldest first.`,
         action: [...done, ...(raise.length ? [`raise the threshold: ${raise.join(' or ')}`] : []), ...(policy ? [`raise the session limit: ${raiseLimit(c, held)}`] : []), start].join('; or '),
       });
@@ -173,7 +175,7 @@ export function launchWaitItems(c: Ctx, client: string | undefined, others: read
       // It could do nothing before it might close the first of those tasks, so its time to answer counts from then.
       const since = closes.map((x) => x.since).sort()[0]!;
       items.push({
-        ...base, key: `waiting-limit:${task.id}:${w.since}`, at: latest([w.since, since]), delegateCloses,
+        ...base, key: `waiting-limit:${task.id}:${w.since}`, at: latest([from, since]), delegateCloses,
         text: `${whoWaits(held)}: ${waitText(held)}. ${and(closes.map(({ h }) => `${h.task.id} (${h.ended})`))} ${closes.length === 1 ? 'is' : 'are'} done and ${closes.length === 1 ? 'holds' : 'hold'} ${plural(closes.reduce((n, { h }) => n + h.sessions.length, 0), 'place')}.`,
         action: `close what is done: callboard close ${delegateCloses.join(' ')}; or raise the session limit: ${raiseLimit(c, held)}`,
       });

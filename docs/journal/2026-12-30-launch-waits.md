@@ -61,14 +61,17 @@ three more things treated the session limit as memory:
   dated a shortage from when the launch began to wait, and a close from when
   the task went quiet. Review found that both could be past `delegate-stale`
   the first time the delegate saw them, so they went straight to the
-  developer.
+  developer. The same held for time a task spent parked, so no item is older
+  than the task's last resume.
 - **A prompt for a session whose launch waits is no `[handoff-blocked]`
   item.** Review found that a pair whose reviewer waited its turn still
   raised one. The one real block is an author that holds a place its
   reviewer needs. That counts as waiting on the developer, and the item
   offers to start the reviewer now.
 - **Standby refills after waiting work.** Once a place frees, the waiting
-  launch starts before one more advisor goes on standby.
+  launch starts before one more advisor goes on standby. An agent can read
+  why standby waits, or was ended, so that text names a launch only in the
+  advisor's own workspace.
 - **`[waiting: you]` is one for the workspace,** not one for each waiting
   task: they all wait on the same work. It needs every session that holds a
   place to wait on the developer. A session that works, was just prompted,

@@ -4367,7 +4367,9 @@ An item is dated from when someone could first act, not from when the
 launch began to wait, since a delegate's time to answer
 (`delegate-stale`) counts from there. For a shortage that is when it
 began: each pass keeps it in `launch_waits.short_since`, and clears it when
-no shortage holds the launch. For the session limit it is when the delegate
+no shortage holds the launch, or nobody is told of one: its task is parked,
+or it waits for a fetch or tmux. No item is older than its task's last
+resume. For the session limit it is when the delegate
 could first close the finished task; under `cleanup`, once the task has sat
 idle for `idle-after`. The text says since when the launch has waited.
 

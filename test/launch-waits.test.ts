@@ -13,9 +13,10 @@ import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { attention, attentionText, statusText, type AttentionItem } from '../src/view.ts';
 import { delegatedText } from '../src/view.ts';
 import { checkDelegated, isHeld, isYours } from '../src/delegate.ts';
-import { resourcesText, setCommand, trackMemory } from '../src/gate.ts';
+import { resourcesText, setCommand, TMUX_WAIT, trackMemory } from '../src/gate.ts';
 import { setPref } from '../src/prefs.ts';
 import { startWaiting } from '../src/launch.ts';
+import { resumeTask } from '../src/park.ts';
 import { shedStandby, statusLines } from '../src/advisor.ts';
 import { buildBoard, consoleAct } from '../src/board.ts';
 import { meminfo, pressureFile, ROOT, tempDir, type Cleanup } from './helpers.ts';
@@ -102,6 +103,17 @@ function world(t: Cleanup): World {
     },
     items: (task) => attention(c).filter((i) => i.kind.startsWith('waiting') && (!task || i.task === task)),
   };
+}
+
+/** An advisor of acme on standby, one of the two it keeps. */
+function standby(w: World): void {
+  run(w.db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', ?)", ago(99));
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('advisor-acme', 'advisor-acme', ?, 'x', ?)", w.home, ago(99));
+  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref, state) VALUES ('advisor-acme.advisor', 'advisor-acme', 'advisor', 'fake', ?, 'advisor', 'running', 'sb', 'idle')`, w.home);
+  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (90, 'advisor-acme.advisor', 'confirmed', 'sb', ?)", ago(98));
+  run(w.db, "INSERT INTO advisor_sessions (participant, client, item, round, assigned_at, launch_id) VALUES ('advisor-acme.advisor', 'acme', 'standby', 0, ?, 90)", ago(98));
+  run(w.db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor.standby', '2', ?)", ago(1));
+  run(w.db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor.harness', 'fake', ?)", ago(1));
 }
 
 test('a launch the developer started that waits its turn asks for nothing: status, resources, and the console give its place in line', (t) => {
@@ -212,6 +224,37 @@ test("a delegate is told of a wait on the session limit only when it can close a
   assert.ok(isYours(w.items()[0]!), 'and 32 minutes later it is the developer\'s');
 });
 
+test('time a task spent parked, or its launch waited for tmux, is not time a delegate had to act', (t) => {
+  const w = world(t);
+  w.delegate('ready', 'park', 'cleanup');
+  w.waits('demo.3', { by: 'claude-lead', min: 90 });
+  const since = () => one<{ s: string | null }>(w.db, "SELECT short_since AS s FROM launch_waits WHERE participant_id = 'demo.3.reviewer'")!.s;
+  const launchWait = one<{ since: string }>(w.db, "SELECT since FROM launch_waits WHERE participant_id = 'demo.3.reviewer'")!.since;
+  w.memory(1.5);
+  run(w.db, "UPDATE tasks SET parked_at = ?, parked_how = 'park' WHERE id = 'demo.3'", ago(70));
+  trackMemory(w.db);
+  assert.equal(since(), null, 'nobody is told of it while its task is parked');
+  // Short since before the park, and resumed before a pass looked again.
+  run(w.db, 'UPDATE launch_waits SET short_since = ?', ago(75));
+  assert.deepEqual(w.items(), []);
+  resumeTask(w.c, q.task(w.db, 'demo.3')!, { by: { by: 'delegate', agent: 'claude-lead' } });
+  const [i, ...more] = w.items();
+  assert.equal(more.length, 0);
+  assert.equal(i!.kind, 'waiting: memory');
+  assert.deepEqual([i!.delegated!.stale, i!.delegated!.quietMin], [false, 0]);
+  assert.equal(one<{ since: string }>(w.db, "SELECT since FROM launch_waits WHERE participant_id = 'demo.3.reviewer'")!.since, launchWait, 'it keeps its place in line');
+  // The session limit's item too: what it could close was done long before the resume.
+  w.memory(64);
+  w.limit(1);
+  w.session('demo.2', { finished: true, idleMin: 90 });
+  assert.deepEqual(w.items().map((x) => [x.kind, x.delegated!.stale]), [['waiting: session limit', false]]);
+  // One that waits for tmux is no item, so it gives nobody time either.
+  w.memory(1.5);
+  run(w.db, 'UPDATE launch_waits SET reason = ?, short_since = NULL', TMUX_WAIT);
+  trackMemory(w.db);
+  assert.equal(since(), null);
+});
+
 test('when every place is held by work that waits on the developer, one item says which work, and it is theirs', (t) => {
   const w = world(t);
   w.delegate('ready');
@@ -271,23 +314,34 @@ test('a wait on the session limit ends no advisor on standby, since memory is no
   w.limit(1);
   w.session('demo.1');
   w.waits('demo.3');
-  run(w.db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', ?)", ago(99));
-  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('advisor-acme', 'advisor-acme', ?, 'x', ?)", w.home, ago(99));
-  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref, state) VALUES ('advisor-acme.advisor', 'advisor-acme', 'advisor', 'fake', ?, 'advisor', 'running', 'sb', 'idle')`, w.home);
-  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (90, 'advisor-acme.advisor', 'confirmed', 'sb', ?)", ago(98));
-  run(w.db, "INSERT INTO advisor_sessions (participant, client, item, round, assigned_at, launch_id) VALUES ('advisor-acme.advisor', 'acme', 'standby', 0, ?, 90)", ago(98));
+  standby(w);
   const shed = () => !one(w.db, "SELECT 1 FROM advisor_sessions WHERE item = 'standby'");
   shedStandby(w.c);
   assert.ok(!shed());
   w.limit(3);
   shedStandby(w.c);
   assert.ok(!shed(), 'nor does a place that frees before the launch is tried again');
-  run(w.db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor.standby', '2', ?)", ago(1));
-  run(w.db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor.harness', 'fake', ?)", ago(1));
   assert.match(statusLines(w.c, 'acme').join('\n'), /standby refills when it may \(now: demo\.3\.\w+ is about to start\)/, 'work with room starts before one more standby');
   w.memory(1.5);
   shedStandby(w.c);
   assert.ok(shed(), 'and short memory still does');
+});
+
+test("what holds an advisor's standby names no launch of another workspace, and does name its own", (t) => {
+  const w = world(t);
+  standby(w);
+  w.waits('hush.1', { roles: ['worker'] });
+  const refill = () => /standby refills [^;\n]*/.exec(statusLines(w.c, 'acme').join('\n'))![0];
+  assert.match(refill(), /now: a launch in another workspace is about to start\)/);
+  w.memory(1.5);
+  assert.match(refill(), /now: a launch in another workspace waits for memory\)/);
+  shedStandby(w.c);
+  const said = JSON.stringify([all(w.db, 'SELECT * FROM events'), all(w.db, "SELECT * FROM launches WHERE participant_id = 'advisor-acme.advisor'"), statusLines(w.c, 'acme')]);
+  assert.match(said, /ended to free memory/);
+  assert.doesNotMatch(said, /hush/, 'nor does the record of why it ended');
+  run(w.db, 'DELETE FROM launch_waits');
+  w.waits('demo.3', { roles: ['worker'] });
+  assert.match(refill(), /now: demo\.3\.worker waits to start: 1\.5 GiB of memory/);
 });
 
 test('a converged review holds its places for the developer until its PR merges, and never when a delegate has the follow-up', (t) => {
