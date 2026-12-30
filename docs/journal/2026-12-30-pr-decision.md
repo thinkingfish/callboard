@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-30
-prs: []
+prs: [211]
 ---
 
 # Make the PR decision one function, and check it in every case
