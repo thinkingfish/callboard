@@ -1,7 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
+prs: [201]
+beta_skills: [pr-guide]
 ---
 
 # The docs writer recovers by itself after a failed start
@@ -104,9 +106,20 @@ Filed as an idea, not built here.
 
 ## Outcome
 
-Open until the PR exists.
+Shipped in PR #201, which merges the branch `writer-retry`. A writer
+session that failed to start is tried again after 5 minutes, 30 minutes, and
+2 hours, and only then raises `[writer-failed]`; `callboard writer dismiss
+W<n>` settles a failed input for good, and no delegation covers it.
+
+The full check passed on `ab7e6ad` (98 unit, 40 CLI, and 42 end-to-end
+files), and the review converged there in round 3. The end-to-end test fails
+a start with the reported Codex error and sees the input recover. Not
+tested: a real outage, or a live Codex session that crashes in its first
+turn. The Codex session files in the tests are written by hand.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: the failing tests came first.
 - `engineering-journal`: this entry.
+- `receiving-code-review` and `review-exchange`: the answer to review round 1.
+- `pr-guide` (beta): the PR body.
