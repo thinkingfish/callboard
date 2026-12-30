@@ -10,8 +10,8 @@ export interface Clash {
   /** What to merge: origin/<base>, or the local branch where origin has none. */
   from: string;
   files: string[];
-  /** Why the repository keeps the base's history linear, so that merging the base in is no fix (linearHistory in src/prwatch.ts); else null. */
-  linear: string | null;
+  /** Why the repository keeps the base's history linear, so that merging the base in is no fix (linearHistory in src/prwatch.ts); null when it does not, or GitHub cannot say; undefined when nobody asked. */
+  linear: string | null | undefined;
 }
 
 /** The most files a prompt lists, and the most a line of status names. */

@@ -94,7 +94,12 @@ conflict prompt follows once the PR is open, which with drafts on is at once.
   author merges, as in the conflict prompt.
 - **`ensureHandoff` may now wait for a fetch.** Only new findings do. The rest of the
   pass goes on, and nothing is written before the answer. `callboard relay show`
-  and a prompt made anew read the base as last fetched.
+  fetches and waits too, since with delivery off it is the author's only prompt. A
+  prompt not sent yet that is made anew does not fetch, and says that the rule for a
+  linear history was not checked.
+- **The `Check` line says "may conflict".** Two heads that conflict can still merge one
+  after the other when they left the base at different points. Review round 1 showed it.
+  Only tasks still watched are compared: a closed one keeps its PR as last polled.
 - **Names are quoted**, on one line each, at most 30 in a prompt and 5 on the `Check`
   line, then a count.
 
@@ -111,7 +116,11 @@ Done on `ci-conflicts`.
 | 2. Nobody interrupted | The first case of `test/cli-conflicts.test.ts`: main moves, three passes, no new handoff |
 | 3. Findings bring the files | The same case, without a PR; the retargeted PR's case; the two controls without a conflict |
 | 4. No fetch blocks a prompt | The failed and the slow fetch there. The tests of the reader cover a repository with no origin |
-| 5. Another PR is only a note | The last case there |
+| 5. Another PR is only a note | The two cases of another open PR there, one with a closed task |
+
+The review's round 1 had three findings, all fixed: manual relay did not fetch or read the
+rule for a linear history, the `Check` line promised a conflict that may not come, and a closed task's
+PR was still compared.
 
 Not shown: a conflict on a real PR. Two costs are not measured: a findings
 prompt now makes one fetch, and `callboard status` tries one merge for each pair

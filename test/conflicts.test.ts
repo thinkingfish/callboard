@@ -93,6 +93,8 @@ test('where the base\'s history is linear, findings name the files and ask for n
   assert.match(text, /Do not merge main in or rebase in this revision: the repository keeps main's history linear \(its rules for main require linear history\)/);
   assert.doesNotMatch(text, /git merge/);
   assert.match(text, /3\. Commit your fixes, /);
+  const unread = findingsPrompt(t0, author, { ...back, clash: { base: 'main', from: 'origin/main', files: ['a.md'], linear: undefined } });
+  assert.match(unread, /3\. If the repository keeps main's history linear, which Callboard has not checked, leave main for a rebase after the review converges\. Otherwise, in the same revision, merge main in: /);
 });
 
 test('the conflict prompt lists the files, and names none when git could not tell', () => {

@@ -1626,7 +1626,8 @@ const mergeBase = (task: TaskRow, pr: PrRow | undefined): string => (pr && pr.st
  * How a task's branch conflicts with its base, as last fetched; null when it
  * does not, or git cannot tell. The branch's tip is read, not the commit
  * reviewed: the author may have merged the base in since. readLinear asks
- * GitHub for the base's rules, unless the poll that saw the conflict did.
+ * GitHub for the base's rules, unless the poll that saw the conflict did;
+ * without it they are left unread.
  */
 function clashOf(c: Ctx, task: TaskRow, commit: string, readLinear = false): Clash | null {
   const pr = q.pr(c.db, task.id);
@@ -1637,7 +1638,7 @@ function clashOf(c: Ctx, task: TaskRow, commit: string, readLinear = false): Cla
   const m = tryMerge(task.repo, commitAt(task.repo, `refs/heads/${task.branch}`) ?? commit, tip.commit);
   if (m.kind !== 'conflict') return null;
   const slug = pr?.repo ?? githubSlug(remoteOf(task.repo));
-  const linear = pr?.mergeable === 'CONFLICTING' || !readLinear || !slug ? pr?.linear_history ?? null : linearHistory(slug, base);
+  const linear = pr?.mergeable === 'CONFLICTING' ? pr.linear_history : !readLinear ? undefined : slug ? linearHistory(slug, base) : null;
   return { base, from: tip.name, files: m.files, linear };
 }
 
@@ -1652,6 +1653,12 @@ function onFreshBase<T>(task: TaskRow, base: string, key: string, read: () => T)
     fetchBase(task.repo, base);
     return read();
   });
+}
+
+/** How the branch conflicts with its base, fetched, and what the base's rules ask, for a findings prompt; undefined for any other turn. */
+function freshClash(c: Ctx, task: TaskRow, p: Turn): Clash | null | undefined {
+  if (p.kind !== 'findings') return undefined;
+  return onFreshBase(task, mergeBase(task, q.pr(c.db, task.id)), p.trigger!, () => clashOf(c, task, p.round!.commit, true));
 }
 
 /** clash: how the branch conflicts with its base, for findings; left out, it is read with what was last fetched. */
@@ -1775,8 +1782,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
   if (!p.trigger || !p.target) return;
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
   // Before any row is written: a fetch that is not answered yet leaves nothing half made.
-  const clash = p.kind === 'findings' && (!existing || superseded(existing))
-    ? onFreshBase(task, mergeBase(task, q.pr(c.db, task.id)), p.trigger, () => clashOf(c, task, p.round!.commit, true)) : undefined;
+  const clash = !existing || superseded(existing) ? freshClash(c, task, p) : undefined;
   if (existing) {
     if (superseded(existing)) {
       // Rounds may have been signed since it was queued: a verdict the developer gave later, on the plan's round.
@@ -2452,13 +2458,17 @@ function pass(ctx: Ctx): void {
 
 export { signatureProblem };
 
-/** The prompt Callboard would send for the task's current turn, for callboard relay show. */
-export function wouldSend(c: Ctx, task: TaskRow): { to: ParticipantRow; text: string; trigger: string } | null {
+/**
+ * The prompt Callboard would send for the task's current turn. fresh: for
+ * callboard relay show, which gives it to the developer to paste: read as a
+ * delivery reads it, with the base fetched and waited for.
+ */
+export function wouldSend(c: Ctx, task: TaskRow, o: { fresh?: boolean } = {}): { to: ParticipantRow; text: string; trigger: string } | null {
   const snap = taskSnapshot(c, task);
   const p = snap.prediction;
   if (!isTurn(p) || !p.trigger || !p.target) return null;
   const to = q.participant(c.db, p.target.participantId)!;
-  const prompt = composePrompt(c, task, p, to, 0, snap.rounds).replace(P.handoffNonce(0), '[callboard shadow relay]');
+  const prompt = composePrompt(c, task, p, to, 0, snap.rounds, o.fresh ? freshClash(c, task, p) : undefined).replace(P.handoffNonce(0), '[callboard shadow relay]');
   const text = handoffText({ prompt, prefs: prefsDue(c.db, task, to) });
   return { to, text, trigger: p.trigger };
 }

@@ -178,7 +178,7 @@ test('a conflict with another open PR is a note on the Check line, and prompts n
   const before = kinds(e);
   e.cb('tick');
   const line = () => e.cb('status', task).split('\n').find((l) => /^ +Check /.test(l)) ?? '';
-  assert.match(line(), /PR #5 conflicts with open PR #6 \(demo\.2\) in "shared\.md": whichever merges second needs main merged into it first\./);
+  assert.match(line(), /PR #5 conflicts with open PR #6 \(demo\.2\) in "shared\.md": once one of them merges, the other may conflict with main\./);
   assert.doesNotMatch(line(), /PR #7/);
   assert.deepEqual(kinds(e), before);
   assert.equal(prompts(e, 'rebase').length, 0);
@@ -186,4 +186,59 @@ test('a conflict with another open PR is a note on the Check line, and prompts n
   gh.pr(6, { head: e.git('rev-parse', 'feat/6'), headRef: 'feat/6', base: main, mergeable: 'CONFLICTING' });
   e.cb('tick');
   assert.doesNotMatch(line(), /PR #6/);
+  // Closed here while still open on GitHub: nothing polls it any more, so nothing is said of it.
+  gh.pr(6, { head: e.git('rev-parse', 'feat/6'), headRef: 'feat/6', base: main });
+  e.cb('tick');
+  assert.match(line(), /PR #6/);
+  e.cb('close', 'demo.2', '--abandon', '--reason', 'not needed');
+  assert.equal(rows<{ state: string }>(e, "SELECT state FROM prs WHERE task_id = 'demo.2'")[0]!.state, 'OPEN');
+  assert.doesNotMatch(line(), /PR #6/);
+});
+
+test('two PRs from different points of main whose heads conflict may still merge one after the other: the note says only that they may conflict', (t) => {
+  const { e, gh, s, task } = withPr(t);
+  // The branch and main make the same change to shared.md; the other PR starts from that main and changes it again.
+  s.commit('shared.md', 'one\n');
+  s.commit('a.md', 'a\n');
+  s.submit();
+  s.review('converged');
+  const main = onMain(e, { 'shared.md': 'one\n', 'm.md': 'm\n' });
+  const other = onMain(e, { 'shared.md': 'two\n' }, main);
+  e.git('update-ref', 'refs/remotes/origin/main', main);
+  e.git('branch', 'feat/6', other);
+  gh.pr(5, { head: e.git('rev-parse', 'feat/demo'), headRef: 'feat/demo', base: main });
+  record(e, task, 5);
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/6', '--title', 'PR 6', '--brief', 'Write it.');
+  gh.pr(6, { head: other, headRef: 'feat/6', base: main });
+  record(e, 'demo.2', 6);
+  e.cb('tick');
+  const merged = e.git('commit-tree', e.git('merge-tree', '--write-tree', main, 'feat/demo'), '-p', main, '-m', 'PR 5, squashed');
+  e.git('merge-tree', '--write-tree', merged, other); // exits 0: no conflict once #5 has merged
+  assert.match(e.cb('status', task), /conflicts with open PR #6 \(demo\.2\) in "shared\.md": once one of them merges, the other may conflict with main\./);
+});
+
+test('with delivery off, relay show gives the prompt that delivery would: the base fetched, and the files', (t) => {
+  const { e, s, moveMain } = withOrigin(t);
+  s.commit('shared.md', 'the branch\n');
+  s.submit();
+  e.cb('delivery', 'off', 'demo');
+  s.review('findings');
+  const moved = moveMain({ 'shared.md': 'main\n' });
+  const shown = e.cb('relay', 'show', 'demo.1');
+  assert.equal(e.git('rev-parse', 'refs/remotes/origin/main'), moved);
+  assert.match(shown, /These files conflict with origin\/main[^\n]*:\n {2}"shared\.md"\n/);
+  assert.match(shown, /git merge origin\/main/);
+});
+
+test('with delivery off and no PR, relay show asks for no merge where the base\'s rules keep its history linear', (t) => {
+  const { e, gh, s } = withPr(t);
+  s.commit('shared.md', 'the branch\n');
+  s.submit();
+  e.git('update-ref', 'refs/remotes/origin/main', onMain(e, { 'shared.md': 'main\n' }));
+  gh.mergeSettings({ linear: 'rules' });
+  e.cb('delivery', 'off', 'demo');
+  s.review('findings');
+  const shown = e.cb('relay', 'show', 'demo.1');
+  assert.match(shown, /Do not merge main in or rebase in this revision: the repository keeps main's history linear \(its rules for main require linear history\)/);
+  assert.doesNotMatch(shown, /git merge/);
 });

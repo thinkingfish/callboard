@@ -538,7 +538,7 @@ export function findingsPrompt(
   const steps = [
     `Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n`,
     `Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.${t.docs?.textOnly ? ' A note is yours to take or leave: say in one line which you took.' : ''}\n`,
-    ...(c && !c.linear ? [`In the same revision, merge ${c.base} in: ${c.from === c.base ? '' : 'git fetch origin, then '}git merge ${c.from}, and resolve the conflicts in that one merge commit. Do not rebase: the reviewer compares with the commit they reviewed. Point the reviewer at the resolution in your round: git show --remerge-diff <the merge commit>\n`] : []),
+    ...(c && !c.linear ? [`${c.linear === undefined ? `If the repository keeps ${c.base}'s history linear, which Callboard has not checked, leave ${c.base} for a rebase after the review converges. Otherwise, in` : 'In'} the same revision, merge ${c.base} in: ${c.from === c.base ? '' : 'git fetch origin, then '}git merge ${c.from}, and resolve the conflicts in that one merge commit. Do not rebase: the reviewer compares with the commit they reviewed. Point the reviewer at the resolution in your round: git show --remerge-diff <the merge commit>\n`] : []),
     `Commit your fixes, ${authorCheckStep(t)}, then sign one round:\n` +
       `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round}${bridgeBase(t)} -F <file>\n`,
   ];

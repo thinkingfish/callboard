@@ -5,7 +5,7 @@
 // What git cannot tell is unknown, and is never said to be a conflict.
 import type { DB } from './db.ts';
 import { exactGit, execFileSync } from './spawn.ts';
-import { all, type PrRow, type TaskRow } from './store.ts';
+import { all, one, type PrRow, type TaskRow } from './store.ts';
 import { fileNames } from './core/conflicts.ts';
 
 export type MergeTry = { kind: 'clean' } | { kind: 'conflict'; files: string[] } | { kind: 'unknown' };
@@ -46,18 +46,23 @@ export function baseTip(repo: string, base: string): { commit: string; name: str
  * What the lead reads of a PR that conflicts with other open PRs of the
  * workspace into the same base, at their heads as polled; null when none
  * does. A PR that conflicts with the base itself is left out, as that is told
- * already, and so is one whose head is not in this repository.
+ * already, and so is one whose head is not in this repository. Whether the
+ * second to merge will conflict depends on where each left the base too, so
+ * this says only that it may.
  */
 export function otherPrConflicts(db: DB, task: TaskRow, pr: PrRow): string | null {
-  if (pr.state !== 'OPEN' || pr.mergeable === 'CONFLICTING' || !pr.head_oid || !pr.base_ref) return null;
+  // A task that is closed, or whose initiative is, keeps its PR as last polled: nothing reads it any more (watchPrs).
+  const watched = one(db, "SELECT 1 FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ? AND t.closed_at IS NULL AND i.lifecycle = 'active'", task.id);
+  if (!watched || pr.state !== 'OPEN' || pr.mergeable === 'CONFLICTING' || !pr.head_oid || !pr.base_ref) return null;
   const others = all<{ task_id: string; number: number; head_oid: string }>(db,
     `SELECT p.task_id, p.number, p.head_oid FROM prs p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
      WHERE i.client = (SELECT client FROM initiatives WHERE id = ?) AND lower(p.repo) = lower(?) AND p.base_ref = ? AND p.number <> ?
+       AND t.closed_at IS NULL AND i.lifecycle = 'active'
        AND p.state = 'OPEN' AND p.head_oid IS NOT NULL AND COALESCE(p.mergeable, '') <> 'CONFLICTING' ORDER BY p.number`,
     task.initiative_id, pr.repo, pr.base_ref, pr.number);
   const notes = others.flatMap((o) => {
     const m = tryMerge(task.repo, pr.head_oid!, o.head_oid);
     return m.kind === 'conflict' ? [`open PR #${o.number} (${o.task_id}) in ${fileNames(m.files)}`] : [];
   });
-  return notes.length ? `PR #${pr.number} conflicts with ${notes.join('; and with ')}: whichever merges second needs ${pr.base_ref} merged into it first.` : null;
+  return notes.length ? `PR #${pr.number} conflicts with ${notes.join('; and with ')}: once one of them merges, the other may conflict with ${pr.base_ref}.` : null;
 }

@@ -2978,10 +2978,14 @@ way, the recorded one stays, and `[publish]` names the one opened.
   asks for no merge, since the rebase needs a submission of its own. The
   prompt waits for a slow fetch for later passes, at most 60 seconds. After a
   fetch that fails, the base as last fetched stands. A round that converges
-  leaves the conflict to the prompt above.
+  leaves the conflict to the prompt above. With delivery off, `callboard
+  relay show` fetches the base and reads its rules the same way, and waits.
 - **A conflict with another open PR** of the workspace, into the same base, is
   a note on the `Check` line of `callboard status`, with the files, and
-  prompts nobody. It is left out while either PR conflicts with the base
+  prompts nobody. It says that the second to merge may conflict, since two
+  heads that conflict can still merge one after the other when they left the
+  base at different points. Only tasks still watched are compared, since a
+  closed one keeps its PR as last polled. It is left out while either PR conflicts with the base
   itself, or when a head is not in the repository.
 - **Failing checks.** When a check on the head (the converged commit)
   concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the
