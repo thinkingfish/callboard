@@ -60,7 +60,6 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'pr.draft-at-convergence': { layers: ['client', 'repo'], why: "it makes work public before you approve its text, so it is turned on for one workspace or one repository at a time: callboard pref set --workspace <workspace> | --repo <path> pr.draft-at-convergence on" },
   'check.full': { layers: ['repo'], why: 'what CI costs and how fast it is differ between repositories: callboard pref set --repo <path> check.full ci --because "<why>"' },
   'digest.at': { layers: ['global', 'client'], why: 'the daily digest is written per workspace, so its time is yours or a workspace\'s: callboard pref set [--workspace <workspace>] digest.at 18:00' },
-  'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a workspace, or an initiative: callboard pref set [--workspace <workspace> | --initiative <id>] briefing.depth short' },
 };
 
 /**
@@ -86,9 +85,6 @@ export const DELIVERY_DEFAULTS = ['on', 'shadow'] as const;
 export const WRITER_HARNESSES = ['codex', 'claude', 'fake'] as const;
 /** The harnesses an advisor may run on: the writer's, and agy, whose one profile is ~/.gemini and which always starts in a lane. */
 export const ADVISOR_HARNESSES = [...WRITER_HARNESSES, 'agy'] as const;
-
-/** briefing.depth's values; the advisor's core says what each means. */
-export const BRIEFING_DEPTHS = ['short', 'normal', 'deep'] as const;
 
 /** advisor.max-sessions when no layer sets it, and its largest value. */
 export const DEFAULT_ADVISOR_SESSIONS = 3;
@@ -254,7 +250,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'advisor',
-    help: "on: the workspace's advisor briefs you on each converged pair task before its PR body is drafted; off: the PR body is drafted without a briefing",
+    help: "on: the workspace's advisor reads each converged pair task and tells you where it disagrees and the bigger picture, if there is anything to say, while the author writes the PR's text; off: no briefing",
     default: 'on',
     check: (v) => {
       const s = v.trim();
@@ -323,16 +319,6 @@ export const PREF_KEYS: readonly PrefKey[] = [
     help: "the model the workspace's writer uses; unset, its profile's default",
     default: null,
     check: (v) => plainText('writer.model', v, { multiline: false, limit: 100 }),
-  },
-  {
-    key: 'briefing.depth',
-    help: "how deep the advisor's briefings go by default: short, normal, or deep. The advisor sets each briefing's depth from what you already know of the change, starting here",
-    default: 'normal',
-    check: (v) => {
-      const s = v.trim();
-      if (!(BRIEFING_DEPTHS as readonly string[]).includes(s)) throw new Error(`briefing.depth is ${BRIEFING_DEPTHS.join(', ')}, not "${v}"`);
-      return s;
-    },
   },
   {
     key: 'sessions.keep-days',

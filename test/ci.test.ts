@@ -58,6 +58,28 @@ test('.github/workflows/check.yml runs each part of the tests once, and every jo
   assert.match(jobs[0]!, /run: \.github\/name-checked\.sh$/m);
 });
 
+test('.github/workflows/check.yml takes a run asked for with a base, and hands its inputs to a script by environment alone; a pull_request run and a push are as they were', () => {
+  const yml = readFileSync(new URL('../.github/workflows/check.yml', import.meta.url), 'utf8');
+  const code = yml.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  const on = code.slice(code.indexOf('\non:'), code.indexOf('\npermissions:'));
+  assert.match(on, /^ {2}pull_request:$/m);
+  assert.match(on, /^ {2}push:\n {4}branches: \[main\]$/m);
+  assert.deepEqual([...on.slice(on.indexOf('workflow_dispatch:')).matchAll(/^ {6}(\w+):$/gm)].map((m) => m[1]), ['base', 'after', 'request']);
+  assert.match(code, /^permissions:\n {2}contents: read\n\n/m, 'no other permission');
+  assert.doesNotMatch(code, /secrets\./);
+  assert.match(code, /persist-credentials: false/);
+  // Everywhere an input is used: its own environment variable, the run's title, and the concurrency group. Never a line of shell.
+  const uses = code.split('\n').filter((l) => /inputs\.|github\.event\.inputs/.test(l)).map((l) => l.trim());
+  assert.deepEqual(uses.map((l) => l.split(':')[0]), ['run-name', 'group', 'BASE', 'AFTER']);
+  const steps = code.split(/^ {6}- /m);
+  assert.match(steps.find((s) => s.includes('name-checked.sh'))!, /if: github\.event_name != 'workflow_dispatch'\n/);
+  const merge = steps.find((s) => s.includes('merge-checked.sh'))!;
+  assert.match(merge, /if: github\.event_name == 'workflow_dispatch'\n/);
+  assert.match(merge, /run: \.github\/merge-checked\.sh\n/);
+  assert.match(code, /group: check-\$\{\{ github\.event_name == 'workflow_dispatch' && format\('asked-\{0\}-\{1\}', github\.ref, inputs\.after\) \|\| github\.event\.pull_request\.number \|\| github\.ref \}\}/);
+  assert.match(code, /cache: \$\{\{ github\.event_name != 'workflow_dispatch' && 'npm' \|\| '' \}\}/, "a run asked for writes no cache");
+});
+
 const t = { number: 4, repo: 'acme/demo', head: H, base: B, baseRef: 'main' };
 const C = 'c'.repeat(40);
 const job = (o: Partial<CiJob>): CiJob => ({ id: '1', run: '10', name: 'unit and CLI', workflow: 'check', result: 'passed', startedAt: null, completedAt: null, checked: { head: H, base: B }, runConclusion: 'success', ...o });

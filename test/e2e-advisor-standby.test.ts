@@ -7,16 +7,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { briefSteps } from './briefing-fixtures.ts';
 import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, seededConverged, setup, typeInto, type Env } from './helpers.ts';
-
-const BRIEFING = [
-  '## TL;DR', 'A failing operation in {task} gives up after three tries.',
-  '## Why it exists', 'The developer asked for {task}. [author]',
-  '## The key insight', 'A retry budget per operation. [checked] draft.md:1',
-  '## If you run operations', 'A failing operation gives up after three tries. [unverified]',
-  '## Action Items', '**Review judgment calls**', '- Three tries, not five. [author] Accept, or overrule.',
-  '## Addendum: validation (optional)', 'The reviewer converged. [reviewer]',
-].join('\n');
 
 /** The advisor's and memory-maker's scripts. A task here converges seeded (seededConverged), with no author or reviewer session. */
 function profile(e: Env, client = 'acme'): string {
@@ -24,8 +16,7 @@ function profile(e: Env, client = 'acme'): string {
   // A standby session's first prompt names no task: it only says ready. Its case comes in a later prompt.
   writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify([{
     match: 'You are briefing the developer', do: [
-      { write: { file: '{draft}', text: BRIEFING } },
-      { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
+      ...briefSteps(),
       { cb: ['advisor', 'propose', '--task', '{task}', '--kind', 'asks', '--topic', 'retries', '--because', 'the briefing on {task}', 'Asks first how a retry limit was chosen.'] },
     ],
   }]));

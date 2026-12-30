@@ -741,6 +741,74 @@ test('where CI runs the full check, a pair run under auto-merge merges only on C
   assert.match(merges()[0]!, new RegExp(`--match-head-commit ${head}$`));
 });
 
+test('where CI runs the full check, an auto-merge goes on the pass of a run asked for on the base as it is now, and not while it runs, after it failed, or on a stacked one', async (t) => {
+  const e = setup(t);
+  const { gh, id } = ciPairRun(e);
+  const s = seededPair(e, id);
+  const head = s.commit('deps.txt', 'v2\n', 'Update the dependencies');
+  s.submit();
+  s.review('converged');
+  await e.tickUntil('the draft', () => rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', id).length === 1);
+  const n = rows<{ number: number }>(e, 'SELECT number FROM prs WHERE task_id = ?', id)[0]!.number;
+  const base = e.git('rev-parse', 'main');
+  const moved = e.git('commit-tree', '-p', 'main', '-m', 'main moves on', 'main^{tree}');
+  e.git('push', '-q', 'origin', `${moved}:refs/heads/main`);
+  gh.pr(n, { head, base, checks: 'passing', headRef: s.branch, ci: { run: 1, checked: { head, base }, jobs: [{ id: 10, name: 'build', result: 'passed', minutes: 5 }] } });
+  await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", id).length === 1);
+  e.cb('answer', `Q${s.askPrBody().id}`, '--approve');
+  await e.tickUntil('the approved PR', () => gh.view(n)['isDraft'] === false);
+  gh.set(n, { mergeable: 'MERGEABLE' });
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge')).length;
+  const ticks = () => { for (let i = 0; i < 3; i++) e.cb('tick'); };
+  const ask = () => { e.cb('ci', 'run', id); ticks(); return gh.asked().at(-1)!.id; };
+  const end = (run: number, result: 'passed' | 'failed') => { gh.run({ run, checked: { head, base: moved }, jobs: [{ id: run * 10, name: 'build', result, minutes: 5 }] }); ticks(); };
+  ticks();
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*callboard ci run ${id}`), 'attention offers the run');
+  const first = ask();
+  assert.equal(merges(), 0, 'while it runs');
+  assert.doesNotMatch(e.cb('attention'), /\[schedule-merge\]/);
+  end(first, 'failed');
+  assert.equal(merges(), 0);
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*the run of CI asked for on PR #${n} at \\S+ failed`));
+  // The PR's own run, older than that one, passes on the same base, one of its jobs having waited for a runner until after it was asked for.
+  const was = gh.view(n);
+  const late = new Date(clockNow(e) + 60_000).toISOString();
+  gh.pr(n, { head, base: moved, checks: 'passing', headRef: s.branch, ci: { run: 5, checked: { head, base: moved }, attemptAt: '2026-12-05T10:00:00Z', jobs: [{ id: 50, name: 'build', result: 'passed', minutes: 5 }, { id: 51, name: 'tests', result: 'passed', startedAt: late }] } });
+  gh.set(n, { title: was['title'], body: was['body'], isDraft: false, mergeable: 'MERGEABLE' });
+  ticks();
+  assert.equal(rows(e, "SELECT 1 FROM prs WHERE task_id = ? AND ci_json LIKE '%runConclusion%tests%'", id).length, 1, 'read');
+  assert.equal(merges(), 0, 'not on an older run, though a job of it started later');
+  // That run started again passes, and then the next one asked for, started again too, fails, all before Callboard reads either.
+  const again = ask();
+  const [then, next] = [2, 4].map((min) => new Date(clockNow(e) + min * 60_000).toISOString()) as [string, string];
+  gh.pr(n, { head, base: moved, checks: 'passing', headRef: s.branch, ci: { run: 5, checked: { head, base: moved }, attemptAt: then, jobs: [{ id: 52, name: 'build', result: 'passed', startedAt: then, attempt: 2 }] } });
+  gh.set(n, { title: was['title'], body: was['body'], isDraft: false, mergeable: 'MERGEABLE' });
+  gh.run({ run: again, checked: { head, base: moved }, attemptAt: next, jobs: [{ id: again * 10 + 1, name: 'build', result: 'failed', startedAt: next, attempt: 2 }] });
+  ticks();
+  assert.equal(rows(e, "SELECT 1 FROM ci_runs WHERE outcome = 'failed'").length, 2, 'read');
+  assert.equal(merges(), 0, 'not on a pass older than the latest attempt, which failed');
+  advance(e, 10 * 60_000);
+  // Another task's PR, merged first: its pass says nothing of this one alone.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/first', '--title', 'First', '--brief', 'x');
+  const other = rows<{ id: string }>(e, "SELECT id FROM tasks WHERE branch = 'feat/first'")[0]!.id;
+  e.cb('assign', other, '--role', 'author', '--agent', 'other-author', '--harness', 'fake', '--profile', e.profile('acme'));
+  const ahead = e.git('commit-tree', '-p', moved, '-m', 'first', `${moved}^{tree}`);
+  e.git('push', '-q', 'origin', `${ahead}:refs/heads/feat/first`);
+  e.cb('pr', '--task', other, '--url', 'https://github.com/acme/demo/pull/90', '--as', 'other-author');
+  gh.pr(90, { head: ahead, headRef: 'feat/first' });
+  ticks();
+  e.cb('ci', 'run', id, '--after', other);
+  ticks();
+  const stacked = gh.asked().at(-1)!;
+  assert.equal(stacked.inputs['after'], ahead);
+  gh.run({ run: stacked.id, checked: { head, base: moved, after: ahead, tree: 'f'.repeat(40) }, jobs: [{ id: 7, name: 'build', result: 'passed', minutes: 5 }] });
+  ticks();
+  assert.equal(rows(e, "SELECT 1 FROM ci_runs WHERE outcome = 'passed'").length, 1);
+  assert.equal(merges(), 0, 'not on a stacked pass');
+  end(ask(), 'passed');
+  await e.tickUntil('the merge', () => merges() === 1);
+});
+
 test('where CI runs the full check, a journal close that an auto-merge waits on shows as [ci] when CI never starts on it, or passes without saying what it checked, though its quick check passed', async (t) => {
   const e = setup(t);
   const { gh, id } = ciPairRun(e, { 'docs/journal/README.md': '# Journal\n' });

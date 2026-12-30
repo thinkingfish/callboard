@@ -425,7 +425,7 @@ function sub(s: string, round: number | null, prompt = ''): string {
     .replaceAll('{for-docs}', (/write it to (\S+), as the brief of a docs task/i.exec(prompt) ?? /write it to (\S+), as the brief of a docs task/i.exec(briefing))?.[1] ?? '')
     // The developer's question to the advisor, the check of their PR body, and the files the advisor answers in.
     .replaceAll('{consult}', /\(question (C\d+)\)/.exec(prompt)?.[1] ?? '')
-    .replaceAll('{check}', /\(check (K\d+)\)/.exec(prompt)?.[1] ?? '')
+    .replaceAll('{check}', /\((?:check|look) (K\d+)\)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{answer-file}', /advisor reply C\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{findings-file}', /advisor checked K\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
     // The writer's input, and where it drafts the docs task's brief.
@@ -488,7 +488,7 @@ async function act(rule: Rule, prompt: string): Promise<void> {
       const [, kind, file, q] = m;
       if (kind && file) {
         mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, `## Summary\n\nThe change on ${branch}.\n`);
+        writeFileSync(file, `## TL;DR\n\nThe change on ${branch}.\n\n## Summary\n\nMore.\n`);
       }
       log.push(`$ callboard ask → ${await sh(bin, ['ask', '--task', taskId, ...(kind && file ? ['--kind', kind, '--title', `Change ${branch}`, '--file', file] : []), q!])}`);
     } else if ('pr' in x) {

@@ -232,7 +232,7 @@ entry `2026-12-30-ci-first.md` has the measurements and the decisions.
 - **One verdict.** `ciVerdict` (`src/core/ci.ts`) says of a commit that CI
   has no run on it, is running, passed, failed, or is unclear, and why. The
   gate, the author's prompt, the `[ci]` item, and automatic merges read it.
-- **The gate** (`ciHold`, `src/cigate.ts`). The briefing, the PR-body prompt,
+- **The gate** (`ciHold`, `src/cigate.ts`). The advisor, the PR-body prompt,
   and the question wait until CI passes on the converged commit, merged with
   whichever base, or a full check of it is recorded here. Then the order of
   steps is as before. An approval ends the gate for later revisions.
@@ -1418,6 +1418,7 @@ worktree paths, and git metadata mean the same thing on both sides.
 | C's profiles (`claude_profile`, `codex_profile`, `fake_profile`; for the default Claude profile, `~/.claude` and `~/.claude.json`) | read-write | logins, transcripts, and rollouts; Callboard reads the transcripts from outside. A profile the developer's own sessions also use (below) gives the lane more than C's |
 | tools: `~/.local/bin`, `~/.cargo/bin`, `~/.gitconfig`, `~/.config/git`, and the directory each harness, node, and git really live in when outside the system (Claude Code's `~/.local/bin/claude` links into `~/.local/share/claude/versions`) | read-only | the harnesses, node, git |
 | the Callboard checkout's `bin/`, `src/`, and `package.json` (and `test/fake-agent.ts` for a fake profile) | read-only | `callboard` and its hooks; never the whole checkout, whose `.callboard-worktrees/` hold other tasks |
+| copies of that `src/`'s files with their types stripped, `$CALLBOARD_HOME/code/lanes/<checkout>/own`, bound at `$CALLBOARD_HOME/code/own` | read-only | a start strips nothing (see Stripped copies of the sources) |
 | `lanes.shared` and C's `lanes.paths` | read-only (a `lanes.paths` entry ending in `:rw`, read-write) | see below |
 | `$CALLBOARD_HOME/spool/<C>`, bound at `$CALLBOARD_HOME/spool` | read-write | signals and hook events |
 | `$CALLBOARD_HOME/status/<C>`, bound at `$CALLBOARD_HOME/status` | read-write | the status line's figures (`callboard statusline`) |
@@ -1691,11 +1692,9 @@ carries what they would read instead:
 
   For a PR-body check, the file is `item-K<n>.md` beside the findings
   file `check-K<n>.md`. It includes the developer's edited body, the
-  author's draft, the Action Items of the briefing the developer saw
-  when they approved, and the questions about the item so far. That
-  briefing is the task's latest when the developer asked for the check,
-  and only if it was written by then; `advisor item pr-body:Q<n>` reads
-  the same while the check waits, and the briefing shown now otherwise.
+  author's draft, the briefing the approval named (`--briefing B<n>`, kept
+  with the check), and the questions about the item so far. A look at the
+  author's own text (purpose `look`) gets the same file without an edit.
 
   To check a delayed consult, the developer finds its `advisor-consult`
   handoff in `callboard handoff list`. Running `callboard handoff show H<n>`
@@ -1706,41 +1705,49 @@ carries what they would read instead:
   command, a successful read returns the item as it stands when the
   advisor runs the command after delivery. Callboard records no time for
   that read, so the developer knows only that it happened after `sent`.
-- **Which sections a briefing needs.** A code change's briefing has these
-  sections, in this order: TL;DR, Why it exists, The key insight, one "If you …" section per audience (the
-  task's declared readers, which case.md lists, or the readers the
-  change affects), Action Items (everything that may call for the
-  developer's action, grouped under kinds such as Review judgment calls
-  and Double-check risks, each item ending with a suggested action), and
-  Addendum: validation (optional). A docs task's has two: Summary (what
-  the docs now tell their readers) and Action Items, which also carry what
-  the checks left open; what passed stays in `callboard docs show` and the
-  review thread. `briefing submit` checks the `##` headings before it spools, and
-  ingest checks them again: any heading starting "If you" counts as the
-  audience section. The briefing prompt, a fresh session's or a standby
-  session's taking the case, still passes `--kind code` or `--kind docs`,
-  and with the database readable a `--kind` that disagrees with the task
-  is refused. `advisor ask --section` takes the keys of the task's own
-  sections (`tldr`, `why`, `insight`, `audience`, `actions`, `validation`;
-  for a docs task `summary`, `actions`).
-- **How long the opening is.** A TL;DR has at most two sentences and 50
-  words, a Summary at most 150 words. Neither has a list or a source
-  label. Move paths and line references out of a code TL;DR into later
-  sections. If `briefing submit` refuses the opening, nothing was queued.
-  Correct the file and repeat the `callboard briefing submit` command from
-  your prompt. The watcher checks the opening again on ingest. If it
-  refuses the briefing, the developer gets `[signal-rejected]` and must
-  relay the reason to the advisor (see `callboard@b1e70c9:src/cli.ts:2452`,
-  `src/advisor.ts:1622` and `src/rejected.ts:24`).
+- **What a briefing holds.** At most two sections, `## Where I disagree`
+  and `## The bigger picture`, each only when there is something to put in
+  it, and at most 250 words in all; or nothing (`briefing submit
+  --nothing`). `briefing submit` checks this before it spools, and ingest
+  checks it again (`briefingProblems` in `src/core/advisor.ts`). If it
+  refuses the briefing, nothing was queued: correct the file and repeat
+  the command. If the watcher refuses it, the developer gets
+  `[signal-rejected]` and must relay the reason to the advisor.
+
+  What a PR changes is in the PR's own text, which opens with a TL;DR of
+  at most three sentences and 75 words, then what the developer must
+  decide or check, if anything. The author writes both. `ask --kind
+  pr-body` checks that the TL;DR is there and within its limit
+  (`src/core/prtext.ts`), and does not check a body the developer edited.
 
   The check misses ambiguous bare paths like
   `bin/callboard` (compare `client/server`) but catches `./bin/callboard`
   and `bin/callboard#L12` without extensions. Code spans protect internal
-  punctuation. In a code TL;DR, “etc. and” can continue the sentence
-  while “etc. Then” counts a boundary. The docs Summary has its own
-  word limit. See `callboard@b1e70c9:src/core/advisor.ts:266` and
-  `src/core/prose.ts:42,91`. Each section except “If you …” occurs
-  once because readers use its first occurrence.
+  punctuation. “etc. and” can continue the sentence
+  while “etc. Then” counts a boundary (`src/core/prose.ts`).
+- **The note for the docs** follows the briefing in a signal of its own
+  (`briefing docs`), so the briefing does not wait for it.
+- **Side by side.** The PR-body prompt and the briefing start in the same
+  pass, at convergence, or once CI passed where it runs the full check.
+  Nothing waits for the briefing: not the prompt, the question, or the
+  approval. Once the author asked for approval and the briefing is
+  written, the session that read the change looks at the text
+  (`advisor_checks`, purpose `look`). If that session is gone, a fresh one
+  does, from the same case. A look holds nothing.
+- **One briefing for a PR.** After an approval, a convergence starts none;
+  the developer asks for one (`briefing ask`, `asked_by`).
+- **Which one goes on the PR.** Only the briefing the approval named
+  (`answer --approve --briefing B<n>`, `questions.briefing_id`). The
+  console sends the ID of the one its form shows, so posting never rests on
+  comparing times. Approvals from before `approvals_name_briefings_since`
+  keep the rule they were made under (`keptHere` in `src/briefingpost.ts`).
+- **What came too late.** A disagreement, or a look's findings, that the
+  developer had not read when they approved is an `[advisor]` item until
+  they read it, by its own number (`briefing show <task> B<n>`, or `K<n>`).
+  After the first approval a later briefing never takes its place
+  (`unreadDisagreements` in `src/advisor.ts`). The automatic close waits at most 30 minutes for a
+  briefing on its way (`adviceToCome`). A close keeps an unread
+  disagreement's text until a day after it is read.
 - **Briefings stored in the old structure.** A briefing written before
   these structures (its sections were what changed, judgment calls,
   correctness assurance, risks, open questions, and what collaborators
@@ -1748,15 +1755,11 @@ carries what they would read instead:
   it still shows, its questions under old section keys still count by
   section, and it still posts without "What collaborators need to know".
   The digest quotes its behavior (or "says") section and its open
-  questions, where a new briefing's gives its TL;DR (a docs task's, its
-  Summary) and Action Items. A docs task's briefing stored with a code
-  change's sections shows and posts whole, and the digest quotes its TL;DR.
-- **Short depth.** For a code change at `short` depth the advisor writes
-  TL;DR and Action Items in full and the rest in a few lines, and still
-  writes the addendum. The developer's copy (`briefing show`, the console's
-  briefing pane and PR-body dialog) replaces the addendum's body with a
-  line pointing at `briefing show <task> --full`; the comment on the PR
-  keeps it.
+  questions. One of six sections (TL;DR to a validation addendum), or a
+  docs task's Summary and Action Items, shows and posts whole, and the
+  digest quotes its TL;DR or Summary and its Action Items. One stored at
+  `short` depth still shows without its addendum here, and
+  `briefing show <task> --full` shows it.
 - **The PR body is the author's.** The PR-body request quotes nothing
   from the briefing: what collaborators need to know is the body's job,
   and the author writes it from its own work.
@@ -3020,6 +3023,27 @@ way, the recorded one stays, and `[publish]` names the one opened.
   prompt says it is a rebase and gives
   `git range-diff <fork>..<old> <base>..<new>`, and its convergence needs a
   force push, which Callboard leaves to the developer (`[publish]`).
+  The prompt lists the files, from `git merge-tree` of the PR's head and the
+  base (`src/conflicts.ts`), fetched first as a launch fetches it. When git
+  finds no conflict or cannot tell, the prompt lists none: GitHub says there
+  is one.
+- **A conflict during a review** interrupts nobody. When the reviewer signs
+  findings, Callboard fetches the base (the open PR's, else the task's) and
+  tries the merge with the branch's tip. If it conflicts, the findings prompt
+  names the files and asks for the merge in the same revision, with a PR or
+  without one. Where the base's history is linear, it names the files and
+  asks for no merge, since the rebase needs a submission of its own. The
+  prompt waits for a slow fetch for later passes, at most 60 seconds. After a
+  fetch that fails, the base as last fetched stands. A round that converges
+  leaves the conflict to the prompt above. With delivery off, `callboard
+  relay show` fetches the base and reads its rules the same way, and waits.
+- **A conflict with another open PR** of the workspace, into the same base, is
+  a note on the `Check` line of `callboard status`, with the files, and
+  prompts nobody. It says that the second to merge may conflict, since two
+  heads that conflict can still merge one after the other when they left the
+  base at different points. Only tasks still watched are compared, since a
+  closed one keeps its PR as last polled. It is left out while either PR conflicts with the base
+  itself, or when a head is not in the repository.
 - **Failing checks.** When a check on the head (the converged commit)
   concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the
   author gets the failing check names and `gh run view <run> --log-failed`,
@@ -5755,6 +5779,47 @@ callboard schedule list|show|pause|resume|rm
   invariant holds after every event: at most one run of a schedule has an
   open task, runs come only at its due times and in order, and each
   queued run's window starts where the last successful one ended.
+
+## Stripped copies of the sources (callboard.247)
+
+Node strips the types from about 100 files each time `callboard` starts, which
+was most of a start's CPU time. `bin/callboard` now loads
+`src/copies-preload.cjs` first. For each `.ts` file of the checkout's `src/`
+and `test/`, it reads the source, takes its SHA-256, and gives Node the copy of
+that name. With no such copy, it strips the source and writes one. There is
+still no build step.
+
+- **Never old code.** A copy's name is its source's content, so an edit, a
+  pull, or a branch switch gives another name, whatever the files' times say.
+  Node still finds modules in the real tree, so a deleted file is not found.
+- **Paths, lines, and columns** are the source's: a module keeps its source's
+  URL, and stripping leaves spaces.
+- **Whole copies only.** A copy is written to a file of its own and renamed. It
+  ends with a line that names its source's hash, and one without that line is
+  not used.
+- **Failures change nothing.** A copy that cannot be read or written leaves the
+  file to be stripped in memory, as before.
+
+| Under `<home>/code/` (mode 0700) | Holds |
+| --- | --- |
+| `own/<node version>/` | copies from every checkout that uses this home |
+| `lanes/<checkout>/own/` | what a lane sees: copies of the installed checkout's sources as they are now, and nothing else |
+| `tmp/` | files being written |
+
+**Lanes.** A copy keeps its source's comments and strings, so the store in
+`own/` would show a lane text from checkouts it does not see. A lane gets its
+own directory instead, read-only. Callboard fills it before each lane starts,
+removing every copy that matches no current source. If that fails, the lane
+starts with no copies and strips in memory. A watcher pass fills it again when
+a source changed. Until that pass, a running lane can still read the text as it
+was just before the edit. A link inside `src/` is not followed.
+
+**Old copies.** Once a day a pass removes copies written over 30 days ago, and
+the lanes' directory of a checkout that is gone. A running process has its code
+in memory, and strips what it loads later, so removal breaks nothing.
+
+Node's compile cache would save a little more, but it matches a file by size
+and CRC-32, not by content, so it is not used.
 
 ## Stored data
 

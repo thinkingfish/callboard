@@ -1,27 +1,21 @@
-// The advisor: a session of the workspace's pool briefs the developer on each
-// converged pair task before the author drafts the PR body. Its questions
-// reach the author and the answers come back; its briefing is stored, shown,
-// and deleted at close; what it learned goes as a proposal to the workspace's
-// memory-maker, which writes the memory, logged, and carried alone into a
-// fresh session for the next briefing; and each workspace's advisor and memory
-// stay apart. Standby is off here (advisor.standby 0), so each session starts
-// for its work; e2e-advisor-standby.test.ts covers standby. Fake harness
-// throughout.
+// The advisor: a session of the workspace's pool reads each converged pair
+// task's change while the author writes the PR's text, and says only where it
+// disagrees and what the change means for the bigger picture. Its questions
+// reach the author and the answers come back; the session that read the change
+// then checks the text it did not see; its briefing is stored, shown, and
+// deleted at close, but for a disagreement the developer had not read; what it
+// learned goes as a proposal to the workspace's memory-maker, which writes the
+// memory, logged, and carried alone into a fresh session for the next
+// briefing; and each workspace's advisor and memory stay apart. Standby is off
+// here (advisor.standby 0), so each session starts for its work;
+// e2e-advisor-standby.test.ts covers standby. Fake harness throughout.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { LOOK_CLEAN, briefSteps } from './briefing-fixtures.ts';
 import { MEMORY_MAKER, agentDid, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, type Env, type Seeded, type SeedOpts } from './helpers.ts';
 import { writeSpool } from '../src/spool.ts';
-
-const BRIEFING = [
-  '## TL;DR', 'A failing operation in {task} now gives up after three tries.',
-  '## Why it exists', 'The developer asked for {task} to stop retrying forever. [author]',
-  '## The key insight', 'A retry budget per operation, not per request. [checked] draft.md:1',
-  '## If you run operations', 'A failing operation now gives up after three tries. [unverified]',
-  '## Action Items', '**Review judgment calls**', '- Three tries, not five; the author chose it. [author] Accept, or overrule.',
-  '## Addendum: validation (optional)', 'The reviewer converged with nothing actionable. [reviewer]',
-].join('\n');
 
 /** The advisor set up for workspace acme on the fake harness, standby off. */
 function fakeAdvisor(e: Env, client = 'acme'): void {
@@ -42,27 +36,27 @@ const FOR_DOCS = [
  * author first when asked to). The tasks converge seeded (converged below),
  * so the reviewer never runs.
  */
-function profiles(e: Env, opts: { ask?: boolean; gate?: string } = {}): string {
+function profiles(e: Env, opts: { ask?: boolean; gate?: string; look?: unknown } = {}): string {
   const prof = e.profile('acme', {
     author: [
-      { match: "The developer's advisor", do: [{ cb: ['advisor', 'answer', '--task', '{task}', '--question', '{aq}', 'Three tries matched the old workspace.'] }] },
-      { match: 'draft the PR body', do: [{ say: 'drafting' }] },
+      { match: 'asks you \\(question A', do: [{ cb: ['advisor', 'answer', '--task', '{task}', '--question', '{aq}', 'Three tries matched the old workspace.'] }] },
+      { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
     ],
   });
   const brief = [
-    ...(opts.gate ? [{ gate: opts.gate }] : []),
-    { write: { file: '{draft}', text: BRIEFING } },
-    { write: { file: '{for-docs}', text: FOR_DOCS } },
-    { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'short', '--docs', '{for-docs}'] },
+    ...briefSteps({ gate: opts.gate, docs: FOR_DOCS }),
     { cb: ['advisor', 'propose', '--task', '{task}', '--kind', 'asks', '--topic', 'retries', '--because', 'the briefing on {task}', 'Asks first how a retry limit was chosen.'] },
   ];
   writeFileSync(join(prof, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
-  writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify(opts.ask
-    ? [
-      { match: 'You are briefing the developer', do: [{ cb: ['advisor', 'ask', '--task', '{task}', '--section', 'actions', 'Why three tries and not five?'] }] },
-      { match: 'answered your question A', do: brief },
-    ]
-    : [{ match: 'You are briefing the developer', do: brief }]));
+  writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify([
+    ...(opts.ask
+      ? [
+        { match: 'You are briefing the developer', do: [{ cb: ['advisor', 'ask', '--task', '{task}', 'Why three tries and not five?'] }] },
+        { match: 'answered your question A', do: brief },
+      ]
+      : [{ match: 'You are briefing the developer', do: brief }]),
+    opts.look ?? LOOK_CLEAN,
+  ]));
   return prof;
 }
 
@@ -76,19 +70,26 @@ function converged(e: Env, task: string, files?: SeedOpts['files']): Seeded {
 const prBody = (e: Env, task: string) => rows<{ prompt: string; created_at: string; status: string }>(e, "SELECT prompt, created_at, status FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", task)[0];
 const briefing = (e: Env, task: string) => rows<{ status: string; reason: string | null; text: string | null; written_at: string | null; read_at: string | null; deleted_at: string | null; checkout: string | null; launch_id: number | null }>(e,
   'SELECT * FROM briefings WHERE task_id = ? ORDER BY id DESC LIMIT 1', task)[0];
+const textAsked = (e: Env, task: string) => rows<{ id: number }>(e, "SELECT id FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'open'", task)[0];
 const advisorLaunches = (e: Env, client = 'acme') => rows<{ id: number; status: string }>(e, 'SELECT id, status FROM launches WHERE participant_id = ? ORDER BY id', `advisor-${client}.advisor`);
 
-test("the advisor asks the author, briefs the developer before the PR body, and its briefing goes when the task closes", async (t) => {
+test("the author writes the PR's text while the advisor reads; the same session then checks that text; the briefing goes when the task closes", async (t) => {
   const e = setup(t);
-  const prof = profiles(e, { ask: true, gate: 'brief' });
+  const prof = profiles(e, {
+    ask: true, gate: 'brief',
+    look: { match: '\\(look K1\\)', do: [
+      { write: { file: '{findings-file}', text: '- [left out] The limit changed from five to three. `draft.md:1`' } },
+      { cb: ['advisor', 'checked', '{check}', '--file', '{findings-file}'] },
+    ] },
+  });
   const task = basicInitiative(e, { profileDir: prof });
   fakeAdvisor(e);
   converged(e, task);
 
   // The question goes to the author, and the answer back to the advisor, each as a handoff of the task.
   await e.tickUntil('the advisor waiting at its gate after the answer', () => agentDid(prof, 'waiting', { role: 'advisor', detail: 'brief' }) > 0);
-  const [qn] = rows<{ id: number; section: string; text: string; answer: string; answered_by: string }>(e, 'SELECT * FROM advisor_questions');
-  assert.equal(qn!.section, 'actions');
+  const [qn] = rows<{ id: number; section: string | null; text: string; answer: string; answered_by: string }>(e, 'SELECT * FROM advisor_questions');
+  assert.equal(qn!.section, null);
   assert.equal(qn!.answer, 'Three tries matched the old workspace.');
   assert.equal(qn!.answered_by, `${task}.author`);
   const hs = rows<{ kind: string; to_participant: string; status: string; prompt: string }>(e, "SELECT * FROM handoffs WHERE kind LIKE 'advisor-%' ORDER BY id");
@@ -101,39 +102,41 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   const caseDir = join(e.home, 'advisors', 'acme', 'cases', task);
   assert.match(String(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'advisor-acme.advisor'")[0]!.detail), /requested by Callboard/);
   for (const f of ['case.md', 'diff.patch', 'thread.md']) assert.ok(existsSync(join(caseDir, f)), f);
-  // The case says what the developer already knows, for the depth the advisor sets: here, nothing looked at yet.
-  assert.match(readFileSync(join(caseDir, 'case.md'), 'utf8'), /\n## Readers\n\nNone declared: name the readers the change affects/);
-  assert.match(readFileSync(join(caseDir, 'case.md'), 'utf8'), /## What the developer already knows\n\n- Your default depth: normal \(briefing\.depth, the default\): .*\n- Their questions on this task: none answered; .*\n- They have not looked at this task since it was added, /);
+  // The case says what the developer already knows: here, nothing looked at yet.
+  assert.match(readFileSync(join(caseDir, 'case.md'), 'utf8'), /## What the developer already knows\n\n- Their questions on this task: none answered; .*\n- They have not looked at this task since it was added, /);
 
-  // The PR-body prompt waits for the briefing.
-  for (let i = 0; i < 2; i++) e.cb('tick');
-  assert.equal(prBody(e, task), undefined, 'no PR-body prompt while the advisor works');
-  assert.match(e.cb('attention'), /The advisor is writing your briefing \(since [^)]*; it asked the author 1 question\)\. To go on without it: callboard briefing skip demo\.1/);
+  // The author is asked for the PR's text meanwhile, and asks for its approval: neither waits for the other.
+  await e.tickUntil("the PR's text asked for", () => textAsked(e, task) !== undefined);
+  assert.equal(briefing(e, task)!.status, 'briefing', 'the advisor still works');
+  assert.match(prBody(e, task)!.prompt, /The developer's advisor reads the change while you write\. It may ask you something; answer it when it arrives\. Neither of you waits for the other\./);
+  const qid = `Q${textAsked(e, task)!.id}`;
+  const line = () => e.cb('attention').replace(/\n\s+/g, ' ');
+  assert.match(line(), /The advisor is still reading the change; approving does not wait for it\./);
 
   openGate(prof, 'brief');
   // It drafts in the case's directory, which its launch may write and close removes.
   await e.tickUntil('the draft in the case', () => existsSync(join(caseDir, 'briefing.md')));
-  await e.tickUntil('the PR-body prompt sent', () => prBody(e, task)?.status === 'sent');
-  const b = briefing(e, task)!;
-  assert.equal(b.status, 'written');
-  assert.ok(prBody(e, task)!.created_at >= b.written_at!, 'the PR-body prompt came after the briefing');
-  // The prompt quotes nothing from the briefing: the author writes the body from its own work; how it reads is advisor.test.ts's.
-  assert.match(prBody(e, task)!.prompt, /The advisor briefed the developer on this change; they read it beside your body\. Write the body from your own work\./);
-  assert.doesNotMatch(prBody(e, task)!.prompt, /Three tries, not five/);
+  await e.tickUntil("the look at the PR's text", () => rows(e, "SELECT 1 FROM advisor_checks WHERE purpose = 'look' AND status = 'findings'").length === 1);
+  assert.equal(briefing(e, task)!.status, 'written');
+  // The session that read the change checks the text, in its next turn: no second session.
+  assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id LIKE 'advisor-acme%' AND participant_id != 'advisor-acme-memory.advisor'").length, 1);
+  assert.equal(rows<{ launch_id: number }>(e, "SELECT launch_id FROM advisor_checks WHERE purpose = 'look'")[0]!.launch_id, briefing(e, task)!.launch_id);
+  assert.match(line(), new RegExp(`${qid} .*It found 1 thing in the PR's text to look at: callboard briefing show demo\\.1\\.`));
 
-  // The briefing is the developer's: attention says it is ready, show records the first read, and no session may read it.
-  assert.match(e.cb('attention'), /Briefing ready; it asked the author 1 question; Callboard posts it on the PR when it opens it: callboard briefing show demo\.1\./);
+  // The briefing is the developer's: show records the first read, and no session may read it.
   const agent = { CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task, CALLBOARD_LAUNCH: '1' };
   assert.match(e.cbRaw(agent, 'briefing', 'show', task).out, /briefing show: this is the developer's action/);
   const shown = e.cb('briefing', 'show', task);
-  assert.match(shown, new RegExp('^Briefing on demo\\.1 Task of demo, round 1 \\(commit [0-9a-f]{10}\\), written .* by fake-advisor; Callboard posts it on the PR when it opens it\\.\n' +
-    'Depth: short \\(your default is normal\\), chosen by the advisor from what you already know of this change\\. For more: callboard advisor consult briefing:demo\\.1 "<question>"\n' +
-    'It asked the author 1 question \\(Action Items: 1\\)\\.\n' +
-    'For the docs: when the task closes, the advisor\'s note is proposed to you as an idea labeled docs: "Explain retry budgets to operators"\\.\n\n## TL;DR\nA failing operation in demo\\.1'));
+  assert.match(shown, new RegExp('^Briefing on demo\\.1 Task of demo, round 1 \\(commit [0-9a-f]{10}\\), written .* by fake-advisor; goes on the PR only if your approval of its text names it\\.\n' +
+    'It asked the author 1 question\\.\n' +
+    'For the docs: when the task closes, the advisor\'s note is proposed to you as an idea labeled docs: "Explain retry budgets to operators"\\.\n' +
+    'To ask about it: callboard advisor consult briefing:demo\\.1 "<question>"\n\n' +
+    '## Where I disagree\n- Three tries is too few for demo\\.1: a cold start fails twice\\. `draft\\.md:1`\n\n' +
+    `What it found in the PR's text for ${qid} \\(K1\\):\n\n- \\[left out\\] The limit changed from five to three\\.`));
   assert.ok(briefing(e, task)!.read_at, 'the read is recorded');
   e.cb('briefing', 'show', task);
   assert.equal(rows<{ reads: number }>(e, 'SELECT reads FROM briefings WHERE task_id = ?', task)[0]!.reads, 2, 'each read counts');
-  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /1 briefing written; you opened 1 of them, 2 times in all; read 0 in a digest; questioned 0; they took 1 question to authors; 0 posted on their PR\.\n\nTask +Round +Written +Depth +Opened +Digest +On PR +Your questions +To authors +For the docs\ndemo\.1 +1 +\S+ \S+ +short +2 +- +- +0 +1 +at close/);
+  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /\ndemo\.1 +1 +\S+ \S+ +1\d +disagrees +2 +- +- +0 +1 +at close/);
 
   // Memory: the advisor's proposal, written by the workspace's memory-maker and logged with it; the developer cannot write it.
   await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
@@ -155,7 +158,7 @@ test("the advisor asks the author, briefs the developer before the PR body, and 
   assert.match(closed, /briefing: deleted \(1 briefing\)/);
   // Before it went, its note for the docs became the developer's idea; the idea itself is advisor-depth.test.ts's.
   assert.match(closed, /for the docs: the advisor proposed I1 "Explain retry budgets to operators", labeled docs/);
-  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /demo\.1 +1 +\S+ \S+ +short +2 +- +- +0 +1 +I1/);
+  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /demo\.1 +1 +\S+ \S+ +1\d +disagrees +2 +- +- +0 +1 +I1/);
   assert.match(closed, /advisor-acme\.advisor: session ended; it served demo\.1\. A fresh one starts for the next briefing or question/);
   const after = briefing(e, task)!;
   assert.equal(after.text, null);
@@ -180,6 +183,31 @@ function firstPrompt(e: Env, prof: string, launchId: number): string {
   }
   throw new Error(`no transcript for L${launchId}`);
 }
+
+test('a disagreement that comes after the approval still reaches the developer: attention lists it until they read it, and close keeps it until then', async (t) => {
+  const e = setup(t);
+  const prof = profiles(e, { gate: 'brief' });
+  const task = basicInitiative(e, { profileDir: prof });
+  fakeAdvisor(e);
+  // Delivery needs GitHub: the approval goes with no PR to open here.
+  e.cb('delivery', 'off', 'demo');
+  converged(e, task);
+  e.cb('delivery', 'on', 'demo');
+  await e.tickUntil("the PR's text asked for, the advisor still at its gate", () => textAsked(e, task) !== undefined && agentDid(prof, 'waiting', { role: 'advisor', detail: 'brief' }) > 0);
+  assert.match(e.cb('answer', `Q${textAsked(e, task)!.id}`, '--approve'), /answered/);
+  assert.doesNotMatch(e.cb('attention'), /\[advisor\]/);
+
+  openGate(prof, 'brief');
+  await e.tickUntil('the briefing written and its turn over', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written' AND done_at IS NOT NULL").length === 1);
+  const item = () => /\[advisor\][^\n]*\n((?: {3}[^\n]*\n?)*)/.exec(e.cb('attention'))?.[1]?.replace(/\n\s+/g, ' ').trim() ?? '';
+  assert.match(item(), /You approved the PR's text before you read this\. → read it: callboard briefing show demo\.1/);
+
+  // Closed unread, it stays, and reading it is what clears it.
+  assert.doesNotMatch(e.cb('close', task, '--force'), /briefing: deleted/);
+  assert.match(item(), /callboard briefing show demo\.1/);
+  assert.match(e.cb('briefing', 'show', task), /## Where I disagree\n- Three tries is too few for demo\.1/);
+  assert.equal(item(), '');
+});
 
 test('with a pool of one, one advisor serves every briefing of its workspace, each in a fresh session that carries its notes and not the last change', async (t) => {
   const e = setup(t);
@@ -228,17 +256,16 @@ test("turning the advisor off, or a workspace that cannot run one, skips the bri
   e.cb('task', 'add', 'other', '--repo', e.repo, '--branch', 'feat/other', '--title', 'Other task', '--brief', 'Write the other draft.');
   for (const t2 of [task, 'other.1']) converged(e, t2);
   await e.tickUntil('both PR-body prompts sent', () => prBody(e, task)?.status === 'sent' && prBody(e, 'other.1')?.status === 'sent');
-  assert.match(prBody(e, task)!.prompt, /The advisor did not brief the developer on this change \(the advisor is turned off for this work\)\./);
-  assert.match(prBody(e, 'other.1')!.prompt, /The advisor did not brief the developer on this change \(the advisor cannot start: workspace beta has no codex profile binding\)/);
+  assert.doesNotMatch(prBody(e, task)!.prompt, /advisor/, 'no advisor to expect a question from');
   assert.deepEqual(rows<{ status: string }>(e, 'SELECT status FROM briefings ORDER BY task_id').map((b) => b.status), ['off', 'failed']);
   assert.equal(rows(e, "SELECT 1 FROM participants WHERE role = 'advisor'").length, 0, 'no advisor was started');
-  assert.match(e.cb('attention'), /No briefing: the advisor cannot start: workspace beta has no codex profile binding\./);
+  assert.match(e.cb('attention'), /advisor cannot start: workspace beta has no codex profile binding/);
 
   // acme's advisor, started by hand between briefings: it reads and writes only its own workspace's notes.
   assert.match(e.cb('advisor', 'restart', '--workspace', 'acme'), /advisor-acme\.advisor: started .*\(on standby, with its notes only; no briefing is in progress\)/);
   const adv = { CALLBOARD_PARTICIPANT: 'advisor-acme.advisor', CALLBOARD_TASK: 'advisor-acme', CALLBOARD_LAUNCH: String(advisorLaunches(e)[0]!.id) };
   assert.match(e.cbRaw(adv, 'advisor', 'memory', '--workspace', 'beta').out, /you can read only your own workspace's work \(workspace acme\)/);
-  assert.match(e.cbRaw(adv, 'advisor', 'ask', '--task', 'other.1', '--section', 'why', 'Why?').out, /advisor ask: you advise workspace acme; other\.1 is not one of its tasks/);
+  assert.match(e.cbRaw(adv, 'advisor', 'ask', '--task', 'other.1', 'Why?').out, /advisor ask: you advise workspace acme; other\.1 is not one of its tasks/);
   assert.match(e.cbRaw(adv, 'ask', '--task', 'advisor-acme', 'Anything?').out, /ask: the advisor sends no task signals/);
   // It proposes; only the memory-maker writes.
   assert.match(e.cbRaw(adv, 'advisor', 'remember', '--for', 'P1', '--kind', 'project', '--topic', 'lanes', 'Each workspace is a lane of its own.').out, /only the memory-maker writes the memory; propose the change instead: callboard advisor propose/);
@@ -264,7 +291,7 @@ test("turning the advisor off, or a workspace that cannot run one, skips the bri
   assert.match(e.cb('advisor', 'status', '--workspace', 'beta'), /Advisor for workspace beta: codex-advisor on codex, up to 3 sessions at once, 2 kept on standby\n  cannot start: workspace beta has no codex profile binding/);
 });
 
-test('a convergence with a PR open is briefed too, without holding the push; the journal close Callboard checks itself is pushed with no review and no briefing', async (t) => {
+test('one briefing for a PR: a convergence after the approval is pushed with none, and so is the journal close Callboard checks itself; the developer can ask for one', async (t) => {
   const e = setup(t);
   const gh = fakeGh(e);
   const prof = profiles(e);
@@ -303,18 +330,19 @@ test('a convergence with a PR open is briefed too, without holding the push; the
   const pushed = () => rows<{ commit_sha: string }>(e, "SELECT commit_sha FROM publishes WHERE step = 'push' AND status = 'done' ORDER BY id").map((r) => r.commit_sha);
   const head = () => e.git('rev-parse', 'feat/demo');
   const journalOnly = (c: string) => e.git('diff-tree', '--no-commit-id', '--name-only', '-r', c) === entry;
-  await e.tickUntil('the fix and the journal close made, the head pushed, and the fix briefed', () => e.git('rev-list', '--count', 'main..feat/demo') === '3'
-    && pushed().at(-1) === head() && all().at(-1)?.commit_sha === e.git('rev-parse', 'feat/demo~1') && all().at(-1)?.status === 'written');
+  await e.tickUntil('the fix and the journal close made, and the head pushed', () => e.git('rev-list', '--count', 'main..feat/demo') === '3'
+    && pushed().at(-1) === head() && all()[0]?.status === 'written');
   for (let i = 0; i < 2; i++) e.cb('tick');
   assert.ok(gh.calls().some((c) => c.startsWith('pr create')), 'Callboard opened the PR');
-  const bs = all();
-  // Every convergence is briefed, the change made after the PR opened too, and none held a push. The journal's close
-  // keeps the convergence before it, so it has no briefing of its own.
-  assert.deepEqual(bs.map((b) => b.status), bs.map(() => 'written'));
-  for (const c of pushed()) assert.equal(bs.some((b) => b.commit_sha === c), c !== head(), `pushed ${c.slice(0, 10)}`);
+  // The first convergence is briefed. The fix that converged after the approval is pushed with no briefing, and so is the journal's
+  // close, which keeps the convergence before it and has no round.
+  assert.deepEqual(all().map((b) => [b.round, b.status, b.commit_sha]), [[1, 'written', first]]);
+  assert.equal(pushed().length, 3);
   assert.ok(journalOnly(head()), 'the head is the close');
   assert.equal(rows(e, "SELECT 1 FROM rounds WHERE task_id = ? AND verdict = 'converged'", task).length, 2, 'the close has no round');
-  assert.ok(bs.some((b) => b.commit_sha === e.git('rev-parse', 'feat/demo~1')), 'the change before it, made after the PR opened, is briefed');
-  assert.equal(advisorLaunches(e).length, bs.length, 'a fresh session for each briefing');
-  assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 Task of demo, round ${bs.at(-1)!.round} `));
+  // Asked for, the change made after the PR opened is briefed, in a fresh session.
+  e.cb('briefing', 'ask', task);
+  await e.tickUntil('the briefing asked for', () => all().length === 2 && all()[1]!.status === 'written');
+  assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 Task of demo, round ${all()[1]!.round} `));
+  assert.equal(advisorLaunches(e).length, 2);
 });

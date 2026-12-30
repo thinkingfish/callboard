@@ -244,9 +244,9 @@ function namedFlags(flags: string[], allowed: string[], usage: string): { name: 
 const ACTIONS: Record<string, (a: string[]) => Planned> = {
   answer: (a) => {
     const n = qid(a[0]);
-    // The answer dialog's form: --approve, --ready or --draft, --comment=<text>, --body=<the edited body>.
+    // The answer dialog's form: --approve, --ready or --draft, --briefing=B<n>, --comment=<text>, --body=<the edited body>.
     // The body reaches callboard answer on stdin, so its size never meets a limit on arguments.
-    if (a.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft)(=|$)/.test(x))) {
+    if (a.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft|briefing)(=|$)/.test(x))) {
       const argv = ['answer', `Q${n}`];
       let input: string | undefined;
       for (const x of a.slice(1)) {
@@ -255,11 +255,13 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
         else if (x === '--anyway') argv.push('--anyway');
         // What the approval does with the PR: marks it ready, or keeps it a draft.
         else if (x === '--ready' || x === '--draft') argv.push(x);
+        // The briefing the form showed when they approved, which goes on the PR with it.
+        else if (/^--briefing=B\d+$/.test(x)) argv.push(x);
         else if (x.startsWith('--comment=')) argv.push(`--comment=${x.slice('--comment='.length)}`);
         else if (x.startsWith('--body=') && input === undefined) {
           input = x.slice('--body='.length);
           argv.push('--body', '-');
-        } else throw new HttpError(400, `answer takes --approve, --anyway, --ready, --draft, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
+        } else throw new HttpError(400, `answer takes --approve, --anyway, --ready, --draft, --briefing=B<n>, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
       }
       return { argv, target: { kind: 'question', id: n }, input };
     }
@@ -504,13 +506,14 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     if (!question) throw new HttpError(400, 'write your question for the advisor');
     return { argv: ['advisor', 'consult', ref, '--file', '-'], target: itemTarget(ref), input: question };
   },
-  // Opening the briefing pane counts a read of the briefing it shows, as briefing show does.
+  // Opening the briefing counts a read of what it shows, as briefing show does: the briefing B<n>, and the findings K<n> of the advisor's look at the PR's text.
+  // Asking for one, and calling one off, run the same commands as the terminal's.
   briefing: (a) => {
-    const [sub, task, which] = a;
-    if (sub !== 'read' || !task || !ID.test(task) || a.length > 3 || (which !== undefined && !/^B\d+$/.test(which))) {
-      throw new HttpError(400, 'usage: briefing read <task> [B<n>]');
+    const [sub, task, ...which] = a;
+    if (!task || !ID.test(task) || !(sub === 'read' ? /^(B\d+)?( ?K\d+)?$/.test(which.join(' ')) : (sub === 'ask' || sub === 'skip') && !which.length)) {
+      throw new HttpError(400, 'usage: briefing read <task> [B<n>] [K<n>], briefing ask <task>, or briefing skip <task>');
     }
-    return { argv: ['briefing', 'read', task, ...(which ? [which] : [])], target: { kind: 'task', id: task } };
+    return { argv: ['briefing', sub!, task, ...which], target: { kind: 'task', id: task } };
   },
   // The digest dialog: opening it is your read; Record gives your docs answers in one step; :digest skip leaves it unread.
   digest: (a) => {

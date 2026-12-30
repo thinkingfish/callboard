@@ -1,6 +1,5 @@
-// What a briefing's opening (its TL;DR, or a docs task's Summary) may hold:
-// how many sentences and words it has, and the marks of evidence or layout
-// that belong in the sections below it. Pure: no I/O.
+// How many sentences and words a text has: a PR text's TL;DR, and a
+// briefing. Pure: no I/O.
 
 /** Words that end in a period and end no sentence, whatever follows. */
 const ABBREVIATIONS = new Set(['eg', 'ie', 'vs', 'cf', 'mr', 'mrs', 'ms', 'dr', 'prof', 'approx', 'fig']);
@@ -55,40 +54,4 @@ const hasWord = (s: string) => /[\p{L}\p{N}]/u.test(s);
 /** How many words a text has, those in code spans included; a dash between words parts them. */
 export function words(text: string): number {
   return text.split(/[\s—–]+/).filter(hasWord).length;
-}
-
-/** The first source label ([checked], [author: ...]), in or out of a code span, or null. */
-export function sourceLabel(text: string): string | null {
-  return /\[(?:checked|author|reviewer|unverified)\b[^\]]*\]/i.exec(text)?.[0] ?? null;
-}
-
-/** Whether a line of the text is a list item. */
-export function hasList(text: string): boolean {
-  return /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\S/m.test(text);
-}
-
-/** A name with an extension, and the line a path may point at: a.ts, a.ts:12, check.yml#L12. */
-const FILE = String.raw`[\w-]\.[a-z]\w{0,4}`;
-const LINE = String.raw`(?::\d|#L\d)`;
-const PLACES = [
-  // A directory and an extension (src/a.ts), with or without a line; a file name with a line.
-  new RegExp(`/[^/]*${FILE}(?:${LINE}.*)?$`, 'i'),
-  new RegExp(`${FILE}${LINE}`, 'i'),
-  // A line, on a name with no extension: bin/callboard#L12, Makefile#L12, bin/callboard:12.
-  /[\w-]#L\d/i,
-  /\/[a-z_][\w.-]*:\d/i,
-  // What is a path with no extension too: from ./, ../, or ~/, through a dot directory (.github/), or absolute (/usr/bin).
-  /^(?:~|\.\.?)\/\w/,
-  /(?:^|\/)\.[a-z][\w-]*\//i,
-  /^\/[\w.-]+\/\w/,
-];
-
-/**
- * The first file path, or file name with a line, or null. A URL is neither.
- * Two words with a slash and no extension (bin/callboard) read like and/or
- * or client/server, so they pass, as does a bare file name (AGENTS.md).
- */
-export function filePlace(text: string): string | null {
-  return text.split(/[\s`"'“”()[\]]+/).map((w) => w.replace(/[.,;:!?*_]+$/, ''))
-    .find((w) => !w.includes('://') && PLACES.some((p) => p.test(w))) ?? null;
 }

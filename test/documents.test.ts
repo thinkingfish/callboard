@@ -11,7 +11,7 @@ import { basicInitiative, fakeGh, rows, setup, type Env } from './helpers.ts';
 import { approvedBefore, approves, closesWithNoPr, diffSummary, docAnswer, lineDiff } from '../src/core/document.ts';
 import { answerPrompt, briefing } from '../src/core/prompts.ts';
 
-const BODY = '## Summary\n\nAdds the answer dialog.\n\n## Testing\n\nnpm run check\n';
+const BODY = '## TL;DR\n\nAdds the answer dialog.\n\n## Testing\n\nnpm run check\n';
 
 interface Doc { question_id: number; version: number; by: string; source: string | null; path: string; text: string }
 const docs = (e: Env, qid: number) => rows<Doc>(e, 'SELECT question_id, version, by, source, path, text FROM documents WHERE question_id = ? ORDER BY version', qid);

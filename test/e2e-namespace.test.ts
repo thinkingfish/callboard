@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { bwrapStatus } from '../src/lanes.ts';
+import { LOOK_CLEAN, briefSteps } from './briefing-fixtures.ts';
 import { advance, agentDid, AUTHOR_STD, cbAsync, fakeGh, MEMORY_MAKER, openGate, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
@@ -305,14 +306,13 @@ test('the exchange runs to convergence with both sessions in the customer lane, 
 
 test('the advisor briefs from inside the workspace\'s lane: its session runs in bwrap, drafts in its case, and its signals come through the lane\'s spool', { skip: noBwrap }, async (t) => {
   const { e, custProfile } = twoWorkspaces(t);
-  const sections = ['TL;DR', 'Why it exists', 'The key insight', 'If you run operations', 'Action Items', 'Addendum: validation (optional)'];
   writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([{ match: 'You are the advisor', do: [
-    // A test run that writes in the checkout, as the guardrails allow: the lane binds it read-write.
+    // An experiment that writes in the checkout, as the guardrails allow: the lane binds it read-write.
     { write: { file: 'advisor-build.out', text: 'built in the lane' } },
-    { write: { file: '{draft}', text: sections.map((h) => `## ${h}\nFrom the lane.`).join('\n') } },
-    { write: { file: '{for-docs}', text: ['# Explain lanes', '## The key insight', 'From the lane.', '## The behavior, as users and agents see it', 'From the lane.',
-      '## Concepts the docs do not explain', 'None.', '## Readers', 'Operators.'].join('\n') } },
-    { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--docs', '{for-docs}'] },
+    ...briefSteps({
+      text: '## The bigger picture\nFrom the lane.',
+      docs: ['# Explain lanes', '## The key insight', 'From the lane.', '## The behavior, as users and agents see it', 'From the lane.', '## Concepts the docs do not explain', 'None.', '## Readers', 'Operators.'].join('\n'),
+    }),
     { cb: ['advisor', 'propose', '--task', '{task}', '--kind', 'asks', '--topic', 'lanes', '--because', 'the briefing on {task}', 'Briefed from a lane.'] },
   ] }]));
   writeFileSync(join(custProfile, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
@@ -339,7 +339,7 @@ test('the advisor briefs from inside the workspace\'s lane: its session runs in 
   assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'launch-requested' AND participant_id = 'advisor-customer.advisor'")[0]!.detail,
     /advisor fake under .* in workspace customer's lane/);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
-  assert.match(e.cb('briefing', 'show', 'custwork.1'), /## Why it exists\nFrom the lane\./);
+  assert.match(e.cb('briefing', 'show', 'custwork.1'), /## The bigger picture\nFrom the lane\./);
   const [b] = rows<{ checkout: string }>(e, "SELECT checkout FROM briefings WHERE task_id = 'custwork.1'");
   assert.equal(readFileSync(join(b!.checkout, 'advisor-build.out'), 'utf8'), 'built in the lane');
   // With advisor.standby 1, the lane keeps none: a standby session's lane, fixed at its start, would not hold the next task's checkout.
@@ -350,13 +350,11 @@ test('the advisor briefs from inside the workspace\'s lane: its session runs in 
 
 test('a laned advisor checks an edited PR body it reads from the file Callboard writes it, since advisor item is refused in the lane', { skip: noBwrap }, async (t) => {
   const { e, custProfile, custRepo } = twoWorkspaces(t);
-  const sections = ['TL;DR', 'Why it exists', 'The key insight', 'If you run operations', 'Action Items', 'Addendum: validation (optional)'];
   writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([
-    { match: 'You are the advisor', do: [
-      { write: { file: '{draft}', text: sections.map((h) => `## ${h}\nFrom the lane.`).join('\n') } },
-      { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
-    ] },
-    { match: '\\(check K1\\)', do: [
+    { match: 'You are the advisor', do: briefSteps({ text: '## Where I disagree\nFrom the lane.' }) },
+    // The look at the author's text comes first; it finds nothing.
+    LOOK_CLEAN,
+    { match: '\\(check K2\\)', do: [
       { write: { file: '{findings-file}', text: '- [overstated] What I read: {item-words}' } },
       { cb: ['advisor', 'checked', '{check}', '--file', '{findings-file}'] },
     ] },
@@ -365,26 +363,26 @@ test('a laned advisor checks an edited PR body it reads from the file Callboard 
   mkdirSync(bodies, { recursive: true });
   writeFileSync(join(custProfile, 'author.script.json'), JSON.stringify([
     ...AUTHOR_STD,
-    { match: 'draft the PR body', do: [{ askDoc: { file: join(bodies, 'feat-cust.md'), text: '## Summary\n\nThe author drafted this.\n', question: 'Approve the PR body?' } }] },
+    { match: 'draft the PR body', do: [{ askDoc: { file: join(bodies, 'feat-cust.md'), text: '## TL;DR\n\nThe author drafted this.\n', question: 'Approve the PR body?' } }] },
   ]));
   e.cb('pref', 'set', '--workspace', 'customer', 'advisor.harness', 'fake');
   e.cb('plan', 'custwork.1', '--template', 'fakepair');
   e.cb('delivery', 'on', 'custwork');
   e.cb('start', 'custwork.1');
-  await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body'").length > 0);
+  await e.tickUntil("the advisor's look at the author's text", () => rows(e, "SELECT 1 FROM advisor_checks WHERE id = 1 AND purpose = 'look' AND status = 'clean'").length > 0);
 
   const mine = join(e.dir, 'mine.md');
-  writeFileSync(mine, '## Summary\n\nThe developer says it is fully tested.\n');
-  assert.match(e.cb('answer', 'Q1', '--approve', '--body', mine), /\(K1\)/);
-  await e.tickUntil('the findings', () => rows(e, "SELECT 1 FROM advisor_checks WHERE id = 1 AND status = 'findings'").length > 0);
+  writeFileSync(mine, '## TL;DR\n\nThe developer says it is fully tested.\n');
+  assert.match(e.cb('answer', 'Q1', '--approve', '--body', mine, '--briefing', 'B1'), /\(K2\)/);
+  await e.tickUntil('the findings', () => rows(e, "SELECT 1 FROM advisor_checks WHERE id = 2 AND status = 'findings'").length > 0);
   // The prompt names the file, not the read command the lane refuses; the advisor read the edited body and the author's draft from it.
-  const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'advisor-check'");
+  const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'advisor-check' AND trigger_key = 'check:K2'");
   assert.doesNotMatch(h!.prompt, /callboard advisor item/);
-  assert.match(h!.prompt, /\/item-K1\.md, which Callboard wrote for you/);
-  const [k] = rows<{ findings: string }>(e, 'SELECT findings FROM advisor_checks WHERE id = 1');
+  assert.match(h!.prompt, /\/item-K2\.md, which Callboard wrote for you/);
+  const [k] = rows<{ findings: string }>(e, 'SELECT findings FROM advisor_checks WHERE id = 2');
   assert.match(k!.findings, /^- \[overstated\] What I read: .*The developer says it is fully tested\..*The author drafted this\./);
-  // The file carries the Action Items of the briefing the approval showed, as advisor item would.
-  assert.match(k!.findings, /The author drafted this\..*The briefing's Action Items \(B1\), as the developer saw it when they approved: From the lane\./);
+  // The file carries the briefing the approval named, as advisor item would.
+  assert.match(k!.findings, /The author drafted this\..*The briefing B1, as the developer saw it when they approved: ## Where I disagree From the lane\./);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
 });
 

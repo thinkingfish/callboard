@@ -7,11 +7,12 @@ import { join, resolve } from 'node:path';
 import { inside } from './paths.ts';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
+import { copiesPass } from './copies.ts';
 import { readSpool, removeSpool } from './spool.ts';
 import { laneDirName } from './core/lanes.ts';
 import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow, type QuestionRow, type PrRow,
-  all, one, q, run, submissionRefs,
+  all, one, q, run, submissionRefs, withVerdicts,
 } from './store.ts';
 import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
 import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, settleCarries, signatureProblem, tipOf, type Assigned, type Convergence, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
@@ -22,7 +23,9 @@ import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmSta
 import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
-import { startWaiting } from './launch.ts';
+import { fetchBase, startWaiting } from './launch.ts';
+import { baseTip, commitAt, tryMerge } from './conflicts.ts';
+import type { Clash } from './core/conflicts.ts';
 import { recordPass, recordTmux, releaseScratch, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
 import { askAsDelegate } from './standing.ts';
@@ -34,7 +37,7 @@ import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObser
 import { docsReturnText } from './core/docs.ts';
 import { baseRefFor, blocks, checkCommit, forkPoint, githubSlug, hitsOf } from './privacy.ts';
 import { placesOf, redact } from './core/privacy.ts';
-import { dropOthersDrafts, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
+import { dropOthersDrafts, linearHistory, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
@@ -50,6 +53,7 @@ import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
 import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
 import { ciHold, ciPassFor, failedChecks, noteCiTasks } from './cigate.ts';
+import { watchRuns } from './cirun.ts';
 import { collectUsage } from './agents.ts';
 import { sessionLogsStep } from './sessionlogs.ts';
 import { trackBackground } from './background.ts';
@@ -60,7 +64,7 @@ import { conflictWith, originOf, recordRejection, SignalRefused, workspaceOfTask
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
-  ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
+  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
 
 export interface Ctx {
@@ -110,6 +114,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
       else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
       else if (kind === 'briefing') ingestBriefing(c, data);
+      else if (kind === 'briefing-docs') ingestBriefingDocs(c, data);
       else if (kind === 'advisor-memory') ingestMemory(c, data, name);
       else if (kind === 'advisor-propose') ingestPropose(c, data, name);
       else if (kind === 'advisor-decline') ingestDecline(c, data, name);
@@ -1549,11 +1554,7 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
     return { rounds: [], prediction, bridge: 0, parts, submissions: [], solo, cap: null, converged: null };
   }
   const bridge = bridgeVersion(task.repo);
-  const rounds = bridge > 0 ? readThread(task.repo, task.branch) : [];
-  for (const o of all<{ n: number; verdict: string }>(c.db, 'SELECT n, verdict FROM verdict_overrides WHERE task_id = ?', task.id)) {
-    const r = rounds.find((x) => x.n === o.n);
-    if (r && r.verdict === null && r.role === 'reviewer') r.verdict = o.verdict as 'converged' | 'findings';
-  }
+  const rounds = bridge > 0 ? withVerdicts(c.db, task.id, readThread(task.repo, task.branch)) : [];
   const submitted = submissionRefs(c.db, task.id);
   const seen = new Map(all<{ n: number; seen_at: string }>(c.db, 'SELECT n, seen_at FROM rounds WHERE task_id = ?', task.id).map((r) => [r.n, r.seen_at]));
   // An implementation the reviewer had not been told of when it converged on the plan counts as submitted after that round.
@@ -1617,11 +1618,54 @@ export function describePrediction(p: Prediction): string {
   return `nobody, waiting on Yao (${p.why}): ${p.reason}`;
 }
 
-function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, id: number, rounds: Round[]): string {
+/** The base a task's branch merges into: its open PR's as polled, which a retarget may have moved off the task's; else the task's. */
+const mergeBase = (task: TaskRow, pr: PrRow | undefined): string => (pr && pr.state !== 'CLOSED' && pr.base_ref) || task.base;
+
+/**
+ * How a task's branch conflicts with its base, as last fetched; null when it
+ * does not, or git cannot tell. The branch's tip is read, not the commit
+ * reviewed: the author may have merged the base in since. readLinear asks
+ * GitHub for the base's rules, unless the poll that saw the conflict did;
+ * without it they are left unread.
+ */
+function clashOf(c: Ctx, task: TaskRow, commit: string, readLinear = false): Clash | null {
+  const pr = q.pr(c.db, task.id);
+  if (pr?.state === 'MERGED') return null;
+  const base = mergeBase(task, pr);
+  const tip = baseTip(task.repo, base);
+  if (!tip) return null;
+  const m = tryMerge(task.repo, commitAt(task.repo, `refs/heads/${task.branch}`) ?? commit, tip.commit);
+  if (m.kind !== 'conflict') return null;
+  const slug = pr?.repo ?? githubSlug(remoteOf(task.repo));
+  const linear = pr?.mergeable === 'CONFLICTING' ? pr.linear_history : !readLinear ? undefined : slug ? linearHistory(slug, base) : null;
+  return { base, from: tip.name, files: m.files, linear };
+}
+
+/**
+ * Runs read once the base is fetched, for a prompt that names the files that
+ * conflict with it. A fetch that fails leaves the base as last fetched. While
+ * origin has not answered, this throws GithubPending, and a later pass asks
+ * again: the prompt waits for it at most READ_LIMIT_MS.
+ */
+function onFreshBase<T>(task: TaskRow, base: string, key: string, read: () => T): T {
+  return githubStep(`conflict:${task.id}:${key}`, { what: `fetching ${base} for ${task.id}`, task: task.id }, () => {
+    fetchBase(task.repo, base);
+    return read();
+  });
+}
+
+/** How the branch conflicts with its base, fetched, and what the base's rules ask, for a findings prompt; undefined for any other turn. */
+function freshClash(c: Ctx, task: TaskRow, p: Turn): Clash | null | undefined {
+  if (p.kind !== 'findings') return undefined;
+  return onFreshBase(task, mergeBase(task, q.pr(c.db, task.id)), p.trigger!, () => clashOf(c, task, p.round!.commit, true));
+}
+
+/** clash: how the branch conflicts with its base, for findings; left out, it is read with what was last fetched. */
+function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, id: number, rounds: Round[], clash?: Clash | null): string {
   const t = taskCtx(c.db, task);
   const pc = partCtx(target);
   if (p.kind === 'findings') {
-    return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
+    return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent, clash: clash === undefined ? clashOf(c, task, p.round!.commit) : clash });
   }
   if (p.kind === 'implement') {
     return P.implementPrompt(t, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
@@ -1726,19 +1770,22 @@ function handoffCommit(p: Turn): string | null {
 }
 
 /** Makes a turn's handoff that was never sent anew, as of the rounds there are: what it asks, and the round after which an answer counts. */
-function remake(c: Ctx, task: TaskRow, p: Turn, h: HandoffRow, rounds: Round[]): void {
+function remake(c: Ctx, task: TaskRow, p: Turn, h: HandoffRow, rounds: Round[], clash?: Clash | null): void {
   run(c.db, 'UPDATE handoffs SET kind = ?, round = ?, base_round = ?, round_hash = ?, commit_sha = ?, prompt = ? WHERE id = ?',
-    p.kind!, p.round?.n ?? null, lastRoundNumber(rounds), p.round?.hash ?? null, handoffCommit(p), composePrompt(c, task, p, q.participant(c.db, h.to_participant)!, h.id, rounds), h.id);
+    p.kind!, p.round?.n ?? null, lastRoundNumber(rounds), p.round?.hash ?? null, handoffCommit(p), composePrompt(c, task, p, q.participant(c.db, h.to_participant)!, h.id, rounds, clash), h.id);
 }
 
+/** Makes the turn's handoff. Findings wait for the base to be fetched, since their prompt names what conflicts with it: until then this throws GithubPending. */
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
   if (!isTurn(p)) return;
   if (!p.trigger || !p.target) return;
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
+  // Before any row is written: a fetch that is not answered yet leaves nothing half made.
+  const clash = !existing || superseded(existing) ? freshClash(c, task, p) : undefined;
   if (existing) {
     if (superseded(existing)) {
       // Rounds may have been signed since it was queued: a verdict the developer gave later, on the plan's round.
-      remake(c, task, p, existing, rounds);
+      remake(c, task, p, existing, rounds, clash);
       const made = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE id = ?', existing.id)!;
       revive(c, task, existing, p.kind === 'first-review' && !p.submission ? NEEDS_SUBMISSION : null, made.commit_sha, made.prompt);
       return;
@@ -1778,7 +1825,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)`,
       task.id, p.trigger!, p.kind!, target.id, task.branch, p.round?.n ?? null, lastRoundNumber(rounds),
       handoffCommit(p), p.round?.hash ?? null, hold, now());
-    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds), r.lastId);
+    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds, clash), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${p.kind} to ${target.agent_name} (${p.trigger})`, { task: task.id, participant: target.id });
   });
 }
@@ -1917,8 +1964,6 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   // A draft whose text the developer has not approved: its body is still to be asked for, and what follows an approval waits.
   const placeholder = !!pr && unapproved(c.db, pr);
   if (pr) {
-    // Every convergence is briefed; with a PR open, Callboard's push, which the developer already approved, does not wait for it.
-    if (fresh && !placeholder) briefingGate(c, task, round);
     // The journal entry is closed once the PR is open with its approved text, so that its close names the PR and merges with the change.
     const journal = fresh && !placeholder ? journalState(task.repo, task.base, commit, pr.number) : null;
     if (journal?.kind === 'open') {
@@ -1934,32 +1979,42 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
       }
       if (pr.mergeable === 'CONFLICTING') {
         // The PR's base as polled: it may have been retargeted from the task's. A retarget is told again, at the same head.
-        const base = pr.base_ref ?? task.base;
+        const base = mergeBase(task, pr);
         const k = `rebase:${pr.head_oid}${base === task.base ? '' : `:${base}`}`;
         current.add(k);
+        // Which files: read once, for the prompt that is made now. None when git finds no conflict or cannot tell, since GitHub says there is one.
+        const told = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, k);
+        const files = told && !superseded(told) ? [] : onFreshBase(task, base, k, () => {
+          const tip = baseTip(task.repo, base);
+          // The prompt names origin's branch: a local one, where origin's was never fetched, may differ.
+          const m = tip && tip.name !== base ? tryMerge(task.repo, pr.head_oid!, tip.commit) : null;
+          return m?.kind === 'conflict' ? m.files : [];
+        });
         // Kind rebase, as before merging the base in became the fix: the key and the kind stay, so a conflict already told is not told again.
-        createFollowUp(c, task, ctx, k, 'rebase', author, n, pr.head_oid, (t, id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history, base }));
+        createFollowUp(c, task, ctx, k, 'rebase', author, n, pr.head_oid, (t, id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history, base, files }));
       }
     }
     if (!placeholder || pr.state === 'MERGED') return current;
   }
   if (!fresh) return current;
-  // Nothing beyond the base: no PR body, one decision instead (close with no PR, or send it back); the briefing is still offered.
+  // Nothing beyond the base: no PR body, one decision instead (close with no PR, or send it back), with a briefing beside it.
   if (!hasCommits(task.repo, task.base, commit)) {
-    briefingGate(c, task, round);
+    briefingDue(c, task, round);
     if (!pr) raiseNoPr(c, task, author, round, commit);
     return current;
   }
   // Where CI runs the full check, the briefing and the body wait for its pass; attention's [ci] item says when that wait needs the developer.
   if (ciHold(c.db, task, p)?.beforeBody) return current;
-  // A body the developer approved (Callboard opens the PR), or one before them or waiting to be: nothing to draft.
-  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND (status IN ('open', 'waiting') OR approved_doc IS NOT NULL)", task.id)) return current;
+  // A body the developer approved: Callboard opens the PR, nothing is left to draft, and no briefing starts by itself.
+  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", task.id)) return current;
+  // The advisor reads the change while the author writes; neither waits for the other.
+  briefingDue(c, task, round);
+  // A body before the developer, or waiting to be: nothing to draft.
+  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting')", task.id)) return current;
   const journal = journalState(task.repo, task.base, commit);
-  // The developer is briefed before the body is drafted: the prompt waits for the advisor, and says when it could not brief.
-  const briefing = briefingGate(c, task, round);
-  if (briefing === 'wait') return current;
+  const reading = briefingOf(c.db, task.id, round.n);
   createFollowUp(c, task, ctx, key, 'pr-body', author, n, commit, (t, id) => P.convergedPrompt(t, {
-    ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), briefing,
+    ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), advisor: !!reading && ['queued', 'briefing'].includes(reading.status),
     pr: pr && { number: pr.number, url: pr.url, ready: pr.draft === 0 }, drafting: !pr && mayDraft(c.db, task, round.n),
     notes: !!t.docs?.textOnly && !p.carried.length && readNotes(round.body).length > 0,
   }));
@@ -2280,7 +2335,7 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
     sendMessageHandoffs(c, task);
     return;
   }
-  ensureHandoff(c, task, snap.prediction, snap.rounds);
+  whenAnswered(() => ensureHandoff(c, task, snap.prediction, snap.rounds));
   // Null while GitHub has not answered: the follow-ups made before stay as they are.
   let followUps: Set<string> | null = null;
   whenAnswered(() => {
@@ -2341,6 +2396,8 @@ function pass(ctx: Ctx): void {
     settlePosts(c);
     dropOthersDrafts(c);
     watchPrs(c);
+    // After the polls, which say whether a request is still about the PR as it is.
+    watchRuns(c);
   } catch (e) {
     logEvent(c.db, 'error', `pull requests: ${(e as Error).message}`);
     c.out(`error watching pull requests: ${(e as Error).message}`);
@@ -2379,13 +2436,13 @@ function pass(ctx: Ctx): void {
   // merges once it may. Memory: a launch that waits starts once memory is available; a laned
   // session's scratch goes once it has ended; the sweep lists what Callboard
   // does not track; usage reads what sessions appended
-  // to their transcripts, for the agents view; session logs deletes, once a
+  // to their transcripts, for the agents view; copies keeps the stripped sources lanes see up to date and removes old ones; session logs deletes, once a
   // day, the logs of sessions whose task closed sessions.keep-days ago,
   // each read to its end first; background work reads the CPU
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
   // Those marked tmux start, end, or judge sessions, so they wait for a tmux that answers.
-  for (const [what, needs, step] of [['answered closes', 'tmux', () => closeAnswered(c)], ['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['usage', '', () => collectUsage(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
+  for (const [what, needs, step] of [['answered closes', 'tmux', () => closeAnswered(c)], ['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['copies', '', () => copiesPass(nowMs())], ['usage', '', () => collectUsage(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
     progress(`doing its housekeeping (${what})`);
     try {
       if (needs) withTmux(step);
@@ -2402,13 +2459,17 @@ function pass(ctx: Ctx): void {
 
 export { signatureProblem };
 
-/** The prompt Callboard would send for the task's current turn, for callboard relay show. */
-export function wouldSend(c: Ctx, task: TaskRow): { to: ParticipantRow; text: string; trigger: string } | null {
+/**
+ * The prompt Callboard would send for the task's current turn. fresh: for
+ * callboard relay show, which gives it to the developer to paste: read as a
+ * delivery reads it, with the base fetched and waited for.
+ */
+export function wouldSend(c: Ctx, task: TaskRow, o: { fresh?: boolean } = {}): { to: ParticipantRow; text: string; trigger: string } | null {
   const snap = taskSnapshot(c, task);
   const p = snap.prediction;
   if (!isTurn(p) || !p.trigger || !p.target) return null;
   const to = q.participant(c.db, p.target.participantId)!;
-  const prompt = composePrompt(c, task, p, to, 0, snap.rounds).replace(P.handoffNonce(0), '[callboard shadow relay]');
+  const prompt = composePrompt(c, task, p, to, 0, snap.rounds, o.fresh ? freshClash(c, task, p) : undefined).replace(P.handoffNonce(0), '[callboard shadow relay]');
   const text = handoffText({ prompt, prefs: prefsDue(c.db, task, to) });
   return { to, text, trigger: p.trigger };
 }

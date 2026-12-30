@@ -24,7 +24,7 @@ import { briefingFile } from './paths.ts';
 import { isScratchPath } from './lanes.ts';
 import { branchHasCommits } from './followup.ts';
 import { releaseCommand } from './delegate.ts';
-import { ADVISOR_LIFECYCLE, briefingsOnClose } from './advisor.ts';
+import { ADVISOR_LIFECYCLE, adviceToCome, briefingsOnClose } from './advisor.ts';
 import { WRITER_LIFECYCLE } from './writer.ts';
 import { parkState, parkTimeout } from './park.ts';
 import { type LeftRunning, leftRunning, stopLeftRunning, stoppedText } from './background.ts';
@@ -192,6 +192,9 @@ export function mergedCloseWaits(c: Ctx, task: TaskRow): CloseWait[] | { off: st
   }
   if (parkState(task)?.kind === 'parking') waits.push({ what: 'its park, which is collecting the sessions\' notes', command: null });
   // Without waiting for a screen to settle: attention and every pass read this. closeTask settles each session before it types /exit.
+  // What the advisor is about to say of the change goes with its session: a few minutes for it, and no longer.
+  const coming = adviceToCome(c.db, task.id);
+  if (coming) waits.push({ what: coming, command: `callboard briefing skip ${task.id}` });
   for (const { l, why } of notReadyToExit(c, task, { settle: false, automatic: true })) waits.push({ what: `${l.p.id} (${l.p.agent_name}) to be ready for /exit: ${why}`, command: null });
   return waits;
 }

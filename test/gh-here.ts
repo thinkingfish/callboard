@@ -39,8 +39,8 @@ function plain(env: NodeJS.ProcessEnv): boolean {
 export function answerHere(c: Command, env: NodeJS.ProcessEnv): Answer | null {
   if (c.file === 'gh') return answerGh(c.args, env);
   if (c.file === 'git') return git(c, env);
-  if (c.file !== process.execPath || c.args[0] !== GHWRITE) return null;
-  return guardedWrite(c.args[1]!, (file, args) => {
+  if (c.file !== process.execPath || c.args.at(-2) !== GHWRITE) return null;
+  return guardedWrite(c.args.at(-1)!, (file, args) => {
     const r = file === 'gh' ? answerGh(args, env) : git({ ...c, file, args }, env);
     return { ok: r.status === 0, out: r.out, err: r.err };
   });

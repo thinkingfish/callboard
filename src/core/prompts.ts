@@ -1,8 +1,9 @@
 // Exact text Callboard sends. Every handoff prompt starts with a nonce so the
 // harness's own records can prove whether it arrived.
+import { type Clash, conflictLines } from './conflicts.ts';
 import { draftsAtConvergence, pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx, roleName } from './docs.ts';
-import { briefingLines, type BriefingNote } from './advisor.ts';
+import { PR_TEXT_RULE } from './prtext.ts';
 import { CI_RUNS_IT, ciQuickCommand, describeRun, needSentence, type CheckStanding, type NeedView } from './check.ts';
 import { scheduledSection, type ScheduledCtx } from './schedule.ts';
 
@@ -529,16 +530,25 @@ export function catchUpPrompt(
 export function findingsPrompt(
   t: TaskCtx,
   p: PartCtx,
-  a: { id: number; round: number; commit: string; reviewer: string },
+  /** clash: the branch conflicts with its base, which the author settles in the revision that answers the findings. */
+  a: { id: number; round: number; commit: string; reviewer: string; clash?: Clash | null },
 ): string {
+  const c = a.clash;
+  // Where the base's history is linear, the rebase waits for the convergence: it needs a submission that names the old head.
+  const steps = [
+    `Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n`,
+    `Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.${t.docs?.textOnly ? ' A note is yours to take or leave: say in one line which you took.' : ''}\n`,
+    ...(c && !c.linear ? [`${c.linear === undefined ? `If the repository keeps ${c.base}'s history linear, which Callboard has not checked, leave ${c.base} for a rebase after the review converges. Otherwise, in` : 'In'} the same revision, merge ${c.base} in: ${c.from === c.base ? '' : 'git fetch origin, then '}git merge ${c.from}, and resolve the conflicts in that one merge commit. Do not rebase: the reviewer compares with the commit they reviewed. Point the reviewer at the resolution in your round: git show --remerge-diff <the merge commit>\n`] : []),
+    `Commit your fixes, ${authorCheckStep(t)}, then sign one round:\n` +
+      `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round}${bridgeBase(t)} -F <file>\n`,
+  ];
   return (
     `${handoffNonce(a.id)}\n` +
     `${a.reviewer} signed review round ${a.round} on ${t.branch} (commit ${a.commit}) with verdict findings.\n` +
+    (c ? `${c.base} has moved since this branch left it, and the two now conflict. ${conflictLines(c.from, c.files)}` : '') +
+    (c?.linear ? `Do not merge ${c.base} in or rebase in this revision: the repository keeps ${c.base}'s history linear (${c.linear}). Callboard asks for the rebase once the review converges and the PR is open.\n` : '') +
     `\nSteps:\n` +
-    `1. Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
-    `2. Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.${t.docs?.textOnly ? ' A note is yours to take or leave: say in one line which you took.' : ''}\n` +
-    `3. Commit your fixes, ${authorCheckStep(t)}, then sign one round:\n` +
-    `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round}${bridgeBase(t)} -F <file>\n` +
+    steps.map((s, i) => `${i + 1}. ${s}`).join('') +
     `Signing the round returns the work to the same reviewer.\n` +
     SIGNALS(t)
   );
@@ -759,8 +769,8 @@ export interface ConvergedArgs {
   bodyFile?: string;
   /** pr-body: the converged docs round has notes that give exact text, which the author may take with no review. */
   notes?: boolean;
-  /** pr-body: what became of the advisor's briefing; left out when the advisor had no part. */
-  briefing?: BriefingNote;
+  /** pr-body: the developer's advisor reads the change while the author writes, and may ask it something. */
+  advisor?: boolean;
 }
 
 const PRIVATE_CHECK = (t: TaskCtx, file?: string) => `callboard private-check --task ${t.taskId}${file ? ` --file ${file}` : ''}`;
@@ -834,12 +844,12 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
     : ` No PR is open yet${why}.`;
   return (
     `${head}${state}\n` +
-    briefingLines(a.briefing) +
+    (a.advisor ? `The developer's advisor reads the change while you write. It may ask you something; answer it when it arrives. Neither of you waits for the other.\n` : '') +
     `\nNext: draft the PR body and ask the developer to approve it.\n` +
     (a.notes ? `Before that, you may take notes of round ${a.round} that give exact text. Apply each note you take in all its pairs, word for word, in one commit that changes nothing else, and submit it with no --note: ` +
       `callboard submit --task ${t.taskId} --revision HEAD\n` +
       `Callboard checks that commit itself, and the convergence stands. Anything else in it sends it to the ${roleName(t.docs?.labels, 'reviewer')}. Leaving every note is fine too.\n` : '') +
-    `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed.` +
+    `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed. ${PR_TEXT_RULE}` +
     (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +
     `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_WORKSPACE_NAMES}\n` +
     `3. Ask the developer to approve it, with the PR's title (a subject in the imperative mood):\n` +
@@ -884,7 +894,7 @@ export function prBodyAnswerPrompt(
   return (
     head +
     (a.body ? `The body the developer answered about is Callboard's copy at ${a.body}; your own file may differ from it.\n` : '') +
-    `\nThe developer did not approve it: the answer is a comment. Revise the body as it says, starting from ${body}, check it again (${PRIVATE_CHECK(t, '<path>')}), ` +
+    `\nThe developer did not approve it: the answer is a comment. Revise the body as it says, starting from ${body}. ${PR_TEXT_RULE} Check it again (${PRIVATE_CHECK(t, '<path>')}), ` +
     `and ask again the same way: callboard ask --task ${t.taskId} --kind pr-body --title "<the PR title>" --file <path> "${prBodyQuestion(t, !!a.pr)}". Then stop and wait.`
   );
 }
@@ -943,19 +953,21 @@ export function checksPrompt(
 }
 
 /**
- * A task's open PR conflicts with its base: the author merges the base into
+ * A task's open PR conflicts with its base, in files (none when git could
+ * not tell): the author merges the base into
  * the branch, which Callboard then pushes as any converged revision, with no
  * history rewritten. Only where the repository keeps the base's history
  * linear (linear: why, as src/prwatch.ts read it) does the author rebase, and
  * the rebased branch then needs a force push that Callboard leaves to the
  * developer.
  */
-export function conflictPrompt(t: TaskCtx, a: { id: number; number: number; url: string; old: string; linear: string | null; base?: string }): string {
+export function conflictPrompt(t: TaskCtx, a: { id: number; number: number; url: string; old: string; linear: string | null; base?: string; files?: readonly string[] }): string {
   // The PR's base as polled, which a retarget may have moved off the task's.
   const base = a.base ?? t.base;
   const head =
     `${handoffNonce(a.id)}\n` +
-    `PR #${a.number} (${a.url}) now conflicts with ${base}: changes merged into ${base} after your last push. The PR's head is ${a.old}.\n`;
+    `PR #${a.number} (${a.url}) now conflicts with ${base}: changes merged into ${base} after your last push. The PR's head is ${a.old}.\n` +
+    conflictLines(`origin/${base}`, a.files ?? []);
   if (!a.linear) {
     return (
       head +

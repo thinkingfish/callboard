@@ -11,12 +11,32 @@
 # exchange). A commit that only changes the journal can merge on the pass of
 # the commit before it, so a push that cancels that run (below) costs the
 # lead the wait. The suite starts no Claude or Codex session and needs no secret.
+#
+# callboard ci run asks for a run of a PR's branch by workflow_dispatch, to
+# test it against a base that moved since, or after another PR, without a
+# push: .github/merge-checked.sh makes that merge in the runner. The inputs
+# reach it through its environment, never inside a line of shell. The request's
+# ID is in the run's title, which Callboard finds the run by when GitHub's
+# answer is lost (src/cirun.ts); an empty title leaves GitHub's own.
 name: check
+run-name: ${{ inputs.request && format('check asked for by Callboard ({0})', inputs.request) || '' }}
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The full ID of the commit to merge the branch into
+        required: true
+        type: string
+      after:
+        description: The full ID of one commit to merge into the base first, or empty
+        type: string
+      request:
+        description: Callboard's ID for the request
+        type: string
 
 permissions:
   contents: read
@@ -26,9 +46,11 @@ permissions:
 env:
   LANG: C.UTF-8
 
-# A newer push to the same PR or branch makes an older run moot.
+# A newer push to the same PR or branch makes an older run moot. A run
+# asked for has a group of its own, with the commit merged first, so that it
+# cancels neither the PR's own run nor one asked for after another commit.
 concurrency:
-  group: check-${{ github.event.pull_request.number || github.ref }}
+  group: check-${{ github.event_name == 'workflow_dispatch' && format('asked-{0}-{1}', github.ref, inputs.after) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -52,13 +74,24 @@ jobs:
           - { part: 6, tests: end-to-end }
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - name: Name the commits this job checks
+        if: github.event_name != 'workflow_dispatch'
         run: .github/name-checked.sh
+      - name: Make the merge asked for, and name its commits
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          BASE: ${{ inputs.base }}
+          AFTER: ${{ inputs.after }}
+        run: .github/merge-checked.sh
       - uses: actions/setup-node@v5
         with:
           # package.json's engines asks for Node 22.18 or later: the latest 22.
           node-version: 22
-          cache: npm
+          # A run asked for on the default branch could write caches every PR reads, so none of them uses one.
+          cache: ${{ github.event_name != 'workflow_dispatch' && 'npm' || '' }}
+          package-manager-cache: ${{ github.event_name != 'workflow_dispatch' }}
       - run: .github/setup-runner.sh
       - run: npm ci
       - run: npm run typecheck

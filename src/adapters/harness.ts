@@ -9,6 +9,7 @@ import { TEST_CLOCK, testClock } from '../clock.ts';
 import { briefingFilePrompt } from '../core/prompts.ts';
 import { type CodexSkillServer, type Switches, claudeSwitchSettings, codexSwitchArgs } from '../core/switches.ts';
 import { inside } from '../paths.ts';
+import { copiesArgs } from '../copies.ts';
 import { execFileSync } from '../spawn.ts';
 import { TMUX_SERVER_ENV } from './tmux.ts';
 
@@ -249,7 +250,7 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
   // whole and reads a paste and its Enter in order, so it needs none of the
   // real harnesses' settle and paste waits.
   const fake = resolve(import.meta.dirname, '..', '..', 'test', 'fake-agent.ts');
-  const argv = ['node', '--disable-warning=ExperimentalWarning', fake, '--launch', String(spec.launchId)];
+  const argv = ['node', '--disable-warning=ExperimentalWarning', ...copiesArgs(), fake, '--launch', String(spec.launchId)];
   if (spec.sessionId) argv.push('--session-id', spec.sessionId);
   argv.push(briefing);
   return { argv, env, unset, cwd: spec.worktree, pace: FAKE_PACE };

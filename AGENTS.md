@@ -7,7 +7,9 @@ text. Change it here, not in a harness-specific copy.
 ## Stack
 
 - TypeScript run directly by Node ≥ 22.18 through type stripping. There is
-  no build step: `bin/callboard` executes `src/cli.ts`.
+  no build step: `bin/callboard` executes `src/cli.ts`. It keeps a stripped
+  copy of each source file, named by the file's content, so an edit always
+  runs (`src/copies.cjs`; `CALLBOARD_CODE_COPIES=off` strips on each start).
 - Use only erasable TypeScript syntax (no `enum`, no parameter properties,
   no namespaces). `tsconfig.json` enforces this with `erasableSyntaxOnly`.
 - Relative imports name the `.ts` file, for example `./db.ts`.
@@ -197,6 +199,23 @@ text. Change it here, not in a harness-specific copy.
   runs at once), and the leftovers check. It ends with a summary of what it ran, and how each
   part ended and how long it took, and the change's scope and why; quote it
   in your round.
+- `npm run test:changed -- [test/<name>.test.ts ...]`: the type check and the
+  tests that bear on what changed since the last pass, uncommitted and
+  untracked files included, with any named besides. It starts from the
+  nearest commit of the branch with a passing recorded check (clean, whole,
+  and containing the merge base), or else from the merge base. It picks the
+  test files that changed, those that failed since, a small core, the light
+  tests of each area the change touches, and for each changed block the
+  cheapest test known to run it (`test/pick.ts`). Its summary names each file
+  and why, the areas that ran and those that did not, and the changed blocks
+  no test is known to run. `--list` prints that and runs nothing. A pick is a
+  guess: it never counts as a full check.
+- `npm run test:area -- <name> ...`: every test of those areas; with no name,
+  lists the areas.
+- `test/areas.json` declares the areas of the code: each one's source and
+  tests, the files most areas change (`shared`), and the core. A file is in
+  one place. `test/areas.test.ts` fails for a new source or test file no area
+  claims, and says what to add.
 - `check-scope.json` declares the scope rule's path classes and the quick
   command (`src/core/scope.ts` reads it), and which unit and CLI files a
   quick check may leave out: a class's `tests` are the only ones that read
@@ -262,6 +281,12 @@ text. Change it here, not in a harness-specific copy.
   longer; `test/left-output.ts` what a file that has ended left holding its
   output, which `test/output-preload.ts` records in each file's process;
   `test/cpu-limit.ts` the limit on a file's CPU time;
+  `test/pick.ts` which tests a change picks, from the areas
+  (`test/areas.ts` reads `test/areas.json`), and `test/changed.ts` what
+  changed and since which commit; `test/blocks.ts` the record of which lines
+  each test file ran, by blob, which `test/blocks-preload.ts` takes in each
+  process of a run and a file replaces when it passes whole, and which files
+  failed since (`callboard-checks/blocks` under the common git directory);
   `test/reads.ts` what each test read of the repository, against what
   `check-scope.json` says, which `test/reads-preload.ts` records;
   `test/base.ts` the helpers that need nothing of Callboard's own;
@@ -308,6 +333,15 @@ text. Change it here, not in a harness-specific copy.
   Node cannot give it on a pipe; the CLI loads it first (`src/stdio.ts`),
   and where a Node child would drop its output, a test run and
   `callboard check` add it to `NODE_OPTIONS` for every process they start.
+- `src/copies.cjs` is the load hook that starts Callboard from stripped copies
+  of its sources, and the store it keeps them in, under `<home>/code/`;
+  `src/copies-preload.cjs` registers it. A Node child that runs a file of
+  `src/` is given `copiesArgs()`. `src/copies.ts` gives each lane a directory
+  of its own, with copies of the installed checkout's current sources alone,
+  before it starts and in each pass after a source changed, and removes old
+  copies. No lane may see the store (`own/`), which holds the text of every
+  checkout that uses the home. `npm test` gives a run one directory in its root
+  (`CALLBOARD_CODE_DIR`), which its test files' processes use too.
 - `src/db.ts` holds the schema. A change to it that is more than comments
   adds a fixture: run `node test/fixtures/schemas/generate.ts` and commit
   the file it writes. `test/migration.test.ts` fails while the current
@@ -391,12 +425,24 @@ text. Change it here, not in a harness-specific copy.
   a change's scope from git (its paths against its merge base, the
   declaration there, and the map recorded for that code), and
   `src/core/scope.ts` holds the rule.
+- `src/conflicts.ts` reads which files a merge would conflict on, with
+  `git merge-tree`: a branch against its base, for the findings and conflict
+  prompts, and a PR against the workspace's other open PRs, for the `Check`
+  line. It never fetches; `onFreshBase` in `src/engine.ts` does, before a
+  prompt is made. `src/core/conflicts.ts` holds how the files are named.
 - `src/cigate.ts` holds what waits on CI where it runs the full check
-  (`check.full`): the briefing, the PR body, and a merge Callboard makes
+  (`check.full`): the advisor, the PR body, and a merge Callboard makes
   itself; the failures its author is told of; attention's `[ci]` item; and the
   list of such tasks (`ci-tasks.json` beside the recorded checks) that
   `callboard check` and `submit` read in a sandbox. `ciVerdict` in
   `src/core/ci.ts` is the one reading of what CI says of a commit.
+- `src/cirun.ts` is `callboard ci run`: a run of CI asked for on a PR's
+  branch, merged in the runner with its base as it is now, or after another
+  PR (`.github/merge-checked.sh`), with no push. It keeps each request in
+  `ci_runs`, sends it, finds its run by the request's ID when the answer was
+  lost, and reads what each job says it checked; `askedFor` says when such a
+  run speaks for CI in place of the PR's own. Nothing asks by itself.
+  `src/core/cirun.ts` holds the rules and the `Check` line's words.
 - `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it, and
   the narrower lane an advisor on agy always starts in (`agyLaneFor`): agy's
@@ -459,15 +505,19 @@ text. Change it here, not in a harness-specific copy.
   workspace's advisor initiative (lifecycle `advisor`), `advisor.standby` of
   them kept started and idle with no case, all reading the workspace's one
   memory (none on standby in a lane, which is fixed when its session
-  starts, nor on agy, which always runs in one). It briefs the developer on each converged pair task before
-  the PR body is drafted, answers the developer's questions about what they
+  starts, nor on agy, which always runs in one). It reads each converged pair task's
+  change while the author drafts the PR body, and neither waits for the
+  other. Its briefing (`src/core/advisor.ts`) says only where it disagrees and
+  the bigger picture, or that it has nothing to add; then it looks at the
+  PR's text (`advisor_checks`, purpose `look`), which holds nothing. A PR gets
+  one briefing by itself; `briefing ask` asks for another. It also answers the
+  developer's questions about what they
   read in the console (`advisor consult`, items named `kind:id`), and checks
-  a PR body the developer edited before the approval goes. Each briefing's
-  depth follows what the developer already knows (`briefing.depth` is the
-  default). A code change's briefing has six sections, a docs task's only
-  Summary and Action Items (`sectionsFor` in `src/core/advisor.ts`);
-  `openingProblems` there holds the limits on a TL;DR and a Summary, and
-  `src/core/prose.ts` counts their sentences and words.
+  a PR body the developer edited before the approval goes. What the developer
+  had not read when they approved is an `[advisor]` item (`unreadAdvice`).
+  `src/core/sections.ts` reads a text's `##` sections,
+  `src/core/prtext.ts` holds the rule on how a PR body opens (`## TL;DR`),
+  and `src/core/prose.ts` counts sentences and words.
   The PR-body prompt quotes none of the briefing. The author drafts the body.
   At close, the docs note becomes a proposed idea labeled `docs`.
   `advisor briefings` shows how often each briefing was read and questioned. `advisorHold`
@@ -504,22 +554,21 @@ text. Change it here, not in a harness-specific copy.
   placeholders, and the briefing's section.
 - `src/briefingpost.ts` decides which briefing may post on a PR Callboard
   opened and handles the private-name check, posting and retries.
-  `keptHere` keeps a briefing local if the PR-body approval didn’t select
-  it, if the advisor wrote it for the developer alone under the old
-  instructions, or if the PR’s first approval predates briefing comments.
-  Briefings in the old section structure can still post. For those
-  briefings, `postedText` in `src/core/advisor.ts` omits “What collaborators
-  need to know”. It keeps current briefings whole, including validation
-  even at short depth.
+  Only the briefing the approval named goes there (`answer --approve
+  --briefing B<n>`; the console names the one its form shows), and none that
+  has nothing to add. `keptHere` says why another stays here, and holds the
+  rule for approvals made before they named one. For briefings in the first
+  section structure, `postedText` in `src/core/advisor.ts` omits “What
+  collaborators need to know”.
   `briefing show` reports posting status.
 - `src/digest.ts` is the daily digest (`callboard digest`): at each
   workspace's `digest.at`, once the writer has worked through the inputs
   it had by then (at most six hours), one digest of what merged or closed
-  since the last cut, each task's briefing in brief, what the briefings
-  left for the developer, the docs proposals, and the writer's drift; its
+  since the last cut, each task's change in brief, what the briefings
+  say to the developer, the docs proposals, and the writer's drift; its
   reads, skips, and docs answers, and the `[digest]` attention item.
   Nothing waits on a digest. `src/core/digest.ts` holds its pure rules
-  (the time, a briefing in brief, what it left open, the render).
+  (the time, a change in brief, what a briefing says, the render).
 - `src/queue.ts` holds what a task waits for, the order of an initiative's
   tasks that have not started, and moving one; `src/core/stacks.ts` its pure
   rules: which linked tasks make a stack, the order the views show, and
@@ -607,11 +656,13 @@ stands. CI runs everything either way.
   the repository, so your briefing says which holds.
   - Where `check.full` is `ci`, CI runs it on the draft PR Callboard opens
     once the review converges, and nobody runs it here. Between commits, the
-    author runs the type check and the tests of what changed since the last
-    commit whose tests passed. For each submission or round they make one
-    recorded run, `callboard check --task <task> --quick
-    [test/e2e-<name>.test.ts ...]`, naming the end-to-end files the change
-    affects and saying why those. The briefing, the PR body, and the
+    author runs `npm run test:changed`. For each submission or round they make
+    one recorded run, `callboard check --task <task> --quick`. It picks its
+    files as `test:changed` does (`picks` in `check-scope.json`), and its
+    record names the commit it picked from, so the reviewer can follow the
+    runs back to the merge base. Name a test file after it only when the pick
+    misses one the change affects, and say why.
+    `npm run check:quick` picks the same way there. The advisor, the PR body, and the
     question to the developer wait until CI passes on the converged commit,
     or a full check of it is recorded; CI's failure goes to the author.
   - Where it is `local`, the default, and the scope needs the full check,
@@ -637,7 +688,10 @@ stands. CI runs everything either way.
   passed on the PR's head merged with its base, both as last polled, the
   lead confirms both still hold with the command the line gives, and
   runs nothing. A pass on an older base does not count; CI runs again on
-  the PR's next push. CI starts only once the PR is open, when Callboard
+  the PR's next push, or without one when the developer, or a lead with a
+  `converged` delegation, asks: `callboard ci run <task>`. The latest run on
+  the head and base decides. One asked for with `--after <task>`, which
+  merges that task's PR first, is only reported. CI starts only once the PR is open, when Callboard
   first pushes a pair task's branch, so a round's
   checks above are unchanged.
 - The merge need not wait for CI on a head that only closes the journal.

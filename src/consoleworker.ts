@@ -30,6 +30,7 @@ import { TMUX_SERVER_SETTING, adapterNow } from './adapters/tmux.ts';
 import { type PrEntry, type PrSource, type RepoPrs, buildBoard, readPrs } from './board.ts';
 import { type UsageQuery, type UsageReport, usageReport } from './usage.ts';
 import { insideTestRoot, nowMs } from './clock.ts';
+import { workerArgs } from './copies.ts';
 import type { Ctx } from './engine.ts';
 
 export const WORKER_GATE = 'CALLBOARD_TEST_WORKER_GATE';
@@ -104,7 +105,7 @@ export function helper(role: WorkerRole, onStop: (reason: string) => void): Help
     if (!closed) onStop(reason);
   };
   const start = (): Worker => {
-    const me = new Worker(new URL(import.meta.url), { workerData: { role, db: dbPath() } });
+    const me = new Worker(new URL(import.meta.url), { workerData: { role, db: dbPath() }, execArgv: workerArgs() });
     // The server keeps the console running; a worker never does by itself.
     me.unref();
     me.on('message', (m: { id: number; ok: boolean; value?: unknown; error?: string }) => {
