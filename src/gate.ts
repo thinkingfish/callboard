@@ -206,6 +206,8 @@ function ordinal(n: number): string {
  */
 export function setCommand(db: DB, task: TaskRow, key: string, value: string): string {
   const row = winningRow(rowsFor(db, chainForTask(db, task)), key);
+  // Stored under the repository's address, for its workspace; the command takes the folder.
+  if (row?.layer === 'repo') return `callboard pref set --workspace ${shellWord(workspaceOfTask(db, task))} --repo ${shellWord(task.repo)} ${key} ${value}`;
   const at = row && row.layer !== 'global' ? row : key === SESSION_LIMIT ? { layer: 'client' as const, scope: workspaceOfTask(db, task) } : null;
   return `callboard pref set ${at ? `--${layerName(at.layer)} ${shellWord(at.scope)} ` : ''}${key} ${value}`;
 }

@@ -577,12 +577,17 @@ CREATE TABLE predictions (
 );
 
 CREATE TABLE prefs (
-  layer  TEXT NOT NULL,             -- global | client (a workspace) | initiative | repo
-  scope  TEXT NOT NULL,
-  key    TEXT NOT NULL,
-  value  TEXT NOT NULL,
-  set_at TEXT NOT NULL,
-  PRIMARY KEY (layer, scope, key)
+  layer      TEXT NOT NULL,         -- global | client (a workspace) | initiative | repo
+  client     TEXT NOT NULL DEFAULT '', -- repo: the workspace whose it is; '' on a row from before that, which only an earlier version reads
+  scope      TEXT NOT NULL,
+  key        TEXT NOT NULL,
+  value      TEXT NOT NULL,
+  set_at     TEXT NOT NULL,
+  because    TEXT,                  -- why the developer chose it: theirs to read alone, never in a prompt, an event, or a push
+  kept_at    TEXT,                  -- a policy (NEEDS_REASON): when they last looked at it and kept it
+  revisit_at TEXT,                  -- a policy: when attention asks to look at it again; NULL: never
+  basis_json TEXT,                  -- a policy: what Callboard knew when it was set or kept (src/policy.ts)
+  PRIMARY KEY (layer, client, scope, key)
 );
 
 CREATE TABLE price_dismissals (
@@ -638,7 +643,7 @@ CREATE TABLE prs (
   error           TEXT,              -- the last gh failure, until a poll succeeds
   error_at        TEXT,
   linear_history  TEXT               -- why the repository keeps the base's history linear, read when the PR began to conflict: its author rebases; NULL: merges the base in
-, body TEXT, body_question INTEGER, head_repo TEXT, head_ref TEXT, base_ref TEXT, unsettled_json TEXT, ci_json TEXT, poll_started_at TEXT, draft INTEGER NOT NULL DEFAULT 0, title TEXT);
+, body TEXT, body_question INTEGER, head_repo TEXT, head_ref TEXT, base_ref TEXT, unsettled_json TEXT, ci_json TEXT, ci_passed_json TEXT, poll_started_at TEXT, draft INTEGER NOT NULL DEFAULT 0, title TEXT);
 
 CREATE TABLE publishes (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -708,6 +713,14 @@ CREATE TABLE relays (
   trigger_key TEXT NOT NULL,
   at          TEXT NOT NULL,
   PRIMARY KEY (task_id, trigger_key)
+);
+
+CREATE TABLE repo_folders (
+  client  TEXT NOT NULL,
+  path    TEXT NOT NULL,
+  address TEXT NOT NULL,
+  confirmed_at TEXT,                -- when the developer confirmed it over an earlier address: what ran in the folder before that was another repository's; NULL: it had no earlier one
+  PRIMARY KEY (client, path)
 );
 
 CREATE TABLE reports (
@@ -897,7 +910,11 @@ CREATE TABLE submissions (
   created_at     TEXT NOT NULL,
   warning        TEXT,              -- accepted, but not on the task's branch: shown in attention
   rebase_of      TEXT,              -- submit --rebase-of: the head this revision rebases
-  plan           INTEGER NOT NULL DEFAULT 0  -- submit --plan: the revision is a plan, not yet implemented
+  plan           INTEGER NOT NULL DEFAULT 0, -- submit --plan: the revision is a plan, not yet implemented
+  carry          TEXT,              -- journal | notes: Callboard's own check accepted the commit, so no reviewer sees it (src/carry.ts)
+  carry_round    INTEGER,           -- the converged round whose verdict carries over to it
+  carry_from     TEXT,              -- the commit that stood before it, its parent
+  carry_note     TEXT               -- what the check saw: the files it accepted, or why it refused
 );
 
 CREATE TABLE take_backs (

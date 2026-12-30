@@ -209,6 +209,19 @@ and records it, so the reviewer of that commit does not run it again.
   repository, nothing is reusable, and the check before merging runs as
   before.
 
+**Merging before CI ends** (callboard.240). A journal close is one more
+commit, and CI runs on it, but the merge need not wait for that run. The
+`Check` line says so when an earlier run of CI passed in full on an ancestor
+of the PR's head merged with the base as polled, the two commits differ only
+under `docs/journal/`, and the latest check recorded for the head passed in
+full on a clean tree (`ciSentence` in `src/core/ci.ts`; the facts are read in
+`src/scope.ts`). Each poll keeps the last full pass (`prs.ci_passed_json`),
+since a push replaces the head's jobs. When only the base or the head's own
+check is wrong, the line says which. Once CI fails or is cancelled on the
+head, its own result is all the line gives. A merge Callboard makes itself
+(`auto-merge`) waits for CI on the head as before, since nobody is there to
+confirm the base.
+
 ### Check scope (callboard.109, requested by Yao on 2026-12-04)
 
 Which check a change needs follows from what it can break, by one rule
@@ -1083,9 +1096,24 @@ briefing carries the values in effect for its task.
   `--workspace W`, `--initiative I`, or `--repo PATH`. For a task, the most
   specific layer wins: global, then the task's workspace, then its
   initiative, then its repository. `pref unset` removes the value from
-  that layer only, so the next less specific layer applies again. A
-  repository preference applies to every task in that repository,
-  whichever workspace the task belongs to.
+  that layer only, so the next less specific layer applies again.
+- **A repository's preferences** belong to one workspace, and follow the
+  repository's origin address, so a moved folder and a second clone have
+  them. With no origin, the folder is the repository. `--workspace W` says
+  whose they are where several workspaces use the repository. When a
+  folder's origin is no longer the one Callboard recorded for it, the old
+  repository's preferences stop applying there. Nothing is pushed or opened
+  early from it, on any layer's word, until you run
+  `callboard pref confirm --repo PATH` or set a preference there.
+- **Reasons and dates.** `--because "<why>"` keeps why you chose a value. A
+  session reads only that there is a reason. Keys in `NEEDS_REASON` (none
+  yet) require one and cannot be set globally. Three months after you set
+  one, or at `--revisit`, attention shows a `[policy]` item with what has
+  changed since; `pref keep` keeps the value, and `--revisit none` stops the
+  asking. A clear change, such as a repository turned private, brings it
+  sooner. `pref show --repo` also lists what Callboard knows of the
+  repository: whether it is public, and how long its CI and its full check
+  on this machine usually take.
 - **Keys.** The keys are listed once, in `PREF_KEYS` in
   `src/core/prefs.ts`. Unknown keys are refused, so adding one is a
   reviewed change. `skills.<work>` names the skill for one kind of work:
@@ -2515,11 +2543,11 @@ this order:
 2. **A PR is open.** Callboard pushes the converged commit itself (below).
    If the branch changes a journal entry that is not closed with the PR's
    number in its `prs:` (`journal`, trigger `converged:<round>:journal:<pr>`),
-   the author closes it: `shipped` (or `no-go`), naming the branch, with
-   `prs: [N]`, in one docs-only commit, and submits it. The reviewer gets it
-   as a catch-up, and Callboard pushes it when it converges. Callboard reads
-   the entry's `status` and `prs:` from its frontmatter in the converged
-   commit.
+   the author closes it: one commit that sets `status` (`shipped` or
+   `no-go`), `updated`, and `prs`, and changes nothing else, submitted with
+   no note. Callboard checks the commit itself (below) and pushes it. A
+   commit that changes more is reviewed. Callboard reads the entry's `status`
+   and `prs:` from its frontmatter in the converged commit.
 3. **The branch has no commits beyond its base** (`no-pr`, callboard.70,
    asked by the developer on 2026-12-03): nothing to push, so no PR body.
    Callboard asks the developer one question itself, on the author's behalf:
@@ -2556,12 +2584,41 @@ this order:
 
 The journal step comes after the PR opens, so the entry's close names the
 PR: that one commit replaces both the close before the PR and the `prs:`
-catch-up commit after it. Filling `prs:` at merge instead was rejected:
+commit after it. Filling `prs:` at merge instead was rejected:
 Callboard would have to commit to the base branch, outside any review.
 Until the entry closes, `callboard journal` run in the developer's own shell
 shows the PR number Callboard recorded for the task whose branch changes
 the entry (read-only from the database; a session's `journal` reads the
 files alone).
+
+**A convergence carried over to the journal's close** (callboard.240). The
+entry's text is finished and reviewed before the review converges, so its
+close is three fields. Callboard checks that commit when it takes in the
+submission (`src/carry.ts`). It accepts the commit only when the PR is open
+with its approved text; the commit is the branch's tip, with the commit the
+convergence stands on as its only parent; the submission has no `--plan`,
+`--rebase-of`, or `--note`; and this round carried no close already. The commit
+may modify only entries the branch had changed, with their modes and every
+byte outside the frontmatter the same, and only `status`, `updated`, and
+`prs` differing in it. Afterwards every entry the branch changed must be
+closed with this PR's number. A git failure or anything else refuses it, and
+the submission is reviewed as any other.
+
+The submission's row records the result (`carry`, `carry_round`,
+`carry_from`, `carry_note`). No round is copied or stamped again. The
+prediction stays converged at the same round and names the commit it stands
+on now, which is what publishing, the follow-ups, a merge, and an
+acknowledgment read. The carry counts only while that round is the last one
+and still an accepted convergence, and the parents lead back to its commit
+(`settleCarries`). The round cap, the catch-up rule, and the skills check
+leave the submission out, and the round keeps its one briefing. `status`,
+`[converged]`, and the console say that Callboard checked the close, not a
+reviewer, and `callboard log` has a `convergence-carried` event, or
+`convergence-not-carried` with the reason.
+
+The author still writes the three fields. Callboard would otherwise have to
+commit to a branch checked out in the author's worktree, and whether the work
+is `shipped` or `no-go` is the author's to say.
 
 **When a PR-body question is before the developer.** A PR body is about
 publishing, not about the review, so its question never holds the exchange
@@ -5018,10 +5075,35 @@ read is the final judgment.
   verify it; diagrams are drawn liberally, each with a caption and a text
   alternative, and each round names the diagram skill that made it. The
   editor reads every changed passage cold as each named reader, gives exact
-  replacement text where a rewrite is the fix, does not commit, and before a
-  converged round runs a reader trial per stated goal (at most three per
-  round): a fresh subagent with only the docs and that goal, whose every
-  stuck or guessed point is a finding. Trials show helpfulness to an agent
+  replacement text where a rewrite is the fix, and does not commit.
+- **What blocks a docs review** (callboard.240). The editor used to raise
+  every point where a fresh reader guessed, and a new reader guesses at a new
+  place each time, so docs tasks took twice the rounds of code. Now a finding
+  is a goal a reader did not reach, something wrong or risky a reader did or
+  would have done, a false or contradictory claim, or a failed check or
+  skill. Where a wrong guess can lose work (recovery, deletion, ending a
+  process, a forced push), every guess is a finding, as is a guess the editor
+  cannot show to be right. A right guess, or wording that could be better, is
+  a note: it goes under `## Notes`, does not block, and is the author's to
+  take or leave. A note changes no step, condition, or claim, and edits that
+  depend on each other go in one note.
+- **Taking notes after convergence** (callboard.240). A note gives its edit
+  as pairs of fenced blocks, `old <file>` and `new`. The author may take
+  notes of the converged round in one commit, and the convergence carries
+  over to it with no round, by the record the journal's close uses (see
+  "After convergence" above). Callboard accepts it only on a docs task, once
+  per round, where each changed file is a documentation file named by a note,
+  not a journal entry, with its mode unchanged. In the converged files each
+  `old` text taken occurs exactly once and none overlap, and the new files
+  equal the converged ones with some notes applied, each in all its pairs,
+  byte for byte (`notesProblem` in `src/core/carry.ts`). Anything else is
+  reviewed. The PR-body prompt offers this when the round has such notes.
+- **Reader trials.** A trial is a fresh subagent with only the docs and one
+  goal. The first round runs one per stated goal, at most three per round. A
+  later round runs one only for a goal not covered yet, one whose last trial
+  failed, or one whose section changed in substance. The editor checks other
+  fixes by reading them against the source. Callboard reads no trial, and a
+  converged round needs none in its text. Trials show helpfulness to an agent
   reader directly and are only a proxy for people.
 - **Skills.** Author: `technical-prose` always; `sweep-comments` always
   for a round that changes code comments; `architecture-diagram`,
@@ -5439,7 +5521,8 @@ callboard schedule list|show|pause|resume|rm
   - `auto-merge`: Callboard merges once the run reported done (solo) or
     its review converged on the PR's head with the journal entry closed in
     it (pair: the PR opens, the author closes the entry with its number,
-    and the reviewer converges again), no question is open, and the PR is
+    and Callboard checks that commit, or the reviewer converges again if it
+    changes more), no question is open, and the PR is
     the run's own: in the GitHub repository the task's checkout fetches
     from (a checkout Callboard cannot name on GitHub matches none), its
     head the task's branch there (not a fork's) and its base the task's

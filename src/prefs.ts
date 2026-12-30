@@ -2,7 +2,11 @@
 // values in effect for a task or a scope. Only the developer's CLI writes
 // them; no agent signal reads or changes this table.
 import { logEvent, now, tx, type DB } from './db.ts';
-import { DEFAULT_MAX_ROUNDS, draftsAtConvergence, layerLabel, layerName, maskedValue, ONLY_ON, prefKey, resolvePrefs, winningRow, type Effective, type Layer, type PrefRow } from './core/prefs.ts';
+import { DEFAULT_MAX_ROUNDS, draftsAtConvergence, layerLabel, layerName, maskedValue, NEEDS_REASON, ONLY_ON, prefKey, reasonText, resolvePrefs, winningRow, WITHHELD, type Effective, type Layer, type PrefNote, type PrefRow } from './core/prefs.ts';
+import { confirmFolder, placeOf, recordFolders } from './repository.ts';
+import { basisOf } from './policy.ts';
+import { localDay, revisitDate } from './core/policy.ts';
+import { nowMs } from './clock.ts';
 import { all, q, run, type TaskRow } from './store.ts';
 import { lanePathsRefusal, scratchExposure } from './lanes.ts';
 
@@ -10,12 +14,22 @@ export interface Scope {
   layer: Layer;
   /** '' for global; the workspace name, initiative id, or repo root otherwise. */
   scope: string;
+  /** repo: the workspace whose preference it is. */
+  client?: string;
+}
+
+/** Where a scope's values are stored: a repository's under its address, for its workspace. */
+export function storedAt(db: DB, s: Scope): { layer: Layer; client: string; scope: string } {
+  if (s.layer !== 'repo') return { layer: s.layer, client: '', scope: s.scope };
+  if (!s.client) throw new Error("a repository's preferences belong to a workspace: name it with --workspace");
+  return { layer: 'repo', client: s.client, scope: s.scope.startsWith('/') ? placeOf(db, s.client, s.scope).scope : s.scope };
 }
 
 /**
  * The layers that apply, least specific first. A workspace's layer applies only
  * through that workspace or one of its initiatives, so a workspace preference never
- * reaches another workspace's tasks.
+ * reaches another workspace's tasks. A repository's layer is its workspace's
+ * own too, so repo goes with client.
  */
 export interface Chain {
   client?: string;
@@ -23,8 +37,11 @@ export interface Chain {
   repo?: string;
 }
 
-export function setPref(db: DB, s: Scope, key: string, raw: string): string {
+/** because: why, kept with the value. revisit: when to look at a policy again (revisitDate), three months from now unless given. */
+export function setPref(db: DB, s: Scope, key: string, raw: string, o: { because?: string; revisit?: string } = {}): string {
   const value = prefKey(key).check(raw);
+  const policy = NEEDS_REASON.has(key);
+  if (policy && s.layer === 'global') throw new Error(`${key} cannot be set globally: what it costs differs between repositories, so choose it where you know that, with --workspace, --initiative, or --repo`);
   const only = ONLY_ON[key];
   if (only && !only.layers.includes(s.layer)) throw new Error(`${key} is set only on a ${only.layers.map(layerName).join(' or ')} layer: ${only.why}`);
   if (key === 'lanes.shared' || key === 'lanes.paths') {
@@ -35,32 +52,73 @@ export function setPref(db: DB, s: Scope, key: string, raw: string): string {
     const why = scratchExposure(db, value);
     if (why) throw new Error(why);
   }
+  if (policy && o.because === undefined) throw new Error(`${key} needs a reason: say why you chose it with --because "<why>", for when you look at it again`);
+  if (!policy && o.revisit !== undefined) throw new Error(notPolicy(key));
+  const because = o.because === undefined ? null : reasonText(o.because);
+  const revisit = policy ? revisitDate(o.revisit, nowMs()) : null;
+  // Setting a preference where the origin changed says that the change is meant.
+  if (s.layer === 'repo') confirmFolder(db, storedAt(db, s).client, s.scope);
+  const at = storedAt(db, s);
+  const basis = policy ? JSON.stringify(basisOf(db, at)) : null;
   tx(db, () => {
-    run(db, `INSERT INTO prefs (layer, scope, key, value, set_at) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(layer, scope, key) DO UPDATE SET value = excluded.value, set_at = excluded.set_at`,
-      s.layer, s.scope, key, value, now());
-    logEvent(db, 'pref-set', `${key} set on ${layerLabel(s.layer, s.scope)}: ${JSON.stringify(maskedValue(key, value))}`);
+    // The reason was for the value: another value drops it, and the same one keeps it.
+    run(db, `INSERT INTO prefs (layer, client, scope, key, value, set_at, because, revisit_at, basis_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(layer, client, scope, key) DO UPDATE SET because = COALESCE(excluded.because, CASE WHEN value = excluded.value THEN because END),
+               value = excluded.value, set_at = excluded.set_at, kept_at = NULL, revisit_at = excluded.revisit_at, basis_json = excluded.basis_json`,
+      at.layer, at.client, at.scope, key, value, now(), because, revisit, basis);
+    // That there is a reason, never the reason: the log is shown in scoped views.
+    logEvent(db, 'pref-set', `${key} set on ${whereText(at)}: ${JSON.stringify(maskedValue(key, value))}${because ? ', with a reason' : ''}`);
   });
   return value;
+}
+
+const notPolicy = (key: string) => `${key} is no policy to look at again: only a key that needs a reason has a date${NEEDS_REASON.size ? ` (${[...NEEDS_REASON].join(', ')})` : ''}`;
+
+/** A layer in words, with the workspace a repository's belongs to. */
+export function whereText(at: { layer: Layer; client: string; scope: string }): string {
+  return `${layerLabel(at.layer, at.scope)}${at.client ? ` of workspace ${at.client}` : ''}`;
+}
+
+/** The developer looked at a policy and keeps it: the next date, and what is true now, are recorded. Returns that date, or null for never. */
+export function keepPref(db: DB, s: Scope, key: string, o: { because?: string; revisit?: string } = {}): string | null {
+  prefKey(key);
+  if (!NEEDS_REASON.has(key)) throw new Error(notPolicy(key));
+  // The folder may have become another repository since the command was given: that one's policy is not what was looked at.
+  const held = s.layer === 'repo' && s.client ? placeOf(db, s.client, s.scope, { fresh: true }).held : null;
+  if (held) throw new Error(heldText(s.client!, s.scope, held));
+  const at = storedAt(db, s);
+  const because = o.because === undefined ? null : reasonText(o.because);
+  const revisit = revisitDate(o.revisit, nowMs());
+  const basis = JSON.stringify(basisOf(db, at));
+  return tx(db, () => {
+    const r = run(db, 'UPDATE prefs SET kept_at = ?, revisit_at = ?, basis_json = ?, because = COALESCE(?, because) WHERE layer = ? AND client = ? AND scope = ? AND key = ?',
+      now(), revisit, basis, because, at.layer, at.client, at.scope, key);
+    if (!r.changes) throw new Error(`${key} is not set on ${whereText(at)}, so there is nothing to keep`);
+    logEvent(db, 'pref-kept', `${key} kept on ${whereText(at)}; ${revisit ? `to look at again on ${localDay(revisit)}` : 'not to be asked about again'}`);
+    return revisit;
+  });
 }
 
 /** False when the layer had no value for the key. */
 export function unsetPref(db: DB, s: Scope, key: string): boolean {
   prefKey(key);
+  // A folder is held while its first address has preferences of its own: see that before the last of them goes.
+  if (s.layer === 'repo') recordFolders(db);
+  const at = storedAt(db, s);
   return tx(db, () => {
-    const r = run(db, 'DELETE FROM prefs WHERE layer = ? AND scope = ? AND key = ?', s.layer, s.scope, key);
-    if (r.changes) logEvent(db, 'pref-unset', `${key} unset on ${layerLabel(s.layer, s.scope)}`);
+    const r = run(db, 'DELETE FROM prefs WHERE layer = ? AND client = ? AND scope = ? AND key = ?', at.layer, at.client, at.scope, key);
+    if (r.changes) logEvent(db, 'pref-unset', `${key} unset on ${whereText(at)}`);
     return r.changes > 0;
   });
 }
 
-export function rowsFor(db: DB, c: Chain): PrefRow[] {
-  const want: [Layer, string][] = [['global', '']];
-  if (c.client !== undefined) want.push(['client', c.client]);
-  if (c.initiative !== undefined) want.push(['initiative', c.initiative]);
-  if (c.repo !== undefined) want.push(['repo', c.repo]);
-  return want.flatMap(([layer, scope]) =>
-    all<PrefRow>(db, 'SELECT layer, scope, key, value FROM prefs WHERE layer = ? AND scope = ?', layer, scope));
+export function rowsFor(db: DB, c: Chain): (PrefRow & PrefNote)[] {
+  const want: [Layer, string, string][] = [['global', '', '']];
+  if (c.client !== undefined) want.push(['client', '', c.client]);
+  if (c.initiative !== undefined) want.push(['initiative', '', c.initiative]);
+  if (c.repo !== undefined && c.client !== undefined) want.push(['repo', c.client, placeOf(db, c.client, c.repo).scope]);
+  return want.flatMap(([layer, client, scope]) =>
+    all<PrefRow & PrefNote>(db, 'SELECT layer, scope, key, value, set_at, because, kept_at, revisit_at, basis_json FROM prefs WHERE layer = ? AND client = ? AND scope = ?', layer, client, scope));
 }
 
 export function chainForTask(db: DB, t: TaskRow): Chain {
@@ -68,8 +126,19 @@ export function chainForTask(db: DB, t: TaskRow): Chain {
   return { client: ini.client, initiative: ini.id, repo: t.repo };
 }
 
-export function prefsFor(db: DB, c: Chain): Effective[] {
-  return resolvePrefs(rowsFor(db, c));
+/** The values in effect. In a folder whose origin changed, no layer allows anything to be published early until the developer confirms it. fresh: read origin again. */
+export function prefsFor(db: DB, c: Chain, o: { fresh?: boolean } = {}): Effective[] {
+  const held = c.repo !== undefined && c.client !== undefined ? placeOf(db, c.client, c.repo, o).held : null;
+  const eff = resolvePrefs(rowsFor(db, c));
+  return held ? eff.map((e) => (WITHHELD[e.key] === undefined ? e : { ...e, value: WITHHELD[e.key]!, from: 'held: its origin changed' })) : eff;
+}
+
+/** What a folder's changed origin holds back, and the command that confirms it. */
+export function heldText(client: string, path: string, held: { was: string; is: string | null }): string {
+  const what = held.was === path
+    ? `${path} had no origin and now has ${held.is ?? 'one'}, whose preferences were set apart from the folder's. Those set on the folder apply until you say, and nothing is pushed or opened early from it. To use the repository's instead`
+    : `${path}'s origin was ${held.was} and is now ${held.is ?? 'none'}, so preferences set for ${held.was} do not apply there, and nothing is pushed or opened early from it. If that is meant`;
+  return `${what}: callboard pref confirm --workspace ${shellWord(client)} --repo ${shellWord(path)}, or set a preference there`;
 }
 
 export function prefsForTask(db: DB, t: TaskRow): Effective[] {
@@ -77,8 +146,8 @@ export function prefsForTask(db: DB, t: TaskRow): Effective[] {
 }
 
 /** The layer that has Callboard open a draft PR when the task's review converges ('workspace acme'), or null when none does. */
-export function draftAtConvergence(db: DB, t: TaskRow): { from: string } | null {
-  const eff = prefsForTask(db, t);
+export function draftAtConvergence(db: DB, t: TaskRow, o: { fresh?: boolean } = {}): { from: string } | null {
+  const eff = prefsFor(db, chainForTask(db, t), o);
   return draftsAtConvergence(eff) ? { from: eff.find((e) => e.key === 'pr.draft-at-convergence')!.from! } : null;
 }
 
@@ -96,7 +165,7 @@ export function deliveryDefault(db: DB, client: string): { on: boolean; from: st
 export type RoundCap =
   | { cap: number; from: 'task' }
   | { cap: number; from: 'default' }
-  | { cap: number; from: 'pref'; layer: Layer; scope: string };
+  | { cap: number; from: 'pref'; layer: Layer; scope: string; repo?: { path: string; client: string } };
 
 /**
  * The task's own cap (callboard cap), else review.max-rounds on the most
@@ -105,7 +174,8 @@ export type RoundCap =
 export function roundCapFor(db: DB, t: TaskRow): RoundCap {
   if (t.cap !== null) return { cap: t.cap, from: 'task' };
   const best = winningRow(rowsFor(db, chainForTask(db, t)), 'review.max-rounds');
-  return best ? { cap: Number(best.value), from: 'pref', layer: best.layer, scope: best.scope } : { cap: DEFAULT_MAX_ROUNDS, from: 'default' };
+  // The command that changes a repository's takes a folder, where the task works.
+  return best ? { cap: Number(best.value), from: 'pref', layer: best.layer, scope: best.scope, ...(best.layer === 'repo' ? { repo: { path: t.repo, client: chainForTask(db, t).client! } } : {}) } : { cap: DEFAULT_MAX_ROUNDS, from: 'default' };
 }
 
 /** Where a cap came from, in words: "set for this task with callboard cap", "review.max-rounds on initiative I". */
@@ -126,7 +196,7 @@ export function maxRoundsCommand(rc: RoundCap): { command: string; reaches: stri
   const arg = shellWord(rc.scope);
   if (rc.layer === 'client') return { command: set(`--workspace ${arg} `), reaches: `workspace ${rc.scope}'s tasks` };
   if (rc.layer === 'initiative') return { command: set(`--initiative ${arg} `), reaches: `initiative ${rc.scope}'s tasks` };
-  return { command: set(`--repo ${arg} `), reaches: `the tasks in ${rc.scope}` };
+  return { command: set(`--workspace ${shellWord(rc.repo!.client)} --repo ${shellWord(rc.repo!.path)} `), reaches: `workspace ${rc.repo!.client}'s tasks in ${rc.scope}` };
 }
 
 /** One shell word that stands for s: s itself when the shell would not split or expand it, else single-quoted. */

@@ -76,311 +76,362 @@
 // answer so for that branch only; the branch is read from the path as GitHub
 // reads a URL: percent-decoded, and cut at a #, which starts a fragment.
 // Every call is appended to calls.log.
+//
+// It is a program, which fakeGh puts on the test's PATH as gh, and a function
+// (answerGh), which test/gh-here.ts calls in the test's own process: both give
+// the same (test/cli-gh-here.test.ts).
 import { execFileSync } from '../src/spawn.ts';
-import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const dir = process.env['FAKE_GH_DIR']!;
-const args = process.argv.slice(2);
-appendFileSync(join(dir, 'calls.log'), `${args.join(' ')}\n`);
-const slow = join(dir, 'slow');
-if (existsSync(slow)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(readFileSync(slow, 'utf8')));
-const held = (): boolean => {
-  try {
-    return args.join(' ').startsWith(readFileSync(join(dir, 'hold'), 'utf8').trim());
-  } catch {
-    return false; // let go, or the test is over
-  }
-};
-while (held()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-const fail = join(dir, 'fail');
-if (existsSync(fail)) {
-  process.stderr.write(readFileSync(fail, 'utf8'));
-  process.exit(1);
-}
-const [a, b, target] = args;
-/** The head of a branch where GitHub stands in: the repository in the file github, else where FAKE_GH_REPO's origin pushes; null when it has no such branch. */
-function onGithub(branch: string): string | null {
-  try {
-    const remote = existsSync(join(dir, 'github')) ? readFileSync(join(dir, 'github'), 'utf8').trim()
-      : execFileSync('git', ['remote', 'get-url', '--push', 'origin'], { cwd: process.env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
-    return execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: remote, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
-  } catch {
-    return null;
+/** Ends an answer where gh would exit. */
+class Exit extends Error {
+  code: number;
+  constructor(code: number) {
+    super(`exit ${code}`);
+    this.code = code;
   }
 }
-if (a === 'repo' && b === 'view') {
-  const own = join(dir, `visibility-${(target ?? '').replace('/', '-')}`);
-  const file = existsSync(own) ? own : join(dir, 'visibility');
-  const v = existsSync(file) ? readFileSync(file, 'utf8').trim() : 'PUBLIC';
-  process.stdout.write(`${JSON.stringify({ visibility: v })}\n`);
-} else if (a === 'api' && b === 'user') {
-  process.stdout.write('{"login":"dev"}\n');
-} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//.test(b ?? '')) {
-  failIf('fail-ref');
-  // As gh does, a # or ? ends the path (a fragment or a query), and the rest is percent-decoded.
-  const head = onGithub(decodeURIComponent(b!.replace(/^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//, '').replace(/[#?].*$/, '')));
-  if (!head) {
-    process.stderr.write('gh: Not Found (HTTP 404)\n');
-    process.exit(1);
+
+/**
+ * gh's answer to these arguments, from the files in env's FAKE_GH_DIR. alone:
+ * in a process of its own, which a call can be slowed, held, or killed in.
+ */
+export function answerGh(args: string[], env: NodeJS.ProcessEnv, o: { alone?: boolean } = {}): { status: number; out: string; err: string } {
+  let out = '';
+  let err = '';
+  try {
+    answer(args, env, o.alone ?? false, (s) => (out += s), (s) => (err += s));
+    return { status: 0, out, err };
+  } catch (e) {
+    if (!(e instanceof Exit)) throw e;
+    return { status: e.code, out, err };
   }
-  process.stdout.write(`${head}\n`);
-} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/.test(b ?? '')) {
-  const file = join(dir, `pr-${/issues\/(\d+)\//.exec(b!)![1]}.json`);
-  if (!existsSync(file)) {
-    process.stderr.write('gh: Not Found (HTTP 404)\n');
-    process.exit(1);
+}
+
+function exit(code: number): never {
+  throw new Exit(code);
+}
+
+const unfit = (what: string) => new Error(`a call to be ${what} needs a gh of its own (test/gh-here.ts)`);
+
+function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (s: string) => void, complain: (s: string) => void): void {
+  const dir = env['FAKE_GH_DIR']!;
+  appendFileSync(join(dir, 'calls.log'), `${args.join(' ')}\n`);
+  const slow = join(dir, 'slow');
+  if (existsSync(slow)) {
+    if (!alone) throw unfit('slowed');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(readFileSync(slow, 'utf8')));
   }
-  const pr = JSON.parse(readFileSync(file, 'utf8')) as { comments?: { author?: { login: string }; body?: string; url?: string }[] };
-  const page = (pr.comments ?? []).map((x) => ({ html_url: x.url ?? null, body: x.body ?? '', user: x.author ? { login: x.author.login } : null }));
-  process.stdout.write(`${JSON.stringify(args.includes('--slurp') ? [page] : page)}\n`);
-} else if (a === 'api' && /^repos\/[^/]+\/[^/]+$/.test(b ?? '')) {
-  const file = join(dir, 'repo.json');
-  process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '{"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}\n');
-} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/rules\/branches\/./.test(b ?? '')) {
-  const file = join(dir, 'rules.json');
-  process.stdout.write(existsSync(file) && policyBranch(b!.replace(/^repos\/[^/]+\/[^/]+\/rules\/branches\//, '')) ? readFileSync(file, 'utf8') : '[]\n');
-} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/branches\/.+\/protection/.test(b ?? '')) {
-  const file = join(dir, 'protection.json');
-  // A # in the path starts a fragment: the request GitHub gets ends before it.
-  const path = b!.split('#')[0]!;
-  if (!existsSync(file) || !/\/protection$/.test(path) || !policyBranch(path.replace(/^repos\/[^/]+\/[^/]+\/branches\//, '').replace(/\/protection$/, ''))) {
-    process.stderr.write('gh: Branch not protected (HTTP 404)\n');
-    process.exit(1);
-  }
-  process.stdout.write(readFileSync(file, 'utf8'));
-} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/check-runs\/\d+\/annotations$/.test(b ?? '')) {
-  failIf('fail-annotations');
-  const file = join(dir, `annotations-${/check-runs\/(\d+)\//.exec(b!)![1]}.json`);
-  process.stdout.write(existsSync(file) ? readFileSync(file, 'utf8') : '[]\n');
-} else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/actions\/runs\/\d+(\/jobs(\?.*)?)?$/.test(b ?? '')) {
-  failIf('fail-run');
-  const file = join(dir, `run-${/runs\/(\d+)/.exec(b!)![1]}.json`);
-  if (!existsSync(file)) {
-    process.stderr.write('gh: Not Found (HTTP 404)\n');
-    process.exit(1);
-  }
-  const { jobs, ...run } = JSON.parse(readFileSync(file, 'utf8')) as { jobs: unknown[] };
-  const page = { total_count: jobs.length, jobs };
-  process.stdout.write(`${JSON.stringify(!b!.includes('/jobs') ? run : args.includes('--slurp') ? [page] : page)}\n`);
-} else if (a === 'api' && b === 'graphql') {
-  failIf('fail-graphql');
-  const field = (k: string) => args.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
-  const query = field('query') ?? '';
-  const file = join(dir, `pr-${field('number')}.json`);
-  if (!existsSync(file)) {
-    process.stderr.write('gh: Could not resolve to a PullRequest\n');
-    process.exit(1);
-  }
-  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-  type Item = { author?: { login: string; __typename?: string }; createdAt?: string; submittedAt?: string };
-  const node = (x: Item) => ({ author: x.author ? { __typename: x.author.__typename ?? 'User', login: x.author.login } : null, createdAt: x.createdAt, submittedAt: x.submittedAt });
-  /** A connection's window, as the query asks it: its first or last <n>, or all of it when the query names no window. */
-  const windowOf = (k: string, items: Item[]): { items: Item[]; first: number | null } => {
-    const m = new RegExp(`${k}\\((first|last):\\s*(\\d+)`).exec(query);
-    if (!m) return { items, first: null };
-    return m[1] === 'last' ? { items: items.slice(-Number(m[2])), first: null } : { items, first: Number(m[2]) };
+  const held = (): boolean => {
+    try {
+      return args.join(' ').startsWith(readFileSync(join(dir, 'hold'), 'utf8').trim());
+    } catch {
+      return false; // let go, or the test is over
+    }
   };
-  const reviews = windowOf('latestReviews', (pr['latestReviews'] ?? []) as Item[]);
-  const comments = windowOf('comments', (pr['comments'] ?? []) as Item[]);
-  // comments(first: <n>) is paged, n at a time: gh --paginate reads every page, and --slurp gives them as an array.
-  const pages: Item[][] = [];
-  if (comments.first === null) pages.push(comments.items);
-  else for (let i = 0; i === 0 || i < comments.items.length; i += comments.first) pages.push(comments.items.slice(i, i + comments.first));
-  const answer = (page: Item[], i: number) => ({ data: { repository: { pullRequest: {
-    comments: { nodes: page.map(node), pageInfo: { hasNextPage: i < pages.length - 1, endCursor: `c${i}` } },
-    latestReviews: { nodes: reviews.items.slice(0, reviews.first ?? undefined).map(node) },
-  } } } });
-  const out = args.includes('--paginate') ? pages.map(answer) : [answer(pages[0]!, 0)];
-  process.stdout.write(args.includes('--slurp') ? `${JSON.stringify(out)}\n` : out.map((x) => `${JSON.stringify(x)}\n`).join(''));
-} else if (a === 'pr' && b === 'view') {
-  const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
-  const file = join(dir, `pr-${n}.json`);
-  if (!n || !existsSync(file)) {
-    process.stderr.write(`no pull requests found for ${target}\n`);
-    process.exit(1);
+  while (held()) {
+    if (!alone) throw unfit('held');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   }
-  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-  const head = pr['headRefOid'];
-  const [, owner, name] = /github\.com\/([^/]+)\/([^/]+)\/pull\//.exec(target ?? '') ?? [];
-  pr['headRepositoryOwner'] ??= { login: owner };
-  pr['headRepository'] ??= { name };
-  pr['baseRefName'] ??= 'main';
-  pr['headRefName'] ??= typeof head === 'string' && /^@(github:|refs\/remotes\/origin\/)/.test(head) ? head.replace(/^@(github:|refs\/remotes\/origin\/)/, '') : 'feat/demo';
-  if (typeof head === 'string' && head.startsWith('@github:')) {
-    pr['headRefOid'] = onGithub(head.slice('@github:'.length));
-  } else if (typeof head === 'string' && head.startsWith('@')) {
-    pr['headRefOid'] = execFileSync('git', ['rev-parse', head.slice(1)], { cwd: process.env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
+  const fail = join(dir, 'fail');
+  if (existsSync(fail)) {
+    complain(readFileSync(fail, 'utf8'));
+    exit(1);
   }
-  const base = pr['baseRefOid'];
-  if (typeof base === 'string' && base.startsWith('@')) {
-    pr['baseRefOid'] = execFileSync('git', ['rev-parse', base.slice(1)], { cwd: process.env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
-  }
-  // _failingOn: the checks fail on that head only; any other head passes them.
-  const on = pr['_failingOn'];
-  delete pr['_failingOn'];
-  if (typeof on === 'string' && on !== pr['headRefOid'] && Array.isArray(pr['statusCheckRollup'])) {
-    for (const c of pr['statusCheckRollup'] as Record<string, unknown>[]) if (c['conclusion'] === 'FAILURE') c['conclusion'] = 'SUCCESS';
-  }
-  // gh gives each comment's and review's author by login only.
-  for (const k of ['comments', 'latestReviews']) {
-    for (const x of (pr[k] ?? []) as { author?: Record<string, unknown> }[]) if (x.author) delete x.author['__typename'];
-  }
-  process.stdout.write(`${JSON.stringify(pr)}\n`);
-} else if (a === 'pr' && b === 'list') {
-  prList();
-} else if (a === 'pr' && b === 'create') {
-  failIf('fail-create');
-  if (existsSync(join(dir, 'create-prints'))) {
-    process.stdout.write(readFileSync(join(dir, 'create-prints'), 'utf8'));
-    process.exit(0);
-  }
-  const n = existsSync(join(dir, 'create-number')) ? Number(readFileSync(join(dir, 'create-number'), 'utf8').trim()) : 7;
-  writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
-    state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@github:${opt('--head')}`, mergeable: 'MERGEABLE', reviewDecision: '',
-    statusCheckRollup: [], latestReviews: [], comments: [], title: opt('--title'), body: opt('--body') ?? readFileSync(opt('--body-file')!, 'utf8'), isDraft: args.includes('--draft'),
-  }));
-  failIf('fail-create-after');
-  lose('create');
-  process.stdout.write(`Creating pull request for ${opt('--head')} into ${opt('--base')} in ${opt('--repo')}\n\nhttps://github.com/${opt('--repo')}/pull/${n}\n`);
-} else if (a === 'pr' && b === 'edit') {
-  failIf('fail-edit');
-  lose('edit-before');
-  const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);
-  if (!existsSync(file)) {
-    process.stderr.write(`no pull requests found for ${target}\n`);
-    process.exit(1);
-  }
-  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-  if (opt('--title') !== undefined) pr['title'] = opt('--title');
-  if (opt('--body-file') !== undefined) pr['body'] = readFileSync(opt('--body-file')!, 'utf8');
-  writeFileSync(file, JSON.stringify(pr));
-  failIf('fail-edit-after');
-  lose('edit');
-  process.stdout.write(`${target}\n`);
-} else if (a === 'pr' && b === 'ready') {
-  failIf('fail-ready');
-  lose('ready-before');
-  const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);
-  if (!existsSync(file)) {
-    process.stderr.write(`no pull requests found for ${target}\n`);
-    process.exit(1);
-  }
-  writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>), isDraft: false }));
-  failIf('fail-ready-after');
-  lose('ready');
-  process.stdout.write(`✓ Pull request ${target} is marked as "ready for review"\n`);
-} else if (a === 'pr' && b === 'comment') {
-  failIf('fail-comment');
-  const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
-  const file = join(dir, `pr-${n}.json`);
-  if (!existsSync(file)) {
-    process.stderr.write(`no pull requests found for ${target}\n`);
-    process.exit(1);
-  }
-  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-  const comments = (pr['comments'] ?? []) as Record<string, unknown>[];
-  const url = `${target}#issuecomment-${1000 + comments.length}`;
-  comments.push({ author: { login: 'dev' }, createdAt: '2026-12-01T12:00:00Z', body: readFileSync(opt('--body-file')!, 'utf8'), url });
-  writeFileSync(file, JSON.stringify({ ...pr, comments }));
-  failIf('fail-comment-after');
-  process.stdout.write(`${url}\n`);
-} else if (a === 'pr' && b === 'merge') {
-  failIf('fail-merge');
-  const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);
-  if (!existsSync(file)) {
-    process.stderr.write(`no pull requests found for ${target}\n`);
-    process.exit(1);
-  }
-  const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-  const raw = String(pr['headRefOid'] ?? '');
-  const head = raw.startsWith('@github:') ? onGithub(raw.slice('@github:'.length))
-    : raw.startsWith('@') ? execFileSync('git', ['rev-parse', raw.slice(1)], { cwd: process.env['FAKE_GH_REPO'], encoding: 'utf8' }).trim() : raw;
-  if (opt('--match-head-commit') !== head) {
-    process.stderr.write('GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n');
-    process.exit(1);
-  }
-  writeFileSync(file, JSON.stringify({ ...pr, state: 'MERGED', mergedAt: '2026-11-29T12:00:00Z', mergeCommit: { oid: head } }));
-  lose('merge');
-  process.stdout.write(`✓ Squashed and merged pull request ${target}\n`);
-} else {
-  process.stderr.write(`fake gh: unsupported: ${args.join(' ')}\n`);
-  process.exit(1);
-}
-
-/** Whether the branch a policy path names, read as GitHub reads the URL, is the one linear-branch names (any, without that file). */
-function policyBranch(raw: string): boolean {
-  const f = join(dir, 'linear-branch');
-  if (!existsSync(f)) return true;
-  return decodeURIComponent(raw.split('#')[0]!) === readFileSync(f, 'utf8').trim();
-}
-
-function opt(name: string): string | undefined {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-}
-
-/** With the file lose, whose text is this point, kills the whole call, Callboard's wrapper with it, as a reboot would: no answer is left. The file goes, so it does so once. */
-function lose(point: string): void {
-  const f = join(dir, 'lose');
-  if (!existsSync(f) || readFileSync(f, 'utf8').trim() !== point) return;
-  rmSync(f);
-  process.kill(-Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' }).trim()), 'SIGKILL');
-}
-
-function failIf(name: string): void {
-  const f = join(dir, name);
-  if (existsSync(f)) {
-    process.stderr.write(readFileSync(f, 'utf8'));
-    process.exit(1);
-  }
-}
-
-/** gh pr list --head <branch>: the PRs in the pr-<n>.json files from that branch into --base, in any state, the newest first; each by dev in the task's repository unless its file says otherwise. */
-function prsFrom(branch: string): void {
-  const prs = readdirSync(dir).map((f) => /^pr-(\d+)\.json$/.exec(f)?.[1]).filter((n): n is string => !!n).map(Number).sort((x, y) => y - x).map((n) => {
-    const pr = JSON.parse(readFileSync(join(dir, `pr-${n}.json`), 'utf8')) as Record<string, unknown>;
-    const head = String(pr['headRefOid'] ?? '');
-    const [owner, name] = (opt('--repo') ?? '/').split('/');
-    return {
-      ...pr, number: n, url: `https://github.com/${opt('--repo')}/pull/${n}`, title: pr['title'] ?? '', body: pr['body'] ?? '', author: pr['author'] ?? { login: 'dev' },
-      headRefName: pr['headRefName'] ?? (head.startsWith('@github:') ? head.slice('@github:'.length) : 'feat/demo'), baseRefName: pr['baseRefName'] ?? 'main',
-      headRefOid: head.startsWith('@github:') ? onGithub(head.slice('@github:'.length)) : head,
-      headRepository: pr['headRepository'] ?? { name }, headRepositoryOwner: pr['headRepositoryOwner'] ?? { login: owner },
-    } as Record<string, unknown>;
-  }).filter((p) => p['headRefName'] === branch && p['baseRefName'] === opt('--base'));
-  const fields = opt('--json')!.split(',');
-  process.stdout.write(`${JSON.stringify(prs.map((p) => Object.fromEntries(fields.map((f) => [f, p[f] ?? null]))))}\n`);
-}
-
-function prList(): void {
-  const from = opt('--head');
-  if (from !== undefined) return prsFrom(from);
-  const failList = join(dir, 'fail-list');
-  if (existsSync(failList)) {
-    const [match, message] = readFileSync(failList, 'utf8').split('\n');
-    if (args.join(' ').includes(match!)) {
-      process.stderr.write(`${message}\n`);
-      process.exit(1);
+  const [a, b, target] = args;
+  /** The head of a branch where GitHub stands in: the repository in the file github, else where FAKE_GH_REPO's origin pushes; null when it has no such branch. */
+  function onGithub(branch: string): string | null {
+    try {
+      const remote = existsSync(join(dir, 'github')) ? readFileSync(join(dir, 'github'), 'utf8').trim()
+        : execFileSync('git', ['remote', 'get-url', '--push', 'origin'], { cwd: env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
+      return execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: remote, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+    } catch {
+      return null;
     }
   }
-  const me = (login: string) => (login === '@me' ? 'dev' : login);
-  type Pr = Record<string, unknown> & { _author: string; _requested?: string[]; _reviewedBy?: string[] };
-  const file = join(dir, 'pr-list.json');
-  let prs = (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []) as Pr[];
-  const author = opt('--author');
-  if (author) prs = prs.filter((p) => p._author === me(author));
-  for (const q of (opt('--search') ?? '').split(' ').filter(Boolean)) {
-    const m = /^(-?)(author|review-requested|reviewed-by):(.+)$/.exec(q);
-    if (!m) {
-      process.stderr.write(`fake gh: unsupported search: ${q}\n`);
-      process.exit(1);
+  if (a === 'repo' && b === 'view') {
+    const own = join(dir, `visibility-${(target ?? '').replace('/', '-')}`);
+    const file = existsSync(own) ? own : join(dir, 'visibility');
+    const v = existsSync(file) ? readFileSync(file, 'utf8').trim() : 'PUBLIC';
+    print(`${JSON.stringify({ visibility: v })}\n`);
+  } else if (a === 'api' && b === 'user') {
+    print('{"login":"dev"}\n');
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//.test(b ?? '')) {
+    failIf('fail-ref');
+    // As gh does, a # or ? ends the path (a fragment or a query), and the rest is percent-decoded.
+    const head = onGithub(decodeURIComponent(b!.replace(/^repos\/[^/]+\/[^/]+\/git\/ref\/heads\//, '').replace(/[#?].*$/, '')));
+    if (!head) {
+      complain('gh: Not Found (HTTP 404)\n');
+      exit(1);
     }
-    const who = me(m[3]!);
-    const has = (p: Pr) => (m[2] === 'author' ? p._author === who : m[2] === 'review-requested' ? (p._requested ?? []).includes(who) : (p._reviewedBy ?? []).includes(who));
-    prs = prs.filter((p) => has(p) !== (m[1] === '-'));
+    print(`${head}\n`);
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/.test(b ?? '')) {
+    const file = join(dir, `pr-${/issues\/(\d+)\//.exec(b!)![1]}.json`);
+    if (!existsSync(file)) {
+      complain('gh: Not Found (HTTP 404)\n');
+      exit(1);
+    }
+    const pr = JSON.parse(readFileSync(file, 'utf8')) as { comments?: { author?: { login: string }; body?: string; url?: string }[] };
+    const page = (pr.comments ?? []).map((x) => ({ html_url: x.url ?? null, body: x.body ?? '', user: x.author ? { login: x.author.login } : null }));
+    print(`${JSON.stringify(args.includes('--slurp') ? [page] : page)}\n`);
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+$/.test(b ?? '')) {
+    const file = join(dir, 'repo.json');
+    print(existsSync(file) ? readFileSync(file, 'utf8') : '{"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}\n');
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/rules\/branches\/./.test(b ?? '')) {
+    const file = join(dir, 'rules.json');
+    print(existsSync(file) && policyBranch(b!.replace(/^repos\/[^/]+\/[^/]+\/rules\/branches\//, '')) ? readFileSync(file, 'utf8') : '[]\n');
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/branches\/.+\/protection/.test(b ?? '')) {
+    const file = join(dir, 'protection.json');
+    // A # in the path starts a fragment: the request GitHub gets ends before it.
+    const path = b!.split('#')[0]!;
+    if (!existsSync(file) || !/\/protection$/.test(path) || !policyBranch(path.replace(/^repos\/[^/]+\/[^/]+\/branches\//, '').replace(/\/protection$/, ''))) {
+      complain('gh: Branch not protected (HTTP 404)\n');
+      exit(1);
+    }
+    print(readFileSync(file, 'utf8'));
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/check-runs\/\d+\/annotations$/.test(b ?? '')) {
+    failIf('fail-annotations');
+    const file = join(dir, `annotations-${/check-runs\/(\d+)\//.exec(b!)![1]}.json`);
+    print(existsSync(file) ? readFileSync(file, 'utf8') : '[]\n');
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/actions\/runs\/\d+(\/jobs(\?.*)?)?$/.test(b ?? '')) {
+    failIf('fail-run');
+    const file = join(dir, `run-${/runs\/(\d+)/.exec(b!)![1]}.json`);
+    if (!existsSync(file)) {
+      complain('gh: Not Found (HTTP 404)\n');
+      exit(1);
+    }
+    const { jobs, ...run } = JSON.parse(readFileSync(file, 'utf8')) as { jobs: unknown[] };
+    const page = { total_count: jobs.length, jobs };
+    print(`${JSON.stringify(!b!.includes('/jobs') ? run : args.includes('--slurp') ? [page] : page)}\n`);
+  } else if (a === 'api' && b === 'graphql') {
+    failIf('fail-graphql');
+    const field = (k: string) => args.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
+    const query = field('query') ?? '';
+    const file = join(dir, `pr-${field('number')}.json`);
+    if (!existsSync(file)) {
+      complain('gh: Could not resolve to a PullRequest\n');
+      exit(1);
+    }
+    const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    type Item = { author?: { login: string; __typename?: string }; createdAt?: string; submittedAt?: string };
+    const node = (x: Item) => ({ author: x.author ? { __typename: x.author.__typename ?? 'User', login: x.author.login } : null, createdAt: x.createdAt, submittedAt: x.submittedAt });
+    /** A connection's window, as the query asks it: its first or last <n>, or all of it when the query names no window. */
+    const windowOf = (k: string, items: Item[]): { items: Item[]; first: number | null } => {
+      const m = new RegExp(`${k}\\((first|last):\\s*(\\d+)`).exec(query);
+      if (!m) return { items, first: null };
+      return m[1] === 'last' ? { items: items.slice(-Number(m[2])), first: null } : { items, first: Number(m[2]) };
+    };
+    const reviews = windowOf('latestReviews', (pr['latestReviews'] ?? []) as Item[]);
+    const comments = windowOf('comments', (pr['comments'] ?? []) as Item[]);
+    // comments(first: <n>) is paged, n at a time: gh --paginate reads every page, and --slurp gives them as an array.
+    const pages: Item[][] = [];
+    if (comments.first === null) pages.push(comments.items);
+    else for (let i = 0; i === 0 || i < comments.items.length; i += comments.first) pages.push(comments.items.slice(i, i + comments.first));
+    const answer = (page: Item[], i: number) => ({ data: { repository: { pullRequest: {
+      comments: { nodes: page.map(node), pageInfo: { hasNextPage: i < pages.length - 1, endCursor: `c${i}` } },
+      latestReviews: { nodes: reviews.items.slice(0, reviews.first ?? undefined).map(node) },
+    } } } });
+    const out = args.includes('--paginate') ? pages.map(answer) : [answer(pages[0]!, 0)];
+    print(args.includes('--slurp') ? `${JSON.stringify(out)}\n` : out.map((x) => `${JSON.stringify(x)}\n`).join(''));
+  } else if (a === 'pr' && b === 'view') {
+    const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
+    const file = join(dir, `pr-${n}.json`);
+    if (!n || !existsSync(file)) {
+      complain(`no pull requests found for ${target}\n`);
+      exit(1);
+    }
+    const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const head = pr['headRefOid'];
+    const [, owner, name] = /github\.com\/([^/]+)\/([^/]+)\/pull\//.exec(target ?? '') ?? [];
+    pr['headRepositoryOwner'] ??= { login: owner };
+    pr['headRepository'] ??= { name };
+    pr['baseRefName'] ??= 'main';
+    pr['headRefName'] ??= typeof head === 'string' && /^@(github:|refs\/remotes\/origin\/)/.test(head) ? head.replace(/^@(github:|refs\/remotes\/origin\/)/, '') : 'feat/demo';
+    if (typeof head === 'string' && head.startsWith('@github:')) {
+      pr['headRefOid'] = onGithub(head.slice('@github:'.length));
+    } else if (typeof head === 'string' && head.startsWith('@')) {
+      pr['headRefOid'] = execFileSync('git', ['rev-parse', head.slice(1)], { cwd: env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
+    }
+    const base = pr['baseRefOid'];
+    if (typeof base === 'string' && base.startsWith('@')) {
+      pr['baseRefOid'] = execFileSync('git', ['rev-parse', base.slice(1)], { cwd: env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
+    }
+    // _failingOn: the checks fail on that head only; any other head passes them.
+    const on = pr['_failingOn'];
+    delete pr['_failingOn'];
+    if (typeof on === 'string' && on !== pr['headRefOid'] && Array.isArray(pr['statusCheckRollup'])) {
+      for (const c of pr['statusCheckRollup'] as Record<string, unknown>[]) if (c['conclusion'] === 'FAILURE') c['conclusion'] = 'SUCCESS';
+    }
+    // gh gives each comment's and review's author by login only.
+    for (const k of ['comments', 'latestReviews']) {
+      for (const x of (pr[k] ?? []) as { author?: Record<string, unknown> }[]) if (x.author) delete x.author['__typename'];
+    }
+    print(`${JSON.stringify(pr)}\n`);
+  } else if (a === 'pr' && b === 'list') {
+    prList();
+  } else if (a === 'pr' && b === 'create') {
+    failIf('fail-create');
+    if (existsSync(join(dir, 'create-prints'))) {
+      print(readFileSync(join(dir, 'create-prints'), 'utf8'));
+      exit(0);
+    }
+    const n = existsSync(join(dir, 'create-number')) ? Number(readFileSync(join(dir, 'create-number'), 'utf8').trim()) : 7;
+    writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
+      state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@github:${opt('--head')}`, mergeable: 'MERGEABLE', reviewDecision: '',
+      statusCheckRollup: [], latestReviews: [], comments: [], title: opt('--title'), body: opt('--body') ?? readFileSync(opt('--body-file')!, 'utf8'), isDraft: args.includes('--draft'),
+    }));
+    failIf('fail-create-after');
+    lose('create');
+    print(`Creating pull request for ${opt('--head')} into ${opt('--base')} in ${opt('--repo')}\n\nhttps://github.com/${opt('--repo')}/pull/${n}\n`);
+  } else if (a === 'pr' && b === 'edit') {
+    failIf('fail-edit');
+    lose('edit-before');
+    const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);
+    if (!existsSync(file)) {
+      complain(`no pull requests found for ${target}\n`);
+      exit(1);
+    }
+    const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (opt('--title') !== undefined) pr['title'] = opt('--title');
+    if (opt('--body-file') !== undefined) pr['body'] = readFileSync(opt('--body-file')!, 'utf8');
+    writeFileSync(file, JSON.stringify(pr));
+    failIf('fail-edit-after');
+    lose('edit');
+    print(`${target}\n`);
+  } else if (a === 'pr' && b === 'ready') {
+    failIf('fail-ready');
+    lose('ready-before');
+    const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);
+    if (!existsSync(file)) {
+      complain(`no pull requests found for ${target}\n`);
+      exit(1);
+    }
+    writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>), isDraft: false }));
+    failIf('fail-ready-after');
+    lose('ready');
+    print(`✓ Pull request ${target} is marked as "ready for review"\n`);
+  } else if (a === 'pr' && b === 'comment') {
+    failIf('fail-comment');
+    const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
+    const file = join(dir, `pr-${n}.json`);
+    if (!existsSync(file)) {
+      complain(`no pull requests found for ${target}\n`);
+      exit(1);
+    }
+    const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const comments = (pr['comments'] ?? []) as Record<string, unknown>[];
+    const url = `${target}#issuecomment-${1000 + comments.length}`;
+    comments.push({ author: { login: 'dev' }, createdAt: '2026-12-01T12:00:00Z', body: readFileSync(opt('--body-file')!, 'utf8'), url });
+    writeFileSync(file, JSON.stringify({ ...pr, comments }));
+    failIf('fail-comment-after');
+    print(`${url}\n`);
+  } else if (a === 'pr' && b === 'merge') {
+    failIf('fail-merge');
+    const file = join(dir, `pr-${/\/pull\/(\d+)/.exec(target ?? '')?.[1]}.json`);
+    if (!existsSync(file)) {
+      complain(`no pull requests found for ${target}\n`);
+      exit(1);
+    }
+    const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const raw = String(pr['headRefOid'] ?? '');
+    const head = raw.startsWith('@github:') ? onGithub(raw.slice('@github:'.length))
+      : raw.startsWith('@') ? execFileSync('git', ['rev-parse', raw.slice(1)], { cwd: env['FAKE_GH_REPO'], encoding: 'utf8' }).trim() : raw;
+    if (opt('--match-head-commit') !== head) {
+      complain('GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n');
+      exit(1);
+    }
+    writeFileSync(file, JSON.stringify({ ...pr, state: 'MERGED', mergedAt: '2026-11-29T12:00:00Z', mergeCommit: { oid: head } }));
+    lose('merge');
+    print(`✓ Squashed and merged pull request ${target}\n`);
+  } else {
+    complain(`fake gh: unsupported: ${args.join(' ')}\n`);
+    exit(1);
   }
-  const fields = (opt('--json') ?? '').split(',').filter(Boolean);
-  const out = prs.slice(0, Number(opt('--limit') ?? 30)).map((p) => Object.fromEntries(fields.map((f) => [f, p[f]])));
-  process.stdout.write(`${JSON.stringify(out)}\n`);
+
+  /** Whether the branch a policy path names, read as GitHub reads the URL, is the one linear-branch names (any, without that file). */
+  function policyBranch(raw: string): boolean {
+    const f = join(dir, 'linear-branch');
+    if (!existsSync(f)) return true;
+    return decodeURIComponent(raw.split('#')[0]!) === readFileSync(f, 'utf8').trim();
+  }
+
+  function opt(name: string): string | undefined {
+    const i = args.indexOf(name);
+    return i >= 0 ? args[i + 1] : undefined;
+  }
+
+  /** With the file lose, whose text is this point, kills the whole call, Callboard's wrapper with it, as a reboot would: no answer is left. The file goes, so it does so once. */
+  function lose(point: string): void {
+    const f = join(dir, 'lose');
+    if (!existsSync(f) || readFileSync(f, 'utf8').trim() !== point) return;
+    if (!alone) throw unfit('lost');
+    rmSync(f);
+    process.kill(-Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' }).trim()), 'SIGKILL');
+  }
+
+  function failIf(name: string): void {
+    const f = join(dir, name);
+    if (existsSync(f)) {
+      complain(readFileSync(f, 'utf8'));
+      exit(1);
+    }
+  }
+
+  /** gh pr list --head <branch>: the PRs in the pr-<n>.json files from that branch into --base, in any state, the newest first; each by dev in the task's repository unless its file says otherwise. */
+  function prsFrom(branch: string): void {
+    const prs = readdirSync(dir).map((f) => /^pr-(\d+)\.json$/.exec(f)?.[1]).filter((n): n is string => !!n).map(Number).sort((x, y) => y - x).map((n) => {
+      const pr = JSON.parse(readFileSync(join(dir, `pr-${n}.json`), 'utf8')) as Record<string, unknown>;
+      const head = String(pr['headRefOid'] ?? '');
+      const [owner, name] = (opt('--repo') ?? '/').split('/');
+      return {
+        ...pr, number: n, url: `https://github.com/${opt('--repo')}/pull/${n}`, title: pr['title'] ?? '', body: pr['body'] ?? '', author: pr['author'] ?? { login: 'dev' },
+        headRefName: pr['headRefName'] ?? (head.startsWith('@github:') ? head.slice('@github:'.length) : 'feat/demo'), baseRefName: pr['baseRefName'] ?? 'main',
+        headRefOid: head.startsWith('@github:') ? onGithub(head.slice('@github:'.length)) : head,
+        headRepository: pr['headRepository'] ?? { name }, headRepositoryOwner: pr['headRepositoryOwner'] ?? { login: owner },
+      } as Record<string, unknown>;
+    }).filter((p) => p['headRefName'] === branch && p['baseRefName'] === opt('--base'));
+    const fields = opt('--json')!.split(',');
+    print(`${JSON.stringify(prs.map((p) => Object.fromEntries(fields.map((f) => [f, p[f] ?? null]))))}\n`);
+  }
+
+  function prList(): void {
+    const from = opt('--head');
+    if (from !== undefined) return prsFrom(from);
+    const failList = join(dir, 'fail-list');
+    if (existsSync(failList)) {
+      const [match, message] = readFileSync(failList, 'utf8').split('\n');
+      if (args.join(' ').includes(match!)) {
+        complain(`${message}\n`);
+        exit(1);
+      }
+    }
+    const me = (login: string) => (login === '@me' ? 'dev' : login);
+    type Pr = Record<string, unknown> & { _author: string; _requested?: string[]; _reviewedBy?: string[] };
+    const file = join(dir, 'pr-list.json');
+    let prs = (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []) as Pr[];
+    const author = opt('--author');
+    if (author) prs = prs.filter((p) => p._author === me(author));
+    for (const q of (opt('--search') ?? '').split(' ').filter(Boolean)) {
+      const m = /^(-?)(author|review-requested|reviewed-by):(.+)$/.exec(q);
+      if (!m) {
+        complain(`fake gh: unsupported search: ${q}\n`);
+        exit(1);
+      }
+      const who = me(m[3]!);
+      const has = (p: Pr) => (m[2] === 'author' ? p._author === who : m[2] === 'review-requested' ? (p._requested ?? []).includes(who) : (p._reviewedBy ?? []).includes(who));
+      prs = prs.filter((p) => has(p) !== (m[1] === '-'));
+    }
+    const fields = (opt('--json') ?? '').split(',').filter(Boolean);
+    const out = prs.slice(0, Number(opt('--limit') ?? 30)).map((p) => Object.fromEntries(fields.map((f) => [f, p[f]])));
+    print(`${JSON.stringify(out)}\n`);
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const r = answerGh(process.argv.slice(2), process.env, { alone: true });
+  process.stdout.write(r.out);
+  process.stderr.write(r.err);
+  process.exitCode = r.status;
 }

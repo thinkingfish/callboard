@@ -132,6 +132,11 @@ text. Change it here, not in a harness-specific copy.
   crash (`CALLBOARD_CRASH_AT`) are spawned (`spawned` in
   `test/helpers.ts`), and a test that checks the binary
   itself spawns it (`cbAsync`, `spawn(BIN)`).
+  In a home whose fake `gh` is `fakeGh(e, { here: true })`, those commands'
+  calls to GitHub are answered in that process too (`test/gh-here.ts`), but
+  for a call that is to be lost, held, slowed, or not waited for;
+  `gh.real()` starts `gh` for every call from there on, and
+  `CALLBOARD_TEST_GH=spawn` in every test.
   `CALLBOARD_TEST_SPAWN=1` spawns every command, and
   `CALLBOARD_TEST_PROFILE=<file>` writes where each test's time went. A test that
   waits for a real process waits for what happened, with `waitFor` or
@@ -241,7 +246,8 @@ text. Change it here, not in a harness-specific copy.
   `test/sim/known.ts` is shrunk to a regression in `test/sim/regressions/`.
   `--closing` also closes, abandons, parks, and reopens the task at any
   moment and judges what each close did (`test/sim/closing.ts`).
-  `--drafts` turns draft PRs on (`withDrafts` in `test/sim/scheduler.ts`).
+  `--drafts` turns draft PRs on, and `--journal` an engineering journal the
+  author closes (`withDrafts`, `withJournal` in `test/sim/scheduler.ts`).
   A new option goes in a function like these, never in `configFor`, so the
   seeds in use keep their runs.
   `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),
@@ -302,7 +308,14 @@ text. Change it here, not in a harness-specific copy.
   branches for private names; `src/followup.ts` reads the git state the
   engine's post-convergence prompts depend on, and whether a repository
   keeps an engineering journal, which decides whether any prompt names
-  one. `test/fake-gh.ts` stands in for `gh` in tests.
+  one. `test/fake-gh.ts` stands in for `gh` in tests, as a program or a
+  function (`test/cli-gh-here.test.ts` holds both to the same answers).
+- `src/carry.ts` is the check that keeps a review's convergence on one more
+  commit in place of a reviewer: the journal's close or, on a docs task, the
+  editor's notes from the converged round, word for word. It reads git, and
+  `src/core/carry.ts` judges the text. The submission's row records it
+  (`carry`), and `settleCarries` in `src/core/predict.ts` says whether it
+  still counts. What it cannot read, it refuses, and the commit is reviewed.
 - `src/github.ts` makes the calls to GitHub under the tick lock: each is a
   child of its own, which the holder waits for only while its budget lasts
   (3 s in all; `CALLBOARD_GITHUB_WAIT_MS` in a test home) and whose answer a
@@ -312,7 +325,8 @@ text. Change it here, not in a harness-specific copy.
   flight at a time, settled by what its row says it was for.
   `src/ghwrite.ts` is the child that opens a PR, edits one's text, or marks
   one ready: it reads,
-  checks, and writes in one process. `src/core/ghwrites.ts` holds the rules
+  checks, and writes in one process (`src/guardedwrite.ts`, which a test can
+  also run in its own). `src/core/ghwrites.ts` holds the rules
   for a write whose answer was lost.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
 - `src/check.ts` is `callboard check`: it runs the repository's check
@@ -415,6 +429,14 @@ text. Change it here, not in a harness-specific copy.
   the docs tasks it starts and follows to their PRs, its memory, and
   `callboard writer`; `src/core/writer.ts` holds its prompt text, the
   memory's kinds, and what counts as a doc and as a citation of a file.
+- `src/prefs.ts` stores the developer's preferences and gives those in
+  effect; `src/core/prefs.ts` holds the keys, their checks, and which need a
+  reason (`NEEDS_REASON`). `src/repository.ts` says which repository a folder
+  is, by its origin's address (`src/core/repository.ts` reads the URL), and
+  holds early publishing in a folder whose origin changed. `src/policy.ts`
+  holds what Callboard knows of a repository beside its preferences, and
+  attention's `[policy]` items; `src/core/policy.ts` their dates and what
+  counts as a clear change.
 - `src/schedule.ts` is `callboard schedule`: a workspace's recurring tasks,
   which the watcher queues from a saved brief at each due time (skipping
   while the last run's task is open), each run's window (`{{since}}`,
@@ -474,6 +496,12 @@ agent that authors a change does not review it.
   and its requests leave it out. Either way, if the branch moved during
   the review, Callboard sends the newer commits for review as a catch-up:
   there is nothing to ask the developer.
+- The commit that closes the journal entry (below) needs no reviewer:
+  Callboard checks it itself, and the review's convergence carries over to
+  it. It accepts one commit on top of the converged one, submitted with no
+  `--note`, that changes only `status`, `updated`, and `prs` in entries the
+  branch already changed. Anything else is reviewed. The author runs the
+  quick check on it.
 - Reviewers work in their own worktree with a detached HEAD, so they pass
   `--branch <name>` on every bridge command.
 - Read threads with `--peek` whenever you are not the participant whose
@@ -537,6 +565,14 @@ stands. CI runs everything either way.
   the PR's next push. CI starts only once the PR is open, when Callboard
   first pushes a pair task's branch, so the author's and reviewer's
   checks above are unchanged.
+- The merge need not wait for CI on a head that only closes the journal.
+  CI still runs on it. The `Check` line says so when CI passed in full on an
+  earlier commit of the PR merged with the base as polled, only files under
+  `docs/journal/` changed since, and the latest check recorded for the head
+  passed in full on a clean tree. The lead confirms the head and the base
+  with the commands the line gives. If the base moved, the merge waits for a
+  test against its new tip: CI, or a local check of the merge. A scheduled
+  auto-merge always waits for CI on the head.
 - A run that passed in part, as in an agent's sandbox, covers nothing for
   any of these: it is recorded with what it left out, and the commit still
   needs a run outside the sandbox. An author or reviewer who cannot make
@@ -576,11 +612,18 @@ convention.
   steps: do not create or update an index.
 - Each non-trivial change opens or updates its entry in the same PR.
   Self-evident one-line changes need none.
-- Close the entry (`shipped` or `no-go`) in the revision that merges,
-  naming the branch and the PR's number in its `prs:` frontmatter. The PR
-  opens first: Callboard opens it once the developer approves its body,
-  and then asks for the close, in one docs-only commit that the reviewer
-  gets as a catch-up. There is no separate commit for the PR number.
+- Finish the entry's text before the revision you expect to converge: its
+  results, its decisions, and the branch that merges it. Leave `status: open`
+  and `prs:` as they are. The reviewer treats unfinished text as a finding.
+- Close the entry once the PR is open: Callboard opens it after the
+  developer approves its body, and then asks for the close. That commit sets
+  `status` (`shipped` or `no-go`), `updated`, and `prs` (the PR's number
+  added, on one line), and changes nothing else, so it needs no review. A
+  result learned later goes in the same commit only if the record needs it,
+  and the commit is then reviewed.
+- The entry's skill roster and skill feedback cover the effort up to
+  convergence, which overrides the skill's steps. Friction with a skill first
+  used after it, such as `pr-guide`, goes to `callboard idea propose`.
 
 ## Signals to Callboard
 

@@ -11,7 +11,7 @@ import { execFileSync } from './spawn.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold } from './engine.ts';
-import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow, all, one, q } from './store.ts';
+import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow, all, one, q, submissionRefs } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
 import { type AttentionSection, attentionSection, itemRef } from './core/attention.ts';
 import { unlessStuck } from './adapters/tmux.ts';
@@ -21,7 +21,7 @@ import { remoteOf, scopeOf } from './derive.ts';
 import { publishedOf, worktreeVerdict } from './close.ts';
 import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, waitingStage, watchCommand, watcherHealth, watcherLine } from './gate.ts';
 import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
-import { isNotStarted, type Prediction } from './core/predict.ts';
+import { isNotStarted, settleCarries, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
 import { prRef, prSummary } from './prwatch.ts';
 import { questionPr } from './publish.ts';
@@ -602,8 +602,15 @@ function itemReport(c: Ctx, i: AttentionItem): ReportView | null {
 /** Submissions, handoffs, rounds, questions, and reports of a task, in the order they happened. */
 function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>['rounds']): ThreadRow[] {
   const rows: ThreadRow[] = [];
+  const over = new Map([...settleCarries(rounds, submissionRefs(c.db, t.id)).carried.values()].flat().map((s) => [s.id, s]));
   for (const s of all<{ id: number; revision: string; commit_sha: string; inputs_json: string; note: string; created_at: string; warning: string | null; plan: number }>(c.db,
     'SELECT id, revision, commit_sha, inputs_json, note, created_at, warning, plan FROM submissions WHERE task_id = ? ORDER BY id', t.id)) {
+    const carried = over.get(s.id)?.carry;
+    if (carried) {
+      const did = carried.kind === 'notes' ? "took the editor's notes" : 'closed the journal';
+      rows.push({ label: `S${s.id}`, text: `${did} at ${s.commit_sha.slice(0, 10)}; checked by Callboard, round ${carried.round}'s convergence carries over`, tone: 'go', at: s.created_at });
+      continue;
+    }
     const n = (JSON.parse(s.inputs_json) as string[]).length;
     const text = `submitted ${s.plan ? 'a plan at ' : ''}${s.commit_sha.slice(0, 10)}, ${n} input${n === 1 ? '' : 's'}${s.note ? `: ${s.note}` : ''}${s.warning ? `; warning: ${s.warning}` : ''}`;
     rows.push({ label: `S${s.id}`, text, tone: s.warning ? 'hold' : 'dim', at: s.created_at });

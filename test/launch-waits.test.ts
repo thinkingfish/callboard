@@ -13,7 +13,8 @@ import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { attention, attentionText, statusText, type AttentionItem } from '../src/view.ts';
 import { delegatedText } from '../src/view.ts';
 import { checkDelegated, isHeld, isYours } from '../src/delegate.ts';
-import { resourcesText, trackMemory } from '../src/gate.ts';
+import { resourcesText, setCommand, trackMemory } from '../src/gate.ts';
+import { setPref } from '../src/prefs.ts';
 import { startWaiting } from '../src/launch.ts';
 import { shedStandby, statusLines } from '../src/advisor.ts';
 import { buildBoard, consoleAct } from '../src/board.ts';
@@ -357,4 +358,10 @@ test('the raise command names the layer that set the limit', (t) => {
   run(w.db, "UPDATE prefs SET layer = 'initiative', scope = 'demo'");
   assert.match(w.items()[0]!.action, /callboard pref set --initiative demo resources\.max-sessions 2$/);
   assert.equal(q.task(w.db, 'demo.3')!.closed_at, null);
+  // A repository's value is stored under its address, for its workspace; the command takes the folder and the workspace.
+  const repo = q.task(w.db, 'demo.3')!.repo;
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/demo.git'], { cwd: repo });
+  setPref(w.db, { layer: 'repo', scope: repo, client: 'acme' }, LIMIT, '1');
+  const command = setCommand(w.db, q.task(w.db, 'demo.3')!, LIMIT, '2');
+  assert.equal(command, `callboard pref set --workspace acme --repo ${repo} ${LIMIT} 2`);
 });

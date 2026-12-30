@@ -1325,7 +1325,7 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
     ...knowsLines(knowsOf(db, task, round), briefingKind(db, task)).map((l) => `- ${l}`),
     '',
     ...(isDocsTask(db, task)
-      ? ['## Readers and checks (a docs task)', '', 'What Callboard holds about it, as callboard docs show tells the developer (so "you" there is the developer): its readers, the repositories it describes and their pinned revisions, its checks and the developer\'s decisions on them, the skills each role used, and the developer\'s reads. The reader trials are in the editor\'s rounds, in thread.md.', '', '```', ...docsShow(db, task, true), '```', '']
+      ? ['## Readers and checks (a docs task)', '', 'What Callboard holds about it, as callboard docs show tells the developer (so "you" there is the developer): its readers, the repositories it describes and their pinned revisions, its checks and the developer\'s decisions on them, the skills each role used, and the developer\'s reads. The reader trials are in the editor\'s rounds that ran them, in thread.md.', '', '```', ...docsShow(db, task, true), '```', '']
       : []),
     '## Journal entries the branch changes',
     '',

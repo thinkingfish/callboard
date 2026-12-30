@@ -19,6 +19,25 @@ export interface SubmissionRef {
   roundsBefore: number;
   /** Submitted as a plan (submit --plan); left out, it is not one. */
   plan?: boolean;
+  /** Set when Callboard's own check accepted the commit in place of a review (src/carry.ts). Whether it still counts is settleCarries' to say. */
+  carry?: CarryRef | null;
+}
+
+/** journal: the commit closes the branch's journal entries. notes: it takes the editor's notes of a converged docs round. */
+export type CarryKind = 'journal' | 'notes';
+
+/** A commit Callboard accepted by its own check: the converged round whose verdict carries over to it, and the commit that stood before, its parent. */
+export interface CarryRef {
+  kind: CarryKind;
+  round: number;
+  from: string;
+}
+
+/** An accepted convergence: the reviewer's round, the commit it stands on now, and the accepted submissions that carried it there from the round's own commit. */
+export interface Convergence {
+  round: Round;
+  commit: string;
+  carried: SubmissionRef[];
 }
 
 /** A worker's report (callboard done) that a reopen has not superseded. */
@@ -117,7 +136,7 @@ export type Turn = (TurnFields & { next: 'author' }) | (TurnFields & { next: 're
 
 export type Prediction =
   | Turn
-  | { next: 'converged'; round: Round; reason: string }
+  | ({ next: 'converged'; reason: string } & Convergence)
   | { next: 'finished'; report: ReportRef; reason: string }
   | { next: 'waiting-on-yao'; why: HoldWhy; round: Round | null; reason: string }
   /** No roles planned and nothing happened yet: the task waits its turn. */
@@ -312,6 +331,41 @@ function requestContext(rounds: Round[], submissions: SubmissionRef[]): Pick<Tur
   return { covers, implementsPlan };
 }
 
+/**
+ * Tells the submissions that carried a convergence over from the ones a
+ * reviewer has to see. A carry counts only while what it was accepted on
+ * holds: its round is the last one before it, an accepted convergence, and
+ * not of a plan; nothing was submitted for review in between; and its parent
+ * is the commit the convergence stood on. Any other submission is ordinary.
+ * The rest of the exchange is judged on the ordinary ones alone: a carried
+ * one asks nobody for anything.
+ */
+export function settleCarries(rounds: Round[], submissions: SubmissionRef[]): { ordinary: SubmissionRef[]; carried: Map<number, SubmissionRef[]> } {
+  const ordinary: SubmissionRef[] = [];
+  const carried = new Map<number, SubmissionRef[]>();
+  for (const s of submissions) {
+    const i = s.carry ? rounds.findIndex((r) => r.n === s.carry!.round) : -1;
+    const r = rounds[i];
+    const before = r ? carried.get(r.n) ?? [] : [];
+    const holds = r !== undefined && s.roundsBefore === i + 1
+      && s.carry!.from === (before.at(-1)?.commit ?? r.commit)
+      && !ordinary.some((o) => o.roundsBefore > i)
+      && acceptedConvergence(rounds, ordinary, r) && !reviewedPlan(ordinary, i);
+    if (holds) carried.set(r.n, [...before, s]);
+    else ordinary.push(s);
+  }
+  return { ordinary, carried };
+}
+
+/** What a carried commit did, in words: "the journal close 6f7a8b9c0d". */
+export const carriedAs = (s: SubmissionRef): string => `the ${s.carry?.kind === 'notes' ? "commit taking the editor's notes" : 'journal close'} ${short(s.commit)}`;
+
+/** How a convergence came to stand on a commit no reviewer saw, or '' when it stands on the reviewer's own. */
+export function carriedWords(c: Pick<Convergence, 'carried'>): string {
+  if (!c.carried.length) return '';
+  return `; ${c.carried.map(carriedAs).join(' and ')} ${c.carried.length > 1 ? 'were' : 'was'} checked by Callboard, not by a reviewer`;
+}
+
 /** Reviewer rounds since the last accepted convergence: the rounds the cap counts. */
 export function unconvergedReviewerRounds(rounds: Round[], submissions: SubmissionRef[]): number {
   let n = 0;
@@ -382,7 +436,10 @@ function predictSolo(input: PredictInput): Prediction {
 
 export function predict(input: PredictInput): Prediction {
   if (input.solo) return predictSolo(input);
-  const { rounds, author, reviewer, submission } = input;
+  const { rounds, author, reviewer } = input;
+  // A submission that carried a convergence over is no part of the exchange.
+  const { ordinary: submissions, carried } = settleCarries(rounds, input.submissions ?? (input.submission ? [input.submission] : []));
+  const submission = submissions.at(-1) ?? null;
   // Nothing has happened on the task yet: it waits its turn, and nobody
   // needs to decide anything. A role missing after the task started (a
   // submission with no reviewer, say) is still a hold, below.
@@ -394,7 +451,6 @@ export function predict(input: PredictInput): Prediction {
   const last = rounds.length > 0 ? rounds[rounds.length - 1]! : null;
   // The cap holds every reviewer turn until the developer raises it, whatever
   // the author does after the capped round.
-  const submissions = input.submissions ?? (submission ? [submission] : []);
   const unconverged = unconvergedReviewerRounds(rounds, submissions);
   const capped = unconverged >= cap
     ? hold('round-cap', last, `${unconverged} reviewer rounds without convergence (cap ${cap})`)
@@ -496,7 +552,11 @@ export function predict(input: PredictInput): Prediction {
           reason: `reviewer round ${last.n} converged on the plan at ${short(tip)}; the author implements it`,
         };
       }
-      return { next: 'converged', round: last, reason: `reviewer round ${last.n} has verdict converged` };
+      const over = carried.get(last.n) ?? [];
+      return {
+        next: 'converged', round: last, commit: over.at(-1)?.commit ?? last.commit, carried: over,
+        reason: `reviewer round ${last.n} has verdict converged${carriedWords({ carried: over })}`,
+      };
     }
     if (capped) return capped;
     if (!author) return hold('missing-role', last, `reviewer round ${last.n} needs an author but none is assigned`);
@@ -562,7 +622,7 @@ export function submitted(s: SubmissionRef): string {
 
 export function predictionKey(p: Prediction): string {
   if (isTurn(p)) return `${p.next}|${p.trigger ?? 'working'}|${p.target?.agentName ?? '-'}|${p.target?.profile ?? '-'}`;
-  if (p.next === 'converged') return `converged|${p.round.n}`;
+  if (p.next === 'converged') return `converged|${p.round.n}${p.carried.map((s) => `|S${s.id}`).join('')}`;
   if (p.next === 'finished') return `finished|R${p.report.id}`;
   if (isNotStarted(p)) return p.next;
   return `yao|${p.why}|${p.round?.n ?? 0}`;

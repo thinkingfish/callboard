@@ -86,8 +86,22 @@ three more things treated the session limit as memory:
   raised for the one workspace.
 
 `resources.max-sessions` is a candidate for the reason and revisit date that
-callboard.235 adds to policies. Neither is added here.
+callboard.235 added to policies (`NEEDS_REASON` in `src/core/prefs.ts`).
+Neither is added here. If it becomes one, it can no longer be set globally,
+and the commands these items offer to raise it need `--because`.
+
+## Outcome
+
+Attention lists a waiting launch only when someone can do something about
+it, and lists it once, for the one who can. The tests are in
+`test/launch-waits.test.ts`. The two gaps above, and an advisor on standby
+ended just as a place freed, were found in review and have tests there.
+
+Not covered: a workspace whose places are all held by idle turns. Its idle
+items show, but none says that a launch waits on them.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: the failing tests came first.
+- `superpowers:receiving-code-review`: each finding was checked against the
+  code and given a failing test before its fix.
