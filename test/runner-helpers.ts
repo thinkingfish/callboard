@@ -254,3 +254,37 @@ export function copyProject(dir: string): string {
 
 /** The summary a quick check ends with, from its first line to the end. */
 export const summary = (out: string) => out.slice(out.lastIndexOf('\nQuick check ') + 1).trimEnd();
+
+const HOLD = { RUNNER_HOLD: '1' };
+/**
+ * The fixture project's costs in core-minutes: a suite of 40.2, so a line of
+ * 32.2 and a bound of 64.3. A quick check costs 25.35 on one core, the full
+ * run of the three files below 40.1, and the CLI file alone 0.1. The
+ * end-to-end file uses 30 cores, so the full run fits only on a machine with
+ * no other run.
+ */
+const COSTS = {
+  'test/unit.test.ts': { cpu: 25, took: 25 }, 'test/cli-pass.test.ts': { cpu: 0.1, took: 0.1 },
+  'test/e2e-pass.test.ts': { cpu: 15, took: 0.5 }, 'test/e2e-fail.test.ts': { cpu: 0.1, took: 0.1 },
+};
+/** The files of a full run in `world`: a slow one. */
+export const FULL = ['test/unit.test.ts', 'test/cli-pass.test.ts', 'test/e2e-pass.test.ts'];
+/** Whether a run said it waits. */
+export const said = (q: Started) => /waiting for the machine/.test(q.out());
+/** Lets a run's files pass, and waits for it to pass. */
+export const ends = async (q: Started) => {
+  q.release();
+  assert.equal(await q.exited, 0, q.out());
+};
+/** A queue directory, a fake machine, and what starts a run of the fixture project there at COSTS, its files held. */
+export function world(t: TestContext) {
+  const dir = testDir(t);
+  const m = machine(t, dir);
+  const env = { ...m.env, ...HOLD };
+  /** Starts a run, the costs recorded anew: a run that passed before it recorded what the fixture's files really cost. */
+  const start = (files: string[] = [], mode: '--quick' | 'full' = '--quick', o: { queueDir?: string; wrap?: string[]; env?: NodeJS.ProcessEnv } = {}) => {
+    recordCosts(o.queueDir ?? dir, QUICK_PROJECT, COSTS);
+    return startQuick(t, dir, files, { ...env, ...o.env }, mode, o);
+  };
+  return { dir, m, start };
+}

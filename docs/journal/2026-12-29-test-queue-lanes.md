@@ -259,7 +259,7 @@ place:
   and each minute after. It holds a ticket, so Callboard already tells a
   session waiting on it from a stuck one: the session shows as waiting for a
   test run with the runs ahead of it, and is neither idle nor stale. A test
-  will hold that for a quick check. `AGENTS.md` will say to start it in the
+  holds that for a quick check. `AGENTS.md` says to start it in the
   background, as an agent's shell command may time out first.
 - A run whose process is gone gives up its place as now: the lock goes with
   the process.
@@ -326,6 +326,14 @@ As designed. What the design left open:
   build kept each lane strictly in order, so a quick check of docs waited
   behind a quick check that could not start, though the plan says it needs
   only room. The measurement below showed it: 4 seconds of work waited 46, at the median.
+
+## Outcome
+
+- Criterion 1 holds, by `test/testlanes.test.ts`, `test/runner-lanes.test.ts`,
+  and `test/runner-sandbox.test.ts`.
+- Criterion 4 holds, by a steady stream of quick checks in
+  `test/testlanes.test.ts`.
+- Criteria 2 and 3 are open: see below.
 
 ## Before and after
 
@@ -403,9 +411,11 @@ run moved every sandboxed run of the task, as none could remove it: it now
 waits for the next listed run. And what had passed a slow run that was
 stopped counted against the next one, when nobody looked at the queue in
 between: a slow run that joins a line with no other now starts the count
-again. Each has a test in `test/runner-lanes.test.ts` that failed first.
+again. Each has a test that failed first, in
+`test/runner-lanes.test.ts` or `test/runner-sandbox.test.ts`.
 
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
+- `superpowers:test-driven-development`: the tests above that failed first.
 - `superpowers:receiving-code-review`, `review-exchange`: the review rounds.
