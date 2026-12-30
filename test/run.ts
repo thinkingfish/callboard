@@ -13,23 +13,24 @@
 //   database, the simulator, and the runner's own tests.
 //
 // npm run check:quick (--quick first): tsc --noEmit, every unit and CLI
-// file but those check-scope.json says the change cannot break, and only the end-to-end files named after it. It never enters admission: no
-// ticket, no lock, no log line, whatever else runs. End-to-end files run two
-// at once unless CALLBOARD_TEST_CONCURRENCY says otherwise. The rest is the
-// same: the temp root, a tmux server per test home, the leftovers check. It
-// ends with what it ran, in lines a review round can quote.
+// file but those check-scope.json says the change cannot break, and only the
+// end-to-end files the change's scope gives and those named after it. They
+// run two at once unless CALLBOARD_TEST_CONCURRENCY says otherwise. The rest
+// is the same: its turn in the test queue, the temp root, a tmux server per
+// test home, the leftovers check. It ends with what it ran, in lines a review
+// round can quote.
 //
 // The machine is shared with agents running their own suites. Overlapping
 // runs at Node's default concurrency (15 files at once on 16 cores) drove the
 // load average to 35 on 2026-11-29, and end-to-end tests timed out. So:
 //
-// - A run first waits until the machine has room for it (test/admission.ts):
-//   it measures CPU, disk, and memory use, memory pressure, and the runs
-//   already in progress, projects what this run will add from what earlier
-//   runs added, and says why while it waits. CALLBOARD_TEST_SLOTS,
+// - A run first waits for its turn, and until the machine has room for it
+//   (test/admission.ts). Its files' records say what it costs, and so
+//   whether it waits in the fast lane or the slow one, and the CPU it will
+//   use. It measures CPU, disk, and memory use, memory pressure, and the runs
+//   already in progress, and says why while it waits. CALLBOARD_TEST_SLOTS,
 //   when set, is the most runs at once; CALLBOARD_TEST_E2E_RUNS (default
-//   2) is the most runs with end-to-end files at once; a run of unit files
-//   only goes ahead of earlier runs that wait on it. Each admitted run
+//   2) is the most slow runs with end-to-end files at once. Each admitted run
 //   holds a flock(1) lock under $XDG_RUNTIME_DIR for the whole run, so a
 //   run killed outright frees its place. Where flock is missing, runs go
 //   one at a time with a pid lock file instead.
@@ -55,9 +56,8 @@
 // - Within those limits, each file starts while the CPU has room for it
 //   (test/cpugate.ts): a run, quick or full, runs fewer files at once, down
 //   to one, while the machine is busy, and says in its summary when it held
-//   files back. The gate is the run's own, not a queue: a quick check still
-//   never waits behind another run. CALLBOARD_TEST_CPU_GATE=off leaves it
-//   out.
+//   files back. Admission judges one moment, and the gate what comes later.
+//   CALLBOARD_TEST_CPU_GATE=off leaves it out.
 // - A test file that outlives a generous budget (test/file-budget.ts) is
 //   ended, with every process it still runs: a stray handle would otherwise
 //   keep it, the run, and the run's place for good. The run names the file

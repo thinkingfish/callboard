@@ -23,12 +23,13 @@
 //   same kind only. The CPU it is projected to add comes from its files: what
 //   they used when they last passed (estimate in src/core/testqueue.ts).
 // - A run starts when, with its projected footprint and that of every run
-//   whose test files have not run for SETTLE_MS yet (whose use the
-//   measurement does not show: a quick check's typecheck comes first) added, busy CPU stays within CPU_SHARE of the cores, the busiest
-//   disk within DISK_CEILING, and available memory at or above
-//   resources.min-available; and memory pressure is at or below
-//   resources.max-pressure. A run always starts when no other is in
-//   progress. CALLBOARD_TEST_SLOTS, when set, is the most runs at once.
+//   whose test files have not run for SETTLE_MS yet (whose use the measurement
+//   does not show: a quick check's typecheck comes first) added, busy CPU
+//   stays within CPU_SHARE of the cores, the busiest disk within DISK_CEILING,
+//   and available memory at or above resources.min-available; and memory
+//   pressure is at or below resources.max-pressure. A run always starts when
+//   no other is in progress. CALLBOARD_TEST_SLOTS, when set, is the most runs
+//   at once.
 // - Each run waits in one of two lanes, by its cost in core-minutes, the CPU
 //   time its files used when they last passed: the fast one when it costs at
 //   most four fifths of its checkout's whole suite, else the slow one. Both
