@@ -768,8 +768,8 @@ function recordClose(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): void
       run(c.db, 'UPDATE tasks SET closed_at = ?, outcome = ?, close_reason = ? WHERE id = ?', now(), outcome, o.reason?.trim() || null, task.id);
       // Closing a converged or finished task acknowledges it.
       if (end?.kind === 'converged' && !ackedAt(c.db, task.id, end.round.n)) {
-        run(c.db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'close')", task.id, end.round.n, end.round.commit, now());
-        logEvent(c.db, 'ack', `acknowledged by callboard close at round ${end.round.n} (${end.round.commit.slice(0, 10)})`, { task: task.id });
+        run(c.db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'close')", task.id, end.round.n, end.commit, now());
+        logEvent(c.db, 'ack', `acknowledged by callboard close at round ${end.round.n} (${end.commit.slice(0, 10)})`, { task: task.id });
       }
       if (end?.kind === 'finished' && !end.report.acked_at) {
         run(c.db, "UPDATE reports SET acked_at = ?, acked_via = 'close' WHERE id = ?", now(), end.report.id);

@@ -229,7 +229,7 @@ export interface PhaseMark {
  * converges: the first reviewer round with verdict converged after the last
  * that left work to review, by its findings or by converging on a plan. From
  * then on is the follow-up (journal, PR body, PR), and a later submission (a
- * catch-up) is part of it. Once the review of a plan has converged, the
+ * catch-up, or a journal close with no review) is part of it. Once the review of a plan has converged, the
  * author implements it: that is implementation again, until the next
  * submission.
  */

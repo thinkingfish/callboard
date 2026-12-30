@@ -21,6 +21,11 @@ prs: [123]          # filled when the entry is closed, after the PR opens
 ---
 ```
 
+The entry's text is finished before its review converges. Once the PR is
+open, one commit sets `status`, `updated`, and `prs`, on one line, and
+changes nothing else. Callboard checks that commit itself, so no reviewer
+reads it. A commit that changes more is reviewed.
+
 An entry replaced by a later one takes the engineering-journal skill's
 `status: superseded`, with `superseded_by` naming the replacement.
 

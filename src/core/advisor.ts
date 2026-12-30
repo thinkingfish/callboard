@@ -110,8 +110,8 @@ export const ACTION_KINDS = [
   { title: 'Review judgment calls', help: 'decisions the author or reviewer made that the developer might have made differently, each with its alternative: accept, or overrule' },
   {
     title: 'Double-check risks', help: 'what to check or watch after the merge',
-    docsHelp: 'what the checks left open: each check that failed or never ran, one the developer accepted though it failed, a reader trial whose reader did not reach its goal, and a claim nobody checked against the code. ' +
-      'What passed needs no item: callboard docs show and the review thread keep it',
+    docsHelp: 'what the checks left open: each check that failed or never ran, one the developer accepted though it failed, a reader trial whose reader did not reach its goal, a goal with no trial since its section changed in substance, and a claim nobody checked against the code. ' +
+      "What passed needs no item: callboard docs show and the review thread keep it. An editor's note the author left out needs no item either",
   },
   {
     title: 'Read for yourself', help: "passages or code worth the developer's own read, and why",
@@ -567,7 +567,7 @@ function briefingSteps(k: CaseCtx): string {
     `- ${k.caseDir}/case.md: the task, its brief, the developer's questions and answers on it, its readers, what the developer already knows of it, ` +
     `${docs ? 'the checks Callboard ran, ' : ''}and the journal entries the branch changes.\n` +
     `- ${k.caseDir}/diff.patch: the change since the branch left ${k.base}.\n` +
-    `- ${k.caseDir}/thread.md: the review thread, every round${docs ? ", with the editor's reader trials" : ''}.\n` +
+    `- ${k.caseDir}/thread.md: the review thread, every round${docs ? ", with the editor's reader trials in the rounds that ran them" : ''}.\n` +
     `Read the change cold, yourself. Treat what the author and the ${docs ? 'editor' : 'reviewer'} say as claims, and check each against the code and the tests where you can.\n` +
     `\nWhen the case does not settle something a section of the briefing needs, ask the author:\n` +
     `  callboard advisor ask --task ${k.taskId} --section <section> "<question>"\n` +

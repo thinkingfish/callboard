@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { exchangeRounds, planVerdicts, predict, predictionKey, submitted, type Assigned } from '../src/core/predict.ts';
+import { currentExchangeStart, exchangeRounds, planVerdicts, predict, settleCarries, predictionKey, submitted, type Assigned } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
 import { DEFAULT_MAX_ROUNDS } from '../src/core/prefs.ts';
 
@@ -353,4 +353,54 @@ test('a review request covers every submission no reviewer round has covered, ol
 test('an open question holds the turn to implement a plan', () => {
   const p = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'A' })], submission: planned, openQuestions: [{ id: 4, text: 'which?' }] });
   assert.ok(p.next === 'waiting-on-yao' && p.why === 'question');
+});
+
+// ---- a convergence that carries over to a commit Callboard checked itself (src/carry.ts)
+
+const journal = (id: number, commit: string, from: string, roundsBefore: number, onRound: number) =>
+  ({ id, revision: commit, commit, roundsBefore, carry: { kind: 'journal' as const, round: onRound, from } });
+const plain = (id: number, commit: string, roundsBefore: number) => ({ id, revision: commit, commit, roundsBefore });
+const first = plain(1, 'c1', 0);
+const done = round(1, 'reviewer', { verdict: 'converged' });
+
+test('a carried submission keeps the convergence of the last round, which then stands on its commit', () => {
+  const s2 = journal(2, 'k1', 'c1', 1, 1);
+  const p = predict({ ...base, rounds: [done], submission: s2, submissions: [first, s2] });
+  assert.ok(p.next === 'converged' && p.round.n === 1 && p.commit === 'k1', JSON.stringify(p));
+  assert.deepEqual(p.next === 'converged' && p.carried.map((s) => s.id), [2]);
+  assert.match(p.reason, /reviewer round 1 has verdict converged; the journal close k1 was checked by Callboard, not by a reviewer/);
+  assert.equal(predictionKey(p), 'converged|1|S2');
+  const s3 = { ...journal(3, 'k2', 'k1', 1, 1), carry: { kind: 'notes' as const, round: 1, from: 'k1' } };
+  const both = predict({ ...base, rounds: [done], submission: s3, submissions: [first, s2, s3] });
+  assert.ok(both.next === 'converged' && both.commit === 'k2' && both.carried.length === 2);
+  const none = predict({ ...base, rounds: [done], submission: first });
+  assert.ok(none.next === 'converged' && none.commit === 'c1' && none.carried.length === 0);
+  assert.equal(predictionKey(none), 'converged|1');
+});
+
+test('a carry on another round, on a round that did not converge, or whose parent is not the commit that stands is reviewed as an ordinary submission', () => {
+  const reviewed = (rounds: Round[], subs: Parameters<typeof predict>[0]['submissions'] & {}) => {
+    const p = predict({ ...base, rounds, submission: subs.at(-1)!, submissions: subs });
+    assert.ok(p.next === 'reviewer' && p.trigger === `submission:${subs.at(-1)!.id}`, JSON.stringify(p));
+  };
+  reviewed([done], [first, journal(2, 'k1', 'other', 1, 1)]);
+  reviewed([done], [first, journal(2, 'k1', 'c1', 1, 9)]);
+  reviewed([round(1, 'reviewer', { verdict: 'findings' })], [first, journal(2, 'k1', 'c1', 1, 1)]);
+  reviewed([done, round(2, 'reviewer', { verdict: 'converged' })], [first, journal(2, 'k1', 'c1', 2, 1)]);
+  reviewed([done], [first, plain(2, 'x', 1), journal(3, 'k1', 'c1', 1, 1)]);
+  reviewed([done], [{ ...first, plan: true }, journal(2, 'k1', 'c1', 1, 1)]);
+  reviewed([done], [first, journal(2, 'k1', 'c1', 1, 1), plain(3, 'k2', 1)]);
+});
+
+test('the round cap, the catch-up rule, and the exchange are as if a carried submission were not there', () => {
+  // Round 2 reviewed S3 (the bridge names no commit): S2, carried before it, is not what the reviewer was handed.
+  const s2 = journal(2, 'k1', 'c1', 1, 1);
+  const s3 = plain(3, 'c2', 1);
+  const again = predict({ ...base, rounds: [done, round(2, 'reviewer', { verdict: 'converged' })], submission: s3, submissions: [first, s2, s3] });
+  assert.ok(again.next === 'converged' && again.commit === 'c2', JSON.stringify(again));
+  const capped = predict({ ...base, rounds: [done], submission: s2, submissions: [first, s2], cap: 1 });
+  assert.equal(capped.next, 'converged');
+  const { ordinary } = settleCarries([done], [first, s2]);
+  assert.deepEqual(ordinary, [first]);
+  assert.equal(currentExchangeStart([done], ordinary), 0);
 });

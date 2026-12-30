@@ -2,7 +2,7 @@
 // whether its origin is public, which places of a commit hold a name, and the
 // check Callboard records per commit. Names never go into events, prompts, or
 // any text an agent reads; only the developer's unscoped views show them.
-import { execFileSync } from './spawn.ts';
+import { exactGit, execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
@@ -69,9 +69,10 @@ export function mayBePublic(v: Visibility): boolean {
   return v === 'public' || v === 'unknown';
 }
 
+/** Git's answer about the commits a push sends (exactGit), or null where it fails. */
 function git(repo: string, args: string[]): string | null {
   try {
-    return execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+    return execFileSync('git', args, { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return null;
   }

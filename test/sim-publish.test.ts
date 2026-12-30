@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runSim } from './sim/scheduler.ts';
-import { catchUpAfterPr, DRAFT_TO_READY, PRIVATE_NAME } from './sim/scenarios.ts';
+import { catchUpAfterPr, DRAFT_TO_READY, journalClose, PRIVATE_NAME } from './sim/scenarios.ts';
 
 test('the private-name hold: a draft holding a name marked private never reaches a public origin; its rewrite does', () => {
   const r = runSim(PRIVATE_NAME.cfg, { replay: PRIVATE_NAME.log });
@@ -49,3 +49,15 @@ test('a convergence on a commit the author replaced, after the PR opened, is not
   const answered = notes.findIndex((l) => /callboard answer Q2 /.test(l));
   assert.ok(waiting < opened && opened < pushes[1]![0] && pushes[1]![0] < answered, notes.join('\n'));
 });
+
+for (const text of [0, 1] as const) {
+  const sc = journalClose(text);
+  test(sc.name, () => {
+    const r = runSim(sc.cfg, { replay: sc.log });
+    assert.equal(r.failure, null, r.failure?.message);
+    assert.equal(r.outcome, 'closed', r.why);
+    assert.equal(r.kinds['submission'], 2, JSON.stringify(r.kinds));
+    assert.equal(r.kinds['convergence-carried'] ?? 0, text ? 0 : 1);
+    assert.equal(r.kinds['convergence-not-carried'] ?? 0, text ? 1 : 0);
+  });
+}

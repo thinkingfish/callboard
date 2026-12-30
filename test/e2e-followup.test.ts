@@ -48,13 +48,12 @@ test('a converged task goes to an open PR that Callboard pushes and opens on the
       { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
       { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
       { match: 'close the engineering journal entry with the PR', do: [
-        { commit: { file: entry, text: '---\nstatus: shipped\nprs: [7]\n---\n# Demo\nMerged from feat/demo.\n', message: 'Close the journal entry' } },
-        { submit: { inputs: [entry] } },
+        { commit: { file: entry, text: '---\nstatus: shipped\nprs: [7]\n---\n# Demo\n', message: 'Close the journal entry' } },
+        { submit: { inputs: [] } },
       ] },
     ],
     reviewer: [
       { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] },
-      { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Catch-up reviewed; nothing actionable.' } }] },
     ],
   });
   const task = basicInitiative(e, { profileDir: prof });
@@ -70,7 +69,7 @@ test('a converged task goes to an open PR that Callboard pushes and opens on the
   assert.match(body.prompt, /No PR is open yet\.\n/);
   assert.match(body.prompt, /Draft the PR body with the pr-guide skill, and write it to .*\/pr-bodies\/feat-demo\.md/);
   assert.match(body.prompt, /callboard ask --task demo\.1 --kind pr-body --title "<the PR title>" --file \S+pr-bodies\/feat-demo\.md "/);
-  assert.match(body.prompt, /Leave the journal entry open: once the PR is open, Callboard tells you to close it with the PR's number\./);
+  assert.match(body.prompt, /Leave the journal entry open: once the PR is open, Callboard tells you to set its status, updated, and prs, and nothing else\./);
   assert.equal(sent(e, task, 'journal'), 0, 'no journal step before the PR');
   const [qn] = rows<{ id: number; text: string; kind: string; title: string; commit_sha: string }>(e, "SELECT id, text, kind, title, commit_sha FROM questions WHERE status = 'open'");
   assert.equal(qn!.kind, 'pr-body');
@@ -96,13 +95,17 @@ test('a converged task goes to an open PR that Callboard pushes and opens on the
   assert.match(answer, /The developer approved it\. Callboard pushed feat\/demo and opened PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) with the approved title and body exactly; you do nothing for it\./);
   assert.doesNotMatch(answer, /git push|gh pr create|callboard pr --task/);
 
-  // With the PR open, the entry is closed with its number; Callboard pushes that commit once its catch-up converges.
+  // With the PR open, the entry is closed with its number; Callboard checks that commit itself and pushes it, with no reviewer turn.
   await e.tickUntil('the journal commit pushed', () => sent(e, task, 'journal') === 1 && onOrigin(gh.remote, 'feat/demo') !== converged
     && onOrigin(gh.remote, 'feat/demo') === e.git('rev-parse', 'feat/demo'));
   const journal = followUps(e, task).find((h) => h.kind === 'journal')!;
   assert.match(journal.prompt, /PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) is open: Callboard pushed the reviewed commits to it\./);
-  assert.match(journal.prompt, new RegExp(`1\\. Close ${entry} with the engineering-journal skill: .*set prs: \\[7\\] in its frontmatter`));
+  assert.match(journal.prompt, new RegExp(`1\\. In the frontmatter of ${entry}, set status to shipped .*prs: \\[7\\] when it was empty`));
   assert.match(e.git('show', `feat/demo:${entry}`), /prs: \[7\]/);
+
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind IN ('first-review', 're-review', 'catch-up')").length, 1, 'the close is not reviewed');
+  assert.equal(rows(e, 'SELECT 1 FROM rounds').length, 1);
+  assert.match(e.cb('status'), /Stage   review converged at round 1 \(commit \w{10}\); the journal close \w{10} was checked by Callboard, not by a reviewer/);
 
   // Every follow-up went once, through the handoff path: no typed hold, nothing to release, no push prompt.
   for (let i = 0; i < 3; i++) e.cb('tick');
