@@ -658,3 +658,75 @@ for (const [how, lost] of [['its answer comes in a later pass', false], ['its pr
     assert.ok(task(e, id).closed_at, 'the read found it merged');
   });
 }
+
+test('where CI runs the full check, a pair run under auto-merge merges only on CI\'s pass, or a full check here, for its head and the base as it is now; green checks of an older base, no checks after 10 minutes, or a quick check do not', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e, { here: true });
+  writeFileSync(join(e.repo, 'package.json'), JSON.stringify({ name: 'demo', private: true, scripts: { check: 'true' } }));
+  writeFileSync(join(e.repo, 'check-scope.json'), JSON.stringify({ quick: 'true', classes: [{ name: 'code', paths: ['**'], check: 'full' }] }));
+  e.git('add', '.');
+  e.git('commit', '-qm', 'Declare the checks');
+  basicInitiative(e, { profileDir: e.profile('acme'), delivery: 'on' });
+  e.cb('config', 'set', 'pr-poll', '0');
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.draft-at-convergence', 'on');
+  e.cb('pref', 'set', '--repo', e.repo, 'check.full', 'ci', '--because', 'CI is free here');
+  const brief = join(e.dir, 'brief.md');
+  writeFileSync(brief, 'Update the dependencies changed from {{since}} to {{until}}.\n');
+  e.cb('schedule', 'add', 'deps', '--initiative', 'demo', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakepair', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'deps')[0]!.task_id!;
+  const s = seededPair(e, id);
+  const head = s.commit('deps.txt', 'v2\n', 'Update the dependencies');
+  s.submit();
+  s.review('converged');
+  await e.tickUntil('the draft', () => rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', id).length === 1);
+  const n = rows<{ number: number }>(e, 'SELECT number FROM prs WHERE task_id = ?', id)[0]!.number;
+  e.git('push', '-q', 'origin', 'main');
+  const base = e.git('rev-parse', 'main');
+  const ran = (on: string, run: number) => ({ run, checked: { head, base: on }, jobs: [{ id: run * 10, name: 'build', result: 'passed' as const, minutes: 5 }] });
+  gh.pr(n, { head, base, checks: 'passing', headRef: s.branch, ci: ran(base, 1) });
+  await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", id).length === 1);
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
+  const ticks = (k = 3) => { for (let i = 0; i < k; i++) e.cb('tick'); };
+
+  // Main moves before the approval: CI's pass is on the old base, and every check is still green.
+  const moved = e.git('commit-tree', '-p', 'main', '-m', 'main moves on', 'main^{tree}');
+  e.git('push', '-q', 'origin', `${moved}:refs/heads/main`);
+  e.cb('answer', `Q${s.askPrBody().id}`, '--approve');
+  await e.tickUntil('the approved PR', () => gh.view(n)['isDraft'] === false);
+  gh.set(n, { mergeable: 'MERGEABLE' });
+  ticks();
+  assert.deepEqual(merges(), [], 'not on green checks of an older base');
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*CI passed on PR #${n} merged with main at ${base.slice(0, 12)}, and main is at ${moved.slice(0, 12)} now`));
+  assert.match(e.cb('attention'), new RegExp(`callboard check --task ${id}`));
+
+  // No check on the head at all, for longer than the wait.
+  gh.pr(n, { head, base: moved, checks: 'passing', headRef: s.branch });
+  gh.set(n, { statusCheckRollup: [] });
+  ticks();
+  advance(e, 11 * 60_000);
+  ticks();
+  assert.deepEqual(merges(), [], 'not on a head no check reported on');
+  // Nor on a quick check of the head.
+  e.git('checkout', '-q', '--detach', head);
+  assert.equal(e.cbRaw({}, 'check', '--task', id, '--quick').status, 0);
+  ticks();
+  assert.deepEqual(merges(), [], 'not on a quick check');
+  // CI passes on the base as polled, but main moves again before the merge, which a question of the author's held up.
+  e.cb('ask', '--task', id, '--as', 'fake-author', 'Which one?');
+  gh.pr(n, { head, base: moved, checks: 'passing', headRef: s.branch, ci: ran(moved, 3) });
+  ticks();
+  e.cb('config', 'set', 'pr-poll', '3600');
+  ticks(1);
+  const later = e.git('commit-tree', '-p', moved, '-m', 'main moves again', 'main^{tree}');
+  e.git('push', '-q', 'origin', `${later}:refs/heads/main`);
+  e.cb('answer', rows<{ id: number }>(e, "SELECT id FROM questions WHERE task_id = ? AND kind IS NULL", id).map((x) => `Q${x.id}`)[0]!, 'the first');
+  ticks(1);
+  assert.deepEqual(merges(), [], 'not on a base that moved since the poll');
+  e.cb('config', 'set', 'pr-poll', '0');
+  gh.pr(n, { head, base: later, checks: 'passing', headRef: s.branch, ci: ran(later, 4) });
+  await e.tickUntil('the merge', () => merges().length > 0);
+  assert.equal(merges().length, 1);
+  assert.match(merges()[0]!, new RegExp(`--match-head-commit ${head}$`));
+});

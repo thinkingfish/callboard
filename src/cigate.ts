@@ -7,6 +7,7 @@ import { getSetting, setSetting, type DB } from './db.ts';
 import { chainForTask, ciDecides } from './prefs.ts';
 import { type CiPass, type CiVerdict, ciVerdict } from './core/ci.ts';
 import { duration } from './core/check.ts';
+import { isAncestor } from './followup.ts';
 import type { Convergence } from './core/predict.ts';
 import { factsOf } from './policy.ts';
 import { ciJobs, ciPassed, failingChecks } from './prwatch.ts';
@@ -151,4 +152,25 @@ export function ciTrouble(db: DB, task: TaskRow, on: Convergence): { key: string
   const usual = factsOf(db, client, placeOf(db, client, task.repo).scope).ci?.ms ?? null;
   if (for_(began) < 3 * (usual ?? 0)) return null;
   return item(`running:${v.run}`, began, `CI's run ${v.run} on ${what}, has run for ${duration(for_(began))}${usual === null ? '' : `, where it usually takes ${duration(usual)}`}`, look);
+}
+
+/**
+ * What a merge Callboard makes itself lacks where CI runs the full check, or
+ * null when it lacks nothing, or this machine runs it: CI passed on the PR's
+ * head merged with its base as polled, or a full check of a head that
+ * contains that base is recorded here. That only a journal changed since a
+ * pass spares a lead the wait, never this. moved: CI passed on the head, but
+ * on another base, so nothing more is coming and the developer decides.
+ */
+export function mergeLacks(db: DB, task: TaskRow, pr: PrRow): { why: string; moved: boolean; fix?: string } | null {
+  if (!ciDecides(db, task)) return null;
+  const head = pr.head_oid!;
+  const v = ciVerdict(ciJobs(pr), head);
+  if (v.kind === 'passed' && v.pass.base === pr.base_oid) return null;
+  if (pr.base_oid && standingOf(task.repo, head).kind === 'passed' && isAncestor(task.repo, pr.base_oid, head)) return null;
+  if (v.kind !== 'passed') return { why: `CI, which runs the full check here, has not passed on PR #${pr.number}'s head`, moved: false };
+  return {
+    why: `CI passed on PR #${pr.number} merged with ${pr.base_ref} at ${v.pass.base.slice(0, 12)}, and ${pr.base_ref} is at ${pr.base_oid?.slice(0, 12) ?? 'an unknown commit'} now`, moved: true,
+    fix: `check it on ${pr.base_ref} as it is now: merge ${pr.base_ref} into ${task.branch} and have the author submit it, which CI then runs on; or run callboard check --task ${task.id} on that merge and merge the PR yourself: gh pr merge ${pr.url} --squash --match-head-commit ${head}`,
+  };
 }

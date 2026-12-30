@@ -24,12 +24,14 @@ import { nowMs } from './clock.ts';
 import { closeTask } from './close.ts';
 import { setReaders } from './docs.ts';
 import { TmuxTimeout } from './adapters/tmux.ts';
-import { type Ctx, taskSnapshot } from './engine.ts';
+import { type Ctx, hasAuthor, taskSnapshot } from './engine.ts';
 import { getTemplate, planTask, repoRoot, shapeOf, startTask, type TemplateRole } from './launch.ts';
 import { journalState } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { GithubPending, githubStep, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
-import { githubSlug } from './privacy.ts';
+import { mergeLacks } from './cigate.ts';
+import { ciDecides } from './prefs.ts';
+import { githubHead, githubSlug } from './privacy.ts';
 import { pollAgain, prHold, readyWanted, unapproved, unsettledChecks } from './prwatch.ts';
 import { SCHEDULE_ORIGIN, notReadyReason } from './queue.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
@@ -322,7 +324,7 @@ function startRun(c: Ctx, s: ScheduleRow, taskId: string): string {
 /** Where a run's PR stands under an auto-merge policy: what Callboard does next, and why. */
 export type MergeStand =
   | { act: 'wait'; why: string }
-  | { act: 'hold'; why: string; pr: PrRow | null; foreign?: boolean }
+  | { act: 'hold'; why: string; pr: PrRow | null; foreign?: boolean; /** What the developer can do besides merging it. */ fix?: string }
   | { act: 'merge'; pr: PrRow }
   | { act: 'close'; why: string };
 
@@ -340,6 +342,8 @@ export const BARE_HEAD_WAIT_MS = 10 * 60_000;
  * run's own (its head the task's branch in the PR's repository, its base the
  * task's base), its checks must all have succeeded, or none reported for a
  * while, and a pair run's journal entry must be closed in the head to merge.
+ * Where CI runs the full check, a pair run also needs it passed on this head
+ * and the base as polled (mergeLacks).
  */
 export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): MergeStand {
   const db = c.db;
@@ -388,6 +392,9 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   if (pr.checks === 'pending') return { act: 'wait', why: `PR #${pr.number}'s checks are running` };
   const unsettled = unsettledChecks(pr);
   if (unsettled.length) return { act: 'hold', why: `PR #${pr.number}'s checks did not all succeed: ${unsettled.map((u) => `${u.name} ${u.result.toLowerCase().replaceAll('_', ' ')}`).join(', ')}`, pr };
+  // Where CI runs a pair run's full check, neither green checks, which may be of an older base, nor their absence say it passed.
+  const lacks = snap.solo ? null : mergeLacks(db, t, pr);
+  if (lacks) return lacks.moved ? { act: 'hold', why: lacks.why, pr, fix: lacks.fix } : { act: 'wait', why: lacks.why };
   if (pr.checks !== 'passing') {
     if (r.bare_head !== pr.head_oid || !r.bare_since) return { act: 'wait', why: `no check has reported on PR #${pr.number}'s head yet` };
     const by = bareDeadline(r);
@@ -467,6 +474,24 @@ function settleMerges(c: Ctx, taskId: string | null = null): void {
   });
 }
 
+/**
+ * Whether the PR's base moved since it was last polled, read from GitHub
+ * just before a merge that rests on that base (mergeLacks): the PR is then
+ * read again first, as it is when GitHub will not say. Only where CI runs
+ * the full check; throws GithubPending while GitHub has not answered.
+ */
+function baseMoved(c: Ctx, t: TaskRow, pr: PrRow): boolean {
+  if (!hasAuthor(c.db, t.id) || !ciDecides(c.db, t)) return false;
+  try {
+    const tip = githubStep(`merge-base:${t.id}:${pr.polled_at}`, { what: `reading ${pr.base_ref}'s tip before merging PR #${pr.number}`, task: t.id }, () => githubHead(pr.repo, pr.base_ref!, t.repo));
+    if (tip === pr.base_oid) return false;
+  } catch (e) {
+    letPending(e);
+  }
+  pollAgain(c.db, 'task_id = ?', t.id);
+  return true;
+}
+
 function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
   if (s.pr_policy === 'review') return;
   if (writeOf(c.db, r.task_id!)) return;
@@ -484,6 +509,7 @@ function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
   }
   const st = mergeStand(c, s, r, t);
   if (st.act === 'merge') {
+    if (baseMoved(c, t, st.pr)) return;
     startWrite(c.db, {
       task: t.id, step: 'merge', what: `merging PR #${st.pr.number} of ${t.id}`,
       ctx: { run: r.id, schedule: s.name, policy: s.pr_policy, number: st.pr.number, head: st.pr.head_oid! } satisfies MergeCtx,
@@ -684,6 +710,7 @@ export function scheduleItems(c: Ctx, client?: string): AttentionItem[] {
         // Only a PR established as the run's is offered to merge by hand.
         action: (st.act === 'hold' && st.foreign) || (pr && pr.state && pr.head_oid && notTheRuns(t, pr))
           ? `if the run opened another PR, record it (callboard pr --task ${t.id} --url <its URL>); if this is the run's PR, point it at ${t.branch} into ${t.base}; then Callboard checks it on its next pass. Or look at the run and callboard close ${t.id}`
+          : st.act === 'hold' && st.fix ? st.fix
           : pr && pr.state === 'OPEN' && pr.head_oid
           ? `review it and merge it yourself (gh ${mergeArgs(pr).join(' ')}), then callboard close ${t.id}; or fix what holds it and Callboard merges on its next pass`
           : `look at it, then callboard close ${t.id}`,
