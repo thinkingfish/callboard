@@ -741,6 +741,39 @@ test('where CI runs the full check, a pair run under auto-merge merges only on C
   assert.match(merges()[0]!, new RegExp(`--match-head-commit ${head}$`));
 });
 
+test('where CI runs the full check, an auto-merge goes on the pass of a run asked for on the base as it is now, and not while it runs, after it failed, or on a stacked one', async (t) => {
+  const e = setup(t);
+  const { gh, id } = ciPairRun(e);
+  const s = seededPair(e, id);
+  const head = s.commit('deps.txt', 'v2\n', 'Update the dependencies');
+  s.submit();
+  s.review('converged');
+  await e.tickUntil('the draft', () => rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', id).length === 1);
+  const n = rows<{ number: number }>(e, 'SELECT number FROM prs WHERE task_id = ?', id)[0]!.number;
+  const base = e.git('rev-parse', 'main');
+  const moved = e.git('commit-tree', '-p', 'main', '-m', 'main moves on', 'main^{tree}');
+  e.git('push', '-q', 'origin', `${moved}:refs/heads/main`);
+  gh.pr(n, { head, base, checks: 'passing', headRef: s.branch, ci: { run: 1, checked: { head, base }, jobs: [{ id: 10, name: 'build', result: 'passed', minutes: 5 }] } });
+  await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", id).length === 1);
+  e.cb('answer', `Q${s.askPrBody().id}`, '--approve');
+  await e.tickUntil('the approved PR', () => gh.view(n)['isDraft'] === false);
+  gh.set(n, { mergeable: 'MERGEABLE' });
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge')).length;
+  const ticks = () => { for (let i = 0; i < 3; i++) e.cb('tick'); };
+  const ask = () => { e.cb('ci', 'run', id); ticks(); return gh.asked().at(-1)!.id; };
+  const end = (run: number, result: 'passed' | 'failed') => { gh.run({ run, checked: { head, base: moved }, jobs: [{ id: run * 10, name: 'build', result, minutes: 5 }] }); ticks(); };
+  ticks();
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*callboard ci run ${id}`), 'attention offers the run');
+  const first = ask();
+  assert.equal(merges(), 0, 'while it runs');
+  assert.doesNotMatch(e.cb('attention'), /\[schedule-merge\]/);
+  end(first, 'failed');
+  assert.equal(merges(), 0);
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*the run of CI asked for on PR #${n} at \\S+ failed`));
+  end(ask(), 'passed');
+  await e.tickUntil('the merge', () => merges() === 1);
+});
+
 test('where CI runs the full check, a journal close that an auto-merge waits on shows as [ci] when CI never starts on it, or passes without saying what it checked, though its quick check passed', async (t) => {
   const e = setup(t);
   const { gh, id } = ciPairRun(e, { 'docs/journal/README.md': '# Journal\n' });

@@ -50,6 +50,7 @@ import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
 import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
 import { ciHold, ciPassFor, failedChecks, noteCiTasks } from './cigate.ts';
+import { watchRuns } from './cirun.ts';
 import { collectUsage } from './agents.ts';
 import { sessionLogsStep } from './sessionlogs.ts';
 import { trackBackground } from './background.ts';
@@ -2341,6 +2342,8 @@ function pass(ctx: Ctx): void {
     settlePosts(c);
     dropOthersDrafts(c);
     watchPrs(c);
+    // After the polls, which say whether a request is still about the PR as it is.
+    watchRuns(c);
   } catch (e) {
     logEvent(c.db, 'error', `pull requests: ${(e as Error).message}`);
     c.out(`error watching pull requests: ${(e as Error).message}`);

@@ -20,7 +20,9 @@ import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkCommandAt, commonGitDir, readChecks, readCoverageMap, standingOf } from './check.ts';
 import { type BuiltOn, type CheckRecord, type CheckStanding, describeRun, mergeCheckLine, needCommand, type NeedView, standingFor } from './core/check.ts';
-import { type CiJob, type CiPass, ciSentence, type Spared } from './core/ci.ts';
+import { type CiJob, type CiPass, type CiTarget, ciSentence, type Spared } from './core/ci.ts';
+import { askedSentence } from './core/cirun.ts';
+import type { AskedFor } from './cirun.ts';
 import type { CiChoice } from './prefs.ts';
 import {
   type Change, classOf, docsAlone, hunkSpans, isUnit, JOURNAL, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, scopeSince, type ScopeDecl,
@@ -249,6 +251,8 @@ export interface PolledPr {
   ci?: CiJob[];
   /** The last run of CI that passed in full on any head of the PR; none when left out. */
   passed?: CiPass | null;
+  /** The runs of CI asked for on the head and base as polled (askedFor); none when left out. */
+  asked?: AskedFor;
 }
 
 /**
@@ -323,10 +327,17 @@ function mergeLine(repo: string, branch: string, taskBase: string, pr: PolledPr 
     const passed = byCi && pr.passed?.base === at ? pr.passed : null;
     const nv = !head ? null : known ? polledNeed(needView(repo, head, at!, base, !contained, passed), at!) : unknownNeed(repo, head, base, at);
     const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
-    if (!byCi && head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
+    // A run someone asked for shows wherever it was asked for.
+    const asked = pr.asked && (pr.asked.decides || pr.asked.also.length);
+    if (!byCi && !asked && head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
     const line = mergeCheckLine({ kind: 'pr', number: pr.number, repo: pr.repo, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv, byCi);
-    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }, pr.passed ? sparedBy(repo, pr.passed, head, at, base, byCi) : null) : null;
-    return ci ? `${line} ${ci}` : byCi && head && at ? `${line} CI has not started on it as last polled.` : line;
+    if (!head || !at) return line;
+    const target: CiTarget = { number: pr.number, repo: pr.repo, head, base: at, baseRef: base };
+    // One that was asked for and is the latest speaks for CI in place of the PR's own run.
+    const decides = pr.asked?.decides;
+    const ci = decides ? askedSentence(decides, target)
+      : ciSentence(pr.ci ?? [], target, pr.passed ? sparedBy(repo, pr.passed, head, at, base, byCi) : null) ?? (byCi ? 'CI has not started on it as last polled.' : null);
+    return [line, ci, ...(pr.asked?.also ?? []).map((r) => askedSentence(r, target))].filter(Boolean).join(' ');
   }
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();
   if (!tip) return null;

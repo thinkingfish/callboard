@@ -12,7 +12,7 @@
         "test/*.ts", "!test/*.test.ts", "!test/helpers.ts", "!test/inprocess.ts", "!test/fake-*.ts", "test/", "test/fixtures/quick/**", "test/fixtures/runner/**",
         "test/fixtures/sockets/**", "test/fixtures/refuse-listen.cjs", "test/cpu-limits.json", "check-scope.json", "package.json", "test/**/package.json", "tsconfig.json",
         "src/check.ts", "src/clock.ts", "src/paths.ts", "src/resources.ts", "src/scope.ts", "src/spawn.ts", "src/stdio.cjs", "src/stdio.ts", "src/testqueuefiles.ts",
-        "src/core/check.ts", "src/core/ci.ts", "src/core/colors.ts", "src/core/lanes.ts", "src/core/prefs.ts", "src/core/schedule.ts", "src/core/scope.ts",
+        "src/core/check.ts", "src/core/ci.ts", "src/core/cirun.ts", "src/core/colors.ts", "src/core/lanes.ts", "src/core/prefs.ts", "src/core/schedule.ts", "src/core/scope.ts",
         "src/core/sessionlogs.ts", "src/core/testqueue.ts"
       ]
     },
@@ -23,7 +23,7 @@
         "test/*.ts", "!test/*.test.ts", "!test/helpers.ts", "!test/inprocess.ts", "!test/fake-*.ts", "test/", "test/fixtures/quick/**", "test/fixtures/runner/**",
         "test/cpu-limits.json", "check-scope.json", "package.json", "test/**/package.json", "tsconfig.json",
         "src/check.ts", "src/clock.ts", "src/colors.ts", "src/db.ts", "src/paths.ts", "src/resources.ts", "src/scope.ts", "src/spawn.ts", "src/stdio.cjs", "src/stdio.ts",
-        "src/store.ts", "src/testqueue.ts", "src/testqueuefiles.ts", "src/core/check.ts", "src/core/ci.ts", "src/core/colors.ts", "src/core/document.ts",
+        "src/store.ts", "src/testqueue.ts", "src/testqueuefiles.ts", "src/core/check.ts", "src/core/ci.ts", "src/core/cirun.ts", "src/core/colors.ts", "src/core/document.ts",
         "src/core/lanes.ts", "src/core/names.ts", "src/core/prefs.ts", "src/core/schedule.ts", "src/core/scope.ts", "src/core/sessionlogs.ts", "src/core/testqueue.ts"
       ]
     }

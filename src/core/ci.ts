@@ -139,6 +139,12 @@ export function ciRunTime(jobs: CiJob[]): { ms: number; at: string } | null {
   return ms > 0 ? { ms, at: new Date(Math.max(...ends)).toISOString() } : null;
 }
 
+/** When the last job of the head's latest run of the CI check started, and the base its jobs name, null while none does; null when there is no run. */
+export function latestStart(jobs: CiJob[]): { at: string | null; base: string | null } | null {
+  const r = latestRun(jobs);
+  return r && { at: r.inRun.flatMap((j) => (j.startedAt ? [j.startedAt] : [])).sort().at(-1) ?? null, base: r.inRun.find((j) => j.checked)?.checked?.base ?? null };
+}
+
 /** Whether gh's answer for an Actions run (gh api repos/<o>/<r>/actions/runs/<run>) says it ended. */
 export function runEndedIn(json: unknown): boolean {
   return (json as Record<string, unknown> | null)?.['status'] === 'completed';
@@ -400,6 +406,16 @@ export function ciSentence(jobs: CiJob[], t: CiTarget, earlier: Spared | null = 
   return spare ? `${own ?? 'CI has not started on it as last polled.'} ${spare}` : own;
 }
 
+/** Each job, how it ended, and how long it took. */
+export function eachJob(jobs: ActionsJob[]): string {
+  return jobs.map((j) => `${j.name} ${j.result}${j.startedAt && j.completedAt ? ` in ${duration(Date.parse(j.completedAt) - Date.parse(j.startedAt))}` : ''}`).join(', ');
+}
+
+/** How a sentence about a pass on the head and base as polled ends: what the lead confirms before merging on it. */
+export function standsInIf(t: CiTarget): string {
+  return `so it stands in for the check before merging if both still hold when you merge: ${confirmPr(t.number, t.head, t.baseRef)}, and ${tipCommand(t.repo, t.baseRef)} must show ${t.base}.`;
+}
+
 /**
  * What CI says of the PR's head: the latest run of the CI check on the
  * polled head, how each of its jobs ended and how long each took, and
@@ -414,8 +430,7 @@ function headSentence(jobs: CiJob[], t: CiTarget): string | null {
   const r = latestRun(jobs);
   if (!r) return null;
   const { run, inRun, ended, ambiguous } = r;
-  const each = inRun.map((j) => `${j.name} ${j.result}${j.startedAt && j.completedAt ? ` in ${duration(Date.parse(j.completedAt) - Date.parse(j.startedAt))}` : ''}`).join(', ');
-  const what = `run ${run}: ${each}`;
+  const what = `run ${run}: ${eachJob(inRun)}`;
   const named = inRun.filter((j) => j.checked);
   const checked = named[0]?.checked ?? null;
   const differ = named.find((j) => j.checked!.head !== checked!.head || j.checked!.base !== checked!.base);
@@ -439,10 +454,9 @@ function headSentence(jobs: CiJob[], t: CiTarget): string | null {
   if (checked!.head !== t.head) return `CI passed on ${on} (${what}), which is not the PR's head as polled, so it does not stand in for the check before merging.`;
   if (checked!.base !== t.base) {
     return `CI passed on ${on} (${what}), not on its base as polled, ${t.baseRef} at ${t.base.slice(0, 12)}, so it does not stand in for the check before merging; ` +
-      'CI runs again on the PR\'s next push, merged with its base then.';
+      'CI runs again on the PR\'s next push, merged with its base then, or now if you ask: callboard ci run <task>.';
   }
   const parts = partsProblem(inRun);
   if (parts) return `CI passed on ${on} (${what}), but ${parts}, so it does not stand in for the check before merging.`;
-  return `CI passed on ${on} (${what}), so it stands in for the check before merging if both still hold when you merge: ` +
-    `${confirmPr(t.number, t.head, t.baseRef)}, and ${tipCommand(t.repo, t.baseRef)} must show ${t.base}.`;
+  return `CI passed on ${on} (${what}), ${standsInIf(t)}`;
 }

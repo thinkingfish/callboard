@@ -59,6 +59,7 @@ import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from '.
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
 import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, testDirsIn, testRoots, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { githubBudget, sayGone } from './github.ts';
+import { askRun, CI_RUN_USAGE, ciRunArgs } from './cirun.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, progress, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
 import { moveFirst, testQueueView, testsText, waitingRunTask } from './testqueue.ts';
@@ -460,6 +461,9 @@ Decisions
   pr ready <task>                       mark the task's approved draft PR ready for review, once its review has converged
   pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
   pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
+  ci run <task> [--after <task>]        ask GitHub to run the check workflow on the task's PR merged with its base as it
+                                        is now, without a push; --after merges that task's PR first, and only reports.
+                                        The Check line in callboard status shows how it stands
   private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
   derive list [--workspace W] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
@@ -467,7 +471,8 @@ Delegation (the developer's; delegates act with --as <agent>)
   delegate add <agent> --what <kind>[,<kind>...] (--workspace W | --initiative I | --repo PATH [--workspace W])
                                         let an agent take some of your actions; the items they answer
                                         are listed by callboard delegated, not as yours. Kinds:
-                                        converged  ack and close a converged pair task, after its PR
+                                        converged  ack and close a converged pair task, after its PR;
+                                                   ask CI to run on its PR (callboard ci run)
                                         ready      plan and start a [ready] task (never --force)
                                         own-holds  type into a session with callboard say, and release
                                                    the hold that causes
@@ -1183,6 +1188,8 @@ export const LANES: Record<string, LaneEntry> = {
   // Listing the logs due is a view, scoped to the session's workspace; deleting them is the developer's.
   gc: { subs: { '--dry-run': { lane: 'read', scope: gcScope } }, other: DEV },
   launch: DEV,
+  // Asks GitHub for a run of a PR's CI: the developer's, or a converged delegate's.
+  ci: DEV,
   assign: DEV,
   release: DEV,
   answer: DEV,
@@ -4459,6 +4466,22 @@ function dispatch(argv: string[], given: CliIo): void {
       run(db, 'UPDATE prs SET seen_at = ? WHERE task_id = ?', now(), t.id);
       logEvent(db, 'pr-seen', `the developer saw PR #${pr.number}'s activity`, { task: t.id });
       say(`PR #${pr.number} of ${t.id} seen; [pr-review] and [pr-closed] come back only for newer activity`);
+      return;
+    }
+    case 'ci': {
+      const named = ciRunArgs(rest);
+      if (!named) die(`usage: ${CI_RUN_USAGE}`);
+      const { task: id, after } = named;
+      const by = acting as Acting | null;
+      let done = '';
+      try {
+        done = askRun(db, id, after, by?.agent ?? 'developer');
+      } catch (e) {
+        die(`ci run: ${(e as Error).message}`);
+      }
+      logEvent(db, 'ci-run', `a run of CI asked for${after ? ` after ${after}` : ''} ${byWhom(by)}`, { task: id });
+      if (by) logDelegated(db, by, `ci run ${id}${after ? ` --after ${after}` : ''}`, id);
+      say(done);
       return;
     }
     case 'private-name': {
