@@ -188,7 +188,7 @@ const FETCH_TIMEOUT_MS = 60_000;
 export const hasOrigin = (repo: string) => gitOk(repo, ['remote', 'get-url', 'origin']) !== null;
 
 /** Fetches origin's base; returns what to say when it could not ('' when it did, or there is nothing to fetch). Throws GithubPending under the tick lock when origin is slow. */
-function fetchBase(repo: string, base: string): string {
+export function fetchBase(repo: string, base: string): string {
   if (!hasOrigin(repo) || !isRefName(repo, base)) return '';
   try {
     githubRead({

@@ -4741,7 +4741,7 @@ function dispatch(argv: string[], given: CliIo): void {
         const t = q.task(db, x ?? '');
         if (!x) die('usage: relay show <task>');
         if (!t) die(`no task ${x}`);
-        const w = wouldSend(c, t);
+        const w = wouldSend(c, t, { fresh: true });
         if (!w) {
           say('No prompt is due: nobody is to be prompted for this task right now.');
           return;

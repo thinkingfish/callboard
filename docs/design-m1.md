@@ -2966,6 +2966,27 @@ way, the recorded one stays, and `[publish]` names the one opened.
   prompt says it is a rebase and gives
   `git range-diff <fork>..<old> <base>..<new>`, and its convergence needs a
   force push, which Callboard leaves to the developer (`[publish]`).
+  The prompt lists the files, from `git merge-tree` of the PR's head and the
+  base (`src/conflicts.ts`), fetched first as a launch fetches it. When git
+  finds no conflict or cannot tell, the prompt lists none: GitHub says there
+  is one.
+- **A conflict during a review** interrupts nobody. When the reviewer signs
+  findings, Callboard fetches the base (the open PR's, else the task's) and
+  tries the merge with the branch's tip. If it conflicts, the findings prompt
+  names the files and asks for the merge in the same revision, with a PR or
+  without one. Where the base's history is linear, it names the files and
+  asks for no merge, since the rebase needs a submission of its own. The
+  prompt waits for a slow fetch for later passes, at most 60 seconds. After a
+  fetch that fails, the base as last fetched stands. A round that converges
+  leaves the conflict to the prompt above. With delivery off, `callboard
+  relay show` fetches the base and reads its rules the same way, and waits.
+- **A conflict with another open PR** of the workspace, into the same base, is
+  a note on the `Check` line of `callboard status`, with the files, and
+  prompts nobody. It says that the second to merge may conflict, since two
+  heads that conflict can still merge one after the other when they left the
+  base at different points. Only tasks still watched are compared, since a
+  closed one keeps its PR as last polled. It is left out while either PR conflicts with the base
+  itself, or when a head is not in the repository.
 - **Failing checks.** When a check on the head (the converged commit)
   concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the
   author gets the failing check names and `gh run view <run> --log-failed`,
