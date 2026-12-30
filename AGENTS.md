@@ -143,9 +143,13 @@ text. Change it here, not in a harness-specific copy.
   converging, and the lead before merging, when the change's scope needs
   it (see Review exchange).
 - `npm run check:quick -- [test/e2e-<name>.test.ts ...]`: runs
-  `tsc --noEmit`, every unit and CLI file, and the end-to-end files the
+  `tsc --noEmit`, the unit and CLI files, and the end-to-end files the
   change's scope gives (see Which check a round needs), with any named
-  besides, two at once (`CALLBOARD_TEST_CONCURRENCY`). It never
+  besides, two at once (`CALLBOARD_TEST_CONCURRENCY`). It leaves out the
+  unit and CLI files `check-scope.json` says the change cannot break: for
+  docs alone, all but the tests that read docs; for a change that touches
+  nothing they cover, the test tools' own tests. It names what it left out
+  and why, and runs every file when it cannot tell what changed. It never
   enters the test queue: it starts at once, takes no place, and writes no
   admission log line, whatever else runs (`callboard tests` lists it,
   outside the queue). Everything else is as in
@@ -155,11 +159,24 @@ text. Change it here, not in a harness-specific copy.
   part ended and how long it took, and the change's scope and why; quote it
   in your round.
 - `check-scope.json` declares the scope rule's path classes and the quick
-  command (`src/core/scope.ts` reads it). A full `npm test` that
+  command (`src/core/scope.ts` reads it), and which unit and CLI files a
+  quick check may leave out: a class's `tests` are the only ones that read
+  its paths, and a set under `apart` runs only for a change to what it
+  `covers`. Every run records what each test opens
+  (`test/reads-preload.ts`), and fails when a test reads what the
+  declaration does not say it reads (`test/reads.ts`). Add the test or the
+  path there, as the failure says. An end-to-end test may not read a
+  class that names its `tests`, such as docs: it reads a fixture. A test of the test tools imports
+  `test/base.ts`, not `test/helpers.ts`, which loads all of `src/`. A full `npm test` that
   `callboard check` runs also records the coverage map of the end-to-end
   files (`test/coverage-preload.ts` in each process, merged by
   `test/coverage.ts`), which `callboard check` keeps under the common git
   directory.
+- `test/cpu-limits.json` sets the most CPU time a unit or CLI file may use
+  (`test/cpu-limit.ts`). A run fails when a file uses more; in CI it only
+  says so. Share the file's setup (`savedHome`) or split it by subject. If
+  it needs the time, give it a limit of its own there, with why, for the
+  reviewer to weigh.
 
 ## Layout
 
@@ -197,6 +214,10 @@ text. Change it here, not in a harness-specific copy.
   `test/file-budget.ts` how long a test file may run, and which have run
   longer; `test/left-output.ts` what a file that has ended left holding its
   output, which `test/output-preload.ts` records in each file's process;
+  `test/cpu-limit.ts` the limit on a file's CPU time;
+  `test/reads.ts` what each test read of the repository, against what
+  `check-scope.json` says, which `test/reads-preload.ts` records;
+  `test/base.ts` the helpers that need nothing of Callboard's own;
   `test/place.ts` where the tests' files go, and the limit on what a run
   keeps in memory;
   `test/offline.ts` the environment that keeps tests off the network;
@@ -246,7 +267,9 @@ text. Change it here, not in a harness-specific copy.
   runner's files for the runner (tickets, run locks, requests) and finds
   the queue place of a session's command that waits for a test run;
   `src/core/testqueue.ts` holds the order, which `test/admission.ts` reads
-  too, and the estimates.
+  too, and the estimates. `src/testqueuefiles.ts` holds the runner's files
+  themselves, which the runner reads through it without loading the
+  database.
 - `src/ticklock.ts` holds the tick lock, which the watcher takes only
   while a pass runs, so `say`, `park`, `close`, and `tick` take it between
   passes, and the watcher lock, which keeps one watcher at a time. Its
@@ -456,8 +479,21 @@ coverage map recorded for the merge base's code; the test runner and its
 helpers, the engine, the tmux adapter, the database schema, anything new
 to the map, and anything no class names need the full check. A change
 with no map for its merge base needs the full check wherever it touches
-code. `submit`, the review request, and `callboard status`'s `Check` line
-say what the scope is, why, and whether a recorded run covers it.
+code. A quick check may leave out unit and CLI files the change cannot
+break (`check-scope.json`), and a run that did covers only a change that
+needs none of them. `submit`, the review request, and `callboard status`'s
+`Check` line say what the scope is, why, and whether a recorded run covers
+it.
+
+A commit that adds only docs to one whose full check passed needs only the
+quick check of a docs-only change, whatever the rest of the branch
+touches: a closed journal entry queues no second full run. The run it
+builds on is the nearest earlier full run on the branch, whole and on a
+clean tree. One that failed there is not built on, nor is one before the
+branch took in a newer base. `submit`, the review request, and the `Check`
+line name that run. The `Check` line builds on it only while the PR's head
+contains its base, as last polled; otherwise the whole change's scope
+stands. CI runs everything either way.
 
 - An author round needs `npm run check:quick` to pass; with no files named
   it runs the files the scope gives. The round quotes the summary, which

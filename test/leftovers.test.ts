@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { leftIn } from './leftovers.ts';
-import { tempDir } from './helpers.ts';
+import { tempDir } from './base.ts';
 
 test('a left directory is listed by name, with the text of its spool entries, cut at 2 KiB', (t) => {
   const dir = join(tempDir(t), 'cb-e2e-x');

@@ -2,7 +2,8 @@
 // starts: it records where the file's output goes (the socket or pipe behind
 // its standard output and error) in the directory CALLBOARD_TEST_OUTPUTS
 // names, so that the runner can tell a process that still holds it once the
-// file has ended (test/left-output.ts). The file records it itself because
+// file has ended (test/left-output.ts); and, as it exits, the CPU time it and
+// the processes it waited for used (test/cpu-limit.ts). The file records it itself because
 // it may start and end between two of the runner's looks. The directory is
 // taken out of the environment, so a process the file starts records
 // nothing, and node --test's own process, which runs no file, has no
@@ -21,6 +22,16 @@ if (dir && process.env['NODE_TEST_CONTEXT']) {
     const at = `${dir}/${process.pid}-${start}`;
     writeFileSync(`${at}.tmp`, JSON.stringify({ pid: process.pid, ppid: process.ppid, start, file: process.argv[1], outputs }));
     renameSync(`${at}.tmp`, `${at}.json`);
+    process.on('exit', () => {
+      try {
+        // The 14th to 17th fields: its user and system time, and those of the children it waited for, in ticks of 10 ms.
+        const now = readFileSync('/proc/self/stat', 'utf8');
+        const ticks = now.slice(now.lastIndexOf(')') + 2).split(' ').slice(11, 15).reduce((sum, x) => sum + Number(x), 0);
+        writeFileSync(`${at}.cpu`, JSON.stringify({ file: process.argv[1], ms: ticks * 10 }));
+      } catch {
+        /* the run's directory is gone */
+      }
+    });
   } catch {
     /* the runner cannot follow this file's output */
   }

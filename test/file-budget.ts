@@ -24,7 +24,7 @@
 // Its name does not end in .test.ts, so the suite does not run it.
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { OpenFile } from '../src/testqueue.ts';
+import type { OpenFile } from '../src/testqueuefiles.ts';
 
 /** The least budget a file has. */
 export const FILE_BUDGET_MS = 20 * 60_000;

@@ -14,7 +14,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { briefing } from './briefing-fixtures.ts';
-import { advance, basicInitiative, clockNow, fakeGh, rows, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { advance, basicInitiative, clockNow, fakeGh, rows, savedHome, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 /** A briefing stored in the old structure, before the PR body was the author's own: it posts without its input for the body. */
 const BRIEFING = [
@@ -29,7 +29,7 @@ const BRIEFING = [
 ].join('\n');
 
 /** demo.1 converged at round 1 with its PR-body question open, a briefing written on that round, and fake gh. */
-async function briefed(e: Env, o: { audience?: 'pr' | null; text?: string; depth?: string } = {}): Promise<{ task: string; gh: FakeGh; qn: number; s: Seeded }> {
+async function briefed(e: Env): Promise<{ task: string; gh: FakeGh; qn: number; s: Seeded }> {
   const gh = fakeGh(e);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
@@ -37,13 +37,33 @@ async function briefed(e: Env, o: { audience?: 'pr' | null; text?: string; depth
   const commit = e.git('rev-parse', 'feat/demo');
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
   db.prepare(`INSERT INTO briefings (task_id, round, commit_sha, client, status, text, created_at, written_at, depth, audience)
-    VALUES (?, 1, ?, 'acme', 'written', ?, '2026-12-01T09:00:00.000Z', '2026-12-01T09:30:00.000Z', ?, ?)
+    VALUES (?, 1, ?, 'acme', 'written', ?, '2026-12-01T09:00:00.000Z', '2026-12-01T09:30:00.000Z', 'normal', 'pr')
     ON CONFLICT (task_id, round) DO UPDATE SET status = 'written', reason = NULL, text = excluded.text, written_at = excluded.written_at, depth = excluded.depth, audience = excluded.audience`)
-    .run(task, commit, o.text ?? BRIEFING, o.depth ?? 'normal', o.audience === undefined ? 'pr' : o.audience);
+    .run(task, commit, BRIEFING);
   db.close();
   await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length === 1);
   const qn = rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'")[0]!.id;
   return { task, gh, qn, s };
+}
+
+/** Makes the briefing on round 1 another: its text, its depth, or whom it was written for. */
+function rewrite(e: Env, o: { audience?: null; text?: string; depth?: string }): void {
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const [k, v] of Object.entries(o)) db.prepare(`UPDATE briefings SET ${k} = ? WHERE round = 1`).run(v);
+  db.close();
+}
+
+/**
+ * The tests, each with the state it starts from: demo.1's PR-body question
+ * open (asked), or its body approved, the PR open, and the briefing posted
+ * on it (posted). One test at the end makes both once and puts the state
+ * back before each (savedHome), as reaching it is most of what each would do.
+ */
+type State = 'asked' | 'posted';
+type Briefed = { e: Env } & Awaited<ReturnType<typeof briefed>>;
+const tests: { state: State; name: string; fn: (w: Briefed) => void | Promise<void> }[] = [];
+function from(state: State, name: string, fn: (w: Briefed) => void | Promise<void>): void {
+  tests.push({ state, name, fn });
 }
 
 /** Approves the body and waits for the PR Callboard opens. */
@@ -56,11 +76,7 @@ const posts = (gh: FakeGh) => gh.calls().filter((c) => c.startsWith('pr comment'
 const briefingRow = (e: Env, task: string) => rows<{ posted_url: string | null; post_error: string | null; post_attempts: number }>(e,
   'SELECT posted_url, post_error, post_attempts FROM briefings WHERE task_id = ?', task)[0]!;
 
-test('a PR Callboard opens carries the briefing as a comment, without the section written for the body, once', async (t) => {
-  const e = setup(t);
-  const { task, gh, qn } = await briefed(e);
-  await approve(e, qn);
-  await e.tickUntil('the briefing posted', () => gh.comments(7).length === 1);
+from('posted', 'a PR Callboard opens carries the briefing as a comment, without the section written for the body, once', async ({ e, task, gh }) => {
   const [c] = gh.comments(7);
   assert.match(c!.body, /^<!-- callboard briefing B1 -->\n/);
   assert.match(c!.body, /## Why it exists\nThe developer asked for it\./);
@@ -72,9 +88,8 @@ test('a PR Callboard opens carries the briefing as a comment, without the sectio
   assert.equal(gh.comments(7).length, 1, 'posted once');
 });
 
-test('a briefing in the new structure, written at short depth, posts whole with its validation addendum; briefing show leaves the addendum out, and --full shows it', async (t) => {
-  const e = setup(t);
-  const { task, gh, qn } = await briefed(e, { text: briefing(), depth: 'short' });
+from('asked', 'a briefing in the new structure, written at short depth, posts whole with its validation addendum; briefing show leaves the addendum out, and --full shows it', async ({ e, task, gh, qn }) => {
+  rewrite(e, { text: briefing(), depth: 'short' });
   const shown = e.cb('briefing', 'show', task);
   assert.doesNotMatch(shown, /VALIDATION-NEW/);
   assert.match(shown, /## Addendum: validation \(optional\)\nLeft out at short depth: `callboard briefing show demo\.1 --full` shows it, and the copy on the PR keeps it\./);
@@ -86,10 +101,9 @@ test('a briefing in the new structure, written at short depth, posts whole with 
   assert.match(c!.body, /## TL;DR\nTLDR-NEW[\s\S]*## Action Items\n\*\*Review judgment calls\*\*[\s\S]*## Addendum: validation \(optional\)\nVALIDATION-NEW: tested at abc123\.\n$/);
 });
 
-test('a briefing that holds a name marked private is not posted, and the developer is told where, never what', async (t) => {
-  const e = setup(t);
+from('asked', 'a briefing that holds a name marked private is not posted, and the developer is told where, never what', async ({ e, task, gh, qn }) => {
   e.cb('pref', 'set', 'privacy.names', 'Atlantis');
-  const { task, gh, qn } = await briefed(e, { text: BRIEFING.replace('One idea.', 'One idea, from Atlantis.') });
+  rewrite(e, { text: BRIEFING.replace('One idea.', 'One idea, from Atlantis.') });
   await approve(e, qn);
   await e.tickUntil('the post refused', () => briefingRow(e, task).post_error !== null);
   for (let i = 0; i < 2; i++) e.cb('tick');
@@ -99,9 +113,8 @@ test('a briefing that holds a name marked private is not posted, and the develop
   assert.doesNotMatch(e.cb('status', task), /Atlantis/);
 });
 
-test('a briefing written for the developer alone, or one on a PR whose body was approved before briefings were posted, gets no comment', async (t) => {
-  const e = setup(t);
-  const { task, gh, qn } = await briefed(e, { audience: null });
+from('asked', 'a briefing written for the developer alone, or one on a PR whose body was approved before briefings were posted, gets no comment', async ({ e, task, gh, qn }) => {
+  rewrite(e, { audience: null });
   await approve(e, qn);
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(posts(gh), 0);
@@ -117,9 +130,7 @@ test('a briefing written for the developer alone, or one on a PR whose body was 
   assert.match(e.cb('briefing', 'show', task).split('\n')[0]!, /kept here: you approved the PR body before Callboard posted briefings on PRs/);
 });
 
-test('a comment GitHub took though gh failed is found by its marker and not posted again', async (t) => {
-  const e = setup(t);
-  const { task, gh, qn } = await briefed(e);
+from('asked', 'a comment GitHub took though gh failed is found by its marker and not posted again', async ({ e, task, gh, qn }) => {
   gh.failComment('HTTP 502: Bad Gateway', { after: true });
   await approve(e, qn);
   await e.tickUntil('the post failed', () => briefingRow(e, task).post_attempts === 1);
@@ -132,9 +143,7 @@ test('a comment GitHub took though gh failed is found by its marker and not post
   assert.equal(posts(gh), 1);
 });
 
-test('a failed post is tried again after 5 minutes, 30 minutes, and 2 hours, then held until callboard pr retry', async (t) => {
-  const e = setup(t);
-  const { task, gh, qn } = await briefed(e);
+from('asked', 'a failed post is tried again after 5 minutes, 30 minutes, and 2 hours, then held until callboard pr retry', async ({ e, task, gh, qn }) => {
   gh.failComment('HTTP 502: Bad Gateway');
   await approve(e, qn);
   await e.tickUntil('the first post failed', () => briefingRow(e, task).post_attempts === 1);
@@ -159,11 +168,9 @@ test('a failed post is tried again after 5 minutes, 30 minutes, and 2 hours, the
   assert.ok(briefingRow(e, task).posted_url);
 });
 
-test("a private name in the comment's own first lines, not the briefing, keeps it off the PR too", async (t) => {
-  const e = setup(t);
+from('asked', "a private name in the comment's own first lines, not the briefing, keeps it off the PR too", async ({ e, task, gh, qn }) => {
   // The comment's header says the depth the advisor wrote at; the briefing's text never says "normal".
   e.cb('pref', 'set', 'privacy.names', 'normal');
-  const { task, gh, qn } = await briefed(e);
   await approve(e, qn);
   await e.tickUntil('the post refused or made', () => briefingRow(e, task).post_error !== null || gh.comments(7).length > 0);
   for (let i = 0; i < 2; i++) e.cb('tick');
@@ -171,9 +178,7 @@ test("a private name in the comment's own first lines, not the briefing, keeps i
   assert.match(e.cb('briefing', 'show', task).split('\n')[0]!, /not posted on PR #7: it holds a name marked private \(not shown here\), at the comment's header:2/);
 });
 
-test('a PR that merges before the watcher next polls it still carries the briefing', async (t) => {
-  const e = setup(t);
-  const { gh, qn } = await briefed(e);
+from('asked', 'a PR that merges before the watcher next polls it still carries the briefing', async ({ e, gh, qn }) => {
   await approve(e, qn);
   // Merged on GitHub at once: the next poll is the first that sees it, as MERGED.
   gh.pr(7, { state: 'MERGED', head: e.git('rev-parse', 'feat/demo'), mergeCommit: 'a5'.repeat(20) });
@@ -181,16 +186,13 @@ test('a PR that merges before the watcher next polls it still carries the briefi
   assert.equal(gh.comments(7).length, 1);
 });
 
-test("the terminal's PR-body question says that approving it posts the briefing on the PR, whatever the author's question says", async (t) => {
-  const e = setup(t);
-  const { task } = await briefed(e);
+from('asked', "the terminal's PR-body question says that approving it posts the briefing on the PR, whatever the author's question says", async ({ e, task }) => {
   const shown = e.cb('attention');
   assert.match(shown, new RegExp(`Approving it also posts the advisor's briefing as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${task.replace('.', '\\.')}`));
 });
 
-test('a briefing that stays here is not announced with the PR-body question', async (t) => {
-  const e = setup(t);
-  await briefed(e, { audience: null });
+from('asked', 'a briefing that stays here is not announced with the PR-body question', async ({ e }) => {
+  rewrite(e, { audience: null });
   assert.doesNotMatch(e.cb('attention'), /Approving it also posts the advisor's briefing/);
 });
 
@@ -203,9 +205,7 @@ function laterRound(e: Env, task: string, status: 'written' | 'failed'): void {
   db.close();
 }
 
-test("only the briefing the approval shows is posted: a written round followed by a failed one posts nothing, and is not announced", async (t) => {
-  const e = setup(t);
-  const { task, gh, qn } = await briefed(e);
+from('asked', "only the briefing the approval shows is posted: a written round followed by a failed one posts nothing, and is not announced", async ({ e, task, gh, qn }) => {
   laterRound(e, task, 'failed');
   assert.doesNotMatch(e.cb('attention'), /Approving it also posts the advisor's briefing/);
   await approve(e, qn);
@@ -214,9 +214,7 @@ test("only the briefing the approval shows is posted: a written round followed b
   assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /demo\.1 +1 .* +kept here/);
 });
 
-test('of two written rounds, the later one, which the approval shows, is posted, and the earlier stays here', async (t) => {
-  const e = setup(t);
-  const { task, gh, qn } = await briefed(e);
+from('asked', 'of two written rounds, the later one, which the approval shows, is posted, and the earlier stays here', async ({ e, task, gh, qn }) => {
   laterRound(e, task, 'written');
   assert.match(e.cb('attention'), /Approving it also posts the advisor's briefing/);
   await approve(e, qn);
@@ -248,11 +246,7 @@ async function catchUp(e: Env, s: Seeded, gh: FakeGh, n: number): Promise<string
 
 const markers = (gh: FakeGh) => gh.comments(7).map((c) => c.body.split('\n', 1)[0]);
 
-test('rounds that converge after the PR opened add no comment: the PR keeps the one briefing its approval showed', async (t) => {
-  const e = setup(t);
-  const { task, gh, qn, s } = await briefed(e);
-  await approve(e, qn);
-  await e.tickUntil('the briefing posted', () => gh.comments(7).length === 1);
+from('posted', 'rounds that converge after the PR opened add no comment: the PR keeps the one briefing its approval showed', async ({ e, task, gh, s }) => {
   await catchUp(e, s, gh, 1);
   await catchUp(e, s, gh, 2);
   assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'one comment after two catch-ups');
@@ -260,9 +254,7 @@ test('rounds that converge after the PR opened add no comment: the PR keeps the 
   assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /demo\.1 +1 .* +posted /);
 });
 
-test('a briefing whose post failed is still the one posted once a later round converged', async (t) => {
-  const e = setup(t);
-  const { gh, qn, s, task } = await briefed(e);
+from('asked', 'a briefing whose post failed is still the one posted once a later round converged', async ({ e, gh, qn, s, task }) => {
   gh.failComment('HTTP 502: Bad Gateway');
   await approve(e, qn);
   await e.tickUntil('the post failed', () => rows(e, 'SELECT 1 FROM briefings WHERE task_id = ? AND post_attempts = 1', task).length === 1);
@@ -273,11 +265,7 @@ test('a briefing whose post failed is still the one posted once a later round co
   assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->']);
 });
 
-test('a newer body asked for after a catch-up says its approval posts the latest briefing, and only the approval posts it', async (t) => {
-  const e = setup(t);
-  const { gh, qn, s } = await briefed(e);
-  await approve(e, qn);
-  await e.tickUntil('the briefing posted', () => gh.comments(7).length === 1);
+from('posted', 'a newer body asked for after a catch-up says its approval posts the latest briefing, and only the approval posts it', async ({ e, gh, s }) => {
   const later = await catchUp(e, s, gh, 1);
   const again = s.askPrBody();
   assert.match(e.cb('attention'), /Approving it also posts the advisor's briefing/);
@@ -288,11 +276,7 @@ test('a newer body asked for after a catch-up says its approval posts the latest
   assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->', later]);
 });
 
-test("an approval the advisor's clean check sends later posts no briefing that came while it checked", async (t) => {
-  const e = setup(t);
-  const { gh, qn, s, task } = await briefed(e);
-  await approve(e, qn);
-  await e.tickUntil('the briefing posted', () => gh.comments(7).length === 1);
+from('posted', "an approval the advisor's clean check sends later posts no briefing that came while it checked", async ({ e, gh, s, task }) => {
   // A newer body, which the developer edits and approves while B1 is the latest briefing: the advisor checks it first.
   const again = s.askPrBody();
   assert.doesNotMatch(e.cb('attention'), /Approving it also posts/, 'the approval announces no comment');
@@ -319,4 +303,19 @@ test("an approval the advisor's clean check sends later posts no briefing that c
   assert.equal(rows(e, 'SELECT 1 FROM questions WHERE id = ? AND approved_doc IS NOT NULL', again.id).length, 1, 'the approval went');
   assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'the catch-up, which no approval announced, stays here');
   assert.match(e.cb('briefing', 'show', task).split('\n')[0]!, /kept here: it came after you approved the PR body/);
+});
+
+test('with a briefing written on the converged round', async (t) => {
+  const e = setup(t);
+  const w = await briefed(e);
+  const asked = savedHome(t, e);
+  await approve(e, w.qn);
+  await e.tickUntil('the briefing posted', () => w.gh.comments(7).length === 1);
+  const states = { asked, posted: savedHome(t, e) };
+  for (const x of tests) {
+    await t.test(x.name, async () => {
+      states[x.state]();
+      await x.fn({ e, ...w });
+    });
+  }
 });

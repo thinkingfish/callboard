@@ -134,7 +134,9 @@ For a run still listed after shutdown was requested, follow step 5. In other rep
 
     After fixing cleanup, rerun the suspected file with `npm test -- PATH`, substituting its path. To add an end-to-end file to the usual quick selection, use `npm run check:quick -- test/e2e-park.test.ts`. Verify that both the tests and the final cleanup check pass. If a child may have outlived the test, repeat the file several times to catch intermittent failures.
 
-    **If the summary says `passed in part` or lists tests as `left out`**, the runner couldn’t open a socket. Outside CI, a sandbox that refuses sockets makes the runner skip the selected end-to-end files and tests marked as needing a socket. If your test is on the list, a missing warning tells you nothing about the fix. Rerun the file outside the sandbox. If you gave `npm test` only end-to-end files, it fails and says `it ran nothing`.
+    **If the summary says `left out … of … unit and CLI files`**, the check left out tests your change cannot break, and gives the reason. A quick check that passed this way covers your change. To run one of them anyway, name its file after `npm run check:quick --`.
+
+    **If the summary says `passed in part`**, the runner couldn’t open a socket. Outside CI, a sandbox that refuses sockets makes the runner skip the selected end-to-end files and tests marked as needing a socket. If your test is on the list, a missing warning tells you nothing about the fix. Rerun the file outside the sandbox. If you gave `npm test` only end-to-end files, it fails and says `it ran nothing`.
 
     For a debugger pause, see [AGENTS.md](../../AGENTS.md#commands) for how to raise the minimum budget.
 

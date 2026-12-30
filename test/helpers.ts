@@ -8,34 +8,19 @@ import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { type ClientRequest, type IncomingMessage, type RequestOptions, request } from 'node:http';
-import { after, beforeEach } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { availableParallelism, loadavg } from 'node:os';
 import { stripTypeScriptTypes } from 'node:module';
 import { basename, join, resolve } from 'node:path';
 import { runInProcess } from './inprocess.ts';
 import { ensureExclude } from '../src/launch.ts';
 import { TEST_CLOCK, advanceClock, clockText, parseClock } from '../src/clock.ts';
 import { claimTag, defaultSocket, killServer, killSessions, ownSharedSessions, releaseTag, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
-
 import { markTeardown } from './coverage.ts';
-import { offline } from './offline.ts';
-import { ownRoot } from './place.ts';
+import { busyFactor, type Cleanup, type Falsy, IDENTITY, meminfo, pressureFile, ROOT, sleep, tempDir, testRoot, track, waitUntil } from './base.ts';
+export { busyFactor, type Cleanup, fileTempDir, IDENTITY, meminfo, pressureFile, ROOT, sleep, tempDir, testRoot, WAIT_BUDGET_MS } from './base.ts';
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
-export const ROOT = resolve(import.meta.dirname, '..');
-
-/**
- * The identity of a session Callboard launched (an agent running these
- * tests). Code under test that runs in the test process reads it too, and an
- * agent's views are scoped to its own workspace, so it goes: the suite behaves
- * the same from an agent session as from the developer's shell.
- */
-export const IDENTITY = ['CALLBOARD_PARTICIPANT', 'CALLBOARD_TASK', 'CALLBOARD_LAUNCH'] as const;
-for (const k of IDENTITY) delete process.env[k];
-// No test reaches the network, also in a file run without the runner. Set here, it reaches every environment setup makes.
-offline(process.env);
 const BIN = join(ROOT, 'bin', 'callboard');
 
 /**
@@ -121,102 +106,6 @@ export interface Env {
   clock: string | null;
   /** Rewrites the fake /proc files Callboard reads memory from (sizes in GiB, pressure in percent). */
   memory: (m: { available: number; total?: number; swapTotal?: number; swapFree?: number; pressure?: number }) => void;
-}
-
-/** A /proc/meminfo with the fields Callboard reads, sizes in GiB. */
-export function meminfo(m: { available: number; total?: number; swapTotal?: number; swapFree?: number }): string {
-  const kb = (g: number) => `${Math.round(g * 1024 * 1024)} kB`;
-  return [
-    `MemTotal:       ${kb(m.total ?? 32)}`, `MemFree:        ${kb(1)}`, `MemAvailable:   ${kb(m.available)}`,
-    `SwapTotal:      ${kb(m.swapTotal ?? 4)}`, `SwapFree:       ${kb(m.swapFree ?? m.swapTotal ?? 4)}`, '',
-  ].join('\n');
-}
-
-export function pressureFile(some: number): string {
-  return `some avg10=${some.toFixed(2)} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n`;
-}
-
-export function sleep(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-/** Where tests put their temp files: the run's root, which test/run.ts names in CALLBOARD_TEST_TMP, or a root of this process's own, for a file run without it (ownRoot in test/place.ts). */
-export function testRoot(): string {
-  // Before the root is made: the tests' cleanups run at exit ahead of its removal.
-  hook();
-  return ownRoot();
-}
-
-/** The part of a test context the helpers use: node:test's TestContext has it. */
-export interface Cleanup {
-  after: (fn: () => void) => void;
-}
-
-/** Cleanups not yet run, so a process that exits early still runs them. */
-const pending = new Set<() => void>();
-let hooked = false;
-function track(fn: () => void): () => void {
-  let done = false;
-  const once = () => {
-    if (done) return;
-    done = true;
-    pending.delete(once);
-    try {
-      fn();
-    } catch (err) {
-      // Best effort: the run's leftover check catches what is left. Said, so
-      // that what it reports can be traced to the cleanup that stopped.
-      process.stderr.write(`# a test's cleanup stopped: ${(err as Error).message ?? String(err)}\n`);
-    }
-  };
-  pending.add(once);
-  hook();
-  return once;
-}
-
-/** Runs the cleanups not yet run when the process exits, or a signal ends it. */
-function hook(): void {
-  if (hooked) return;
-  hooked = true;
-  process.once('exit', () => [...pending].forEach((f) => f()));
-  for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(sig, () => {
-      [...pending].forEach((f) => f());
-      process.exit(130);
-    });
-  }
-}
-
-/**
- * A temp directory under the test root, removed when the test ends (pass or
- * fail) and, failing that, when the process exits.
- */
-export function tempDir(t: Cleanup, prefix = 'cb-test-'): string {
-  const dir = mkdtempSync(join(testRoot(), prefix));
-  const clean = track(() => rmSync(dir, { recursive: true, force: true }));
-  t.after(clean);
-  return dir;
-}
-
-/**
- * A temp directory a test file makes as it loads, for all its tests:
- * removed after them, or when the process exits, as tempDir's are, and also
- * when loading the file fails after it was made. node:test then ends the
- * process (exit code 7) without an exit event or a single hook, and only an
- * uncaught-exception monitor sees it; one seen once the tests have begun is
- * a test's, which node:test reports and outlives, so the directory stays.
- */
-export function fileTempDir(prefix = 'cb-test-'): string {
-  const dir = tempDir({ after }, prefix);
-  // Not before(): at the top level, node:test runs it at once, as the file loads.
-  let loading = true;
-  beforeEach(() => {
-    loading = false;
-  });
-  process.once('uncaughtExceptionMonitor', () => {
-    if (loading) rmSync(dir, { recursive: true, force: true });
-  });
-  return dir;
 }
 
 /**
@@ -528,35 +417,8 @@ export function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | n
   return new Promise((r) => child.on('close', (status) => r({ status, out })));
 }
 
-type Falsy = false | 0 | '' | null | undefined;
-
-/** How long waitFor waits by default, in milliseconds of a machine that is not busy. */
-export const WAIT_BUDGET_MS = 120_000;
-/** How often waitFor checks its predicate. */
-const POLL_MS = 75;
 /** The least time between two ticks of tickUntil, from the end of one to the start of the next. */
 const TICK_EVERY_MS = 400;
-/** The most a busy machine stretches a budget: a wait ends after budget × this in real time, however busy. */
-const MAX_STRETCH = 6;
-
-/**
- * How busy the machine is, as the number of runnable processes per core
- * (at least 1): test/run.ts writes it to <run root>/busy every second.
- * Outside a run, the one-minute load average per core stands in.
- */
-export function busyFactor(): number {
-  let f = NaN;
-  const root = process.env['CALLBOARD_TEST_TMP'];
-  if (root) {
-    try {
-      f = Number(readFileSync(join(root, 'busy'), 'utf8'));
-    } catch {
-      /* the runner has not written it yet, or this is not its run */
-    }
-  }
-  if (!Number.isFinite(f)) f = loadavg()[0]! / availableParallelism();
-  return Math.min(MAX_STRETCH, Math.max(1, f));
-}
 
 /** One progress marker a fake agent wrote (test/fake-agent.ts). */
 export interface AgentEvent {
@@ -638,44 +500,25 @@ function lastSeen(e: Env): string {
 }
 
 /**
- * Waits until pred returns a truthy value, and returns it. It checks every
- * POLL_MS, and with tick runs `callboard tick` between checks (at most one
- * every TICK_EVERY_MS). The budget (WAIT_BUDGET_MS by default) counts time
- * at the rate the machine gives a process: when it is busy (busyFactor),
- * a second counts for less, up to MAX_STRETCH times less. A wait that runs
- * out names what it waited for and, given env, what the test's processes
- * did last, so a failure says what did not happen.
+ * Waits until pred returns a truthy value, and returns it (waitUntil in
+ * test/base.ts), and with tick runs `callboard tick` between checks (at most
+ * one every TICK_EVERY_MS). Given env, a wait that runs out says what the
+ * test's processes did last, so a failure says what did not happen.
  */
 export async function waitFor<T>(
   what: string, pred: () => T, opts: { budget?: number; env?: Env; tick?: boolean } = {},
 ): Promise<Exclude<T, Falsy>> {
-  const budget = opts.budget ?? WAIT_BUDGET_MS;
-  const start = Date.now();
-  let counted = 0;
-  let last = start;
+  const { env } = opts;
   let lastTick = -Infinity;
-  let maxBusy = 1;
-  for (;;) {
-    if (opts.tick && Date.now() - lastTick >= TICK_EVERY_MS) {
-      if (!opts.env) throw new Error('waitFor: tick needs env');
-      opts.env.cb('tick');
-      lastTick = Date.now();
-    }
-    const v = timed('pred', pred);
-    if (v) return v as Exclude<T, Falsy>;
-    const now = Date.now();
-    const busy = busyFactor();
-    maxBusy = Math.max(maxBusy, busy);
-    counted += (now - last) / busy;
-    last = now;
-    if (counted > budget || now - start > budget * MAX_STRETCH) {
-      const head = `timed out waiting for ${what}: ${((now - start) / 1000).toFixed(1)}s, budget ${budget / 1000}s (machine busy up to ${maxBusy.toFixed(1)}× during the wait)`;
-      throw new Error(opts.env ? `${head}\n${lastSeen(opts.env)}` : head);
-    }
-    const s0 = performance.now();
-    await new Promise((r) => setTimeout(r, POLL_MS));
-    addTime('sleep', performance.now() - s0);
-  }
+  const tick = () => {
+    if (Date.now() - lastTick < TICK_EVERY_MS) return;
+    if (!env) throw new Error('waitFor: tick needs env');
+    env.cb('tick');
+    lastTick = Date.now();
+  };
+  return waitUntil(what, () => timed('pred', pred), {
+    budget: opts.budget, ...(opts.tick ? { before: tick } : {}), ...(env ? { detail: () => lastSeen(env) } : {}), slept: (ms) => addTime('sleep', ms),
+  });
 }
 
 /** How many times a fake agent in this role did not exit on /exit: ignored it (<role>.ignore-exit) or showed a prompt instead (<role>.exit-prompt). */

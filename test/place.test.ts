@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, statfsSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
-import { meminfo, ROOT, tempDir } from './helpers.ts';
+import { meminfo, ROOT, tempDir } from './base.ts';
 import { largest, limitWatch, MEMORY_LIMIT, memoryLimit, placeFiles, TMPFS_MAGIC } from './place.ts';
 
 const MiB = 1024 ** 2;
@@ -112,7 +112,7 @@ test('a test file run on its own keeps its files in memory too, in a root the ne
   if (!inMemory(shm)) return t.skip('the tests\' files are not in memory here');
   const file = join(shm, 'alone.ts');
   writeFileSync(file, `import { test } from 'node:test'; import { existsSync } from 'node:fs'; import { dirname, join } from 'node:path';
-    import { tempDir } from ${JSON.stringify(join(ROOT, 'test', 'helpers.ts'))};
+    import { tempDir } from ${JSON.stringify(join(ROOT, 'test', 'base.ts'))};
     test('x', (t) => { const d = tempDir(t); console.log('DIR ' + d + ' ' + existsSync(join(dirname(d), 'runner.owner'))); });\n`);
   const e: NodeJS.ProcessEnv = { ...process.env, ...env(shm, shm) };
   for (const k of ['CALLBOARD_TEST_TMP', 'NODE_TEST_CONTEXT']) delete e[k];

@@ -18,6 +18,19 @@ export interface NeedView {
   /** The commit of baseRef the change was measured against, where it is not the local branch's: a PR's base as polled. */
   at?: string;
   why: string[];
+  /** The full check of an earlier commit that the need builds on, where only docs changed since. */
+  on?: BuiltOn;
+}
+
+/** A passing full check of an earlier commit, and the classes of all that changed since. */
+export interface BuiltOn {
+  record: CheckRecord;
+  changed: string[];
+}
+
+/** "Only docs changed since 0123456789ab, whose full check it builds on: `npm run check` passed ...". */
+export function builtOnSentence(on: BuiltOn): string {
+  return `Only ${on.changed.join(' and ')} changed since ${on.record.commit.slice(0, 12)}, whose full check it builds on: ${describeRun(on.record)}`;
 }
 
 /**
@@ -32,7 +45,7 @@ export function needCommand(task: string, nv: NeedView): string {
 /** "the change against main needs the quick check, with no end-to-end file (docs (no end-to-end file): docs/a.md)". */
 export function needSentence(nv: NeedView, max = 3): string {
   const why = nv.why.slice(0, max).join('; ') + (nv.why.length > max ? `; and ${nv.why.length - max} more` : '');
-  return `its change against ${nv.baseRef}${nv.at ? ` at ${nv.at.slice(0, 12)}` : ''} needs ${needWords(nv.need)}${why ? ` (${why})` : ''}`;
+  return `its change against ${nv.baseRef}${nv.at ? ` at ${nv.at.slice(0, 12)}` : ''} needs ${needWords(nv.need)}${why ? ` (${why})` : ''}${nv.on ? `. ${builtOnSentence(nv.on)}` : ''}`;
 }
 
 /** One run of the check command, as recorded. */
@@ -56,7 +69,7 @@ export interface CheckRecord {
   task: string | null;
   /** The participant (or --as name) that ran it, or null for the developer. */
   by: string | null;
-  /** What the run covered: the full check, or the quick check with its end-to-end files. Absent in records from before scopes: the full check. */
+  /** What the run covered: the full check, or the quick check with its end-to-end files, less the unit and CLI files it says it left out. Absent in records from before scopes: the full check. */
   scope?: Need;
   /** For a quick run, the merge base its scope was measured from. */
   base?: string;
