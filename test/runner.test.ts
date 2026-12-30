@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFi
 import { join } from 'node:path';
 import { gateListening } from './cpugate.ts';
 import { TIMES_FILE } from './file-times.ts';
-import { ROOT } from './helpers.ts';
+import { ROOT } from './base.ts';
 import { alive, inherited, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
 import { noSockets } from './sockets.ts';
 

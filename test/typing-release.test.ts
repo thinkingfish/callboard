@@ -18,8 +18,18 @@ import type { SessionInfo } from '../src/adapters/types.ts';
 import { holdCausedBy } from '../src/delegate.ts';
 import { attention } from '../src/view.ts';
 import { frozenClock, tempDir, type Cleanup } from './helpers.ts';
+import { runInProcess } from './inprocess.ts';
+
+/** Runs a Callboard command as a session's hook or the developer's shell does, in this process (test/inprocess.ts), which spares starting Node. */
+const callboard = (args: string[], stdin?: string) => runInProcess(args, { cwd: process.cwd(), env: { ...process.env }, ...(stdin === undefined ? {} : { stdin }) });
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
+
+/** The same through bin/callboard, a process of its own that reads its real standard input, as a harness runs its hooks: one test of each harness takes it. */
+const binary: typeof callboard = (args, stdin) => {
+  const r = spawnSync(BIN, args, { env: process.env, encoding: 'utf8', input: stdin ?? '' });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, out: r.stdout + r.stderr };
+};
 const PID = 'demo.1.author';
 const S = 1000;
 const MIN = 60 * S;
@@ -28,7 +38,7 @@ interface World {
   db: DB;
   c: Ctx;
   advance: (ms: number) => void;
-  /** Runs a Callboard command as a process of its own, from the developer's shell. */
+  /** Runs a Callboard command, from the developer's shell. */
   cb: (...args: string[]) => { status: number | null; out: string };
   /** Claude: the prompt hook fires for this prompt now. */
   submits: (prompt: string) => void;
@@ -43,7 +53,7 @@ interface World {
 }
 
 /** A delivery-on task with one live author session of the harness, with claude-lead delegated own-holds. The clock is frozen: only the test moves it. */
-function world(tc: Cleanup, harness: 'claude' | 'codex'): World {
+function world(tc: Cleanup, harness: 'claude' | 'codex', by = callboard): World {
   const home = tempDir(tc);
   process.env['CALLBOARD_HOME'] = home;
   process.env['TMPDIR'] = home;
@@ -85,15 +95,15 @@ function world(tc: Cleanup, harness: 'claude' | 'codex'): World {
     readCommand: (ref: string) => `tmux capture-pane -p -J -S -80 -t '=${ref}:'`,
     sessions: () => new Map(),
   } as unknown as TmuxAdapter;
-  const spawned = (args: string[], input?: string) => {
-    const r = spawnSync(BIN, args, { env: process.env, encoding: 'utf8', ...(input === undefined ? {} : { input }) });
+  const command = (args: string[], input?: string) => {
+    const r = by(args, input);
     return { status: r.status, out: `${r.stdout}${r.stderr}` };
   };
-  const hook = (ev: Record<string, unknown>) => assert.equal(spawned(['hook', 'claude', '--launch', '1'], JSON.stringify({ ...ev, session_id: 'thread-1', transcript_path: log })).status, 0);
+  const hook = (ev: Record<string, unknown>) => assert.equal(command(['hook', 'claude', '--launch', '1'], JSON.stringify({ ...ev, session_id: 'thread-1', transcript_path: log })).status, 0);
   const taken: string[] = [];
   const w: World = {
     db, c: { db, adapter, out: () => {} }, advance: clock.advance,
-    cb: (...args) => spawned(args),
+    cb: (...args) => command(args),
     submits: (prompt) => hook({ hook_event_name: 'UserPromptSubmit', prompt }),
     stops: () => hook({ hook_event_name: 'Stop' }),
     transcript: line,
@@ -101,7 +111,7 @@ function world(tc: Cleanup, harness: 'claude' | 'codex'): World {
       taken.push(prompt);
       userItem(prompt);
     },
-    turnEnds: (messages = taken) => assert.equal(spawned(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'thread-1', 'input-messages': messages })]).status, 0),
+    turnEnds: (messages = taken) => assert.equal(command(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'thread-1', 'input-messages': messages })]).status, 0),
   };
   // The briefing's turn is over.
   const briefing = '[callboard launch L1]\nYou are the author on Callboard task demo.1 ...';
@@ -133,7 +143,7 @@ const release = (w: World, agent = 'claude-lead') => {
 };
 
 test('Claude: a release before the pass that records the hold is remembered, so no [typed] item appears', (t) => {
-  const w = world(t, 'claude');
+  const w = world(t, 'claude', binary);
   announce(w);
   w.submits('Please rebase onto main.');
   const r = release(w);
@@ -250,7 +260,7 @@ test('Codex: typing announced before a turn longer than the claim\'s window is t
 });
 
 test('Codex: a release while the turn still runs is remembered until the turn ends', (t) => {
-  const w = world(t, 'codex');
+  const w = world(t, 'codex', binary);
   announce(w);
   w.takes('Please rebase onto main.');
   const r = release(w);
@@ -453,7 +463,7 @@ test('Codex: confirming a launch drops another thread\'s hold, though the delega
   run(w.db, "UPDATE launches SET status = 'started', harness_session = NULL, started_at = ? WHERE id = 1", started);
   run(w.db, "UPDATE participants SET status = 'launching', verified = 0, harness_session = NULL WHERE id = ?", PID);
   // A thread no rollout names holds until the session's own is known.
-  assert.equal(spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })], { env: process.env }).status, 0);
+  assert.equal(callboard(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })]).status, 0);
   w.advance(MIN);
   announce(w);
   w.takes('Please rebase onto main.');
@@ -508,7 +518,7 @@ test('Codex: a thread reported shorter dates a message by its latest place in th
 test('Codex: another thread\'s prompt is not taken for the announced one', (t) => {
   const w = world(t, 'codex');
   announce(w);
-  assert.equal(spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })], { env: process.env }).status, 0);
+  assert.equal(callboard(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })]).status, 0);
   assert.equal(release(w).status, 0);
   w.takes('Please rebase onto main.');
   w.advance(25 * MIN);

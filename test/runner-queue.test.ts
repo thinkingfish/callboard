@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { moveFirst, testQueueView } from '../src/testqueue.ts';
 import { taskKey } from '../src/core/testqueue.ts';
-import { ROOT } from './helpers.ts';
+import { ROOT } from './base.ts';
 import { atEnd, logLines, machine, quick, runner, testDir, until } from './runner-helpers.ts';
 import { noSockets } from './sockets.ts';
 
