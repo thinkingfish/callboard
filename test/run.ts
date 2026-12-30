@@ -119,7 +119,7 @@ import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, ti
 import { type Left, outputWatch } from './left-output.ts';
 import { offline } from './offline.ts';
 import { readsOf, undeclaredReads } from './reads.ts';
-import type { FileTime } from './tier-times.ts';
+import { errorAnnotations, type FileTime } from './tier-times.ts';
 import { makeRoot, memoryLimit, placeEnv, placeFiles, watchMemory } from './place.ts';
 import { asTimes, fileTimeLine } from './parts.ts';
 import { NO_SOCKETS_VAR, socketProblem } from './sockets.ts';
@@ -763,6 +763,8 @@ const took = seconds(Date.now() - started);
 if (givenTimes) process.stdout.write(`\n${[...taught(first), ...taught(last)].map(([f, ms]) => fileTimeLine(f, ms)).join('\n')}\n`);
 const held = gate ? gateLine(gate.stats()) : null;
 // A quick check says the same in its summary, at the end.
+// GitHub shows these on the PR, and Callboard's prompt to its author names them.
+if (process.env['GITHUB_ACTIONS'] === 'true') for (const l of errorAnnotations([...(first.times ?? []), ...(last.times ?? [])], PROJECT)) process.stdout.write(`${l}\n`);
 process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `${suiteHead()}\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
 const check = await node(['--test', join(ROOT, 'test', 'leftovers.check.ts')], env);
 if (stopping) await halt();

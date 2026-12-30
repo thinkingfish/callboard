@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './base.ts';
+import tierTimes, { errorAnnotations, type FileTime } from './tier-times.ts';
 import { withStdio } from '../src/stdio.ts';
 import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, TIMES_FILE, timesDir } from './file-times.ts';
 
@@ -131,4 +132,42 @@ test('recordTimes writes through no link, and leaves no temp file when it cannot
   mkdirSync(join(dir, TIMES_FILE, 'inside'), { recursive: true });
   recordTimes(dir, 'p', dir, new Map([['x', 6]]));
   assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith(`${TIMES_FILE}.`)), []);
+});
+
+/** What the reporter writes of some events. */
+async function reported(events: unknown[]): Promise<FileTime[]> {
+  async function* source() {
+    yield* events as Parameters<typeof tierTimes>[0] extends AsyncIterable<infer E> ? E[] : never;
+  }
+  let text = '';
+  for await (const chunk of tierTimes(source())) text += chunk;
+  return JSON.parse(text) as FileTime[];
+}
+
+test('the reporter names each test that failed, and not the suites it is in; a file that failed with no test to name is named itself', async () => {
+  const fail = (file: string, name: string, nesting: number, error: Record<string, unknown>) => ({ type: 'test:fail', data: { file, name, nesting, details: { duration_ms: 1, error } } });
+  const all = await reported([
+    fail('/p/test/helpers.ts', 'declared in a helper', 0, { failureType: 'testCodeFailure' }),
+    fail('/p/test/a.test.ts', 'inner', 1, { failureType: 'testCodeFailure', cause: { message: 'expected 1\ngot 2' } }),
+    fail('/p/test/a.test.ts', 'outer', 0, { failureType: 'subtestsFailed' }),
+    fail('/p/test/a.test.ts', '/p/test/a.test.ts', 0, { failureType: 'testCodeFailure' }),
+    fail('/p/test/b.test.ts', '/p/test/b.test.ts', 0, { failureType: 'testCodeFailure' }),
+  ]);
+  assert.equal(all.length, 2, 'a helper that declares a test is no file of the run');
+  const [a, b] = all;
+  assert.deepEqual(a!.failures, [{ name: 'inner', message: 'expected 1\ngot 2' }]);
+  assert.equal(b!.failed, true);
+  assert.equal(b!.failures, undefined);
+});
+
+test('on GitHub a run writes one error per failing test, ten at most, the last saying how many more; its text cannot start another command', () => {
+  const file = (n: string, failures?: FileTime['failures']): FileTime => ({ file: `/p/test/${n}.test.ts`, end: 0, ms: 0, failed: true, ...(failures ? { failures } : {}) });
+  assert.deepEqual(errorAnnotations([file('a', [{ name: 'one: 100%, done', message: 'x\n::set-output name=y::z' }]), file('b'), { ...file('c'), failed: false }], '/p'), [
+    '::error title=test/a.test.ts%3A one%3A 100%25%2C done::x%0A::set-output name=y::z',
+    '::error title=test/b.test.ts::the file failed, and no test of it is named',
+  ]);
+  const many = errorAnnotations([file('a', Array.from({ length: 12 }, (_, i) => ({ name: `t${i}`, message: '' })))], '/p');
+  assert.equal(many.length, 10);
+  assert.equal(many[0], '::error title=test/a.test.ts%3A t0::failed');
+  assert.equal(many[9], '::error title=3 more failing tests::the log names them');
 });
