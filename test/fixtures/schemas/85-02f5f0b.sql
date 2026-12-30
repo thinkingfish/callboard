@@ -1,5 +1,5 @@
--- The schema openDb created for a new database at the commit that added this file.
--- Written by generate.ts from src/db.ts; do not edit.
+-- The schema openDb created for a new database at 02f5f0b (2026-12-29).
+-- Written by generate.ts from src/db.ts at that commit; do not edit.
 
 CREATE TABLE acks (
   task_id    TEXT NOT NULL REFERENCES tasks(id),
@@ -693,13 +693,7 @@ CREATE TABLE rejected_signals (
   spool_name TEXT NOT NULL UNIQUE,
   reason     TEXT NOT NULL,
   payload    TEXT NOT NULL,
-  dismissed  INTEGER NOT NULL DEFAULT 0,
-  -- Whose it is, for the views, as far as the sender can be trusted (src/rejected.ts); NULL when not known.
-  client         TEXT,
-  task_id        TEXT,
-  participant_id TEXT,
-  told           TEXT,                    -- the reason as its workspace reads it, when reason names what another workspace holds
-  handoff_id     INTEGER                  -- the handoff that tells the session that sent it
+  dismissed  INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE relays (

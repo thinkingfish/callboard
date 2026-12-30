@@ -15,10 +15,10 @@ import { setPref } from '../src/prefs.ts';
 import { all, q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import {
-  checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, workspaceRepos, collectIdeas, driveWriter, ensureWriter, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
+  checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, workspaceRepos, collectIdeas, driveWriter, ensureWriter, dismissInput, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
   inputOf, inputsOf, requestDocs, restartWriter, retryInput, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, writerView, type TaskAsk,
 } from '../src/writer.ts';
-import { nowIso, useClockSource } from '../src/clock.ts';
+import { nowIso, nowMs, useClockSource } from '../src/clock.ts';
 import { citeNeedles, isDocPath, writerBriefing, type WriterCtx } from '../src/core/writer.ts';
 import { branchFor } from '../src/tasks.ts';
 import { tempDir } from './helpers.ts';
@@ -762,9 +762,15 @@ test('an input fails, saying why, when the writer cannot start, its launch is re
     serving(w, 1);
     run(w.db, 'UPDATE launches SET status = ?, cause = ? WHERE id = 1', status, cause);
   }).reason;
-  assert.equal(ended('failed', 'the harness crashed'), "the writer's session L1 failed before it decided: the harness crashed");
   assert.equal(ended('ended', null), "the writer's session L1 was ended before it decided");
   assert.equal(ended('superseded', null), "the writer's session L1 was abandoned before it decided");
+  // Its session took its prompt and then failed, before a pass confirmed the launch: it did start, so it may have done work.
+  const ran = after((w) => {
+    serving(w, 1);
+    run(w.db, "UPDATE launches SET status = 'failed', cause = 'the harness crashed' WHERE id = 1");
+    run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('h1', ?, 1, 'writer-acme.writer', 'codex', 'UserPromptSubmit', '{}')", AT);
+  });
+  assert.deepEqual([ran.status, ran.reason], ['failed', "the writer's session L1 failed before it decided: the harness crashed"]);
   // Its session exited by itself: the launch confirmed, the writer found offline.
   const exited = after((w) => {
     serving(w, 1);
@@ -802,7 +808,7 @@ test('a failed input is an attention item that names it and why, and says to ret
   assert.equal(item!.initiative, 'Writer for acme');
   assert.match(item!.text, /^The writer of acme could not decide W1 your request "Say how to restart the watcher\.", [^:]+(:\d\d)*: the writer's launch was blocked: no tmux in this test\b.*\.$/);
   assert.doesNotMatch(item!.text, /To try again/, 'the action says how, once');
-  assert.match(item!.action, /^callboard writer retry W1; or leave it: callboard writer status --workspace acme lists it$/);
+  assert.match(item!.action, /^callboard writer retry W1; or, if it needs no docs now: callboard writer dismiss W1$/);
   assert.deepEqual(writerItems(w.c, 'zeta'), [], "another workspace's attention is its own");
   assert.match(writerStatusLines(w.c, 'acme').join('\n'), /decided \(the last 1 of 1\):\n {4}W1 your request .*: failed: the writer's launch was blocked: no tmux in this test\b.*\. To try again: callboard writer retry W1$/m);
 });
@@ -828,6 +834,182 @@ test('writer retry puts a failed input back to wait, and the next pass works it 
   const launch = rows(db, "SELECT id, status FROM launches WHERE participant_id = 'writer-acme.writer' ORDER BY id DESC LIMIT 1")[0]!;
   assert.deepEqual([again.status, again.reason, again.launch_id, launch.status], ['working', null, launch.id, 'started']);
   assert.match(w.said.join('\n'), /^the writer of acme takes W1 \(started/m);
+});
+
+const NET = 'harness exited with status 1: Error: account/read failed: workspace routing discovery timed out';
+
+/** The writer's latest launch fails as reconcileLaunches records a harness that exited before it started. */
+function failStart(db: DB): void {
+  const l = rows(db, "SELECT id FROM launches WHERE participant_id = 'writer-acme.writer' ORDER BY id DESC LIMIT 1")[0]!;
+  run(db, "UPDATE launches SET status = 'failed', cause = ? WHERE id = ?", NET, l['id'] as number);
+  run(db, "UPDATE participants SET status = 'failed' WHERE id = 'writer-acme.writer'");
+}
+
+const launchCount = (db: DB) => rows(db, "SELECT id FROM launches WHERE participant_id = 'writer-acme.writer'").length;
+const failedItems = (w: World) => writerItems(w.c, 'acme').filter((x) => x.kind === 'writer-failed');
+
+test('a session that failed to start is tried again after 5 minutes, 30 minutes, and 2 hours, the queue held meanwhile; then the developer is asked once', (t) => {
+  const w = world(t);
+  const { db } = w;
+  const advance = clockOf(t, w);
+  const c = starting(w);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  requestDocs(db, 'acme', 'second');
+  driveWriter(c, 'acme');
+  for (const [n, ms] of [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000].entries()) {
+    failStart(db);
+    driveWriter(c, 'acme');
+    const i = inputOf(db, 1)!;
+    assert.equal(i.status, 'waiting', `after failure ${n + 1}`);
+    assert.match(i.reason!, new RegExp(`^its session L${n + 1} failed to start: ${NET}; Callboard tries again at \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d, or now with callboard writer retry W1$`));
+    assert.deepEqual(failedItems(w), [], 'nothing is asked of the developer yet');
+    advance(ms - 1000);
+    driveWriter(c, 'acme');
+    assert.equal(launchCount(db), n + 1, 'no start before the pause is over');
+    assert.equal(inputOf(db, 2)!.status, 'waiting', 'the next input would fail the same way: it waits its turn');
+    advance(1000);
+    driveWriter(c, 'acme');
+    assert.equal(launchCount(db), n + 2, 'one start once it is');
+    assert.deepEqual([inputOf(db, 1)!.status, inputOf(db, 1)!.reason], ['working', null]);
+  }
+  failStart(db);
+  driveWriter(c, 'acme');
+  assert.deepEqual(statusOf(db, 1), { status: 'failed', reason: `the writer's session L4 failed to start, as 3 before it did: ${NET}` });
+  assert.deepEqual(failedItems(w).map((x) => x.key), ['writer-failed:W1']);
+  assert.equal(inputOf(db, 2)!.status, 'working', 'the queue moves on');
+});
+
+test('a launch tmux itself fails is a failed start too', (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  const adapter = { ...w.c.adapter, commandProblem: () => null, launch: () => { throw new Error('no server'); } } as unknown as Ctx['adapter'];
+  driveWriter({ ...w.c, adapter }, 'acme');
+  assert.equal(inputOf(db, 1)!.status, 'waiting');
+  assert.match(inputOf(db, 1)!.reason!, /^its session L1 failed to start: no server; Callboard tries again at /);
+});
+
+test("a start refused because the failed one's session still runs asks the developer at once: it is no new failed start", (t) => {
+  const w = world(t);
+  const { db } = w;
+  const advance = clockOf(t, w);
+  const c = starting(w);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  driveWriter(c, 'acme');
+  failStart(db);
+  driveWriter(c, 'acme');
+  assert.equal(inputOf(db, 1)!.status, 'waiting');
+  advance(5 * 60_000);
+  const adapter = { ...c.adapter, status: () => ({ alive: true, launchId: 1 }) } as unknown as Ctx['adapter'];
+  driveWriter({ ...c, adapter }, 'acme');
+  const i = inputOf(db, 1)!;
+  assert.equal(i.status, 'failed');
+  assert.match(i.reason!, /^the writer's launch was refused: L1's session .* still runs; .*callboard launch abandon L1$/);
+  assert.equal(launchCount(db), 1);
+});
+
+test('a Codex session that took its first prompt and exited in that turn, which no hook tells, is not started again by itself', (t) => {
+  /** A Codex session with no hook event fails at startup, after how; what became of W1. */
+  const after = (how: (w: World, launch: number) => void) => {
+    const w = world(t);
+    clockOf(t, w);
+    setPref(w.db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+    requestDocs(w.db, 'acme', 'first');
+    driveWriter(starting(w), 'acme');
+    assert.equal(q.participant(w.db, 'writer-acme.writer')!.harness, 'codex');
+    how(w, inputOf(w.db, 1)!.launch_id!);
+    failStart(w.db);
+    driveWriter(starting(w), 'acme');
+    return inputOf(w.db, 1)!;
+  };
+  /** A rollout of the day in the writer's profile, whose first user message names a launch. */
+  const rollout = (w: World, first: object, launch: number) => {
+    const d = new Date(nowMs());
+    const day = join(w.dir, 'profile', 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+    mkdirSync(day, { recursive: true });
+    const said = { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `[callboard launch L${launch}]\nYou are the writer.` }] } };
+    writeFileSync(join(day, 'rollout-2026-12-01T12-00-00-0199aaaa-bbbb-7ccc-8ddd-eeeeffff0001.jsonl'), `${JSON.stringify(first)}\n${JSON.stringify(said)}\n`);
+  };
+  const meta = (source: unknown) => ({ type: 'session_meta', payload: { id: 'x', source } });
+  const ranThenFailed = { status: 'failed', reason: `the writer's session L1 failed before it decided: ${NET}` };
+  const outcome = (i: { status: string; reason: string | null }) => ({ status: i.status, reason: i.reason });
+
+  assert.deepEqual(outcome(after((w, l) => rollout(w, meta('cli'), l))), ranThenFailed, 'its rollout has the prompt');
+  assert.deepEqual(outcome(after((w, l) => rollout(w, { type: 'event_msg' }, l))), ranThenFailed, 'a rollout that does not say whose it is, but has the prompt');
+  // What it sent Callboard says so too, with no rollout to read.
+  assert.deepEqual(outcome(after((w, l) => {
+    run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (7, 'writer-acme', 'writer-acme.writer', 'Cover the flag?', 'open', ?)", nowIso());
+    noteWriterQuestion(w.db, q.participant(w.db, 'writer-acme.writer')!, 7, l);
+  })), ranThenFailed, 'it asked a question');
+  assert.deepEqual(outcome(after((w, l) => {
+    run(w.db, "INSERT INTO writer_notes (id, client, kind, topic, text, created_at, updated_at) VALUES (1, 'acme', 'voice', 'tone', 'Plain.', ?, ?)", nowIso(), nowIso());
+    run(w.db, "INSERT INTO writer_memory_log (client, note_id, action, after, prompted_by, input_id, launch_id, at) VALUES ('acme', 1, 'add', 'Plain.', 'W1', 1, ?, ?)", l, nowIso());
+  })), ranThenFailed, 'it kept a note');
+
+  assert.equal(after(() => {}).status, 'waiting', 'nothing says it took its prompt');
+  assert.equal(after((w, l) => rollout(w, meta('cli'), l + 10)).status, 'waiting', "another launch's rollout says nothing of it");
+});
+
+test('a question an earlier session asked for the input does not keep a later failed start from being tried again', (t) => {
+  const w = world(t);
+  const { db } = w;
+  const advance = clockOf(t, w);
+  const c = starting(w);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  requestDocs(db, 'acme', 'first');
+  driveWriter(c, 'acme');
+  run(db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (7, 'writer-acme', 'writer-acme.writer', 'Cover the flag?', 'open', ?)", nowIso());
+  noteWriterQuestion(db, q.participant(db, 'writer-acme.writer')!, 7, 1);
+  failStart(db);
+  driveWriter(c, 'acme');
+  assert.equal(inputOf(db, 1)!.status, 'failed');
+  advance(60_000);
+  retryInput(db, 'W1');
+  driveWriter(c, 'acme');
+  failStart(db);
+  driveWriter(c, 'acme');
+  assert.deepEqual([launchCount(db), inputOf(db, 1)!.status, inputOf(db, 1)!.start_failures], [2, 'waiting', 1]);
+});
+
+test('writer retry, and writer restart, start a paused input at once, with its tries counted afresh', (t) => {
+  for (const how of ['retry', 'restart']) {
+    const w = world(t);
+    const { db } = w;
+    const c = starting(w);
+    setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+    requestDocs(db, 'acme', 'first');
+    driveWriter(c, 'acme');
+    failStart(db);
+    driveWriter(c, 'acme');
+    assert.equal(inputOf(db, 1)!.start_failures, 1);
+    if (how === 'retry') {
+      retryInput(db, 'W1');
+      driveWriter(c, 'acme');
+    } else assert.match(restartWriter(c, 'acme'), /a fresh session takes W1$/);
+    const i = inputOf(db, 1)!;
+    assert.deepEqual([i.status, i.start_failures, i.retry_at, launchCount(db)], ['working', 0, null, 2], how);
+  }
+});
+
+test('writer dismiss settles a failed input for good: its item goes, status says you dismissed it, and its idea does not come back', (t) => {
+  const w = world(t);
+  const { db } = w;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'writer', 'on');
+  docsIdea(db, 'acme', 'Explain the setup');
+  assert.throws(() => dismissInput(db, 'W9'), /^Error: no writer input W9; callboard writer status lists them$/);
+  driveWriter(w.c, 'acme');
+  assert.equal(failedItems(w).length, 1);
+  assert.match(dismissInput(db, 'W1'), /^W1 dismissed: the writer will not take it\b/);
+  assert.equal(inputOf(db, 1)!.status, 'dismissed');
+  assert.deepEqual(failedItems(w), []);
+  assert.match(writerStatusLines(w.c, 'acme').join('\n'), /queue: empty.*\n {2}decided \(the last 1 of 1\):\n {4}W1 idea I1 .*: you dismissed it; it had failed: the writer's launch was blocked: no tmux in this test/);
+  assert.equal(rows(db, "SELECT 1 FROM events WHERE kind = 'writer-dismissed' AND detail LIKE 'W1: %'").length, 1, 'the choice is on record');
+  driveWriter(w.c, 'acme');
+  assert.deepEqual(inputsOf(db, 'acme').map((i) => i.status), ['dismissed']);
+  assert.throws(() => dismissInput(db, 'W1'), /W1 is dismissed; only a failed input is dismissed/);
 });
 
 test("the writer's prompt forbids the task commands by their full names, and says in the same rule that callboard writer close is its own", () => {

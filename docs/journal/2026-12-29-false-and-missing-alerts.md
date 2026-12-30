@@ -88,6 +88,11 @@ workspace's view. Nothing else of the three reports was.
 - `npm run check` passed on `5d8ee09`, on a clean tree: 1,521 unit and CLI
   tests and 176 end-to-end tests, none skipped. The end-to-end tests use a
   fake harness; no live agent was used.
+- After the merge with main at `5ae002c` (#197, #201): #197's scenario of a
+  reopened task whose PR merged, a `todo` for I366 there, passes as a plain
+  test, and its entry in `test/sim/known.ts` is gone. Random runs reopen such
+  a task again: 56 closing seeds (1 to 56) found nothing new, and 10 stopped
+  at I399 or I400, which are known.
 
 ## Outcome
 
@@ -96,9 +101,9 @@ Shipped by the branch `alerts`,
 with I366's second part. The review converged at round 5 on `5d8ee09`; its
 three findings are under Decisions.
 
-`rejected_signals` gained five columns. Main's rule from #193 applied once it
-was merged in: the new schema fixture, `86-561c5dc.sql`, takes every step
-`85-02f5f0b.sql` did, so that one is gone.
+`rejected_signals` gained five columns. #201 changed the schema too, so one new
+fixture, `87-78e4f2b.sql`, holds both changes and replaces each side's 86.
+`85-02f5f0b.sql` stays: it is the one that takes #201's two upgrade steps.
 
 Left as it is:
 

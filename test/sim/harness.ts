@@ -11,7 +11,7 @@
 // later, out of order) or lost, a prompt left unsubmitted in the input box,
 // a prompt the TUI submits late, Claude Code's exit dialog, a crash, a
 // question to the developer, and a reviewer round without a verdict.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { extractNonces, pathSlug } from '../../src/adapters/harness.ts';
 import { briefingFileOf } from '../../src/core/prompts.ts';
@@ -84,6 +84,8 @@ export interface ActorHost {
   findingsRounds: number;
   /** A name the developer marked private, which the author's first draft holds; null for none. */
   privateName: string | null;
+  /** The session changed what its worktree holds. */
+  wrote(cwd: string): void;
 }
 
 type Step =
@@ -106,6 +108,10 @@ type Step =
   | { a: 'reply'; c: string; file: string }
   /** The memory-maker settles the proposals its prompt lists, in order. */
   | { a: 'settle'; text: string }
+  /** Answers a park's request with a handoff note. */
+  | { a: 'park-note' }
+  /** Leaves a file it does not commit. */
+  | { a: 'litter' }
   | { a: 'stop' }
   | { a: 'exit' };
 
@@ -118,6 +124,9 @@ interface Hook {
   /** Another thread's, not the session's. */
   thread?: string;
 }
+
+/** What Claude Code submits by itself when a background command of the session's ends. */
+const NOTIFICATION = '<task-notification>a background command finished</task-notification>';
 
 const EXIT_DIALOG = [
   'Background work is running',
@@ -143,6 +152,10 @@ export class Actor {
   /** The exit dialog is showing. */
   dialog = false;
   private exitConfirmed = false;
+  /** It never exits on /exit, until the developer ends what holds it. */
+  ignoreExit = false;
+  /** With cfg.closing: what it may leave behind at a turn's end. */
+  closing: { rng: Rng; litter: number; stray: number } | null = null;
   private inTurn = false;
   readonly queue: Step[] = [];
   readonly inflight: Hook[] = [];
@@ -195,6 +208,16 @@ export class Actor {
   /** The TUI took an Enter and has yet to submit what its input box shows. */
   get submitting(): boolean {
     return this.queue.some((s) => s.a === 'submit-input');
+  }
+
+  /** Whether the session could start a turn of its own: Claude-like, idle, and its input box empty. */
+  get canOwnTurn(): boolean {
+    return this.alive && this.kind === 'claude' && !this.busy && !this.dialog && !this.input && !this.queue.length && !this.inflight.length;
+  }
+
+  ownTurn(): void {
+    this.host.count('own-turn');
+    this.queue.push({ a: 'begin', text: NOTIFICATION, typed: null });
   }
 
   /** Whether the session has a step to take: not while Claude Code waits for a hook of its own. */
@@ -323,7 +346,8 @@ export class Actor {
         }
         // A first prompt that names the briefing's file: the agent reads the file and works from it.
         const file = briefingFileOf(s.text);
-        this.queue.unshift(...this.plan(file ? `${s.text}\n${readFileSync(file, 'utf8')}` : s.text), { a: 'stop' });
+        const steps = this.plan(file ? `${s.text}\n${readFileSync(file, 'utf8')}` : s.text);
+        this.queue.unshift(...steps, ...this.leaves(), { a: 'stop' });
         return;
       }
       case 'stop':
@@ -339,18 +363,35 @@ export class Actor {
         this.die(0, 'bye');
         return;
       case 'commit': {
-        writeFileSync(join(this.cwd, s.file), s.text);
+        // The same text as before, as after the branch merged: something else, or git finds nothing to commit.
+        const path = join(this.cwd, s.file);
+        const same = existsSync(path) && readFileSync(path, 'utf8') === s.text;
+        writeFileSync(path, same ? `${s.text}again, in L${this.launchId}\n` : s.text);
         this.host.git(this.cwd, ['add', s.file]);
         this.host.git(this.cwd, ['commit', '-qm', s.msg]);
         this.log.push(`● committed ${this.host.git(this.cwd, ['rev-parse', '--short', 'HEAD'])}`);
+        this.host.wrote(this.cwd);
         return;
       }
       case 'rewrite': {
         this.host.git(this.cwd, ['reset', '--soft', this.base]);
-        writeFileSync(join(this.cwd, s.file), s.text);
+        // As for a commit: already in the base, after a merge by hand, it has nothing to add.
+        const same = this.host.git(this.cwd, ['ls-tree', '--name-only', this.base, '--', s.file]) !== '' && this.host.git(this.cwd, ['show', `${this.base}:${s.file}`]) === s.text.trim();
+        writeFileSync(join(this.cwd, s.file), same ? `${s.text}again, in L${this.launchId}\n` : s.text);
         this.host.git(this.cwd, ['add', s.file]);
         this.host.git(this.cwd, ['commit', '-qm', s.msg]);
         this.log.push(`● rewrote the branch as ${this.host.git(this.cwd, ['rev-parse', '--short', 'HEAD'])}`);
+        this.host.wrote(this.cwd);
+        return;
+      }
+      case 'litter':
+        this.host.count('litter');
+        writeFileSync(join(this.cwd, 'scratch.txt'), `not committed, L${this.launchId}\n`);
+        this.host.wrote(this.cwd);
+        return;
+      case 'park-note': {
+        const r = this.host.cli(['handoff-note', '--task', this.task, '--file', '-'], { cwd: this.cwd, caller: this.caller, stdin: `NOTE-${this.role}\n` });
+        this.log.push(`● callboard handoff-note: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
         return;
       }
       case 'submit': {
@@ -371,6 +412,7 @@ export class Actor {
       }
       case 'checkout':
         this.host.git(this.cwd, ['checkout', '-q', '--detach', s.rev]);
+        this.host.wrote(this.cwd);
         return;
       case 'ask': {
         if (s.file) {
@@ -481,6 +523,11 @@ export class Actor {
     const text = this.input;
     this.input = '';
     if (/^\/(exit|quit)$/.test(text.trim())) {
+      if (this.ignoreExit) {
+        this.host.count('exit-ignored');
+        this.log.push('(cannot exit yet)');
+        return;
+      }
       if (this.kind === 'claude' && this.mis.exitDialog && !this.exitConfirmed) {
         this.host.count('exit-dialog');
         this.dialog = true;
@@ -532,12 +579,24 @@ export class Actor {
   /** Runs the hook command the harness was configured with: callboard hook, in-process. */
   private send(h: Hook): void {
     const launch = ['--launch', String(this.launchId)];
-    if (this.kind === 'claude') this.host.cli(['hook', 'claude', ...launch], { cwd: this.cwd, caller: this.caller, stdin: JSON.stringify(h.payload) });
-    else this.host.cli(['hook', 'codex', ...launch, JSON.stringify(h.payload)], { cwd: this.cwd, caller: this.caller });
+    // A hook that lands after the session ended and its worktree went still reports: callboard hook reads nothing there.
+    const cwd = existsSync(this.cwd) ? this.cwd : join(this.cwd, '..', '..');
+    if (this.kind === 'claude') this.host.cli(['hook', 'claude', ...launch], { cwd, caller: this.caller, stdin: JSON.stringify(h.payload) });
+    else this.host.cli(['hook', 'codex', ...launch, JSON.stringify(h.payload)], { cwd, caller: this.caller });
     this.host.fact({ k: 'hook', ref: this.ref, launchId: this.launchId, event: h.event, typed: h.typed, lost: false, ...(h.thread ? { thread: h.thread } : {}) });
   }
 
   // ------------------------------------------------------------ the agent
+
+  /** What the session leaves behind at the end of a turn, now and then: a file it does not commit, a commit it does not submit. */
+  private leaves(): Step[] {
+    const c = this.closing;
+    if (!c || !this.role) return [];
+    return [
+      ...(c.rng.chance(c.litter) ? [{ a: 'litter' } as const] : []),
+      ...(this.role === 'author' && c.rng.chance(c.stray) ? [{ a: 'commit', file: 'stray.md', text: `more, L${this.launchId}\n`, msg: 'Add more' } as const] : []),
+    ];
+  }
 
   /** What the agent does with a prompt, as steps. */
   private plan(text: string): Step[] {
@@ -568,6 +627,8 @@ export class Actor {
       ]);
     }
     if (!this.role) return [{ a: 'say', text: 'no task yet' }];
+    if (text === NOTIFICATION) return [{ a: 'say', text: 'writing' }, { a: 'say', text: 'written' }];
+    if (/^The developer is parking task /m.test(text)) return [{ a: 'park-note' }];
     if (/answered your question Q\d+/.test(text) && this.pending) {
       const p = this.pending;
       this.pending = null;
