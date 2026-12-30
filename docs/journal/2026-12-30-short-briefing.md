@@ -1,0 +1,243 @@
+---
+status: open
+opened: 2026-12-30
+updated: 2026-12-30
+prs: []
+---
+
+# Let the advisor say little by default, and the PR text carry the rest
+
+Callboard task `callboard.250`. Single-PR lifecycle: the branch
+`short-briefing` merges it. This revision is the plan; no code is written yet.
+
+## Goal
+
+The developer reads one short text before approving a PR: the PR's own. The
+advisor adds only what that text cannot: where it disagrees, and what the
+change means beyond this PR. In the developer's words (2026-12-30): "just keep
+briefing very short, unless there's disagreement, or there's a bigger picture
+to be aware of. Otherwise, having the opportunity to talk to the advisor, but
+very little to read by default, seems fine."
+
+## Evidence
+
+Measured in one workspace's database, 2026-12-22 to 2026-12-30.
+
+| What | Number |
+|---|---|
+| Briefings written | 130; from due to written, mean 5.2 min, median 4.6 |
+| From the briefing being due to the PR-text question, 57 PRs | mean 7.3 min, median 6.2 |
+| From the briefing written to that question | median 0.6 min |
+| Questions the developer answered within 6 min of being asked | 17 of 57 |
+| Questions to the advisor answered, ever | 3; mean 0.8 min, longest 1.3 |
+
+From the task's brief, for the same period: 68 briefings were written after
+the approval, and the developer opened one.
+
+Two things follow:
+
+- The wait is nearly all the briefing. It is one condition in
+  `ensureFollowUps` (`src/engine.ts`): no prompt while `briefingGate` says
+  `wait`.
+- If the text stops waiting, a briefing that lands after the approval will be
+  common. The design has to treat it as a normal case.
+
+## Decision criteria
+
+Written before the work. Over the first ten PRs after the merge:
+
+- From the briefing being due to the PR-text question: median under 2.5 min.
+  A median over 4 min means that something else holds the question.
+- No PR has a briefing Callboard started after its text was approved.
+- No briefing is over 250 words.
+- Every disagreement was read, or is still in attention.
+
+How many briefings had something to say is reported, with no target: a target
+would teach the advisor to find something.
+
+## Plan
+
+### 1. The PR text
+
+- It opens with `## TL;DR`, at most three sentences. When the developer must
+  decide or check something, a `## To decide or check` section follows, one
+  line per item. With nothing, the section is left out.
+- **The rule goes in the prompt that asks for the text** (`convergedPrompt`)
+  and in the prompt that asks for a revision (`prBodyAnswerPrompt`).
+- **`callboard ask --kind pr-body` checks the TL;DR**: it is the first
+  heading, there is one, it is not empty, and it has at most three sentences
+  and 75 words. It counts as the briefing's TL;DR is counted today
+  (`src/core/prose.ts`). The word limit stops one very long sentence, as in
+  `2026-12-29-short-tldr.md`. It does not check the second section: only the
+  author knows whether it is missing. A text the developer edits is not
+  checked.
+
+### 2. The briefing
+
+- Two sections, each only when there is something in it: `## Where I disagree`
+  and `## The bigger picture`. A disagreement covers the author, the reviewer,
+  and a risk none of them names. Each item opens with the claim and then gives
+  the evidence: a file and line, a round, a test.
+- **Limit: 250 words in all**, and no other section or preamble. `briefing
+  submit` refuses more. A longer case is made when the developer asks.
+- With neither: `callboard briefing submit --task T --nothing`. Callboard
+  writes the line itself: "The advisor read the change, its brief, and its
+  review, and has nothing to add." So it cannot grow.
+- The prompt says what does not belong: a summary, "wait for CI", "read this
+  yourself", and what the PR text or the review already says.
+- Docs tasks get the same two sections. `--kind`, `--depth`, the six sections,
+  and the docs pair go. Stored briefings still show, post, and count.
+- `case.md` gains the other open tasks of the same repository and workspace
+  (ID, title, branch, state): the bigger picture needs them, and nothing gives
+  them today. A stack's plan would be one more section there; it is not built
+  here.
+
+### 3. Side by side
+
+- At the convergence, and after CI's pass where `check.full` is `ci`, one pass
+  records the briefing as due and sends the author the prompt for the text.
+- The advisor may still ask the author something. It reaches the author when
+  its turn ends, also while the developer's question is open: advisor prompts
+  are not held by an open question (`deliverPending`).
+- **The look at the text.** When the question arrives, the session that has
+  the briefing gets one more prompt: check this text against what you read.
+  It answers with findings or none, in the form the check of an edited body
+  uses (`[unsupported]`, `[overstated]`, `[left out]`). It is a row in
+  `advisor_checks` with a new `purpose`, `look`, and it never holds the
+  approval. A new question gets a new look. With no briefing (off, failed,
+  called off) there is none. An edited body gets today's check, which
+  replaces a look still waiting.
+- **The approval shows one advisor line**, in the console, `attention`, and
+  `status`: on its way, nothing to add, what it says, or why there is none;
+  then the same for the look. The briefing's box appears only when it says
+  something.
+
+**After the approval.** A disagreement, or a finding of the look, that the
+developer has not read once the text is approved becomes an attention item,
+`[advisor]`. It quotes the first claim and names the command that reads it.
+Reading it, in the console or with `briefing show`, clears it.
+
+- It stays after the task closes: close keeps the text of an unread
+  disagreement until it is read.
+- Callboard's own close of a merged task waits for a briefing or look in
+  progress, at most 30 minutes. `callboard close` does not wait, and says what
+  it cut off.
+- A bigger picture alone raises no item. It goes to the digest.
+- A scheduled auto-merge does not wait either: the developer chose to merge
+  without looking.
+
+### 4. One briefing for a PR
+
+- After the approval of the text, Callboard starts none.
+- `callboard briefing ask <task>`, and a button in the console, asks for one on
+  the latest converged round. If that round has one, it says so and points at
+  `advisor consult`.
+- Before the approval, a new converged round still gets one, which replaces the
+  earlier (3 of 125 in the brief's table): an opinion on code that has changed
+  would mislead at the approval. An earlier one not started yet is dropped.
+
+### 5. No test suite
+
+The guardrail "Running the tests in your checkout is fine" becomes: run no test
+suite, type check, or check command; rely on the author's evidence and CI, and
+say what is missing. As for a reviewer, a small experiment to show a suspected
+fault is allowed, with only the files it needs.
+
+### 6. Talking to the advisor
+
+- `briefing:<task>` can be asked about at any time, with a briefing or not. The
+  console's briefing pane shows the ask box from the start, where today it says
+  to wait. The approval and the task's brief already have it.
+- **What it has read when asked:** the brief, the diff, the review thread, the
+  developer's answers on the task, and the workspace's memory. The session that
+  wrote the briefing has them in context. A fresh one reads them first.
+- **A fault this change would expose:** a fresh session reads the commit last
+  briefed (`caseCommit`). With no briefing after the approval, that commit would
+  be old. It will read the latest converged one, and a live session gets its
+  case brought up to date, and is told so, before the question.
+- **How long the first answer takes:** about a minute from a session that has
+  the task (the three on record: 0.8 min on average). From a fresh session
+  nothing is on record; it adds a start and the reading. I will measure it on
+  one real question and put the number here.
+
+## Settled questions
+
+| Question | Answer |
+|---|---|
+| How does it judge a text it did not wait for? | The look, above. |
+| The daily digest | "In brief" is the approved PR text's TL;DR. "Left for your judgment" is what the briefing says, if anything. |
+| The PR comment | Only a briefing that says something and was written before the approval, so nothing the developer could not see goes public. Nothing to add: no comment. A later one stays here. Findings of the look are never posted. |
+| The advisor's memory | Unchanged: it proposes after the briefing, only what it learned. |
+| Docs ideas | Kept, but after the briefing and only when there is one: `callboard briefing docs --task T --file F`. Silence means none. Today the note must be written before the briefing can be submitted. |
+| `briefing.depth` | Removed, with the stored values. The `depth` column stays for old rows. |
+| Solo tasks and reports | No briefing, as today; ask about `report:R<n>`. |
+| A pair task with no commits, so no PR | One briefing, as today, beside the question whether to close it. |
+| Plans under review | None, as today; ask about `brief:<task>`. |
+| `briefing skip` | Stays, to call off one that is not wanted. Nothing waits for it. |
+
+## Schema
+
+`briefings` gains `disagrees`, `bigger`, `words`, and `asked_by`, and
+`advisor_checks` gains `purpose`. They outlive the text, which close deletes,
+so the measurement can read them. One new schema fixture.
+
+## Tests first
+
+Each fails before its change; the output goes with the first submission of the
+implementation.
+
+- CLI and unit: the text's TL;DR check; the briefing's form, limit, and
+  `--nothing`; the prompts; `briefing ask`; no briefing after an approval; the
+  comment's rule; the digest; `consult` with no briefing and at the latest
+  commit; the `[advisor]` item before and after a read and a close.
+- End to end: the text is asked for while the briefing is still being written;
+  the look reaches the same session; a disagreement after the approval reaches
+  attention.
+- The simulator's advisor uses the new form. New invariant: after an approval,
+  no briefing starts that the developer did not ask for.
+
+The change touches the engine and the schema, so its scope is a full check,
+which CI runs. Here: the type check, the quick check, and
+`e2e-advisor`, `e2e-advisor-pool`, `e2e-publish`, `e2e-docs`, `e2e-agy`, and
+`e2e-console`.
+
+The guide's pages change with it: `advisor.md`, `publication.md`,
+`attention.md`, `first-pair.md`, and `review.md`, and so do `AGENTS.md` and
+`docs/design-m1.md`.
+
+## How to measure it
+
+`callboard advisor briefings` will show, for each briefing, its words and
+whether it disagreed, gave a bigger picture, or had nothing to add, and in its
+summary the briefings for each PR. The time to the question, per task:
+
+```sql
+SELECT b.task_id, b.round,
+       (julianday(q.created_at) - julianday(b.created_at)) * 1440 AS minutes
+FROM briefings b JOIN questions q ON q.id = (
+  SELECT MIN(id) FROM questions
+  WHERE task_id = b.task_id AND kind = 'pr-body' AND created_at >= b.created_at)
+WHERE b.client = :workspace AND b.created_at >= :merged
+  AND b.id = (SELECT MIN(id) FROM briefings WHERE task_id = b.task_id)
+ORDER BY b.created_at LIMIT 10;
+```
+
+It starts when the briefing is due, which is after CI's pass where CI runs the
+full check, so CI's time is not counted.
+
+## Risks
+
+- A session writing a briefing when this lands has the old prompt. Its
+  submission is refused with the new form named, as in `2026-12-29-short-tldr.md`.
+- An advisor told to be brief may leave a real doubt out. The prompt says a
+  doubt with evidence is a disagreement, whatever its size, and the evidence
+  table shows how often each kind comes.
+- The look costs one more turn for each text asked about.
+
+## Outcome
+
+Open: this is the plan.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal` — opened this entry.
