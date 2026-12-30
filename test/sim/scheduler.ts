@@ -46,7 +46,7 @@ export interface RunConfig {
    * out when Callboard holds the push. Null: no names, a private origin.
    */
   privateName: string | null;
-  /** With prFlow: the workspace has pr.draft-at-convergence on. Never drawn from a seed; npm run sim -- --drafts turns it on for every seed with prFlow. */
+  /** With prFlow: the workspace has pr.draft-at-convergence on. Never drawn by configFor: withDrafts(cfg) turns it on. */
   drafts?: boolean;
   /** How likely the developer is to type a prompt, or leave a draft, at each event. */
   dev: { type: number; draft: number; revise?: number };
@@ -115,6 +115,17 @@ export function configFor(seed: number): RunConfig {
     maxEvents: 300,
     fairEvents: 400,
   };
+}
+
+/**
+ * The run with draft PRs on: the PR flow, and in two runs of three a
+ * developer who now and then has the author revise, so commits also reach a
+ * draft no approval has. configFor cannot draw this: the setting changes what
+ * the run does, so a draw would turn seeds already in use into other runs.
+ */
+export function withDrafts(cfg: RunConfig): RunConfig {
+  const r = new Rng(cfg.seed).fork('drafts');
+  return { ...cfg, prFlow: true, drafts: true, dev: { ...cfg.dev, revise: r.pick([0, 0.1, 0.3]) } };
 }
 
 export type Ev =

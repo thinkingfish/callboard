@@ -2168,7 +2168,8 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   pure: `taskSnapshot` resolves the cap (`roundCapFor` in `src/prefs.ts`)
   and passes it to `predict` as `cap`.
 - **Submissions after an author round.** A submission of a new commit
-  replaces the pending review handoff with one for that commit. A
+  replaces the pending review handoff with one for that commit, and so does
+  one of the same commit that says it is no longer a plan (or now is). A
   submission of the same commit completes the held handoff in place.
 - **Signatures.** Callboard checks the latest round's `agent` and `role`
   against the assignment. A mismatch is held and shown, including when
@@ -2184,9 +2185,26 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   implementation is submitted without the flag, and its first review is a
   `first-review`, with the submission's note. The flag is the only signal:
   Callboard does not guess from the diff.
-- **A submission during a review.** A catch-up names the submission the
-  author made while the reviewer worked, and its request carries that
-  submission's note and inputs; the commit to review stays the branch's tip.
+- **What a review request carries** (callboard.224). Every request (first
+  review, re-review, catch-up) lists the submissions no reviewer round has
+  covered, oldest first, each with its commit, note, and inputs (`covers` in
+  `src/core/predict.ts`). A round covers the submissions made up to the
+  commit it names; one that names no commit covers them up to the earliest
+  it could have been handed, so a request may repeat a submission but does
+  not lose one. An accepted convergence covers every submission before it. A
+  submission of the commit already waiting for review is added to the
+  request not sent yet, or, when it turns the plan under review into its
+  implementation, makes a request of its own. If the reviewer
+  had already been sent the request for the plan, its convergence at that
+  commit is the plan's: the implementation then counts as submitted after
+  that round (`planVerdicts`, from the requests Callboard sent), so its own
+  request still goes and the task has not converged. That request, not sent
+  yet, is made anew as of the verdict, so the verdict is no evidence that it
+  arrived. With delivery off,
+  Callboard cannot tell which request a round answers, and takes the round
+  as a review of the latest submission. When the reviewer's last round was on a plan and the
+  latest submission implements it, the request says so. The commit a
+  catch-up reviews stays the branch's tip.
 
 ## Relays in shadow mode
 
@@ -4039,7 +4057,12 @@ the queries in `src/usage.ts`.
   next review round (the reviewer reviewing, the author answering its
   findings) until the review converges (the first converged reviewer round
   after the last with findings); after that, the follow-up (journal, PR
-  body, PR), which a later catch-up submission does not end.
+  body, PR), which a later catch-up submission does not end. A plan's
+  convergence (`submit --plan`) is not the task's: from it until the next
+  submission is implementation. A reviewer round's commit says whether it
+  was on the plan, one the author signed a round at included, since the
+  implementation may be waiting for review already. The phases are worked out on each read, so
+  this holds for tasks recorded before the rule.
 
 - *Turns.* A turn is one participant's work from the prompt that
   started it (its launch, or a handoff: first-review, findings,

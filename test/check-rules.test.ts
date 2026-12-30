@@ -23,7 +23,7 @@ test('every review request says the full check comes before a converged verdict,
   const line = /Check the commit as the repository's agent instructions \(AGENTS\.md or CLAUDE\.md\) say\. Where they keep a full check for convergence, run it on this exact commit before --verdict converged, unless this request shows a passing recorded check of it; a failure there is a finding\.\nWrite exactly one round:/;
   const prompts = {
     first: firstReviewPrompt(t, p, { id: 1, revision: 'c0ffee', commit: 'c0ffee', inputs: [], note: '' }),
-    again: reReviewPrompt(t, p, { id: 2, round: 3, repliesTo: 2, commit: 'c0ffee', priorRounds: [2], author: 'a', inputs: [] }),
+    again: reReviewPrompt(t, p, { id: 2, round: 3, repliesTo: 2, commit: 'c0ffee', priorRounds: [2], author: 'a' }),
     'catch-up': catchUpPrompt(t, p, { id: 3, round: 4, reviewed: 'c0ffee', tip: 'decade' }),
   };
   for (const [name, text] of Object.entries(prompts)) assert.match(text, line, name);
@@ -55,7 +55,7 @@ test('every kind of review request says when the revision is a plan', () => {
   const p = part('reviewer');
   const requests = (plan: boolean) => [
     firstReviewPrompt(t, p, { id: 1, revision: 'c0ffee', commit: 'c0ffee', inputs: [], note: '', plan }),
-    reReviewPrompt(t, p, { id: 2, round: 3, repliesTo: 2, commit: 'c0ffee', priorRounds: [2], author: 'a', inputs: [], plan }),
+    reReviewPrompt(t, p, { id: 2, round: 3, repliesTo: 2, commit: 'c0ffee', priorRounds: [2], author: 'a', plan }),
     catchUpPrompt(t, p, { id: 3, round: 4, reviewed: 'c0ffee', tip: 'decade', plan }),
   ];
   for (const text of requests(true)) assert.match(text, /This revision is a plan: [^\n]*--verdict converged sends the author on to implement it/);

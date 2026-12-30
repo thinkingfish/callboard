@@ -26,7 +26,7 @@ export type DevAct =
   /**
    * Has the author revise the draft and submit it again (revise), or ask the
    * developer a question (author-asks): only in a run whose configuration
-   * offers them (dev.revise), never drawn from a seed.
+   * offers them (dev.revise): a scenario's, or one withDrafts made.
    */
   | { act: 'revise' }
   | { act: 'author-asks' }
