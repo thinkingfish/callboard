@@ -26,7 +26,7 @@ for: ["operator"]
 
    **Put it on the PR only if you want it there.** Anyone who can read the repository can read the comment. In the console, the line beside **Approve** names the briefing that goes with your approval. In a terminal, add its number: `callboard answer Q2 --approve --briefing B12`. Without `--briefing`, the briefing stays here. One that arrives after you open the dialog counts once the dialog shows it. See [which briefing reaches the PR](publication.md#which-briefing-reaches-the-pr).
 
-   **If it disagrees after you approved**, look for **[advisor]** in [Attention](attention.md). Reading the briefing clears the item. If you close the task first, the briefing stays until a day after you read it. When a PR merges, the automatic close waits up to 30 minutes for a briefing still on its way.
+   **If it disagrees after you approved**, look for **[advisor]** in [Attention](attention.md). Reading the briefing clears the item. A later briefing doesn’t replace it: each stays until you read it, by its own number (`callboard briefing show harvest.1 B12`). If you close the task first, the briefing stays until a day after you read it. When a PR merges, the automatic close waits up to 30 minutes for a briefing still on its way.
 
    **A PR gets one briefing by itself.** A round that converges after your approval gets none. Ask for one with `callboard briefing ask harvest.1`, or **Ask for a briefing** in the briefing pane (`b`). Use the same command after a briefing failed or you called it off.
 

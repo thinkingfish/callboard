@@ -11,7 +11,7 @@ import { readSpool, removeSpool } from './spool.ts';
 import { laneDirName } from './core/lanes.ts';
 import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow, type QuestionRow, type PrRow,
-  all, one, q, run, submissionRefs,
+  all, one, q, run, submissionRefs, withVerdicts,
 } from './store.ts';
 import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
 import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, settleCarries, signatureProblem, tipOf, type Assigned, type Convergence, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
@@ -1550,11 +1550,7 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
     return { rounds: [], prediction, bridge: 0, parts, submissions: [], solo, cap: null, converged: null };
   }
   const bridge = bridgeVersion(task.repo);
-  const rounds = bridge > 0 ? readThread(task.repo, task.branch) : [];
-  for (const o of all<{ n: number; verdict: string }>(c.db, 'SELECT n, verdict FROM verdict_overrides WHERE task_id = ?', task.id)) {
-    const r = rounds.find((x) => x.n === o.n);
-    if (r && r.verdict === null && r.role === 'reviewer') r.verdict = o.verdict as 'converged' | 'findings';
-  }
+  const rounds = bridge > 0 ? withVerdicts(c.db, task.id, readThread(task.repo, task.branch)) : [];
   const submitted = submissionRefs(c.db, task.id);
   const seen = new Map(all<{ n: number; seen_at: string }>(c.db, 'SELECT n, seen_at FROM rounds WHERE task_id = ?', task.id).map((r) => [r.n, r.seen_at]));
   // An implementation the reviewer had not been told of when it converged on the plan counts as submitted after that round.

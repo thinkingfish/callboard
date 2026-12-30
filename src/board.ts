@@ -39,7 +39,7 @@ import { type IdeaView, ideaViews } from './ideas.ts';
 import { inputForIdea, writerView } from './writer.ts';
 import { scheduleView, schedulesOf, type ScheduleView } from './schedule.ts';
 import { parseIdeaId } from './core/ideas.ts';
-import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, briefingLine, convergedAt, forDocsLine, taskLook, latestBriefing, questionsOf } from './advisor.ts';
+import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, briefingLine, forDocsLine, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
 import { offeredBriefing, saysNothing } from './briefingpost.ts';
 import { bySectionOf, parseFindings, shownText } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
@@ -227,6 +227,8 @@ export interface BriefingView {
   look: { id: number; question: number; findings: string; read: boolean } | null;
   /** Whether the developer may ask for one now: none came, or a later round converged since. */
   askable: boolean;
+  /** Earlier briefings and findings that wait for the developer's read: each one's ref (B<n>, K<n>), a title, and its Markdown. */
+  unread: { ref: string; title: string; text: string }[];
   /** What becomes of its note for the docs when the task closes; null before it is written. */
   forDocs: string | null;
 }
@@ -706,7 +708,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     template: templateOf(t, parts), derivedFrom: t.derived_from, delegates: delegateLines(c.db, t.id),
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
     pr: prOf(c, t),
-    briefing: briefingView(c, t.id),
+    briefing: briefingView(c, t.id, null),
     advisor: advisorHold(c.db, t.id),
     parked: parkedView(c, t),
   };
@@ -724,6 +726,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
   const waits = notStartedLines(c.db, t.id, snap.prediction, client);
   return {
     ...base,
+    briefing: briefingView(c, t.id, snap.converged?.round.n ?? null),
     bridge: snap.bridge,
     stage: waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo),
     next: describePrediction(snap.prediction),
@@ -745,13 +748,13 @@ function parkedView(c: Ctx, t: TaskRow): TaskView['parked'] {
   return line ? { line, notes: parkNotes(c.db, t).map(({ p, note }) => ({ who: p.agent_name, at: note.at, text: note.text })) } : null;
 }
 
-function briefingView(c: Ctx, taskId: string): BriefingView | null {
+/** The task's briefing. round: the latest converged round, as briefing ask takes it; null for none, or a thread that cannot be read. */
+function briefingView(c: Ctx, taskId: string, round: number | null): BriefingView | null {
   const b = latestBriefing(c.db, taskId);
   if (!b) return null;
   const qs = questionsOf(c.db, b.id);
   const advisor = b.advisor ? q.participant(c.db, b.advisor) : undefined;
   const look = taskLook(c.db, taskId);
-  const round = convergedAt(q.task(c.db, taskId)!)?.round ?? null;
   return {
     id: b.id, round: b.round, commit: b.commit_sha, status: b.status, line: briefingLine(c.db, b),
     text: b.status === 'written' && !b.deleted_at && b.text !== null ? shownText(b.text, b.depth, taskId) : null,
@@ -761,6 +764,7 @@ function briefingView(c: Ctx, taskId: string): BriefingView | null {
     nothing: b.status === 'written' && saysNothing(b), offered: offeredBriefing(c.db, taskId)?.id === b.id,
     look: look?.status === 'findings' && look.findings ? { id: look.id, question: look.question_id, findings: look.findings, read: !!look.read_at } : null,
     askable: round !== null && (b.round < round || b.status === 'failed' || b.status === 'off'),
+    unread: unreadBeside(c.db, taskId, [`B${b.id}`, look ? `K${look.id}` : '']),
     forDocs: b.status === 'written' && (b.docs_note || b.docs_none) ? forDocsLine(b) : null,
   };
 }

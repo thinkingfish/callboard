@@ -8,6 +8,9 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { openDb } from '../src/db.ts';
+import { buildBoard, type BriefingView } from '../src/board.ts';
+import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { shortBriefing } from './briefing-fixtures.ts';
 import { clockNow, advance, basicInitiative, fakeGh, rows, savedHome, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
@@ -71,8 +74,8 @@ const tests: { state: State; name: string; fn: (w: World) => void | Promise<void
 const from = (state: State, name: string, fn: (w: World) => void | Promise<void>) => void tests.push({ state, name, fn });
 
 /** A second round converges on one more commit. */
-function again(s: Seeded): void {
-  s.commit('draft.md', 'draft v2\n', 'Say more');
+function again(s: Seeded, text = 'draft v2\n'): void {
+  s.commit('draft.md', text, 'Say more');
   s.submit();
   s.review('converged');
 }
@@ -194,6 +197,95 @@ from('approved', 'the advisor can be asked about a task whose briefing never cam
   e.cb('tick');
   const [x] = rows<{ commit_sha: string }>(e, 'SELECT commit_sha FROM advisor_sessions WHERE task_id = ?', task);
   assert.equal(x?.commit_sha, e.git('rev-parse', s.branch));
+});
+
+/** What attention offers to read an [advisor] item with: the command, run as printed. */
+const readIt = (e: Env, ref: string) => {
+  const cmd = [...e.cb('attention').matchAll(/read it: callboard (briefing show \S+(?: [BK]\d+)?)/g)].map((m) => m[1]!).find((c) => c.endsWith(` ${ref}`));
+  assert.ok(cmd, `an item for ${ref}`);
+  return e.cb(...cmd.split(' '));
+};
+
+from('approved', 'an unread disagreement stays readable by its item when a later briefing is called off, across the close', ({ e, s, task }) => {
+  const b = brief(e, task, DISAGREE);
+  again(s);
+  e.cb('tick');
+  e.cb('briefing', 'ask', task);
+  e.cb('briefing', 'skip', task);
+  assert.match(e.cb('briefing', 'show', task), new RegExp(`callboard briefing show demo\\.1 B${b}`), 'the latest one points at it');
+  assert.ok(advisorItem(e), 'and leaves it unread');
+  assert.match(e.cb('close', task, '--force'), new RegExp(`B${b}: kept until you read it[^\\n]*callboard briefing show demo\\.1 B${b}`));
+  assert.match(readIt(e, `B${b}`), /`draft\.md:1` waits longer/);
+  assert.equal(advisorItem(e), null, 'read');
+});
+
+from('approved', 'an unread disagreement outlives a later briefing that has nothing to add, and each of two is kept until its own read', ({ e, s, task }) => {
+  const b1 = brief(e, task, DISAGREE);
+  again(s);
+  e.cb('tick');
+  e.cb('briefing', 'ask', task);
+  brief(e, task, null);
+  assert.match(advisorItem(e) ?? '', /Three tries is too few/);
+  assert.deepEqual(shown(e, task).unread.map((u) => [u.ref, u.text]), [[`B${b1}`, DISAGREE.trim()]], 'the console shows it beside the latest');
+  again(s, 'draft v3\n');
+  e.cb('tick');
+  e.cb('briefing', 'ask', task);
+  const b3 = brief(e, task, shortBriefing({ disagree: '- The budget is never reset. `draft.md:1`.' }));
+  assert.match(e.cb('advisor', 'item', `briefing:${task}`), /The budget is never reset[\s\S]*Three tries is too few/, 'the advisor asked about it has both');
+  e.cb('close', task, '--force');
+  assert.match(readIt(e, `B${b3}`), /never reset/);
+  assert.match(readIt(e, `B${b1}`), /Three tries is too few/);
+  assert.equal(advisorItem(e), null);
+});
+
+from('asked', 'a disagreement a later round replaced before the approval raises no item after it', ({ e, s, task, qn }) => {
+  brief(e, task, DISAGREE);
+  again(s);
+  e.cb('tick');
+  brief(e, task, null);
+  e.cb('answer', `Q${open(e) ?? qn}`, '--approve');
+  assert.equal(advisorItem(e), null);
+});
+
+from('asked', "a finding on an earlier text is read by its own item, once the author asks about a newer text", ({ e, s, task, qn }) => {
+  brief(e, task, null);
+  e.cb('answer', `Q${qn}`, '--approve');
+  const k = look(e, qn, '- [left out] A failed cold start now reports success.');
+  again(s);
+  e.cb('tick');
+  s.askPrBody(BODY.replace('One.', 'Two.'));
+  assert.doesNotMatch(e.cb('briefing', 'show', task), /\[left out\]/, 'the newer text has no finding');
+  assert.match(readIt(e, `K${k}`), /\[left out\] A failed cold start/);
+  assert.equal(advisorItem(e), null);
+});
+
+/** The board as the console builds it: what it shows of the task's briefing. */
+function shown(e: Env, task: string): BriefingView {
+  const db = openDb(join(e.home, 'callboard.db'));
+  const adapter = { name: 'tmux', inspect: () => ({ kind: 'gone' }), status: () => ({ kind: 'gone' }), attachCommand: (r: string) => r, sessions: () => new Map() } as unknown as TmuxAdapter;
+  try {
+    return buildBoard({ db, adapter, out: () => {} }).tasks.find((x) => x.id === task)!.briefing!;
+  } finally {
+    db.close();
+  }
+}
+const askable = (e: Env, task: string) => shown(e, task).askable;
+
+from('approved', "a round whose verdict the developer gave is the latest converged one: for a question to the advisor, and for asking for a briefing", ({ e, s, task }) => {
+  sql(e, "UPDATE briefings SET status = 'written', text = 'x', disagrees = 0, bigger = 0 WHERE task_id = ?", task);
+  s.commit('draft.md', 'draft v2\n', 'Say more');
+  s.submit();
+  e.cb('tick');
+  const reviewer = rows<{ agent_name: string }>(e, 'SELECT agent_name FROM participants WHERE id = ?', `${task}.reviewer`)[0]!.agent_name;
+  e.git('review-note', '--as', reviewer, '--role', 'reviewer', '--branch', s.branch, '-m', 'Nothing actionable.');
+  e.cb('tick');
+  assert.equal(askable(e, task), false, 'no verdict yet');
+  e.cb('verdict', task, '2', 'converged');
+  e.cb('tick');
+  assert.equal(askable(e, task), true);
+  e.cb('advisor', 'consult', `briefing:${task}`, 'Would this break a cold start?');
+  e.cb('tick');
+  assert.equal(rows<{ commit_sha: string }>(e, 'SELECT commit_sha FROM advisor_sessions WHERE task_id = ?', task)[0]?.commit_sha, e.git('rev-parse', s.branch));
 });
 
 from('approved', 'only the developer asks for a briefing: a session Callboard launched is refused', ({ e, s, task }) => {

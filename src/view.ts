@@ -1111,7 +1111,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   for (const u of unreadAdvice(c.db, client)) {
     items.push({
       key: `advisor:${u.ref}`, kind: 'advisor', initiative: u.initiative, task: u.task, at: u.at,
-      text: `${u.text} You approved the PR's text before you read this.`, action: `read it: callboard briefing show ${u.task}; to answer it: callboard advisor consult briefing:${u.task} "<question>"`,
+      text: `${u.text} You approved the PR's text before you read this.`, action: `read it: callboard briefing show ${u.task} ${u.ref}; to answer it: callboard advisor consult briefing:${u.task} "<question>"`,
     });
   }
   // Advisor work that has waited too long: a briefing, your question to the advisor, or its check of your PR body.

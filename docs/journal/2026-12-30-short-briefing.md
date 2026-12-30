@@ -313,6 +313,11 @@ The code follows the plan. What it adds or settles:
   has something to say, not only the latest. `attention` prints the latest.
 - **The digest labels what a briefing says** ("Where the advisor disagrees"),
   since "I" there would read as the digest's own.
+- **Each unread disagreement is an item of its own.** Once a text is approved,
+  a later briefing, written, failed, or called off, never hides an earlier
+  disagreement: its item names it (`briefing show T B1`), the console's pane
+  shows it beside the latest, and a close keeps it. The review of the
+  implementation found that the first version lost one there (round 4).
 - **New files:** `src/core/sections.ts` (a text's `##` sections) and
   `src/core/prtext.ts` (the rule on how a PR text opens).
 

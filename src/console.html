@@ -4733,15 +4733,22 @@ function openBriefing(id) {
     ask.disabled = false;
     if (!r || !r.ok) err.textContent = (r && (r.error || r.output)) || 'callboard briefing ask failed';
   } }, 'Ask for a briefing');
+  // Earlier ones not read yet, kept once shown: the read this records takes each off the board while it is still before you.
+  const earlier = new Map();
   const draw = () => {
     const b = (task(id) || t).briefing;
     const look = b && b.look;
     reads(b && b.text ? b.id : null, look ? look.id : null);
+    for (const u of (b && b.unread) || []) {
+      earlier.set(u.ref, u);
+      reads(u.ref[0] === 'B' ? u.ref.slice(1) : null, u.ref[0] === 'K' ? u.ref.slice(1) : null);
+    }
     ask.hidden = !!b && !b.askable;
     meta.replaceChildren(...(b ? briefingMeta(id, b) : []));
     body.replaceChildren(
       b && b.text ? MD.render(b.text) : h('div', { class: 'dim' }, b ? b.line : `No briefing on ${id}. Ask the advisor beside this, or ask for a briefing.`),
-      ...(look ? lookFound(look) : []));
+      ...(look ? lookFound(look) : []),
+      ...[...earlier.values()].flatMap((u) => [heading(u.title), MD.render(u.text)]));
     panel.refresh();
   };
   d.refreshAdvice = draw;

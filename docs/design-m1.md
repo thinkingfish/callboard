@@ -1688,7 +1688,9 @@ carries what they would read instead:
   keep the rule they were made under (`keptHere` in `src/briefingpost.ts`).
 - **What came too late.** A disagreement, or a look's findings, that the
   developer had not read when they approved is an `[advisor]` item until
-  they read it. The automatic close waits at most 30 minutes for a
+  they read it, by its own number (`briefing show <task> B<n>`, or `K<n>`).
+  After the first approval a later briefing never takes its place
+  (`unreadDisagreements` in `src/advisor.ts`). The automatic close waits at most 30 minutes for a
   briefing on its way (`adviceToCome`). A close keeps an unread
   disagreement's text until a day after it is read.
 - **Briefings stored in the old structure.** A briefing written before

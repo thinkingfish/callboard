@@ -3489,7 +3489,7 @@ const BRIEFING_MD = '## Where I disagree\n\nThree tries is too few.\n\n## The bi
 const briefed = (o: Record<string, unknown> = {}) => ({
   id: 3, round: 2, commit: 'abcdef1234567', status: 'written', line: 'briefing ready; it asked the author 2 questions: callboard briefing show demo.2',
   text: BRIEFING_MD, questions: 2, bySection: [['Judgment calls', 2]], written: '5m ago', read: false, advisor: 'fake-advisor',
-  nothing: false, offered: true, look: null, askable: false, ...o,
+  nothing: false, offered: true, look: null, askable: false, unread: [], ...o,
 });
 const consult = (id: number, o: Record<string, unknown> = {}) => ({
   id, question: 'Why three tries?', status: 'answered', answer: 'The **old** client retried three times.', reason: null, asked: '2m ago', answered: '1m ago',
@@ -3819,6 +3819,18 @@ test("the briefing pane shows what the advisor found in the PR's text under the 
   await settle();
   assert.match(dialog(p).text, /A budget per operation comes next\.what it found in the PR's text \(K7\)\[overstated\]/);
   assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.1', 'B3', 'K7'] }]);
+});
+
+test('the briefing pane shows an earlier disagreement you have not read, records its read, and keeps it while the pane is open', async () => {
+  const p = loadPage();
+  const B1 = { ref: 'B1', title: 'an earlier briefing you have not read (B1, on round 1)', text: '- A cold start waits longer.' };
+  p.run(`B = ${approval(briefed({ nothing: true, text: 'Nothing to add.', unread: [B1] }), 'x')}; runCommand(':briefing demo.1');`);
+  await settle();
+  assert.match(dialog(p).text, /Nothing to add\.an earlier briefing you have not read \(B1, on round 1\)A cold start waits longer\./);
+  assert.deepEqual(p.sent.map((x: { args: string[] }) => x.args.join(' ')), ['read demo.1 B3', 'read demo.1 B1']);
+  p.run(`applyBoard(${approval(briefed({ nothing: true, text: 'Nothing to add.' }), 'x')});`);
+  assert.match(dialog(p).text, /A cold start waits longer\./, 'read, so gone from the board, but still before you');
+  assert.equal(p.sent.length, 2);
 });
 
 test('with nothing found, the approval goes by itself: the dialog closes and says so', async () => {

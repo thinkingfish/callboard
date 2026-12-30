@@ -30,7 +30,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node
 import { join, resolve, sep } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
-import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run } from './store.ts';
+import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run, withVerdicts } from './store.ts';
 import { NOT_ANSWERING, TmuxTimeout } from './adapters/tmux.ts';
 import { GIVE_UP_AFTER_MS, NOT_STARTED, deliverable, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
@@ -1089,10 +1089,10 @@ function place(c: Ctx, client: string, u: Unit): void {
   startFresh(c, client, free.slot, u, task);
 }
 
-/** The task's latest converged round, by its review thread; null for a task with none. */
-export function convergedAt(task: TaskRow): { commit: string; round: number } | null {
+/** The task's latest converged round, by its review thread and the developer's verdicts; null for a task with none. */
+function convergedAt(db: DB, task: TaskRow): { commit: string; round: number } | null {
   try {
-    const conv = latestConverged(readThread(task.repo, task.branch));
+    const conv = latestConverged(withVerdicts(db, task.id, readThread(task.repo, task.branch)));
     return conv ? { commit: conv.commit, round: conv.n } : null;
   } catch {
     return null; // No thread: a solo task, or one not started.
@@ -1107,7 +1107,7 @@ function caseCommit(c: Ctx, task: TaskRow, u: Unit): { commit: string; round: nu
     if (qn?.commit_sha) return { commit: qn.commit_sha, round: briefingAt(c.db, task.id, qn.commit_sha)?.round ?? 0 };
   }
   // Not the commit last briefed: once the PR is open, later rounds converge with no briefing.
-  const conv = convergedAt(task);
+  const conv = convergedAt(c.db, task);
   if (conv) return conv;
   try {
     return { commit: git(task.repo, ['rev-parse', '--verify', `${task.branch}^{commit}`]).trim(), round: 0 };
@@ -1121,7 +1121,7 @@ function caseCommit(c: Ctx, task: TaskRow, u: Unit): { commit: string; round: nu
 function staleCase(c: Ctx, p: ParticipantRow, task: TaskRow | undefined): { from: string; to: string; round: number } | null {
   const s = one<SessionRow>(c.db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
   if (!s?.commit_sha || !task || s.task_id !== task.id) return null;
-  const conv = convergedAt(task);
+  const conv = convergedAt(c.db, task);
   return conv && conv.commit !== s.commit_sha ? { from: s.commit_sha, to: conv.commit, round: conv.round } : null;
 }
 
@@ -2203,15 +2203,30 @@ export function advisorLine(db: DB, taskId: string, question: number | null, whe
   return first + look;
 }
 
-/** What the advisor said that the developer had not read when they approved the PR's text (or when the task closed): one entry per disagreement and per look with findings. */
+/**
+ * The task's disagreements the developer has not read, oldest first. A later
+ * briefing takes an earlier one's place only when it was written before the
+ * PR's text was first approved: from then on attention shows each until it
+ * is read, whatever becomes of a later one.
+ */
+export function unreadDisagreements(db: DB, taskId: string): BriefingRow[] {
+  return all<BriefingRow>(db, `SELECT b.* FROM briefings b
+    WHERE b.task_id = ?1 AND b.disagrees = 1 AND b.status = 'written' AND b.read_at IS NULL AND b.text IS NOT NULL AND b.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM briefings n WHERE n.task_id = b.task_id AND n.status = 'written' AND (n.round > b.round OR (n.round = b.round AND n.id > b.id))
+        AND n.written_at < COALESCE((SELECT MIN(x.answered_at) FROM questions x WHERE x.task_id = b.task_id AND x.kind = 'pr-body' AND x.approved_doc IS NOT NULL), '9999'))
+    ORDER BY b.id`, taskId);
+}
+
+/** What the advisor said that the developer had not read when they approved the PR's text (or when the task closed): one entry per disagreement and per look with findings, each read by its own ref (briefing show <task> <ref>). */
 export function unreadAdvice(db: DB, client?: string): { ref: string; task: string; initiative: string; at: string | null; text: string }[] {
   const out: { ref: string; task: string; initiative: string; at: string | null; text: string }[] = [];
   const approved = "EXISTS (SELECT 1 FROM questions x WHERE x.task_id = t.id AND x.kind = 'pr-body' AND x.approved_doc IS NOT NULL)";
-  for (const b of all<BriefingRow & { ini_name: string }>(db, `SELECT b.*, i.name AS ini_name FROM briefings b JOIN tasks t ON t.id = b.task_id JOIN initiatives i ON i.id = t.initiative_id
-    WHERE b.disagrees = 1 AND b.status = 'written' AND b.read_at IS NULL AND b.text IS NOT NULL AND (t.closed_at IS NOT NULL OR ${approved})
-      AND b.id = (SELECT id FROM briefings WHERE task_id = b.task_id AND status = 'written' ORDER BY round DESC, id DESC LIMIT 1) ORDER BY b.id`)) {
-    if (client && b.client !== client) continue;
-    out.push({ ref: `B${b.id}`, task: b.task_id, initiative: b.ini_name, at: b.written_at, text: ended(`${capital(saysText(b))}, on ${b.task_id} at round ${b.round}`) });
+  for (const t of all<{ id: string; ini_name: string }>(db, `SELECT DISTINCT t.id, i.name AS ini_name FROM briefings b JOIN tasks t ON t.id = b.task_id JOIN initiatives i ON i.id = t.initiative_id
+    WHERE b.disagrees = 1 AND b.read_at IS NULL AND b.text IS NOT NULL AND (t.closed_at IS NOT NULL OR ${approved}) ORDER BY t.id`)) {
+    for (const b of unreadDisagreements(db, t.id)) {
+      if (client && b.client !== client) continue;
+      out.push({ ref: `B${b.id}`, task: b.task_id, initiative: t.ini_name, at: b.written_at, text: ended(`${capital(saysText(b))}, on ${b.task_id} at round ${b.round}`) });
+    }
   }
   for (const k of all<CheckRow & { ini_name: string }>(db, `SELECT k.*, i.name AS ini_name FROM advisor_checks k JOIN questions x ON x.id = k.question_id JOIN tasks t ON t.id = k.task_id JOIN initiatives i ON i.id = t.initiative_id
     WHERE k.purpose = 'look' AND k.status = 'findings' AND k.read_at IS NULL AND k.findings IS NOT NULL AND x.approved_doc IS NOT NULL ORDER BY k.id`)) {
@@ -2268,19 +2283,45 @@ export function readBriefing(db: DB, taskId: string, briefing?: number, look?: n
   return `${taskId}: your read of the briefing is recorded`;
 }
 
+/** An earlier briefing or finding of the task's that waits for the developer's read, beside what is shown: its ref, a title, and its Markdown. */
+export function unreadBeside(db: DB, taskId: string, shown: readonly string[]): { ref: string; title: string; text: string }[] {
+  return unreadAdvice(db).filter((u) => u.task === taskId && !shown.includes(u.ref)).map((u) => {
+    const id = Number(u.ref.slice(1));
+    if (u.ref[0] === 'K') {
+      const k = one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', id)!;
+      return { ref: u.ref, title: `what it found in the PR's text for Q${k.question_id}, which you have not read (${u.ref})`, text: k.findings! };
+    }
+    const b = one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ?', id)!;
+    return { ref: u.ref, title: `an earlier briefing you have not read (${u.ref}, on round ${b.round})`, text: b.text! };
+  });
+}
+
 /**
  * The briefing as the developer reads it, and what the advisor's look at the
- * PR's text found, after it. Each read is counted, and the first recorded.
- * full: a briefing from when it had a depth, with the addendum a short one
- * left out.
+ * PR's text found, after it; with ref (B<n> or K<n>), that one alone. Each
+ * read is counted, and the first recorded. Another that waits for a read is
+ * named, not shown. full: a briefing from when it had a depth, with the
+ * addendum a short one left out.
  */
-export function showBriefing(db: DB, taskId: string, opts: { developer: boolean; full?: boolean }): string {
+export function showBriefing(db: DB, taskId: string, opts: { developer: boolean; full?: boolean; ref?: string }): string {
   const task = q.task(db, taskId);
   if (!task) throw new Error(`no task ${taskId}`);
-  const b = latestBriefing(db, taskId);
-  const k = taskLook(db, taskId);
+  const id = opts.ref ? Number(opts.ref.slice(1)) : 0;
+  const lookAlone = opts.ref?.startsWith('K') ? one<CheckRow>(db, "SELECT * FROM advisor_checks WHERE id = ? AND task_id = ? AND purpose = 'look'", id, taskId) : undefined;
+  const b = !opts.ref ? latestBriefing(db, taskId) : opts.ref.startsWith('B') ? one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ? AND task_id = ?', id, taskId) : undefined;
+  if (opts.ref && !b && !lookAlone) throw new Error(`${taskId} has no ${opts.ref.startsWith('B') ? 'briefing' : 'look'} ${opts.ref}`);
+  const k = opts.ref ? lookAlone : taskLook(db, taskId);
   const found = k?.status === 'findings' && k.findings ? k : undefined;
-  const look = !found ? [] : ['', `What it found in the PR's text for Q${found.question_id} (K${found.id}):`, '', found.findings!];
+  const others = unreadBeside(db, taskId, [b ? `B${b.id}` : '', found ? `K${found.id}` : '']).map((u) => `Also waiting for you, ${u.title}: callboard briefing show ${taskId} ${u.ref}`);
+  const look = [
+    ...(found ? ['', `What it found in the PR's text for Q${found.question_id} (K${found.id}):`, '', found.findings!] : []),
+    ...(others.length ? ['', ...others] : []),
+  ];
+  if (lookAlone) {
+    if (!found) throw new Error(`the look K${lookAlone.id} found nothing to read`);
+    if (opts.developer) recordRead(db, undefined, found);
+    return look.slice(1).join('\n');
+  }
   if (!b) throw new Error(`${taskId} has no briefing: the advisor briefs a pair task once its review converges. To ask it something now: callboard advisor consult briefing:${taskId} "<question>"`);
   if (b.deleted_at && !look.length) throw new Error(`${taskId}'s briefing was deleted when the task closed`);
   if (opts.developer) recordRead(db, b, found);
@@ -2691,10 +2732,9 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
   }
   // The note goes with the briefing: what it said is the idea's brief now, or was dropped for the reason kept.
   // A disagreement the developer has not read is the exception: attention still tells them of it. An abandoned change needs no opinion.
-  const keep = q.task(db, task.id)?.outcome === 'abandoned' ? undefined : rows.filter((x) => x.status === 'written').at(-1);
-  const kept = keep && keep.disagrees === 1 && !keep.read_at && keep.text && !keep.deleted_at ? keep.id : 0;
-  if (kept) run(db, 'UPDATE briefings SET docs_note = NULL WHERE id = ?', kept);
-  const deleted = run(db, 'UPDATE briefings SET text = NULL, docs_note = NULL, deleted_at = ? WHERE task_id = ? AND deleted_at IS NULL AND id != ?', now(), task.id, kept).changes;
+  const kept = q.task(db, task.id)?.outcome === 'abandoned' ? [] : unreadDisagreements(db, task.id).map((b) => b.id);
+  for (const id of kept) run(db, 'UPDATE briefings SET docs_note = NULL WHERE id = ?', id);
+  const deleted = run(db, `UPDATE briefings SET text = NULL, docs_note = NULL, deleted_at = ? WHERE task_id = ? AND deleted_at IS NULL AND id NOT IN (${kept.map(() => '?').join(', ')})`, now(), task.id, ...kept).changes;
   for (const b of rows.filter((x) => x.status === 'queued' || x.status === 'briefing')) {
     setBriefing(db, b, 'failed', 'the task closed');
     lines.push(`briefing on round ${b.round}: called off before it was written; the task closed`);
@@ -2703,7 +2743,7 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
     logEvent(db, 'briefing-deleted', `${plural(deleted, 'briefing')} deleted at close`, { task: task.id });
     lines.push(`briefing: deleted (${plural(deleted, 'briefing')})`);
   }
-  if (kept) lines.push(`briefing B${kept}: kept until you read it, as it disagrees: callboard briefing show ${task.id}`);
+  for (const id of kept) lines.push(`briefing B${id}: kept until you read it, as it disagrees: callboard briefing show ${task.id} B${id}`);
   for (const x of all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE task_id = ? AND status = 'waiting'", task.id)) failConsult(db, x, 'the task closed');
   for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE task_id = ? AND status = 'waiting'", task.id)) {
     failCheck(db, k, 'the task closed');
@@ -2808,14 +2848,16 @@ export function itemOf(db: DB, ref: string): { item: Item; client: string; task:
     case 'briefing': {
       const t = taskItem(item.id);
       const b = latestBriefing(db, t.id);
+      // What else the advisor said and the developer has not read: their question may be about that.
+      const others = unreadBeside(db, t.id, [b ? `B${b.id}` : '']).flatMap((u) => ['', `${capital(u.title.replace('you have', 'the developer has'))}:`, '', u.text]);
       // The task can be asked about from the start: the advisor answers from the change itself.
       if (!b || b.status !== 'written' || !b.text) {
         return {
           item, client: workspaceOfTask(db, t.id)!, task: t, title: `Task ${t.id}, on which there is no briefing to read`, extra: [],
-          text: `${b ? ended(capital(briefingLine(db, b))) : 'None is due yet.'} A question about it is about the change itself: read the case, or, before there is one, the task's brief and its branch.`,
+          text: `${b ? ended(capital(briefingLine(db, b))) : 'None is due yet.'} A question about it is about the change itself: read the case, or, before there is one, the task's brief and its branch.${others.length ? `\n${others.join('\n')}` : ''}`,
         };
       }
-      return { item, client: b.client, task: t, title: `Briefing on ${t.id}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)})`, text: b.text, extra: [] };
+      return { item, client: b.client, task: t, title: `Briefing on ${t.id}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)})`, text: [b.text, ...others].join('\n'), extra: [] };
     }
     case 'brief': {
       const t = taskItem(item.id);

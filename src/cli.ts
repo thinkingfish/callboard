@@ -322,8 +322,9 @@ Advisor (your coworker: it reads each converged pair task's change cold, while t
 it disagrees and what the change means for the bigger picture; often it has nothing to add. It answers your questions about
 what you read. Up to advisor.max-sessions sessions per workspace at once, advisor.standby of them kept ready, all reading
 the workspace's one memory, which the workspace's memory-maker alone writes from their proposals)
-  briefing show <task>                  what the advisor says of the task's latest convergence, and what it found in the PR's
-                                        text (your first read is recorded). It goes on the PR, as a comment, only when your
+  briefing show <task> [B<n> | K<n>]    what the advisor says of the task's latest convergence, and what it found in the PR's
+                                        text (your first read is recorded); with B<n> or K<n>,
+                                        that briefing or those findings alone. It goes on the PR, as a comment, only when your
                                         approval of the PR's text names it: answer Q<n> --approve --briefing B<n>. Nothing
                                         waits on it; a disagreement you had not read when you approved is in attention, under
                                         [advisor]. The copy here is deleted when the task closes; a disagreement you had not
@@ -3842,11 +3843,11 @@ function dispatch(argv: string[], given: CliIo): void {
       const sub = rest[0];
       const full = sub === 'show' && rest.at(-1) === '--full';
       const [, task, ...which] = full ? rest.slice(0, -1) : rest;
-      const usage = 'usage: briefing show <task> | briefing ask <task> | briefing read <task> [B<n>] [K<n>] | briefing skip <task>';
+      const usage = 'usage: briefing show <task> [B<n> | K<n>] | briefing ask <task> | briefing read <task> [B<n>] [K<n>] | briefing skip <task>';
       if (!task || !['show', 'ask', 'skip', 'read'].includes(sub ?? '')) die(usage);
       const idOf = (letter: string) => which.find((x) => new RegExp(`^${letter}\\d+$`).test(x))?.slice(1);
       const [b, k] = [idOf('B'), idOf('K')];
-      if (which.length !== (sub === 'read' ? Number(b !== undefined) + Number(k !== undefined) : 0)) die(usage);
+      if (which.length !== (sub === 'read' ? Number(b !== undefined) + Number(k !== undefined) : sub === 'show' ? Number(b !== undefined || k !== undefined) : 0)) die(usage);
       try {
         // read is the console's: it counts your read of what it shows (the briefing B<n>, the findings K<n>), as show does, without printing it.
         if (sub === 'read') say(readBriefing(db, task, b === undefined ? undefined : Number(b), k === undefined ? undefined : Number(k)));
@@ -3855,7 +3856,7 @@ function dispatch(argv: string[], given: CliIo): void {
           if (!t) die(`no task ${task}`);
           const at = taskSnapshot(c, t).converged;
           say(askBriefing(c, t, at && { n: at.round.n, commit: at.commit }));
-        } else say(sub === 'show' ? showBriefing(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'], full }) : skipBriefing(db, task));
+        } else say(sub === 'show' ? showBriefing(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'], full, ref: which[0] }) : skipBriefing(db, task));
       } catch (e) {
         die((e as Error).message);
       }
