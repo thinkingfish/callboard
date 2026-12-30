@@ -319,6 +319,8 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
   const env: NodeJS.ProcessEnv = {
     ...process.env, CALLBOARD_HOME: home, TMPDIR: join(dir, 'tmp'),
     CALLBOARD_MEMINFO: proc.meminfo, CALLBOARD_PRESSURE: proc.pressure, CALLBOARD_MOUNTS: proc.mounts,
+    // Nor /dev/shm, where other runs keep their files, which `cleanup tests` would remove. A test of it names a directory of its own.
+    CALLBOARD_SHM: join(dir, 'no-shm'),
   };
   // Callboard's clock, which the test advances instead of waiting (see
   // advance). Callboard reads it only for a home inside a run's cb-run-*

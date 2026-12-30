@@ -100,7 +100,7 @@ export interface Paths {
   ghBin: string;
 }
 
-const ENV_KEYS = ['CALLBOARD_HOME', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PRESSURE', 'CALLBOARD_MOUNTS', 'PATH', 'SIM_GH_DIR',
+const ENV_KEYS = ['CALLBOARD_HOME', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PRESSURE', 'CALLBOARD_MOUNTS', 'CALLBOARD_SHM', 'PATH', 'SIM_GH_DIR',
   'CALLBOARD_TEST_CLOCK', 'CALLBOARD_GITHUB_WAIT_MS', 'GIT_ALLOW_PROTOCOL', 'CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE', ...IDENTITY] as const;
 
 /**
@@ -210,6 +210,7 @@ export function enterWorld(p: Paths, clock: SimClock): () => void {
   process.env['CALLBOARD_MEMINFO'] = join(p.dir, 'proc-meminfo');
   process.env['CALLBOARD_PRESSURE'] = join(p.dir, 'proc-pressure');
   process.env['CALLBOARD_MOUNTS'] = join(p.dir, 'proc-mounts');
+  process.env['CALLBOARD_SHM'] = join(p.dir, 'no-shm');
   process.env['PATH'] = `${p.ghBin}:${saved['PATH'] ?? '/usr/bin:/bin'}`;
   process.env['SIM_GH_DIR'] = p.ghDir;
   useClockSource(clock);

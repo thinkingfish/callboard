@@ -139,7 +139,12 @@ let own: { root: string; lock: DatabaseSync } | null = null;
  * processes it starts, and removed when it exits.
  */
 export function ownRoot(): string {
-  if (process.env['CALLBOARD_TEST_TMP']) return process.env['CALLBOARD_TEST_TMP'];
+  const given = process.env['CALLBOARD_TEST_TMP'];
+  if (given) {
+    // Named by hand, for a file run on its own: Callboard under test must still not see the machine's /dev/shm.
+    process.env['CALLBOARD_SHM'] ??= placeEnv(given).CALLBOARD_SHM;
+    return given;
+  }
   // Made already: a test took the variable away since.
   if (own) return own.root;
   const say = (l: string) => process.stderr.write(`${l}\n`);

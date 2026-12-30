@@ -530,6 +530,15 @@ export function testRoots(): string[] {
   return [...new Set([...tempRoots(), ...(existsSync(shm) ? [resolve(shm)] : [])])];
 }
 
+/** The test runs' directories in a root: directories only, never a file or a link of that name, which may be another program's (a shared memory object is a file). */
+export function testDirsIn(root: string): string[] {
+  try {
+    return readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && TEST_DIR.test(d.name)).map((d) => join(root, d.name));
+  } catch {
+    return [];
+  }
+}
+
 /** Whether a path lies in a test run's directory in /dev/shm. */
 function inSharedTestDir(path: string): boolean {
   try {
@@ -617,16 +626,17 @@ export function sweep(c: Ctx, force = false): void {
     } catch {
       continue;
     }
+    const dirsHere = new Set(testDirsIn(root));
     for (const n of names) {
       const path = join(root, n);
-      if (TEST_DIR.test(n)) tests.push(path);
+      if (dirsHere.has(path)) tests.push(path);
       else if (n === `claude-${uid}` || n === `fake-${uid}`) {
         // Per-session directories, so a live session's files are told from an ended one's.
         for (const slug of safeList(path)) for (const s of safeList(join(path, slug))) candidates.push(join(path, slug, s));
       } else candidates.push(path);
     }
   }
-  const shared = testRoots().filter((r) => !tempRoots().includes(r)).flatMap((r) => safeList(r).filter((n) => TEST_DIR.test(n)).map((n) => join(r, n)));
+  const shared = testRoots().filter((r) => !tempRoots().includes(r)).flatMap(testDirsIn);
   tests.push(...shared);
   const sizes = diskUsage([...new Set([...candidates, ...tests])]);
   const min = cleanupSize(c.db);

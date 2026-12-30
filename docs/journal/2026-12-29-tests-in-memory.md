@@ -73,7 +73,8 @@ names the largest directory and the test files it was running.
 **Leftovers.** A run removes the ended runs' roots in both places, by the
 lock that already told them apart. `callboard resources`, the sweep, and
 `callboard cleanup tests` look in `/dev/shm` too, at `cb-e2e-*`, `cb-test-*`,
-and `cb-run-*` directories only.
+and `cb-run-*` directories only, never a file or a link of such a name, as
+another program's shared memory is a file there.
 
 **Admission.** A run's log line says where its files were (`files=`). Memory
 and disk are projected only from runs that kept theirs in the same place, so
@@ -82,9 +83,11 @@ the first runs after this merges start from the defaults.
 ## Decisions
 
 - **Tests never see the real `/dev/shm`.** Callboard under test runs
-  `cleanup tests`, which would find other runs' directories there. The runner
-  points `CALLBOARD_SHM` at a directory that does not exist, and a test about
-  it names one of its own.
+  `cleanup tests`, which would find other runs' directories there. The
+  runner, each test home, and each simulated world point `CALLBOARD_SHM` at a
+  directory that does not exist, and a test about it names one of its own.
+  Review round 1 found that the runner alone did, which left out a file run
+  on its own with `CALLBOARD_TEST_TMP` set.
 - **`TMPDIR` stays unset for the run.** Tests that need one set it, and only
   the small files above follow it.
 - **The limit is looked at, not enforced.** A tmpfs quota needs root. A test
