@@ -411,6 +411,14 @@ text. Change it here, not in a harness-specific copy.
   the docs tasks it starts and follows to their PRs, its memory, and
   `callboard writer`; `src/core/writer.ts` holds its prompt text, the
   memory's kinds, and what counts as a doc and as a citation of a file.
+- `src/prefs.ts` stores the developer's preferences and gives those in
+  effect; `src/core/prefs.ts` holds the keys, their checks, and which need a
+  reason (`NEEDS_REASON`). `src/repository.ts` says which repository a folder
+  is, by its origin's address (`src/core/repository.ts` reads the URL), and
+  holds early publishing in a folder whose origin changed. `src/policy.ts`
+  holds what Callboard knows of a repository beside its preferences, and
+  attention's `[policy]` items; `src/core/policy.ts` their dates and what
+  counts as a clear change.
 - `src/schedule.ts` is `callboard schedule`: a workspace's recurring tasks,
   which the watcher queues from a saved brief at each due time (skipping
   while the last run's task is open), each run's window (`{{since}}`,

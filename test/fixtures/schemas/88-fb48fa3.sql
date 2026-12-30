@@ -394,7 +394,7 @@ CREATE TABLE handoffs (
   to_participant TEXT NOT NULL REFERENCES participants(id),
   branch         TEXT NOT NULL,
   round          INTEGER,           -- round this handoff concerns, if any
-  base_round     INTEGER NOT NULL,  -- highest round number signed when the handoff was created; a later round has a higher one
+  base_round     INTEGER NOT NULL,  -- highest round number signed when the handoff was created, or made anew before it was sent; a later round has a higher one
   commit_sha     TEXT,
   round_hash     TEXT,
   prompt         TEXT NOT NULL,
@@ -576,12 +576,17 @@ CREATE TABLE predictions (
 );
 
 CREATE TABLE prefs (
-  layer  TEXT NOT NULL,             -- global | client (a workspace) | initiative | repo
-  scope  TEXT NOT NULL,
-  key    TEXT NOT NULL,
-  value  TEXT NOT NULL,
-  set_at TEXT NOT NULL,
-  PRIMARY KEY (layer, scope, key)
+  layer      TEXT NOT NULL,         -- global | client (a workspace) | initiative | repo
+  client     TEXT NOT NULL DEFAULT '', -- repo: the workspace whose it is; '' on a row from before that, which only an earlier version reads
+  scope      TEXT NOT NULL,
+  key        TEXT NOT NULL,
+  value      TEXT NOT NULL,
+  set_at     TEXT NOT NULL,
+  because    TEXT,                  -- why the developer chose it: theirs to read alone, never in a prompt, an event, or a push
+  kept_at    TEXT,                  -- a policy (NEEDS_REASON): when they last looked at it and kept it
+  revisit_at TEXT,                  -- a policy: when attention asks to look at it again; NULL: never
+  basis_json TEXT,                  -- a policy: what Callboard knew when it was set or kept (src/policy.ts)
+  PRIMARY KEY (layer, client, scope, key)
 );
 
 CREATE TABLE price_dismissals (
@@ -707,6 +712,14 @@ CREATE TABLE relays (
   trigger_key TEXT NOT NULL,
   at          TEXT NOT NULL,
   PRIMARY KEY (task_id, trigger_key)
+);
+
+CREATE TABLE repo_folders (
+  client  TEXT NOT NULL,
+  path    TEXT NOT NULL,
+  address TEXT NOT NULL,
+  confirmed_at TEXT,                -- when the developer confirmed it over an earlier address: what ran in the folder before that was another repository's; NULL: it had no earlier one
+  PRIMARY KEY (client, path)
 );
 
 CREATE TABLE reports (

@@ -40,6 +40,8 @@ import { remoteOf } from './derive.ts';
 import { mayDraft, publishPass, settlePublishes } from './publish.ts';
 import { postBriefings, settlePosts } from './briefingpost.ts';
 import { GithubPending, githubBudget, githubStep } from './github.ts';
+import { readVisibilities } from './policy.ts';
+import { recordFolders } from './repository.ts';
 import { progress } from './ticklock.ts';
 import { settleDigests } from './digest.ts';
 import { checkCommandAt, taskCheckCommand } from './check.ts';
@@ -1400,7 +1402,7 @@ function recordRounds(c: Ctx, task: TaskRow, rounds: Round[]): void {
     const prev = one<{ hash: string }>(c.db, 'SELECT hash FROM rounds WHERE task_id = ? AND n = ?', task.id, r.n);
     if (!prev) {
       run(c.db, 'INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, written, seen_at, draft_ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        task.id, r.n, r.agent, r.role, r.verdict, r.commit, r.hash, r.written, now(), draftAtConvergence(c.db, task) ? 1 : 0);
+        task.id, r.n, r.agent, r.role, r.verdict, r.commit, r.hash, r.written, now(), draftAtConvergence(c.db, task, { fresh: true }) ? 1 : 0);
       logEvent(c.db, 'round', `round ${r.n} by ${r.agent} as ${r.role}${r.verdict ? ` (verdict ${r.verdict})` : ''} at ${r.commit.slice(0, 10)}`, { task: task.id });
     } else if (prev.hash !== r.hash) {
       logEvent(c.db, 'round-changed', `round ${r.n} content changed after Callboard first read it`, { task: task.id });
@@ -2295,6 +2297,14 @@ function pass(ctx: Ctx): void {
   } catch (e) {
     logEvent(c.db, 'error', `pull requests: ${(e as Error).message}`);
     c.out(`error watching pull requests: ${(e as Error).message}`);
+  }
+  try {
+    // Before the tasks: what applies in a folder follows its address.
+    recordFolders(c.db);
+    readVisibilities(c.db);
+  } catch (e) {
+    logEvent(c.db, 'error', `repositories: ${(e as Error).message}`);
+    c.out(`error reading repositories: ${(e as Error).message}`);
   }
   for (const ini of all<{ id: string; delivery: number }>(c.db, "SELECT id, delivery FROM initiatives WHERE lifecycle = 'active' ORDER BY created_at")) {
     for (const task of q.tasksOf(c.db, ini.id)) {

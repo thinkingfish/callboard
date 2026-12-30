@@ -32,8 +32,8 @@ const WRONG = new Set([
   'schedule-error', 'schedule-skipped', 'schedule-merge', 'price',
 ]);
 
-/** Routine steps that keep work moving: a prompt to relay, a session to hand back, a task to start or resume, space to free. */
-const HOUSEKEEPING = new Set(['cleanup', 'typed', 'relay', 'ready', 'parked']);
+/** Routine steps that keep work moving: a prompt to relay, a session to hand back, a task to start or resume, space to free, a policy to look at again. */
+const HOUSEKEEPING = new Set(['cleanup', 'typed', 'relay', 'ready', 'parked', 'policy']);
 
 /**
  * The section an item of this kind goes under. prBody: the item is a
