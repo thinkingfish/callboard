@@ -1,0 +1,232 @@
+{
+  "lightSeconds": 2,
+  "testsPerBlock": 1,
+  "core": [
+    "test/areas.test.ts", "test/predict.test.ts", "test/thread.test.ts", "test/prefs.test.ts", "test/migration.test.ts",
+    "test/schema-fixtures.test.ts", "test/check-rules.test.ts", "test/sandbox-io.test.ts", "test/board.test.ts", "test/sim-seeds-1.test.ts",
+    "test/cli-submit.test.ts", "test/cli-launch.test.ts", "test/cli-queued.test.ts"
+  ],
+  "shared": [
+    "src/cli.ts", "src/view.ts", "src/engine.ts", "src/db.ts", "src/console.html", "src/board.ts", "test/helpers.ts", "test/base.ts"
+  ],
+  "unseen": {"src/console.html": ["test/console-page.test.ts"]},
+  "unrecorded": ["test/console-page.test.ts"],
+  "areas": [
+    {
+      "name": "launching",
+      "about": "starting sessions: launch plans, lanes, the harness and tmux adapters, switches",
+      "source": [
+        "src/adapters/harness.ts", "src/adapters/tmux.ts", "src/adapters/types.ts", "src/core/lanes.ts", "src/core/switches.ts", "src/faults.ts",
+        "src/lanes.ts", "src/launch.ts", "src/spawn.ts", "src/stdio.cjs", "src/stdio.ts", "bin/**", "test/fake-agent.ts", "test/tmux-server.ts",
+        "test/fixtures/*.txt"
+      ],
+      "tests": [
+        "test/cli-agy.test.ts", "test/cli-lanes.test.ts", "test/cli-launch.test.ts", "test/cli-namespace.test.ts", "test/cli-restart.test.ts",
+        "test/cli-switches.test.ts", "test/e2e-accounts.test.ts", "test/e2e-agy.test.ts", "test/e2e-lanes.test.ts", "test/e2e-launch.test.ts",
+        "test/e2e-long-briefs.test.ts", "test/e2e-namespace.test.ts", "test/e2e-restart.test.ts", "test/e2e-tags.test.ts",
+        "test/e2e-tmux-stuck.test.ts", "test/faults.test.ts", "test/handoff-revive.test.ts", "test/harness.test.ts", "test/namespace.test.ts",
+        "test/sandbox-io.test.ts", "test/switches.test.ts", "test/tag-claims.test.ts", "test/tmux-server.test.ts", "test/tmux-timeout.test.ts",
+        "test/tmux-unreachable.test.ts"
+      ]
+    },
+    {
+      "name": "talking",
+      "about": "typing into sessions and hearing from them: prompts held, messages, signals, the tick lock, notices",
+      "source": [
+        "src/core/attention.ts", "src/message.ts", "src/notify.ts", "src/rejected.ts", "src/speakers.ts", "src/spool.ts", "src/stdin.ts",
+        "src/ticklock.ts", "test/lock-contender.ts", "test/lock-holder.ts"
+      ],
+      "tests": [
+        "test/attention-sections.test.ts", "test/cli-alerts.test.ts", "test/cli-db-lock.test.ts", "test/cli-message.test.ts",
+        "test/cli-notify.test.ts", "test/e2e-message.test.ts", "test/e2e-receipt.test.ts", "test/e2e-say.test.ts", "test/e2e-tick-lock.test.ts",
+        "test/e2e-typed.test.ts", "test/e2e-typing-release.test.ts", "test/engine-refusals.test.ts", "test/message.test.ts", "test/speakers.test.ts",
+        "test/ticklock.test.ts", "test/typed-hold.test.ts", "test/typing-release.test.ts", "test/wait.test.ts", "test/waiting.test.ts"
+      ]
+    },
+    {
+      "name": "closing",
+      "about": "close, park, and resume",
+      "source": [
+        "src/close.ts", "src/park.ts"
+      ],
+      "tests": [
+        "test/background-stop.test.ts", "test/cli-ack-close-all.test.ts", "test/cli-close-answers.test.ts", "test/cli-close-merged.test.ts",
+        "test/cli-park-attention.test.ts", "test/close-left.test.ts", "test/close-status.test.ts", "test/e2e-ack-close-all.test.ts",
+        "test/e2e-close-race.test.ts", "test/e2e-close.test.ts", "test/e2e-park.test.ts", "test/home-cleanup.test.ts", "test/park-shutdown.test.ts",
+        "test/worktree-verdict.test.ts"
+      ]
+    },
+    {
+      "name": "usage",
+      "about": "what sessions use: transcripts, background work, prices, session logs",
+      "source": [
+        "src/agents.ts", "src/background.ts", "src/core/sessionlogs.ts", "src/core/usage.ts", "src/inharness.ts", "src/sessionlogs.ts",
+        "src/usage.ts", "test/fixtures/agents/**", "test/fixtures/inharness/**"
+      ],
+      "tests": [
+        "test/agents.test.ts", "test/cli-gc.test.ts", "test/cli-price.test.ts", "test/cli-usage.test.ts", "test/e2e-agents.test.ts",
+        "test/inharness.test.ts", "test/sessionlogs.test.ts", "test/usage.test.ts"
+      ]
+    },
+    {
+      "name": "reviews",
+      "about": "the review exchange: threads, whose turn it is, prompt texts, carried reviews, derived tasks",
+      "source": [
+        "src/carry.ts", "src/core/carry.ts", "src/core/merged.ts", "src/core/predict.ts", "src/core/prompts.ts", "src/core/thread.ts",
+        "src/derive.ts", "src/followup.ts", "bridge/**", "test/thread-reads.ts"
+      ],
+      "tests": [
+        "test/carry.test.ts", "test/cli-carry.test.ts", "test/cli-followup.test.ts", "test/cli-plan.test.ts", "test/cli-review-context.test.ts",
+        "test/cli-submit.test.ts", "test/derive.test.ts", "test/e2e-converged.test.ts", "test/e2e-derive.test.ts", "test/e2e-exchange.test.ts",
+        "test/e2e-followup.test.ts", "test/e2e-solo.test.ts", "test/e2e-submit.test.ts", "test/followup.test.ts", "test/journal-wording.test.ts",
+        "test/predict.test.ts", "test/review-stamp.test.ts", "test/solo.test.ts", "test/thread.test.ts"
+      ]
+    },
+    {
+      "name": "checks",
+      "about": "recorded checks, a change's scope, and what CI says",
+      "source": [
+        "src/check.ts", "src/cigate.ts", "src/core/check.ts", "src/core/ci.ts", "src/core/scope.ts", "src/scope.ts", ".github/**", "check-scope.json"
+      ],
+      "tests": [
+        "test/check-rules.test.ts", "test/check.test.ts", "test/ci.test.ts", "test/cli-check-ci.test.ts", "test/cli-check-scope.test.ts",
+        "test/cli-ci-gate.test.ts", "test/cli-ci.test.ts", "test/e2e-check.test.ts", "test/scope.test.ts", "test/setup-runner.test.ts"
+      ]
+    },
+    {
+      "name": "publishing",
+      "about": "branches, pull requests, and what goes on them",
+      "source": [
+        "src/briefingpost.ts", "src/codediff.ts", "src/core/codediff.ts", "src/core/document.ts", "src/core/ghwrites.ts", "src/core/privacy.ts",
+        "src/core/publish.ts", "src/documents.ts", "src/ghwrite.ts", "src/github.ts", "src/guardedwrite.ts", "src/privacy.ts", "src/prwatch.ts",
+        "src/publish.ts", "test/fake-gh.ts", "test/gh-here.ts"
+      ],
+      "tests": [
+        "test/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/cli-prwatch.test.ts", "test/cli-publish-briefing.test.ts",
+        "test/cli-publish.test.ts", "test/cli-slow-github.test.ts", "test/codediff.test.ts", "test/documents.test.ts", "test/e2e-prwatch.test.ts",
+        "test/e2e-publish.test.ts", "test/publish-decision.test.ts", "test/publish-pass.test.ts", "test/publish-sequences.test.ts"
+      ]
+    },
+    {
+      "name": "preferences",
+      "about": "preferences, policies, and which repository a folder is",
+      "source": [
+        "src/core/policy.ts", "src/core/prefs.ts", "src/core/repository.ts", "src/policy.ts", "src/prefs.ts", "src/repository.ts"
+      ],
+      "tests": [
+        "test/cli-pref.test.ts", "test/cli-workspace.test.ts", "test/e2e-prefs.test.ts", "test/prefs.test.ts", "test/repository.test.ts"
+      ]
+    },
+    {
+      "name": "tasks",
+      "about": "tasks before they start, ideas, delegation, the journal",
+      "source": [
+        "src/core/ideas.ts", "src/core/names.ts", "src/core/standing.ts", "src/delegate.ts", "src/ideas.ts", "src/journal.ts", "src/queue.ts",
+        "src/reposearch.ts", "src/standing.ts", "src/tasks.ts"
+      ],
+      "tests": [
+        "test/cli-delegated-tab.test.ts", "test/cli-delegation.test.ts", "test/cli-ideas.test.ts", "test/cli-queued.test.ts",
+        "test/cli-standing.test.ts", "test/cli-task-create.test.ts", "test/delegate.test.ts", "test/e2e-delegation.test.ts",
+        "test/e2e-task-create.test.ts", "test/ideas.test.ts", "test/journal.test.ts", "test/names.test.ts", "test/queue.test.ts",
+        "test/reposearch.test.ts", "test/standing.test.ts"
+      ]
+    },
+    {
+      "name": "advisor",
+      "about": "the advisor",
+      "source": [
+        "src/advisor.ts", "src/core/advisor.ts", "src/core/prose.ts", "test/briefing-fixtures.ts"
+      ],
+      "tests": [
+        "test/advisor-depth.test.ts", "test/advisor-hold.test.ts", "test/advisor-memory.test.ts", "test/advisor.test.ts",
+        "test/cli-briefing-submit.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts"
+      ]
+    },
+    {
+      "name": "writer",
+      "about": "the writer and docs tasks",
+      "source": [
+        "src/core/docs.ts", "src/core/textonly.ts", "src/core/writer.ts", "src/docs.ts", "src/transpile.ts", "src/writer.ts"
+      ],
+      "tests": [
+        "test/docs.test.ts", "test/e2e-docs.test.ts", "test/e2e-writer.test.ts", "test/writer.test.ts"
+      ]
+    },
+    {
+      "name": "digest",
+      "about": "the daily digest and schedules",
+      "source": [
+        "src/core/digest.ts", "src/core/schedule.ts", "src/digest.ts", "src/schedule.ts"
+      ],
+      "tests": [
+        "test/cli-digest.test.ts", "test/cli-schedule.test.ts", "test/digest.test.ts", "test/e2e-schedule.test.ts", "test/schedule.test.ts"
+      ]
+    },
+    {
+      "name": "console",
+      "about": "the web console",
+      "source": [
+        "src/colors.ts", "src/console.ts", "src/consolelog.ts", "src/consoleworker.ts", "src/core/boardage.ts", "src/core/colors.ts",
+        "src/core/layout.ts", "src/core/markdown.ts", "src/core/views.ts", "test/layout.chromium.ts"
+      ],
+      "tests": [
+        "test/board-speed.test.ts", "test/board.test.ts", "test/boardage.test.ts", "test/cli-console-health.test.ts", "test/cli-console.test.ts",
+        "test/cli-scoped-views.test.ts", "test/cli-workspace-color.test.ts", "test/console-page.test.ts", "test/consolelog.test.ts",
+        "test/consoleworker.test.ts", "test/e2e-console.test.ts", "test/layout.test.ts", "test/markdown.test.ts", "test/workspace-color.test.ts"
+      ]
+    },
+    {
+      "name": "machine",
+      "about": "memory, the test queue as Callboard reads it, clocks, paths",
+      "source": [
+        "src/clock.ts", "src/core/testqueue.ts", "src/gate.ts", "src/paths.ts", "src/resources.ts", "src/testqueue.ts", "src/testqueuefiles.ts"
+      ],
+      "tests": [
+        "test/cli-test-files.test.ts", "test/clock.test.ts", "test/e2e-resources.test.ts", "test/resources.test.ts", "test/testlanes.test.ts",
+        "test/testqueue.test.ts"
+      ]
+    },
+    {
+      "name": "store",
+      "about": "the database rows and migrations",
+      "source": [
+        "src/store.ts", "test/schemas.ts", "test/fixtures/schemas/**"
+      ],
+      "tests": [
+        "test/migration.test.ts", "test/schema-fixtures.test.ts"
+      ]
+    },
+    {
+      "name": "tools",
+      "about": "the test runner and what it is made of",
+      "source": [
+        "test/admission.ts", "test/blocks.ts", "test/blocks-preload.ts", "test/changed.ts", "test/areas.ts", "test/pick.ts", "test/coverage.ts",
+        "test/coverage-preload.ts", "test/cpu-limit.ts", "test/cpugate.ts", "test/cpugate-preload.ts", "test/file-budget.ts", "test/file-times.ts",
+        "test/inprocess.ts", "test/left-output.ts", "test/leftovers.check.ts", "test/leftovers.ts", "test/offline.ts", "test/ordered.ts",
+        "test/output-preload.ts", "test/parts.ts", "test/place.ts", "test/reads.ts", "test/reads-preload.ts", "test/run.ts", "test/runner-helpers.ts",
+        "test/sockets.ts", "test/tier-times.ts", "test/*.json", "package.json", "package-lock.json", "tsconfig.json", "test/fixtures/coverage/**",
+        "test/fixtures/guard/**", "test/fixtures/quick/**", "test/fixtures/runner/**", "test/fixtures/sockets/**", "test/fixtures/refuse-listen.cjs"
+      ],
+      "tests": [
+        "test/admission.test.ts", "test/areas.test.ts", "test/runner-changed.test.ts", "test/coverage.test.ts",
+        "test/cpu-limit.test.ts", "test/cpugate.test.ts", "test/e2e-cleanup.test.ts", "test/e2e-tier-guard.test.ts", "test/fake-agent.test.ts",
+        "test/file-budget.test.ts", "test/file-times.test.ts", "test/inprocess.test.ts", "test/leftovers.test.ts", "test/midnight.test.ts",
+        "test/offline.test.ts", "test/parts.test.ts", "test/pick.test.ts", "test/place.test.ts", "test/runner-admission.test.ts",
+        "test/runner-budget.test.ts", "test/runner-lanes.test.ts", "test/runner-left-output.test.ts", "test/runner-place.test.ts",
+        "test/runner-queue.test.ts", "test/runner-sandbox.test.ts", "test/runner.test.ts", "test/sockets.test.ts"
+      ]
+    },
+    {
+      "name": "simulator",
+      "about": "the simulator",
+      "source": [
+        "test/sim/**"
+      ],
+      "tests": [
+        "test/sim-close-seeds.test.ts", "test/sim-close.test.ts", "test/sim-draft-seeds.test.ts", "test/sim-driver.test.ts",
+        "test/sim-engine.test.ts", "test/sim-layout.test.ts", "test/sim-merged.test.ts", "test/sim-predict.test.ts", "test/sim-prefs.test.ts",
+        "test/sim-publish.test.ts", "test/sim-scenarios.test.ts", "test/sim-seeds-1.test.ts", "test/sim-seeds-2.test.ts", "test/sim-seeds-3.test.ts"
+      ]
+    }
+  ]
+}

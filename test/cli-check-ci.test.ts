@@ -40,7 +40,7 @@ function engineBranch(t: Parameters<typeof tempDir>[0], decl: object = NARROW) {
   commit(e.repo, {
     'package.json': JSON.stringify({ name: 'demo', private: true, scripts: { check: 'node check.js' } }),
     'check.js': "process.exit(process.env.FAIL ? 1 : 0);\n",
-    'quick.js': "const fs = require('node:fs'); if (process.env.LEAVES) fs.writeFileSync(process.env.CALLBOARD_CHECK_LEFT, process.env.LEAVES);\n",
+    'quick.js': "const fs = require('node:fs'); if (process.env.LEAVES) fs.writeFileSync(process.env.CALLBOARD_CHECK_LEFT, process.env.LEAVES); if (process.env.PICKS) fs.writeFileSync(process.env.CALLBOARD_CHECK_PICK, process.env.PICKS);\n",
     'check-scope.json': JSON.stringify(decl), 'src/engine.ts': '', 'test/unit.test.ts': '', 'test/other.test.ts': '',
   }, 'scope');
   git(e.repo, 'checkout', '-qb', 'feat/engine');
@@ -73,6 +73,41 @@ test('where CI runs the full check, --quick runs for a change that needs it, wit
   assert.ok(onDisk.result !== 'pass' && onDisk.result !== 'fail', `an older reader takes result ${onDisk.result}`);
   const said = e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
   assert.match(said, /The recorded check leaves the rest to CI: `node quick\.js test\/e2e-one\.test\.ts` passed .* CI runs the full check once the review converges\./);
+});
+
+test('where the quick command picks its own files, the record names the commit the pick started from and what it ran, and covers only a change it ran everything for', (t) => {
+  const { e, task, head } = engineBranch(t, { ...NARROW, picks: true });
+  const common = commonGitDir(e.repo)!;
+  commit(e.repo, { 'test/e2e-one.test.ts': '' }, 'an end-to-end file');
+  const from = git(e.repo, 'rev-parse', 'HEAD~1');
+  const quickRun = (pick: unknown, left: string[], ...files: string[]) => {
+    const r = e.cbRaw({ PICKS: JSON.stringify(pick), LEAVES: JSON.stringify(left) }, 'check', '--task', task, '--quick', ...files, '--as', 'claude-author');
+    return { ...r, rec: readChecks(common, head()).sort((a, b) => (a.started_at < b.started_at ? 1 : -1))[0]! };
+  };
+  assert.match(quickRun({}, []).out, /needs the full check, which --quick does not cover/, 'where this machine runs the full check, a pick is no check');
+
+  writeCiTasks(common, { [task]: { passed: null } });
+  const r = quickRun({ from, e2e: ['test/e2e-one.test.ts'] }, ['test/other.test.ts'], 'test/unit.test.ts');
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /running `node quick\.js test\/unit\.test\.ts` on /, 'a unit file may be named too');
+  assert.equal(r.rec.from, from);
+  assert.deepEqual(r.rec.scope, { kind: 'quick', e2e: ['test/e2e-one.test.ts'], left: ['test/other.test.ts'], ci: true });
+  assert.equal(standingWith(e.repo, head(), needView(e.repo, head(), 'main')).kind, 'rest-to-ci');
+  assert.match(e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author'), new RegExp(`The recorded check leaves the rest to CI: .*, picked for what changed since ${from.slice(0, 12)}`));
+
+  // A change that needs only a quick check: the pick covers it when it ran all of that, and otherwise leaves the rest to CI.
+  git(e.repo, 'checkout', '-q', '-b', 'feat/docs', 'main');
+  commit(e.repo, { 'docs/a.md': 'a\n' }, 'docs');
+  const need = needView(e.repo, head(), 'main')!;
+  assert.deepEqual(need.need, DOCS_ONLY);
+  const base = git(e.repo, 'rev-parse', 'main');
+  assert.equal(quickRun({ from: base, e2e: [] }, ['test/other.test.ts', 'test/unit.test.ts']).status, 0);
+  assert.equal(standingWith(e.repo, head(), need).kind, 'rest-to-ci');
+  const whole = quickRun({ from: base, e2e: [] }, ['test/other.test.ts']);
+  assert.deepEqual(whole.rec.scope, DOCS_ONLY);
+  assert.equal(standingWith(e.repo, head(), need).kind, 'passed');
+  // What a session wrote there that is no pick names no commit.
+  assert.equal(quickRun({ from: 'main; rm', e2e: [] }, ['test/other.test.ts']).rec.from, undefined);
 });
 
 test('a run that was stopped is neither a pass nor a failure: an earlier result of the commit stands', (t) => {

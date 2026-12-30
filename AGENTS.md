@@ -197,6 +197,23 @@ text. Change it here, not in a harness-specific copy.
   runs at once), and the leftovers check. It ends with a summary of what it ran, and how each
   part ended and how long it took, and the change's scope and why; quote it
   in your round.
+- `npm run test:changed -- [test/<name>.test.ts ...]`: the type check and the
+  tests that bear on what changed since the last pass, uncommitted and
+  untracked files included, with any named besides. It starts from the
+  nearest commit of the branch with a passing recorded check (clean, whole,
+  and containing the merge base), or else from the merge base. It picks the
+  test files that changed, those that failed since, a small core, the light
+  tests of each area the change touches, and for each changed block the
+  cheapest test known to run it (`test/pick.ts`). Its summary names each file
+  and why, the areas that ran and those that did not, and the changed blocks
+  no test is known to run. `--list` prints that and runs nothing. A pick is a
+  guess: it never counts as a full check.
+- `npm run test:area -- <name> ...`: every test of those areas; with no name,
+  lists the areas.
+- `test/areas.json` declares the areas of the code: each one's source and
+  tests, the files most areas change (`shared`), and the core. A file is in
+  one place. `test/areas.test.ts` fails for a new source or test file no area
+  claims, and says what to add.
 - `check-scope.json` declares the scope rule's path classes and the quick
   command (`src/core/scope.ts` reads it), and which unit and CLI files a
   quick check may leave out: a class's `tests` are the only ones that read
@@ -262,6 +279,12 @@ text. Change it here, not in a harness-specific copy.
   longer; `test/left-output.ts` what a file that has ended left holding its
   output, which `test/output-preload.ts` records in each file's process;
   `test/cpu-limit.ts` the limit on a file's CPU time;
+  `test/pick.ts` which tests a change picks, from the areas
+  (`test/areas.ts` reads `test/areas.json`), and `test/changed.ts` what
+  changed and since which commit; `test/blocks.ts` the record of which lines
+  each test file ran, by blob, which `test/blocks-preload.ts` takes in each
+  process of a run and a file replaces when it passes whole, and which files
+  failed since (`callboard-checks/blocks` under the common git directory);
   `test/reads.ts` what each test read of the repository, against what
   `check-scope.json` says, which `test/reads-preload.ts` records;
   `test/base.ts` the helpers that need nothing of Callboard's own;
@@ -599,11 +622,13 @@ stands. CI runs everything either way.
   the repository, so your briefing says which holds.
   - Where `check.full` is `ci`, CI runs it on the draft PR Callboard opens
     once the review converges, and nobody runs it here. Between commits, the
-    author runs the type check and the tests of what changed since the last
-    commit whose tests passed. For each submission or round they make one
-    recorded run, `callboard check --task <task> --quick
-    [test/e2e-<name>.test.ts ...]`, naming the end-to-end files the change
-    affects and saying why those. The briefing, the PR body, and the
+    author runs `npm run test:changed`. For each submission or round they make
+    one recorded run, `callboard check --task <task> --quick`. It picks its
+    files as `test:changed` does (`picks` in `check-scope.json`), and its
+    record names the commit it picked from, so the reviewer can follow the
+    runs back to the merge base. Name a test file after it only when the pick
+    misses one the change affects, and say why.
+    `npm run check:quick` picks the same way there. The briefing, the PR body, and the
     question to the developer wait until CI passes on the converged commit,
     or a full check of it is recorded; CI's failure goes to the author.
   - Where it is `local`, the default, and the scope needs the full check,

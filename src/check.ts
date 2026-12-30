@@ -25,7 +25,7 @@ import { join, resolve } from 'node:path';
 import { nowIso, nowMs } from './clock.ts';
 import { asPartial, NO_CHECK_COMMAND, checkEntryOf, standingFor, type CheckEntry, type CheckRecord, type CheckStanding, type PartialRun, wasStopped } from './core/check.ts';
 import type { CiPass } from './core/ci.ts';
-import { asCoverageMap, type CoverageMap, type Need } from './core/scope.ts';
+import { asCoverageMap, type CoverageMap, covers, type Need } from './core/scope.ts';
 
 export const CHECKS_DIR = 'callboard-checks';
 
@@ -64,7 +64,7 @@ function realDir(p: string): boolean {
  * following a link and without blocking, so a FIFO or a device returns null
  * at once instead of stalling the reader.
  */
-function readRegular(p: string, max: number): string | null {
+export function readRegular(p: string, max: number): string | null {
   let fd: number;
   try {
     fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -107,7 +107,7 @@ export function commonGitDir(cwd: string): string | null {
  * resolving p again. Null when p is not a real directory (a link, a file, or
  * absent).
  */
-function inDir<T>(p: string, fn: (at: string) => T): T | null {
+export function inDir<T>(p: string, fn: (at: string) => T): T | null {
   let fd: number;
   try {
     fd = openSync(p, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -407,8 +407,14 @@ export interface CheckRun {
    * those the runner says it left out (CALLBOARD_CHECK_LEFT), as one that
    * says nothing ran them all. ci: the change needs the full check, which
    * CI runs, and e2e is what the author named.
+   *
+   * picks, where the command picks its own files (ScopeDecl's picks): what
+   * the change needs, which leaves nothing to CI when the pick covers it.
+   * The record then holds the end-to-end files the runner says it ran and
+   * the commit it picked from (CALLBOARD_CHECK_PICK). named is every file
+   * the author named, unit and CLI files too.
    */
-  quick?: { command: string; e2e: string[]; left?: string[]; ci?: true; base: string; baseRef: string };
+  quick?: { command: string; e2e: string[]; left?: string[]; ci?: true; picks?: Need; named?: string[]; base: string; baseRef: string };
   /** For a full run: the fingerprint of the commit's code, under which a coverage map the run writes is kept. */
   map?: { fingerprint: string };
 }
@@ -437,7 +443,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
   const top = toplevel(cwd);
   // What runs is what the checkout declares; it counts for the commit only if the commit declares the same, in the same file.
   // A quick run's command is the one check-scope.json declares at the merge base, as git has it, so no checkout file decides it.
-  const entry = o.quick ? { command: [o.quick.command, ...o.quick.e2e.map(shellWord)].join(' '), file: 'check-scope.json' } : checkEntryIn(top);
+  const entry = o.quick ? { command: [o.quick.command, ...(o.quick.named ?? o.quick.e2e).map(shellWord)].join(' '), file: 'check-scope.json' } : checkEntryIn(top);
   if (!entry) throw new Error(`the repository at ${top} ${NO_CHECK_COMMAND}`);
   const declared = o.quick ? entry : checkEntryAt(top, commit);
   const differs = declared?.file === entry.file && declared.command === entry.command ? null
@@ -504,6 +510,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
   }
   const partialOut = join(reports, 'partial.json');
   const leftOut = join(reports, 'left.json');
+  const pickOut = o.quick?.picks ? join(reports, 'pick.json') : null;
   const mapOut = o.map ? join(reports, 'map.json') : null;
   started({ commit, command: entry.command, log, scope });
   return new Promise((done, fail) => {
@@ -518,7 +525,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
     };
     // A quick run's runner measures the scope again, for its summary and its files: against the base this run was planned from.
     // Its Node processes load src/stdio.ts first, so what they print reaches this pipe inside an agent's sandbox too.
-    const env = withStdio({ ...process.env, CALLBOARD_CHECK_PARTIAL: partialOut, CALLBOARD_CHECK_LEFT: leftOut, ...(mapOut ? { CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { CALLBOARD_CHECK_BASE: o.quick.baseRef, ...(o.task ? { CALLBOARD_TASK: o.task } : {}) } : {}) });
+    const env = withStdio({ ...process.env, CALLBOARD_CHECK_PARTIAL: partialOut, CALLBOARD_CHECK_LEFT: leftOut, ...(pickOut ? { CALLBOARD_CHECK_PICK: pickOut } : {}), ...(mapOut ? { CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { CALLBOARD_CHECK_BASE: o.quick.baseRef, ...(o.task ? { CALLBOARD_TASK: o.task } : {}) } : {}) });
     const child = spawn('sh', ['-c', entry.command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'], env });
     const take = (chunk: Buffer) => {
       out.write(chunk);
@@ -539,7 +546,9 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
         const left = leftAt(leftOut);
         // A report of what it left out that cannot be read: something was, so the run is partial.
         const partial = partialAt(partialOut) ?? (left === 'unreadable' ? asPartial(null) : null);
-        const ran: Need = o.quick ? { kind: 'quick', e2e: [...o.quick.e2e], ...(Array.isArray(left) && left.length ? { left } : {}), ...(o.quick.ci ? { ci: true } : {}) } : scope;
+        const pick = pickOut ? pickAt(pickOut) : null;
+        const quick: Need = { kind: 'quick', e2e: pick?.e2e ?? [...(o.quick?.e2e ?? [])], ...(Array.isArray(left) && left.length ? { left } : {}) };
+        const ran: Need = !o.quick ? scope : o.quick.ci && !(o.quick.picks && covers(quick, o.quick.picks)) ? { ...quick, ci: true } : quick;
         if (mapOut) {
           const text = readRegular(mapOut, MAP_MAX);
           if (text !== null && code === 0 && unclean === null && !partial && o.map) {
@@ -559,7 +568,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
         const record: CheckRecord = {
           commit, clean: unclean === null, unclean, result: code === 0 ? 'pass' : wasStopped({ exit: code, signal }) ? 'stopped' : 'fail', exit: code, signal: signal ?? null, command: entry.command,
           started_at: startedAt, finished_at: nowIso(), duration_ms: nowMs() - startMs, log, task: o.task, by: o.by, scope: ran, ...(partial ? { partial } : {}),
-          ...(o.quick ? { base: o.quick.base } : {}), ...(o.map ? { map } : {}),
+          ...(o.quick ? { base: o.quick.base } : {}), ...(pick ? { from: pick.from } : {}), ...(o.map ? { map } : {}),
         };
         try {
           const tmp = join(at, `.${stem}.json.tmp`);
@@ -593,6 +602,16 @@ function leftAt(p: string): string[] | 'unreadable' {
     return isPaths(j) ? j : 'unreadable';
   } catch {
     return 'unreadable';
+  }
+}
+
+/** The commit a run says it picked its files from, and the end-to-end files it ran; null when it says no such thing. */
+function pickAt(p: string): { from: string; e2e: string[] } | null {
+  try {
+    const j = JSON.parse(readRegular(p, RECORD_MAX / 2) ?? 'null') as { from?: unknown; e2e?: unknown } | null;
+    return typeof j?.from === 'string' && COMMIT_NAME.test(j.from) && isPaths(j.e2e) ? { from: j.from, e2e: j.e2e } : null;
+  } catch {
+    return null;
   }
 }
 

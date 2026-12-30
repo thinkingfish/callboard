@@ -73,6 +73,8 @@ export interface CheckRecord {
   scope?: Need;
   /** For a quick run, the merge base its scope was measured from. */
   base?: string;
+  /** For a run that picked its files by what changed since an earlier pass, the commit of that pass, or the merge base. */
+  from?: string;
   /** What a partial run left out, as its command reported it (CALLBOARD_CHECK_PARTIAL); absent for a run that left nothing out. */
   partial?: PartialRun;
   /** For a full run that maps coverage, the fingerprint of the map it kept, or null when it kept none. */
@@ -265,7 +267,7 @@ export function ending(r: CheckRecord): string {
 /** One line for a run: "`npm run check` passed on a clean tree (exit 0, 9m 12s, finished 2026-12-03T10:14:00Z, run by demo.1.reviewer); log: <path>". */
 export function describeRun(r: CheckRecord): string {
   const tree = r.clean ? 'on a clean tree' : `on a tree that was not clean (${r.unclean ?? 'uncommitted changes'})`;
-  const ran = r.scope?.kind === 'quick' ? `, ${needWords(r.scope).replace(/^the /, '')}` : '';
+  const ran = r.scope?.kind === 'quick' ? `, ${needWords(r.scope).replace(/^the /, '')}${r.from ? `, picked for what changed since ${r.from.slice(0, 12)}` : ''}` : '';
   const left = r.partial ? `, ${leavingOut(r.partial)} (${r.partial.why})` : '';
   return `\`${r.command}\` ${r.result === 'pass' ? (r.partial ? 'passed in part' : 'passed') : r.result === 'stopped' ? 'was stopped' : 'failed'} ${tree}${left} (${ending(r)}, ${duration(r.duration_ms)}, finished ${r.finished_at}${ran}${r.by ? `, run by ${r.by}` : ''}); log: ${r.log}`;
 }
