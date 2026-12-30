@@ -923,36 +923,58 @@ function hookEvidence(db: DB, launchId: number): HookEvidence[] {
   });
 }
 
+/**
+ * The rollout in a launch's Codex profile, started since the launch, that
+ * carries its nonce: Codex writes the first prompt there as it takes it. A
+ * subagent the session spawned may carry the nonce too, and is left out; one
+ * that cannot yet say whose it is comes back as unknown.
+ */
+function codexRolloutOf(p: ParticipantRow, launch: LaunchRow): { file: string; sessionId: string; source: RolloutSource; nonce: string } | null {
+  const profile = resolve(p.profile);
+  const nonce = `[callboard launch L${launch.id}]`;
+  const root = join(profile, 'sessions');
+  const t0 = Date.parse(launch.requested_at) - 60_000;
+  const days = new Set<string>();
+  for (const t of [t0, nowMs()]) {
+    const d = new Date(t);
+    days.add(join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')));
+  }
+  for (const day of days) {
+    if (!existsSync(day)) continue;
+    for (const f of readdirSync(day)) {
+      const m = /-([0-9a-f-]{36})\.jsonl$/.exec(f);
+      if (!m) continue;
+      const file = join(day, f);
+      // Only inside the profile, as the filesystem resolves it.
+      if (!inside(file, profile)) continue;
+      const source = rolloutSource(file);
+      if (source === 'subagent') continue;
+      if (readFileSync(file, 'utf8').includes(nonce)) return { file, sessionId: m[1]!, source, nonce };
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether a launch's session took its first prompt, so that it may have acted
+ * on it: a hook event besides its session's start and end, or, for Codex,
+ * which reports nothing before its first turn ends or asks for approval, a
+ * rollout with the prompt in it. One that cannot yet say whose it is counts:
+ * a caller that starts the work again must not do so on a doubt.
+ */
+export function tookPrompt(db: DB, launch: LaunchRow): boolean {
+  if (one(db, "SELECT 1 FROM hook_events WHERE launch_id = ? AND event NOT IN ('SessionStart', 'SessionEnd')", launch.id)) return true;
+  const p = q.participant(db, launch.participant_id);
+  return p?.harness === 'codex' && !!codexRolloutOf(p, launch);
+}
+
 /** Look for the session's own record under the profile when hooks are missing. */
 function scanForSession(p: ParticipantRow, launch: LaunchRow): { sessionId: string; how: string } | null {
   const profile = resolve(p.profile);
   if (p.harness === 'codex') {
-    // Find a rollout started after the launch whose briefing carries the nonce.
-    const nonce = `[callboard launch L${launch.id}]`;
-    const root = join(profile, 'sessions');
-    const t0 = Date.parse(launch.requested_at) - 60_000;
-    const days = new Set<string>();
-    for (const t of [t0, nowMs()]) {
-      const d = new Date(t);
-      days.add(join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')));
-    }
-    for (const day of days) {
-      if (!existsSync(day)) continue;
-      for (const f of readdirSync(day)) {
-        const m = /-([0-9a-f-]{36})\.jsonl$/.exec(f);
-        if (!m) continue;
-        const file = join(day, f);
-        // Only inside the profile, as the filesystem resolves it; a subagent the session spawned may carry the nonce
-        // too, and is never the session; a rollout that cannot yet say which it is holds the scan until it can.
-        if (!inside(file, profile)) continue;
-        const source = rolloutSource(file);
-        if (source === 'subagent') continue;
-        if (!readFileSync(file, 'utf8').includes(nonce)) continue;
-        if (source === 'unknown') return null;
-        return { sessionId: m[1]!, how: `found rollout ${file} carrying ${nonce}` };
-      }
-    }
-    return null;
+    const r = codexRolloutOf(p, launch);
+    // A rollout that cannot yet say whose it is holds the scan until it can.
+    return r && r.source === 'session' ? { sessionId: r.sessionId, how: `found rollout ${r.file} carrying ${r.nonce}` } : null;
   }
   if (p.harness === 'agy') {
     // agy names its session itself, so only its first prompt says which launch a transcript is of.

@@ -165,6 +165,16 @@ test('a drift input reported as waiting is reported again with its grown range a
   assert.equal(digests(w.db).length, 2, 'unchanged since: nothing new');
 });
 
+test('a drift input the developer dismissed is not reported to them', (t) => {
+  const w = world(t);
+  w.to(0, '17:00');
+  const input = drift(w, 'bbb');
+  run(w.db, "UPDATE writer_inputs SET status = 'dismissed', reason = 'no session started', decided_at = ? WHERE id = ?", w.iso(), input);
+  w.to(1, '18:30');
+  settleDigests(w.c);
+  assert.deepEqual(digests(w.db), [], 'nothing else happened, so no digest is written for it');
+});
+
 test('drift from before the upgrade is never reported, and a quiet first day writes no digest', (t) => {
   const w = world(t, (db) => {
     const at = new Date(nowMs()).toISOString();
