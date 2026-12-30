@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
-updated: 2026-12-29
-prs: []
+updated: 2026-12-30
+prs: [208]
+beta_skills: [pr-guide]
 ---
 
 # A repository's policies follow it, with their reason and a date to revisit
@@ -253,4 +254,35 @@ answer is no longer kept apart from the folder's address.
 
 ## Outcome
 
-Open: implemented as cut, and awaiting review.
+Shipped in PR #208, which merges the branch `repo-policy`. A repository's
+preferences follow its origin address within one workspace. A folder whose
+origin changed publishes nothing early until the developer confirms it. A
+preference can hold a reason, and a key that needs one comes up again after
+three months or a clear change. `NEEDS_REASON` is still empty:
+callboard.233 adds the first key.
+
+The review converged on `c4aea1a` in round 12, and GitHub's CI passed the
+full check there. The preference tests, and two that a changed origin
+publishes nothing early, fail on the code before. Not tested: a real push
+to GitHub from a folder whose origin changed, since the tests use a local
+remote and a fake `gh`.
+
+After the merge, the watcher needs a restart (see Risks).
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation:** its rule to report validation at its actual strength led
+  to a look at CI's job list before the body claimed a pass. The list seemed
+  to lack parts, since one numbering runs over both kinds of test. It was
+  whole.
+
+## Appendix: Skills Invoked
+
+This list may be incomplete: the author's session was compacted before the
+implementation.
+
+- `review-exchange`: the answers to the review rounds.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: closing this entry.
