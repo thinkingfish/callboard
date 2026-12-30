@@ -2217,22 +2217,25 @@ export function unreadDisagreements(db: DB, taskId: string): BriefingRow[] {
     ORDER BY b.id`, taskId);
 }
 
+/** One disagreement or one look's findings the developer has not read: its ref (B<n>, K<n>), and whether a text was approved, and the task closed, before that. */
+export interface UnreadAdvice { ref: string; task: string; initiative: string; at: string | null; text: string; approved: boolean; closed: boolean }
+
 /** What the advisor said that the developer had not read when they approved the PR's text (or when the task closed): one entry per disagreement and per look with findings, each read by its own ref (briefing show <task> <ref>). */
-export function unreadAdvice(db: DB, client?: string): { ref: string; task: string; initiative: string; at: string | null; text: string }[] {
-  const out: { ref: string; task: string; initiative: string; at: string | null; text: string }[] = [];
+export function unreadAdvice(db: DB, client?: string): UnreadAdvice[] {
+  const out: UnreadAdvice[] = [];
   const approved = "EXISTS (SELECT 1 FROM questions x WHERE x.task_id = t.id AND x.kind = 'pr-body' AND x.approved_doc IS NOT NULL)";
-  for (const t of all<{ id: string; ini_name: string }>(db, `SELECT DISTINCT t.id, i.name AS ini_name FROM briefings b JOIN tasks t ON t.id = b.task_id JOIN initiatives i ON i.id = t.initiative_id
+  for (const t of all<{ id: string; ini_name: string; closed: number; approved: number }>(db, `SELECT DISTINCT t.id, i.name AS ini_name, t.closed_at IS NOT NULL AS closed, ${approved} AS approved FROM briefings b JOIN tasks t ON t.id = b.task_id JOIN initiatives i ON i.id = t.initiative_id
     WHERE b.disagrees = 1 AND b.read_at IS NULL AND b.text IS NOT NULL AND (t.closed_at IS NOT NULL OR ${approved}) ORDER BY t.id`)) {
     for (const b of unreadDisagreements(db, t.id)) {
       if (client && b.client !== client) continue;
-      out.push({ ref: `B${b.id}`, task: b.task_id, initiative: t.ini_name, at: b.written_at, text: ended(`${capital(saysText(b))}, on ${b.task_id} at round ${b.round}`) });
+      out.push({ ref: `B${b.id}`, task: b.task_id, initiative: t.ini_name, at: b.written_at, text: ended(`${capital(saysText(b))}, on ${b.task_id} at round ${b.round}`), approved: !!t.approved, closed: !!t.closed });
     }
   }
-  for (const k of all<CheckRow & { ini_name: string }>(db, `SELECT k.*, i.name AS ini_name FROM advisor_checks k JOIN questions x ON x.id = k.question_id JOIN tasks t ON t.id = k.task_id JOIN initiatives i ON i.id = t.initiative_id
+  for (const k of all<CheckRow & { ini_name: string; closed: number }>(db, `SELECT k.*, i.name AS ini_name, t.closed_at IS NOT NULL AS closed FROM advisor_checks k JOIN questions x ON x.id = k.question_id JOIN tasks t ON t.id = k.task_id JOIN initiatives i ON i.id = t.initiative_id
     WHERE k.purpose = 'look' AND k.status = 'findings' AND k.read_at IS NULL AND k.findings IS NOT NULL AND x.approved_doc IS NOT NULL ORDER BY k.id`)) {
     if (client && k.client !== client) continue;
     const more = (k.count ?? 1) - 1;
-    out.push({ ref: `K${k.id}`, task: k.task_id, initiative: k.ini_name, at: k.done_at, text: `The advisor found ${plural(k.count ?? 1, 'thing')} in the text of ${k.task_id}'s PR: "${firstClaim(k.findings!)}"${more ? `, and ${more} more` : ''}.` });
+    out.push({ ref: `K${k.id}`, task: k.task_id, initiative: k.ini_name, at: k.done_at, text: `The advisor found ${plural(k.count ?? 1, 'thing')} in the text of ${k.task_id}'s PR: "${firstClaim(k.findings!)}"${more ? `, and ${more} more` : ''}.`, approved: true, closed: !!k.closed });
   }
   return out;
 }
@@ -2338,6 +2341,22 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
     opts.full ? b.text : shownText(b.text, b.depth, taskId),
     ...look,
   ].join('\n');
+}
+
+/**
+ * What else the advisor said on a task, beside the briefing given, for the
+ * advisor asked about it: the earlier briefings that say something, and the
+ * findings of each look at the PR's text (of one question's, when given).
+ * Read or not: the developer reads the advice, then asks about it.
+ */
+function saidBeside(db: DB, taskId: string, briefing: number | undefined, question?: number): string[] {
+  const bs = question === undefined
+    ? all<BriefingRow>(db, "SELECT * FROM briefings WHERE task_id = ? AND status = 'written' AND text IS NOT NULL AND (disagrees = 1 OR bigger = 1) AND id != ? ORDER BY id DESC", taskId, briefing ?? 0) : [];
+  const ks = all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE task_id = ? AND purpose = 'look' AND status = 'findings' AND findings IS NOT NULL AND question_id = COALESCE(?, question_id) ORDER BY id DESC", taskId, question ?? null);
+  return [
+    ...bs.flatMap((b) => ['', `The advisor's earlier briefing B${b.id}, on round ${b.round} (commit ${b.commit_sha.slice(0, 10)}):`, '', b.text!]),
+    ...ks.flatMap((k) => ['', `The findings of the advisor's look K${k.id}, on the text of Q${k.question_id}:`, '', k.findings!]),
+  ];
 }
 
 /** What becomes of the briefing's "for the docs" note when the task closes, in one line. */
@@ -2848,8 +2867,8 @@ export function itemOf(db: DB, ref: string): { item: Item; client: string; task:
     case 'briefing': {
       const t = taskItem(item.id);
       const b = latestBriefing(db, t.id);
-      // What else the advisor said and the developer has not read: their question may be about that.
-      const others = unreadBeside(db, t.id, [b ? `B${b.id}` : '']).flatMap((u) => ['', `${capital(u.title.replace('you have', 'the developer has'))}:`, '', u.text]);
+      // What else the advisor said on the task: their question may be about that.
+      const others = saidBeside(db, t.id, b?.id);
       // The task can be asked about from the start: the advisor answers from the change itself.
       if (!b || b.status !== 'written' || !b.text) {
         return {
@@ -2857,7 +2876,7 @@ export function itemOf(db: DB, ref: string): { item: Item; client: string; task:
           text: `${b ? ended(capital(briefingLine(db, b))) : 'None is due yet.'} A question about it is about the change itself: read the case, or, before there is one, the task's brief and its branch.${others.length ? `\n${others.join('\n')}` : ''}`,
         };
       }
-      return { item, client: b.client, task: t, title: `Briefing on ${t.id}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)})`, text: [b.text, ...others].join('\n'), extra: [] };
+      return { item, client: b.client, task: t, title: `Briefing B${b.id} on ${t.id}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)})`, text: [b.text, ...others].join('\n'), extra: [] };
     }
     case 'brief': {
       const t = taskItem(item.id);
@@ -2876,7 +2895,7 @@ export function itemOf(db: DB, ref: string): { item: Item; client: string; task:
       const versions = q.documents(db, qn.id);
       const latest = versions.at(-1);
       if (!latest) throw new Error(`${item.id} carries no body`);
-      const extra = [...(versions.length > 1 ? ['', `The author's draft it started from (v1, ${versions[0]!.path}):`, '', versions[0]!.text] : []), ...shownCalls(db, qn.id, t.id)];
+      const extra = [...(versions.length > 1 ? ['', `The author's draft it started from (v1, ${versions[0]!.path}):`, '', versions[0]!.text] : []), ...shownCalls(db, qn.id, t.id), ...saidBeside(db, t.id, undefined, qn.id)];
       return {
         item, client: workspaceOfTask(db, t.id)!, task: t,
         title: `The PR body of ${t.id} for ${item.id}: ${latest.by === 'developer' ? "the developer's" : "the author's"} version v${latest.version} (${latest.path})`,

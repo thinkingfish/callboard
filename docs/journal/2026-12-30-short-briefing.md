@@ -318,6 +318,8 @@ The code follows the plan. What it adds or settles:
   disagreement: its item names it (`briefing show T B1`), the console's pane
   shows it beside the latest, and a close keeps it. The review of the
   implementation found that the first version lost one there (round 4).
+  Asked beside it, the advisor gets all it said on the task, read or not
+  (round 6), as the developer reads the advice first and then asks.
 - **New files:** `src/core/sections.ts` (a text's `##` sections) and
   `src/core/prtext.ts` (the rule on how a PR text opens).
 

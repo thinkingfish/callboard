@@ -215,8 +215,45 @@ from('approved', 'an unread disagreement stays readable by its item when a later
   assert.match(e.cb('briefing', 'show', task), new RegExp(`callboard briefing show demo\\.1 B${b}`), 'the latest one points at it');
   assert.ok(advisorItem(e), 'and leaves it unread');
   assert.match(e.cb('close', task, '--force'), new RegExp(`B${b}: kept until you read it[^\\n]*callboard briefing show demo\\.1 B${b}`));
+  const line = /\[advisor\][\s\S]*?briefing show demo\.1 B\d+[^\n]*/.exec(e.cb('attention'))![0];
+  assert.match(line, /You approved the PR's text before you read this\./);
+  assert.doesNotMatch(line, /consult/, 'a closed task takes no question');
   assert.match(readIt(e, `B${b}`), /`draft\.md:1` waits longer/);
   assert.equal(advisorItem(e), null, 'read');
+});
+
+from('asked', 'a disagreement kept by a close with no approval says that the task closed, not that you approved a text', ({ e, task }) => {
+  brief(e, task, DISAGREE);
+  e.cb('close', task, '--force');
+  const item = /\[advisor\][\s\S]*?briefing show demo\.1 B\d+[^\n]*/.exec(e.cb('attention'))![0];
+  assert.match(item, /The task closed before you read this\./);
+  assert.doesNotMatch(item, /approved|consult/);
+});
+
+from('asked', 'the advisor asked beside its advice gets all of it, read or not: the briefings and the findings on each text', ({ e, s, task, qn }) => {
+  const b1 = brief(e, task, DISAGREE);
+  const k1 = look(e, qn, '- [left out] A failed cold start now reports success.');
+  e.cb('answer', `Q${qn}`, '--approve');
+  again(s);
+  e.cb('tick');
+  e.cb('briefing', 'ask', task);
+  brief(e, task, shortBriefing({ bigger: 'Two open tasks need the same budget.' }));
+  e.cb('briefing', 'show', task, `B${b1}`);
+  e.cb('briefing', 'show', task, `K${k1}`);
+  assert.equal(advisorItem(e), null, 'all read');
+  e.cb('advisor', 'consult', `briefing:${task}`, 'Why does B1 say three tries is too few?');
+  e.cb('tick');
+  const item = e.cbRaw({ CALLBOARD_PARTICIPANT: SEAT }, 'advisor', 'item', `briefing:${task}`).out;
+  assert.match(item, /Two open tasks need the same budget\./);
+  assert.match(item, new RegExp(`B${b1}, on round 1[\\s\\S]*Three tries is too few`));
+  assert.match(item, new RegExp(`K${k1}, on the text of Q${qn}[\\s\\S]*A failed cold start now reports success`));
+});
+
+from('asked', "the advisor asked beside the approval gets what its look found in that text, read or not", ({ e, task, qn }) => {
+  brief(e, task, null);
+  const k = look(e, qn, '- [overstated] "fully tested": one test covers it.');
+  e.cb('briefing', 'read', task, `K${k}`);
+  assert.match(e.cb('advisor', 'item', `pr-body:Q${qn}`), new RegExp(`K${k}[\\s\\S]*\\[overstated\\] "fully tested"`));
 });
 
 from('approved', 'an unread disagreement outlives a later briefing that has nothing to add, and each of two is kept until its own read', ({ e, s, task }) => {
