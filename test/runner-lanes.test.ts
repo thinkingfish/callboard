@@ -34,9 +34,9 @@ function world(t: TestContext) {
   const m = machine(t, dir);
   const env = { ...m.env, ...HOLD };
   /** Starts a run, the costs recorded anew: a run that passed before it recorded what the fixture's files really cost. */
-  const start = (files: string[] = [], mode: '--quick' | 'full' = '--quick', o: { queueDir?: string; wrap?: string[] } = {}) => {
+  const start = (files: string[] = [], mode: '--quick' | 'full' = '--quick', o: { queueDir?: string; wrap?: string[]; env?: NodeJS.ProcessEnv } = {}) => {
     recordCosts(o.queueDir ?? dir, QUICK_PROJECT, COSTS);
-    return startQuick(t, dir, files, env, mode, o);
+    return startQuick(t, dir, files, { ...env, ...o.env }, mode, o);
   };
   return { dir, m, start };
 }
@@ -77,6 +77,18 @@ test('a run of one short file starts beside a quick check', async (t) => {
   const b = start(['test/cli-pass.test.ts'], 'full');
   await until('the run of one file starts', b.ran);
   assert.match(logLines(dir).at(-1)!, / in-progress=1 .* lane=fast core-min=0\.10 /);
+});
+
+test('a run of one short file starts though an earlier quick check waits for the quick place', async (t) => {
+  const { start } = world(t);
+  const a = start();
+  await until('a quick check runs', a.ran);
+  const b = start();
+  await until('another waits', () => said(b));
+  const one = start(['test/cli-pass.test.ts'], 'full');
+  await until('the run of one file runs, or says why it waits', () => one.ran() || said(one));
+  assert.equal(one.ran(), true, one.out());
+  assert.equal(b.ran(), false);
 });
 
 test('a quick check goes before a full run that asked first, and once quick checks have passed it by twice the line, the full run goes first', async (t) => {
@@ -128,6 +140,33 @@ test('a quick check killed with kill -9 frees the quick place', async (t) => {
 const readOnly = spawnSync('bwrap', ['--dev-bind', '/', '/', '--ro-bind', '/tmp', '/tmp', 'true']).status === 0;
 const skip = { skip: !readOnly && 'bwrap cannot make a read-only view here' };
 
+test('what passed a slow run that left the line does not count for the next one', async (t) => {
+  if (noSockets(t)) return;
+  const { dir, start } = world(t);
+  const count = join(dir, 'callboard-test-lanes.json');
+  const a = start();
+  await until('a quick check runs', a.ran);
+  const gone = start(FULL, 'full');
+  await until('a full run waits', () => said(gone));
+  // As after two quick checks passed it.
+  writeFileSync(count, JSON.stringify({ passed: 50.7, charged: null }));
+  // Killed, it takes no last look, and with no other run waiting nobody looks at the empty lane.
+  gone.child.kill('SIGKILL');
+  await gone.exited;
+  assert.equal((JSON.parse(readFileSync(count, 'utf8')) as { passed: number }).passed, 50.7);
+  const slow = start(FULL, 'full');
+  await until('another full run waits', () => said(slow));
+  assert.equal((JSON.parse(readFileSync(count, 'utf8')) as { passed: number }).passed, 0, 'nothing has passed it');
+  const b = start();
+  await until('a second quick check waits', () => said(b));
+  assert.doesNotMatch(b.out(), /a run in the slow lane goes first/);
+  await ends(a);
+  await until('the second quick check goes before it', b.ran);
+  assert.equal(slow.ran(), false);
+  await ends(b);
+  await until('then the full run', slow.ran);
+});
+
 /** The world with the queue's directory apart, and what starts a run that sees it read-only. */
 function sandbox(t: TestContext) {
   const w = world(t);
@@ -136,8 +175,8 @@ function sandbox(t: TestContext) {
   const wrap = ['bwrap', '--dev-bind', '/', '/', '--ro-bind', queueDir, queueDir, '--die-with-parent'];
   return {
     ...w, queueDir,
-    inside: (files: string[] = [], mode: '--quick' | 'full' = '--quick') => w.start(files, mode, { queueDir, wrap }),
-    outside: (files: string[] = [], mode: '--quick' | 'full' = '--quick') => w.start(files, mode, { queueDir }),
+    inside: (files: string[] = [], mode: '--quick' | 'full' = '--quick', env = {}) => w.start(files, mode, { queueDir, wrap, env }),
+    outside: (files: string[] = [], mode: '--quick' | 'full' = '--quick', env = {}) => w.start(files, mode, { queueDir, env }),
     /** As any run outside a sandbox leaves the directory. */
     ready: () => ['callboard-test-admit.lock', 'callboard-test-quick-place.lock'].forEach((n) => writeFileSync(join(queueDir, n), '')),
   };
@@ -220,6 +259,31 @@ test('a slow quick check is passed by at most two sandboxed runs: each that hold
   assert.equal(three.ran(), false);
   await ends(slow);
   await until('then the third', three.ran);
+  await ends(three);
+});
+
+test("a request to move a task's next run first is for its next listed run: a sandboxed one, which could not spend it, waits its turn", skip, async (t) => {
+  const w = sandbox(t);
+  w.ready();
+  const env = { CALLBOARD_TASK: 'demo.1', CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_HOME_ID: 'home-1' };
+  const request = join(w.queueDir, 'callboard-test-first-task-home-1-demo.1.json');
+  const a = w.outside();
+  await until('a quick check runs', a.ran);
+  const b = w.outside();
+  await until('another waits', () => said(b));
+  writeFileSync(request, JSON.stringify({ at: Date.now(), by: 'developer', task: 'demo.1', home: 'home-1' }));
+  const inside = w.inside([], '--quick', env);
+  await until('the sandboxed one waits', () => said(inside));
+  assert.match(inside.out(), /1 earlier run waiting first/);
+  assert.doesNotMatch(inside.out(), /moved to the head/);
+  const listed = w.outside([], '--quick', env);
+  await until('the listed one waits', () => said(listed));
+  assert.match(listed.out(), /moved to the head of the queue by the developer/);
+  assert.doesNotMatch(listed.out(), /earlier run/);
+  await ends(a);
+  await until('the listed one goes first', listed.ran);
+  assert.equal(existsSync(request), false, 'and spends the request');
+  assert.equal(inside.ran() || b.ran(), false);
 });
 
 test("a part of CI's tests, alone on its machine, waits in no queue: it starts at its first check, with no file on record and the machine busy", async (t) => {

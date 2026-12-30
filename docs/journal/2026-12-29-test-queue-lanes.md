@@ -143,6 +143,8 @@ There is still one line, by arrival, with moves by `callboard tests first`
 
 1. A lane's first run is held while its lane's limit, or the quick place,
    holds it. It then does not hold the other lane.
+   Nor does a fast run that the quick place holds hold the cheap ones behind
+   it in its lane, which need only room.
 2. The first fast run goes next, unless rule 3 applies.
 3. **The bound: fast runs may pass a slow run that its lane would let go
    until they add up to twice the line, 60 core-minutes.** What counts is the
@@ -320,6 +322,11 @@ As designed. What the design left open:
   itself, and a run always starts when no other is in progress. A test holds
   that for a part with no records on a busy machine.
 
+- **Cheap runs go ahead of quick checks the quick place holds.** The first
+  build kept each lane strictly in order, so a quick check of docs waited
+  behind a quick check that could not start, though the plan says it needs
+  only room. The measurement below showed it: 4 seconds of work waited 46.
+
 ## Before and after
 
 One mix, on main and on the branch, in turn, three times each: two full runs,
@@ -351,6 +358,13 @@ read the queue. The quick place replaces both.
 
 Round 3 found that a slow quick check, which needs the place itself, never
 counted a sandboxed run that held it. It now does.
+
+Round 6, on the implementation, found two. A request to move a task's next
+run moved every sandboxed run of the task, as none could remove it: it now
+waits for the next listed run. And what had passed a slow run that was
+stopped counted against the next one, when nobody looked at the queue in
+between: a slow run that joins a line with no other now starts the count
+again. Each has a test in `test/runner-lanes.test.ts` that failed first.
 
 ## Appendix: Skills Invoked
 

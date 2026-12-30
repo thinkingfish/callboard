@@ -297,7 +297,8 @@ function lanes(me: Placed, all: readonly Placed[], requests: readonly FirstReque
 /**
  * Where `me` stands among the waiters. A lane goes in its order, and its
  * first run, held by its lane's limit or by the quick place, does not hold
- * the other lane. The fast lane's first run goes next, unless the slow
+ * the other lane. Nor does a fast run the quick place holds hold a cheap
+ * one behind it, which needs only room. The fast lane's first run goes next, unless the slow
  * lane's first run could go and fast runs have passed it by the bound: with
  * the next one, they would add up to more than BOUND_LINES times the line
  * on the slow run's ticket. While none has passed it, one may, so a run
@@ -311,13 +312,15 @@ function lanes(me: Placed, all: readonly Placed[], requests: readonly FirstReque
 export function turnOf(me: Placed, all: readonly Placed[], s: LaneState, requests: readonly FirstRequest[], now: number): Turn {
   if (laneless(me)) return { ...placeOf(me, all, s.inE2e, requests, now), held: heldBy(me, s), yields: false, afterFast: false };
   const { order, fast, slow } = lanes(me, all, requests, now);
-  const f = fast[0];
+  // Those the quick place does not hold go ahead of those it does, which could not start anyway.
+  const free = fast.filter((w) => !heldBy(w, s));
+  const f = free[0] ?? fast[0];
   const first = slow[0];
   const yields = !!f && !!first && !heldBy(first, s) && !(laneless(first) && order.indexOf(f) < order.indexOf(first))
     && s.passed > 0 && s.passed + (f.coreMin ?? 0) > BOUND_LINES * (first.line ?? f.line ?? 0);
   const turn = { held: heldBy(me, s), yields: false, afterFast: false, passing: 0 };
-  if (me.lane === 'fast') return { ...turn, ahead: fast.indexOf(me) + (yields ? 1 : 0), yields };
-  const afterFast = !!f && !heldBy(f, s) && !yields;
+  if (me.lane === 'fast') return { ...turn, ahead: (turn.held ? fast : free).indexOf(me) + (yields ? 1 : 0), yields };
+  const afterFast = !!free.length && !yields;
   return { ...turn, ahead: slow.indexOf(me) + (afterFast ? 1 : 0), afterFast };
 }
 

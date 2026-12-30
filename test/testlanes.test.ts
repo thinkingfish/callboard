@@ -106,6 +106,20 @@ test('one run that needs the quick place goes at a time: a fast run of more than
   assert.equal(held(slow(1, 37)), null, 'a full run');
 });
 
+test('a cheap fast run goes ahead of earlier ones the quick place holds, and of none once it is free', () => {
+  const [q1, q2, docs, one, full] = [fast(1), fast(2), fast(3, 0.4), fast(4, 0.2, { quick: false }), slow(0)];
+  const all = [q1, q2, docs, one, full];
+  const turn = (me: Placed, s: Partial<LaneState>) => { const t = turnOf(me, all, { slowE2e: 0, inE2e: 0, place: false, passed: 0, ...s }, [], T0); return [t.ahead, t.held]; };
+  const taken = { place: true };
+  assert.deepEqual([docs, one].map((w) => turn(w, taken)), [[0, null], [1, null]], 'the held ones could not go anyway');
+  assert.deepEqual([q1, q2].map((w) => turn(w, taken)), [[0, 'place'], [1, 'place']], 'they keep their order');
+  assert.deepEqual(turn(full, taken), [1, null], 'the cheap one goes before the slow lane too');
+  assert.deepEqual([q1, q2, docs, one].map((w) => turn(w, {})), [[0, null], [1, null], [2, null], [3, null]]);
+  // The bound holds for it as for any fast run.
+  const spent = turnOf(docs, all, { slowE2e: 0, inE2e: 0, place: true, passed: 59.9 }, [], T0);
+  assert.deepEqual([spent.yields, spent.ahead], [true, 1]);
+});
+
 test('two quick checks of the whole tier never go together, though missing records put the line above both, or one is in the slow lane', () => {
   // No end-to-end file on record: 42 of them at the default make the line 54.6, and 26.5 twice is 53.
   const unit = names('u', 148);

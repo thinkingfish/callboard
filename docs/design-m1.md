@@ -4741,10 +4741,12 @@ day). `test/admission.ts` decides:
   over the time the tier should take.
   - Each lane is the one line of arrivals and moves, less the other lane's
     runs. A lane's first run that its lane's limit or the quick place holds
-    does not hold the other lane.
+    does not hold the other lane, and a fast one the quick place holds does
+    not hold the cheap ones behind it.
   - The first fast run goes next, unless fast runs of twice the line would
     then have passed a slow run that its limit lets go: that one goes, and
-    the count (`callboard-test-lanes.json`) starts again.
+    the count (`callboard-test-lanes.json`) starts again. It also does
+    when a slow run joins a line with no other slow one.
   - A run of more than 2 core-minutes that is fast, or a quick check in
     either lane, holds the *quick place* while it runs
     (`callboard-test-quick-place.lock`), so one goes at a time. A cheaper
@@ -4892,7 +4894,9 @@ by hand in its worktree, nor a run of a task that took the worktree over
 since, which a request bound to the directory would have moved. A
 request moves one run: a task's request moves the earliest of the task's
 waiting runs, so of an author's and a reviewer's run waiting together,
-the reviewer's keeps its place. Every waiter reads every request at each check, under the
+the reviewer's keeps its place. A run that cannot write the queue's
+directory could not remove the request, so the request waits for the
+task's next run that is listed. Every waiter reads every request at each check, under the
 admission lock, and orders the waiters by one rule
 (`src/core/testqueue.ts`, `inOrder`): a run moved first goes before
 every run that was not, of two the one moved later goes first, and

@@ -12,7 +12,8 @@ import { join } from 'node:path';
  * (running-<name>) and waits that long for another file of the run to say
  * so, recording overlap-<name> when one does: whether files ran at once.
  * With RUNNER_HOLD=1, it then keeps running until the test writes a "release"
- * file into the probe directory, for a minute at most.
+ * file into the probe directory, or ends and removes that, for a minute at
+ * most.
  */
 export async function ran(name: string): Promise<void> {
   const probe = process.env['RUNNER_PROBE'];
@@ -21,7 +22,7 @@ export async function ran(name: string): Promise<void> {
   appendFileSync(join(probe, 'order'), `${name}\n`);
   if (process.env['RUNNER_HOLD'] === '1') {
     const end = Date.now() + 60_000;
-    while (Date.now() < end && !existsSync(join(probe, 'release'))) await new Promise((r) => setTimeout(r, 50));
+    while (Date.now() < end && existsSync(probe) && !existsSync(join(probe, 'release'))) await new Promise((r) => setTimeout(r, 50));
   }
   const ms = Number(process.env['RUNNER_OVERLAP_MS']);
   if (!ms) return;

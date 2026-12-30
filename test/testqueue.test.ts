@@ -330,19 +330,19 @@ test('callboard tests lists the fast lane, then the slow one, each in order, wit
   await ticket(f2, 100_000, { cwd: reviewer, cost: 0.5, named: 1, ...inLane('fast', 0.4, { quick: false, expectMs: 24_000 }) });
   const v = view();
   assert.deepEqual(v.runs.map((r) => [r.pid, r.state, r.lane, r.position, r.ahead, r.held]), [
-    [r1, 'running', 'fast', null, null, null], [f1, 'waiting', 'fast', 1, 0, 'place'], [f2, 'waiting', 'fast', 2, 1, null], [s1, 'waiting', 'slow', 1, 0, null],
-  ], 'the quick place holds the fast lane, so the slow lane\'s first run goes next');
+    [r1, 'running', 'fast', null, null, null], [f1, 'waiting', 'fast', 1, 0, 'place'], [f2, 'waiting', 'fast', 2, 0, null], [s1, 'waiting', 'slow', 1, 1, null],
+  ], 'the quick place holds the fast lane\'s first run, so the cheap one behind it goes next');
   const text = testsText(v);
   assert.match(text, /^Test queue: 1 running, 3 waiting \(2 in the fast lane, 1 in the slow lane\)\. /);
   assert.doesNotMatch(text, /outside the queue/i);
   assert.match(text, /Running:\n {2}pid \d+ {2}side\.1 [^\n]*: quick check, no end-to-end files, running 1m, about 4m left \(usually 5m\); about 22 core-minutes; running 2 files at once; 6 held back for CPU\n/);
   assert.match(text, /Waiting in the fast lane, in order:\n {2}1\. pid \d+ {2}demo\.1 [^\n]*: quick check, no end-to-end files, waiting 3m; about 22 core-minutes, usually 5m; next, once the quick run in progress ends\n/);
-  assert.match(text, /\n {2}2\. pid \d+ {2}demo\.1 [^\n]*: 1 file named, no end-to-end files, waiting 2m; about 0\.4 core-minutes, usually 24s; after 1 run\n/);
-  assert.match(text, /\n\nWaiting in the slow lane, in order:\n {2}1\. pid \d+ {2}side\.1 [^\n]*: full suite, waiting 5m; about 37\.6 core-minutes, usually 5m; next, once the machine has room\n/);
+  assert.match(text, /\n {2}2\. pid \d+ {2}demo\.1 [^\n]*: 1 file named, no end-to-end files, waiting 2m; about 0\.4 core-minutes, usually 24s; next, once the machine has room\n/);
+  assert.match(text, /\n\nWaiting in the slow lane, in order:\n {2}1\. pid \d+ {2}side\.1 [^\n]*: full suite, waiting 5m; about 37\.6 core-minutes, usually 5m; after 1 run\n/);
   // Once fast runs have passed the slow lane's first run by the bound, that one goes first.
   writeFileSync(join(q, 'callboard-test-lanes.json'), JSON.stringify({ passed: 59.9 }));
   await ticket(pidOf(), 50_000, { cwd: author, cost: 0.5, ...inLane('fast', 22) });
-  assert.deepEqual(view().runs.filter((r) => r.lane === 'fast' && r.state === 'waiting').map((r) => r.ahead), [1, 2, 3]);
+  assert.deepEqual(view().runs.filter((r) => r.lane === 'fast' && r.state === 'waiting').map((r) => r.ahead), [1, 1, 3]);
   assert.match(testsText(view()), /; after 1 run, the slow lane's first: quick runs have passed it enough\n/);
 });
 

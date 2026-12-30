@@ -88,7 +88,9 @@
 //   which it can still take: it waits its turn by its arrival, and whatever it
 //   costs it takes the quick place, so no two such runs go together, nor one
 //   beside a listed run that needs the place. Later runs may go before it, as
-//   they cannot see it wait. It cannot write what it passed either, so the
+//   they cannot see it wait. A request to move its task's next run first is
+//   left for the next listed one, as it cannot remove it (callboard tests
+//   first). It cannot write what it passed either, so the
 //   slow lane's first run charges it (chargeHolder). A slow run, or one that
 //   finds no lock files yet, stops and says what to do.
 // - A quick check of a runner from before the lanes starts at once, holding
@@ -963,9 +965,11 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
   const asked = Date.now();
   // A ticket marks this run's place in line until it is admitted, held like
   // a run's lock, so a waiter that dies leaves a ticket the others skip.
+  // An unlisted run says no session: a request moves one run, which removes it
+  // once admitted, and this run cannot. So it waits for the next listed one.
   const me: Waiter = {
     pid: process.pid, arrived: asked, e2e: o.e2e, e2eRuns: o.e2eRuns, format: ORDER_FORMAT, lane, coreMin: o.estimate.coreMin, line: o.line, quick: o.quick,
-    ...(listed ? {} : { place: true }), ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.session ? { session: o.session } : {}),
+    ...(o.cwd ? { cwd: o.cwd } : {}), ...(listed ? (o.session ? { session: o.session } : {}) : { place: true }),
   };
   const shown = { commit: o.commit ?? null, cost: o.cost, named: o.named ?? 0, expectMs: Math.round(o.estimate.ms) };
   const ticketFile = at(ticketName(process.pid));
@@ -977,6 +981,11 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
     if (!registering) return pidLock(o.lockDir, o.say);
     try {
       closeSync(openSync(at(PLACE_LOCK), 'a'));
+      // The first of the slow lane: nothing has passed it. What passed one that left the line may stand, as nobody looks at the queue while nobody waits.
+      if (lane === 'slow' && !waiters(o.lockDir, false).some((w) => w.lane !== 'fast')) {
+        const was = readCount(o.lockDir);
+        if (was.passed) writeCount(o.lockDir, { ...was, passed: 0 });
+      }
       writeFileSync(ticketFile, JSON.stringify({ ...me, ...shown }));
       ticket = await hold(ticketFile, BRIEFLY);
     } finally {
