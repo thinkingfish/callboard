@@ -53,7 +53,7 @@ install() {
 # The last two are the libraries tmux runs on.
 install bubblewrap xdg-dbus-proxy make libevent-core-2.1-7t64 libtinfo6
 
-if [ "$("$prefix/bin/tmux" -V 2>/dev/null)" != "tmux $TMUX_VERSION" ]; then
+if ! found=$("$prefix/bin/tmux" -V 2>/dev/null) || [ "$found" != "tmux $TMUX_VERSION" ]; then
   echo "setup-runner: no cached tmux $TMUX_VERSION that runs; building it"
   install build-essential bison pkg-config libevent-dev libncurses-dev curl ca-certificates
   src=$(mktemp -d)

@@ -112,7 +112,7 @@ test('with a restored tmux that runs, the setup builds none and installs no pack
 });
 
 test('with no tmux restored, or one that does not run or is another version, the setup builds it', (t) => {
-  for (const cached of [null, '#!/bin/sh\nexit 127\n', '#!/bin/sh\necho tmux 3.4\n']) {
+  for (const cached of [null, '#!/bin/sh\nexit 127\n', '#!/bin/sh\necho tmux 3.6\nexit 1\n', '#!/bin/sh\necho tmux 3.4\n']) {
     const r = runSetup(t, { cached });
     assert.equal(r.status, 0, r.output);
     assert.equal(r.built, true, r.output);
