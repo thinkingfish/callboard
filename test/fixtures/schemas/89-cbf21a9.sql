@@ -642,7 +642,7 @@ CREATE TABLE prs (
   error           TEXT,              -- the last gh failure, until a poll succeeds
   error_at        TEXT,
   linear_history  TEXT               -- why the repository keeps the base's history linear, read when the PR began to conflict: its author rebases; NULL: merges the base in
-, body TEXT, body_question INTEGER, head_repo TEXT, head_ref TEXT, base_ref TEXT, unsettled_json TEXT, ci_json TEXT, poll_started_at TEXT, draft INTEGER NOT NULL DEFAULT 0, title TEXT);
+, body TEXT, body_question INTEGER, head_repo TEXT, head_ref TEXT, base_ref TEXT, unsettled_json TEXT, ci_json TEXT, ci_passed_json TEXT, poll_started_at TEXT, draft INTEGER NOT NULL DEFAULT 0, title TEXT);
 
 CREATE TABLE publishes (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -909,7 +909,11 @@ CREATE TABLE submissions (
   created_at     TEXT NOT NULL,
   warning        TEXT,              -- accepted, but not on the task's branch: shown in attention
   rebase_of      TEXT,              -- submit --rebase-of: the head this revision rebases
-  plan           INTEGER NOT NULL DEFAULT 0  -- submit --plan: the revision is a plan, not yet implemented
+  plan           INTEGER NOT NULL DEFAULT 0, -- submit --plan: the revision is a plan, not yet implemented
+  carry          TEXT,              -- journal | notes: Callboard's own check accepted the commit, so no reviewer sees it (src/carry.ts)
+  carry_round    INTEGER,           -- the converged round whose verdict carries over to it
+  carry_from     TEXT,              -- the commit that stood before it, its parent
+  carry_note     TEXT               -- what the check saw: the files it accepted, or why it refused
 );
 
 CREATE TABLE take_backs (

@@ -264,12 +264,12 @@ test("turning the advisor off, or a workspace that cannot run one, skips the bri
   assert.match(e.cb('advisor', 'status', '--workspace', 'beta'), /Advisor for workspace beta: codex-advisor on codex, up to 3 sessions at once, 2 kept on standby\n  cannot start: workspace beta has no codex profile binding/);
 });
 
-test('a convergence with a PR open is briefed too, without holding the push, a journal-only change included', async (t) => {
+test('a convergence with a PR open is briefed too, without holding the push; the journal close Callboard checks itself is pushed with no review and no briefing', async (t) => {
   const e = setup(t);
   const gh = fakeGh(e);
   const prof = profiles(e);
   // The developer approves the first body and Callboard opens PR #7. Told the PR is open, the author first
-  // submits a code fix, and told again once that converges, closes the journal entry in a journal-only change.
+  // submits a code fix, and told again once that converges, closes the journal entry, which needs no round.
   const entry = 'docs/journal/2026-12-01-demo.md';
   writeFileSync(join(prof, 'author.script.json'), JSON.stringify([
     { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
@@ -303,15 +303,17 @@ test('a convergence with a PR open is briefed too, without holding the push, a j
   const pushed = () => rows<{ commit_sha: string }>(e, "SELECT commit_sha FROM publishes WHERE step = 'push' AND status = 'done' ORDER BY id").map((r) => r.commit_sha);
   const head = () => e.git('rev-parse', 'feat/demo');
   const journalOnly = (c: string) => e.git('diff-tree', '--no-commit-id', '--name-only', '-r', c) === entry;
-  await e.tickUntil('the fix and the journal close made, the head pushed, and its convergence briefed', () => e.git('rev-list', '--count', 'main..feat/demo') === '3'
-    && pushed().at(-1) === head() && all().at(-1)?.commit_sha === head() && all().at(-1)?.status === 'written');
+  await e.tickUntil('the fix and the journal close made, the head pushed, and the fix briefed', () => e.git('rev-list', '--count', 'main..feat/demo') === '3'
+    && pushed().at(-1) === head() && all().at(-1)?.commit_sha === e.git('rev-parse', 'feat/demo~1') && all().at(-1)?.status === 'written');
+  for (let i = 0; i < 2; i++) e.cb('tick');
   assert.ok(gh.calls().some((c) => c.startsWith('pr create')), 'Callboard opened the PR');
   const bs = all();
-  // Every convergence is briefed: the change made after the PR opened, and the one after it,
-  // which can correct what an earlier briefing relied on; none of them held a push.
+  // Every convergence is briefed, the change made after the PR opened too, and none held a push. The journal's close
+  // keeps the convergence before it, so it has no briefing of its own.
   assert.deepEqual(bs.map((b) => b.status), bs.map(() => 'written'));
-  for (const c of pushed()) assert.ok(bs.some((b) => b.commit_sha === c), `pushed ${c.slice(0, 10)} is briefed`);
-  assert.ok(bs.some((b) => journalOnly(b.commit_sha)), 'the journal-only change is briefed');
+  for (const c of pushed()) assert.equal(bs.some((b) => b.commit_sha === c), c !== head(), `pushed ${c.slice(0, 10)}`);
+  assert.ok(journalOnly(head()), 'the head is the close');
+  assert.equal(rows(e, "SELECT 1 FROM rounds WHERE task_id = ? AND verdict = 'converged'", task).length, 2, 'the close has no round');
   assert.ok(bs.some((b) => b.commit_sha === e.git('rev-parse', 'feat/demo~1')), 'the change before it, made after the PR opened, is briefed');
   assert.equal(advisorLaunches(e).length, bs.length, 'a fresh session for each briefing');
   assert.match(e.cb('briefing', 'show', task), new RegExp(`^Briefing on demo\\.1 Task of demo, round ${bs.at(-1)!.round} `));

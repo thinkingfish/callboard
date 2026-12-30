@@ -64,6 +64,10 @@ export const WELL_BEHAVED: Misbehavior = {
   hookDelay: 0, replyBeforeHook: 0, hookLoss: 0, unsubmitted: 0, slowSubmit: 0, exitDialog: false, crash: 0, ask: 0, noVerdict: 0,
 };
 
+/** The journal entry a run with a journal keeps, and its text. */
+export const SIM_ENTRY = 'docs/journal/2026-12-01-demo.md';
+export const simEntry = (status: string, prs: string, text: string): string => `---\nstatus: ${status}\nprs: ${prs}\n---\n# Demo\n\n${text}\n`;
+
 /** What a session's actor reports to the world, for the invariants and the developer. */
 export type Fact =
   | { k: 'received'; ref: string; launchId: number; handoff: number | null; typed: number | null }
@@ -84,6 +88,8 @@ export interface ActorHost {
   findingsRounds: number;
   /** A name the developer marked private, which the author's first draft holds; null for none. */
   privateName: string | null;
+  /** The repository keeps a journal: the author's first draft opens an entry, and its close also changes the text this often. Null: no journal. */
+  journal: { text: number } | null;
   /** The session changed what its worktree holds. */
   wrote(cwd: string): void;
 }
@@ -623,6 +629,7 @@ export class Actor {
       if (Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) > 0) return [{ a: 'say', text: 'resuming' }];
       return this.maybeAsk([
         { a: 'commit', file: 'draft.md', text: `draft v1${this.host.privateName ? ` for ${this.host.privateName}` : ''}\n`, msg: 'Draft the change' },
+        ...(this.host.journal ? [{ a: 'commit', file: SIM_ENTRY, text: simEntry('open', '[]', 'Done.'), msg: 'Open the journal entry' } as const] : []),
         { a: 'submit' },
       ]);
     }
@@ -664,6 +671,12 @@ export class Actor {
         { a: 'note', role: 'author', verdict: null, body: '1. fixed', repliesTo: Number(findings[1]) },
         ...(this.rng.chance(0.3) ? [{ a: 'submit' } as const] : []),
       ];
+    }
+    // The PR is open: the entry closes with its number, and the author sometimes changes its text too, which takes a review.
+    const close = /In the frontmatter of (\S+), set status to shipped .* and add (\d+) to prs/.exec(text);
+    if (close) {
+      const more = this.rng.chance(this.host.journal?.text ?? 0);
+      return [{ a: 'commit', file: close[1]!, text: simEntry('shipped', `[${close[2]}]`, more ? 'Done, and merged.' : 'Done.'), msg: 'Close the journal entry' }, { a: 'submit' }];
     }
     const body = /--kind pr-body --title "[^"]*" --file (\S+) "(.*)"/.exec(text);
     if (body && /draft the PR body/.test(text)) return [{ a: 'ask', text: body[2]!, file: body[1]! }];

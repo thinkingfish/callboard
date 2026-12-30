@@ -368,6 +368,9 @@ test("a docs task's briefing has two sections, Summary and Action Items, and Act
   assert.match(b, /<section> is one of summary, actions\./);
   assert.match(b, /codex-reviewer edited it/);
   assert.match(b, /only what it left out, such as a gap a reader trial found outside its scope/);
+  assert.match(b, /a reader trial whose reader did not reach its goal, a goal with no trial since its section changed in substance/);
+  assert.match(b, /An editor's note the author left out needs no item/);
+  assert.match(b, /every round, with the editor's reader trials in the rounds that ran them/);
   assert.match(b, /except in the Summary/);
   assert.match(b, /--kind docs/);
   // "The key insight" is still a section of the note for the docs, a different text.

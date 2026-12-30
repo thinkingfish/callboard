@@ -360,7 +360,7 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
     if (report.outcome === 'no-go') return { act: 'wait', why: 'the run reported no-go; it stays open for you' };
   } else {
     if (snap.prediction.next !== 'converged') return { act: 'wait', why: 'its review has not converged' };
-    converged = snap.prediction.round.commit;
+    converged = snap.prediction.commit;
   }
   if (!pr) return snap.solo ? { act: 'close', why: 'the run reported done and opened no pull request: nothing to merge' } : { act: 'wait', why: 'its PR is not open yet' };
   if (!pr.state || !pr.head_oid) return { act: 'wait', why: `PR #${pr.number} has not been read from GitHub yet` };
@@ -377,7 +377,7 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   if (pr.error) return { act: 'wait', why: `gh could not read PR #${pr.number} on the last try: ${pr.error}` };
   if (converged) {
     if (!pr.head_oid.startsWith(converged) && !converged.startsWith(pr.head_oid)) return { act: 'wait', why: `PR #${pr.number}'s head is not the converged commit yet` };
-    // Once the PR is open, the author closes the journal entry and the reviewer converges on it: the PR merges with the close.
+    // Once the PR is open, the author closes the journal entry, and the convergence carries over to that commit (src/carry.ts) or the reviewer converges on it: the PR merges with the close.
     if (journalState(t.repo, t.base, converged, pr.number).kind === 'open') return { act: 'wait', why: `its journal entry is not closed in PR #${pr.number}'s head yet` };
   }
   if (unapproved(db, pr)) return { act: 'wait', why: `waits for your approval of the title and body of PR #${pr.number}` };

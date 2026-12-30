@@ -499,7 +499,7 @@ test('park and resume inside a lane: each note comes through the lane\'s spool, 
 
 test('an author in a lane, with no credential, gets its PR opened: Callboard pushes and opens it from outside the lane', { skip: noBwrap }, async (t) => {
   const { e, custRepo, custProfile } = twoWorkspaces(t);
-  const gh = fakeGh(e, 'https://github.com/acme/iop.git');
+  const gh = fakeGh(e, { origin: 'https://github.com/acme/iop.git' });
   // The customer's repository on the fake GitHub; its pushes go to a bare repository, as the test's own do.
   const origin = 'https://github.com/acme/cust.git';
   const bare = join(e.dir, 'cust-origin.git');
