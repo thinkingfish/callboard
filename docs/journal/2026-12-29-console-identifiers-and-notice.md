@@ -2,7 +2,7 @@
 status: shipped
 opened: 2026-12-29
 updated: 2026-12-30
-prs: [205]
+prs: [205, 210]
 beta_skills: [pr-guide]
 ---
 
