@@ -120,6 +120,12 @@ The charter's Editor paragraph (`DOCS_CHARTER`, `src/core/docs.ts`) becomes:
 > "## Notes", and for each finding name which of these it is. A round with
 > notes and no findings converges.
 >
+> A note must be safe to take or leave by itself. It keeps the steps, their
+> order, their conditions, and every claim as they are; a rewrite that
+> changes one is a finding. Put edits that depend on each other, such as a
+> heading and the links to it, in one note: the author takes all of a note or
+> none of it.
+>
 > Reader trials. In your first round, run one for each stated reader goal, at
 > most three per round: give a fresh subagent only the docs and that one goal
 > (no repository, no session, no thread), and have it try to reach the goal;
@@ -143,31 +149,54 @@ The author's part, a new paragraph in the same charter:
   findings, and the next round checks both.
 - **In a converged round.** The author may take notes that carry exact text,
   in one commit, before asking for approval of the PR body. Callboard checks
-  the commit: it must be a child of the converged commit and change nothing
-  but text the editor supplied. The convergence then carries over to it, by
-  the same record as Part 2. No reviewer runs, since the editor wrote and
-  checked every word. CI runs on it like on any push.
+  the commit, and the convergence then carries over to it, by the same record
+  as Part 2. No reviewer runs, since the editor wrote and checked every word,
+  and each note is safe by itself. CI runs on it like on any push.
 
-An editor writes such a note so that Callboard can read it:
+An editor writes such a note so that Callboard can read it. Each `old` block
+names its file, and a note may hold several pairs:
 
 ````markdown
-### N1. `docs/guide/review.md`: name the round
+### N1. Name the round in the heading and its link
 
-```old
-Read the round.
+```old docs/guide/review.md
+## Read the round
 ```
 
 ```new
-Read round 3 first.
+## Read round 3
+```
+
+```old docs/guide/README.md
+[Read the round](review.md#read-the-round)
+```
+
+```new
+[Read round 3](review.md#read-round-3)
 ```
 ````
 
-Callboard accepts the commit when every changed file is documentation by the
-behavior-change check's rule and is named by a note, each `old` text occurs
-exactly once in the converged file, no two overlap, and the new file equals
-the converged one with some of the notes applied. A note without that form,
-a note adapted by the author, or a change to a source file's comment goes to
-review. This applies only to docs tasks.
+Callboard accepts the commit when all of these hold:
+
+1. The task is a docs task, its review has converged with no round signed
+   since, and this round has not carried a commit of notes or a journal close
+   already.
+2. The commit is the branch's tip, and its only parent is the converged
+   commit. The submission has no `--plan`, `--rebase-of`, or `--note`.
+3. It only modifies regular files, each with its mode unchanged, read as in
+   Part 2 with `git diff-tree -r -z --raw --no-renames`. So a changed
+   executable bit fails even where the text matches.
+4. Each file is named by a note, is documentation by the behavior-change
+   check's rule, and is not under `docs/journal/`. An entry changes only by a
+   review or by Part 2's close.
+5. In the converged files, the `old` text of every note taken occurs exactly
+   once, and no two of them overlap.
+6. The new files equal the converged ones, byte for byte, with some of the
+   notes applied, each in all its pairs or in none.
+
+A git failure or an unreadable file counts as a refusal. So do a note without
+that form, a note adapted by the author, half a note, and a change to a
+source file's comment: each goes to review.
 
 The alternative is to leave a converged round's notes undone unless some
 later commit gets a review anyway. It needs no code, but the improvements are
@@ -272,8 +301,18 @@ must hold:
    was. `updated` is a real date, not before the old one. `prs` is a
    one-line list holding the old numbers and this PR's, and nothing else.
    Only a trailing comment may be dropped.
-10. After the commit, `journalState` says every entry of the branch is closed
-    with this PR's number.
+10. After the commit, every entry the branch added or changed is closed with
+    this PR's number. The entries are listed with `-z` at the parent and at
+    the commit, and the two lists are the same. An entry that cannot be read
+    refuses the commit.
+
+The last condition needs a fix first. `journalState` and `branchEntries`
+(`src/followup.ts`) split `git diff --name-only` by line, and git quotes a
+path such as `docs/journal/é.md`. The quoted name ends in `"`, not `.md`, so
+the entry is dropped: a branch with that entry open and another one closed
+reads as closed. The reviewer found this, and I reproduced it. A scheduled
+auto-merge relies on the same answer. Both functions move to `-z`, with the
+failing test first.
 
 Any git failure, unreadable file, or exception counts as a refusal. The
 submission is recorded before the check's result, so a crash between the two
@@ -330,8 +369,8 @@ git or the record cannot be read.
 - **A run cut short.** A push cancels the PR's CI run in progress
   (`cancel-in-progress` in `check.yml`). A close pushed before CI passed on
   the converged commit leaves no earlier pass, so the merge waits for CI.
-- **Notes.** A commit that takes the editor's notes changes docs outside the
-  journal, so it waits for CI.
+- **Notes.** A commit that takes the editor's notes never changes the journal,
+  so it always waits for CI.
 - **Scheduled auto-merge is not included.** `mergeStand` keeps waiting for CI
   on the final commit, since nobody is there to confirm the target's tip. The
   lead confirmed this.
@@ -393,15 +432,18 @@ fields and run the same check. That is out of scope here.
 
 Each is written first and shown failing.
 
-- `test/docs.test.ts`: the charter names what blocks, the strict steps, and
-  when a trial runs. It no longer makes every guess a finding.
-- `test/followup.test.ts` and `test/journal-wording.test.ts`: the prompts,
-  and none of the journal's wording in a repository without one.
+- `test/docs.test.ts`: the charter names what blocks, the strict steps, when
+  a trial runs, and that a note is safe by itself. It no longer makes every guess a finding.
+- `test/followup.test.ts` and `test/journal-wording.test.ts`:
+  `journalState` with an entry whose name git quotes, the prompts, and none of the journal's wording in a repository without one.
 - `test/carry.test.ts`, new, on real git repositories: one accepted close,
   then one refusal for each numbered condition above, including CRLF, a
   duplicate key, a wrong PR number, a changed mode, a rename, a merge, a
-  second commit, and git failing. The same for notes: a subset applied, an
-  adapted text, and an `old` text that occurs twice.
+  second commit, git failing, and a branch whose other entry, `é.md`, is
+  still open. For notes: some of them applied; then a refusal for an adapted
+  text, half of a note with two pairs, an `old` text that occurs twice, an
+  exact replacement in a journal entry, a matching text with the executable
+  bit changed, a merge, and git failing.
 - `test/predict.test.ts`: a carry on the last converged round stands; one on
   another round, or with a broken chain, goes to review; the round cap and
   the catch-up rule are as if the carried submission were not there.
