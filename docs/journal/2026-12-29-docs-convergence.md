@@ -511,7 +511,10 @@ Not known yet: whether docs tasks take fewer rounds.
 - `node --test test/carry.test.ts test/cli-carry.test.ts test/predict.test.ts`
 - `npm test -- test/ci.test.ts test/cli-ci.test.ts test/cli-schedule.test.ts`
 - `npm run sim -- --seeds 24 --from 200 --journal --jobs 6`
-- `npm run sim:core`
+- `CALLBOARD_SIM_BOUND=6 node --test test/sim-predict.test.ts`: 2,221,862
+  sequences pass. `npm run sim:core`, whose bound is 7, ran out of Node's
+  4 GB heap here. At bound 6 the base commit uses the same memory (780 MB
+  against 785 MB); bound 7 was not run on it.
 
 ## Appendix: Skills Invoked
 
