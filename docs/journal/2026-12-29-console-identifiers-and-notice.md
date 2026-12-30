@@ -61,7 +61,9 @@ Three changes to the console the developer asked for on 2026-12-29:
   just after such a click.
 - **Search is `:e`.** `:e #198` and `:e Q306` open the task, since `/` searches
   repositories only. Two repositories can both have a #198; it then names
-  both tasks. Closed tasks are not on the board, so it does not find them.
+  both tasks. Closed tasks are not on the board, so it does not find them. A
+  workstream or repository named `q123` or `#198` still opens by its name, and
+  a message says how to reach the PR or question of that number.
 
 ### The notice
 
@@ -71,7 +73,8 @@ Three changes to the console the developer asked for on 2026-12-29:
 - It is drawn in reverse: dark red on the white every workspace color already
   carries at 4.5:1. The old tint was too close to some of the colors.
 - A click, `!`, or `:notice` opens the full text over the board. Reload sits
-  beside the short text.
+  beside the short text, and Tab goes from one to the other. Closing the
+  notice, or any key that is not its own, gives the keys back to the board.
 - The most serious goes first: connection lost, page outdated, build failed,
   worker stopped, board old. The full text has them all, except that a
   lost connection stands alone, since nothing else is known then.

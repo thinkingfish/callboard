@@ -2635,21 +2635,37 @@ function openTask(id, from) {
   S.only = false;
 }
 
-/** :e #198 opens the open task with that PR; repositories number their PRs apart, so more than one can have it. */
+/** The open tasks with PR #198; repositories number their PRs apart, so more than one can have it. */
+const tasksOfPr = (ref) => (B ? B.tasks.filter((t) => prOf(t.id) && prOf(t.id).ref.split(' ')[0] === ref).map((t) => t.id) : []);
+/** The attention item of open question Q306. */
+const questionItem = (ref) => (B ? B.attention.find((x) => x.key === `decision:${ref}`) : null);
+const opensTask = (ids) => `${ids.map((id) => `:e ${id}`).join(' or ')} opens its task`;
+
+/** :e #198 opens the open task with that PR. */
 function openPr(ref) {
-  const ids = B ? B.tasks.filter((t) => prOf(t.id) && prOf(t.id).ref.split(' ')[0] === ref).map((t) => t.id) : [];
+  const ids = tasksOfPr(ref);
   if (!ids.length) return say(`E94: no open task here has PR ${ref}`, 'bad');
-  if (ids.length > 1) return say(`PR ${ref} is in more than one repository: ${ids.map((id) => `:e ${id}`).join(' or ')} opens its task`, 'hold');
+  if (ids.length > 1) return say(`PR ${ref} is in more than one repository: ${opensTask(ids)}`, 'hold');
   return openTask(ids[0], S.mode === 'repos' ? 'repos' : 'streams');
 }
 
 /** :e Q306 opens the task an open question is about, or for one of no open task, its item in attention. */
 function openQuestion(ref) {
-  const i = B ? B.attention.find((x) => x.key === `decision:${ref}`) : null;
+  const i = questionItem(ref);
   if (!i) return say(`E94: no open question ${ref} here`, 'bad');
   if (task(i.task)) return openTask(i.task, S.mode === 'repos' ? 'repos' : 'streams');
   S.mode = yours(i) ? 'attention' : 'delegated'; S.level = 0; S.only = false;
   S.focus = Math.max(0, panesNow().findIndex((x) => x.item && x.item.key === i.key));
+}
+
+/** After :e opened a workstream or repository of this very name: how to reach the PR or the question with the same number, if there is one. */
+function sayOther(name) {
+  if (/^#\d+$/.test(name)) {
+    const ids = tasksOfPr(name);
+    if (ids.length) say(`PR ${name} is another: ${opensTask(ids)}`, 'hold');
+  }
+  const i = /^Q\d+$/i.test(name) ? questionItem(name.toUpperCase()) : null;
+  if (i) say(`question ${name.toUpperCase()} is another: ${task(i.task) ? opensTask([i.task]) : `it is in :${yours(i) ? 'attention' : 'delegated'}`}`, 'hold');
 }
 
 // ---------------------------------------------------------------- geometry
@@ -5340,11 +5356,12 @@ function runCommand(line) {
     case 'e': case 'edit': {
       if (!rest) return say('E32: no name: :e <workstream|task|repository|idea|#PR|question>', 'bad');
       if (/^I\d+$/i.test(rest)) return ideaCommand('edit', [rest]);
+      if (stream(rest)) { S.mode = 'streams'; S.stream = rest; S.level = 1; S.focus = 0; S.only = false; return sayOther(rest); }
+      if (task(rest)) return openTask(rest, S.mode === 'repos' ? 'repos' : 'streams');
+      if (repo(rest)) { S.mode = 'repos'; S.repo = rest; S.level = 1; S.focus = 0; S.only = false; return sayOther(rest); }
+      // No workstream, task, or repository has that name: it is a PR's number or a question's.
       if (/^#\d+$/.test(rest)) return openPr(rest);
       if (/^Q\d+$/i.test(rest)) return openQuestion(rest.toUpperCase());
-      if (stream(rest)) { S.mode = 'streams'; S.stream = rest; S.level = 1; S.focus = 0; S.only = false; return; }
-      if (task(rest)) return openTask(rest, S.mode === 'repos' ? 'repos' : 'streams');
-      if (repo(rest)) { S.mode = 'repos'; S.repo = rest; S.level = 1; S.focus = 0; S.only = false; return; }
       return say(`E94: no workstream, task, or repository named "${rest}"`, 'bad');
     }
     case 'notice':
@@ -5613,8 +5630,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  // Enter and space on one of the notice's buttons are that button's.
-  if ((e.key === 'Enter' || e.key === ' ') && t && t.closest && t.closest('.notice')) return;
+  if (t && t.closest && t.closest('.notice') && noticeKey(e, t)) return;
   if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '/', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoain1-9]$/.test(e.key)) e.preventDefault();
   if (S.pending && e.key === 'Shift') return;
   // Shift+Tab arrives as Tab; it goes to the previous view.
@@ -5635,7 +5651,7 @@ $('panes').addEventListener('click', (e) => {
 });
 $('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane-title')) key('Enter'); });
 for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
-$('notice-short').addEventListener('click', () => { noticeOpen = !noticeOpen; renderNotice(); });
+$('notice-short').addEventListener('click', () => toggleNotice());
 $('notice-reload').addEventListener('click', () => location.reload());
 for (const t of TABS) $('tabs').insertBefore(t, $('crumbs'));
 // The help names each view by its number on the tabs.
@@ -5809,12 +5825,35 @@ function renderNotice() {
   noticeShown = { id, full };
 }
 
-/** ! and :notice: opens the notice in full, with the focus on it, or closes it. */
+/** Takes the focus off the notice's buttons, so that the keys are the board's again. */
+function leaveNotice() {
+  $('notice-short').blur();
+  $('notice-reload').blur();
+}
+
+/** !, :notice, and a click: opens the notice in full, with the focus on it, or closes it and gives the focus back. */
 function toggleNotice() {
   if ($('notice').hidden) return say('no notice: the page is connected, and its board is current', 'dim');
   noticeOpen = !noticeOpen;
   renderNotice();
-  if (noticeOpen) $('notice-short').focus();
+  if (noticeOpen) $('notice-short').focus(); else leaveNotice();
+}
+
+/**
+ * A key pressed on one of the notice's buttons: whether it is the notice's.
+ * Enter and space press the button, and Tab goes from one to the other. Any
+ * other key is the board's, which has the focus from then on.
+ */
+function noticeKey(e, button) {
+  if (e.key === 'Enter' || e.key === ' ' || e.key === 'Shift') return true;
+  const other = button === $('notice-short') ? $('notice-reload') : $('notice-short');
+  if (e.key === 'Tab' && !$('notice-reload').hidden && e.shiftKey === (button === $('notice-reload'))) {
+    e.preventDefault();
+    other.focus();
+    return true;
+  }
+  leaveNotice();
+  return false;
 }
 
 function setConn(c) {

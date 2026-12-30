@@ -77,7 +77,7 @@ class El extends Node {
   /** The element focused last, as document.activeElement. */
   static focused: El | null = null;
   focus(): void { El.focused = this; }
-  blur(): void {}
+  blur(): void { if (El.focused === this) El.focused = null; }
   /** As in a browser, the focus leaves an element taken out of its parent, even one put back at once. */
   static detached(k: El): void { if (k.contains(El.focused)) El.focused = null; }
   /** A text box's caret and selection, as setSelectionRange leaves them. */
@@ -1330,6 +1330,52 @@ test('the notice opens in full by a click, by !, and by :notice, and Esc closes 
   p.run("applyState({ building: null, age: null, error: null, restarted: null }); applyState({ building: null, age: 40, error: null, restarted: null });");
   assert.equal(notice(p).open, false);
   assert.match(html(), /<tr><td>!<\/td><td>[^<]*notice/);
+});
+
+test('a notice closed again leaves the keys to the board, and its Reload button is in reach of Tab', () => {
+  const p = onBoard(ONE_WS, { search: '?token=t0', version: V1 });
+  const short = p.byId('notice-short'), reload = p.byId('notice-reload');
+  for (const b of [short, reload]) (b as unknown as { closest: (q: string) => unknown }).closest = (q) => (q === '.notice' ? p.byId('notice') : null);
+  // A key goes to the element that has the focus; Enter on a button clicks it unless the page prevents that.
+  const press = (key: string, shiftKey = false) => {
+    let prevented = false;
+    const target = El.focused;
+    p.doc.fire('keydown', { key, shiftKey, target, preventDefault: () => { prevented = true; } });
+    if (key === 'Enter' && target && !prevented) target.fire('click');
+  };
+  El.focused = null;
+  p.run("applyState({ building: null, age: 40, error: null, restarted: null });");
+  for (const close of ['Escape', '!', 'Enter', 'click']) {
+    p.run("S.mode = 'streams'; S.level = 0; S.focus = 0; render();");
+    press('!');
+    assert.equal(notice(p).open, true);
+    if (close === 'click') short.fire('click'); else press(close);
+    assert.equal(notice(p).open, false, close);
+    assert.equal(El.focused, null, `${close} gives the focus back`);
+    press('Enter');
+    assert.equal(notice(p).open, false, `Enter after ${close} is the board's`);
+    assert.equal(p.run('S.level'), 1, `Enter after ${close} opens the workstream`);
+  }
+  // Any other key is the board's, and so is the next Enter.
+  p.run("S.mode = 'streams'; S.level = 0; S.focus = 0; render();");
+  press('!'); press('Tab');
+  assert.equal(p.run('S.mode'), 'attention');
+  assert.equal(El.focused, null);
+  press('!');
+  assert.equal(notice(p).open, false);
+  // With a Reload button, Tab goes to it and Shift+Tab back, and past them to the views.
+  p.run(`S.server = { version: ${JSON.stringify(V2)} }; S.mode = 'streams'; render(); renderNotice();`);
+  assert.equal(reload.hidden, false);
+  press('!');
+  assert.equal(El.focused, short);
+  press('Tab');
+  assert.equal(El.focused, reload);
+  assert.equal(p.run('S.mode'), 'streams');
+  press('Tab', true);
+  assert.equal(El.focused, short);
+  press('Tab'); press('Tab');
+  assert.equal(p.run('S.mode'), 'attention');
+  assert.equal(El.focused, null);
 });
 
 test('the workspace bar keeps its height: the notice is out of its flow, in room the name never takes, and stands out from every workspace color', () => {
@@ -3252,6 +3298,24 @@ test(':e finds a task by its PR\'s number or a question\'s', () => {
   assert.equal(p.run('S.level'), 0);
   assert.equal(p.run('S.msg'), 'PR #198 is in more than one repository: :e demo.1 or :e demo.2 opens its task');
   assert.equal(p.run("complete('e Q3')"), 'e Q306 ');
+});
+
+test(':e opens a workstream or repository whose name reads like a number, and says where the PR or question of that number is', () => {
+  const p = loadPage();
+  const at = () => p.run('`${S.mode} ${S.level} ${S.repo}`');
+  p.run(`B = ${JSON.stringify(NUMBERED)}; B.repos = ['q123', '#123', 'Q306', 'Q9', '#198'].map((key) => ({ key, prs: [], worktrees: [] }));`);
+  // No question or PR has the number.
+  for (const name of ['q123', '#123']) {
+    p.run(`S.msg = ''; runCommand(':e ${name}');`);
+    assert.equal(at(), `repos 1 ${name}`);
+    assert.equal(p.run('S.msg'), '');
+  }
+  // One has it too: the name opens, and the message says how to reach the other.
+  for (const [name, says] of [['Q306', 'question Q306 is another: :e demo.1 opens its task'], ['Q9', 'question Q9 is another: it is in :attention'], ['#198', 'PR #198 is another: :e demo.1 opens its task']]) {
+    p.run(`S.msg = ''; runCommand(':e ${name}');`);
+    assert.equal(at(), `repos 1 ${name}`);
+    assert.equal(p.run('S.msg'), says);
+  }
 });
 
 test("an initiative's title line counts its open tasks, what they are doing, and its closed ones", () => {
