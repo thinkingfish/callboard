@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
-updated: 2026-12-29
-prs: []
+updated: 2026-12-30
+prs: [209]
 ---
 
 # Fewer review rounds for docs, and a journal close without a review
