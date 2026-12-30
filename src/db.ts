@@ -296,7 +296,11 @@ CREATE TABLE IF NOT EXISTS submissions (
   created_at     TEXT NOT NULL,
   warning        TEXT,              -- accepted, but not on the task's branch: shown in attention
   rebase_of      TEXT,              -- submit --rebase-of: the head this revision rebases
-  plan           INTEGER NOT NULL DEFAULT 0  -- submit --plan: the revision is a plan, not yet implemented
+  plan           INTEGER NOT NULL DEFAULT 0, -- submit --plan: the revision is a plan, not yet implemented
+  carry          TEXT,              -- journal | notes: Callboard's own check accepted the commit, so no reviewer sees it (src/carry.ts)
+  carry_round    INTEGER,           -- the converged round whose verdict carries over to it
+  carry_from     TEXT,              -- the commit that stood before it, its parent
+  carry_note     TEXT               -- what the check saw: the files it accepted, or why it refused
 );
 
 -- Rounds as Callboard observed them, with a content hash so an edited round
@@ -1462,6 +1466,10 @@ export function setUp(db: DB): void {
   addColumn(db, 'submissions', 'warning', 'TEXT');
   addColumn(db, 'submissions', 'rebase_of', 'TEXT');
   addColumn(db, 'submissions', 'plan', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'submissions', 'carry', 'TEXT');
+  addColumn(db, 'submissions', 'carry_round', 'INTEGER');
+  addColumn(db, 'submissions', 'carry_from', 'TEXT');
+  addColumn(db, 'submissions', 'carry_note', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
   for (const t of ['launches', 'launch_waits']) for (const col of ['requested_by', 'requested_agent']) addColumn(db, t, col, 'TEXT');

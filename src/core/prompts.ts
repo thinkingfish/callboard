@@ -196,6 +196,10 @@ const ADD_COMMITS = 'The branch is public from then on: add commits to it, and d
  * answerPrompt for the PR-body answer), so no instruction is given twice.
  */
 const PR_BODY = (t: TaskCtx) =>
+  (t.journal
+    ? `Finish the journal entry's text, with its results and the branch that merges it, before you submit the revision you expect to converge, and leave its status: open and its prs: as they are: ` +
+      `after the review converges, one commit that changes only its status, updated, and prs closes it, and that commit needs no review.\n`
+    : '') +
   `When the review converges, Callboard tells you each next step through to an open PR: drafting the PR body and asking the developer to approve it` +
   `${t.journal ? ', then closing the journal entry with the PR number once the PR is open' : ''}. ` +
   (draftsAtConvergence(t.prefs)
@@ -395,7 +399,7 @@ const REVIEWER_CHECK =
 const NAMED_COMMIT_FORMAT = 4;
 
 /** commit: the commit the request asks the reviewer to review, which the round names where the bridge can stamp it. */
-function reviewerSteps(t: TaskCtx, p: PartCtx, commit: string): string {
+function reviewerSteps(t: TaskCtx, p: PartCtx, commit: string, plan?: boolean): string {
   const named = (t.bridge ?? 0) >= NAMED_COMMIT_FORMAT ? ` --commit ${commit}` : '';
   return (
     REVIEWER_CHECK +
@@ -403,6 +407,7 @@ function reviewerSteps(t: TaskCtx, p: PartCtx, commit: string): string {
     `  git review-note --as ${p.agentName} --role reviewer --branch ${t.branch}${named} --verdict converged|findings${bridgeBase(t)} -F <file>\n` +
     `Use --verdict converged only when the round has no findings and no open questions; otherwise use --verdict findings.\n` +
     (t.docs?.textOnly ? `List what blocks under "## Findings" and what does not under "## Notes", as the charter in your briefing says: a round with notes and no findings is converged.\n` : '') +
+    (t.journal && !plan ? `A journal entry whose text is not finished, such as its results or the branch that merges it, is a finding: once the review converges, only its status, updated, and prs change.\n` : '') +
     `If the branch moves while you review, sign your round as usual: Callboard then sends you the newer commits to review, so there is nothing to ask the developer.\n` +
     `Questions for the author go in the round under Open questions. ` +
     SIGNALS(t)
@@ -423,7 +428,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
     `2. Review the changes since the merge base with ${t.baseRef ?? t.base}, following the review-exchange skill.\n` +
-    `3. ${reviewerSteps(t, p, a.commit)}`
+    `3. ${reviewerSteps(t, p, a.commit, a.plan)}`
   );
 }
 
@@ -444,7 +449,7 @@ export function reReviewPrompt(
     `2. Read the unread rounds: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
     (a.priorRounds.length ? `   Your earlier findings are in round${a.priorRounds.length > 1 ? 's' : ''} ${a.priorRounds.join(', ')}.\n` : '') +
     `3. For each earlier finding, state whether it is resolved or still open, and why. Then review what changed.\n` +
-    `4. ${reviewerSteps(t, p, a.commit)}`
+    `4. ${reviewerSteps(t, p, a.commit, a.plan)}`
   );
 }
 
@@ -473,7 +478,7 @@ export function catchUpPrompt(
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.tip}\n` +
     `2. Review what changed since the commit you reviewed: git log --oneline ${a.reviewed}..${a.tip} and git diff ${a.reviewed} ${a.tip}\n` +
-    `3. ${reviewerSteps(t, p, a.tip)}`
+    `3. ${reviewerSteps(t, p, a.tip, a.plan)}`
   );
 }
 
@@ -684,6 +689,8 @@ export interface ConvergedArgs {
   stage: ConvergedStage;
   /** journal: the entries this branch changed that are not closed with the PR's number yet. */
   entries?: string[];
+  /** journal: the repository declares a quick check, whose run on the close can spare the merge a wait for CI. */
+  quick?: boolean;
   /** pr-body: where the journal stands; its entry is closed once the PR is open. */
   journal?: 'open' | 'closed' | 'no-entry' | 'none';
   /** journal: the open PR, whose number the entry's close names. pr-body: the draft that is open with placeholder text. */
@@ -749,24 +756,24 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
     );
   }
   if (a.stage === 'journal') {
-    const skill = valueOf(t.prefs, 'skills.journal') ?? 'engineering-journal';
     const entries = a.entries ?? [];
     const pr = a.pr!;
     return (
       `${head} PR #${pr.number} (${pr.url}) is open: Callboard pushed the reviewed commits to it.\n` +
       `\nNext: close the engineering journal entry with the PR's number, so that it merges with the change.\n` +
-      `1. Close ${entries.length === 1 ? entries[0] : entries.join(', ')} with the ${skill} skill: set its status to shipped (or no-go), record the result, ` +
-      `name the branch ${t.branch} as the one that merges it, and set prs: [${pr.number}] in its frontmatter.\n` +
-      `2. Commit only that, in one docs-only commit.\n` +
-      `3. Submit it: callboard submit --task ${t.taskId} --revision HEAD${entries.map((e) => ` --input ${e}`).join('')}\n` +
-      `Then stop. The reviewer checks the commit as a catch-up; when it converges, Callboard pushes it to the PR. Do not push it yourself.`
+      `1. In the frontmatter of ${entries.join(' and ')}, set status to shipped (or no-go) and updated to today's date, and add ${pr.number} to prs, on one line: prs: [${pr.number}] when it was empty. ` +
+      `Change nothing else: the review converged on the rest.\n` +
+      `2. Commit only that, in one commit.\n` +
+      (a.quick ? `3. Run callboard check --task ${t.taskId} --quick on it: once that passes, the merge may not have to wait for CI to run again.\n` : '') +
+      `${a.quick ? 4 : 3}. Submit it, with no --note: callboard submit --task ${t.taskId} --revision HEAD\n` +
+      `Then stop. Callboard checks the commit itself and pushes it to the PR, with no review. Any other change, or a note, sends it to the reviewer first. Do not push it yourself.`
     );
   }
   const skill = valueOf(t.prefs, 'skills.pr-body') ?? 'pr-guide';
   const file = a.bodyFile ?? '<file>';
   // A repository without a journal hears nothing about one.
   const why = a.journal === 'closed' ? ', and the journal entry is closed' : a.journal === 'no-entry' ? ', and this branch changes no journal entry' : '';
-  const later = a.journal === 'open' ? ` Leave the journal entry open: once the PR is open${a.pr || a.drafting ? ' with the approved text' : ''}, Callboard tells you to close it with the PR's number.` : '';
+  const later = a.journal === 'open' ? ` Leave the journal entry open: once the PR is open${a.pr || a.drafting ? ' with the approved text' : ''}, Callboard tells you to set its status, updated, and prs, and nothing else.` : '';
   // Published before the approval: the branch is on GitHub, so its commits are not rewritten.
   const onPr = !!a.pr || !!a.drafting;
   const state = a.pr ? ` PR #${a.pr.number} (${a.pr.url}) is open ${a.pr.ready ? 'with a title and body the developer has not approved' : 'as a draft with placeholder text'}: Callboard pushed the reviewed commits to it. ${ADD_COMMITS}`

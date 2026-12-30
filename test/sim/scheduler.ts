@@ -11,7 +11,7 @@
 // the same order (an event that no longer applies is skipped), then goes on
 // fairly until the task closes or nothing more happens. Invariants are
 // checked after every event.
-import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { onPausePoint } from '../../src/faults.ts';
 import { holderOf, TICK_LOCK } from '../../src/ticklock.ts';
 import { spoolDir } from '../../src/paths.ts';
@@ -48,6 +48,12 @@ export interface RunConfig {
   privateName: string | null;
   /** With prFlow: the workspace has pr.draft-at-convergence on. Never drawn from a seed; npm run sim -- --drafts turns it on for every seed with prFlow. */
   drafts?: boolean;
+  /**
+   * With prFlow: the repository keeps an engineering journal, whose entry the
+   * author closes once the PR is open, changing its text too this often. Never
+   * drawn from a seed; npm run sim -- --journal turns it on, at one in two.
+   */
+  journal?: { text: number };
   /** How likely the developer is to type a prompt, or leave a draft, at each event. */
   dev: { type: number; draft: number; revise?: number };
   /** Random events before the run goes on fairly. */
@@ -278,6 +284,7 @@ export class World implements RuntimeHost, ActorHost {
   readonly taskId = 'demo.1';
   readonly findingsRounds: number;
   readonly privateName: string | null;
+  readonly journal: { text: number } | null;
   private readonly root: Rng;
   private readonly sched: Rng;
   readonly actors: Actor[] = [];
@@ -324,6 +331,7 @@ export class World implements RuntimeHost, ActorHost {
     this.clock = clock;
     this.findingsRounds = cfg.findingsRounds;
     this.privateName = cfg.privateName ?? null;
+    this.journal = cfg.journal ?? null;
     this.root = new Rng(cfg.seed);
     this.sched = this.root.fork('scheduler');
     this.runtime = new SimRuntime(this);
@@ -832,6 +840,12 @@ export function setUp(w: World): void {
     ['delivery', 'on', 'demo'],
     ['start', w.taskId],
   ];
+  if (w.journal) {
+    mkdirSync(join(p.repo, 'docs', 'journal'), { recursive: true });
+    writeFileSync(join(p.repo, 'docs', 'journal', 'README.md'), '# Journal\n');
+    gitIn(p.repo, ['add', 'docs']);
+    gitIn(p.repo, ['commit', '-qm', 'Keep a journal'], gitEnvAt(w.clock));
+  }
   // A public origin and a name marked private: the first draft holds it, and Callboard must keep it off origin.
   if (w.privateName) {
     writeFileSync(join(p.ghDir, 'visibility'), 'PUBLIC');

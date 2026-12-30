@@ -253,6 +253,11 @@ text. Change it here, not in a harness-specific copy.
   engine's post-convergence prompts depend on, and whether a repository
   keeps an engineering journal, which decides whether any prompt names
   one. `test/fake-gh.ts` stands in for `gh` in tests.
+- `src/carry.ts` is the check that keeps a review's convergence on one more
+  commit, the journal's close, in place of a reviewer: it reads git, and
+  `src/core/carry.ts` judges the text. The submission's row records it
+  (`carry`), and `settleCarries` in `src/core/predict.ts` says whether it
+  still counts. What it cannot read, it refuses, and the commit is reviewed.
 - `src/github.ts` makes the calls to GitHub under the tick lock: each is a
   child of its own, which the holder waits for only while its budget lasts
   (3 s in all; `CALLBOARD_GITHUB_WAIT_MS` in a test home) and whose answer a
@@ -424,6 +429,12 @@ agent that authors a change does not review it.
   and its requests leave it out. Either way, if the branch moved during
   the review, Callboard sends the newer commits for review as a catch-up:
   there is nothing to ask the developer.
+- The commit that closes the journal entry (below) needs no reviewer:
+  Callboard checks it itself, and the review's convergence carries over to
+  it. It accepts one commit on top of the converged one, submitted with no
+  `--note`, that changes only `status`, `updated`, and `prs` in entries the
+  branch already changed. Anything else is reviewed. The author runs the
+  quick check on it.
 - Reviewers work in their own worktree with a detached HEAD, so they pass
   `--branch <name>` on every bridge command.
 - Read threads with `--peek` whenever you are not the participant whose
@@ -513,11 +524,18 @@ convention.
   steps: do not create or update an index.
 - Each non-trivial change opens or updates its entry in the same PR.
   Self-evident one-line changes need none.
-- Close the entry (`shipped` or `no-go`) in the revision that merges,
-  naming the branch and the PR's number in its `prs:` frontmatter. The PR
-  opens first: Callboard opens it once the developer approves its body,
-  and then asks for the close, in one docs-only commit that the reviewer
-  gets as a catch-up. There is no separate commit for the PR number.
+- Finish the entry's text before the revision you expect to converge: its
+  results, its decisions, and the branch that merges it. Leave `status: open`
+  and `prs:` as they are. The reviewer treats unfinished text as a finding.
+- Close the entry once the PR is open: Callboard opens it after the
+  developer approves its body, and then asks for the close. That commit sets
+  `status` (`shipped` or `no-go`), `updated`, and `prs` (the PR's number
+  added, on one line), and changes nothing else, so it needs no review. A
+  result learned later goes in the same commit only if the record needs it,
+  and the commit is then reviewed.
+- The entry's skill roster and skill feedback cover the effort up to
+  convergence, which overrides the skill's steps. Friction with a skill first
+  used after it, such as `pr-guide`, goes to `callboard idea propose`.
 
 ## Signals to Callboard
 

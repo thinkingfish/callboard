@@ -1,6 +1,6 @@
 // Typed row access over the SQLite store.
 import type { DB } from './db.ts';
-import type { ReportOutcome } from './core/predict.ts';
+import type { CarryKind, ReportOutcome, SubmissionRef } from './core/predict.ts';
 
 export interface WorkspaceRow {
   name: string;
@@ -251,6 +251,12 @@ export interface SubmissionRow {
   rebase_of: string | null;
   /** 1 when the author submitted it as a plan (submit --plan). */
   plan: number;
+  /** Set when Callboard's own check accepted the commit (src/carry.ts): its kind, the converged round it carries over, and its parent. */
+  carry: CarryKind | null;
+  carry_round: number | null;
+  carry_from: string | null;
+  /** What that check saw: the files, or why it refused. */
+  carry_note: string | null;
 }
 
 export interface ReportRow {
@@ -398,3 +404,11 @@ export const q = {
   lastPrediction: (db: DB, taskId: string) =>
     one<PredictionRow>(db, 'SELECT * FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId),
 };
+
+/** A task's submissions as the prediction reads them, oldest first. */
+export function submissionRefs(db: DB, taskId: string): SubmissionRef[] {
+  return all<SubmissionRow>(db, 'SELECT * FROM submissions WHERE task_id = ? ORDER BY id', taskId).map((x) => ({
+    id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before, plan: x.plan === 1,
+    ...(x.carry && x.carry_round !== null && x.carry_from ? { carry: { kind: x.carry, round: x.carry_round, from: x.carry_from } } : {}),
+  }));
+}

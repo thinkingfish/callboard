@@ -21,7 +21,7 @@ import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, TmuxTimeout, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, type TaskSnapshot, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, answeredClose, answeredCloseReason, beginClose, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot, branchStart, hasOrigin,
@@ -3945,7 +3945,7 @@ function dispatch(argv: string[], given: CliIo): void {
       if (cmd === 'answer' && qn.kind === 'no-pr') {
         // The decision stands for one converged round with no commits and no PR: anything since retires it, unanswered.
         const t = q.task(db, questionTask(qn))!;
-        let converged = null;
+        let converged: TaskSnapshot['converged'] = null;
         try {
           converged = taskSnapshot(c, t).converged;
         } catch { /* an unreadable thread: nothing converged */ }
@@ -4121,8 +4121,8 @@ function dispatch(argv: string[], given: CliIo): void {
       const several = a.values.all || ids.length > 1;
       const ack = (id: string, end: Ending) => {
         if (end.kind === 'converged') {
-          run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via, by_agent) VALUES (?, ?, ?, ?, 'ack', ?)", id, end.round.n, end.round.commit, now(), acting?.agent ?? null);
-          logEvent(db, 'ack', `${acting ? `${acting.agent} under delegation` : 'developer'} acknowledged convergence at round ${end.round.n} (${end.round.commit.slice(0, 10)})`, { task: id });
+          run(db, "INSERT INTO acks (task_id, round, commit_sha, at, via, by_agent) VALUES (?, ?, ?, ?, 'ack', ?)", id, end.round.n, end.commit, now(), acting?.agent ?? null);
+          logEvent(db, 'ack', `${acting ? `${acting.agent} under delegation` : 'developer'} acknowledged convergence at round ${end.round.n} (${end.commit.slice(0, 10)})`, { task: id });
           if (acting) logDelegated(db, acting, `ack of convergence at round ${end.round.n}`, id);
           say(`${id}: convergence at round ${end.round.n} acknowledged${several ? '' : '; a new submission that converges again is listed again'}`);
         } else {

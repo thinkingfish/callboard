@@ -896,7 +896,11 @@ CREATE TABLE submissions (
   created_at     TEXT NOT NULL,
   warning        TEXT,              -- accepted, but not on the task's branch: shown in attention
   rebase_of      TEXT,              -- submit --rebase-of: the head this revision rebases
-  plan           INTEGER NOT NULL DEFAULT 0  -- submit --plan: the revision is a plan, not yet implemented
+  plan           INTEGER NOT NULL DEFAULT 0, -- submit --plan: the revision is a plan, not yet implemented
+  carry          TEXT,              -- journal | notes: Callboard's own check accepted the commit, so no reviewer sees it (src/carry.ts)
+  carry_round    INTEGER,           -- the converged round whose verdict carries over to it
+  carry_from     TEXT,              -- the commit that stood before it, its parent
+  carry_note     TEXT               -- what the check saw: the files it accepted, or why it refused
 );
 
 CREATE TABLE take_backs (

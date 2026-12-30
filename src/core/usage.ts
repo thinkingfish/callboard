@@ -226,7 +226,7 @@ export interface PhaseMark {
  * reviewer reviews and the author answers its findings, until the review
  * converges: the first reviewer round with verdict converged after the last
  * one with findings. From then on is the follow-up (journal, PR body, PR),
- * and a later submission (a catch-up) is part of it.
+ * and a later submission (a catch-up, or a journal close with no review) is part of it.
  */
 export function phaseTimeline(i: PhaseInputs): PhaseMark[] {
   const reviews = [...i.reviews].sort((a, b) => a.at - b.at);
