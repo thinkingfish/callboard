@@ -144,9 +144,9 @@ text. Change it here, not in a harness-specific copy.
   fake-agent marker (`agentDid`) or a database row where one exists;
   a fake agent that must stay busy waits at a gate the test opens
   (`openGate`), never a scripted sleep.
-- `npm run check`: runs both, the full check. The reviewer runs it before
-  converging, and the lead before merging, when the change's scope needs
-  it (see Review exchange).
+- `npm run check`: runs both, the full check. Who runs it is the
+  developer's choice for the repository (see Review exchange): CI, or the
+  author and the lead here. A reviewer never runs it.
 - `npm run check:quick -- [test/e2e-<name>.test.ts ...]`: runs
   `tsc --noEmit`, the unit and CLI files, and the end-to-end files the
   change's scope gives (see Which check a round needs), with any named
@@ -334,6 +334,12 @@ text. Change it here, not in a harness-specific copy.
   a change's scope from git (its paths against its merge base, the
   declaration there, and the map recorded for that code), and
   `src/core/scope.ts` holds the rule.
+- `src/cigate.ts` holds what waits on CI where it runs the full check
+  (`check.full`): the briefing, the PR body, and a merge Callboard makes
+  itself; the failures its author is told of; attention's `[ci]` item; and the
+  list of such tasks (`ci-tasks.json` beside the recorded checks) that
+  `callboard check` and `submit` read in a sandbox. `ciVerdict` in
+  `src/core/ci.ts` is the one reading of what CI says of a commit.
 - `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it, and
   the narrower lane an advisor on agy always starts in (`agyLaneFor`): agy's
@@ -533,18 +539,30 @@ stands. CI runs everything either way.
 
 - An author round needs `npm run check:quick` to pass; with no files named
   it runs the files the scope gives. The round quotes the summary, which
-  says which files ran and why. When the scope needs the full check, the
-  summary says so, and the author runs `callboard check --task <task>`
-  before submitting a revision it considers ready to converge.
-- The reviewer reviews with the quick check, and may ask for more tests as
-  a finding; nobody runs less than the scope gives. Before signing
-  `--verdict converged`, it runs what the review request names on that
-  exact commit: `callboard check --task <task> --quick` for a quick scope,
-  `callboard check --task <task>` for the full check, either of which
-  records the result for the commit. A failure there is a finding, not a
-  convergence. It skips the run when the request shows a passing recorded
-  run on a clean tree of that commit that covers the scope (a full run
-  covers any).
+  says which files ran and why.
+- Each submission or round states, for its exact commit, the command, the
+  test files, and the result, in `--note`, the round, or a recorded check.
+- The preference `check.full` says who runs the full check. It is not in
+  the repository, so your briefing says which holds.
+  - Where `check.full` is `ci`, CI runs it on the draft PR Callboard opens
+    once the review converges, and nobody runs it here. Between commits, the
+    author runs the type check and the tests of what changed since the last
+    commit whose tests passed. For each submission or round they make one
+    recorded run, `callboard check --task <task> --quick
+    [test/e2e-<name>.test.ts ...]`, naming the end-to-end files the change
+    affects and saying why those. The briefing, the PR body, and the
+    question to the developer wait until CI passes on the converged commit,
+    or a full check of it is recorded; CI's failure goes to the author.
+  - Where it is `local`, the default, and the scope needs the full check,
+    the quick check's summary says so, and the author runs `callboard check
+    --task <task>` before submitting a revision it considers ready to
+    converge.
+- The reviewer runs no test suite, no quick check, and none of the author's
+  tests again. They judge the author's evidence. Missing evidence, a
+  failure, or a risk the tests do not cover is a finding. They may run an
+  experiment of their own to show a suspected bug, with only the files it
+  needs; they undo it before signing, and the round says what they ran and
+  what it showed.
 - Before merging, the lead runs what the `Check` line says the PR's change
   needs, measured from the PR's base as last polled, on the PR merged
   with current main, unless the line says the PR's head, as last polled,
@@ -559,7 +577,7 @@ stands. CI runs everything either way.
   lead confirms both still hold with the command the line gives, and
   runs nothing. A pass on an older base does not count; CI runs again on
   the PR's next push. CI starts only once the PR is open, when Callboard
-  first pushes a pair task's branch, so the author's and reviewer's
+  first pushes a pair task's branch, so a round's
   checks above are unchanged.
 - The merge need not wait for CI on a head that only closes the journal.
   CI still runs on it. The `Check` line says so when CI passed in full on an
@@ -571,10 +589,10 @@ stands. CI runs everything either way.
   auto-merge always waits for CI on the head.
 - A run that passed in part, as in an agent's sandbox, covers nothing for
   any of these: it is recorded with what it left out, and the commit still
-  needs a run outside the sandbox. An author or reviewer who cannot make
-  one says so in the round and does not count the partial one.
-- Anyone may run the full check (`callboard check --task <task>`) at any
-  time.
+  needs a run outside the sandbox. An author who cannot make one says
+  so in the round and does not count the partial one.
+- Where `check.full` is `local`, the author and the lead may run the full
+  check (`callboard check --task <task>`) at any time.
 
 ## Tests first
 
@@ -625,7 +643,8 @@ convention.
 
 - `callboard check --task <task>`: runs the repository's check command
   (here `npm run check`) in your checkout and records the result for the
-  commit, with who ran it. The author or the reviewer runs it; `submit`
+  commit, with who ran it. With `--quick [test/e2e-<name>.test.ts ...]` it
+  runs and records the quick check instead. The author runs it; `submit`
   and the review request show what is recorded for the commit.
 - `callboard submit --task <task> --revision <rev> [--input <path>]... [--note <text>]`:
   the author submits a revision for review with the named inputs and a

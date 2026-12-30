@@ -10,10 +10,10 @@ for: ["operator"]
 
 ## Steps
 
-1. **If you are the reviewer**, read the commit, scope, command and recorded result in the review request. If the repository declares no recognized check and has no record, follow the repository’s own review instructions. The request still names the code and how to sign. A missing record says nothing about whether tests passed.
+1. **If you are the reviewer**, run no tests. Judge the author’s evidence in the review request, the submission’s note or the author’s round: the command, the test files and the result, for the exact commit under review. Missing evidence, a failure or a risk the tests don’t cover is a finding. To show a bug you suspect, you may run an experiment of your own with only the files it needs. Undo it before you sign, and say in the round what you ran and what it showed.
 2. **If the line says only docs changed since an earlier commit**, that commit’s full check passed and the new commit needs only the quick check the line names. Don’t queue another full run.
-3. **If the request names a required check and no passing record covers it**, run its exact `callboard check --task` command on that commit before signing. A run that **passed in part** left tests out because the agent’s sandbox refuses sockets, so it covers nothing. Run the command outside the sandbox.
-4. **If several runs cover one commit**, use the latest **started** clean run covering the required scope. A dirty failure after a clean pass leaves the clean pass standing. A later clean covering failure supersedes it. Two overlapping runs can finish in reverse order. A request composed before either finished is a snapshot. Read `callboard status` and the named log before signing.
+3. **If you are the author**, record a check of the exact commit you submit with `callboard check --task harvest.1`, or with `--quick` where the change’s scope or [CI](#choose-where-the-full-check-runs) allows it. Otherwise, give the command, the test files and the result in `--note` or your round. A run that **passed in part** left tests out because the agent’s sandbox refuses sockets, so it covers nothing. Run the command outside the sandbox. A run that **was stopped** counts as neither a pass nor a failure.
+4. **If several runs cover one commit**, use the latest **started** clean run covering the required scope. A dirty failure after a clean pass leaves the clean pass standing. A later clean covering failure supersedes it. Two overlapping runs can finish in reverse order. A request composed before either finished is a snapshot. Read `callboard status` and the named log.
 5. **If you are ready to merge**, open the task’s **Check** line. Suppose the task was created against main but the PR now targets release. Confirm the live PR head and target using the command on that line. Query the tip of **release**. To rely on CI, the latest run of the [check workflow](#set-up-hosted-checks) on this head must end in `success`. Every job must pass and name the live head merged with that target tip. After a partial rerun, Callboard finds the latest attempt for each display name and counts every job with that name in that attempt. A skipped, neutral, failed or notice-free job that still counts rules out relying on CI, even if the run is green.
 
    - **Running** means GitHub shows an unfinished job. **Has not ended as last polled** means the jobs seen so far passed, but a dependent job may still start or Callboard may lack the completed job list. In either case, wait for another PR poll. The normal interval is 120 seconds (`callboard config set pr-poll <seconds>`). Repeated poll failures can extend the wait.
@@ -26,6 +26,34 @@ for: ["operator"]
    Two jobs with the same display name still count as two jobs. If two jobs shared the name `build` and the latest attempt for that name reran only one, which one it replaced is **unclear**. If the head and base still match, choose **Re-run all jobs** or check the merge locally. If either moved, check the current merge locally. A push to the PR branch starts a fresh run. A change to the target alone doesn’t.
 6. **If release advanced**, a run naming the old tip cannot verify the new combination. A rerun checks the original merge again. Run the indicated check on the PR merged locally with the current **release** tip. This holds for a commit that only changes the journal too. After the next push to the PR branch, reassess CI against both live commits.
 7. **If the record covers the PR head**, confirm the same head still stands. For full scope, follow the line’s ancestry check that the head contains the current base. For quick scope, confirm the measured base still matches. If it moved, let the watcher poll again and read the new scope and file list. Reuse a clean covering pass only when the live conditions on the new line hold.
+
+## Choose where the full check runs
+
+By default your machine runs a pair task’s full check. For one repository, you can have CI run it on the draft PR Callboard opens when the review converges. Agents then run only the tests their change affects, and you’re asked to approve the PR body only after CI passes.
+
+| | Your machine | CI |
+| --- | --- | --- |
+| **Cost** | Your hardware, and the tasks each run holds up | Free on standard runners for public repositories. Private ones use a monthly allowance, then [pay by the minute](https://docs.github.com/en/billing/concepts/product-billing/github-actions) |
+| **Speed** | Runs queue for the machine. A failure shows before the review converges | [Several jobs at once](https://docs.github.com/en/actions/reference/limits). A failure shows after convergence and costs another round |
+| **Coverage** | Your hardware, system and logged-in services | The runner’s systems, and only the secrets you give the workflow |
+
+**Example for CI.** A public repository’s suite takes 20 minutes here and 5 minutes in six hosted jobs. Three tasks often wait for one another’s runs. Choose CI.
+
+**Example for your machine.** A private repository’s tests need a GPU that hosted runners lack, or its suite would use up the monthly minutes. Keep `local`.
+
+To choose CI, first [set up the hosted check](#set-up-hosted-checks). Callboard doesn’t look for the workflow. Then turn on drafts and set the choice with your reason. Only you see the reason.
+
+```sh
+callboard pref set --repo PATH pr.draft-at-convergence on
+callboard pref set --repo PATH check.full ci --because "WHY"
+```
+
+- **While CI runs**, `callboard status` shows how it stands on the task’s **Check** line. The briefing and the PR body wait. If CI fails, the author gets the failed jobs and tests.
+- **If attention shows `[ci]`**, CI didn’t start, is taking far too long, ended without a usable result or can’t be read. Follow the item to rerun or repair it. Or check out the converged commit and run `callboard check --task harvest.1`. A full pass there also lets the task go on.
+- **If CI passed on an older target tip**, the task goes on, but the PR can’t merge on that run. See step 6.
+- **To go back**, run `callboard pref unset --repo PATH check.full`. Turning drafts off has the same effect, and the **Check** line says so.
+
+Look again when you get a new machine, the repository changes between public and private, or the suite grows. Callboard asks you after three months. `callboard pref show --repo PATH` shows how long CI and your machine have taken.
 
 ## Set up hosted checks
 

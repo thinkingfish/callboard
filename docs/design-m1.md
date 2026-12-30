@@ -117,7 +117,8 @@ it again (see Agent lanes).
 AGENTS.md asks the author to pass the repository's check before it signs a
 round, and reviewers ran the same full suite again on the same commit, so a
 round cost two full runs. `callboard check --task T` runs the check once
-and records it, so the reviewer of that commit does not run it again.
+and records it: the evidence the reviewer of that commit judges, who runs
+no tests (callboard.233).
 
 - **The command comes from the repository.** A `check` script in
   `package.json` runs as `npm run check`; otherwise a `check` target in
@@ -176,29 +177,25 @@ and records it, so the reviewer of that commit does not run it again.
   nothing out.
 - **What each side is told.** `submit` prints the submitted commit's
   standing, and the submission's event records it. Each run says who ran
-  it. A review request (first review, re-review, or catch-up) for a commit
-  whose counted run passed shows the run and tells the reviewer not to run
-  the full suite again: it runs the tests that bear on a finding, and the
-  full suite only when it doubts the result, saying why in its round. For
-  a failed run, an unclean one, or none, the request says so and tells the
-  reviewer to run targeted tests, and, if the repository's agent
-  instructions keep a full check for converging on that revision, to record
-  it on the commit with `callboard check` before it signs `--verdict
-  converged`, converging only if it passes. Which revisions need it is the
-  repository's rule: here, what the change's scope gives (Check scope,
-  below).
-  `submit` says the same. The author's
-  briefing says to run the full check through `callboard check` so it is
-  recorded; when an author runs it is AGENTS.md's rule.
+  it. A review request (first review, re-review, or catch-up) shows the
+  commit's standing and asks for no run, whatever it is: where nothing
+  counted covers the commit, it says the evidence is then in the
+  submission's note or the author's round. `submit` asks the author for
+  that evidence: the command, the test files, and the result.
+- **The reviewer runs no tests.** The developer decided this on 2026-12-30
+  for every repository, whatever its agent instructions say. In three days
+  reviewers had made 56 recorded runs, 12.4 hours, and none was shown to
+  find a fault in the change under review. They judge the evidence, and may
+  run an experiment of their own to show a suspected bug.
 - **Trust.** A record is what a session wrote, like a submission: it shows
-  the reviewer what ran and where the log is, and the reviewer reruns the
-  suite when it doubts it. The request is written when the handoff is
-  created, so a check that finishes after the submission is not in it.
+  the reviewer what ran and where the log is. The request is written when
+  the handoff is created, so a check that finishes after the submission is
+  not in it.
+- **A stopped run** (a signal, or exit 130 or 143) is recorded as stopped,
+  neither a pass nor a failure: an earlier result of the commit stands.
 - **The merge may reuse a run on the PR's exact head.** On 2026-12-03 the
   developer decided that rounds before convergence do not run the full
-  suite: the reviewer runs it on the commit it converges on, and the lead
-  before merging. The lead's check may reuse the reviewer's (or anyone's)
-  recorded run when it passed on a clean tree, it is for the PR's head,
+  suite. The lead's check before merging may reuse anyone's recorded run when it passed on a clean tree, it is for the PR's head,
   and that head contains the PR's base, both as `gh` last reported them
   (`headRefOid`, and the base branch's tip on GitHub, which the PR watch
   stores; not `baseRefOid`, which GitHub does not move with the branch), so the merge
@@ -221,6 +218,43 @@ check is wrong, the line says which. Once CI fails or is cancelled on the
 head, its own result is all the line gives. A merge Callboard makes itself
 (`auto-merge`) waits for CI on the head as before, since nobody is there to
 confirm the base.
+
+### CI runs the full check (callboard.233, requested by Yao on 2026-12-29)
+
+`check.full` is `local` or `ci`, for one repository only, with a reason. It
+takes effect only where `pr.draft-at-convergence` is on, since CI has nothing to
+run on before the draft; `ciChoice` in `src/prefs.ts` answers it for every
+caller. Unset, only what reviewers are told differs from before. The journal
+entry `2026-12-30-ci-first.md` has the measurements and the decisions.
+
+- **One verdict.** `ciVerdict` (`src/core/ci.ts`) says of a commit that CI
+  has no run on it, is running, passed, failed, or is unclear, and why. The
+  gate, the author's prompt, the `[ci]` item, and automatic merges read it.
+- **The gate** (`ciHold`, `src/cigate.ts`). The briefing, the PR-body prompt,
+  and the question wait until CI passes on the converged commit, merged with
+  whichever base, or a full check of it is recorded here. Then the order of
+  steps is as before. An approval ends the gate for later revisions.
+- **A failure** goes to the author once its run is over, with the failed jobs
+  and what their error annotations say, as quoted data. A run tried again
+  that fails again is told again.
+- **Nothing waits silently.** `[ci]` shows when no run started 10 minutes
+  after the push, a run takes three times CI's usual time and at least 30
+  minutes, a run ended with neither a pass nor a named failure, or GitHub
+  could not be read for 10 minutes. A PR that conflicts gets no run, and its
+  author is told of the conflict instead.
+- **The author's record.** `callboard check --quick` runs for a change that
+  needs the full check too, with the end-to-end files named, and its record
+  says the rest is left to CI. It covers no full scope, opens no gate, and
+  lets nothing merge.
+- **What sessions can read.** `callboard check` and `submit` run where the
+  database cannot be opened, so each pass lists the tasks CI decides for,
+  with CI's last full pass, in `callboard-checks/ci-tasks.json` in the common
+  git directory. A session could write it, so the gate, the merge, and
+  `status` never read it.
+- **Merges Callboard makes itself** need CI's pass on the head and the
+  current base, or a recorded full check of a head that contains that base.
+  The base is read again just before the merge. A solo run, which has no
+  review, merges as before.
 
 ### Check scope (callboard.109, requested by Yao on 2026-12-04)
 
@@ -294,7 +328,8 @@ decisions.
   file that loaded the module; a new file needs the full check.
 - **Where it shows.** `npm run check:quick` with no files runs the scope's
   files and says why in its summary. `callboard check --quick` runs and
-  records the scope, and refuses when the change needs the full check;
+  records the scope, and refuses when the change needs the full check,
+  unless CI runs that;
   `callboard check` alone is the full check. Each record holds the scope
   it ran; a full run covers any scope. `submit`, the review request, and
   `status`'s `Check` line say what the change needs, why, and which
@@ -1106,8 +1141,8 @@ briefing carries the values in effect for its task.
   early from it, on any layer's word, until you run
   `callboard pref confirm --repo PATH` or set a preference there.
 - **Reasons and dates.** `--because "<why>"` keeps why you chose a value. A
-  session reads only that there is a reason. Keys in `NEEDS_REASON` (none
-  yet) require one and cannot be set globally. Three months after you set
+  session reads only that there is a reason. Keys in `NEEDS_REASON`
+  (`check.full`) require one and cannot be set globally. Three months after you set
   one, or at `--revisit`, attention shows a `[policy]` item with what has
   changed since; `pref keep` keeps the value, and `--revisit none` stops the
   asking. A clear change, such as a repository turned private, brings it

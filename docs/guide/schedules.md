@@ -23,7 +23,7 @@ for: ["operator"]
 
    **A run can merge without CI.** Callboard waits for successful work and passing checks. If a poll begun after ten minutes still finds no checks on that head, it can merge anyway.
 
-   **If auto-merge waits**, look for **[schedule-merge]** in `callboard attention --workspace orchard`. It names problems such as failing checks, requested changes or a conflict. Fix the cause so Callboard can merge on a later pass.
+   **If auto-merge waits**, look for **[schedule-merge]** in `callboard attention --workspace orchard`. It names problems such as failing checks, requested changes or a conflict. Fix the cause so Callboard can merge on a later pass. Where [CI runs the full check](checks.md#choose-where-the-full-check-runs), a pair run also needs CI to pass on its head and the target’s current tip. If the target moved since, the item says so.
 
    **If the merge itself failed or timed out**, Callboard won’t retry that head. Check GitHub first. By the time Callboard reports a timeout, it can no longer find any of its merge processes. GitHub may already have accepted the merge. If the PR is still open and you’ve reviewed it, use the displayed merge command. It requires the head commit Callboard checked. Callboard can close the run once it sees the merge. If the task stays open, run `callboard close TASK`.
 
