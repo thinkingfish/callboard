@@ -117,6 +117,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- --skills-off/--plugins-off), as JSON lists; read at every launch.
   skills_off    TEXT NOT NULL DEFAULT '[]',
   plugins_off   TEXT NOT NULL DEFAULT '[]',
+  -- Its place in its initiative's queue while it has not started, set when
+  -- anything in the queue moves (task move, task later). NULL: added since,
+  -- so after those with one, by when it was added (src/core/stacks.ts).
+  queue_place   INTEGER,
   UNIQUE (repo, branch)
 );
 
@@ -205,8 +209,9 @@ CREATE TABLE IF NOT EXISTS derivations (
   resolved_at    TEXT
 );
 
--- A task that waits its turn behind other tasks (task add --after, task
--- after). A task that has not started is [ready] once every task it waits
+-- A task that depends on another's work (task add --after, task after), so
+-- it waits for it. "Later" alone is a place in the queue (tasks.queue_place).
+-- The links between open tasks also make the stacks. A task that has not started is [ready] once every task it waits
 -- for has closed or merged, or at once when it waits for none, unless the
 -- developer holds it. Callboard never starts it by itself.
 CREATE TABLE IF NOT EXISTS task_after (
@@ -1456,6 +1461,7 @@ export function setUp(db: DB): void {
   for (const col of ['park_requested_at', 'parked_at', 'parked_how', 'park_reason', 'park_by', 'resumed_at']) addColumn(db, 'tasks', col, 'TEXT');
   addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
   for (const col of ['skills_off', 'plugins_off']) addColumn(db, 'tasks', col, "TEXT NOT NULL DEFAULT '[]'");
+  addColumn(db, 'tasks', 'queue_place', 'INTEGER');
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'dev_released_at', 'hold_since', 'background_live_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'typing_claims', 'released_at', 'TEXT');

@@ -1,4 +1,6 @@
-// Tasks that wait their turn. A task is queued while it has no roles planned
+// Tasks that wait their turn, and the order they wait in: an initiative is a
+// queue, and tasks of it that depend on each other make a stack in it
+// (src/core/stacks.ts has the rules). A task is queued while it has no roles planned
 // and nothing has happened on it, and planned while its roles are planned and
 // no session has started. Either may wait for other tasks (task add --after,
 // task after). A task that has not started is [ready] once every task it
@@ -8,10 +10,13 @@
 // until released. A delegate with the ready kind plans and starts a [ready]
 // task; Callboard never starts one by itself.
 import { execFileSync } from './spawn.ts';
-import { type DB, logEvent, now } from './db.ts';
+import { type DB, logEvent, now, tx } from './db.ts';
 import { type TaskRow, all, one, q, run } from './store.ts';
 import { mergedDecision } from './core/merged.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
+import { type Group, type Link, type Member, type Where, groupsOf, later, move, ordinal, queueOrder, stackText, undrawn } from './core/stacks.ts';
+import { taskName } from './core/names.ts';
+import { type Ctx, hasStarted, taskSnapshot } from './engine.ts';
 import type { AttentionItem } from './view.ts';
 
 /** The origin a schedule's run records on its task: "schedule <name>". */
@@ -178,4 +183,178 @@ export function clearAfter(db: DB, taskId: string, other: string | null): string
   for (const x of gone) run(db, 'DELETE FROM task_after WHERE task_id = ? AND after = ?', taskId, x);
   logEvent(db, 'after', `${taskId} no longer waits for ${gone.join(', ')}`, { task: taskId });
   return `${taskId} no longer waits for ${gone.join(', ')}`;
+}
+
+// ---------------------------------------------------------------- the queue and its stacks
+
+/** An initiative's open tasks as the views show them. */
+export interface InitiativeQueue {
+  members: Member[];
+  /** The links between any of its open tasks and any open task, oldest first. */
+  links: Link[];
+  /** In the order they are shown. */
+  groups: Group[];
+}
+
+/** Whether a task has left the queue: it is not queued or planned. One whose thread cannot be read goes by its sessions. */
+function leftQueue(c: Ctx, t: TaskRow): boolean {
+  try {
+    return !isNotStarted(taskSnapshot(c, t).prediction);
+  } catch {
+    return hasStarted(c.db, q.participantsOf(c.db, t.id));
+  }
+}
+
+export function queueOf(c: Ctx, initiative: string): InitiativeQueue {
+  const members = all<TaskRow>(c.db, 'SELECT * FROM tasks WHERE initiative_id = ? AND closed_at IS NULL ORDER BY created_at, rowid', initiative)
+    .map((t) => ({ id: t.id, started: leftQueue(c, t), place: t.queue_place }));
+  const links = all<Link>(c.db, `SELECT a.task_id AS task, a.after FROM task_after a JOIN tasks t ON t.id = a.task_id JOIN tasks o ON o.id = a.after
+    WHERE t.initiative_id = ? AND t.closed_at IS NULL AND o.closed_at IS NULL ORDER BY a.at, a.rowid`, initiative);
+  return { members, links, groups: groupsOf(members, links) };
+}
+
+/** The next task to start: the first in the queue that is not held and waits for nothing. Null when none can start. */
+export function nextInQueue(db: DB, iq: InitiativeQueue, ready = (id: string) => !isTaskHeld(q.task(db, id)!) && waited(db, id).every((w) => w.done)): string | null {
+  return queueOrder(iq.members, iq.links).find(ready) ?? null;
+}
+
+/** "demo.3 console copy": a task with its name. */
+const withName = (db: DB, id: string) => `${id} ${taskName(q.task(db, id)!)}`;
+
+/** What status says of the queue under its initiative: "3 places; next to start: demo.3 console copy". Null when it is empty. */
+export function queueLine(db: DB, iq: InitiativeQueue, next: string | null): string | null {
+  const n = iq.groups.filter((g) => g.place !== null).length;
+  if (!n) return null;
+  return `${n} place${n === 1 ? '' : 's'}; ${next ? `next to start: ${withName(db, next)}` : 'none can start yet'}`;
+}
+
+export interface QueueStand {
+  /** "2nd in the queue, with its stack; next to start"; null once it has started. */
+  place: string | null;
+  /** "2nd of 3 from the bottom; above demo.1, below demo.3"; null for a task that stands alone. */
+  stack: string | null;
+  /** The open tasks it depends on that its stack does not show under it: "demo.1, in another stack"; null when there are none. */
+  needs: string | null;
+}
+
+/** Where an open task stands, in the words status and the console share. A view of one workspace names no other's task. */
+export function standOf(db: DB, iq: InitiativeQueue, id: string, next: string | null, client?: string): QueueStand {
+  const g = iq.groups.find((x) => x.tasks.includes(id))!;
+  const started = iq.members.find((m) => m.id === id)!.started;
+  const place = started || g.place === null ? null : `${ordinal(g.place)} in the queue${g.tasks.length > 1 ? ', with its stack' : ''}${id === next ? '; next to start' : ''}`;
+  const mine = q.task(db, id)!.initiative_id;
+  const needs = undrawn([g], iq.links.filter((l) => l.task === id)).flatMap((l) => {
+    const o = q.task(db, l.after)!;
+    if (mergedInto(db, o)) return [];
+    if (client !== undefined && q.initiative(db, o.initiative_id)?.client !== client) return [OTHER_WORKSPACE_TASK];
+    if (o.initiative_id !== mine) return [`${o.id}, of initiative ${o.initiative_id}`];
+    return [`${o.id}${iq.groups.some((x) => x.tasks.length > 1 && x.tasks.includes(o.id)) ? ', in another stack' : ''}`];
+  });
+  return { place, stack: stackText(g, id), needs: needs.join('; ') || null };
+}
+
+function writeOrder(db: DB, order: readonly string[]): void {
+  order.forEach((id, i) => run(db, 'UPDATE tasks SET queue_place = ? WHERE id = ?', i + 1, id));
+}
+
+function openTask(db: DB, id: string): TaskRow {
+  const t = q.task(db, id);
+  if (!t) throw new Error(`no task ${id}`);
+  if (t.closed_at) throw new Error(`${id} is closed (${t.outcome}), so it is in no queue`);
+  return t;
+}
+
+/** Moves a task, with the rest of its stack, to another place in its initiative's queue. Returns what to tell the developer; throws on a refusal. */
+export function moveTask(c: Ctx, id: string, where: Where): string {
+  const ini = openTask(c.db, id).initiative_id;
+  if ('other' in where) {
+    const other = openTask(c.db, where.other).initiative_id;
+    if (other !== ini) throw new Error(`${where.other} is in initiative ${other}, and ${id} in ${ini}: each has a queue of its own`);
+  }
+  const moved = tx(c.db, () => {
+    const iq = queueOf(c, ini);
+    const m = move(iq.members, iq.links, id, where);
+    writeOrder(c.db, m.order);
+    for (const x of m.moved) logEvent(c.db, 'queue', `${x} moved ${where.at}${'other' in where ? ` ${where.other}` : ''} in the queue of ${ini}${x === id ? '' : `, with ${id}, of its stack`}`, { task: x });
+    return m.moved;
+  });
+  const iq = queueOf(c, ini);
+  const place = ordinal(iq.groups.find((g) => g.tasks.includes(id))!.place!);
+  const next = nextInQueue(c.db, iq);
+  return `${moved.length > 1 ? `${moved.slice(0, -1).join(', ')} and ${moved.at(-1)}, a stack, are` : `${id} is`} ${place} in the queue of ${ini}; ${next ? `next to start: ${withName(c.db, next)}` : 'none can start yet'}`;
+}
+
+/** The links a task waits on: those to tasks that are still open and not merged. */
+function openWaits(db: DB, id: string): string[] {
+  return waited(db, id).filter((w) => !w.done).map((w) => w.id);
+}
+
+/** Every wait between open tasks, one line each, with the command that makes it a place in the queue. */
+export function waitsList(db: DB, client?: string): string[] {
+  const tasks = all<TaskRow & { client: string }>(db, `SELECT DISTINCT t.*, i.client FROM task_after a JOIN tasks t ON t.id = a.task_id JOIN initiatives i ON i.id = t.initiative_id
+    WHERE t.closed_at IS NULL AND i.lifecycle = 'active' ORDER BY t.initiative_id, t.created_at, t.rowid`).filter((t) => !client || t.client === client);
+  return tasks.flatMap((t) => {
+    const on = openWaits(db, t.id);
+    return on.map((o) => `${withName(db, t.id)} waits for ${withName(db, o)}: callboard task later ${t.id}${on.length > 1 ? ` --for ${o}` : ''}`);
+  });
+}
+
+/**
+ * Turns the tasks' waits, or only those for one task, into places in the
+ * queue: each stays behind what it waited for, and no longer depends on it.
+ * Returns what to tell the developer; throws on a refusal, having changed nothing.
+ */
+export function makeLater(c: Ctx, ids: readonly string[], only?: string): string[] {
+  const db = c.db;
+  const drop: Link[] = [];
+  for (const id of new Set(ids)) {
+    openTask(db, id);
+    const on = openWaits(db, id).filter((o) => only === undefined || o === only);
+    if (!on.length) throw new Error(only === undefined ? `${id} waits for no open task` : `${id} does not wait for ${only}, or that task is done`);
+    drop.push(...on.map((after) => ({ task: id, after })));
+  }
+  const inis = [...new Set(drop.map((d) => q.task(db, d.task)!.initiative_id))];
+  tx(db, () => {
+    for (const ini of inis) {
+      const iq = queueOf(c, ini);
+      const mine = drop.filter((d) => iq.members.some((m) => m.id === d.task));
+      const { order } = later(iq.members, iq.links, mine);
+      for (const d of mine) {
+        run(db, 'DELETE FROM task_after WHERE task_id = ? AND after = ?', d.task, d.after);
+        logEvent(db, 'after', `${d.task} no longer waits for ${d.after}: it is later in the queue`, { task: d.task });
+      }
+      writeOrder(db, order);
+    }
+  });
+  const out: string[] = [];
+  const free: string[] = [];
+  for (const ini of inis) {
+    const iq = queueOf(c, ini);
+    for (const id of new Set(drop.map((d) => d.task))) {
+      const m = iq.members.find((x) => x.id === id);
+      if (!m) continue;
+      const place = standOf(db, iq, id, null).place;
+      out.push(`${id} no longer waits for ${drop.filter((d) => d.task === id).map((d) => d.after).join(', ')}${place ? `; it is ${place}` : ''}`);
+      if (!m.started && !isTaskHeld(q.task(db, id)!) && !openWaits(db, id).length) free.push(id);
+    }
+  }
+  if (free.length) out.push(`can start now: ${free.sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).join(', ')}. A delegate with ready may start ${free.length === 1 ? 'it' : 'them'}; to keep one back: callboard task hold <task>`);
+  return out;
+}
+
+/** [ready] items in the order of their initiatives' queues, in the places the list gives such items. */
+export function readyInOrder(c: Ctx, items: AttentionItem[]): AttentionItem[] {
+  const at = items.flatMap((i, k) => (i.kind === 'ready' ? [k] : []));
+  if (at.length < 2) return items;
+  const iniOf = (i: AttentionItem) => q.task(c.db, i.task)!.initiative_id;
+  const out = [...items];
+  for (const ini of new Set(at.map((k) => iniOf(items[k]!)))) {
+    const slots = at.filter((k) => iniOf(items[k]!) === ini);
+    if (slots.length < 2) continue;
+    const iq = queueOf(c, ini);
+    const order = queueOrder(iq.members, iq.links);
+    const mine = slots.map((k) => items[k]!).sort((a, b) => order.indexOf(a.task) - order.indexOf(b.task));
+    slots.forEach((k, n) => { out[k] = mine[n]!; });
+  }
+  return out;
 }

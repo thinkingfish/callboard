@@ -13,7 +13,7 @@ import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { buildBoard } from '../src/board.ts';
 import { attention, statusText } from '../src/view.ts';
-import { addAfter, mergedInto } from '../src/queue.ts';
+import { addAfter, mergedInto, moveTask } from '../src/queue.ts';
 import { setHeld } from '../src/tasks.ts';
 import { ROOT, fileTempDir, meminfo } from './helpers.ts';
 
@@ -207,4 +207,43 @@ test('a launch the memory gate holds has started the task: the console shows the
   assert.equal(t.start, null, 'a started task has no Start line');
   assert.doesNotMatch(t.stage, /planned|queued/);
   assert.equal(t.sessions.find((s) => s.id === 'cb.30.author')!.waiting, 'waiting to start: 1 GiB of memory is available, below the 4 GiB threshold (resources.min-available)');
+});
+
+test('status and the board give the same order, the same stacks, the same places, and the same next task', () => {
+  task('cb.50', 'fifty');
+  task('cb.51', 'fifty-one');
+  addAfter(db, 'cb.51', 'cb.50');
+  addAfter(db, 'cb.51', 'cb.43');
+  moveTask(c, 'cb.51', { at: 'first' });
+  const board = buildBoard(c);
+  const stream = board.streams.find((x) => x.id === 'cb')!;
+  const text = statusText(c);
+  assert.deepEqual([...text.matchAll(/▸ (cb\.\d+)/g)].map((m) => m[1]), stream.tasks);
+  assert.deepEqual(stream.groups.find((g) => g.includes('cb.50')), ['cb.51', 'cb.50']);
+  // Each stack's rows, from the mark at the left of each task.
+  const drawn: string[][] = [];
+  for (const m of text.matchAll(/^ {2}(?:([┌├└]) )?▸ (cb\.\d+)/gm)) {
+    if (!m[1] || m[1] === '┌') drawn.push([]);
+    drawn.at(-1)!.push(m[2]!);
+  }
+  assert.deepEqual(drawn, stream.groups);
+  assert.match(text, new RegExp(`\n {2}Queue {5}${stream.queue!.replace(/[.\[\]()]/g, '\\$&')}\n`));
+  assert.match(stream.queue!, /next to start: cb\.50/);
+  for (const t of board.tasks) {
+    const block = text.slice(text.indexOf(`▸ ${t.id} `)).split(/\n.*▸ /)[0]!;
+    assert.equal(/ Queue {3}(.*)/.exec(block)?.[1] ?? null, t.queue.place, t.id);
+    assert.equal(/ Needs {3}(.*)/.exec(block)?.[1] ?? null, t.queue.needs, t.id);
+  }
+  assert.equal(board.tasks.find((t) => t.id === 'cb.51')!.queue.needs, /in another stack/.test(text) ? 'cb.43, in another stack' : 'cb.43');
+});
+
+test('another workspace\'s task is said only as one', () => {
+  run(db, 'INSERT INTO clients (name, fake_profile) VALUES (?, ?)', 'globex', dir);
+  run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', 'gx', 'Hush', 'globex', '', now());
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('gx.1', 'gx', ?, 'hush', 'main', 'hush', ?)", repo, now());
+  addAfter(db, 'cb.40', 'gx.1');
+  const mine = buildBoard(c, { client: 'acme' });
+  assert.equal(mine.tasks.find((t) => t.id === 'cb.40')!.queue.needs, 'a task of another workspace');
+  assert.doesNotMatch(JSON.stringify(mine) + statusText(c, { client: 'acme' }), /gx\.1|hush/i);
+  assert.equal(boardTask('cb.40').queue.needs, 'gx.1, of initiative gx');
 });

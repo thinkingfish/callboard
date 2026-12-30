@@ -50,7 +50,8 @@ import {
   unsetPrice, usageExport, usageReport, usageText,
 } from './usage.ts';
 import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, dimensionName, MEASURES, PERIODS, parsePrice, parseWhen, parseWhere, priceFor } from './core/usage.ts';
-import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
+import { addAfter, afterOf, clearAfter, isTaskHeld, makeLater, moveTask, nextInQueue, queueOf, waited, waitsList } from './queue.ts';
+import type { Where as QueuePlace } from './core/stacks.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
 import { askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, requestReady, restoreBody, retryPublish } from './publish.ts';
@@ -74,7 +75,7 @@ import {
   handoffText as delegateHandoffText, inForceCount, standingOf, standingText, stateOf, taskIn, useStanding, worknoteOf, worknoteText,
 } from './standing.ts';
 import { LIMITS, handoffCommand, isStandingKind, isWorknoteKind, parseRef, standingProblem, tasksOf } from './core/standing.ts';
-import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
+import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, editInitiative, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
 import { addSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
 import { CATCH_UPS, PR_POLICIES, parseCadence, type CatchUp, type PrPolicy } from './core/schedule.ts';
@@ -107,6 +108,8 @@ Setup
   initiative add <id> --workspace W --name N [--goal G] [--repo PATH] [--delivery on|off]
                                         --delivery: whether Callboard types handoffs into its sessions;
                                         left out, delivery.default (on unless you set it to shadow)
+  initiative edit <id> [--name N] [--goal G]
+                                        change its name or goal; --goal "" clears the goal. The ID stays
   initiative archive <id> [--close-tasks] [--force]
                                         archive; refused while it has open tasks, unless
                                         --close-tasks closes each one first (as callboard close)
@@ -139,8 +142,16 @@ Setup
                                         (as the session lists it, such as superpowers:systematic-debugging)
                                         or Claude Code plugin turned off, to compare a skill on and off
                                         (see task skills-off)
-  task after <task> <other>             make a task wait for another
+  task after <task> <other>             make a task wait for another, whose work it depends on; tasks linked
+                                        so are shown as a stack. For "later", move it in the queue instead
   task after <task> --clear [<other>]   stop it waiting for <other>, or for every task
+  task move <task> first|last           move a task that has not started in its initiative's queue; its stack
+  task move <task> before|behind <other>   moves with it. A new task goes to the end. The first task that is not
+                                        held and waits for nothing is the next to start; launches that already
+                                        wait for a session are not in the queue, and nothing here moves them
+  task later [--workspace W]            list every wait for an open task, with the command that clears it
+  task later <task>... [--for <other>]  these waits, or only those for <other>, meant "later", not that the task
+                                        depends on the other: make each a place in the queue behind it
   task hold <task>                      hold back a task that has not started: it is not [ready], and no
                                         delegate starts it, until you release it
   task unhold <task>                    release a held task
@@ -3056,7 +3067,7 @@ function dispatch(argv: string[], given: CliIo): void {
         for (const r of rows) say(r.map((x, k) => (k < 4 ? x.padEnd(w[k]!) : x)).join('  '));
         return;
       }
-      if (!id) die('usage: initiative list [--workspace W] | initiative add|archive|reopen|progress|scope <id> ...');
+      if (!id) die('usage: initiative list [--workspace W] | initiative add|edit|archive|reopen|progress|scope <id> ...');
       if (sub === 'add') {
         const a = args(rest.slice(2), { workspace: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, repo: { type: 'string', multiple: true }, delivery: { type: 'string' } });
         if (!a.values.workspace || !q.client(db, a.values.workspace)) die(`initiative add needs --workspace naming a configured workspace`);
@@ -3091,6 +3102,17 @@ function dispatch(argv: string[], given: CliIo): void {
       // The advisor's own initiative is Callboard's: it is never archived, reopened, or given progress or scope.
       if (q.initiative(db, id)?.lifecycle === ADVISOR_LIFECYCLE) die(`${id} holds a workspace's advisor, not your work; see it with callboard advisor status`);
       if (q.initiative(db, id)?.lifecycle === WRITER_LIFECYCLE) die(`${id} holds a workspace's writer, not your work; see it with callboard writer status`);
+      if (sub === 'edit') {
+        const a = args(rest.slice(2), { name: { type: 'string' }, goal: { type: 'string' } });
+        if (a.positionals.length || (a.values.name === undefined && a.values.goal === undefined)) die('usage: initiative edit <id> [--name N] [--goal G] (--goal "" clears the goal)');
+        if (!q.initiative(db, id)) noInitiative(db, id);
+        try {
+          say(editInitiative(db, id, a.values));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       if (sub === 'archive') {
         if (!q.initiative(db, id)) noInitiative(db, id);
         const a = args(rest.slice(2), { 'close-tasks': { type: 'boolean' }, force: { type: 'boolean' } });
@@ -3149,7 +3171,7 @@ function dispatch(argv: string[], given: CliIo): void {
         say(`scope of ${id}: ${[...scopeOf(db, id), ...repos].join(', ') || '(empty)'}`);
         return;
       }
-      die('usage: initiative list [--workspace W] | initiative add|archive|reopen|progress|scope <id> ...');
+      die('usage: initiative list [--workspace W] | initiative add|edit|archive|reopen|progress|scope <id> ...');
     }
     case 'delivery': {
       const [mode, id] = rest;
@@ -3169,6 +3191,33 @@ function dispatch(argv: string[], given: CliIo): void {
         if (!q.task(db, id)) die(`no task ${id}`);
         try {
           say(a.values.clear ? clearAfter(db, id, other ?? null) : addAfter(db, id, other!));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
+      if (sub === 'move') {
+        const [id, at, other, ...extra] = rest.slice(1);
+        const to: QueuePlace | null = at === 'first' || at === 'last' ? (other ? null : { at }) : (at === 'before' || at === 'behind') && other ? { at, other } : null;
+        if (!id || !to || extra.length) die('usage: task move <task> first|last | task move <task> before|behind <other>');
+        try {
+          say(moveTask(c, id, to));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
+      if (sub === 'later') {
+        const a = args(rest.slice(1), { for: { type: 'string', multiple: true }, workspace: { type: 'string' } });
+        const only = a.values.for ?? [];
+        if (only.length > 1 || (a.positionals.length ? a.values.workspace !== undefined : only.length)) die('usage: task later [--workspace W] | task later <task>... [--for <other>]');
+        try {
+          if (a.positionals.length) for (const l of makeLater(c, a.positionals, only[0])) say(l);
+          else {
+            const list = waitsList(db, a.values.workspace);
+            for (const l of list) say(l);
+            say(list.length ? 'A wait whose task depends on the other stays as it is. One that only meant "later": run its command, which keeps the task behind the other in the queue.' : 'No task waits for an open task.');
+          }
         } catch (e) {
           die((e as Error).message);
         }
@@ -3246,7 +3295,7 @@ function dispatch(argv: string[], given: CliIo): void {
         }
         return;
       }
-      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|hold|unhold|brief|title|name|skills-off|plugins-off|discard <task> ... (see callboard help)');
+      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|move|later|hold|unhold|brief|title|name|skills-off|plugins-off|discard <task> ... (see callboard help)');
       taskAdd(db, ini, rest.slice(2), say);
       return;
     }
@@ -3609,13 +3658,18 @@ function dispatch(argv: string[], given: CliIo): void {
       if (!q.task(db, task)) die(`no task ${task}`);
       const a = args(rest.slice(1), { role: { type: 'string' }, force: { type: 'boolean' } });
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
-      const held = isTaskHeld(q.task(db, task)!);
+      const row = q.task(db, task)!;
+      const held = isTaskHeld(row);
+      // The queue as it stood: a task started for the first time leaves it.
+      const iq = queueOf(c, row.initiative_id);
+      const next = iq.members.some((m) => m.id === task && !m.started) ? nextInQueue(db, iq) : null;
       const results = startTask(db, c.adapter, task, roleOpt(a.values.role), { force: a.values.force, by: requester() });
       for (const r of results) say(`${r.participant}: ${r.outcome}`);
       if (acting && results.length) logDelegated(db, acting, `start of ${task} (${results.map((r) => `${r.participant}: ${r.outcome}`).join('; ')})`, task);
       // A launch held for memory has started too: the task left its queue.
       const left = results.some((r) => r.outcome.startsWith('started') || r.outcome.startsWith('waiting:'));
       if (open.length && left) say(`note: ${task} was waiting for ${open.join(', ')}, which ${open.length === 1 ? 'is' : 'are'} still open`);
+      if (next && next !== task && left) say(`note: ${next} ${taskName(q.task(db, next)!)} is next in the queue of ${row.initiative_id}`);
       // Only the developer starts a held task, and starting it ends the hold.
       if (held && left) {
         run(db, 'UPDATE tasks SET held_at = NULL WHERE id = ?', task);

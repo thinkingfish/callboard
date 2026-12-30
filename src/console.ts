@@ -347,7 +347,7 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   // The new-task form, a queued task's brief, its title and name, and holding a task back. A brief reaches the CLI on stdin.
   task: (a) => {
     const [sub, id, ...rest] = a;
-    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|name|hold|unhold|discard <task> ...');
+    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|name|move|hold|unhold|discard <task> ...');
     if (sub === 'add') {
       const usage = 'task add takes --repo=, --branch=, --base=, --name=, --title=, --template=, --brief=, --idea=, --hold=yes, and any number of --after=, --track=, --reader=';
       const flags = namedFlags(rest, ['repo', 'branch', 'base', 'name', 'title', 'template', 'brief', 'idea', 'hold', 'after*', 'track*', 'reader*'], usage);
@@ -397,8 +397,15 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
       // Empty clears it; after --, so a name that starts with a dash stays a name.
       return { argv: name ? ['task', 'name', id, '--', name] : ['task', 'name', id, '--clear'], target: { kind: 'task', id } };
     }
+    if (sub === 'move') {
+      const [at, other, ...extra] = rest;
+      const beside = at === 'before' || at === 'behind';
+      if ((!beside && at !== 'first' && at !== 'last') || beside !== (other !== undefined) || (other !== undefined && !ID.test(other)) || extra.length) throw new HttpError(400, 'usage: task move <task> first|last | task move <task> before|behind <other>');
+      // The other task is checked like the first, so another workspace's is refused as one that does not exist.
+      return { argv: ['task', 'move', id, at!, ...(other ? [other] : [])], target: { kind: 'task', id }, also: other ? [{ kind: 'task', id: other }] : [] };
+    }
     if ((sub === 'discard' || sub === 'hold' || sub === 'unhold') && !rest.length) return { argv: ['task', sub, id], target: { kind: 'task', id } };
-    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|name|hold|unhold|discard <task> ...');
+    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|name|move|hold|unhold|discard <task> ...');
   },
   // The ideas view: changes to an idea. A brief reaches the CLI on stdin.
   idea: (a) => {
@@ -469,6 +476,12 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   // A new initiative from the new-task form: its workspace decides which profiles its sessions use.
   initiative: (a) => {
     const [sub, id, ...rest] = a;
+    // The workstream dialog: its name, its goal, or both.
+    if (sub === 'edit' && id && ID.test(id)) {
+      const flags = namedFlags(rest, ['name', 'goal'], 'initiative edit takes --name= and --goal=');
+      if (!flags.length) throw new HttpError(400, 'usage: initiative edit <id> [--name=N] [--goal=G]');
+      return { argv: ['initiative', 'edit', id, ...flags.map((f) => `--${f.name}=${f.value}`)], target: { kind: 'initiative', id } };
+    }
     if (sub !== 'add' || !id || !ID.test(id)) throw new HttpError(400, 'usage: initiative add <id> --workspace=W --name=N [--goal=G] [--repo=PATH]');
     // --client= is the name --workspace= had; it still works, as --workspace=, so naming both is naming it twice.
     const named = rest.map((f) => (f.startsWith('--client=') ? `--workspace=${f.slice('--client='.length)}` : f));

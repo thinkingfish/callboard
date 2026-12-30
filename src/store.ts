@@ -47,6 +47,8 @@ export interface TaskRow {
   idea: number | null;
   /** When the developer held it back (task add --hold, task hold); null when it is not held. */
   held_at: string | null;
+  /** Its place in its initiative's queue; null when nothing there has moved since it was added. */
+  queue_place: number | null;
   /** callboard park: notes asked for at; the sessions ended at (parked_at), by park or because they were lost; resumed at. */
   park_requested_at: string | null;
   parked_at: string | null;
