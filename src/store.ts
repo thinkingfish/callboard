@@ -1,6 +1,6 @@
 // Typed row access over the SQLite store.
 import type { DB } from './db.ts';
-import type { ReportOutcome } from './core/predict.ts';
+import type { ReportOutcome, SentRequest } from './core/predict.ts';
 
 export interface WorkspaceRow {
   name: string;
@@ -390,6 +390,11 @@ export const q = {
     all<DocumentRow>(db, 'SELECT * FROM documents WHERE question_id = ? ORDER BY version', questionId),
   latestSubmission: (db: DB, taskId: string) =>
     one<SubmissionRow>(db, 'SELECT * FROM submissions WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId),
+  /** The review requests the task's reviewer was sent, oldest first. */
+  sentRequests: (db: DB, taskId: string) =>
+    all<SentRequest>(db, `SELECT h.trigger_key AS "trigger", h.commit_sha AS "commit", COALESCE(h.sending_at, h.sent_at, h.created_at) AS at
+      FROM handoffs h JOIN participants p ON p.id = h.to_participant
+      WHERE h.task_id = ? AND p.role = 'reviewer' AND h.kind IN ('first-review', 're-review', 'catch-up') AND h.status IN ('sending', 'sent', 'uncertain') ORDER BY h.id`, taskId),
   /** The worker's latest report that no reopen has superseded: a solo task is finished while there is one. */
   currentReport: (db: DB, taskId: string) =>
     one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? AND superseded_at IS NULL ORDER BY id DESC LIMIT 1', taskId),

@@ -1,7 +1,7 @@
 // Properties of predict, checked on every sequence the generator in
 // events.ts enumerates. Each property has a name, a one-line rationale, and a
 // check that returns null when it holds or a description of what broke.
-import { isTurn, predict, predictionKey, type HoldWhy, type Prediction, type PredictInput } from '../../src/core/predict.ts';
+import { isTurn, predict, predictionKey, type HoldWhy, type Prediction, type Turn, type PredictInput } from '../../src/core/predict.ts';
 import { parseFeedback, type Round } from '../../src/core/thread.ts';
 import { DEFAULT_MAX_ROUNDS } from '../../src/core/prefs.ts';
 import { apply, AUTHOR, CONFIGS, enumerate, feedbackText, predictInput, REVIEWER, seqName, type Config, type Ev, type Node, type SkipRule, type World } from './events.ts';
@@ -151,6 +151,31 @@ const reviewedPlan = (input: PredictInput, i: number): boolean => !!(input.submi
  */
 const DEVELOPER_RETURNS = new Set<Ev['kind']>(['cap', 'verdict']);
 
+/**
+ * A submission the reviewer was never told of that the request leaves out,
+ * or one it lists although an accepted convergence covers it. Never told of:
+ * made after the reviewer's last round, or during it and of a later commit
+ * than the round's own.
+ */
+function missedSubmission(input: PredictInput, p: Turn): string | null {
+  const { accepted } = reviewState(input);
+  const li = input.rounds.findLastIndex((r) => r.role === 'reviewer');
+  const last = input.rounds[li];
+  const settled = input.rounds.findLastIndex((r) => accepted.has(r.n));
+  const subs = input.submissions ?? [];
+  const own = last?.tip === undefined ? -1 : subs.findIndex((s) => s.commit === last.commit);
+  for (const [n, s] of subs.entries()) {
+    const listed = !!p.covers?.includes(s);
+    if (s.roundsBefore <= settled) {
+      if (listed) return `S${s.id} is listed again after a convergence covered it`;
+    } else if (!listed && (s.roundsBefore > li || (own >= 0 && n > own && s.commit !== last!.commit && s.roundsBefore === li))) {
+      return `S${s.id} is not listed, and no review has covered it`;
+    }
+  }
+  if (p.submission && !p.covers?.includes(p.submission)) return `the submission under review, S${p.submission.id}, is not listed`;
+  return null;
+}
+
 const isQuestionHold = (p: Prediction) => p.next === 'waiting-on-yao' && p.why === 'question';
 const trigger = (p: Prediction) => (isTurn(p) ? p.trigger : null);
 
@@ -280,7 +305,7 @@ export const PROPERTIES: readonly Property[] = [
   },
   {
     name: 'turn-carries-prompt',
-    why: 'composePrompt reads the round or submission a turn names (p.round!, p.submission!); a turn without them crashes the pass that delivers it.',
+    why: 'composePrompt reads the round or submission a turn names (p.round!, p.submission!); a turn without them crashes the pass that delivers it. A review request also lists the submissions no review has covered; one left out is lost to the reviewer.',
     check: ({ input, p }) => {
       if (!isTurn(p) || !p.trigger) return null;
       // The review of an implementation starts afresh after its plan converged.
@@ -292,14 +317,14 @@ export const PROPERTIES: readonly Property[] = [
           return p.round && p.round.verdict === 'findings' ? null : 'a findings turn without a findings round';
         case 'catch-up':
           if (!p.round || !p.reviewed) return 'a catch-up without its round and reviewed commit';
-          return p.submission && p.submission.commit === p.reviewed ? 'a catch-up that names the submission already reviewed' : null;
+          return missedSubmission(input, p);
         case 'implement':
           return p.round && p.round.verdict === 'converged' ? null : 'an implement turn without the round that converged';
         case 'first-review':
         case 're-review':
           if (!p.round && !p.submission) return `a ${p.kind} with neither a round nor a submission`;
           if ((p.kind === 'first-review') !== firstReview) return `kind ${p.kind}, but ${firstReview ? 'no' : 'a'} reviewer round of this work exists`;
-          return null;
+          return missedSubmission(input, p);
         default:
           return `a turn with trigger ${p.trigger} and kind ${String(p.kind)}`;
       }

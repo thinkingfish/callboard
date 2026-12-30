@@ -86,21 +86,54 @@ test('prices: published by default, the developer\'s replace a model whole, a da
   assert.equal(usd(12.345), '$12.35');
 });
 
+const clock = (h: string) => T(`2026-11-30T${h}:00Z`);
+/** Submissions that are no plans, each of a commit of its own. */
+const subs = (...at: string[]) => at.map((h) => ({ at: clock(h), commit: h, plan: false }));
+
 test('phases: implementation, a round per submission until the review converges, then the follow-up, which a catch-up does not end', () => {
   const marks = phaseTimeline({
-    submissions: [T('2026-11-30T10:10:00Z'), T('2026-11-30T10:45:00Z'), T('2026-11-30T11:30:00Z')],
-    reviews: [{ at: T('2026-11-30T10:38:00Z'), verdict: 'findings' }, { at: T('2026-11-30T11:00:00Z'), verdict: 'converged' }, { at: T('2026-11-30T11:35:00Z'), verdict: 'converged' }],
+    submissions: subs('10:10', '10:45', '11:30'),
+    reviews: [{ at: clock('10:38'), verdict: 'findings', commit: 'c' }, { at: clock('11:00'), verdict: 'converged', commit: 'c' }, { at: clock('11:35'), verdict: 'converged', commit: 'c' }],
   });
   const at = (iso: string) => phaseAt(marks, T(iso));
   assert.deepEqual(['10:00', '10:10', '10:44', '10:45', '10:59', '11:00', '11:31', '12:00'].map((h) => at(`2026-11-30T${h}:00Z`)),
     ['implementation', 'review 1', 'review 1', 'review 2', 'review 2', 'follow-up', 'follow-up', 'follow-up']);
   // Findings after a convergence reopen the review: the follow-up starts at the convergence after them.
   const reopened = phaseTimeline({
-    submissions: [T('2026-11-30T10:10:00Z'), T('2026-11-30T11:10:00Z')],
-    reviews: [{ at: T('2026-11-30T10:20:00Z'), verdict: 'converged' }, { at: T('2026-11-30T10:40:00Z'), verdict: 'findings' }, { at: T('2026-11-30T11:20:00Z'), verdict: 'converged' }],
+    submissions: subs('10:10', '11:10'),
+    reviews: [{ at: clock('10:20'), verdict: 'converged', commit: 'c' }, { at: clock('10:40'), verdict: 'findings', commit: 'c' }, { at: clock('11:20'), verdict: 'converged', commit: 'c' }],
   });
   assert.deepEqual(['10:30', '11:15', '11:25'].map((h) => phaseAt(reopened, T(`2026-11-30T${h}:00Z`))), ['review 1', 'review 2', 'follow-up']);
   assert.deepEqual(phaseTimeline({ submissions: [], reviews: [] }), [{ from: -Infinity, phase: 'implementation' }], 'a solo task is all implementation');
+});
+
+/** The phase at each time of a task whose plan (commit P) was submitted at 10:10. */
+const planned = (later: ReturnType<typeof subs>, reviews: [string, string, string][], at: string[], replies: [string, string][] = []) => {
+  const marks = phaseTimeline({
+    submissions: [{ at: clock('10:10'), commit: 'P', plan: true }, ...later],
+    reviews: reviews.map(([h, verdict, commit]) => ({ at: clock(h), verdict, commit })),
+    replies: replies.map(([h, commit]) => ({ at: clock(h), commit })),
+  });
+  return at.map((h) => phaseAt(marks, clock(h)));
+};
+
+test('phases of a plan: from its convergence to the next submission is implementation, and the follow-up waits for the implementation to converge', () => {
+  assert.deepEqual(planned(subs('10:30'), [['10:20', 'converged', 'P'], ['10:40', 'converged', '10:30']], ['10:00', '10:15', '10:25', '10:35', '10:45']),
+    ['implementation', 'review 1', 'implementation', 'review 2', 'follow-up']);
+  // Findings on the implementation, answered in a round.
+  assert.deepEqual(planned(subs('10:30'), [['10:20', 'converged', 'P'], ['10:40', 'findings', '10:30'], ['10:50', 'converged', 'Q']], ['10:25', '10:45', '10:55']),
+    ['implementation', 'review 2', 'follow-up']);
+  assert.deepEqual(planned([], [['10:20', 'converged', 'P']], ['10:25', '12:00']), ['implementation', 'implementation'], 'not submitted yet');
+  // A review of the plan that goes on past a converged round ends at its last one.
+  assert.deepEqual(planned([], [['10:20', 'converged', 'P'], ['10:30', 'findings', 'Q'], ['10:40', 'converged', 'R']], ['10:25', '10:35', '10:45']), ['review 1', 'review 1', 'implementation']);
+});
+
+test('phases of an implementation submitted while its plan was reviewed: it is under review until it converges itself', () => {
+  assert.deepEqual(planned(subs('10:15'), [['10:20', 'converged', 'P'], ['10:40', 'converged', '10:15']], ['10:12', '10:18', '10:30', '10:45']),
+    ['review 1', 'review 2', 'review 2', 'follow-up']);
+  // The plan converges at the commit of the author's round that answered findings on it, which no submission names.
+  assert.deepEqual(planned(subs('10:35'), [['10:20', 'findings', 'P'], ['10:40', 'converged', 'Q'], ['10:50', 'converged', '10:35']], ['10:32', '10:37', '10:45', '10:55'], [['10:30', 'Q']]),
+    ['review 1', 'review 2', 'review 2', 'follow-up']);
 });
 
 /** A call with every attribute; skills are those of its turn. */
