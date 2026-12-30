@@ -3,11 +3,28 @@
 // pass, and what the Check line says of it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { ActionsJob, EndedRun } from '../src/core/ci.ts';
-import { type AskedRun, askedOutcome, askedSentence, dispatchAnswer, readAskedNotice, runTitled } from '../src/core/cirun.ts';
+import type { ActionsJob, EndedRun, OwnRun } from '../src/core/ci.ts';
+import { type AskedRun, askedOutcome, askedSentence, dispatchAnswer, ownIsLater, readAskedNotice, runTitled } from '../src/core/cirun.ts';
 
 const [H, B, A, T, X] = ['a', 'b', 'c', 'd', 'e'].map((c) => c.repeat(40)) as [string, string, string, string, string];
 const note = (message: string, o: Record<string, unknown> = {}) => ({ annotation_level: 'notice', title: 'callboard check', message, ...o });
+
+test('the PR\'s own run is later than one asked for by its id, or by when a further attempt of it began', () => {
+  const [before, sent, after] = ['2026-12-30T10:00:00Z', '2026-12-30T10:02:00Z', '2026-12-30T10:03:00Z'];
+  const own = (run: string, o: Partial<OwnRun> = {}): OwnRun => ({ run, base: B, attempt: null, going: null, again: false, ...o });
+  const later = (o: OwnRun, run: string | null = '102') => ownIsLater(o, { run, at: sent });
+  assert.equal(later(own('103', { attempt: { n: 1, at: before } })), true, 'a clock that differs changes nothing');
+  assert.equal(later(own('99')), false, 'ids are numbers, not text');
+  assert.equal(later(own('101', { attempt: { n: 1, at: after } })), false);
+  assert.equal(later(own('101', { going: after })), false, 'a job of its first attempt waited for a runner');
+  assert.equal(later(own('101', { attempt: { n: 2, at: after } })), true);
+  assert.equal(later(own('101', { attempt: { n: 2, at: before } })), false);
+  assert.equal(later(own('101', { going: after, again: true })), true);
+  // The request's run is not known: only the times are left.
+  assert.equal(later(own('101', { attempt: { n: 1, at: after } }), null), true);
+  assert.equal(later(own('101', { attempt: { n: 1, at: before } }), null), false);
+  assert.equal(later(own('101'), null), false, 'nor when its own run began');
+});
 
 test('a notice names the head, the base, and, for a stacked run, the commit before it and the tree that gave', () => {
   assert.deepEqual(readAskedNotice([note(`head ${H} merged with base ${B}`)]), { head: H, base: B, after: null, tree: null });
@@ -29,15 +46,18 @@ test('GitHub\'s answer to a request is its run, a refusal, or none, which leaves
 });
 
 test('only the run whose title holds the request\'s own ID is the request\'s', () => {
-  const runs = { workflow_runs: [
+  const runs = [{ total_count: 3, workflow_runs: [
     { id: 3, event: 'workflow_dispatch', display_title: 'check asked for by Callboard (cb-2222)' },
     { id: 2, event: 'pull_request', display_title: 'Explain cb-1111' },
     { id: 1, event: 'workflow_dispatch', display_title: 'check asked for by Callboard (cb-1111)' },
-  ] };
+  ] }];
   assert.equal(runTitled(runs, 'cb-1111'), '1');
   assert.equal(runTitled(runs, 'cb-2222'), '3');
   assert.equal(runTitled(runs, 'cb-111'), null, 'a part of an ID is another ID');
   assert.throws(() => runTitled({ message: 'odd' }, 'cb-1111'), /no list of runs/, 'an answer that lists nothing is no word that there is none');
+  const short = [{ ...runs[0]!, total_count: 4 }];
+  assert.equal(runTitled(short, 'cb-1111'), '1');
+  assert.throws(() => runTitled(short, 'cb-3333'), /3 of 4 runs/, 'nor is a list that is not whole');
 });
 
 const job = (o: Partial<ActionsJob> = {}): ActionsJob => ({ id: '1', run: '9', name: 'tests (part 1 of 2)', workflow: 'check', result: 'passed', startedAt: null, completedAt: null, ...o });

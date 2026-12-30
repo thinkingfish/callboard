@@ -770,6 +770,31 @@ test('where CI runs the full check, an auto-merge goes on the pass of a run aske
   end(first, 'failed');
   assert.equal(merges(), 0);
   assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*the run of CI asked for on PR #${n} at \\S+ failed`));
+  // The PR's own run, older than that one, passes on the same base, one of its jobs having waited for a runner until after it was asked for.
+  const was = gh.view(n);
+  const late = new Date(clockNow(e) + 60_000).toISOString();
+  gh.pr(n, { head, base: moved, checks: 'passing', headRef: s.branch, ci: { run: 5, checked: { head, base: moved }, attemptAt: '2026-12-05T10:00:00Z', jobs: [{ id: 50, name: 'build', result: 'passed', minutes: 5 }, { id: 51, name: 'tests', result: 'passed', startedAt: late }] } });
+  gh.set(n, { title: was['title'], body: was['body'], isDraft: false, mergeable: 'MERGEABLE' });
+  ticks();
+  assert.equal(rows(e, "SELECT 1 FROM prs WHERE task_id = ? AND ci_json LIKE '%runConclusion%tests%'", id).length, 1, 'read');
+  assert.equal(merges(), 0, 'not on an older run, though a job of it started later');
+  // Another task's PR, merged first: its pass says nothing of this one alone.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/first', '--title', 'First', '--brief', 'x');
+  const other = rows<{ id: string }>(e, "SELECT id FROM tasks WHERE branch = 'feat/first'")[0]!.id;
+  e.cb('assign', other, '--role', 'author', '--agent', 'other-author', '--harness', 'fake', '--profile', e.profile('acme'));
+  const ahead = e.git('commit-tree', '-p', moved, '-m', 'first', `${moved}^{tree}`);
+  e.git('push', '-q', 'origin', `${ahead}:refs/heads/feat/first`);
+  e.cb('pr', '--task', other, '--url', 'https://github.com/acme/demo/pull/90', '--as', 'other-author');
+  gh.pr(90, { head: ahead, headRef: 'feat/first' });
+  ticks();
+  e.cb('ci', 'run', id, '--after', other);
+  ticks();
+  const stacked = gh.asked().at(-1)!;
+  assert.equal(stacked.inputs['after'], ahead);
+  gh.run({ run: stacked.id, checked: { head, base: moved, after: ahead, tree: 'f'.repeat(40) }, jobs: [{ id: 7, name: 'build', result: 'passed', minutes: 5 }] });
+  ticks();
+  assert.equal(rows(e, "SELECT 1 FROM ci_runs WHERE outcome = 'passed'").length, 1);
+  assert.equal(merges(), 0, 'not on a stacked pass');
   end(ask(), 'passed');
   await e.tickUntil('the merge', () => merges() === 1);
 });

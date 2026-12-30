@@ -13,7 +13,7 @@
 // The second is a stacked run's: another commit was merged first. The rules
 // for a PR's own runs (src/core/ci.ts) do not read it, so it is never taken
 // for a pass on that base.
-import { CHECKED_TITLE, type CiTarget, eachJob, type EndedRun, type ActionsJob, partsProblem, standsInIf } from './ci.ts';
+import { CHECKED_TITLE, type CiTarget, eachJob, type EndedRun, type ActionsJob, type OwnRun, partsProblem, standsInIf } from './ci.ts';
 
 /** The workflow file a request names: the one place its name matters, since GitHub takes no workflow by its display name. */
 export const ASKED_WORKFLOW_FILE = 'check.yml';
@@ -80,12 +80,16 @@ export function dispatchAnswer(end: CallEnd): { kind: 'run'; run: string } | { k
   return { kind: 'lost' };
 }
 
-/** The run whose title holds the request's ID, in GitHub's list of runs; null when none does. Throws for an answer that is no such list. */
-export function runTitled(list: unknown, request: string): string | null {
-  const runs = (list as { workflow_runs?: unknown } | null)?.workflow_runs;
-  if (!Array.isArray(runs)) throw new Error("GitHub gave no list of runs");
-  const hit = (runs as Record<string, unknown>[]).find((r) => r['event'] === 'workflow_dispatch' && String(r['display_title'] ?? '').split(/[^\w-]+/).includes(request));
-  return hit ? String(hit['id']) : null;
+/** The run whose title holds the request's ID, in the pages of GitHub's list of runs; null when none does. Throws for an answer that is no such list, or not all of it, which cannot say there is none. */
+export function runTitled(pages: unknown, request: string): string | null {
+  const list = (Array.isArray(pages) ? pages : []) as ({ total_count?: unknown; workflow_runs?: unknown } | null)[];
+  if (!list.length || !list.every((p) => Array.isArray(p?.workflow_runs))) throw new Error('GitHub gave no list of runs');
+  const runs = list.flatMap((p) => p!.workflow_runs as Record<string, unknown>[]);
+  const hit = runs.find((r) => r['event'] === 'workflow_dispatch' && String(r['display_title'] ?? '').split(/[^\w-]+/).includes(request));
+  if (hit) return String(hit['id']);
+  const [listed, total] = [new Set(runs.map((r) => String(r['id']))).size, Math.max(...list.map((p) => Number(p!.total_count)))];
+  if (listed !== total) throw new Error(`GitHub listed ${listed} of ${total} runs`);
+  return null;
 }
 
 /**
@@ -125,6 +129,21 @@ export function askedOutcome(ended: EndedRun, notices: Map<string, AskedNotice |
   const trees = new Set(jobs.map((j) => named(j)!.tree));
   if (trees.size !== 1) return as('unreadable', 'passed, but its jobs name different trees');
   return as('passed', null, [...trees][0]!);
+}
+
+/**
+ * Whether the PR's own run is later than one asked for on the same head. Run
+ * ids grow, so they give the order, and never when a job started, since one
+ * may wait long for a runner. A run started again keeps its id: then its
+ * attempt counts, by when that began. So does any run beside a request
+ * whose run is not known.
+ */
+export function ownIsLater(own: OwnRun, asked: { run: string | null; at: string }): boolean {
+  if (asked.run !== null && Number(own.run) > Number(asked.run)) return true;
+  if (asked.run !== null && !own.again && (own.attempt?.n ?? 1) === 1) return false;
+  // Of an attempt under way only its first job's start is known. It decides nothing yet, and is judged by its own start once it ended.
+  const began = own.attempt?.at ?? own.going;
+  return began !== null && Date.parse(began) > Date.parse(asked.at);
 }
 
 /** A request about the PR's head and base as polled, for the Check line. */

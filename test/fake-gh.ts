@@ -65,8 +65,8 @@
 // GitHub's API version 2026-03-10 does, or nothing for another version, as
 // earlier ones. With the file fail-dispatch it fails with its text and starts none;
 // with fail-dispatch-after it starts one, then fails. gh api
-// repos/<o>/<r>/actions/runs?event=...&branch=<b>&... lists those of the branch, the
-// newest first, titled as .github/workflows/check.yml titles them (fail-runs: it
+// repos/<o>/<r>/actions/workflows/check.yml/runs?event=...&branch=<b>&per_page=<n>... lists those of
+// the branch, the newest first, n a page (all pages with --paginate --slurp), titled as .github/workflows/check.yml titles them (fail-runs: it
 // fails with its text). gh api repos/<o>/<r>/actions/runs/<id>/cancel -X POST ends one as
 // cancelled, or answers 409 for one that ended.
 // gh api graphql -f query=... -f owner=<o> -f name=<r> -F number=<n> answers the
@@ -226,12 +226,14 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
     failIf('fail-dispatch-after');
     lose('dispatch');
     if (args.includes('X-GitHub-Api-Version: 2026-03-10')) print(`${JSON.stringify({ workflow_run_id: id, run_url: `https://api.github.com/${b}/${id}`, html_url: `https://github.com/acme/demo/actions/runs/${id}` })}\n`);
-  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/actions\/runs\?/.test(b ?? '')) {
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/actions\/workflows\/check\.yml\/runs\?/.test(b ?? '')) {
     failIf('fail-runs');
     const query = new URLSearchParams(b!.slice(b!.indexOf('?')));
     const runs = asked().filter((r) => r.ref === query.get('branch') && query.get('event') === 'workflow_dispatch').reverse()
       .map((r) => ({ id: r.id, event: 'workflow_dispatch', head_branch: r.ref, display_title: `check asked for by Callboard (${r.inputs['request']})` }));
-    print(`${JSON.stringify({ total_count: runs.length, workflow_runs: runs })}\n`);
+    const size = Number(query.get('per_page') ?? 30);
+    const pages = Array.from({ length: Math.max(1, Math.ceil(runs.length / size)) }, (_, i) => ({ total_count: runs.length, workflow_runs: runs.slice(i * size, (i + 1) * size) }));
+    print(`${JSON.stringify(args.includes('--slurp') ? pages : pages[0])}\n`);
   } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/actions\/runs\/\d+\/cancel$/.test(b ?? '') && opt('-X') === 'POST') {
     const file = join(dir, `run-${/runs\/(\d+)/.exec(b!)![1]}.json`);
     const r = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;

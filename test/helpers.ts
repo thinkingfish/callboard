@@ -904,6 +904,8 @@ export interface FakeGh {
   failDispatch: (msg: string | null, o?: { after?: boolean }) => void;
   /** Makes the list of runs fail with msg; null: it answers again. */
   failRuns: (msg: string | null) => void;
+  /** Adds runs others asked for on a branch, newer than any so far, to those GitHub lists. */
+  addAsked: (n: number, ref: string) => void;
   /** A run as gh gives it from now on: its state, its jobs, and their annotations. */
   run: (ci: FakeCiRun) => void;
   /** Makes gh pr ready fail with msg; null: not. */
@@ -1007,6 +1009,8 @@ export interface FakeCiRun {
   run: number;
   /** The commits the jobs' notice names; left out, the jobs write none. */
   checked?: { head: string; base: string; after?: string; tree?: string };
+  /** When its latest attempt started, as GitHub says once asked for the run; left out, it does not. */
+  attemptAt?: string;
   /** Whether GitHub says the run ended; left out, it ended once no job of it is running. */
   ended?: boolean;
   /** How the run ended once it did; left out, failure if a job failed, cancelled if one was, else success. */
@@ -1132,13 +1136,18 @@ export function fakeGh(e: Env, o: { origin?: string; here?: boolean } = {}): Fak
       return { id: j.id, run_id: ci.run, run_attempt: j.attempt ?? 1, name: j.name, workflow_name: 'check', status: j.result === 'running' ? 'in_progress' : 'completed',
         conclusion: j.result === 'running' ? null : j.result === 'passed' ? 'success' : j.result === 'failed' ? 'failure' : j.result, started_at: started, completed_at: j.result === 'running' ? null : at };
     });
-    writeFileSync(join(dir, `run-${ci.run}.json`), JSON.stringify({ id: ci.run, run_attempt: Math.max(1, ...all.map((j) => j.attempt ?? 1)), status: ended ? 'completed' : 'in_progress', conclusion: ended ? conclusion : null, jobs }));
+    writeFileSync(join(dir, `run-${ci.run}.json`), JSON.stringify({ id: ci.run, run_attempt: Math.max(1, ...all.map((j) => j.attempt ?? 1)), status: ended ? 'completed' : 'in_progress', conclusion: ended ? conclusion : null, ...(ci.attemptAt ? { run_started_at: ci.attemptAt } : {}), jobs }));
   };
   giveHere(dir, o.here ?? false);
   return {
     remote,
     run: writeRun,
     asked: () => (existsSync(join(dir, 'asked.json')) ? JSON.parse(readFileSync(join(dir, 'asked.json'), 'utf8')) : []) as ReturnType<FakeGh['asked']>,
+    addAsked(n, ref) {
+      const f = join(dir, 'asked.json');
+      const had = (existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []) as unknown[];
+      writeFileSync(f, JSON.stringify([...had, ...Array.from({ length: n }, (_, i) => ({ id: 20_000 + had.length + i, ref, inputs: { request: `other-${i}` } }))]));
+    },
     failDispatch: (msg, o = {}) => {
       toggle('fail-dispatch', o.after ? null : msg);
       toggle('fail-dispatch-after', o.after ? msg : null);

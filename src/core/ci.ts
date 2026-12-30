@@ -61,14 +61,21 @@ export interface Checked {
  * would not give its annotations); and runConclusion, its run's conclusion
  * (success, failure, ...), on each job that counts for the run as gh listed
  * its jobs once it ended (withEndedRun), absent on any other job, with
- * runAmbiguous where which jobs count is unclear (EndedRun).
+ * runAmbiguous where which jobs count is unclear, and runAttempt (EndedRun).
  */
 export interface CiJob extends ActionsJob {
   checked?: Checked | null;
   runConclusion?: string;
   runAmbiguous?: string;
+  runAttempt?: Attempt;
   /** What a failed job's error annotations say failed (errorsOf); absent for any other. */
   errors?: string[];
+}
+
+/** A run's latest attempt, from 1, and when it began: a run started again keeps its id. */
+export interface Attempt {
+  n: number;
+  at: string;
 }
 
 /**
@@ -83,6 +90,8 @@ export interface EndedRun {
   conclusion: string;
   jobs: ActionsJob[];
   ambiguous?: string;
+  /** Absent where gh does not say when it began. */
+  attempt?: Attempt;
 }
 
 const NOTICE = /^head ([0-9a-f]{40}|[0-9a-f]{64}) merged with base ([0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -139,10 +148,32 @@ export function ciRunTime(jobs: CiJob[]): { ms: number; at: string } | null {
   return ms > 0 ? { ms, at: new Date(Math.max(...ends)).toISOString() } : null;
 }
 
-/** When the last job of the head's latest run of the CI check started, and the base its jobs name, null while none does; null when there is no run. */
-export function latestStart(jobs: CiJob[]): { at: string | null; base: string | null } | null {
+/** The head's latest run of the CI check, as far as its place among other runs goes. */
+export interface OwnRun {
+  run: string;
+  /** The base its jobs name; null while none does. */
+  base: string | null;
+  /** Its latest attempt, once it ended and gh said when that began. */
+  attempt: Attempt | null;
+  /** While it runs, when the first job of the attempt under way started; null once it ended. */
+  going: string | null;
+  /** Whether what runs is a further attempt of a run that had ended. */
+  again: boolean;
+}
+
+export function ownRun(jobs: CiJob[]): OwnRun | null {
   const r = latestRun(jobs);
-  return r && { at: r.inRun.flatMap((j) => (j.startedAt ? [j.startedAt] : [])).sort().at(-1) ?? null, base: r.inRun.find((j) => j.checked)?.checked?.base ?? null };
+  if (!r) return null;
+  const listed = jobs.filter((j) => isCiJob(j) && j.run === r.run && j.runConclusion !== undefined);
+  // Jobs newer than every one gh listed are of the attempt under way (latestRun).
+  const newest = Math.max(...listed.map((j) => Number(j.id)));
+  const under = r.ended === null ? r.inRun.filter((j) => !listed.length || Number(j.id) > newest) : [];
+  return {
+    run: r.run, base: r.inRun.find((j) => j.checked)?.checked?.base ?? null,
+    attempt: r.ended === null ? null : r.inRun[0]!.runAttempt ?? null,
+    going: under.flatMap((j) => (j.startedAt ? [j.startedAt] : [])).sort()[0] ?? null,
+    again: r.ended === null && listed.length > 0,
+  };
 }
 
 /** Whether gh's answer for an Actions run (gh api repos/<o>/<r>/actions/runs/<run>) says it ended. */
@@ -192,7 +223,7 @@ export function readEndedRun(run: unknown, pages: unknown): EndedRun | null {
     const inAttempt = (a: number) => of.filter((j) => j.attempt === a).length;
     return of.some((j) => inAttempt(j.attempt) > inAttempt(last));
   });
-  return { conclusion: String(r!['conclusion']), jobs: kept.map(({ attempt: _, ...j }) => j), ...(ambiguous !== undefined ? { ambiguous } : {}) };
+  return { conclusion: String(r!['conclusion']), jobs: kept.map(({ attempt: _, ...j }) => j), ...(typeof r!['run_started_at'] === 'string' ? { attempt: { n: attempt, at: r!['run_started_at'] } } : {}), ...(ambiguous !== undefined ? { ambiguous } : {}) };
 }
 
 /**
@@ -204,11 +235,11 @@ export function readEndedRun(run: unknown, pages: unknown): EndedRun | null {
  */
 export function withEndedRun(jobs: CiJob[], run: string, ended: EndedRun): CiJob[] {
   const listed = new Map(ended.jobs.map((j) => [j.id, j]));
-  const mark = { runConclusion: ended.conclusion, ...(ended.ambiguous !== undefined ? { runAmbiguous: ended.ambiguous } : {}) };
+  const mark = { runConclusion: ended.conclusion, ...(ended.ambiguous !== undefined ? { runAmbiguous: ended.ambiguous } : {}), ...(ended.attempt ? { runAttempt: ended.attempt } : {}) };
   const out = jobs.map((j): CiJob => {
     if (j.run !== run) return j;
     const l = listed.get(j.id);
-    const { runConclusion: _, runAmbiguous: __, ...rest } = j;
+    const { runConclusion: _, runAmbiguous: __, runAttempt: ___, ...rest } = j;
     return l ? { ...rest, ...l, ...mark } : rest;
   });
   const have = new Set(jobs.map((j) => j.id));

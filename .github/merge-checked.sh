@@ -22,7 +22,7 @@ fail() {
   exit 1
 }
 
-# $1 the value, $2 what it is. A bad value is not printed: it could be anything.
+# $1 the value, $2 what it is, as below. A bad value is not printed: it could be anything.
 full_id() {
   case "$1" in
     *[!0-9a-f]*) fail "$2 is not a full commit ID" ;;
@@ -33,8 +33,11 @@ full_id() {
   esac
 }
 
+# The value is the commit's own ID, and not a tag's or the start of a longer one, and a branch holds the commit.
 on_a_branch() {
-  if ! git cat-file -e "$1^{commit}" 2>/dev/null || [ -z "$(git for-each-ref --count=1 --contains="$1" refs/remotes/origin/)" ]; then
+  commit=$(git rev-parse --verify --quiet "$1^{commit}") || commit=
+  [ -z "$commit" ] || [ "$commit" = "$1" ] || fail "$2, $1, is not the full ID of a commit"
+  if [ -z "$commit" ] || [ -z "$(git for-each-ref --count=1 --contains="$1" refs/remotes/origin/)" ]; then
     fail "$2, $1, is on no branch of this repository"
   fi
 }

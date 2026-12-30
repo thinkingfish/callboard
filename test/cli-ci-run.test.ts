@@ -142,21 +142,70 @@ test('a pass counts only for the commits asked for: jobs that name another head,
   assert.match(checkLine(e), /checked other commits than those asked for \(build\), so it does not stand in/);
 });
 
-test('the PR\'s own run decides again when it started after the request and tested the same base, and not when it tested another', (t) => {
+test('the latest run decides by which run is newer, or when a rerun began, and not by when a job of it started', (t) => {
   const { e, gh, main, head, second } = home(t);
   e.cb('ci', 'run', 'demo.1');
   e.cb('tick');
+  end(gh, 9501, { head, base: main }, 'failed');
+  const at = (min: number) => new Date(clockNow(e) + min * MIN).toISOString();
+  const [before, after, later] = [at(-10), at(3), at(20)];
+  type Job = FakeCiRun['jobs'][number];
+  const own = (run: number, jobs: Job[], o: Partial<FakeCiRun> = {}) => {
+    gh.pr(1, { head, headRef: 'feat/demo', ci: { run, checked: { head, base: main }, attemptAt: before, jobs, ...o } });
+    e.cb('tick');
+  };
+  const passed = (id: number, startedAt: string, o: Partial<Job> = {}): Job => ({ id, name: `job ${id % 10}`, result: 'passed', startedAt, ...o });
+  // An older run, one of whose jobs waited for a runner until after the request's run failed.
+  own(9400, [passed(1, before), passed(2, after)]);
+  assert.match(checkLine(e), /CI failed on it .*\(run 9501, /);
+  assert.doesNotMatch(checkLine(e), /stands in/);
+  // The whole of that run tried again after the request: while it runs, and once it passed.
+  own(9400, [passed(1, before), passed(2, after), { ...passed(11, later), result: 'running', attempt: 2 }, { ...passed(12, later), result: 'running', attempt: 2 }]);
+  assert.match(checkLine(e), /CI is running on this head \(run 9400: /);
+  own(9400, [passed(11, later, { attempt: 2 }), passed(12, later, { attempt: 2 })], { attemptAt: later });
+  assert.match(checkLine(e), /CI passed on it .*\(run 9400: .*so it stands in/);
+  // A newer run of the PR's own decides, unless it tested another base.
+  own(9600, [{ ...passed(21, later), result: 'failed' }], { attemptAt: later });
+  assert.match(checkLine(e), /CI failed on it .*\(run 9600: /);
+  own(9601, [passed(31, later)], { attemptAt: later, checked: { head, base: second } });
+  assert.match(checkLine(e), /CI failed on it .*\(run 9501, /, 'a newer run of another base says nothing of this one');
+});
+
+test('a schedule\'s solo task shows the run asked for on its PR, though it has no Check line otherwise', (t) => {
+  const { e, gh, main } = home(t);
+  e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
+  const brief = join(e.dir, 'brief.md');
+  writeFileSync(brief, 'Do the chore.\n');
+  e.cb('schedule', 'add', 'chore', '--initiative', 'demo', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--pr', 'auto-merge');
+  advance(e, 25 * 60 * MIN);
+  e.cb('tick');
+  const { id, branch } = rows<{ id: string; branch: string }>(e, "SELECT id, branch FROM tasks WHERE id NOT IN ('demo.1', 'demo.2', 'demo.3')")[0]!;
+  const head = e.git('commit-tree', '-p', main, '-m', 'solo', `${main}^{tree}`);
+  e.git('push', '-q', 'origin', `${head}:refs/heads/${branch}`);
+  e.cb('pr', '--task', id, '--url', 'https://github.com/acme/demo/pull/4', '--as', 'fake-worker');
+  gh.pr(4, { head, headRef: branch });
+  e.cb('tick');
+  assert.equal(checkLine(e, id), '');
+  e.cb('ci', 'run', id);
+  e.cb('tick');
+  assert.match(checkLine(e, id), /CI is running on it merged with main at [0-9a-f]{12} \(run 9501, /);
   end(gh, 9501, { head, base: main });
-  let run = 70;
-  const own = (base: string, startedAt: string) => { run++; gh.pr(1, { head, headRef: 'feat/demo', ci: { run, checked: { head, base }, jobs: [{ id: run, name: 'build', result: 'failed', startedAt }] } }); e.cb('tick'); };
-  const later = new Date(clockNow(e) + 5 * MIN).toISOString();
-  own(main, '2026-01-01T00:00:00Z');
-  assert.match(checkLine(e), /CI passed on it .*\(run 9501, .*so it stands in/, 'an older failure');
-  own(main, later);
-  assert.match(checkLine(e), /CI failed on it .*\(run 72: /);
-  assert.doesNotMatch(checkLine(e), /run 9501/);
-  own(second, later);
-  assert.match(checkLine(e), /CI passed on it .*\(run 9501, .*so it stands in/, 'a later run of another base');
+  e.cb('tick');
+  assert.match(checkLine(e, id), /CI passed on it merged with main at [0-9a-f]{12} \(run 9501, .*so it stands in/);
+});
+
+test('a run whose answer was lost is found behind more than a page of newer ones', (t) => {
+  const { e, gh } = home(t);
+  gh.failDispatch('gh: Server Error (HTTP 502)', { after: true });
+  gh.failRuns('gh: Server Error (HTTP 502)');
+  e.cb('ci', 'run', 'demo.1');
+  e.cb('tick');
+  gh.addAsked(120, 'feat/demo');
+  gh.failRuns(null);
+  advance(e, 6 * MIN);
+  e.cb('tick');
+  assert.deepEqual(rows<{ run: string | null }>(e, 'SELECT run FROM ci_runs').map((r) => r.run), ['9501']);
+  assert.equal(dispatches(gh), 1);
 });
 
 test('a stacked run merges the other PR\'s head first, and its pass is only reported', (t) => {

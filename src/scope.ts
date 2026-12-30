@@ -328,8 +328,7 @@ function mergeLine(repo: string, branch: string, taskBase: string, pr: PolledPr 
     const nv = !head ? null : known ? polledNeed(needView(repo, head, at!, base, !contained, passed), at!) : unknownNeed(repo, head, base, at);
     const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
     // A run someone asked for shows wherever it was asked for.
-    const asked = pr.asked && (pr.asked.decides || pr.asked.also.length);
-    if (!byCi && !asked && head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
+    if (!byCi && !pr.asked?.any && head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
     const line = mergeCheckLine({ kind: 'pr', number: pr.number, repo: pr.repo, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv, byCi);
     if (!head || !at) return line;
     const target: CiTarget = { number: pr.number, repo: pr.repo, head, base: at, baseRef: base };

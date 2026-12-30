@@ -20,8 +20,8 @@ import { type DB, logEvent, now, tx } from './db.ts';
 import { type CallRow, githubStep, GithubPending, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { gh, githubHead } from './privacy.ts';
 import { progress } from './ticklock.ts';
-import { type CiJob, latestStart, readEndedRun, runEndedIn } from './core/ci.ts';
-import { ASKED_WORKFLOW_FILE, type AskedNotice, type AskedOutcome, askedOutcome, type AskedRun, dispatchAnswer, readAskedNotice, runTitled } from './core/cirun.ts';
+import { type CiJob, ownRun, readEndedRun, runEndedIn } from './core/ci.ts';
+import { ASKED_WORKFLOW_FILE, type AskedNotice, type AskedOutcome, askedOutcome, type AskedRun, dispatchAnswer, ownIsLater, readAskedNotice, runTitled } from './core/cirun.ts';
 import { ciJobs, pollAgain, prInterval } from './prwatch.ts';
 import { all, one, type PrRow, q, run } from './store.ts';
 
@@ -271,9 +271,9 @@ function read(c: Ctx, r: CiRunRow): void {
   }
 }
 
-/** Finds the run of a request whose answer was lost. Only a list GitHub gave, begun long enough after the request, says there is none. */
+/** Finds the run of a request whose answer was lost. Only the whole list, as GitHub gave it long enough after the request, says there is none. */
 function findRun(c: Ctx, r: CiRunRow): void {
-  const list = JSON.parse(gh(['api', `repos/${r.repo}/actions/runs?event=workflow_dispatch&branch=${encodeURIComponent(r.branch)}&per_page=100`])) as unknown;
+  const list = JSON.parse(gh(['api', `repos/${r.repo}/actions/workflows/${ASKED_WORKFLOW_FILE}/runs?event=workflow_dispatch&branch=${encodeURIComponent(r.branch)}&per_page=100`, '--paginate', '--slurp'])) as unknown;
   const id = runTitled(list, r.request);
   if (id) return matched(c, r, id);
   if (Date.parse(r.reading_at!) - Date.parse(r.sent_at!) < LISTED_MS) return;
@@ -309,25 +309,27 @@ export interface AskedFor {
   decides: AskedRun | null;
   /** What is only reported: a newer request GitHub refused, and the latest stacked run. */
   also: AskedRun[];
+  /** Whether a run was asked for on them at all. */
+  any: boolean;
 }
 
 /**
  * The requests about the PR's head on its base, both as polled. The latest
  * run decides, whether asked for or the PR's own, so a later failure
  * outweighs an earlier pass; one that never was, since GitHub refused it or it
- * was dropped before it was sent, is passed over. The PR's own run is the later
- * one when a job of it started since the request, and it tested this base, or
- * does not say yet which.
+ * was dropped before it was sent, is passed over. ownIsLater says whether the
+ * PR's own run is the later one; it counts where it tested this base, or does
+ * not say yet which.
  */
 export function askedFor(db: DB, pr: PrRow): AskedFor {
-  if (!pr.head_oid || !pr.base_oid) return { decides: null, also: [] };
+  if (!pr.head_oid || !pr.base_oid) return { decides: null, also: [], any: false };
   const rows = all<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND base = ? ORDER BY id DESC', pr.task_id, pr.repo, pr.head_oid, pr.base_oid);
   const plain = rows.filter((r) => r.after_commit === null);
   const last = plain.find((r) => r.outcome !== 'refused' && !(r.outcome === 'cancelled' && !r.sent_at));
-  const own = latestStart(ciJobs(pr));
-  const later = last && own?.at && Date.parse(own.at) > Date.parse(last.sent_at ?? last.asked_at) && (own.base === null || own.base === pr.base_oid);
+  const own = ownRun(ciJobs(pr));
+  const later = last && own && (own.base === null || own.base === pr.base_oid) && ownIsLater(own, { run: last.run, at: last.sent_at ?? last.asked_at });
   const also = [plain[0]?.outcome === 'refused' ? plain[0] : undefined, rows.find((r) => r.after_commit !== null)];
-  return { decides: last && !later ? view(last) : null, also: also.filter((r) => r !== undefined).map(view) };
+  return { decides: last && !later ? view(last) : null, also: also.filter((r) => r !== undefined).map(view), any: rows.length > 0 };
 }
 
 function view(r: CiRunRow): AskedRun {

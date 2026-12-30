@@ -18,14 +18,14 @@ interface Hub {
   /** Commits files on a new branch from a commit, and gives the commit. */
   branch: (name: string, from: string, files: Record<string, string>) => string;
   /** Runs the script in a fresh shallow checkout of a branch. */
-  run: (branch: string, env: { BASE?: string; AFTER?: string }) => { status: number | null; out: string; git: (...args: string[]) => string; dir: string };
+  run: (branch: string, env: { BASE?: string; AFTER?: string }, fetch?: string[]) => { status: number | null; out: string; git: (...args: string[]) => string; dir: string };
 }
 
-function hub(t: TestContext): Hub & { root: string } {
+function hub(t: TestContext, format = 'sha1'): Hub & { root: string } {
   const dir = tempDir(t);
   const at = (cwd: string) => (...args: string[]) => execFileSync('git', [...ID, ...args], { cwd, env: ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const repo = join(dir, 'github');
-  execFileSync('git', ['init', '-q', '-b', 'main', repo], { env: ENV });
+  execFileSync('git', ['init', '-q', `--object-format=${format}`, '-b', 'main', repo], { env: ENV });
   const git = at(repo);
   const branch: Hub['branch'] = (name, from, files) => {
     git('checkout', '-q', '-B', name, from);
@@ -40,9 +40,10 @@ function hub(t: TestContext): Hub & { root: string } {
   let n = 0;
   return {
     dir, git, branch, root: git('rev-parse', 'HEAD'),
-    run(name, env) {
+    run(name, env, fetch = []) {
       const work = join(dir, `work-${++n}`);
       execFileSync('git', ['clone', '-q', '--depth', '1', '--branch', name, `file://${repo}`, work], { env: ENV, stdio: 'ignore' });
+      if (fetch.length) at(work)('fetch', '-q', 'origin', ...fetch);
       const r = spawnSync(SCRIPT, [], { cwd: work, env: { ...ENV, BASE: '', AFTER: '', ...env }, encoding: 'utf8' });
       return { status: r.status, out: `${r.stdout}${r.stderr}`, git: at(work), dir: work };
     },
@@ -104,6 +105,24 @@ test('a commit on none of the repository\'s branches is refused, as is an ID tha
     const r = h.run('feat', env);
     assert.notEqual(r.status, 0);
     assert.match(r.out, /::error::.* is on no branch of this repository/);
+    assert.equal(notice(r.out), null);
+  }
+});
+
+test('an ID that only leads to a commit is refused: an abbreviation as long as a full SHA-1, and an annotated tag', (t) => {
+  const long = hub(t, 'sha256');
+  const [first, base] = [long.branch('first', long.root, { 'first.txt': '1\n' }), long.branch('main', long.root, { 'main.txt': 'm\n' })];
+  long.branch('feat', long.root, { 'feat.txt': 'f\n' });
+  assert.equal(long.run('feat', { BASE: base, AFTER: first }).status, 0, 'a full SHA-256 is taken');
+  const h = hub(t);
+  const main = h.branch('main', h.root, { 'main.txt': 'm\n' });
+  h.git('tag', '-a', 'v1', '-m', 'v1', main);
+  const tag = h.git('rev-parse', 'v1');
+  // The tag's object is in the clone: a branch's tip that is tagged brings it.
+  h.branch('feat', main, { 'feat.txt': 'f\n' });
+  for (const r of [long.run('feat', { BASE: base, AFTER: first.slice(0, 40) }), long.run('feat', { BASE: base.slice(0, 40) }), h.run('feat', { BASE: tag }, ['refs/tags/v1']), h.run('feat', { BASE: main, AFTER: tag }, ['refs/tags/v1'])]) {
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /::error::.* is not the full ID of a commit/);
     assert.equal(notice(r.out), null);
   }
 });
