@@ -170,7 +170,8 @@ pass**, uncommitted and untracked files included. With none, it starts from the 
 - A pick that passed is such a pass: it covered what changed since the one before
   it. Its record names that commit, so the reviewer can follow the chain to the
   merge base.
-- Files that failed since are kept for the checkout, and run again until they pass.
+- Files that failed since are kept for the checkout, and run again until they pass
+  whole. A pass of some of a file's tests leaves the failure pending (section 4).
 
 **The commands:**
 
@@ -191,14 +192,27 @@ pass**, uncommitted and untracked files included. With none, it starts from the 
 
 ### 4. A map that stays fresh by itself
 
-Every run of the tests records which blocks each file ran, and replaces that
-file's record when it passes. Nobody has to run everything to refresh it.
+The runner records which blocks each file ran, and replaces that file's record
+when the file passes whole. Nobody has to run everything to refresh it.
 
 - Records are in the common git directory beside the recorded checks, one for each test file.
   Each source file in it is named by its blob, and only files that match the
   commit are recorded.
-- Changed lines are carried from the merge base to the recorded blob with
-  `git diff`, so an old record still answers for code that has only moved.
+- **What counts as whole.** A run given `node --test` options of its own, on the command
+  line or in `NODE_OPTIONS`, replaces no record and clears no failure. A name
+  pattern that matches nothing passes too, and would otherwise erase what every
+  worktree shares. The runner already leaves such runs out of its times. A file that left a test out for
+  lack of sockets does neither as well. One that skipped a test for another
+  reason, such as a missing program, only adds to its record.
+- **Which text the lines are of.** Changed lines are those of the old side of the diff being
+  picked for: the last pass's commit, or the merge base when there is none. A
+  record made on that same blob is read directly. For a record of another blob, `git diff`
+  between the two carries the lines over, so it still answers for code that has
+  only moved.
+- **A pure insertion** has no old line. Its block is the innermost recorded one that holds the
+  point where it goes. At the top level of a file, that is code every test that loads the file
+  ran, which says nothing, so the summary lists it as a block no test is known to run. The
+  area's light tests and the changed test files still run.
 - A test with no record is picked only by rules 1 to 3. The summary says how many
   have none. One run of the whole suite fills it: I make that run once, when the
   recorder is ready. That run fills the records and is not a check.
@@ -308,11 +322,16 @@ Each fails before its change.
   a fixture and on this repository.
 - `test/pick.test.ts`, for the pure rule: each reason to pick; a shared file's
   block; a block no test ran; a test with no record; a record of an older blob whose
-  lines moved; docs alone.
+  lines moved; an insertion within a block and one at the top level; docs alone.
 - `test/cli-pick.test.ts`, on a small repository: from the last pass and not the
   merge base; a failed file runs again; uncommitted and untracked files count; a dirty,
   partial, or stopped run is no start; a merge of main starts over; the chain in the
   record; `--list` runs nothing; the area command.
+- There too, two commits: A adds a block and a heavy test of it, and passes. B
+  changes only that block. B's pick holds the heavy test, which a diff from the merge base
+  could not find.
+- In a runner test, a record and a failure exist, then a run with a name pattern that matches no
+  test passes. Both are still there. The same for a file that left a test out for lack of sockets.
 - `test/cli-check-ci.test.ts`: with CI deciding, `--quick` records the pick, and it
   covers no full scope. `test/cli-check-scope.test.ts` stays unchanged, which
   shows criterion 5.
