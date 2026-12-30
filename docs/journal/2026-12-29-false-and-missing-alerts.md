@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
+prs: [199]
+beta_skills: [pr-guide]
 ---
 
 # No false idle or stopped alerts, and a refused signal reaches whoever can act on it
@@ -84,9 +85,37 @@ workspace's view. Nothing else of the three reports was.
   `test/message.test.ts` (I303).
 - `test/e2e-submit.test.ts` changed its expectation: a refused submission of
   a running author is told to it, and is not on the developer's list.
-- The full check is recorded for the submitted commit.
+- `npm run check` passed on `5d8ee09`, on a clean tree: 1,521 unit and CLI
+  tests and 176 end-to-end tests, none skipped. The end-to-end tests use a
+  fake harness; no live agent was used.
+
+## Outcome
+
+Shipped by the branch `alerts`,
+[PR #199](https://github.com/thinkingfish/callboard/pull/199): all six ideas,
+with I366's second part. The review converged at round 5 on `5d8ee09`; its
+three findings are under Decisions.
+
+`rejected_signals` gained five columns. Main's rule from #193 applied once it
+was merged in: the new schema fixture, `86-561c5dc.sql`, takes every step
+`85-02f5f0b.sql` did, so that one is gone.
+
+Left as it is:
+
+- A launch number of another workspace still reads differently, in a
+  refusal, from one never made.
+- The wording a workspace reads for a conflict over a PR draft or a writer
+  task has no test of its own. The reviewer checked those paths by reading.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: its rule to report validation at its actual strength put
+  both limits above, and the fake harness, in the PR body.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:systematic-debugging`, `superpowers:test-driven-development`,
-  `superpowers:receiving-code-review`, `review-exchange`.
+  `superpowers:receiving-code-review`, `review-exchange`, `pr-guide` (beta),
+  `engineering-journal`.
