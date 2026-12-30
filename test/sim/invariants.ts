@@ -42,6 +42,8 @@ export interface Delivery {
   /** What the input box held when the paste landed. */
   inputBefore: string;
   accepted: boolean;
+  /** An /exit from the developer's own close of a closed task, into a session an earlier close had typed one into. */
+  closedAgain?: true;
   /** Violations of invariants 2 and 3 found against the database at the moment of the delivery. */
   problems: { inv: InvariantName; text: string }[];
 }
@@ -55,9 +57,11 @@ export interface Typed {
   participant: string;
   /** When the hook reporting it reached the spool; null while it has not. */
   spooledSeq: number | null;
+  /** Whether the task was closed when it was typed. */
+  whileClosed: boolean;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'publish' | 'schedule' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'publish' | 'schedule' | 'close' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
@@ -70,6 +74,7 @@ export const INVARIANTS: Record<InvariantName, string> = {
   pool: "The advisor's pool: no more live sessions in a workspace's slots than advisor.max-sessions, and a session on standby holds no case",
   publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body, but for a converged commit and a draft PR with a placeholder text where the workspace turned drafts at convergence on; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
   schedule: "A schedule's runs: at most one run of a schedule has an open task (no pile-ups); a run is queued or skipped only at one of the schedule's due times, after it counts from, each once, in order; and each run's window starts where the last run that succeeded before it ended, or at the schedule's start, and ends at its due time, so windows never skip or overlap",
+  close: 'Invariant 5, a close is safe: it loses no work, leaves no session running that attention does not list, happens only for a cause, and a reopen starts clean (the rules are in test/sim/closing.ts)',
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -155,6 +160,7 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   out.push(...poolRules(w));
   out.push(...publishRules(w));
   out.push(...scheduleRules(w));
+  if (w.closing) out.push(...w.closing.take());
   return out;
 }
 
@@ -234,10 +240,15 @@ function publishRules(w: World): Violation[] {
     // A public origin never gets a commit holding a name marked private: in any commit's diff, message, or author, not only the head's files.
     const name = w.privateName;
     if (name && readFileSync(join(w.paths.ghDir, 'visibility'), 'utf8').trim() === 'PUBLIC') {
-      const base = execFileSync('git', ['rev-parse', 'main'], { cwd: w.paths.repo, encoding: 'utf8' }).trim();
+      // The commit the branch started from: main may have moved since, and origin does not have it then.
+      const base = execFileSync('git', ['rev-list', '--max-parents=0', 'main'], { cwd: w.paths.repo, encoding: 'utf8' }).trim();
       const published = execFileSync('git', ['log', '-p', '--format=%an %ae%n%B', head, `^${base}`], { cwd: origin, encoding: 'utf8' });
       if (published.toLowerCase().includes(name.toLowerCase())) {
-        out.push({ inv: 'publish', text: `origin's feat/demo is at ${head.slice(0, 10)}, whose commits hold a name marked private, and origin is public` });
+        // Whether the name is in the branch's own commits, or only in ones the local main holds and origin did not.
+        // A line one of them removes, or a hunk's heading repeats, was in a commit before it.
+        const own = execFileSync('git', ['log', '-p', '-U0', '--format=%an %ae%n%B', head, '^refs/heads/main'], { cwd: w.paths.repo, encoding: 'utf8' }).replace(/^(-|@@).*$/gm, '');
+        const where = own.toLowerCase().includes(name.toLowerCase()) ? 'whose commits hold a name marked private' : 'which brings commits of the local main that origin did not have, and they hold a name marked private';
+        out.push({ inv: 'publish', text: `origin's feat/demo is at ${head.slice(0, 10)}, ${where}, and origin is public` });
       }
     }
     // A clock jump skips the prediction check: bring the accepted commits up to date before judging.
@@ -345,16 +356,18 @@ function stoppedItem(w: World): Violation[] {
 }
 
 /** Invariant 1, for one delivery. */
-function typedHold(w: World, d: Delivery): Violation[] {
+export function typedHold(w: World, d: Delivery): Violation[] {
   const out: Violation[] = [];
   if (d.inputBefore.trim()) {
     out.push({ inv: 'typed-hold', text: `Callboard pasted into ${d.ref} while its input box held unsent text ("${d.inputBefore.slice(0, 40)}")` });
   }
+  // Once a close typed /exit into a session, typing there holds nothing: Callboard types no more, unless the developer closes the task again.
+  if (d.closedAgain) return out;
   for (const t of w.typed) {
     if (t.ref !== d.ref || t.seq > d.seq || t.spooledSeq === null || t.spooledSeq >= d.knownSeq) continue;
     const released = w.releases.some((r) => r.participant === t.participant && r.seq > t.seq && r.seq < d.seq);
     if (!released) {
-      out.push({ inv: 'typed-hold', text: `${d.handoff !== null ? `H${d.handoff}` : JSON.stringify(d.text.slice(0, 20))} was typed into ${d.ref} at event seq ${d.seq}, but the developer typed into it at seq ${t.seq} (its hook reached the spool at seq ${t.spooledSeq}) and has not released it since` });
+      out.push({ inv: 'typed-hold', text: `${d.handoff !== null ? `H${d.handoff}` : JSON.stringify(d.text.slice(0, 20))} was typed into ${d.ref} at event seq ${d.seq}, but the developer typed into it at seq ${t.seq} (its hook reached the spool at seq ${t.spooledSeq}) and has not released it since${w.closing?.forgets(t, d) ? '; a close had typed /exit into it before that, and the task was reopened since' : ''}` });
     }
   }
   return out;

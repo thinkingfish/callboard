@@ -6,9 +6,11 @@
 // and what it sees on a session's screen.
 import { receiptOverdue, typedHold } from '../../src/engine.ts';
 import { all, one, q, type HandoffRow, type ParticipantRow } from '../../src/store.ts';
-import { resumeRefusal } from '../../src/park.ts';
+import { parkRefusal, resumeRefusal } from '../../src/park.ts';
+import { hasWork, toStart } from './closing.ts';
 import type { Role } from './harness.ts';
 import { SIM_SCHEDULE, type World } from './scheduler.ts';
+import { gitEnvAt, gitIn } from './world.ts';
 
 export type DevAct =
   | { act: 'type'; who: Role }
@@ -31,6 +33,16 @@ export type DevAct =
   /** Asks the advisor about an idea of the workspace's, as from the console: a session on standby takes it, or one starts. */
   | { act: 'consult' }
   | { act: 'close' }
+  /** With closing and reopening (cfg.closing). */
+  | { act: 'abandon' }
+  | { act: 'ack' }
+  | { act: 'park'; now: boolean }
+  | { act: 'reopen' }
+  | { act: 'start' }
+  /** Merges the branch into the base in the repository, with no PR. */
+  | { act: 'by-hand' }
+  /** Ends a session a close left running, in its own pane. */
+  | { act: 'exit'; who: Role }
   /** With a schedule (cfg.schedule): the developer closes a run's task, or pauses or resumes the schedule. */
   | { act: 'end-run'; task: string }
   | { act: 'pause-schedule' }
@@ -47,6 +59,12 @@ export function describeDev(a: DevAct): string {
     case 'resume': return 'resume the task';
     case 'consult': return 'ask the advisor about idea I1';
     case 'close': return 'close the task';
+    case 'abandon': return 'abandon the task';
+    case 'ack': return 'acknowledge the convergence';
+    case 'park': return `park the task${a.now ? ' at once' : ''}`;
+    case 'reopen': return 'reopen the task';
+    case 'start': return 'start the task\'s sessions';
+    case 'by-hand': return 'merge the branch by hand';
     case 'end-run': return `close ${a.task}, a run of the schedule`;
     case 'pause-schedule': return 'pause the schedule';
     case 'resume-schedule': return 'resume the schedule';
@@ -76,7 +94,7 @@ export function devChoices(w: World, essentialOnly: boolean): { w: number; x: De
     out.push({ w: 0.1, x: { act: paused ? 'resume-schedule' : 'pause-schedule' } });
   }
   const task = q.task(w.db, w.taskId);
-  if (!task || task.closed_at) return out;
+  if (!task || (task.closed_at && !w.closing)) return out;
   const cfg = w.cfg.dev;
   for (const who of ROLES) {
     const p = q.participant(w.db, `${w.taskId}.${who}`);
@@ -87,11 +105,15 @@ export function devChoices(w: World, essentialOnly: boolean): { w: number; x: De
       if (cfg.draft > 0 && !actor.input) out.push({ w: cfg.draft, x: { act: 'draft', who } });
     }
     // A draft of the developer's own: cleared again sooner or later.
+    const leftover = !!w.closing && !!actor?.input && (!!task.closed_at || actor.input.trim() === '/exit');
+    if (actor?.alive && actor.input && !actor.submitting && leftover && !w.drafts.has(actor.ref)) out.push({ w: 1, x: { act: 'clear', who } });
     if (actor?.alive && actor.input && w.drafts.has(actor.ref)) out.push({ w: essentialOnly ? 5 : 1, x: { act: 'clear', who } });
     // A hold is released once the session has finished what the developer asked of it.
     if (typedHold(w.db, p) && actor && !actor.busy && !actor.input) out.push({ w: 2, x: { act: 'release', who } });
-    if (['failed', 'offline'].includes(p.status) && !actor?.alive) out.push({ w: 2, x: { act: 'retry', who } });
+    if (!task.closed_at && ['failed', 'offline'].includes(p.status) && !actor?.alive) out.push({ w: 2, x: { act: 'retry', who } });
   }
+  if (w.closing) out.push(...closingChoices(w, !!task.closed_at, essentialOnly));
+  if (task.closed_at) return out;
   // A task whose sessions ended unexpectedly, as attention shows it: resumed, or a role retried as before.
   if (!resumeRefusal(w.db, task)) out.push({ w: 2, x: { act: 'resume' } });
   for (const qn of all<{ id: number }>(w.db, "SELECT id FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", w.taskId)) {
@@ -117,6 +139,32 @@ export function devChoices(w: World, essentialOnly: boolean): { w: number; x: De
   // Closed once its PR merged, or, without the PR flow, once the review converged.
   const merged = one<{ state: string }>(w.db, 'SELECT state FROM prs WHERE task_id = ?', w.taskId)?.state === 'MERGED';
   if (merged || (!w.cfg.prFlow && shown?.next === 'converged')) out.push({ w: 1, x: { act: 'close' } });
+  // With closing: once it converged, whether or not its PR has merged; the watcher closes it after an acknowledgment and the merge.
+  if (w.closing && shown?.next === 'converged') {
+    if (w.cfg.prFlow && !merged && !essentialOnly) out.push({ w: 0.2, x: { act: 'close' } });
+    if (!essentialOnly && !w.closing.isAcked) out.push({ w: w.closing.cfg.dev.ack, x: { act: 'ack' } });
+  }
+  return out;
+}
+
+/** What closing and reopening adds, for a task open or closed. */
+function closingChoices(w: World, closed: boolean, essentialOnly: boolean): { w: number; x: DevAct }[] {
+  const c = w.closing!;
+  const out: { w: number; x: DevAct }[] = [];
+  if (closed) {
+    // A session that took its /exit and stayed, as attention lists it.
+    for (const { who, actor } of c.sessions()) if (actor.alive && !actor.busy && !actor.input && c.exited(actor)) out.push({ w: 0.5, x: { act: 'exit', who } });
+    if (essentialOnly) return out;
+    // I366: a reopened task whose PR merged closes again. Not drawn until it is fixed; test/sim-close.test.ts holds it.
+    if (!c.isMerged && c.reopens < c.cfg.reopens) out.push({ w: 0.7, x: { act: 'reopen' } });
+    if (c.sessions().length) out.push({ w: 0.2, x: { act: 'close' } });
+    return out;
+  }
+  if (toStart(w)) out.push({ w: 3, x: { act: 'start' } });
+  if (essentialOnly) return out;
+  out.push({ w: c.cfg.dev.abandon, x: { act: 'abandon' } });
+  if (!parkRefusal(w.db, q.task(w.db, w.taskId)!)) for (const now of [false, true]) out.push({ w: c.cfg.dev.park * (now ? 0.2 : 1), x: { act: 'park', now } });
+  if (c.cfg.dev.byHand && !c.byHand && !w.gh.open() && !c.isMerged && hasWork(w)) out.push({ w: c.cfg.dev.byHand, x: { act: 'by-hand' } });
   return out;
 }
 
@@ -158,7 +206,7 @@ export function devAct(w: World, a: DevAct): void {
       return;
     case 'answer': {
       const kind = one<{ kind: string | null }>(w.db, 'SELECT kind FROM questions WHERE id = ?', a.q)?.kind;
-      w.dev(kind === 'pr-body' ? ['answer', `Q${a.q}`, '--approve'] : ['answer', `Q${a.q}`, 'Per operation.']);
+      w.dev(kind === 'pr-body' ? ['answer', `Q${a.q}`, '--approve'] : kind === 'no-pr' ? ['answer', `Q${a.q}`, 'close it'] : ['answer', `Q${a.q}`, 'Per operation.']);
       return;
     }
     case 'resolve': {
@@ -194,6 +242,7 @@ export function devAct(w: World, a: DevAct): void {
       return;
     case 'merge':
       w.gh.merge();
+      w.closing?.merge();
       return;
     case 'revise':
     case 'author-asks': {
@@ -214,6 +263,31 @@ export function devAct(w: World, a: DevAct): void {
     case 'resume-schedule':
       w.dev(['schedule', a.act === 'pause-schedule' ? 'pause' : 'resume', SIM_SCHEDULE]);
       return;
+    case 'abandon':
+      w.dev(['close', w.taskId, '--abandon', '--reason', 'not now']);
+      return;
+    case 'ack':
+    case 'start':
+      w.dev([a.act, w.taskId]);
+      return;
+    case 'park':
+      w.dev(['park', w.taskId, ...(a.now ? ['--now'] : [])]);
+      return;
+    case 'reopen':
+      w.closing!.reopens++;
+      w.dev(['reopen', w.taskId]);
+      return;
+    case 'by-hand':
+      w.closing!.byHand = true;
+      gitIn(w.paths.repo, ['merge', '--no-ff', '-q', '-m', 'Merge feat/demo by hand', 'feat/demo'], gitEnvAt(w.clock));
+      return;
+    case 'exit': {
+      const actor = w.actorOf(a.who)!;
+      actor.ignoreExit = false;
+      if (!actor.dialog) actor.key('/exit');
+      actor.key('Enter');
+      return;
+    }
     case 'close': {
       const r = w.dev(['close', w.taskId]);
       if (r.code === 0 || !/is not ready to exit/.test(r.out)) return;
