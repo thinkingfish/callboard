@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { rows, seededPair, setup, type Env, type Seeded } from './helpers.ts';
+import { clockNow, rows, seededPair, setup, type Env, type Seeded } from './helpers.ts';
 
 interface H { kind: string; status: string; commit_sha: string; prompt: string }
 const requests = (e: Env) => rows<H>(e, "SELECT kind, status, commit_sha, prompt FROM handoffs WHERE to_participant = 'demo.1.reviewer' ORDER BY id");
@@ -12,6 +12,24 @@ const input = (file: string, commit: string) => `- ${file} at ${commit.slice(0, 
 /** The reviewer's round on a commit the branch may have moved past. */
 const sign = (e: Env, s: Seeded, commit: string, verdict: string) =>
   e.git('review-note', '--as', 'fake-reviewer', '--role', 'reviewer', '--verdict', verdict, '--branch', s.branch, '--commit', commit, '-m', verdict === 'converged' ? 'Nothing actionable.' : 'Findings\n1. plan.md:1 wrong');
+
+function write(e: Env, sql: string): void {
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.exec(sql);
+  db.close();
+}
+/** Marks the reviewer's latest request as delivered now, as a pass does with a session there. */
+const deliver = (e: Env) =>
+  write(e, `UPDATE handoffs SET status = 'sent', sending_at = '${new Date(clockNow(e)).toISOString()}' WHERE id = (SELECT MAX(id) FROM handoffs WHERE to_participant = 'demo.1.reviewer')`);
+const authorKinds = (e: Env) => rows<{ kind: string }>(e, "SELECT kind FROM handoffs WHERE to_participant = 'demo.1.author' ORDER BY id").map((h) => h.kind);
+
+const T = (m: number) => new Date(Date.UTC(2026, 10, 30, 10, m)).toISOString();
+/** The phase usage gives a call of the author's at each of these minutes. */
+function phasesAt(e: Env, minutes: number[]): string[] {
+  write(e, `INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (901, 'demo.1.author', 'ended', 'gone', '${T(0)}')`);
+  for (const m of minutes) write(e, `INSERT INTO usage_calls (key, launch_id, path, main, at, model, input, output) VALUES ('k${m}', 901, '/t.jsonl', 1, '${T(m)}', 'fake', 1, 0)`);
+  return e.cb('usage', 'export', '--csv').trim().split('\n').slice(1).map((l) => l.split(',')[11]!);
+}
 
 /** One revision submitted and answered with findings, then a second made and not yet submitted. */
 function secondRevision(e: Env): { s: Seeded; fixed: string } {
@@ -111,7 +129,7 @@ test('an implementation submitted while the plan got findings: the re-review say
 });
 
 for (const sent of [false, true]) {
-  test(`the implementation submitted at the commit of the author's round, with no note or input, is asked for as one, the round's own request ${sent ? 'sent' : 'pending'}`, (t) => {
+  test(`the implementation submitted at the commit of the author's round is asked for as one, the round's own request ${sent ? 'sent' : 'pending'}`, (t) => {
     const e = setup(t);
     const s = seededPair(e);
     s.commit('plan.md', 'The plan\n');
@@ -120,12 +138,8 @@ for (const sent of [false, true]) {
     const built = s.commit('draft.md', 'draft v1\n', 'Implement the plan');
     s.reply('1. fixed');
     assert.match(requests(e).at(-1)!.prompt, /This revision is a plan/);
-    if (sent) {
-      const db = new DatabaseSync(join(e.home, 'callboard.db'));
-      db.exec("UPDATE handoffs SET status = 'sent' WHERE id = (SELECT MAX(id) FROM handoffs WHERE to_participant = 'demo.1.reviewer')");
-      db.close();
-    }
-    s.submit();
+    if (sent) deliver(e);
+    s.submit(sent ? { note: 'Review code' } : {}); // With nothing attached, the request must still change.
     e.cb('tick');
     const all = requests(e);
     const r = all.at(-1)!;
@@ -134,8 +148,46 @@ for (const sent of [false, true]) {
     assert.doesNotMatch(r.prompt, /This revision is a plan/);
     assert.match(r.prompt, /The implementation of the plan is now under review/);
     assert.equal(all.at(-2)!.status, sent ? 'sent' : 'cancelled', 'the request for the plan is not delivered as well');
+
+    if (sent) {
+      // The verdict on the plan, which the request already sent asked for.
+      sign(e, s, built, 'converged');
+      e.cb('tick');
+      const kept = requests(e).at(-1)!;
+      assert.equal(kept.status, 'pending', 'the request for the implementation outlives the verdict on the plan');
+      assert.match(kept.prompt, /Author's note: Review code\n/);
+      assert.deepEqual(authorKinds(e), ['findings'], 'no PR work, and nothing to implement');
+    }
+    deliver(e);
+    sign(e, s, built, 'converged');
+    e.cb('tick');
+    assert.deepEqual(authorKinds(e), ['findings', 'pr-body'], 'the verdict on the implementation converges the task');
+    assert.equal(requests(e).length, all.length);
+
+    if (!sent) return;
+    // Usage: the implementation is under review from its submission until the second verdict.
+    write(e, `UPDATE submissions SET created_at = CASE plan WHEN 1 THEN '${T(10)}' ELSE '${T(30)}' END;
+      UPDATE rounds SET written = CASE n WHEN 1 THEN '${T(20)}' WHEN 2 THEN '${T(25)}' WHEN 3 THEN '${T(40)}' ELSE '${T(50)}' END`);
+    assert.deepEqual(phasesAt(e, [35, 45, 55]), ['review 2', 'review 2', 'follow-up']);
   });
 }
+
+test('an implementation submitted at the plan\'s commit just before the verdict on the plan, both read in one pass, is still reviewed', (t) => {
+  const e = setup(t);
+  const s = seededPair(e);
+  s.commit('plan.md', 'The plan\n');
+  const plan = s.submit({ plan: true });
+  e.cb('tick');
+  deliver(e);
+  s.submit({ note: 'It is built already' });
+  sign(e, s, plan, 'converged');
+  e.cb('tick');
+  const r = requests(e).at(-1)!;
+  assert.equal(r.kind, 'first-review');
+  assert.match(r.prompt, /Author's note: It is built already\n/);
+  assert.match(r.prompt, /The implementation of the plan is now under review/);
+  assert.deepEqual(authorKinds(e), []);
+});
 
 test('a rebase named by a submission of the commit already waiting for review is added to the request not sent yet', (t) => {
   const e = setup(t);
@@ -170,15 +222,7 @@ test('usage counts the work between a plan\'s convergence and the next submissio
   s.commit('draft.md', 'draft v1\n');
   s.submit();
   s.review('converged');
-  const db = new DatabaseSync(join(e.home, 'callboard.db'));
-  const T = (m: number) => new Date(Date.UTC(2026, 10, 30, 10, m)).toISOString();
-  db.exec(`UPDATE submissions SET created_at = CASE plan WHEN 1 THEN '${T(10)}' ELSE '${T(30)}' END`);
-  db.exec(`UPDATE rounds SET written = CASE n WHEN 1 THEN '${T(20)}' ELSE '${T(40)}' END`);
-  db.prepare("INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (901, 'demo.1.author', 'ended', 'gone', ?)").run(T(0));
-  for (const m of [5, 15, 25, 35, 45]) {
-    db.prepare("INSERT INTO usage_calls (key, launch_id, path, main, at, model, input, output) VALUES (?, 901, '/t.jsonl', 1, ?, 'fake', 1, 0)").run(`k${m}`, T(m));
-  }
-  db.close();
-  const lines = e.cb('usage', 'export', '--csv').trim().split('\n').slice(1).map((l) => l.split(','));
-  assert.deepEqual(lines.map((c) => [c[1], c[11]]), [['k5', 'implementation'], ['k15', 'review 1'], ['k25', 'implementation'], ['k35', 'review 2'], ['k45', 'follow-up']]);
+  write(e, `UPDATE submissions SET created_at = CASE plan WHEN 1 THEN '${T(10)}' ELSE '${T(30)}' END`);
+  write(e, `UPDATE rounds SET written = CASE n WHEN 1 THEN '${T(20)}' ELSE '${T(40)}' END`);
+  assert.deepEqual(phasesAt(e, [5, 15, 25, 35, 45]), ['implementation', 'review 1', 'implementation', 'review 2', 'follow-up']);
 });

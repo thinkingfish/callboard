@@ -62,6 +62,14 @@ Round 1 found three faults in the first version (`53a3317`), all reproduced:
 - The first review after a converged plan did not say that the implementation
   is under review.
 
+Round 3 followed the first of these further. With the plan's request already
+sent, its verdict named the same commit as the implementation, so the task
+converged with the code unreviewed and the new request was cancelled. The
+thread cannot tell the two reviews apart. `planVerdicts` reads which request was
+last sent before the round, and places the implementation after it. Usage uses
+the same rule. With delivery off there is no such record, and the verdict is
+taken as before.
+
 ### Rejected
 
 - Recording in the database which submissions each sent request carried. It

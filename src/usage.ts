@@ -12,6 +12,8 @@ import { type DB, getSetting, logEvent, setSetting } from './db.ts';
 import { nowIso } from './clock.ts';
 import { all, one, q, run, type TaskRow } from './store.ts';
 import { labelOf } from './docs.ts';
+import { planVerdicts } from './core/predict.ts';
+import type { Verdict } from './core/thread.ts';
 import { profileName, tokens } from './agents.ts';
 import {
   type Call, type Cell, type Dimension, type Measure, type Period, type PhaseMark, type PivotRow, type Price, type PriceEntry, type Turn, type TurnEnd,
@@ -205,11 +207,14 @@ export function usageData(db: DB, o: UsageQuery): { calls: Call[]; turns: Turn[]
   const phasesOf = (task: string): PhaseMark[] => {
     let marks = phases.get(task);
     if (!marks) {
-      const subs = all<{ created_at: string; commit_sha: string; plan: number }>(db, 'SELECT created_at, commit_sha, plan FROM submissions WHERE task_id = ? ORDER BY id', task)
-        .map((x) => ({ at: ms(x.created_at), commit: x.commit_sha, plan: x.plan === 1 }));
-      const rounds = all<{ role: string; written: string | null; seen_at: string; verdict: string | null; commit_sha: string }>(db,
-        'SELECT role, written, seen_at, verdict, commit_sha FROM rounds WHERE task_id = ?', task)
-        .map((x) => ({ role: x.role, at: Number.isFinite(ms(x.written)) ? ms(x.written) : ms(x.seen_at), verdict: x.verdict, commit: x.commit_sha }))
+      const subs = all<{ id: number; revision: string; created_at: string; commit_sha: string; rounds_before: number; plan: number }>(db,
+        'SELECT id, revision, created_at, commit_sha, rounds_before, plan FROM submissions WHERE task_id = ? ORDER BY id', task)
+        .map((x) => ({ id: x.id, revision: x.revision, at: ms(x.created_at), commit: x.commit_sha, roundsBefore: x.rounds_before, plan: x.plan === 1 }));
+      const stored = all<{ n: number; role: string; written: string | null; seen_at: string; verdict: string | null; commit_sha: string }>(db,
+        'SELECT n, role, written, seen_at, verdict, commit_sha FROM rounds WHERE task_id = ? ORDER BY n', task);
+      const onPlan = new Set(planVerdicts(stored.map((x) => ({ n: x.n, role: x.role, verdict: x.verdict as Verdict | null, commit: x.commit_sha, seenAt: x.seen_at })), subs, q.sentRequests(db, task)).values());
+      const rounds = stored
+        .map((x, i) => ({ plan: onPlan.has(i), role: x.role, at: Number.isFinite(ms(x.written)) ? ms(x.written) : ms(x.seen_at), verdict: x.verdict, commit: x.commit_sha }))
         .filter((x) => Number.isFinite(x.at));
       marks = phaseTimeline({
         submissions: subs.filter((x) => Number.isFinite(x.at)),

@@ -14,7 +14,7 @@ import {
   all, one, q, run,
 } from './store.ts';
 import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
-import { isNotStarted, isReportOutcome, isTurn, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, tipOf, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
+import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, signatureProblem, tipOf, type Assigned, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
@@ -1472,10 +1472,13 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
     const r = rounds.find((x) => x.n === o.n);
     if (r && r.verdict === null && r.role === 'reviewer') r.verdict = o.verdict as 'converged' | 'findings';
   }
-  const sub = q.latestSubmission(c.db, task.id);
-  const submissions = all<{ id: number; revision: string; commit_sha: string; rounds_before: number; plan: number }>(c.db,
+  const submissions: SubmissionRef[] = all<{ id: number; revision: string; commit_sha: string; rounds_before: number; plan: number }>(c.db,
     'SELECT id, revision, commit_sha, rounds_before, plan FROM submissions WHERE task_id = ? ORDER BY id', task.id)
     .map((x) => ({ id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before, plan: x.plan === 1 }));
+  const seen = new Map(all<{ n: number; seen_at: string }>(c.db, 'SELECT n, seen_at FROM rounds WHERE task_id = ?', task.id).map((r) => [r.n, r.seen_at]));
+  // An implementation the reviewer had not been told of when it converged on the plan counts as submitted after that round.
+  const verdicts = planVerdicts(rounds.map((r) => ({ ...r, seenAt: seen.get(r.n) })), submissions, q.sentRequests(c.db, task.id));
+  for (const s of submissions) if (verdicts.has(s.id)) s.roundsBefore = verdicts.get(s.id)! + 1;
   // Only a template that carries docs checks or skills can hold a convergence.
   const tpl = templateOfTask(c.db, task);
   const docs = tpl?.docs || tpl?.skills ? docsBlocks(c.db, task, rounds, submissions) : [];
@@ -1485,7 +1488,7 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
     docs,
     author: assigned(parts.find((p) => p.role === 'author'), parts),
     reviewer: assigned(parts.find((p) => p.role === 'reviewer'), parts),
-    submission: sub ? { id: sub.id, revision: sub.revision, commit: sub.commit_sha, roundsBefore: sub.rounds_before, plan: sub.plan === 1 } : null,
+    submission: submissions.at(-1) ?? null,
     submissions,
     openQuestions: holdingQuestions(c.db, task.id),
     cap: cap.cap,

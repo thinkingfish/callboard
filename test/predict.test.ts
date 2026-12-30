@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { exchangeRounds, predict, predictionKey, submitted, type Assigned } from '../src/core/predict.ts';
+import { exchangeRounds, planVerdicts, predict, predictionKey, submitted, type Assigned } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
 import { DEFAULT_MAX_ROUNDS } from '../src/core/prefs.ts';
 
@@ -313,6 +313,21 @@ test('a submission that says the author round\'s commit is no longer only a plan
   assert.equal(triggers(same(2, false)), 'submission:2');
   assert.equal(triggers(same(2, false), same(3, false)), 'submission:3');
   assert.equal(triggers(same(2, false), same(3, true)), 'submission:3', 'never back to the round\'s');
+});
+
+test('planVerdicts: a convergence at the implementation\'s commit is the plan\'s only when the last request sent before it was', () => {
+  const built = { id: 2, revision: 'A', commit: 'A', roundsBefore: 0 };
+  const converged = { ...round(1, 'reviewer', { verdict: 'converged', commit: 'A' }), seenAt: '2026-01-01T00:10:00.000Z' };
+  const asked = (trigger: string, minute: string, commit = 'A') => ({ trigger, commit, at: `2026-01-01T00:${minute}:00.000Z` });
+  const moved = (r: typeof converged, ...sent: ReturnType<typeof asked>[]) => [...planVerdicts([r], [planned, built], sent)];
+  assert.deepEqual(moved(converged, asked('submission:1', '01')), [[2, 0]]);
+  assert.deepEqual(moved(converged, asked('submission:1', '01'), asked('submission:2', '12')), [[2, 0]], 'the second went after the verdict');
+  assert.deepEqual(moved(converged, asked('submission:1', '01'), asked('submission:2', '05')), [], 'the reviewer was told');
+  assert.deepEqual(moved(converged), [], 'nothing sent: delivery is off');
+  assert.deepEqual(moved(converged, asked('submission:1', '01', 'Z')), [], 'the request was of another commit');
+  assert.deepEqual(moved({ ...converged, verdict: 'findings' }, asked('submission:1', '01')), [], 'the author answers findings first');
+  // A verdict after that one is the implementation's: the task is not reviewed for ever.
+  assert.deepEqual([...planVerdicts([converged, { ...converged, n: 2 }], [planned, built], [asked('submission:1', '01')])], [[2, 0]]);
 });
 
 test('a review request covers every submission no reviewer round has covered, oldest first', () => {

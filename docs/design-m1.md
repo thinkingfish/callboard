@@ -2191,7 +2191,13 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   not lose one. An accepted convergence covers every submission before it. A
   submission of the commit already waiting for review is added to the
   request not sent yet, or, when it turns the plan under review into its
-  implementation, makes a request of its own. When the reviewer's last round was on a plan and the
+  implementation, makes a request of its own. If the reviewer
+  had already been sent the request for the plan, its convergence at that
+  commit is the plan's: the implementation then counts as submitted after
+  that round (`planVerdicts`, from the requests Callboard sent), so its own
+  request still goes and the task has not converged. With delivery off,
+  Callboard cannot tell which request a round answers, and takes the round
+  as a review of the latest submission. When the reviewer's last round was on a plan and the
   latest submission implements it, the request says so. The commit a
   catch-up reviews stays the branch's tip.
 

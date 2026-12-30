@@ -217,6 +217,50 @@ function acceptedConvergence(rounds: Round[], submissions: SubmissionRef[], r: R
   return reviewed === null || reviewed === tipOf(r);
 }
 
+/** A review request the reviewer was sent: its trigger, the commit it asked about, and when (ISO). */
+export interface SentRequest {
+  trigger: string;
+  commit: string | null;
+  at: string;
+}
+
+/** A round as planVerdicts reads it; seenAt: when Callboard first read it (ISO), left out for one it has not recorded yet. */
+export interface SeenRound extends Pick<Round, 'n' | 'role' | 'verdict' | 'commit'> {
+  seenAt?: string;
+}
+
+/**
+ * The submissions that belong after a verdict signed after them: each one's
+ * ID, with the index of that reviewer round. The author may submit the
+ * implementation at the very commit the reviewer was already asked to review
+ * as a plan. The verdict then names the same commit either way, and only the
+ * request it answers, the last one sent before it, says that it is the
+ * plan's. When such a round converges, the implementation has had no review,
+ * so it counts as submitted after the round. Findings need nothing: the
+ * author answers them, and the next request covers the submission.
+ */
+export function planVerdicts(rounds: readonly SeenRound[], submissions: readonly SubmissionRef[], sent: readonly SentRequest[]): Map<number, number> {
+  const out = new Map<number, number>();
+  let prev = -1;
+  rounds.forEach((r, i) => {
+    if (r.role !== 'reviewer') return;
+    const since = submissions.filter((s) => s.roundsBefore > prev && s.roundsBefore <= i);
+    prev = i;
+    const latest = since.at(-1);
+    if (r.verdict !== 'converged' || !latest || latest.plan || latest.commit !== r.commit) return;
+    const asked = sent.filter((x) => r.seenAt === undefined || x.at < r.seenAt).reduce<SentRequest | null>((a, b) => (a && a.at > b.at ? a : b), null);
+    // Callboard sent no request (delivery is off, say), or not of this commit: the thread is all there is to go by.
+    if (!asked || asked.commit !== r.commit) return;
+    const told = (s: SubmissionRef): boolean => {
+      const [kind, n] = asked.trigger.split(':');
+      return kind === 'submission' ? Number(n) >= s.id : Number(n) > (rounds[s.roundsBefore - 1]?.n ?? 0);
+    };
+    if (told(latest) || !submissions.findLast((s) => s.roundsBefore <= i && told(s))?.plan) return;
+    for (const s of since) if (!told(s)) out.set(s.id, i);
+  });
+  return out;
+}
+
 /** Whether the round at index i reviewed a plan: the latest submission made before it was one. An author's answer to findings on a plan is still the plan. */
 function reviewedPlan(submissions: SubmissionRef[], i: number): boolean {
   return submissions.filter((s) => s.roundsBefore <= i).at(-1)?.plan === true;

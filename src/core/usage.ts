@@ -210,8 +210,8 @@ export const reviewPhase = (k: number): string => `review ${k}`;
 export interface PhaseInputs {
   /** Each revision submitted: when (ms), its commit, and whether it was a plan (submit --plan). */
   submissions: { at: number; commit: string; plan: boolean }[];
-  /** Each reviewer round: when (ms), its verdict, and its commit. */
-  reviews: { at: number; verdict: string | null; commit: string }[];
+  /** Each reviewer round: when (ms), its verdict, its commit, and whether it is known to be on a plan (planVerdicts). */
+  reviews: { at: number; verdict: string | null; commit: string; plan?: boolean }[];
   /** Each author round: when (ms), and its commit. */
   replies?: { at: number; commit: string }[];
 }
@@ -244,6 +244,7 @@ export function phaseTimeline(i: PhaseInputs): PhaseMark[] {
   const put = [...submissions, ...(i.replies ?? []).map((r) => ({ ...r, plan: submissions.findLast((s) => s.at <= r.at)?.plan ?? false }))].sort((a, b) => a.at - b.at);
   /** Whether a round reviewed a plan: by the commit it is on, since an implementation may be waiting for review already; else by the latest put up before it. */
   const onPlan = (r: PhaseInputs['reviews'][number]): boolean => {
+    if (r.plan) return true;
     const before = put.filter((x) => x.at <= r.at);
     return (before.findLast((x) => x.commit === r.commit) ?? before.at(-1))?.plan ?? false;
   };
