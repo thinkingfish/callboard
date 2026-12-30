@@ -69,7 +69,7 @@ for: ["operator"]
 
 | Grant | What the delegate can do |
 | --- | --- |
-| ready | `plan` and `start` a **[ready]** task if free memory allows. Use `retry` for a failed launch the delegate started or `launch abandon L12` to give up its launch. No `--force`. If tmux times out, [check the launch in status](attention.md#steps) (step 6) before another attempt. Eligible requests can queue. |
+| ready | `plan` and `start` a **[ready]** task. If memory is short or the session limit is reached, the launch [waits](attention.md#a-launch-that-waits) and starts by itself. Use `retry` for a failed launch the delegate started or `launch abandon L12` to give up its launch. No `--force`. If tmux times out, [check the launch in status](attention.md#steps) (step 6) before another attempt. Eligible requests can queue. |
 | converged | `ack` a converged pair and `close` it after merge. Both wait for the developer to answer blocking questions. For docs, neither waits for your `docs helped` response. You approve the PR body and decide who may merge on GitHub. Only the developer can request `pr ready`. |
 | own-holds | Use `say` to send a tagged message or `typing` before typing by hand. Use `release` to lift the delivery hold the delegate caused, as soon as it is done typing. [Check window width](attention.md#steps) (step 4) before timeout recovery. |
 | park | `park` or `resume` a covered task without `--force`. For example, `callboard resume harvest.1 --as orchard-lead` restarts a parked task’s sessions. [Check whether shutdown is still underway](waiting.md#steps) (step 5) before repeating a park or resuming. [Check the original server](attention.md#check-the-tmux-session-list) if unreachable. |

@@ -223,8 +223,9 @@ Sessions
                                         Once a session has started, the task keeps its shape
   plan show <task>
   start <task> [--role R] [--force]     launch every planned role (one explicit Start), or only role R.
-                                        A launch waits while memory is short (see callboard resources) and
-                                        starts by itself once it is available; --force starts it at once
+                                        A launch waits while memory is short, and waits its turn at the session
+                                        limit you set (resources.max-sessions); callboard resources shows both.
+                                        It starts by itself once there is room; --force starts it at once
   retry <participant> [--force]         relaunch one role whose launch failed
   park <task> [--reason TEXT] [--now]   end a task's sessions while its work waits, and keep the task and its
                                         worktrees: each session first writes a handoff note (up to park-timeout);

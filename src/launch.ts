@@ -22,7 +22,7 @@ import { checksDirFor } from './check.ts';
 import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
-import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, holdLaunch, launchGate, waitOf, waitsUntil } from './gate.ts';
+import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, startsOnce, trackShortages, waitOf, waitText, waitsUntil, workspaceOfTask } from './gate.ts';
 import { agyLaneFor, bwrapStatus, harnessLaned, inLane, keyringStatus, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
@@ -582,6 +582,8 @@ export interface StartResult {
   participant: string;
   launch: number | null;
   outcome: string;
+  /** It waits, and only for a policy (the session limit): nothing is short, so launches the policy does not count may start. */
+  waitsOnPolicy?: boolean;
 }
 
 export interface LaunchOpts {
@@ -622,8 +624,8 @@ function codexServersFor(p: ParticipantRow, switches: ReturnType<typeof parseSwi
 /**
  * The explicit Start: launches every planned role of the task, author first,
  * or only the named roles. A role that is not planned is reported, not
- * launched; retry relaunches a failed one. A role whose launch waits for
- * memory is launched again, at once with --force.
+ * launched; retry relaunches a failed one. A role whose launch waits is
+ * launched again, at once with --force.
  */
 export function startTask(db: DB, adapter: TmuxAdapter, taskId: string, roles?: Role[], o: LaunchOpts = {}): StartResult[] {
   const out: StartResult[] = [];
@@ -688,7 +690,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   } catch (e) {
     if (!(e instanceof TmuxTimeout)) throw e;
     const before = waitOf(db, p.id);
-    const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', { reasons: [`${TMUX_WAIT}${e.message}`] }, o.by ?? (before && requesterOf(before)) ?? { by: 'developer' });
+    const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', [`${TMUX_WAIT}${e.message}`], o.by ?? (before && requesterOf(before)) ?? { by: 'developer' });
     if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${w.reason}`, { task: p.task_id, participant: p.id });
     return { participant: p.id, launch: null, outcome: `waiting: ${w.reason}. Callboard starts it by itself once tmux answers, unless its session still runs` };
   }
@@ -719,11 +721,14 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     const g = launchGate(db, task);
     if (!g.ok) {
       const before = waitOf(db, p.id);
-      const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', g, by);
+      const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', g.reasons.map((r) => r.text), by);
       if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${w.reason}`, { task: p.task_id, participant: p.id });
+      trackShortages(db);
+      // As it stands in line, which the row just recorded gives it.
+      const held = heldLaunch(db, p.id);
       return {
-        participant: p.id, launch: null,
-        outcome: `waiting: ${w.reason}. Callboard starts it by itself once the thresholds are met (the watcher must be running); to start it now: ${forceCommand(p)}`,
+        participant: p.id, launch: null, waitsOnPolicy: onlyPolicy(g.reasons),
+        outcome: `waiting: ${held && !held.gate.ok ? waitText([held]) : w.reason}. Callboard starts it by itself once ${startsOnce({ gate: g, until: null })} (the watcher must be running); to start it now: ${forceCommand(p)}`,
       };
     }
   }
@@ -735,7 +740,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     } catch (e) {
       if (!(e instanceof GithubPending)) throw e;
       const before = waitOf(db, p.id);
-      const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', { reasons: [`${FETCH_WAIT}${task.base}, which has not answered yet`] }, by);
+      const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', [`${FETCH_WAIT}${task.base}, which has not answered yet`], by);
       if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${w.reason}`, { task: p.task_id, participant: p.id });
       return { participant: p.id, launch: null, outcome: `waiting: ${w.reason}. Callboard starts it by itself once the fetch ends` };
     }
@@ -743,7 +748,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const waited = waitOf(db, p.id);
   if (waited) {
     dropWait(db, p.id);
-    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : waitsUntil(waited) ? `it waited until ${waitsUntil(waited)}` : 'the thresholds are met'}`, { task: p.task_id, participant: p.id });
+    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : waitsUntil(waited) ? `it waited until ${waitsUntil(waited)}` : 'there is room for it now'}`, { task: p.task_id, participant: p.id });
   }
   const readers = missingReaders(db, task);
   if (readers) {
@@ -931,12 +936,15 @@ export function retryParticipant(db: DB, adapter: TmuxAdapter, participantId: st
  * The watcher's part: starts the oldest waiting launch once its thresholds
  * are met. One per pass, and none while another launch is still starting,
  * so the memory a new session takes shows before the next one is judged.
+ * A shortage of the oldest holds them all; a session limit holds only the
+ * launches it counts, its workspace's (heldLaunches gives the same order).
  * It never stops or closes anything to make room.
  */
 export function startWaiting(c: Ctx): void {
   const waits = all<{ participant_id: string }>(c.db, 'SELECT participant_id FROM launch_waits ORDER BY since, participant_id');
   if (!waits.length) return;
   if (one(c.db, "SELECT 1 FROM launches WHERE status IN ('requested', 'started')")) return;
+  const full = new Set<string>();
   for (const w of waits) {
     const p = q.participant(c.db, w.participant_id);
     const task = p && q.task(c.db, p.task_id);
@@ -947,7 +955,13 @@ export function startWaiting(c: Ctx): void {
     }
     // A parked task's roles keep their place in the queue, and start once it is resumed or the park is called off.
     if (deferring(task)) continue;
+    const client = workspaceOfTask(c.db, task);
+    if (full.has(client) && !isStanding(c.db, task)) continue;
     const r = launchParticipant(c.db, c.adapter, p, { via: 'watcher' });
+    if (r.waitsOnPolicy) {
+      full.add(client);
+      continue;
+    }
     if (r.outcome.startsWith('waiting:')) return; // Oldest first: the rest wait behind it.
     logEvent(c.db, 'launch-resumed', `${p.role}: ${r.outcome}`, { task: p.task_id, participant: p.id });
     c.out(`${p.id}: ${r.outcome}`);

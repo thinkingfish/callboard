@@ -418,6 +418,10 @@ export function delegateCommand(db: DB, i: AttentionItem, agent: string): string
       return f ? `callboard cleanup temp ${f.subject} ${as}` : i.action;
     }
     default:
+      if (i.kind.startsWith('waiting: ')) {
+        return i.delegateCloses?.length ? `callboard close ${i.delegateCloses.join(' ')} ${as}`
+          : `callboard note ${i.task} "<what you do about it>" ${as}; Callboard starts it once there is room, and starting it sooner is the developer's`;
+      }
       return i.action;
   }
 }
@@ -438,6 +442,11 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     const by = l ? requesterOf(l) : null;
     return by?.by === 'delegate' ? coveringTask(db, 'ready', i.task, by.agent)[0] ?? null : null;
   }
+  // So is a launch that waits, except where only the developer's own work can free a place.
+  if (i.kind.startsWith('waiting: ') && i.kind !== 'waiting: you') {
+    const agent = waitDelegate(db, i.task);
+    return agent ? coveringTask(db, 'ready', i.task, agent)[0]! : null;
+  }
   if (i.kind === 'typed') {
     const p = q.participant(db, i.key.split(':')[1] ?? '');
     const by = p ? holdCausedBy(db, p) : null;
@@ -450,6 +459,14 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     return all<DelegationRow>(db, "SELECT * FROM delegations WHERE kind = 'cleanup' AND layer = 'client' AND client = ? ORDER BY set_at, id", f.client)[0] ?? null;
   }
   return null;
+}
+
+/** The delegate a waiting task's [waiting: ...] item goes to: the one that asked for all its waiting launches, while its ready delegation covers the task. */
+export function waitDelegate(db: DB, task: string): string | null {
+  const by = all<{ requested_by: string | null; requested_agent: string | null }>(db,
+    'SELECT w.requested_by, w.requested_agent FROM launch_waits w JOIN participants p ON p.id = w.participant_id WHERE p.task_id = ?', task).map(requesterOf);
+  const agent = by[0]?.by === 'delegate' ? by[0].agent : null;
+  return agent && by.every((b) => b?.by === 'delegate' && b.agent === agent) && coveringTask(db, 'ready', task, agent).length ? agent : null;
 }
 
 /** The launch a launch-problem item (launch-failed:L<id>, ...) is about. */
