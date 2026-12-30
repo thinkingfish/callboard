@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-30
-prs: []
+prs: [214]
 ---
 
 # A launch that only waits its turn does not ask for the developer
