@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import { basicInitiative, setup, tempDir } from './helpers.ts';
 import { renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
 import { docsSection } from '../src/core/docs.ts';
-import { briefing, convergedPrompt, prBodyAnswerPrompt, type PartCtx, type TaskCtx } from '../src/core/prompts.ts';
-import { journalState, keepsJournal } from '../src/followup.ts';
+import { briefing, convergedPrompt, firstReviewPrompt, prBodyAnswerPrompt, type PartCtx, type TaskCtx } from '../src/core/prompts.ts';
+import { branchEntries, journalState, keepsJournal } from '../src/followup.ts';
 import { prefsSection, taskCtx } from '../src/engine.ts';
 import { openDb } from '../src/db.ts';
 import { q } from '../src/store.ts';
@@ -30,6 +30,8 @@ function texts(t: TaskCtx): Record<string, string> {
     author: briefing(t, part('author')),
     reviewer: briefing(t, part('reviewer')),
     worker: briefing(t, part('worker')),
+    review: firstReviewPrompt(t, part('reviewer'), { id: 4, revision: 'c0ffee', commit: 'c0ffee', inputs: [], note: '' }),
+    'plan review': firstReviewPrompt(t, part('reviewer'), { id: 5, revision: 'c0ffee', commit: 'c0ffee', inputs: [], note: '', plan: true }),
     prefs: renderPrefs(t.prefs, t),
     'pr-body': converged('pr-body', t.journal ? 'no-entry' : 'none'),
     private: converged('private'),
@@ -46,6 +48,9 @@ test('a repository without a journal: no briefing, preference, or prompt on the 
 test('a repository with a journal: the briefing names the journal step, the preference reaches the session, and the PR number goes in the entry', () => {
   const x = texts(ctx(true));
   assert.match(x['author']!, /drafting the PR body and asking the developer to approve it, then closing the journal entry with the PR number once the PR is open\./);
+  assert.match(x['author']!, /Finish the journal entry's text, with its results and the branch that merges it, before you submit the revision you expect to converge, and leave its status: open and its prs: as they are/);
+  assert.match(x['review']!, /A journal entry whose text is not finished, such as its results or the branch that merges it, is a finding: once the review converges, only its status, updated, and prs change\./);
+  assert.doesNotMatch(x['plan review']!, /whose text is not finished/, "a plan's results are still to come");
   assert.match(x['prefs']!, /For engineering journal entries, use the engineering-journal skill\./);
   assert.match(x['pr-body']!, /No PR is open yet, and this branch changes no journal entry\./);
   assert.match(x['answer']!, /Once the PR is open, Callboard tells you to close the journal entry with its number\./);
@@ -68,6 +73,21 @@ test("keepsJournal reads docs/journal committed at the base or on the task's bra
   assert.equal(keepsJournal(repo, 'main', 'feat'), true, 'the task branch adopts one');
   assert.equal(keepsJournal(repo, 'feat', 'other'), true, 'the base keeps one');
   assert.equal(keepsJournal(repo, 'no-such-base', 'no-such-branch'), false);
+});
+
+test('an entry whose name git quotes is read like any other: one still open keeps the journal open', (t) => {
+  const repo = tempDir(t);
+  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=T', ...a], { cwd: repo, encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'base');
+  git('checkout', '-q', '-b', 'feat');
+  mkdirSync(join(repo, 'docs', 'journal'), { recursive: true });
+  writeFileSync(join(repo, 'docs', 'journal', 'a.md'), '---\nstatus: shipped\nprs: [7]\n---\n# A\n');
+  writeFileSync(join(repo, 'docs', 'journal', 'é.md'), '---\nstatus: open\nprs: []\n---\n# E\n');
+  git('add', '.');
+  git('commit', '-qm', 'Two entries');
+  assert.deepEqual(journalState(repo, 'main', 'feat', 7), { kind: 'open', entries: ['docs/journal/é.md'] });
+  assert.deepEqual(branchEntries(repo, 'main', 'feat'), ['a.md', 'é.md']);
 });
 
 test("a task's context, preference section, and docs skills follow whether its repository keeps a journal", (t) => {

@@ -16,7 +16,7 @@ import { GithubPending, githubStep, letPending } from './github.ts';
 import { progress } from './ticklock.ts';
 import { gh, githubHead } from './privacy.ts';
 import { all, one, run, type PrRow } from './store.ts';
-import { type ActionsJob, type CiJob, type EndedRun, isCiJob, readCheckedNotice, readEndedRun, runEndedIn, runToRead, withEndedRun } from './core/ci.ts';
+import { type ActionsJob, type CiJob, type CiPass, type EndedRun, fullPass, isCiJob, readCheckedNotice, readEndedRun, runEndedIn, runToRead, withEndedRun } from './core/ci.ts';
 
 const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,title,body,isDraft';
 /** Polls while mergeable is UNKNOWN: GitHub computes it shortly after the base moves. */
@@ -281,6 +281,11 @@ function endedRun(repo: string, run: string): EndedRun | null {
   }
 }
 
+/** The last run of CI that passed in full on any head of a PR, or null. */
+export function ciPassed(p: PrRow): CiPass | null {
+  return p.ci_passed_json ? (JSON.parse(p.ci_passed_json) as CiPass) : null;
+}
+
 /** What CI checked on a PR's head, as last polled: [] before a poll saw an Actions job. */
 export function ciJobs(p: PrRow): CiJob[] {
   return p.ci_json ? (JSON.parse(p.ci_json) as CiJob[]) : [];
@@ -428,6 +433,8 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
   }
   const at = now();
   const ci = ciOf(row.repo, polled.jobs, known);
+  // Kept past the next push, which replaces the head's jobs.
+  const passed = fullPass(ci) ?? fullPass(known);
   // How its author fixes a conflict, read once each time the PR begins to conflict, or is retargeted while it conflicts: the settings rarely change.
   const conflicting = polled.mergeable === 'CONFLICTING';
   const linear = conflicting && (row.mergeable !== 'CONFLICTING' || polled.baseRef !== row.base_ref) ? linearHistory(row.repo, polled.baseRef ?? 'main') : row.linear_history;
@@ -439,10 +446,10 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
   const reviewAt = [row.review_at, polled.humanAt, requestedAt].filter((x): x is string => !!x).sort().pop() ?? null;
   run(c.db,
     `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, base_oid = ?, head_repo = ?, head_ref = ?, base_ref = ?, mergeable = ?, checks = ?, failing_json = ?, unsettled_json = ?,
-       review_decision = ?, review_at = ?, fingerprint = ?, polled_at = poll_started_at, poll_started_at = NULL, due_at = ?, failures = 0, error = NULL, error_at = NULL, title = ?, body = ?, draft = ?, ci_json = ?, linear_history = ?
+       review_decision = ?, review_at = ?, fingerprint = ?, polled_at = poll_started_at, poll_started_at = NULL, due_at = ?, failures = 0, error = NULL, error_at = NULL, title = ?, body = ?, draft = ?, ci_json = ?, ci_passed_json = COALESCE(?, ci_passed_json), linear_history = ?
      WHERE task_id = ?`,
     polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.base, polled.headRepo, polled.headRef, polled.baseRef, polled.mergeable, polled.checks, JSON.stringify(polled.failing), JSON.stringify(polled.unsettled),
-    polled.reviewDecision, reviewAt, fingerprint, due, polled.title, polled.body, polled.draft ? 1 : 0, JSON.stringify(ci), linear, row.task_id);
+    polled.reviewDecision, reviewAt, fingerprint, due, polled.title, polled.body, polled.draft ? 1 : 0, JSON.stringify(ci), passed && JSON.stringify(passed), linear, row.task_id);
   if (polled.state !== row.state) {
     const what = polled.state === 'MERGED' ? `merged as ${polled.mergeCommit?.slice(0, 10) ?? 'an unknown commit'}` : polled.state === 'CLOSED' ? 'closed without merging' : polled.state.toLowerCase();
     logEvent(c.db, 'pr-state', `PR #${row.number} ${what}`, { task: row.task_id });

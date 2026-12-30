@@ -430,7 +430,7 @@ test('auto-merge merges only the run\'s own PR, with every check succeeded: anot
   assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][^\\n]*${id2.replace('.', '\\.')}[^\\n]*\\n {3}Callboard does not merge ${id2.replace('.', '\\.')}'s work by itself \\(schedule auto, auto-merge\\): PR #32 conflicts with its base\\.`));
 });
 
-test('a pair run under auto-merge waits for its journal entry to close in the PR: Callboard merges the head the second convergence pushed, not the first', async (t) => {
+test('a pair run under auto-merge waits for its journal entry to close in the PR: Callboard checks the close itself, then merges that head once CI passes on it, not the first', async (t) => {
   const e = setup(t);
   const gh = fakeGh(e);
   mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });
@@ -462,13 +462,17 @@ test('a pair run under auto-merge waits for its journal entry to close in the PR
   assert.deepEqual(merges(), [], 'not before the entry closes');
   assert.doesNotMatch(e.cb('attention'), /schedule-merge/, 'a wait is nothing for you to do');
 
-  // The author closes the entry with the PR's number, the reviewer converges on it, and Callboard pushes it.
+  // The author closes the entry with the PR's number, Callboard checks it with no reviewer round, and pushes it.
   const second = s.commit(entry, '---\nstatus: shipped\nprs: [7]\n---\n# Deps\n', 'Close the journal entry');
   s.submit();
-  s.review('converged');
   await e.tickUntil('the close pushed', () => rows(e, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' AND commit_sha = ?", id, second).length === 1);
   e.cb('tick');
   assert.deepEqual(merges(), [], 'not while the PR still shows the first head');
+  // CI passed on the first head and only the journal changed since, which spares the lead a wait, not a merge Callboard makes itself.
+  gh.pr(7, { head: second, checks: 'pending', headRef: s.branch });
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM prs WHERE task_id = ? AND head_oid = ? AND checks = 'pending'", id, second).length, 1, 'the poll saw the close with its checks running');
+  assert.deepEqual(merges(), [], 'not before CI ends on the close');
   gh.pr(7, { head: second, checks: 'passing', headRef: s.branch });
   await e.tickUntil('the merge', () => merges().length > 0);
   assert.deepEqual(merges(), [`pr merge https://github.com/acme/demo/pull/7 --squash --match-head-commit ${second}`]);

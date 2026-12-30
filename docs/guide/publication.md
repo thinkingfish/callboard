@@ -77,7 +77,7 @@ for: ["operator"]
 
    **Lost reply to marking a PR ready.** Callboard reads the PR back. If it is still a draft or can’t be read, run `callboard pr retry harvest.1`.
 
-   **Ordinary failure.** Fix the named problem and run `callboard pr retry harvest.1`. If a draft could not be opened, approving the PR body opens the PR itself. After opening a PR, Callboard can push later reviewed commits under the existing approval even with an ordinary question open. Newer commits still need review.
+   **Ordinary failure.** Fix the named problem and run `callboard pr retry harvest.1`. If a draft could not be opened, approving the PR body opens the PR itself. After opening a PR, Callboard can push later reviewed commits under the existing approval even with an ordinary question open. Newer commits still need review, except one that [only closes the journal entry](review.md#steps) (step 3).
 6. **If [pr-review] appears** under **Questions for you**, inspect the linked PR. Pass actionable feedback to the author and run `callboard pr seen harvest.1` once read. This also clears an older unread preview from a deployment bot after an upgrade. New bot comments alone stay quiet. New feedback from a person raises the item again.
 7. **If PR status looks stale**, read the **Check** line, when shown, in `callboard status harvest.1`. If it says `GitHub has not answered the newer read begun at …`, don’t merge on the earlier result. A push, a new body, a merge in the same repository or replacing the recorded PR can make an earlier read obsolete. The time shown for a finished read is when it began. Solo tasks have no **Check** line.
 

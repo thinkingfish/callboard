@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { githubRefPath, tipCommand } from '../src/core/check.ts';
-import { CI_WORKFLOW, type CiJob, ciSentence, partsProblem, readCheckedNotice, readEndedRun, runToRead, withEndedRun } from '../src/core/ci.ts';
+import { CI_WORKFLOW, type CiJob, ciSentence, fullPass, partsProblem, readCheckedNotice, readEndedRun, runToRead, type Spared, withEndedRun } from '../src/core/ci.ts';
 import { readPoll } from '../src/prwatch.ts';
 import { PARTS } from './parts.ts';
 
@@ -231,6 +231,47 @@ test('a run run again in part whose jobs share a name cannot say which earlier j
   assert.deepEqual(both2.jobs.map((j) => j.id), ['3', '4']);
 });
 
+// ---- merging before CI ends on a commit that only changes the journal
+
+const EARLIER = { head: C, base: B, run: '9' };
+const spared = (jobs: CiJob[], o: Partial<Spared> = {}, at = t) => ciSentence(jobs, at, { ...EARLIER, journalOnly: true, command: 'callboard check --task <task> --quick', check: { ok: true, words: '`npm run check:quick` passed on a clean tree' }, ...o });
+
+test('a merge need not wait for CI on a commit that only changes the journal after one CI passed on, with the target where it was and the commit\'s own check passed', () => {
+  const running = both({ result: 'running', runConclusion: undefined }, { result: 'running', runConclusion: undefined });
+  const want = /The merge need not wait for CI on it: run 9 passed on c{12} merged with main at b{12}, only the journal changed since, and `npm run check:quick` passed on a clean tree\. It may go ahead if both still hold when you merge: gh pr view 4 --json headRefOid,baseRefName must show headRefOid a{40} and baseRefName main, and gh api repos\/acme\/demo\/git\/ref\/heads\/main --jq \.object\.sha must show b{40}\.$/;
+  assert.match(spared(running)!, /^CI is running on it merged with main /);
+  assert.match(spared(running)!, want);
+  assert.match(spared([])!, /^CI has not started on it as last polled\. /);
+  assert.match(spared([])!, want);
+  assert.match(spared(both({ runConclusion: undefined }, { runConclusion: undefined }))!, want, 'every job seen passed, and the run has not ended');
+  // Once CI passes on the commit itself, that is what the merge takes.
+  assert.doesNotMatch(spared(both({}, {}))!, /need not wait/);
+});
+
+test('with one condition missing the merge waits for CI, and the line says which', () => {
+  const running = both({ result: 'running', runConclusion: undefined }, { runConclusion: undefined });
+  const moved = spared(running, { base: 'd'.repeat(40) })!;
+  assert.match(moved, /The merge waits for CI: only the journal changed since c{12}, which run 9 passed on, but merged with main at d{12}, not at b{12} as polled\.$/);
+  const unchecked = spared(running, { check: { ok: false, words: 'no check of it is recorded' } })!;
+  assert.match(unchecked, /The merge waits for CI: only the journal changed since c{12}, which run 9 passed on, but no check of it is recorded\. Once callboard check --task <task> --quick passes on it, the merge need not wait\.$/);
+  for (const text of [moved, unchecked]) assert.doesNotMatch(text, /may go ahead/);
+  // A commit that changes more than the journal, or one git cannot compare: the line is as it was.
+  assert.equal(spared(running, { journalOnly: false }), ciSentence(running, t));
+  assert.equal(spared([], { journalOnly: false }), null);
+  assert.equal(spared(running, { head: H }), ciSentence(running, t), 'the same commit');
+  // CI failed on the commit, was cancelled, or ended in anything but success: its own word stands.
+  for (const jobs of [both({ result: 'failed' }, {}), both({ result: 'failed', runConclusion: undefined }, { result: 'running', runConclusion: undefined }), both({ result: 'cancelled', runConclusion: undefined }, { runConclusion: undefined }), both({ runConclusion: 'failure' }, { runConclusion: 'failure' }), both({ runConclusion: 'cancelled' }, { runConclusion: 'cancelled' }), both({ checked: null }, {})]) {
+    assert.equal(spared(jobs), ciSentence(jobs, t));
+  }
+});
+
+test('a full pass is a run that ended in success with every job passed, each naming the same head and base', () => {
+  assert.deepEqual(fullPass(both({}, {})), { head: H, base: B, run: '10' });
+  for (const jobs of [[], both({ result: 'skipped' }, {}), both({ runConclusion: undefined }, { runConclusion: undefined }), both({ runConclusion: 'failure' }, { runConclusion: 'failure' }), both({ checked: null }, {}), both({ checked: { head: H, base: C } }, {}), both({ runAmbiguous: 'build' }, { runAmbiguous: 'build' })]) {
+    assert.equal(fullPass(jobs), null, JSON.stringify(jobs));
+  }
+});
+
 /** The jobs of a run in six parts, each passed on the polled head and base; `change` alters or drops them. */
 const six = (change: (jobs: CiJob[]) => CiJob[] = (j) => j): CiJob[] =>
   change(PARTS.map((tests, i) => job({ id: String(i + 1), name: `${tests} (part ${i + 1} of 6)` })));
@@ -263,4 +304,10 @@ test('partsProblem asks nothing of jobs that name no part, and lets one stand be
   assert.equal(partsProblem(both({}, {})), null, 'the two jobs Callboard ran before');
   assert.equal(partsProblem([job({ name: 'build (part 1 of 6) on linux' })]), null, 'a part is the end of the name');
   assert.equal(partsProblem(six((j) => [...j, job({ id: '7', name: 'lint' })])), null);
+});
+
+test('a run missing a part of the check is no full pass, so no later commit rests on it', () => {
+  assert.deepEqual(fullPass(six()), { head: H, base: B, run: '10' });
+  assert.equal(fullPass(six((j) => j.slice(0, 5))), null);
+  assert.equal(fullPass(six((j) => [...j, job({ id: '7', name: 'end-to-end, again (part 5 of 6)' })])), null);
 });

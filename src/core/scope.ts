@@ -29,6 +29,9 @@
 /** The declaration's file, at the repository's top. */
 export const SCOPE_FILE = 'check-scope.json';
 
+/** The directory a repository keeps its engineering journal in, from its top. */
+export const JOURNAL = 'docs/journal';
+
 export type ClassCheck = 'full' | 'quick' | 'self' | 'map';
 
 export interface PathClass {
