@@ -5,7 +5,7 @@ import { logEvent, now, tx, type DB } from './db.ts';
 import { DEFAULT_MAX_ROUNDS, draftsAtConvergence, layerLabel, layerName, maskedValue, NEEDS_REASON, ONLY_ON, prefKey, reasonText, resolvePrefs, winningRow, WITHHELD, type Effective, type Layer, type PrefNote, type PrefRow } from './core/prefs.ts';
 import { confirmFolder, foldersOf, placeOf } from './repository.ts';
 import { basisOf } from './policy.ts';
-import { revisitDate } from './core/policy.ts';
+import { localDay, revisitDate } from './core/policy.ts';
 import { nowMs } from './clock.ts';
 import { all, q, run, type TaskRow } from './store.ts';
 import { lanePathsRefusal, scratchExposure } from './lanes.ts';
@@ -83,6 +83,9 @@ export function whereText(at: { layer: Layer; client: string; scope: string }): 
 export function keepPref(db: DB, s: Scope, key: string, o: { because?: string; revisit?: string } = {}): string | null {
   prefKey(key);
   if (!NEEDS_REASON.has(key)) throw new Error(notPolicy(key));
+  // The folder may have become another repository since the command was given: that one's policy is not what was looked at.
+  const held = s.layer === 'repo' && s.client ? placeOf(db, s.client, s.scope, { fresh: true }).held : null;
+  if (held) throw new Error(heldText(s.client!, s.scope, held));
   const at = storedAt(db, s);
   const because = o.because === undefined ? null : reasonText(o.because);
   const revisit = revisitDate(o.revisit, nowMs());
@@ -91,7 +94,7 @@ export function keepPref(db: DB, s: Scope, key: string, o: { because?: string; r
     const r = run(db, 'UPDATE prefs SET kept_at = ?, revisit_at = ?, basis_json = ?, because = COALESCE(?, because) WHERE layer = ? AND client = ? AND scope = ? AND key = ?',
       now(), revisit, basis, because, at.layer, at.client, at.scope, key);
     if (!r.changes) throw new Error(`${key} is not set on ${whereText(at)}, so there is nothing to keep`);
-    logEvent(db, 'pref-kept', `${key} kept on ${whereText(at)}; ${revisit ? `to look at again on ${revisit.slice(0, 10)}` : 'not to be asked about again'}`);
+    logEvent(db, 'pref-kept', `${key} kept on ${whereText(at)}; ${revisit ? `to look at again on ${localDay(revisit)}` : 'not to be asked about again'}`);
     return revisit;
   });
 }
@@ -130,9 +133,10 @@ export function prefsFor(db: DB, c: Chain, o: { fresh?: boolean } = {}): Effecti
 
 /** What a folder's changed origin holds back, and the command that confirms it. */
 export function heldText(client: string, path: string, held: { was: string; is: string | null }): string {
-  const was = held.was === path ? 'none' : held.was;
-  return `${path}'s origin was ${was} and is now ${held.is ?? 'none'}, so preferences set ${was === 'none' ? 'before it had one' : `for ${was}`} do not apply there, and nothing is pushed or opened early from it. ` +
-    `If that is meant: callboard pref confirm --workspace ${shellWord(client)} --repo ${shellWord(path)}, or set a preference there`;
+  const what = held.was === path
+    ? `${path} had no origin and now has ${held.is}, which has preferences of its own. Those set on the folder apply until you say, and nothing is pushed or opened early from it. To use the repository's instead`
+    : `${path}'s origin was ${held.was} and is now ${held.is ?? 'none'}, so preferences set for ${held.was} do not apply there, and nothing is pushed or opened early from it. If that is meant`;
+  return `${what}: callboard pref confirm --workspace ${shellWord(client)} --repo ${shellWord(path)}, or set a preference there`;
 }
 
 export function prefsForTask(db: DB, t: TaskRow): Effective[] {

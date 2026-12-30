@@ -66,7 +66,7 @@ preferences, and a fork gets its own.
 
 `prefs` gains a `client` column, in its primary key: the workspace a
 repository's row belongs to. That row's scope is the address, or the folder.
-One new table, `repo_folders (client, path, address, at)`, keeps the address
+One new table, `repo_folders (client, path, address, confirmed_at)`, keeps the address
 a folder had when Callboard first saw it. The watcher's pass, `task add`, and
 the `pref` commands record it. Nothing that only reads writes.
 
@@ -105,7 +105,7 @@ with its own values, until confirmed.
 **Existing rows.** Upgrading copies each repository row to every workspace
 that has a task or an initiative in that folder, or to every workspace when
 none does. The address comes from the latest `private_checks.remote` of a
-task there, where that is on github.com. So a folder that has already moved
+task there, only if that one is on github.com. So a folder that has already moved
 is found again. Where two folders of one address set a key, a value that
 publishes nothing early wins, then the later one. The original row stays,
 because a watcher of the earlier version reads it until it is restarted.
@@ -221,6 +221,14 @@ check today. Left out are GitHub IDs, renamed and reused names, merging and
 splitting repositories, the unresolved state with its attention item and
 command, and the ID check before each push or draft. They are filed as one
 idea, with the design and the two findings.
+
+Round 6, of the implementation, had five findings, all fixed. The upgrade
+took an older GitHub address over a newer check of another origin. A
+`[policy]` item could name a folder that had become another repository, and
+`pref keep` would have kept that one's. Past CI runs followed the folder
+instead of the PR's repository, as did past check runs. A folder that gained
+an address in use lost its own values before being confirmed. Dates were
+shown in UTC.
 
 ## Risks
 

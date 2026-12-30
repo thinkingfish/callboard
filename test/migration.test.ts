@@ -76,6 +76,13 @@ test("openDb gives each workspace that uses a folder its repository's preference
   const seen = db.prepare("INSERT INTO private_checks (task_id, commit_sha, names_key, remote, visibility, hits_json, checked_at) VALUES (?, 'c', 'k', ?, 'public', '[]', 't1')");
   seen.run('acme.2', 'github.com/acme/demo');
   seen.run('acme.3', 'github.com/acme/demo');
+  // Folders whose latest check was at another origin, or at none: an earlier GitHub address is not theirs to give permission under.
+  const later = db.prepare("INSERT INTO private_checks (task_id, commit_sha, names_key, remote, visibility, hits_json, checked_at) VALUES (?, 'c2', 'k', ?, 'unknown', '[]', 't2')");
+  for (const [id, path, remote] of [['acme.4', '/elsewhere', 'other.example/acme/b'], ['acme.5', '/local', null]] as const) {
+    task.run(id, 'acme', path, id);
+    seen.run(id, 'github.com/acme/a');
+    later.run(id, remote);
+  }
   // The table as it was, with its key.
   db.exec('DROP TABLE prefs; DROP TABLE repo_folders');
   db.exec('CREATE TABLE prefs (layer TEXT NOT NULL, scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, set_at TEXT NOT NULL, PRIMARY KEY (layer, scope, key))');
@@ -87,6 +94,8 @@ test("openDb gives each workspace that uses a folder its repository's preference
   pref.run('repo', '/copy', 'pr.footer', 'Copy', 't2');
   pref.run('repo', '/gone', 'pr.draft-at-convergence', 'off', 't1');
   pref.run('repo', '/copy', 'pr.draft-at-convergence', 'on', 't2');
+  pref.run('repo', '/elsewhere', 'pr.draft-at-convergence', 'on', 't3');
+  pref.run('repo', '/local', 'pr.draft-at-convergence', 'on', 't3');
   pref.run('repo', '/unused', 'pr.footer', 'Unused', 't1');
   db.close();
   for (let pass = 0; pass < 2; pass++) {
@@ -94,11 +103,12 @@ test("openDb gives each workspace that uses a folder its repository's preference
     const got = again.prepare('SELECT layer, client, scope, key, value FROM prefs ORDER BY layer, client, scope, key').all().map((r) => Object.values(r).join(' | '));
     assert.deepEqual(got.filter((r) => !r.startsWith('repo |  |')), [
       'client |  | acme | pr.footer | Ours', 'global |  |  | pr.footer | All',
+      'repo | acme | /elsewhere | pr.draft-at-convergence | on', 'repo | acme | /local | pr.draft-at-convergence | on',
       'repo | acme | /shared | pr.footer | Shared', 'repo | acme | /unused | pr.footer | Unused',
       'repo | acme | github.com/acme/demo | pr.draft-at-convergence | off', 'repo | acme | github.com/acme/demo | pr.footer | Copy',
       'repo | globex | /shared | pr.footer | Shared', 'repo | globex | /unused | pr.footer | Unused', 'repo | idle | /unused | pr.footer | Unused',
     ], `open ${pass + 1}`);
-    assert.equal(got.filter((r) => r.startsWith('repo |  |')).length, 6, 'what an earlier watcher reads');
+    assert.equal(got.filter((r) => r.startsWith('repo |  |')).length, 8, 'what an earlier watcher reads');
     assert.deepEqual(again.prepare('SELECT client, path, address FROM repo_folders ORDER BY path').all().map((r) => Object.values(r).join(' ')), ['acme /copy github.com/acme/demo', 'acme /gone github.com/acme/demo']);
     again.close();
   }

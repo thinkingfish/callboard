@@ -74,9 +74,9 @@ export function placeOf(db: DB, client: string, path: string, o: { fresh?: boole
   // A folder that is gone (its tasks remain) is what it was.
   const is = existsSync(path) ? addressAt(path, o) : was;
   if (was !== null) return { scope: is ?? path, held: is === was ? null : { was, is } };
-  // Not recorded: what was set while the folder had no origin goes with it to its first address, unless that has preferences already, when which apply is the developer's to say.
+  // Not recorded: what was set while the folder had no origin goes with it to its first address, unless that has preferences already: then its own apply, held, until the developer confirms the address.
   if (is === null || !hasPrefs(db, client, path)) return { scope: is ?? path, held: null };
-  return hasPrefs(db, client, is) ? { scope: is, held: { was: path, is } } : { scope: path, held: null };
+  return { scope: path, held: hasPrefs(db, client, is) ? { was: path, is } : null };
 }
 
 /** Records the address of a folder seen for the first time, and moves to it what was set while the folder had none. A held folder stays held. */
@@ -86,7 +86,7 @@ export function recordFolder(db: DB, client: string, path: string): void {
   if (address === null) return;
   tx(db, () => {
     run(db, "UPDATE prefs SET scope = ? WHERE layer = 'repo' AND client = ? AND scope = ?", address, client, path);
-    run(db, 'INSERT OR IGNORE INTO repo_folders (client, path, address, at) VALUES (?, ?, ?, ?)', client, path, address, now());
+    run(db, 'INSERT OR IGNORE INTO repo_folders (client, path, address) VALUES (?, ?, ?)', client, path, address);
   });
 }
 
@@ -100,9 +100,9 @@ export function confirmFolder(db: DB, client: string, path: string): Place['held
   tx(db, () => {
     if (held.is === null) run(db, 'DELETE FROM repo_folders WHERE client = ? AND path = ?', client, path);
     else {
-      run(db, 'INSERT INTO repo_folders (client, path, address, at) VALUES (?, ?, ?, ?) ON CONFLICT (client, path) DO UPDATE SET address = excluded.address, at = excluded.at', client, path, held.is, now());
+      run(db, 'INSERT INTO repo_folders (client, path, address, confirmed_at) VALUES (?, ?, ?, ?) ON CONFLICT (client, path) DO UPDATE SET address = excluded.address, confirmed_at = excluded.confirmed_at', client, path, held.is, held.was === path ? null : now());
     }
-    logEvent(db, 'repo-confirmed', `${path} in workspace ${client} is ${held.is ?? 'a repository with no origin'} now, no longer ${held.was}`);
+    logEvent(db, 'repo-confirmed', `${path} in workspace ${client} is ${held.is ?? 'a repository with no origin'} now, ${held.was === path ? 'and had no origin before' : `no longer ${held.was}`}`);
   });
   return held;
 }
@@ -115,10 +115,15 @@ export function workspacesOf(db: DB, path: string): string[] {
     UNION SELECT client FROM repo_folders WHERE path = ?1 OR address = ?2 ORDER BY client`, path, address ?? '').map((r) => r.client);
 }
 
-/** The folders of a workspace that hold a repository, by what its preferences are stored under. */
-export function foldersOf(db: DB, client: string, scope: string): string[] {
-  const paths = all<{ path: string }>(db, 'SELECT path FROM repo_folders WHERE client = ? AND address = ?', client, scope).map((r) => r.path);
-  return scope.startsWith('/') ? [scope, ...paths] : paths;
+/** The folders where a workspace has a repository now, by what its preferences are stored under: those that are gone, or whose origin changed, are left out. since: when a folder became it, null if it was no other before. */
+export function foldersOf(db: DB, client: string, scope: string): { path: string; since: string | null }[] {
+  const found = scope.startsWith('/') ? [{ path: scope, since: null }]
+    : all<{ path: string; since: string | null }>(db, 'SELECT path, confirmed_at AS since FROM repo_folders WHERE client = ? AND address = ? ORDER BY path', client, scope);
+  return found.filter((f) => {
+    if (!existsSync(f.path)) return false;
+    const at = placeOf(db, client, f.path);
+    return at.scope === scope && !at.held;
+  });
 }
 
 /** Records the folders where each workspace works: its open tasks' and its initiatives'. */

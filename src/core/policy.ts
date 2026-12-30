@@ -46,6 +46,13 @@ export function revisitDate(text: string | undefined, nowMs: number): string | n
   return at.toISOString();
 }
 
+/** An instant's day where the developer is, as --revisit takes one: 2027-03-31. */
+export function localDay(iso: string): string {
+  const d = new Date(iso);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+
 const doubled = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && (b >= a * 2 || b * 2 <= a);
 const open = (v: string | undefined) => (v === 'public' ? true : v === 'private' || v === 'internal' ? false : null);
 

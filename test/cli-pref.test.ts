@@ -4,7 +4,7 @@
 // again, and what Callboard knows of the repository, which no session reads.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { renameSync, writeFileSync } from 'node:fs';
+import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { NEEDS_REASON } from '../src/core/prefs.ts';
@@ -225,4 +225,69 @@ test('pref show --repo says what Callboard knows of the repository, and how old 
   assert.match(known, /Visibility +public \(read .* ago\)/);
   assert.match(known, /CI +about \S+.* \(1 passing run, .*ago\)/);
   assert.match(known, /Local full check +about \S+.*, with any wait for room \(1 passing run, .*ago\)/);
+});
+
+test("a policy's commands name a folder that is still its repository, and pref keep never keeps another's", (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  const key = policy(t, 'review.max-rounds');
+  const action = () => /\[policy\][^]*?\n   →(.*)/.exec(e.cb('attention'))![1]!;
+  const a = clone(e, 'a', 'https://github.com/acme/demo');
+  const b = clone(e, 'b', 'https://github.com/acme/demo');
+  for (const dir of [a, b]) e.cb('pref', 'set', '--workspace', 'acme', '--repo', dir, 'pr.footer', 'x');
+  e.cb('pref', 'set', '--repo', a, key, '5', '--because', 'cheap CI');
+  const other = clone(e, 'other', 'https://github.com/acme/other');
+  e.cb('pref', 'set', '--workspace', 'acme', '--repo', other, key, '7', '--because', 'dear CI', '--revisit', 'none');
+  advance(e, 93 * DAY);
+  execFileSync('git', ['-C', a, 'remote', 'set-url', 'origin', 'https://github.com/acme/other']);
+  assert.ok(action().includes(`--repo ${b} `), 'the clone that still is it');
+  const kept = e.cbRaw({}, 'pref', 'keep', '--workspace', 'acme', '--repo', a, key);
+  assert.notEqual(kept.status, 0);
+  assert.match(kept.out, /callboard pref confirm/);
+  assert.match(e.cb('pref', 'show', '--repo', other), /not to be asked about again/, "the other repository's is as it was");
+  rmSync(b, { recursive: true });
+  const none = action();
+  assert.match(none, /--repo <a clone of github\.com\/acme\/demo>/);
+  assert.ok(!none.includes(a) && !none.includes(b), none);
+  const back = clone(e, 'back', 'git@github.com:acme/demo.git');
+  e.cb('pref', 'keep', '--workspace', 'acme', '--repo', back, key);
+  assert.doesNotMatch(e.cb('attention'), /\[policy\]/);
+});
+
+test('past CI and check runs stay with the repository they ran on when the folder becomes another', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'pr-poll', '0');
+  writeFileSync(join(e.repo, 'package.json'), JSON.stringify({ name: 'demo', scripts: { check: 'true' } }));
+  e.git('add', 'package.json');
+  e.git('commit', '-qm', 'Add a check');
+  const s = seededPair(e, task);
+  const head = s.commit('a.md', 'a\n');
+  execFileSync('git', ['-C', s.worktree, 'push', '-q', 'origin', 'HEAD:refs/heads/feat/demo'], { env: { ...process.env, ...e.env } });
+  gh.pr(5, { head, checks: 'passing', headRef: 'feat/demo', ci: { run: 90, jobs: [{ id: 901, name: 'check', result: 'passed' }] } });
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  e.cb('check', '--task', task);
+  e.cb('tick');
+  const old = clone(e, 'old', 'https://github.com/acme/demo');
+  e.git('remote', 'set-url', 'origin', 'https://github.com/acme/other');
+  advance(e, 60_000);
+  e.cb('pref', 'confirm', '--repo', e.repo);
+  const now = e.cb('pref', 'show', '--repo', e.repo);
+  assert.match(now, /CI +no passing run of its check recorded/);
+  assert.match(now, /Local full check +no passing run recorded/);
+  assert.match(e.cb('pref', 'show', '--workspace', 'acme', '--repo', old), /CI +about \S+.* \(1 passing run/);
+});
+
+test('dates are the days of your own time zone, as you gave them', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  const key = policy(t, 'review.max-rounds');
+  for (const zone of ['Asia/Tokyo', 'America/Los_Angeles']) {
+    e.env['TZ'] = zone;
+    e.cb('pref', 'set', '--repo', e.repo, key, '5', '--because', 'cheap CI', '--revisit', '2031-01-15');
+    assert.match(e.cb('pref', 'show', '--repo', e.repo), /to look at again 2031-01-15/, zone);
+    assert.match(e.cb('pref', 'keep', '--repo', e.repo, key, '--revisit', '2031-02-15'), /again on 2031-02-15/, zone);
+    assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'pref-kept' AND detail LIKE '%on 2031-02-15%'").length, zone === 'Asia/Tokyo' ? 1 : 2, zone);
+  }
 });

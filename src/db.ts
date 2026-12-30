@@ -549,7 +549,7 @@ CREATE TABLE IF NOT EXISTS repo_folders (
   client  TEXT NOT NULL,
   path    TEXT NOT NULL,
   address TEXT NOT NULL,
-  at      TEXT NOT NULL,
+  confirmed_at TEXT,                -- when the developer confirmed it over an earlier address: what ran in the folder before that was another repository's; NULL: it had no earlier one
   PRIMARY KEY (client, path)
 );
 
@@ -1573,8 +1573,8 @@ export function setUp(db: DB): void {
  * rebuilt, once, in one write transaction that another process may have run
  * first. Each repository row is copied to every workspace that works in the
  * folder (to every workspace, when none does), so it keeps its effect. It
- * goes under the address Callboard recorded for the folder's tasks, where
- * there is one, since the folder may have moved already; else under the
+ * goes under the address Callboard last recorded for the folder's tasks, where
+ * that is on GitHub, since the folder may have moved already; else under the
  * path, until the folder's address is first seen. Where two folders of one
  * address set a key, a value that allows nothing goes before one that does,
  * and then the later. The old row stays for a watcher of the earlier version
@@ -1593,16 +1593,18 @@ function repoPrefs(db: DB): void {
       const everyone = (db.prepare('SELECT name FROM clients').all() as { name: string }[]).map((c) => c.name);
       const users = db.prepare(`SELECT i.client AS name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.repo = ?1
         UNION SELECT i.client FROM repos r JOIN initiatives i ON i.id = r.initiative_id WHERE r.path = ?1`);
-      const address = db.prepare("SELECT p.remote FROM private_checks p JOIN tasks t ON t.id = p.task_id WHERE t.repo = ? AND p.remote LIKE 'github.com/%' ORDER BY p.checked_at DESC LIMIT 1");
+      // The latest check of any origin: one before it says nothing of what the folder is now. On another host its text has lost the port and case, so it names nothing here.
+      const address = db.prepare("SELECT p.remote FROM private_checks p JOIN tasks t ON t.id = p.task_id WHERE t.repo = ? ORDER BY p.checked_at DESC LIMIT 1");
       const copy = db.prepare("INSERT OR IGNORE INTO prefs (layer, client, scope, key, value, set_at) VALUES ('repo', ?, ?, ?, ?, ?)");
-      const folder = db.prepare('INSERT OR IGNORE INTO repo_folders (client, path, address, at) VALUES (?, ?, ?, ?)');
+      const folder = db.prepare('INSERT OR IGNORE INTO repo_folders (client, path, address) VALUES (?, ?, ?)');
       const rows = db.prepare("SELECT scope, key, value, set_at FROM prefs WHERE layer = 'repo' AND client = '' ORDER BY set_at DESC").all() as { scope: string; key: string; value: string; set_at: string }[];
       for (const r of [...rows.filter((x) => WITHHELD[x.key] === x.value), ...rows]) {
-        const at = (address.get(r.scope) as { remote: string } | undefined)?.remote ?? null;
+        const remote = (address.get(r.scope) as { remote: string | null } | undefined)?.remote ?? null;
+        const at = remote?.startsWith('github.com/') ? remote : null;
         const own = (users.all(r.scope) as { name: string }[]).map((c) => c.name);
         for (const c of own.length ? own : everyone) {
           copy.run(c, at ?? r.scope, r.key, r.value, r.set_at);
-          if (at) folder.run(c, r.scope, at, now());
+          if (at) folder.run(c, r.scope, at);
         }
       }
     }

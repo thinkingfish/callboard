@@ -87,11 +87,15 @@ test('preferences set before a folder had an origin do not mix with those its fi
   setPref(db, { layer: 'repo', scope: known, client: 'acme' }, 'pr.draft-at-convergence', 'on');
   const local = repoAt(join(dir, 'local'), null);
   setPref(db, { layer: 'repo', scope: local, client: 'acme' }, 'pr.draft-at-convergence', 'off');
+  setPref(db, { layer: 'repo', scope: known, client: 'acme' }, 'pr.footer', 'Remote');
+  setPref(db, { layer: 'repo', scope: local, client: 'acme' }, 'pr.footer', 'Local');
   execFileSync('git', ['-C', local, 'remote', 'add', 'origin', 'git@github.com:acme/a.git']);
   recordFolder(db, 'acme', local);
   assert.equal(value(local, 'pr.draft-at-convergence'), 'off', 'its off does not become the on');
+  assert.equal(value(local, 'pr.footer'), 'Local', 'its own values apply until you confirm');
   assert.equal(value(known, 'pr.draft-at-convergence'), 'on');
   confirmFolder(db, 'acme', local);
+  assert.equal(value(local, 'pr.footer'), 'Remote');
   assert.equal(value(local, 'pr.draft-at-convergence'), 'on');
   db.close();
 });

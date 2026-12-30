@@ -718,7 +718,7 @@ CREATE TABLE repo_folders (
   client  TEXT NOT NULL,
   path    TEXT NOT NULL,
   address TEXT NOT NULL,
-  at      TEXT NOT NULL,
+  confirmed_at TEXT,                -- when the developer confirmed it over an earlier address: what ran in the folder before that was another repository's; NULL: it had no earlier one
   PRIMARY KEY (client, path)
 );
 

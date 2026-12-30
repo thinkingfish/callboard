@@ -32,6 +32,7 @@ import { NOTE_LIMIT as HANDOFF_NOTE_LIMIT, REPORT_LIMIT } from './core/prompts.t
 import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPass, parkState, parkTask, parkTimeout, requeueHandoff, resumeTask } from './park.ts';
 import { DEFAULT_MAX_ROUNDS, PREF_KEYS, maskedValue, winningRow, type PrefNote } from './core/prefs.ts';
 import { factsOf, factsText } from './policy.ts';
+import { localDay } from './core/policy.ts';
 import { confirmFolder, placeOf, recordFolder, workspacesOf } from './repository.ts';
 import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
@@ -692,9 +693,8 @@ function die(msg: string): never {
 
 /** What pref show adds under a value: why it was chosen, and when attention asks about it again. A session reads only that there is a reason. */
 function prefNote(r: PrefNote, session: boolean): string | null {
-  const day = (iso: string) => iso.slice(0, 10);
   if (session) return r.because ? '(a reason is recorded; only the developer sees it)' : null;
-  const dates = [`set ${day(r.set_at)}`, ...(r.kept_at ? [`kept ${day(r.kept_at)}`] : []), ...(r.basis_json ? [r.revisit_at ? `to look at again ${day(r.revisit_at)}` : 'not to be asked about again'] : [])].join(', ');
+  const dates = [`set ${localDay(r.set_at)}`, ...(r.kept_at ? [`kept ${localDay(r.kept_at)}`] : []), ...(r.basis_json ? [r.revisit_at ? `to look at again ${localDay(r.revisit_at)}` : 'not to be asked about again'] : [])].join(', ');
   return r.because ? `because: ${r.because} (${dates})` : r.basis_json ? `(${dates})` : null;
 }
 
@@ -3318,7 +3318,7 @@ function dispatch(argv: string[], given: CliIo): void {
         if (!key || extra.length || v.for !== undefined) die('usage: pref keep [--workspace W | --initiative I | --repo PATH] <key> [--because "<why>"] [--revisit <date>|30d|2w|6m|none]');
         try {
           const next = keepPref(db, scope, key, reason);
-          say(`${key} stays as it is on ${whereText(storedAt(db, scope))}. ${next ? `Attention asks you to look at it again on ${next.slice(0, 10)}, or sooner if what it rests on clearly changes.` : 'Attention does not ask about it again.'}`);
+          say(`${key} stays as it is on ${whereText(storedAt(db, scope))}. ${next ? `Attention asks you to look at it again on ${localDay(next)}, or sooner if what it rests on clearly changes.` : 'Attention does not ask about it again.'}`);
         } catch (e) {
           die((e as Error).message);
         }

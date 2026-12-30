@@ -10,12 +10,13 @@ import { nowMs } from './clock.ts';
 import { allChecks, commonGitDir } from './check.ts';
 import { duration } from './core/check.ts';
 import { ciRunTime } from './core/ci.ts';
-import { type Basis, changes, clearChanges, median } from './core/policy.ts';
+import { type Basis, changes, clearChanges, localDay, median } from './core/policy.ts';
 import { type Layer, maskedValue, NEEDS_REASON, type PrefNote, type PrefRow } from './core/prefs.ts';
 import { GithubPending, githubStep } from './github.ts';
 import { shellWord, whereText } from './prefs.ts';
 import { githubSlug, visibilityOf } from './privacy.ts';
 import { ciJobs } from './prwatch.ts';
+import { prRemote } from './publish.ts';
 import { foldersOf } from './repository.ts';
 import { readCpu, readMemory } from './resources.ts';
 import { all, type PrRow } from './store.ts';
@@ -50,14 +51,18 @@ function usual(runs: { ms: number; at: string }[]): Usual | null {
 export function factsOf(db: DB, client: string, scope: string): RepoFacts {
   const slug = githubSlug(scope);
   const [value, at] = slug ? getSetting(db, `visibility:${slug}`, '').split(' ') : [];
-  const folders = foldersOf(db, client, scope);
-  const tasks = all<{ id: string; repo: string }>(db, 'SELECT t.id, t.repo FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client = ?', client);
-  const mine = new Set(tasks.filter((t) => folders.includes(t.repo)).map((t) => t.id));
-  const ci = all<PrRow>(db, 'SELECT * FROM prs WHERE ci_json IS NOT NULL').filter((p) => mine.has(p.task_id)).map((p) => ciRunTime(ciJobs(p))).filter((r) => r !== null);
-  const known = new Set(tasks.map((t) => t.id));
-  const commons = new Set(folders.map((f) => commonGitDir(f)).filter((d): d is string => d !== null));
+  // A PR says which repository it is on, whatever its task's folder is now.
+  const ci = all<PrRow>(db, 'SELECT p.* FROM prs p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE i.client = ? AND p.ci_json IS NOT NULL', client)
+    .filter((p) => prRemote(p) === scope).map((p) => ciRunTime(ciJobs(p))).filter((r) => r !== null);
+  // A check run does not, so those from before a folder became this repository are left out. Several folders may share one git directory: the latest of them says since when.
+  const commons = new Map<string, string>();
+  for (const f of foldersOf(db, client, scope)) {
+    const dir = commonGitDir(f.path);
+    if (dir !== null && (f.since ?? '') >= (commons.get(dir) ?? '')) commons.set(dir, f.since ?? '');
+  }
   // Another workspace's tasks may share the folder: their runs are not this one's to show.
-  const check = [...commons].flatMap((c) => allChecks(c))
+  const known = new Set(all<{ id: string }>(db, 'SELECT t.id FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client = ?', client).map((t) => t.id));
+  const check = [...commons].flatMap(([dir, since]) => allChecks(dir).filter((r) => r.started_at >= since))
     .filter((r) => r.result === 'pass' && !r.partial && (r.scope?.kind ?? 'full') === 'full' && (r.task === null || known.has(r.task)))
     .map((r) => ({ ms: r.duration_ms, at: r.finished_at }));
   return { visibility: slug ? (value && at ? { value, at } : null) : undefined, ci: usual(ci), check: usual(check) };
@@ -103,11 +108,11 @@ export function readVisibilities(db: DB): void {
   }
 }
 
-/** The flags that name a layer to pref set, keep, and unset: a repository's by a folder of it. */
+/** The flags that name a layer to pref set, keep, and unset: a repository's by a folder that is it now, or, with none, by words the shell refuses, never by a folder that has become another. */
 function flags(db: DB, at: At): string {
   if (at.layer === 'client') return `--workspace ${shellWord(at.scope)}`;
   if (at.layer === 'initiative') return `--initiative ${shellWord(at.scope)}`;
-  return `--workspace ${shellWord(at.client)} --repo ${shellWord(foldersOf(db, at.client, at.scope)[0] ?? '<its folder>')}`;
+  return `--workspace ${shellWord(at.client)} --repo ${at.scope.startsWith('/') ? shellWord(at.scope) : (([f]) => (f ? shellWord(f.path) : `<a clone of ${at.scope}>`))(foldersOf(db, at.client, at.scope))}`;
 }
 
 /**
@@ -123,6 +128,8 @@ export function policyItems(db: DB, client?: string): { key: string; kind: strin
   return rows.flatMap((r) => {
     const workspace = r.layer === 'repo' ? r.client : r.layer === 'client' ? r.scope : all<{ client: string }>(db, 'SELECT client FROM initiatives WHERE id = ?', r.scope)[0]?.client;
     if (client && workspace !== client) return [];
+    // Set on a folder with no origin, which is gone or has become a repository with preferences of its own: they apply nowhere.
+    if (r.layer === 'repo' && r.scope.startsWith('/') && !foldersOf(db, r.client, r.scope).length) return [];
     const due = nowMs() >= Date.parse(r.revisit_at!);
     const was = JSON.parse(r.basis_json ?? '{}') as Basis;
     // Until it is due, only what is cheap to read is compared: not every recorded check run, on every view.
@@ -135,7 +142,7 @@ export function policyItems(db: DB, client?: string): { key: string; kind: strin
     const at = flags(db, r);
     return [{
       key: `policy:${r.layer}:${r.client}:${r.scope}:${r.key}:${since}`, kind: 'policy', initiative: `Preferences of ${workspace ?? r.scope}`, task: '-', at: due ? r.revisit_at : null, noPush: true as const,
-      text: `${r.key} is ${maskedValue(r.key, r.value).replace(/\n/g, ' ')} on ${whereText(r)}, ${r.kept_at ? 'kept' : 'set'} ${since.slice(0, 10)}${r.because && !session ? ` because: ${r.because}` : ''}. ` +
+      text: `${r.key} is ${maskedValue(r.key, r.value).replace(/\n/g, ' ')} on ${whereText(r)}, ${r.kept_at ? 'kept' : 'set'} ${localDay(since)}${r.because && !session ? ` because: ${r.because}` : ''}. ` +
         `${due ? 'It is time to look at that again' : 'Something it may rest on changed, so look at it before its date'}: ${diff.length ? diff.join('; ') : 'nothing Callboard reads has changed since'}.`,
       action: `keep it: callboard pref keep ${at} ${r.key} (add --revisit none to never be asked again); or change it: callboard pref set ${at} ${r.key} <value> --because "<why>"`,
     }];
