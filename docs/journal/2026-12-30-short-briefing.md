@@ -321,7 +321,7 @@ The code follows the plan. What it adds or settles:
 | Tests | Before the change |
 |---|---|
 | `cli-briefing-submit`, `cli-pr-text` | 7 of 8 fail; the eighth is a text the old code took too |
-| `cli-briefing` | all 12 fail |
+| `cli-briefing`, the 12 cases written first | all fail |
 | `console-page`, the advisor's part | 8 fail |
 | `board`, the `[advisor]` item's command | 1 fails |
 
@@ -332,6 +332,11 @@ developer asked for it. With the old behavior put back where the engine
 follows an open PR, 19 of 100 seeded runs fail, as in "B2 on demo.1 was queued
 … after Q1 approved the PR's text, and nobody asked for it". With the change,
 none of 40 seeds with drafts on fails, nor any seed in `npm test`.
+
+The same rule has a second guard, for an approved text whose PR is not open
+yet, as while GitHub fails. The simulator does not catch its removal, and at
+first no test did. A case in `cli-briefing` now does: with the guard out, the
+later round gets a second briefing.
 
 ### The first answer
 

@@ -152,6 +152,19 @@ from('approved', 'once a text is approved, a later convergence starts no briefin
   assert.equal(rows(e, 'SELECT 1 FROM briefings WHERE task_id = ?', task).length, before);
 });
 
+from('asked', 'nor does one that comes before the approved text has its PR, as while GitHub fails', ({ e, gh, s, task, qn }) => {
+  gh.failCreate('HTTP 502: Bad Gateway');
+  e.cb('answer', `Q${qn}`, '--approve');
+  e.cb('tick');
+  const before = rows(e, 'SELECT 1 FROM briefings WHERE task_id = ?', task).length;
+  again(s);
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(rows(e, "SELECT 1 FROM rounds WHERE task_id = ? AND verdict = 'converged'", task).length, 2, 'it converged again');
+  assert.equal(rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', task).length, 0, 'no PR is open');
+  assert.equal(rows(e, 'SELECT 1 FROM briefings WHERE task_id = ?', task).length, before);
+  gh.failCreate(null);
+});
+
 from('approved', 'briefing ask starts one on the latest converged round, once, and then points at the advisor', async ({ e, s, task }) => {
   again(s);
   e.cb('tick');
