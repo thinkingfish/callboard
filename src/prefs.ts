@@ -41,9 +41,9 @@ export interface Chain {
 export function setPref(db: DB, s: Scope, key: string, raw: string, o: { because?: string; revisit?: string } = {}): string {
   const value = prefKey(key).check(raw);
   const policy = NEEDS_REASON.has(key);
-  if (policy && s.layer === 'global') throw new Error(`${key} cannot be set globally: what it costs differs between repositories, so choose it where you know that, with --workspace, --initiative, or --repo`);
   const only = ONLY_ON[key];
   if (only && !only.layers.includes(s.layer)) throw new Error(`${key} is set only on a ${only.layers.map(layerName).join(' or ')} layer: ${only.why}`);
+  if (policy && s.layer === 'global') throw new Error(`${key} cannot be set globally: what it costs differs between repositories, so choose it where you know that, with --workspace, --initiative, or --repo`);
   if (key === 'lanes.shared' || key === 'lanes.paths') {
     const why = lanePathsRefusal(db, key, value, s.layer === 'client' ? s.scope : null);
     if (why) throw new Error(why);
@@ -53,6 +53,10 @@ export function setPref(db: DB, s: Scope, key: string, raw: string, o: { because
     if (why) throw new Error(why);
   }
   if (policy && o.because === undefined) throw new Error(`${key} needs a reason: say why you chose it with --because "<why>", for when you look at it again`);
+  if (key === 'check.full' && value === 'ci' && !draftsAtConvergence(prefsFor(db, { client: s.client, repo: s.scope }))) {
+    throw new Error('check.full ci needs a draft PR at convergence, and none opens here, so CI would first run after you approve a PR body: turn on drafts at convergence first, ' +
+      `callboard pref set --workspace ${shellWord(s.client!)} --repo ${shellWord(s.scope)} pr.draft-at-convergence on (the commits are then public before you approve the text)`);
+  }
   if (!policy && o.revisit !== undefined) throw new Error(notPolicy(key));
   const because = o.because === undefined ? null : reasonText(o.because);
   const revisit = policy ? revisitDate(o.revisit, nowMs()) : null;
@@ -149,6 +153,29 @@ export function prefsForTask(db: DB, t: TaskRow): Effective[] {
 export function draftAtConvergence(db: DB, t: TaskRow, o: { fresh?: boolean } = {}): { from: string } | null {
   const eff = prefsFor(db, chainForTask(db, t), o);
   return draftsAtConvergence(eff) ? { from: eff.find((e) => e.key === 'pr.draft-at-convergence')!.from! } : null;
+}
+
+/**
+ * Who runs a task's full check (check.full): this machine, or CI, with the
+ * layer that says so and since when; or, where CI was chosen but no draft PR
+ * opens at convergence for it to run on, this machine again, and why. The
+ * developer's reason is not here: sessions read what this gives.
+ */
+export type CiChoice = { kind: 'local' } | { kind: 'ci'; from: string; since: string } | { kind: 'off'; from: string; why: string };
+
+export function ciChoice(db: DB, t: TaskRow, o: { fresh?: boolean } = {}): CiChoice {
+  const chain = chainForTask(db, t);
+  const eff = prefsFor(db, chain, o);
+  const full = eff.find((e) => e.key === 'check.full')!;
+  if (full.value !== 'ci') return { kind: 'local' };
+  const from = full.from!;
+  if (!draftsAtConvergence(eff)) return { kind: 'off', from, why: 'pr.draft-at-convergence is off here, so no draft PR opens for CI to run on' };
+  return { kind: 'ci', from, since: winningRow(rowsFor(db, chain), 'check.full')!.set_at };
+}
+
+/** Whether CI runs the task's full check, and its agents only the tests of what changed: what every caller asks. */
+export function ciDecides(db: DB, t: TaskRow, o: { fresh?: boolean } = {}): boolean {
+  return ciChoice(db, t, o).kind === 'ci';
 }
 
 /**

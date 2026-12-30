@@ -30,7 +30,7 @@ import {
 import { ackVia, ago, attention, blockedByQuestion, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
 import { NOTE_LIMIT as HANDOFF_NOTE_LIMIT, REPORT_LIMIT } from './core/prompts.ts';
 import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPass, parkState, parkTask, parkTimeout, requeueHandoff, resumeTask } from './park.ts';
-import { DEFAULT_MAX_ROUNDS, PREF_KEYS, maskedValue, winningRow, type PrefNote } from './core/prefs.ts';
+import { DEFAULT_MAX_ROUNDS, GUIDED, PREF_KEYS, maskedValue, winningRow, type PrefNote } from './core/prefs.ts';
 import { factsOf, factsText } from './policy.ts';
 import { localDay } from './core/policy.ts';
 import { confirmFolder, placeOf, recordFolder, workspacesOf } from './repository.ts';
@@ -3358,6 +3358,7 @@ function dispatch(argv: string[], given: CliIo): void {
           if ([...colors].some(([w, x]) => w !== scope.scope && x === mine)) say(`Another workspace is ${mine} too: callboard pref set --workspace ${shellWord(scope.scope)} workspace.color <color> tells them apart.`);
           return;
         }
+        if (GUIDED[key]) say(`What to weigh, and when to look again: ${GUIDED[key]}.`);
         say(key === 'review.max-rounds'
           ? 'Callboard applies it on its next pass to every task it reaches that has no cap of its own (callboard cap).'
           : 'New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
@@ -3402,6 +3403,7 @@ function dispatch(argv: string[], given: CliIo): void {
         if (!row) continue;
         const note = prefNote(row, !!process.env['CALLBOARD_PARTICIPANT']);
         if (note) say(`  ${''.padEnd(width)}  ${note}`);
+        if (GUIDED[e.key]) say(`  ${''.padEnd(width)}  what to weigh: ${GUIDED[e.key]}`);
       }
       if (chain.repo !== undefined && !process.env['CALLBOARD_PARTICIPANT']) {
         say(`What Callboard knows of ${placeOf(db, chain.client!, chain.repo).scope}:`);
