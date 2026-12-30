@@ -92,3 +92,36 @@ test('a close that also changes the text, or comes with a note, is reviewed, and
   e.cb('tick');
   assert.match(e.cb('log', task), /convergence-not-carried.*S3 goes to review: its --note asks for one/);
 });
+
+test("the commit that takes a converged docs round's notes keeps the convergence, and the PR opens with it", async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const agent = { harness: 'fake', model: '', permission: '' };
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  const s = seededPair(e, task);
+  // A docs template of the fake harness, with no skills to check.
+  const db = openDb(join(e.home, 'callboard.db'));
+  db.prepare("INSERT INTO settings (key, value) VALUES ('template:plaindocs', ?)").run(JSON.stringify({ author: agent, reviewer: agent, docs: true }));
+  db.prepare("UPDATE tasks SET template = 'plaindocs' WHERE id = ?").run(task);
+  db.close();
+  s.commit('guide.md', '# Guide\n\nOpen teh page.\n', 'Write the guide');
+  s.submit();
+  s.review('converged', '## Notes\n\n### N1. A typo\n\n```old guide.md\nteh\n```\n\n```new\nthe\n```\n');
+  await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length === 1);
+  assert.match(rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'pr-body'")[0]!.prompt, /you may take notes of round 1/);
+  const n = reviews(e);
+  const taken = s.commit('guide.md', '# Guide\n\nOpen the page.\n', 'Take the typo note');
+  s.submit();
+  e.cb('tick');
+  assert.equal(reviews(e), n, 'no reviewer turn');
+  assert.match(e.cb('status'), new RegExp(`the commit taking the editor's notes ${ten(taken)} was checked by Callboard, not by a reviewer`));
+  assert.ok(threadTexts(e).some((x) => x.startsWith(`S2 took the editor's notes at ${ten(taken)}`)), threadTexts(e).join('\n'));
+  e.cb('answer', `Q${s.askPrBody().id}`, '--approve');
+  await e.tickUntil('the PR opened on it', () => pushed(e, gh, s.branch) === taken);
+
+  // Once is all: a second commit goes to review.
+  s.commit('guide.md', '# Guide\n\nOpen this page.\n', 'Adapt it');
+  s.submit();
+  e.cb('tick');
+  assert.equal(reviews(e), n + 1);
+});

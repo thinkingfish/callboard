@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { openDb, type DB } from '../src/db.ts';
 import { checkCarry, type Offered } from '../src/carry.ts';
-import { closeProblem } from '../src/core/carry.ts';
+import { closeProblem, notesProblem, readNotes } from '../src/core/carry.ts';
 import type { Convergence, SubmissionRef } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
 import { q, run, type TaskRow } from '../src/store.ts';
@@ -224,4 +224,108 @@ test("an entry's close may change status, updated, and prs, each to what closes 
   no(entry({ prs: '\n  - 5' }), entry({ status: 'shipped', prs: '[5, 7]' }), /not on one line/);
   no('---\nstatus: open\nprs:\n- 5\n---\n', '---\nstatus: shipped\nprs: [5, 7]\n- 5\n---\n', /not on one line/);
   no('# A\n', CLOSED, /no frontmatter/);
+});
+
+// ---- the editor's notes in a converged round of a docs task
+
+const G = 'docs/guide.md';
+const R = 'README.md';
+const GUIDE = '# Guide\n\n## Read the round\n\nOpen teh page. Then close it.\n\nWait. Wait.\n';
+const pair = (file: string, old: string, now: string) => `\`\`\`old ${file}\n${old}\n\`\`\`\n\n\`\`\`new\n${now}\n\`\`\`\n`;
+const NOTES = `No findings.\n\n## Notes\n\n### N1. Name the round in the heading and its link\n\nBoth together.\n\n${pair(G, '## Read the round', '## Read round 3')}\n${pair(R, '(docs/guide.md#read-the-round)', '(docs/guide.md#read-round-3)')}\n` +
+  `### N2. A typo\n\n${pair(G, 'teh', 'the')}\n### N3. Say it once\n\n${pair(G, 'Wait.', 'Hold.')}\n### N4. Name café\n\n${pair(G, 'close it', 'leave the café')}\n### N5. No exact text\n\nConsider a diagram.\n`;
+/** A docs task whose round 3 converged with NOTES. */
+function docsWorld(t: TestContext, body = NOTES): World {
+  const w = world(t, { [G]: GUIDE, [R]: 'See [it](docs/guide.md#read-the-round).\n', [A]: entry(), 'src.ts': '// teh code\n' }, { docs: true });
+  run(w.db, "DELETE FROM prs");
+  return { ...w, on: { ...w.on, round: { ...w.on.round, body } } };
+}
+const took = (...edits: [string, string][]) => edits.reduce((s, [a, b]) => s.replace(a, b), GUIDE);
+
+test("the commit that takes some of a converged docs round's notes, word for word, is accepted, with or without a PR", (t) => {
+  const w = docsWorld(t);
+  w.write(G, took(['teh', 'the']));
+  assert.deepEqual(check(w, w.commit()), { carry: 'notes', round: 3, from: w.tip, files: [G] });
+  w.reset();
+  w.write(G, took(['## Read the round', '## Read round 3'], ['close it', 'leave the café']));
+  w.write(R, 'See [it](docs/guide.md#read-round-3).\n');
+  assert.deepEqual(check(w, w.commit()), { carry: 'notes', round: 3, from: w.tip, files: [R, G] });
+});
+
+test('notes taken in part, adapted, or beside another change, are reviewed', (t) => {
+  const w = docsWorld(t);
+  const cases: [string, () => void, RegExp][] = [
+    ['adapted text', () => w.write(G, took(['teh', 'this'])), /not exactly notes of round 3/],
+    ['a note and more', () => w.write(G, `${took(['teh', 'the'])}More.\n`), /not exactly notes of round 3/],
+    ['half a note', () => w.write(G, took(['## Read the round', '## Read round 3'])), /not exactly notes of round 3/],
+    ['old text that occurs twice', () => w.write(G, took(['Wait.', 'Hold.'])), /not exactly notes of round 3/],
+    ['a file no note names', () => { w.write(G, took(['teh', 'the'])); w.write('docs/other.md', 'x\n'); }, /no note of round 3 names docs\/other\.md/],
+    ['the executable bit', () => { w.write(G, took(['teh', 'the'])); chmodSync(join(w.repo, G), 0o755); }, /guide\.md changes its mode/],
+    ['a deleted file', () => rmSync(join(w.repo, G)), /guide\.md is deleted/],
+  ];
+  for (const [what, change, why] of cases) {
+    w.reset();
+    change();
+    refused(w, w.commit(), why);
+    assert.ok(what);
+  }
+  w.reset();
+  w.write(G, took(['teh', 'the']));
+  const c = w.commit();
+  refused(w, c, /its --note asks for one/, { note: 'look' });
+  refused(w, c, /already carried over to one commit/, {}, { ...w.on, carried: [{ id: 2, revision: '', commit: w.tip, roundsBefore: 3, carry: { kind: 'notes', round: 3, from: 'x' } }] });
+  const merge = w.git('commit-tree', w.git('rev-parse', 'HEAD^{tree}'), '-p', w.tip, '-p', 'main', '-m', 'Merge');
+  w.git('reset', '-q', '--hard', merge);
+  refused(w, merge, /it is a merge/);
+  w.git('reset', '-q', '--hard', c);
+  const id = w.git('rev-parse', `${c}:${G}`);
+  rmSync(join(w.repo, '.git', 'objects', id.slice(0, 2), id.slice(2)));
+  refused(w, c, /could not read it from git/);
+});
+
+test('a note on a journal entry, a source file, or a task that is no docs task carries nothing over', (t) => {
+  const w = docsWorld(t, `## Notes\n\n### N1. The entry\n\n${pair(A, 'Results: 3 of 3.', 'Results: 3 of 3 runs.')}\n### N2. A comment\n\n${pair('src.ts', 'teh', 'the')}\n`);
+  w.write(A, entry({ body: 'Results: 3 of 3 runs.\n' }));
+  assert.equal(check(w, w.commit()).carry, null);
+  w.reset();
+  w.write('src.ts', '// the code\n');
+  refused(w, w.commit(), /src\.ts is not a documentation file/);
+  const pairTask = world(t, { [G]: GUIDE });
+  pairTask.write(G, took(['teh', 'the']));
+  refused(pairTask, pairTask.commit(), /outside the journal/, {}, { ...pairTask.on, round: { ...pairTask.on.round, body: NOTES } });
+});
+
+test('a note is read only in its form, under Notes, and text in a fence is no heading', () => {
+  assert.deepEqual(readNotes(NOTES).map((n) => [n.name, n.pairs.length]), [['N1', 2], ['N2', 1], ['N3', 1], ['N4', 1]]);
+  assert.deepEqual(readNotes(`### N1. Not under Notes\n\n${pair(G, 'a', 'b')}`), []);
+  assert.deepEqual(readNotes(`## Notes\n\n### N1. x\n\n${pair(G, 'a', 'b')}\n## Questions\n\n### N2. y\n\n${pair(G, 'c', 'd')}`).map((n) => n.name), ['N1']);
+  const longer = `## Notes\n\n### N1. x\n\n\`\`\`\`old ${G}\n## Findings\n\`\`\`sh\nls\n\`\`\`\n\`\`\`\`\n\n\`\`\`\`new\n\n\`\`\`\`\n`;
+  assert.deepEqual(readNotes(longer), [{ name: 'N1', pairs: [{ file: G, before: '## Findings\n```sh\nls\n```', after: '' }] }]);
+  for (const bad of [
+    `\`\`\`old ${G}\na\n\`\`\`\n`, '```new\nb\n```\n', `\`\`\`old\na\n\`\`\`\n\`\`\`new\nb\n\`\`\`\n`, `\`\`\`old ${G}\n\n\`\`\`\n\`\`\`new\nb\n\`\`\`\n`,
+    `\`\`\`old ${G}\na\n\`\`\`\n\`\`\`text\nx\n\`\`\`\n\`\`\`new\nb\n\`\`\`\n`, `${pair(G, 'a', 'b')}\`\`\`old ${G}\nc\n\`\`\`\n`, `\`\`\`old ${G}\na\n\`\`\`\n\`\`\`new\nb\n`, pair(G, 'a', 'a'),
+  ]) assert.deepEqual(readNotes(`## Notes\n\n### N1. x\n\n${bad}`), [], bad);
+});
+
+test('which notes a commit took is read from the bytes: each whole, none overlapping, whatever the others say', () => {
+  const note = (name: string, ...pairs: [string, string, string][]) => ({ name, pairs: pairs.map(([file, before, after]) => ({ file, before, after })) });
+  const took = (before: Record<string, string>, after: Record<string, string>, ...notes: ReturnType<typeof note>[]) => notesProblem(new Map(Object.entries(before)), new Map(Object.entries(after)), notes);
+  // Two notes that change the same words: either, not both.
+  const two = [note('N1', ['f', 'one two', '1 two']), note('N2', ['f', 'two three', 'two 3'])];
+  assert.equal(took({ f: 'one two three' }, { f: '1 two three' }, ...two), null);
+  assert.equal(took({ f: 'one two three' }, { f: 'one two 3' }, ...two), null);
+  assert.ok(took({ f: 'one two three' }, { f: '1 two 3' }, ...two));
+  // Two notes alike in one file: the other file says which was taken.
+  const alike = [note('N1', ['f', 'a', 'b']), note('N2', ['f', 'a', 'b'], ['g', 'c', 'd'])];
+  assert.equal(took({ f: 'a', g: 'c' }, { f: 'b', g: 'd' }, ...alike), null);
+  assert.equal(took({ f: 'a', g: 'c' }, { f: 'b', g: 'c' }, ...alike), null);
+  assert.ok(took({ f: 'a', g: 'c' }, { f: 'a', g: 'd' }, ...alike));
+  // An old text that overlaps itself occurs twice; a new text that holds the old one is still one change.
+  assert.ok(took({ f: 'aaa' }, { f: 'ba' }, note('N1', ['f', 'aa', 'b'])));
+  assert.equal(took({ f: 'x y' }, { f: 'x x y' }, note('N1', ['f', 'x', 'x x'])), null);
+  // Many notes, and a change that fits none, end soon.
+  const many = Array.from({ length: 40 }, (_, i) => note(`N${i}`, ['f', `<${i}>`, `<${i}><${i}>`]));
+  const text = many.map((_, i) => `<${i}>`).join('');
+  assert.equal(took({ f: text }, { f: text.replace('<7>', '<7><7>') }, ...many), null);
+  assert.ok(took({ f: text }, { f: `${text}!` }, ...many));
 });

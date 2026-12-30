@@ -254,7 +254,8 @@ text. Change it here, not in a harness-specific copy.
   keeps an engineering journal, which decides whether any prompt names
   one. `test/fake-gh.ts` stands in for `gh` in tests.
 - `src/carry.ts` is the check that keeps a review's convergence on one more
-  commit, the journal's close, in place of a reviewer: it reads git, and
+  commit in place of a reviewer: the journal's close or, on a docs task, the
+  editor's notes from the converged round, word for word. It reads git, and
   `src/core/carry.ts` judges the text. The submission's row records it
   (`carry`), and `settleCarries` in `src/core/predict.ts` says whether it
   still counts. What it cannot read, it refuses, and the commit is reviewed.

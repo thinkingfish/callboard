@@ -4977,6 +4977,17 @@ read is the final judgment.
   a note: it goes under `## Notes`, does not block, and is the author's to
   take or leave. A note changes no step, condition, or claim, and edits that
   depend on each other go in one note.
+- **Taking notes after convergence** (callboard.240). A note gives its edit
+  as pairs of fenced blocks, `old <file>` and `new`. The author may take
+  notes of the converged round in one commit, and the convergence carries
+  over to it with no round, by the record the journal's close uses (see
+  "After convergence" above). Callboard accepts it only on a docs task, once
+  per round, where each changed file is a documentation file named by a note,
+  not a journal entry, with its mode unchanged. In the converged files each
+  `old` text taken occurs exactly once and none overlap, and the new files
+  equal the converged ones with some notes applied, each in all its pairs,
+  byte for byte (`notesProblem` in `src/core/carry.ts`). Anything else is
+  reviewed. The PR-body prompt offers this when the round has such notes.
 - **Reader trials.** A trial is a fresh subagent with only the docs and one
   goal. The first round runs one per stated goal, at most three per round. A
   later round runs one only for a goal not covered yet, one whose last trial

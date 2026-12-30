@@ -8,8 +8,8 @@ prs: []
 # Fewer review rounds for docs, and a journal close without a review
 
 Callboard task `callboard.240`. Single-PR lifecycle: the branch
-`docs-convergence` merges it. This entry holds the plan, for review before
-any code. The outcome is open.
+`docs-convergence` merges it. The plan was reviewed before any code; what was
+built, and where it differs, is under [Outcome](#outcome).
 
 ## Goal
 
@@ -472,7 +472,46 @@ The engine and the schema change, so the implementation needs the full check.
 
 ## Outcome
 
-Open: the plan is under review.
+Built as planned, in the four commits above, and merged by the branch
+`docs-convergence`.
+
+- **callboard.210's finding.** The charter keeps it blocking: every guess in
+  recovery is a finding, and the first round still tries every goal.
+  `test/docs.test.ts` holds the wording. Whether an editor applies it so is
+  for the next docs tasks to show.
+- **Pushes.** The simulator closes an entry with and without extra text and
+  judges each accepted commit from git. 24 random seeds found no wrong push.
+  With `closeProblem` broken on purpose, it failed with "S2 kept round 1's
+  convergence with no review, but it changes more of the entry than its
+  status and prs".
+- **Refusals.** `test/carry.test.ts` has one refusal for each condition, for
+  both kinds of commit, and `test/cli-carry.test.ts` follows each kind through
+  to the push.
+- **No second briefing or reviewer turn.** `test/cli-carry.test.ts` counts
+  both.
+- **Merging before CI ends.** `test/ci.test.ts` holds the line with all four
+  conditions and with each one missing, and `test/cli-ci.test.ts` reads it
+  from polls of a real repository.
+
+Differences from the plan:
+
+- The second case planned for `test/e2e-followup.test.ts`, a close with a
+  line of text added, is in `test/cli-carry.test.ts` instead, which needs no
+  session.
+- `test/scope.test.ts` gained nothing: the facts `src/scope.ts` gathers are
+  tested through `status` in `test/cli-ci.test.ts`.
+- With an earlier pass that only lacks the base or the head's own check, the
+  `Check` line says which. When more than the journal changed since, it says
+  nothing of the earlier pass, as before.
+
+Not known yet: whether docs tasks take fewer rounds.
+
+### Commands
+
+- `node --test test/carry.test.ts test/cli-carry.test.ts test/predict.test.ts`
+- `npm test -- test/ci.test.ts test/cli-ci.test.ts test/cli-schedule.test.ts`
+- `npm run sim -- --seeds 24 --from 200 --journal --jobs 6`
+- `npm run sim:core`
 
 ## Appendix: Skills Invoked
 

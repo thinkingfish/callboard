@@ -161,6 +161,10 @@ test('a docs briefing carries the charter, readers, read-only tracked worktrees,
   const body = convergedPrompt({ ...taskCtx, docs: docsCtx }, { id: 7, round: 2, commit: 'c0ffee', reviewer: 'claude-editor', stage: 'pr-body', journal: 'none', bodyFile: '/w/pr-bodies/docs.md' });
   assert.match(body, /1\. Draft the PR body with the [\w:.-]+ skill, and write it to \/w\/pr-bodies\/docs\.md\. Keep it outside the repository, so it is not committed\. The PR body of this docs task states what the docs were checked against, in one line: Checked against callboard@e6732e2\.\n2\. /);
   assert.doesNotMatch(convergedPrompt(taskCtx, { id: 7, round: 2, commit: 'c0ffee', reviewer: 'r', stage: 'pr-body', journal: 'none' }), /checked against/);
+  // A converged round whose notes give exact text: the author may take them first, with no review.
+  const noted = convergedPrompt({ ...taskCtx, docs: docsCtx }, { id: 7, round: 2, commit: 'c0ffee', reviewer: 'claude-editor', stage: 'pr-body', journal: 'none', bodyFile: '/w/pr.md', notes: true });
+  assert.match(noted, /Before that, you may take notes of round 2 that give exact text\. Apply each note you take in all its pairs, word for word, in one commit that changes nothing else, and submit it with no --note: callboard submit --task \S+ --revision HEAD\nCallboard checks that commit itself, and the convergence stands\. Anything else in it sends it to the editor\./);
+  assert.doesNotMatch(body, /you may take notes/);
   assert.match(author, /- callboard@e6732e2 \(e6732e20+\); the docs describe src/, 'no worktree of the author is listed before it launches');
   // A pair task's briefing has no docs section.
   const pair = briefing(taskCtx, { role: 'author', agentName: 'claude-author', worktree: '/w', context: [] });

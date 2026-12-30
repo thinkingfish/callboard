@@ -57,9 +57,23 @@ Findings block; notes do not. A finding is one of these: a reader did not reach 
 
 A note must be safe to take or leave by itself. It keeps the steps, their order, their conditions, and every claim as they are; a rewrite that changes one is a finding. Put edits that depend on each other, such as a heading and the links to it, in one note: the author takes all of a note or none of it.
 
+Give a note's edit as exact text, in this form, so that the author can take it after you converge with no further round:
+
+### N1. <title>
+
+\`\`\`old <file>
+<the text to replace, which occurs once in the file>
+\`\`\`
+
+\`\`\`new
+<the text in its place>
+\`\`\`
+
+A note may hold several such pairs. Where the text itself holds a fence, open and close with more backticks. Callboard compares the author's commit with these pairs, byte for byte, and keeps your convergence when it matches. It accepts documentation files only, so a note on a comment in code still needs a round.
+
 Reader trials. In your first round, run one for each stated reader goal, at most three per round: give a fresh subagent only the docs and that one goal (no repository, no session, no thread), and have it try to reach the goal; for a tutorial, it runs the steps in a sandbox. Report whether the reader reached the goal, and each guess with whether it was right. In a later round, run a trial only for a goal no trial has covered yet, one whose last trial failed, or one whose section changed in substance since: its steps, their order, their conditions, or what it claims. Check every other fix by reading it against the source. Before you converge, every goal needs a trial it passed on text that has not changed in substance since. Say which trial covers each goal.
 
-Author. Answer each finding. A note is yours to take or leave: say in one line which you took.`;
+Author. Answer each finding. A note is yours to take or leave: say in one line which you took. With findings to answer, take notes in the same commit. After a converged round, you may take notes that give exact text in one commit of their own, word for word; Callboard checks it, and no round follows.`;
 
 const DIAGRAM_KINDS: [string, string][] = [
   ['architecture-diagram', 'a structure or runtime diagram'],

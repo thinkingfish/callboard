@@ -1,13 +1,17 @@
 // A converged review carried over to one more commit, which Callboard checks
 // itself in place of a reviewer: the close of the branch's journal entries
-// once its PR has a number (docs/journal/2026-12-29-docs-convergence.md).
+// once its PR has a number, or, on a docs task, the exact edits of notes the
+// editor left in the converged round
+// (docs/journal/2026-12-29-docs-convergence.md).
 // Git gives the facts here, and src/core/carry.ts judges the text. Anything
 // not recognized, and any failure to read it, refuses the commit, which is
 // then reviewed as any other.
 import { execFileSync } from './spawn.ts';
 import { type DB } from './db.ts';
-import { closeProblem } from './core/carry.ts';
+import { closeProblem, type Note, notesProblem, readNotes } from './core/carry.ts';
 import type { CarryKind, Convergence } from './core/predict.ts';
+import { classify } from './core/textonly.ts';
+import { templateOfTask } from './docs.ts';
 import { changedEntries, entryPrs, isClosed, JOURNAL } from './followup.ts';
 import { forkPoint } from './privacy.ts';
 import { unapproved } from './prwatch.ts';
@@ -91,6 +95,31 @@ function journalProblem(db: DB, task: TaskRow, on: Convergence, o: Offered, file
   return null;
 }
 
+/** Bytes as file text is compared here: a round's text is UTF-8, a file's is read one character per byte. */
+const bytes = (s: string) => Buffer.from(s, 'utf8').toString('latin1');
+
+/** Why a commit is not some of the converged round's notes applied word for word, or null. */
+function notesCommitProblem(task: TaskRow, on: Convergence, files: Changed[], notes: Note[]): string | null {
+  if (on.carried.length) return `round ${on.round.n}'s convergence already carried over to one commit`;
+  const named = new Set(notes.flatMap((n) => n.pairs.map((p) => p.file)));
+  const mayChange = (path: string) => classify(path) === 'docs' && !path.startsWith(`${JOURNAL}/`);
+  for (const f of files) {
+    if (!mayChange(f.path)) return `${f.path} is ${f.path.startsWith(`${JOURNAL}/`) ? 'a journal entry' : 'not a documentation file'}`;
+    if (!named.has(f.path)) return `no note of round ${on.round.n} names ${f.path}`;
+    if (f.problem) return `${f.path} ${f.problem}`;
+  }
+  // Every file a note names, the ones the commit left alone too: a note is taken in all its files or in none.
+  const before = new Map<string, string>();
+  for (const line of raw(task.repo, 'ls-tree', '-r', '-z', '--full-tree', on.commit).toString('utf8').split('\0')) {
+    const m = /^100(?:644|755) blob ([0-9a-f]+)\t(.*)$/s.exec(line);
+    if (m && named.has(m[2]!) && mayChange(m[2]!)) before.set(m[2]!, blob(task.repo, m[1]!));
+  }
+  const after = new Map(before);
+  for (const f of files) after.set(f.path, blob(task.repo, f.after));
+  const exact = notes.map((n) => ({ name: n.name, pairs: n.pairs.map((p) => ({ file: p.file, before: bytes(p.before), after: bytes(p.after) })) }));
+  return notesProblem(before, after, exact) && `its changes are not exactly notes of round ${on.round.n}, each in all its pairs`;
+}
+
 /**
  * Whether a commit submitted after a convergence keeps it. `on` is where the
  * convergence stood before the submission: null while the review has not
@@ -103,10 +132,12 @@ export function checkCarry(db: DB, task: TaskRow, on: Convergence | null, o: Off
   try {
     const files = changes(task.repo, on.commit, o.commit);
     if (!files.length) return { carry: null, why: 'it changes no file', tell };
-    tell = files.every((f) => f.path.startsWith(`${JOURNAL}/`));
-    if (!tell) return { carry: null, why: 'it changes files outside the journal', tell };
-    const why = commitProblem(task, on, o, parentsOf(task.repo, o.commit)) ?? journalProblem(db, task, on, o, files);
-    return why ? { carry: null, why, tell } : { carry: 'journal', round: on.round.n, from: on.commit, files: files.map((f) => f.path) };
+    const close = files.every((f) => f.path.startsWith(`${JOURNAL}/`));
+    const notes = !close && templateOfTask(db, task)?.docs ? readNotes(on.round.body) : [];
+    if (!close && !notes.length) return { carry: null, why: 'it changes files outside the journal', tell };
+    tell = true;
+    const why = commitProblem(task, on, o, parentsOf(task.repo, o.commit)) ?? (close ? journalProblem(db, task, on, o, files) : notesCommitProblem(task, on, files, notes));
+    return why ? { carry: null, why, tell } : { carry: close ? 'journal' : 'notes', round: on.round.n, from: on.commit, files: files.map((f) => f.path) };
   } catch (e) {
     return { carry: null, why: `Callboard could not read it from git (${(e as Error).message.split('\n')[0]})`, tell };
   }

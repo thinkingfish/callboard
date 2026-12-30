@@ -38,6 +38,7 @@ import { dropOthersDrafts, failingChecks, othersDraft, parsePrUrl, samePr, unapp
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
+import { readNotes } from './core/carry.ts';
 import { mayDraft, publishPass, settlePublishes } from './publish.ts';
 import { postBriefings, settlePosts } from './briefingpost.ts';
 import { GithubPending, githubBudget, githubStep } from './github.ts';
@@ -1892,6 +1893,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   createFollowUp(c, task, key, 'pr-body', author, n, commit, (id) => P.convergedPrompt(t, {
     ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), briefing,
     pr: pr && { number: pr.number, url: pr.url, ready: pr.draft === 0 }, drafting: !pr && mayDraft(c.db, task, round.n),
+    notes: !!t.docs?.textOnly && !p.carried.length && readNotes(round.body).length > 0,
   }));
   return current;
 }
