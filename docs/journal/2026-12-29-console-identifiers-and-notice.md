@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
+prs: [205]
+beta_skills: [pr-guide]
 ---
 
 # Linked numbers, task counts, and a notice that moves nothing
@@ -127,6 +128,38 @@ Three changes to the console the developer asked for on 2026-12-29:
   "lost". The three themes were looked at in screenshots, at 1280 and 375 px.
 - Not tested: a real phone, a real screen reader.
 
+## Outcome
+
+Shipped in PR #205, which merges the branch `question-number`.
+
+- The review converged in round 3 on 0da0ed1. Round 1 had two findings, both
+  fixed there: a closed notice kept the focus, so the next Enter opened it
+  again, and `:e q123` no longer opened a repository of that name.
+- CI's first run, on 0da0ed1, passed its unit and CLI job and failed one of 170
+  end-to-end tests: `test/e2e-park.test.ts` still expected a parked task's
+  heading without its PR's number. The heading was right, and 2ef77e8 corrects
+  the test.
+- On 2ef77e8, the type check, every unit and CLI file, `test/e2e-park.test.ts`,
+  and the 12 end-to-end files that check a heading and had not run locally
+  pass. Thirteen others passed on 8364b9b.
+- The full check did not run locally; CI runs it on the PR. When this entry
+  closed, CI had not run on 2ef77e8.
+
+Not measured: how the console behaves in daily use with the pause between
+builds, and whether 30 s is the best figure. Faster builds are I95.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: "Report validation at its actual strength" kept in the body
+  that CI had not finished, and CI then failed.
+- **Friction**: the body names the commit its checks passed on, as the skill
+  asks, so the next fix made the approved text out of date.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: the failing tests came first.
+- `superpowers:receiving-code-review`: the findings of review round 1.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: closing this entry.
