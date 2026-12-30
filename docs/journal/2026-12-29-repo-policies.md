@@ -138,9 +138,19 @@ Neither says for which repository. So:
 - `rounds` gains `draft_repo`, the repository the permission was for.
   `mayDraft` requires the folder to be that same repository now, by an
   origin read afresh, resolved both times.
-- In a workspace with repository preferences, `mayDraft` also needs a GitHub
-  ID read within the hour, so a name reused since the daily read is caught.
-  No answer means no early publishing on that pass.
+- `rounds` also gains `draft_github_id`, that repository's recorded GitHub
+  ID. A round seen with none recorded gives no permission.
+- **Every early write checks the ID on GitHub itself**, since an unchanged
+  URL can name another repository minutes later. No stored answer counts. The
+  push and the opening of the draft each run in the child that reads, checks,
+  and writes in one process (`src/ghwrite.ts`; the push joins it for this).
+  The child reads the ID of the repository it is about to write to, and
+  origin's push URLs. It writes only if the ID is `draft_github_id` and the
+  URLs are those the pass checked. A failed read, or any difference, writes
+  nothing, and a retry reads again. While the read is pending, nothing has
+  been pushed. This covers every push made before the developer approves a
+  body, whichever layer allowed it, a later one to an open draft included.
+- A different ID there also splits the reused name off, as in the table.
 - A round seen while unresolved, or before the upgrade, never opens a draft
   early, even once settled. Its PR waits for the approval of its body, or for
   the next converged round.
@@ -221,8 +231,9 @@ is recorded.
 
 **Calls to GitHub.** The watcher re-reads visibility at most once a day per
 repository that has preferences, and once for an address it has not met in a
-workspace that has repository preferences. Publishing a draft early reads it
-again if the last answer is over an hour old. Without the daily read, nothing
+workspace that has repository preferences or allows a draft at convergence.
+These answers serve display, revisiting, and telling a rename from another
+repository. They never permit an early write, which reads for itself. Without the daily read, nothing
 would notice a repository turned private, or have an ID to know a renamed one
 by. A failed daily read waits a day. One an unresolved folder needs is tried
 again each hour. `pref` commands wait for no call.
@@ -247,10 +258,17 @@ Unit and CLI files, no session. Each fails before its change:
 - The same file, for a rename and reuse: A becomes B, then a new repository
   takes A. With both active, a value set at A leaves B's as it was, and the
   reverse.
-- `test/cli-draft-pr.test.ts`, with origin changed from A to B before the first PR: A's `on` with the read pending,
-  failed, and late; A's `off` under a workspace's `on`; `draft_ok` recorded
-  at A before the change; a round first seen while unresolved and settled
-  later; and a rename, which still opens its draft on the next round.
+- `test/cli-draft-pr.test.ts`, with origin changed from A to B before the
+  first PR: A's `on` with the read pending, failed, and late; A's `off` under
+  a workspace's `on`; `draft_ok` recorded at A before the change; a round
+  first seen while unresolved and settled later; and a rename, which still
+  opens its draft on the next round.
+- The same file, with origin's URL unchanged, a warm stored ID, and another
+  ID on the fake `gh` before the first push: the branch never reaches the
+  remote and no PR opens. The same for a failed and a pending read, for an ID
+  that changes between the push and the draft (no PR opens), and for a later
+  push to an open draft. With the ID unchanged, the branch is pushed and the
+  draft opens.
 - `test/prefs.test.ts`: two workspaces with one repository, reasons, dates,
   early changes, and that no prompt, event, or push holds a reason.
 - `test/migration.test.ts`: rows used by one, two, and no workspaces, and a
@@ -280,8 +298,14 @@ the old values whole, an `on` included. A GitHub ID now wins over an address,
 so a reused name is split off. Addresses on other hosts keep their port and
 case.
 
+Round 3 found that an ID stored for an hour could still permit a push to a
+repository that took the name minutes before. Every early write now reads the
+ID itself, in the process that writes.
+
 ## Risks
 
+- GitHub offers no push conditional on a repository's ID, so a name reused
+  in the moment between the child's read and its push is not caught.
 - A folder whose changed origin cannot be settled opens no draft at
   convergence until it is. That delays CI, and publishes nothing by mistake.
 - I390 (renaming a workspace) is in progress and must rename the `client`
