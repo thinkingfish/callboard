@@ -10,12 +10,13 @@ import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { callboardHome } from './paths.ts';
 import { all, one, q, run, type FindingRow, type ParticipantRow, type Requester, type TaskRow, type WaitRow } from './store.ts';
-import { prefsFor, prefsForTask } from './prefs.ts';
-import { formatBytes, parseBytes, valueOf, type Effective } from './core/prefs.ts';
+import { chainForTask, prefsFor, prefsForTask, rowsFor, shellWord } from './prefs.ts';
+import { formatBytes, layerName, parseBytes, valueOf, winningRow, type Effective } from './core/prefs.ts';
 import { diskUsage, processTable, procPaths, readMemory, tmpfsUsage, treeRss, type Memory, type Tmpfs } from './resources.ts';
 import { unlessStuck } from './adapters/tmux.ts';
 import { taskSnapshot, type Ctx } from './engine.ts';
 import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
+import { deferring } from './park.ts';
 import { ago, clock, idleAfterMinutes, plural, type AttentionItem } from './view.ts';
 import { duration } from './background.ts';
 import { type Holder, type Passes, type Progress, type Stuck, TICK_LOCK, WATCH_LOCK, heldMs, holderOf, kernelFile, progressOf, stuckTickHolder } from './ticklock.ts';
@@ -121,12 +122,28 @@ export function workspaceLabel(v: View): string {
   return v.client === '' ? 'this session\'s workspace (unknown to this Callboard home)' : `workspace ${v.client}`;
 }
 
+/**
+ * What kind of reason holds a launch. A shortage: nobody chose it (memory,
+ * pressure), so it may need the developer. A policy: the developer set how
+ * much runs at once (the session limit), so a wait on it is Callboard doing
+ * as told, and asks nothing by itself.
+ */
+export type WaitKind = 'shortage' | 'policy';
+
+/** One reason a launch waits. Memory another workspace reserved counts as a shortage: what runs short is what the reserve leaves. */
+export interface WaitReason {
+  kind: WaitKind;
+  /** The cause as every view names it: [waiting: memory], "session limit: ...". */
+  cause: 'memory' | 'pressure' | 'session limit';
+  /** The preference that sets the threshold or the limit. */
+  key: string;
+  /** The reason as a clause the developer reads. */
+  text: string;
+}
+
 export interface Gate {
   ok: boolean;
-  /** Each threshold not met, as a clause the developer reads. */
-  reasons: string[];
-  /** Which threshold to raise for each reason, as a preference key. */
-  keys: string[];
+  reasons: WaitReason[];
   mem: Memory;
   t: Thresholds;
   sessions: number;
@@ -144,27 +161,53 @@ export function launchGate(db: DB, task: TaskRow, mem: Memory = readMemory()): G
   const client = workspaceOfTask(db, task);
   // An advisor's launch is limited by advisor.max-sessions, which src/advisor.ts keeps, and the writer is one session (src/writer.ts);
   // both by the machine, not by resources.max-sessions.
-  const advisor = ['advisor', 'writer'].includes(q.initiative(db, task.initiative_id)!.lifecycle);
+  const advisor = isStanding(db, task);
   const sessions = sessionCount(db, client);
   const reserved = reservedByOthers(db, client);
-  const reasons: string[] = [];
-  const keys: string[] = [];
+  const reasons: WaitReason[] = [];
   if (mem.available !== null && mem.available < t.minAvailable) {
-    reasons.push(`${fmt(mem.available)} of memory is available, below the ${fmt(t.minAvailable)} threshold (resources.min-available)`);
-    keys.push('resources.min-available');
+    reasons.push({ kind: 'shortage', cause: 'memory', key: 'resources.min-available', text: `${fmt(mem.available)} of memory is available, below the ${fmt(t.minAvailable)} threshold (resources.min-available)` });
   } else if (mem.available !== null && reserved > 0 && mem.available < t.minAvailable + reserved) {
-    reasons.push(`${fmt(mem.available)} of memory is available, and a launch here must leave ${fmt(t.minAvailable + reserved)} free: the ${fmt(t.minAvailable)} threshold (resources.min-available) and memory reserved for other work`);
-    keys.push('resources.reserve');
+    reasons.push({
+      kind: 'shortage', cause: 'memory', key: 'resources.reserve',
+      text: `${fmt(mem.available)} of memory is available, and a launch here must leave ${fmt(t.minAvailable + reserved)} free: the ${fmt(t.minAvailable)} threshold (resources.min-available) and memory reserved for other work`,
+    });
   }
   if (mem.pressure !== null && mem.pressure > t.maxPressure) {
-    reasons.push(`memory pressure is ${mem.pressure}% (some avg10), above the ${t.maxPressure}% threshold (resources.max-pressure)`);
-    keys.push('resources.max-pressure');
+    reasons.push({ kind: 'shortage', cause: 'pressure', key: 'resources.max-pressure', text: `memory pressure is ${mem.pressure}% (some avg10), above the ${t.maxPressure}% threshold (resources.max-pressure)` });
   }
   if (!advisor && t.maxSessions !== null && sessions >= t.maxSessions) {
-    reasons.push(`${sessions} ${sessions === 1 ? 'session' : 'sessions'} of workspace ${client} ${sessions === 1 ? 'is' : 'are'} running, the limit set by resources.max-sessions`);
-    keys.push('resources.max-sessions');
+    reasons.push({ kind: 'policy', cause: 'session limit', key: SESSION_LIMIT, text: limitText(sessions, t.maxSessions) });
   }
-  return { ok: reasons.length === 0, reasons, keys, mem, t, sessions };
+  return { ok: reasons.length === 0, reasons, mem, t, sessions };
+}
+
+export const SESSION_LIMIT = 'resources.max-sessions';
+
+/** Whether a task holds a standing session, an advisor's or the writer's, which the session limit does not count or hold. */
+export function isStanding(db: DB, task: TaskRow): boolean {
+  return ['advisor', 'writer'].includes(q.initiative(db, task.initiative_id)!.lifecycle);
+}
+
+/** "session limit: 2nd in line, 12 of 12 sessions (resources.max-sessions)"; without places, no place in line. */
+function limitText(sessions: number, max: number, places: readonly number[] = []): string {
+  return `session limit: ${places.length ? `${places.map(ordinal).join(' and ')} in line, ` : ''}${sessions} of ${max} sessions (${SESSION_LIMIT})`;
+}
+
+function ordinal(n: number): string {
+  const tens = n % 100;
+  return `${n}${tens >= 11 && tens <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+}
+
+/**
+ * The command that sets a resources preference for a task: on the layer its
+ * value came from, so that it takes effect. The session limit set globally, or
+ * not at all, is raised for the task's workspace alone.
+ */
+export function setCommand(db: DB, task: TaskRow, key: string, value: string): string {
+  const row = winningRow(rowsFor(db, chainForTask(db, task)), key);
+  const at = row && row.layer !== 'global' ? row : key === SESSION_LIMIT ? { layer: 'client' as const, scope: workspaceOfTask(db, task) } : null;
+  return `callboard pref set ${at ? `--${layerName(at.layer)} ${shellWord(at.scope)} ` : ''}${key} ${value}`;
 }
 
 // ---------------------------------------------------------------- waiting launches
@@ -183,13 +226,13 @@ export const FETCH_WAIT = 'fetching origin/';
 /** How the reason of a launch that waits for tmux begins: while it cannot be asked, the role's last session may still run. */
 export const TMUX_WAIT = 'no answer to go by from tmux: ';
 
-/** What starts a waiting launch by itself, for a view; null when it waits for memory, which the developer can overrule. */
+/** What starts a waiting launch by itself, for a view; null when the gate holds it (a shortage or a policy), which the developer can overrule. */
 export function waitsUntil(w: Pick<WaitRow, 'reason'>): string | null {
   return w.reason.startsWith(FETCH_WAIT) ? 'the fetch ends' : w.reason.startsWith(TMUX_WAIT) ? 'tmux answers' : null;
 }
 
-export function holdLaunch(db: DB, p: ParticipantRow, via: string, g: Pick<Gate, 'reasons'>, by: Requester): WaitRow {
-  const reason = g.reasons.join('; ');
+export function holdLaunch(db: DB, p: ParticipantRow, via: string, reasons: readonly string[], by: Requester): WaitRow {
+  const reason = reasons.join('; ');
   run(db, `INSERT INTO launch_waits (participant_id, since, via, reason, checked_at, requested_by, requested_agent) VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(participant_id) DO UPDATE SET reason = excluded.reason, checked_at = excluded.checked_at`,
     p.id, now(), via, reason, now(), by.by, by.by === 'delegate' ? by.agent : null);
@@ -203,6 +246,85 @@ export function dropWait(db: DB, participantId: string): void {
 /** The command that starts a waiting launch at once, whatever its thresholds say. */
 export function forceCommand(p: ParticipantRow): string {
   return `callboard start ${p.task_id} --role ${p.role} --force`;
+}
+
+/** A waiting launch as it stands now, whatever held it when it was last tried. */
+export interface HeldLaunch {
+  w: WaitRow;
+  p: ParticipantRow;
+  task: TaskRow;
+  client: string;
+  gate: Gate;
+  /** What it waits for beside the gate: a fetch, or tmux (waitsUntil); null when the gate decides. */
+  until: string | null;
+  /** Its place among its workspace's waiting launches; null for a parked task's, and a standing session's, which the session limit does not hold. */
+  place: number | null;
+  /** Whether a launch ahead of it goes first. */
+  behind: boolean;
+}
+
+/**
+ * Every waiting launch of the open tasks, in the order the watcher takes them
+ * (startWaiting): oldest first. A shortage holds every workspace's launches,
+ * since the machine is one; a session limit holds only the launches it
+ * counts, those of its own workspace. A parked task's keep their place in
+ * the table but hold nobody up.
+ */
+export function heldLaunches(db: DB, mem: Memory = readMemory()): HeldLaunch[] {
+  const line = new Map<string, number>();
+  const full = new Set<string>();
+  let blocked = false;
+  return all<WaitRow>(db, `SELECT w.* FROM launch_waits w JOIN participants p ON p.id = w.participant_id JOIN tasks t ON t.id = p.task_id
+      WHERE t.closed_at IS NULL ORDER BY w.since, w.participant_id`).map((w) => {
+    const p = q.participant(db, w.participant_id)!;
+    const task = q.task(db, p.task_id)!;
+    const client = workspaceOfTask(db, task);
+    const gate = launchGate(db, task, mem);
+    const until = waitsUntil(w);
+    const held = { w, p, task, client, gate, until };
+    if (deferring(task)) return { ...held, place: null, behind: false };
+    const counted = !isStanding(db, task);
+    const place = counted ? (line.get(client) ?? 0) + 1 : null;
+    if (place !== null) line.set(client, place);
+    const behind = blocked || (counted && full.has(client));
+    if (until === null && onlyPolicy(gate.reasons)) full.add(client);
+    else if (!behind) blocked = true;
+    return { ...held, place, behind };
+  });
+}
+
+/** Whether what holds a launch is only a policy: nothing is short. */
+export function onlyPolicy(reasons: readonly WaitReason[]): boolean {
+  return reasons.length > 0 && reasons.every((r) => r.kind === 'policy');
+}
+
+/** Why launches of one task wait, in words, as status, attention, and resources all say it: each cause, with their places in line under the session limit. */
+export function waitText(held: readonly HeldLaunch[]): string {
+  const h = held[0]!;
+  if (h.until) return h.w.reason;
+  if (h.gate.ok) return h.behind ? 'there is room now; it starts after the launches ahead of it, one each pass' : "there is room now; the watcher's next pass starts it";
+  const places = held.map((x) => x.place).filter((n): n is number => n !== null);
+  return h.gate.reasons.map((r) => (r.kind === 'policy' ? limitText(h.gate.sessions, h.gate.t.maxSessions!, places) : r.text)).join('; ');
+}
+
+/** What has to happen before a waiting launch starts by itself: "memory is available", "a place is free". */
+export function startsOnce(h: Pick<HeldLaunch, 'gate' | 'until'>): string {
+  if (h.until) return h.until;
+  const what = { memory: 'memory is available', pressure: 'memory pressure falls', 'session limit': 'a place is free' };
+  return h.gate.reasons.map((r) => what[r.cause]).join(' and ') || 'its turn comes';
+}
+
+/** The waiting launch of one participant as it stands now, or undefined when none waits. */
+export function heldLaunch(db: DB, participantId: string): HeldLaunch | undefined {
+  return waitOf(db, participantId) && heldLaunches(db).find((h) => h.p.id === participantId);
+}
+
+/** The stage of a task whose sessions all still wait to start, or null: "waiting to start: session limit: 1st and 2nd in line, ...". */
+export function waitingStage(db: DB, task: TaskRow): string | null {
+  const parts = q.participantsOf(db, task.id);
+  if (deferring(task) || parts.some((p) => p.status !== 'external' && q.latestLaunch(db, p.id)) || !parts.some((p) => waitOf(db, p.id))) return null;
+  const held = heldLaunches(db).filter((h) => h.task.id === task.id);
+  return held.length ? `waiting to start: ${waitText(held)}` : null;
 }
 
 // ---------------------------------------------------------------- Callboard's consumers
@@ -300,7 +422,7 @@ const ELSE = 'everything else on this machine';
  * workspace's sessions. Both end with everything else as one figure, which
  * says nothing about what it holds.
  */
-function consumersLine(v: View, tasks: TaskUse[], tmpfs: Tmpfs[], mem: Memory, n = 3): string {
+export function consumersLine(v: View, tasks: TaskUse[], tmpfs: Tmpfs[], mem: Memory, n = 3): string {
   const bits = tasks.slice(0, n).map(taskUseText);
   if (tasks.length > n) bits.push(`${tasks.length - n} more task(s) ${fmt(tasks.slice(n).reduce((s, t) => s + t.total, 0))}`);
   const whose = v.client === null ? 'Callboard sessions' : `${workspaceLabel(v)}'s sessions`;
@@ -778,14 +900,14 @@ export { liveTempDirs };
 
 // ---------------------------------------------------------------- attention
 
-interface Measured {
+export interface Measured {
   mem: Memory;
   tmpfs: Tmpfs[];
   tasks: TaskUse[];
 }
 
 /** One measurement per list: memory, tmpfs, and the view's sessions by task. */
-function measure(c: Ctx, v: View): Measured {
+export function measure(c: Ctx, v: View): Measured {
   return { mem: readMemory(), tmpfs: tmpfsUsage(), tasks: byTask(sessionUses(c, v.client)) };
 }
 
@@ -806,10 +928,10 @@ export function trackMemory(db: DB): void {
 }
 
 /**
- * [watcher], [waiting: memory], [memory], and [cleanup], for the view (see
- * viewOf): the developer's full view lists every workspace's; a scoped view
- * lists only its workspace's sessions, waits, and leftovers, and puts the rest
- * of the machine in one figure.
+ * [watcher], [memory], and [cleanup], for the view (see viewOf): the
+ * developer's full view lists every workspace's; a scoped view lists only its
+ * workspace's sessions and leftovers, and puts the rest of the machine in one
+ * figure. Waiting launches are src/launchwaits.ts's.
  */
 export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   const v = viewOf(c.db, client);
@@ -823,33 +945,12 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   }
   const tmux = tmuxItem(c);
   if (tmux) items.push(tmux);
-  const waits = all<WaitRow & { task_id: string; client: string }>(c.db,
-    `SELECT w.*, p.task_id, i.client FROM launch_waits w JOIN participants p ON p.id = w.participant_id JOIN tasks t ON t.id = p.task_id
-     JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client)
-    // One waiting for a fetch needs nothing from anyone, and [tmux] says what one waiting for tmux needs.
-    .filter((w) => !waitsUntil(w));
   const t = viewThresholds(c.db, v);
   let m: Measured | null = null;
   const lowNow = (mm: Memory) => mm.available !== null && mm.available < t.minAvailable;
   const mem0 = readMemory();
   const sessions = sessionCount(c.db, v.client, { advisors: 'too' });
-  if (waits.length || (lowNow(mem0) && sessions > 0)) m = measure(c, v);
-  for (const w of waits) {
-    const p = q.participant(c.db, w.participant_id)!;
-    const task = q.task(c.db, p.task_id)!;
-    const ini = q.initiative(c.db, task.initiative_id)!;
-    const g = launchGate(c.db, task, m!.mem);
-    const keys = g.keys.length ? g.keys : ['resources.min-available'];
-    // Another workspace's reservation is not this view's to change, so no command for it.
-    const raise = keys.filter((k) => k !== 'resources.reserve')
-      .map((k) => `callboard pref set ${k} <${k === 'resources.max-sessions' ? 'more sessions' : k === 'resources.max-pressure' ? 'higher percentage' : 'smaller size'}>`).join(' or ');
-    const state = g.ok ? 'the thresholds are met now; the next pass starts it' : g.reasons.join('; ');
-    items.push({
-      key: `waiting:${p.id}:${w.since}`, kind: 'waiting: memory', initiative: ini.name, task: task.id, at: w.since, participant: p.id,
-      text: `${p.role} ${p.agent_name} of ${task.id} waits to start (${w.via}): ${state}. Largest consumers: ${consumersLine(v, m!.tasks, m!.tmpfs, m!.mem)}. Callboard starts it by itself once memory is available, oldest first.`,
-      action: [...freeingActions(m!.tasks), ...(raise ? [`raise the threshold: ${raise}`] : []), `start it now: ${forceCommand(p)}`].join('; or '),
-    });
-  }
+  if (lowNow(mem0) && sessions > 0) m = measure(c, v);
   if (m && lowNow(m.mem) && sessions > 0) {
     const since = getSetting(c.db, LOW_SINCE, '') || null;
     const own = m.tasks.reduce((s, x) => s + x.total, 0);
@@ -914,7 +1015,7 @@ export function resourcesText(c: Ctx, client?: string): string {
   }
   const sessions = sessionCount(c.db, v.client);
   const advisors = sessionCount(c.db, v.client, { advisors: 'only' });
-  const limit = (t.maxSessions === null ? 'no limit (resources.max-sessions)' : `a launch waits at ${t.maxSessions} per workspace (resources.max-sessions)`) +
+  const limit = (t.maxSessions === null ? 'no limit (resources.max-sessions)' : `session limit: a launch waits its turn at ${t.maxSessions} per workspace (${SESSION_LIMIT})`) +
     (advisors ? `; and ${plural(advisors, 'advisor or writer session')}, which it does not count: advisor.max-sessions limits the advisors, and a workspace has one writer` : '');
   const own = m.tasks.reduce((s, x) => s + x.total, 0);
   if (v.client === null) {
@@ -943,10 +1044,9 @@ export function resourcesText(c: Ctx, client?: string): string {
   }
   const rest = everythingElse(mem, own);
   if (rest !== null) out.push(`${pad('')}${ELSE}: ${fmt(rest)}`);
-  const waits = all<WaitRow & { client: string }>(c.db,
-    `SELECT w.*, i.client FROM launch_waits w JOIN participants p ON p.id = w.participant_id JOIN tasks t ON t.id = p.task_id
-     JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client);
-  for (const w of waits) out.push(`${pad('Waiting')}${w.participant_id} since ${clock(w.since)} (${w.via}): ${w.reason}`);
+  for (const h of heldLaunches(c.db, mem).filter((x) => v.client === null || x.client === v.client)) {
+    out.push(`${pad('Waiting')}${h.p.id} since ${clock(h.w.since)} (${h.w.via}): ${deferring(h.task) ? `${h.task.id} is parked, so it starts once it is resumed` : waitText([h])}`);
+  }
   const h = watcherHealth(c.db, v.client);
   const stuck = stuckHolder(c.db);
   // A stuck holder, not a stopped watcher, is why no pass runs: the watcher may be running, waiting for it.

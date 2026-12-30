@@ -18,7 +18,7 @@ import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type P
 import { draftAtConvergence, maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, waitsUntil, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
+import { forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
@@ -31,6 +31,7 @@ import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } fro
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
+import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, latestBriefing, overdueWork } from './advisor.ts';
 import { keptHere } from './briefingpost.ts';
@@ -108,8 +109,8 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     return `${how}, report R${p.report.id} (callboard report show ${part.task_id})`;
   }
   if (p.next === 'waiting-on-yao') return `held: ${p.reason}`;
-  const w = waitOf(db, part.id);
-  if (w) return `waiting to start: ${w.reason}`;
+  const w = heldLaunch(db, part.id);
+  if (w) return `waiting to start: ${waitText([w])}`;
   if (isNotStarted(p)) return 'planned, not started';
   if (part.role === 'worker') return 'working on the chore';
   if (p.next === part.role) {
@@ -159,11 +160,10 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const seen = part.status === 'external' ? 'external session' : `${part.status}/${state}, seen ${ago(part.last_seen_at)}`;
   const held = typedHold(db, part);
   const typed = held ? ` · ${holdWords(db, held, part)}, held until: ${releaseCommand(db, part)}` : '';
-  const w = waitOf(db, part.id);
-  const task = w ? q.task(db, part.task_id) : undefined;
-  const waiting = !w ? ''
-    : task && parkState(task) ? ` · waiting to start since ${clock(w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${task.id}) and memory is available`
-      : ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once ${waitsUntil(w) ?? `memory is available, or now with: ${forceCommand(part)}`}`;
+  const h = heldLaunch(db, part.id);
+  const waiting = !h ? ''
+    : parkState(h.task) ? ` · waiting to start since ${clock(h.w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${h.task.id}) and there is room`
+      : ` · waiting to start since ${clock(h.w.since)}: ${waitText([h])}; starts by itself once ${startsOnce(h)}${h.until ? '' : `, or now with: ${forceCommand(part)}`}`;
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
 }
 
@@ -239,7 +239,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       const off = switchesText(parseSwitches(t));
       if (off) out.push(`    Off     ${off} (this task's sessions only)`);
       const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
-      out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
+      out.push(`    Stage   ${waits?.stage ?? waitingStage(c.db, t) ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
@@ -356,6 +356,8 @@ export interface AttentionItem {
   waitsOn?: string;
   /** When the item last stopped waiting on the developer (a question answered): delegate-stale counts from it, as from a note. */
   waitEnded?: string;
+  /** The finished tasks the delegate that started this waiting task may close to free room (src/launchwaits.ts). */
+  delegateCloses?: string[];
   /** Set when a delegation covers the item: it is the delegate's, not the developer's, until it goes stale. */
   delegated?: Delegated;
   /** Set when the developer took the item back from its delegate: theirs until the delegate posts again. */
@@ -1136,6 +1138,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   // A stopped session may hold a question, so it comes right after the questions asked properly.
   const rank = (k: string) => (k === 'watcher' || k === 'lock' || k === 'tmux' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k === 'close-waits' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
+  // Read from the items above, and whose they are: whether the sessions that hold the places wait on the developer.
+  const waits = launchWaitItems(c, client, items);
+  markDelegated(c.db, waits);
+  items.push(...waits);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));
   if (ended.length >= 2) {

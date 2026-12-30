@@ -62,6 +62,19 @@ An old model can appear without new calls. After an upgrade from a version that 
 
 The console can’t set a price or dismiss this item. From a developer shell, [set the price or dismiss the reminder](usage.md#check-the-model-price). Either action affects all workspaces, even if you listed just one. Dismissal permanently silences only that exact ID. No command undoes it. It leaves estimates unchanged, and you can still set a price later.
 
+### A launch that waits
+
+A launch waits for one of two reasons. Memory or pressure is a **shortage**: nobody chose it. The session limit (`resources.max-sessions`) is a **policy**: you chose how much runs at once. Either way the launch starts by itself once there is room. `callboard status` and the console show the reason, and the place in line under the session limit. Attention has at most one item for a waiting task, labeled with the cause.
+
+| Item | What it means and what to do |
+| --- | --- |
+| **[waiting: memory]**, **[waiting: pressure]** | The machine is short. Close a task the item names as done, change the threshold or start the task now with the command shown. |
+| **[waiting: memory and session limit]** | Both hold the launch. The item gives the figures and commands for each. |
+| **[waiting: you]** | Every session that holds a place under the session limit waits on you, so nothing can free one without you. The item names that work: a question to answer, a PR to merge or a finished task to close. |
+| **[waiting: session limit]** | A lead started the task and can free a place by closing a finished one. The lead gets this item. You see it only if the lead goes quiet. |
+
+An ordinary wait on the session limit is never an item. If a lead with the `ready` grant started the task, shortages go to that lead too, and return to you after `delegate-stale` without an update. **[waiting: you]** is always yours.
+
 ## Steps
 
 1. Run `callboard attention --workspace orchard` or open the local URL printed by `callboard console --workspace orchard`. Use **Workstreams** for a task and **Attention** for the decisions that need you. In `callboard status` match **Next** to the role.

@@ -4348,7 +4348,7 @@ function openNewTask(targets, from) {
       said,
       h('div', { class: 'buttons' }, startBtn, queueBtn, holdBtn, discardBtn),
       h('div', { class: 'help-line' },
-        `Start now launches the sessions (callboard start). If memory is short, ${ids.length === 1 ? 'the task waits' : 'each waits'} as [waiting: memory] and starts by itself once memory is available. `,
+        `Start now launches the sessions (callboard start). If memory is short, or the workspace is at its session limit, ${ids.length === 1 ? 'the task waits' : 'each waits'} and starts by itself once there is room; short memory also shows as [waiting: memory] in attention. `,
         `Until you choose, ${ids.length === 1 ? 'it is' : 'they are'} held, so no delegate starts ${ids.length === 1 ? 'it' : 'one'}. `,
         `Queue releases ${ids.length === 1 ? 'it' : 'them'} (callboard task unhold), planned and ${waits ? `waiting for ${waits}, then [ready] once ${waits} closes or merges` : '[ready]'}: start ${ids.length === 1 ? 'it' : 'one'} with :start ${ids[0]}, or a delegate with ready may; Callboard never starts ${ids.length === 1 ? 'it' : 'one'} by itself. `,
         `Hold leaves ${ids.length === 1 ? 'it' : 'them'} planned and held: not [ready], and no delegate starts ${ids.length === 1 ? 'it' : 'one'}, until you release ${ids.length === 1 ? 'it' : 'one'} with :unhold ${ids[0]}. `,

@@ -1,0 +1,305 @@
+// Launches that wait: a shortage nobody chose (memory, pressure), or the
+// session limit the developer set. What each asks, of whom, and what status,
+// attention, the delegated list, resources, and the console say of it.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from '../src/spawn.ts';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openDb, type DB } from '../src/db.ts';
+import { all, one, q, run } from '../src/store.ts';
+import type { Ctx } from '../src/engine.ts';
+import type { TmuxAdapter } from '../src/adapters/tmux.ts';
+import { attention, attentionText, statusText, type AttentionItem } from '../src/view.ts';
+import { delegatedText } from '../src/view.ts';
+import { checkDelegated, isHeld, isYours } from '../src/delegate.ts';
+import { resourcesText } from '../src/gate.ts';
+import { startWaiting } from '../src/launch.ts';
+import { shedStandby } from '../src/advisor.ts';
+import { buildBoard, consoleAct } from '../src/board.ts';
+import { meminfo, pressureFile, ROOT, tempDir, type Cleanup } from './helpers.ts';
+
+const MIN = 60_000;
+const ago = (min: number) => new Date(Date.now() - min * MIN).toISOString();
+const LIMIT = 'resources.max-sessions';
+
+interface World {
+  c: Ctx; db: DB; home: string;
+  memory: (available: number, pressure?: number) => void;
+  /** Sets the session limit on a workspace's layer, or globally. */
+  limit: (n: number, client?: string | null) => void;
+  /** A solo task whose worker's session is live. */
+  session: (id: string, o?: { state?: string; idleMin?: number; finished?: boolean }) => void;
+  /** A task whose roles' launches wait, asked for by the developer or a delegate. */
+  waits: (id: string, o?: { by?: string; roles?: string[]; min?: number }) => void;
+  delegate: (...kinds: string[]) => void;
+  items: (task?: string) => AttentionItem[];
+}
+
+function world(t: Cleanup): World {
+  const home = tempDir(t);
+  const set = { CALLBOARD_HOME: home, TMPDIR: home, CALLBOARD_MEMINFO: join(home, 'meminfo'), CALLBOARD_PRESSURE: join(home, 'pressure'), CALLBOARD_MOUNTS: join(home, 'mounts'), CALLBOARD_PARTICIPANT: undefined };
+  const before = Object.fromEntries(Object.keys(set).map((k) => [k, process.env[k]]));
+  const apply = (env: Record<string, string | undefined>) => Object.entries(env).forEach(([k, v]) => (v === undefined ? delete process.env[k] : (process.env[k] = v)));
+  apply(set);
+  t.after(() => apply(before));
+  writeFileSync(join(home, 'mounts'), '');
+  const memory = (available: number, pressure = 0) => {
+    writeFileSync(join(home, 'meminfo'), meminfo({ available, total: 96 }));
+    writeFileSync(join(home, 'pressure'), pressureFile(pressure));
+  };
+  memory(64);
+  const db = openDb(join(home, 'callboard.db'));
+  const at = ago(24 * 60);
+  const profile = join(home, 'profile');
+  mkdirSync(profile);
+  for (const [client, ini] of [['acme', 'demo'], ['globex', 'hush']]) {
+    run(db, 'INSERT INTO clients (name, fake_profile) VALUES (?, ?)', client!, profile);
+    run(db, 'INSERT INTO initiatives (id, name, client, delivery, created_at) VALUES (?, ?, ?, 1, ?)', ini!, `Initiative ${ini}`, client!, at);
+  }
+  const repo = (id: string) => {
+    const dir = join(home, id);
+    execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+    execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: dir });
+    execFileSync('git', ['branch', 'feat/w'], { cwd: dir });
+    return dir;
+  };
+  const addTask = (id: string) => {
+    const dir = repo(id);
+    run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at) VALUES (?, ?, ?, 'feat/w', ?, ?)", id, id.split('.')[0]!, dir, `Task ${id}`, at);
+    return dir;
+  };
+  const addRole = (id: string, role: string, dir: string, status: string) =>
+    run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES (?, ?, ?, 'fake', ?, ?, ?, ?)`,
+      `${id}.${role}`, id, role, join(dir, '.callboard-worktrees', role), `fake-${role}`, profile, status);
+  const adapter = {
+    name: 'tmux', server: 'cb-test-stub', timeouts: 0, inspect: () => null, status: () => null, sessions: () => new Map(), kill: () => {}, launch: () => 'tag', commandProblem: () => null,
+    screenLooksIdle: () => ({ idle: true, why: 'idle' }), settledIdle: () => ({ idle: true, why: 'idle', info: null }),
+    attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, readCommand: (ref: string) => `tmux capture-pane -t '=${ref}'`,
+  } as unknown as TmuxAdapter;
+  const c: Ctx = { db, adapter, out: () => {} };
+  return {
+    c, db, home, memory,
+    limit: (n, client = 'acme') => run(db, 'INSERT OR REPLACE INTO prefs (layer, scope, key, value, set_at) VALUES (?, ?, ?, ?, ?)', client ? 'client' : 'global', client ?? '', LIMIT, String(n), at),
+    session: (id, o = {}) => {
+      const dir = addTask(id);
+      addRole(id, 'worker', dir, 'running');
+      run(db, 'UPDATE participants SET adapter_ref = ?, state = ?, state_at = ?, last_seen_at = ? WHERE id = ?', `ref-${id}`, o.state ?? (o.finished ? 'idle' : 'working'), ago(o.idleMin ?? 3), ago(0), `${id}.worker`);
+      run(db, "INSERT INTO launches (participant_id, status, adapter_ref, requested_at) VALUES (?, 'confirmed', ?, ?)", `${id}.worker`, `ref-${id}`, at);
+      if (o.finished) run(db, "INSERT INTO reports (task_id, by_participant, text, at) VALUES (?, ?, 'Result: done.', ?)", id, `${id}.worker`, ago(o.idleMin ?? 3));
+    },
+    waits: (id, o = {}) => {
+      const dir = addTask(id);
+      for (const role of o.roles ?? ['author', 'reviewer']) {
+        addRole(id, role, dir, 'planned');
+        run(db, 'INSERT INTO launch_waits (participant_id, since, via, reason, checked_at, requested_by, requested_agent) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          `${id}.${role}`, ago(o.min ?? 1), 'start', 'as it was then', ago(o.min ?? 1), o.by ? 'delegate' : 'developer', o.by ?? null);
+      }
+    },
+    delegate: (...kinds) => {
+      for (const k of kinds) run(db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES ('claude-lead', ?, 'client', 'acme', 'acme', ?)", k, at);
+    },
+    items: (task) => attention(c).filter((i) => i.kind.startsWith('waiting') && (!task || i.task === task)),
+  };
+}
+
+test('a launch the developer started that waits its turn asks for nothing: status, resources, and the console give its place in line', (t) => {
+  const w = world(t);
+  w.limit(2);
+  w.session('demo.1');
+  w.session('demo.2');
+  w.waits('demo.3', { min: 5 });
+  w.waits('demo.4', { min: 2, roles: ['worker'] });
+  assert.deepEqual(w.items(), []);
+  assert.doesNotMatch(attentionText(w.c), /waiting:|memory/);
+  const status = statusText(w.c);
+  assert.match(status, /Stage {3}waiting to start: session limit: 1st and 2nd in line, 2 of 2 sessions \(resources\.max-sessions\)\n/);
+  assert.match(status, /author {3}fake-author .* · waiting to start since [^:]*\d\d:\d\d: session limit: 1st in line, 2 of 2 sessions \(resources\.max-sessions\); starts by itself once a place is free, or now with: callboard start demo\.3 --role author --force/);
+  assert.match(status, /worker {3}fake-worker .*session limit: 3rd in line, 2 of 2 sessions/);
+  assert.doesNotMatch(status, /memory is available/);
+  const res = resourcesText(w.c);
+  assert.match(res, /^Waiting {4}demo\.4\.worker since .*: session limit: 3rd in line, 2 of 2 sessions \(resources\.max-sessions\)$/m);
+  assert.match(resourcesText(w.c, 'acme'), /^Sessions .*; session limit: a launch waits its turn at 2 /m);
+  const b = buildBoard(w.c).tasks.find((x) => x.id === 'demo.3')!;
+  assert.equal(b.state, 'waiting');
+  assert.equal(b.stage, 'waiting to start: session limit: 1st and 2nd in line, 2 of 2 sessions (resources.max-sessions)');
+  assert.equal(b.sessions[0]!.waiting, 'waiting to start: session limit: 1st in line, 2 of 2 sessions (resources.max-sessions)');
+});
+
+test('memory that is short is one item for the task, labeled memory, and pressure is labeled pressure', (t) => {
+  const w = world(t);
+  w.waits('demo.3');
+  w.memory(1.5);
+  const items = w.items();
+  assert.deepEqual(items.map((i) => [i.kind, i.task, i.section]), [['waiting: memory', 'demo.3', 'wrong']]);
+  assert.match(items[0]!.text, /^author fake-author and reviewer fake-reviewer of demo\.3 wait to start \(start\): 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Largest consumers: /);
+  assert.match(items[0]!.action, /raise the threshold: callboard pref set resources\.min-available <smaller size>; or start it now: callboard start demo\.3 --force$/);
+  assert.doesNotMatch(items[0]!.action, /max-sessions/);
+  assert.deepEqual(consoleAct(items[0]!), { command: 'start demo.3 --force', run: null });
+  w.memory(64, 42);
+  assert.deepEqual(w.items().map((i) => i.kind), ['waiting: pressure']);
+  w.memory(64);
+  assert.deepEqual(w.items(), [], 'there is room now: the next pass starts it');
+});
+
+test('short memory and a full session limit at once: both are named, with what helps each', (t) => {
+  const w = world(t);
+  w.limit(1);
+  w.session('demo.1');
+  w.waits('demo.3');
+  w.memory(1.5);
+  const [i, ...more] = w.items();
+  assert.equal(more.length, 0);
+  assert.equal(i!.kind, 'waiting: memory and session limit');
+  assert.equal(i!.section, 'wrong');
+  assert.match(i!.text, /1\.5 GiB of memory is available.*; session limit: 1st and 2nd in line, 1 of 1 sessions/);
+  assert.match(i!.action, /resources\.min-available <smaller size>/);
+  assert.match(i!.action, /callboard pref set --workspace acme resources\.max-sessions 3/);
+});
+
+test("a delegate's launch short of memory is the delegate's, and comes back to the developer when it goes quiet", (t) => {
+  const w = world(t);
+  w.delegate('ready');
+  w.waits('demo.3', { by: 'claude-lead' });
+  w.memory(1.5);
+  const [i] = w.items();
+  assert.equal(i!.delegated?.agent, 'claude-lead');
+  assert.ok(isHeld(i!));
+  assert.match(delegatedText(w.c, attention(w.c)), /\[waiting: memory\] Initiative demo · demo\.3/);
+  assert.doesNotMatch(i!.delegated!.command, /--force/, 'starting past the gate stays the developer\'s');
+  run(w.db, 'UPDATE launch_waits SET since = ?', ago(45));
+  assert.ok(isYours(w.items()[0]!), 'no status for 45 minutes');
+});
+
+test("a delegate is told of a wait on the session limit only when it can close a finished task", (t) => {
+  const w = world(t);
+  w.delegate('ready', 'cleanup');
+  w.limit(2);
+  w.session('demo.1');
+  w.session('demo.2');
+  // It has waited an hour, and only now can the delegate do something.
+  w.waits('demo.3', { by: 'claude-lead', min: 60 });
+  assert.deepEqual(w.items(), []);
+  run(w.db, "UPDATE participants SET state = 'idle', state_at = ? WHERE id = 'demo.2.worker'", ago(40));
+  run(w.db, "INSERT INTO reports (task_id, by_participant, text, at) VALUES ('demo.2', 'demo.2.worker', 'Result: done.', ?)", ago(40));
+  run(w.db, "INSERT INTO delegate_notes (task_id, agent, text, at) VALUES ('demo.3', 'claude-lead', 'started it', ?)", ago(5));
+  const [i, ...more] = w.items();
+  assert.equal(more.length, 0);
+  assert.deepEqual([i!.kind, i!.task, i!.section], ['waiting: session limit', 'demo.3', 'housekeeping']);
+  assert.ok(isHeld(i!));
+  assert.match(i!.text, /session limit: 1st and 2nd in line, 2 of 2 sessions/);
+  assert.match(i!.text, /demo\.2 \(finished\)/);
+  assert.doesNotMatch(i!.text, /memory/);
+  assert.equal(i!.delegated!.command, 'callboard close demo.2 --as claude-lead');
+  assert.ok(!('refuse' in checkDelegated(w.c, ['close', 'demo.2'], 'claude-lead')), 'and the command it is given is one it may run');
+});
+
+test('when every place is held by work that waits on the developer, one item says which work, and it is theirs', (t) => {
+  const w = world(t);
+  w.delegate('ready');
+  w.limit(2);
+  w.session('demo.1', { finished: true, idleMin: 10 });
+  w.session('demo.2', { state: 'idle' });
+  w.waits('demo.3', { by: 'claude-lead' });
+  w.waits('demo.4', { roles: ['worker'] });
+  assert.deepEqual(w.items(), [], 'demo.2 may still go on by itself');
+  run(w.db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('demo.2', 'demo.2.worker', 'Which one?', 'open', ?)", ago(3));
+  const [i, ...more] = w.items();
+  assert.equal(more.length, 0, 'one item for the workspace, not one for each waiting task');
+  assert.deepEqual([i!.kind, i!.section], ['waiting: you', 'housekeeping']);
+  assert.ok(isYours(i!));
+  assert.match(i!.text, /^Every session of workspace acme that holds a place waits on you, so demo\.3 and demo\.4 cannot start: demo\.1 \(finished\), demo\.2 \(your answer to Q1\)\./);
+  assert.match(i!.action, /^demo\.1 is done: callboard close demo\.1; or settle demo\.2: your answer to Q1; or raise the session limit: callboard pref set --workspace acme resources\.max-sessions 5$/);
+  assert.deepEqual(consoleAct(i!), { command: 'close demo.1', run: null });
+  // A session that works ends the item: it can free a place by itself.
+  run(w.db, "UPDATE participants SET state = 'working' WHERE id = 'demo.1.worker'");
+  assert.deepEqual(w.items(), []);
+});
+
+test('a session just prompted, or just gone quiet, may still go on: no place is called stuck for it', (t) => {
+  const w = world(t);
+  w.limit(1);
+  w.session('demo.1', { finished: true, idleMin: 10 });
+  w.waits('demo.3', { roles: ['worker'], min: 20 });
+  assert.deepEqual(w.items().map((i) => i.kind), ['waiting: you']);
+  // A follow-up typed after it went idle, which it has not taken up yet; Callboard never marks a follow-up as acted on.
+  run(w.db, `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at, sending_at, sent_at, received_at)
+             VALUES ('demo.1', 'x', 'answer', 'demo.1.worker', 'feat/w', 0, 'p', 'sent', ?, ?, ?, ?)`, ago(9), ago(9), ago(9), ago(9));
+  assert.deepEqual(w.items(), []);
+  run(w.db, "UPDATE participants SET state_at = ?", ago(1));
+  assert.deepEqual(w.items(), [], 'quiet for a minute: it may have more to say');
+  run(w.db, "UPDATE participants SET state_at = ?", ago(5));
+  assert.deepEqual(w.items().map((i) => i.kind), ['waiting: you'], 'it took the prompt and went quiet again');
+});
+
+test("a full session limit in one workspace holds only its own launches; short memory holds every workspace's", (t) => {
+  const w = world(t);
+  w.limit(1);
+  w.session('demo.1');
+  w.waits('demo.3', { min: 10, roles: ['worker'] });
+  w.waits('demo.4', { min: 8, roles: ['worker'] });
+  w.waits('hush.1', { min: 5, roles: ['worker'] });
+  w.memory(1.5);
+  startWaiting(w.c);
+  assert.equal(all(w.db, "SELECT 1 FROM launches WHERE participant_id != 'demo.1.worker'").length, 0, 'memory is short: nothing starts');
+  w.memory(64);
+  startWaiting(w.c);
+  assert.deepEqual(all<{ participant_id: string }>(w.db, "SELECT participant_id FROM launches WHERE participant_id != 'demo.1.worker'").map((r) => r.participant_id), ['hush.1.worker']);
+  assert.deepEqual(all<{ participant_id: string }>(w.db, 'SELECT participant_id FROM launch_waits ORDER BY since').map((r) => r.participant_id), ['demo.3.worker', 'demo.4.worker']);
+});
+
+test('a wait on the session limit ends no advisor on standby, since memory is not short', (t) => {
+  const w = world(t);
+  w.limit(1);
+  w.session('demo.1');
+  w.waits('demo.3');
+  run(w.db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', ?)", ago(99));
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('advisor-acme', 'advisor-acme', ?, 'x', ?)", w.home, ago(99));
+  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref, state) VALUES ('advisor-acme.advisor', 'advisor-acme', 'advisor', 'fake', ?, 'advisor', 'running', 'sb', 'idle')`, w.home);
+  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (90, 'advisor-acme.advisor', 'confirmed', 'sb', ?)", ago(98));
+  run(w.db, "INSERT INTO advisor_sessions (participant, client, item, round, assigned_at, launch_id) VALUES ('advisor-acme.advisor', 'acme', 'standby', 0, ?, 90)", ago(98));
+  const shed = () => !one(w.db, "SELECT 1 FROM advisor_sessions WHERE item = 'standby'");
+  shedStandby(w.c);
+  assert.ok(!shed());
+  w.memory(1.5);
+  shedStandby(w.c);
+  assert.ok(shed(), 'and short memory still does');
+});
+
+test('a converged review holds its places for the developer until its PR merges, and never when a delegate has the follow-up', (t) => {
+  const w = world(t);
+  w.limit(1);
+  w.session('demo.1', { state: 'idle' });
+  const repo = q.task(w.db, 'demo.1')!.repo;
+  execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
+  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('demo.1.reviewer', 'demo.1', 'reviewer', 'fake', ?, 'fake-reviewer', 'external')`, repo);
+  run(w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref, state, state_at) VALUES ('demo.1.author', 'demo.1', 'author', 'fake', ?, 'fake-author', 'running', 'ref-a', 'idle', ?)", repo, ago(5));
+  run(w.db, "DELETE FROM launches");
+  run(w.db, "DELETE FROM participants WHERE id = 'demo.1.worker'");
+  const identity = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'];
+  execFileSync('git', [...identity, 'review-note', '--as', 'fake-reviewer', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/w', '-m', 'Nothing actionable.'],
+    { cwd: repo, env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  w.waits('demo.3', { roles: ['worker'] });
+  const text = () => w.items().map((i) => `${i.kind} | ${i.text} | ${i.action}`).join('\n');
+  assert.match(text(), /^waiting: you \| .*demo\.1 \(what to do with its converged review: callboard ack demo\.1\)/);
+  assert.doesNotMatch(text(), /callboard close demo\.1/, 'not merged, so not offered for closing');
+  w.delegate('converged');
+  assert.equal(text(), '', 'its follow-up is the delegate\'s');
+  run(w.db, "DELETE FROM delegations");
+  const head = execFileSync('git', ['rev-parse', 'feat/w'], { cwd: repo, encoding: 'utf8' }).trim();
+  run(w.db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, state, head_oid, checks) VALUES ('demo.1', 'https://github.com/acme/demo/pull/7', 'acme/demo', 7, ?, 'OPEN', ?, 'passing')", ago(4), head);
+  assert.match(text(), /demo\.1 \(your merge of PR #7\)/);
+  run(w.db, "UPDATE prs SET checks = 'failing'");
+  assert.equal(text(), '', 'a failing check is its author\'s to fix');
+});
+
+test('the raise command names the layer that set the limit', (t) => {
+  const w = world(t);
+  w.limit(1, null);
+  w.session('demo.1', { finished: true });
+  w.waits('demo.3', { roles: ['worker'] });
+  assert.match(w.items()[0]!.action, /callboard pref set --workspace acme resources\.max-sessions 2$/, 'set globally: raised for this workspace alone');
+  run(w.db, "UPDATE prefs SET layer = 'initiative', scope = 'demo'");
+  assert.match(w.items()[0]!.action, /callboard pref set --initiative demo resources\.max-sessions 2$/);
+  assert.equal(q.task(w.db, 'demo.3')!.closed_at, null);
+});

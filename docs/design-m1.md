@@ -902,8 +902,8 @@ and a branch that exists, before anything runs. "Add and plan" runs
 `task add --hold` (the brief on stdin) and `plan`, and shows the plan as
 `plan` prints it. The task is added held so that no delegate with `ready`
 plans or starts it while the developer reads the plan. Then *Start now*
-runs `start`, so a launch waits as `[waiting: memory]` while memory is
-short, and the start ends the hold; *Queue* runs `task unhold`, leaving
+runs `start`, so a launch waits while memory is short or the session
+limit is reached, and the start ends the hold; *Queue* runs `task unhold`, leaving
 the task planned, with its `--after`, and `[ready]` once it has nothing
 left to wait for; *Hold* runs nothing more, so it stays held until the
 developer releases it (`:unhold`); *Discard* runs `task discard`. Esc at
@@ -4250,7 +4250,7 @@ the developer's shell) show the full breakdown, by workspace and task. A
 view the developer narrows with `--workspace W`, and any run from a session
 Callboard launched (it carries `CALLBOARD_PARTICIPANT`), is scoped to one
 workspace: `resources`, the status bar line, the watcher warning, and the
-`[waiting: memory]`, `[memory]`, and `[cleanup]` items show that workspace's
+`[waiting: ...]`, `[memory]`, and `[cleanup]` items show that workspace's
 sessions, waits, and leftovers only, and the rest as one figure,
 "everything else on this machine": total memory, less available memory,
 less the sessions shown. That figure includes processes that are not
@@ -4269,21 +4269,46 @@ commands for agent sessions is a separate task.
 threshold is not met, the launch is not made. Callboard records it in
 `launch_waits` (since when, what asked for it, and why), and the
 participant keeps its status. `start` prints `waiting:` with the reason
-and the command that starts it anyway. Attention lists it as
-`[waiting: memory]`: available memory against the threshold, the largest
-consumers (Callboard's sessions by task, ended tasks whose sessions are
-all idle first, and tmpfs), and what the developer can do, with commands:
-close a task that is done, raise the threshold
-(`callboard pref set resources.min-available <smaller size>`), or start it
-now (`callboard start <task> --role <role> --force`). `status` shows the
-same on the participant's line. A task with a waiting launch has
+and the command that starts it anyway. A task with a waiting launch has
 started: it is not "planned, not started", and a task queued `--after`
 another is not listed as `[ready]` once its launch waits, so the two
 items never appear together. The session limit counts participants
 that are launching, running, unconfirmed, or ambiguous.
 
+**Shortage and policy.** Each reason the gate gives has a kind
+(`WaitReason` in `src/gate.ts`). Memory, another workspace's reserve, and
+pressure are a `shortage`: nobody chose it. The session limit is a
+`policy`: the developer chose how much runs at once, so a wait on it is
+Callboard doing as told. When both hold a launch, both are said. `status`,
+`resources`, the console, and attention say each reason in the same words,
+worked out afresh rather than read from `launch_waits`, whose text is from
+the last try: "session limit: 2nd in line, 12 of 12 sessions
+(resources.max-sessions)".
+
+`src/launchwaits.ts` decides what a wait asks, and of whom. There is one
+item for a task, labeled with its causes:
+
+| Wait | Item | Whose |
+| --- | --- | --- |
+| shortage | `[waiting: memory]`, `[waiting: pressure]`, or with `and session limit` when both hold | the delegate that started the task, else the developer |
+| session limit only | none; its place in line is in `status`, `resources`, and the console | |
+| session limit, and the delegate that started the task may close a finished one | `[waiting: session limit]`, with that close | that delegate |
+| session limit, and every session holding a place waits on the developer | `[waiting: you]`, one for the workspace, naming that work | the developer |
+
+A shortage item gives the largest consumers (Callboard's sessions by task,
+ended tasks whose sessions are all idle first, and tmpfs) and the commands
+that help: close a task that is done, change the threshold on the layer that
+set it, or start the task now (`callboard start <task> --force`). A session
+that works, is starting, was just prompted, or went quiet within
+`stopped-after` may still free its place, so `[waiting: you]` is not
+raised while one does. Neither is it raised for a turn that has only gone
+quiet: `idle-after` lists that.
+
 **Starting by itself.** Each pass calls `startWaiting`, which judges the
-oldest waiting launch first and starts it once its thresholds are met. It
+oldest waiting launch first and starts it once its thresholds are met. A
+shortage of the oldest holds every launch behind it, since the machine is
+one. A session limit holds only the launches it counts, those of its own
+workspace's tasks. It
 starts one per pass, and none while another launch is still requested or
 started, so the memory a new session takes shows in the next judgement.
 The developer's own `start` is judged on its own, not queued behind

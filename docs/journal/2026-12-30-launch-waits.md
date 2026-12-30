@@ -1,0 +1,81 @@
+---
+status: open
+opened: 2026-12-30
+updated: 2026-12-30
+prs: []
+---
+
+# A launch that only waits its turn does not ask for the developer
+
+Callboard task `callboard.236`. Single-PR lifecycle: the branch
+`launch-waits` merges it.
+
+## Goal
+
+A delegate started a task while its workspace was at the session limit the
+developer had set. Callboard held the launch and would start it by itself,
+yet attention showed the developer two `[waiting: memory]` items, one for
+each role. Tell a shortage from a policy, and ask the developer only when
+they can or must do something.
+
+## Decision Criteria
+
+From the brief:
+
+1. The code itself says which kind of reason holds a launch, and
+   `resources`, `status`, attention, and the guide use the same words. When
+   both hold, both are said.
+2. A wait on the session limit is never an alert by itself. It becomes an
+   item only when it cannot end by itself, and is then about the work that
+   holds the places.
+3. An item goes to the delegate that started the task, names the cause, is
+   one for a task, and suggests what fits the cause.
+
+## Evidence
+
+Reproduced in `test/launch-waits.test.ts` on the code before the change:
+every test failed on its assertion. The gate gave each reason as text, so
+three more things treated the session limit as memory:
+
+- The oldest waiting launch held every launch behind it, of every
+  workspace. One workspace at its limit kept another, with room, from
+  starting.
+- A launch waiting on the limit had an advisor on standby ended "to free
+  memory".
+- The reason shown was the one from the launch's last try. Only the first
+  in line is tried on each pass, so the others' reasons could be old.
+
+## Decisions
+
+- **Two kinds of reason.** `WaitReason` has a kind, `shortage` or `policy`,
+  and a cause: memory, pressure, or session limit. Memory another workspace
+  reserved is a shortage. The reserve is a setting, but what is short is
+  memory, and what ends the wait is the same.
+- **No schema change.** The views work out the reason when they show it, so
+  `launch_waits` needs no new column.
+- **Items by who can act.** A shortage is an item as before. For the session
+  limit alone, a delegate that started the task gets an item only while it
+  may close a finished task, and its time to answer counts from when that
+  task went quiet. Otherwise there is none.
+- **`[waiting: you]` is one for the workspace,** not one for each waiting
+  task: they all wait on the same work. It needs every session that holds a
+  place to wait on the developer. A session that works, was just prompted,
+  or went quiet within `stopped-after` may still go on. A PR with a failing
+  check is its author's, and a follow-up a delegate holds is the delegate's.
+- **An idle turn does not count as waiting on the developer.** Attention
+  lists it by itself after `idle-after`. The cost: when every place is held
+  by idle turns, only those items show, and none says that a launch waits
+  on them.
+- **The limit holds only its own workspace's launches.** This changes the
+  order launches start in, which the brief did not name. Without it, hiding
+  the item would have hidden another workspace's stall too.
+- **Under Housekeeping,** both session limit items: nothing went wrong.
+- **The raise command** names the layer that set the limit. A global limit is
+  raised for the one workspace.
+
+`resources.max-sessions` is a candidate for the reason and revisit date that
+callboard.235 adds to policies. Neither is added here.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development`: the failing tests came first.

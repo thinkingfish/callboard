@@ -285,7 +285,11 @@ text. Change it here, not in a harness-specific copy.
   from a stuck one.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
-  has not answered (`[tmux]`).
+  has not answered (`[tmux]`). Each reason a launch waits is a shortage
+  (memory, pressure) or a policy the developer set (the session limit), and
+  `heldLaunches` there gives every waiting launch as it stands, with its
+  place in line. `src/launchwaits.ts` decides which of them ask something
+  of anyone, and of whom (the `[waiting: ...]` items).
 - `src/publish.ts` is what Callboard publishes once the developer approves
   a PR body: each converged commit pushed (never forced), the PR opened, a
   newly approved body set on it, the PR marked ready, failures and an edited

@@ -20,13 +20,13 @@ test('a launch waits below the memory threshold, starts by itself once memory is
   e.memory({ available: 1.5 });
 
   const out = e.cb('start', task);
-  assert.match(out, /demo\.1\.author: waiting: 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Callboard starts it by itself once the thresholds are met \(the watcher must be running\); to start it now: callboard start demo\.1 --role author --force/);
+  assert.match(out, /demo\.1\.author: waiting: 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Callboard starts it by itself once memory is available \(the watcher must be running\); to start it now: callboard start demo\.1 --role author --force/);
   assert.match(out, /demo\.1\.reviewer: waiting: /);
   assert.equal(e.sessions().length, 0, 'nothing started');
 
   const att = e.cb('attention');
-  assert.match(att, /\[waiting: memory\] Initiative demo · demo\.1 [^·\n]+ · \d+s ago\n {3}author fake-author of demo\.1 waits to start \(start\): 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Largest consumers: no Callboard sessions are running\. everything else on this machine: [\d.]+ GiB\. Callboard starts it by itself once memory is available, oldest first\./);
-  assert.match(att, /→ raise the threshold: callboard pref set resources\.min-available <smaller size>; or start it now: callboard start demo\.1 --role author --force/);
+  assert.match(att, /\[waiting: memory\] Initiative demo · demo\.1 [^·\n]+ · \d+s ago\n {3}author fake-author and reviewer fake-reviewer of demo\.1 wait to start \(start\): 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Largest consumers: no Callboard sessions are running\. everything else on this machine: [\d.]+ GiB\. Callboard starts it by itself once there is room, oldest first\./);
+  assert.match(att, /→ raise the threshold: callboard pref set resources\.min-available <smaller size>; or start it now: callboard start demo\.1 --force/);
   assert.match(e.cb('status'), /author {3}fake-author .* · waiting to start since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d: 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\); starts by itself once memory is available, or now with: callboard start demo\.1 --role author --force/);
 
   // A pass while memory is still short starts nothing.
@@ -46,8 +46,8 @@ test('a launch waits below the memory threshold, starts by itself once memory is
   e.cb('pref', 'set', 'resources.max-sessions', '2');
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/demo-2');
   e.cb('plan', 'demo.2', '--template', 'fakepair', '--role', 'author');
-  assert.match(e.cb('start', 'demo.2'), /demo\.2\.author: waiting: 2 sessions of workspace acme are running, the limit set by resources\.max-sessions/);
-  assert.match(e.cb('attention'), /raise the threshold: callboard pref set resources\.max-sessions <more sessions>/);
+  assert.match(e.cb('start', 'demo.2'), /demo\.2\.author: waiting: session limit: 1st in line, 2 of 2 sessions \(resources\.max-sessions\)\. Callboard starts it by itself once a place is free/);
+  assert.doesNotMatch(e.cb('attention'), /\[waiting: |max-sessions/, 'its turn comes by itself: nothing for the developer to do');
   assert.match(e.cb('start', 'demo.2', '--role', 'author', '--force'), /demo\.2\.author: started cb\w+-demo-2-author-L3/);
   assert.equal(rows(e, 'SELECT 1 FROM launch_waits').length, 0);
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'launch-unwaited' AND detail LIKE '%started with --force'").length, 1);
@@ -101,7 +101,7 @@ test('callboard resources reports memory, swap, pressure, tmpfs, and Callboard\'
   assert.match(r, /test temp space \d+ \w+ in 0 directories under /);
   assert.match(r, /^Watcher {4}last pass \d+s ago$/m);
   e.cb('pref', 'set', 'resources.max-sessions', '4');
-  assert.match(e.cb('resources'), /a launch waits at 4 per workspace \(resources\.max-sessions\)/);
+  assert.match(e.cb('resources'), /session limit: a launch waits its turn at 4 per workspace \(resources\.max-sessions\)/);
 
   // Memory runs short while a session runs: [memory] names the finished task first, with the command that frees it.
   e.memory({ available: 2, total: 32 });
@@ -307,7 +307,7 @@ test("two workspaces: the gate counts the whole machine and keeps a workspace's 
   e.cb('pref', 'set', '--workspace', 'acme', 'resources.max-sessions', '1');
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/demo-4');
   e.cb('plan', 'demo.4', '--template', 'fakepair', '--role', 'author');
-  assert.match(e.cb('start', 'demo.4'), /demo\.4\.author: waiting: 1 session of workspace acme is running, the limit set by resources\.max-sessions/);
+  assert.match(e.cb('start', 'demo.4'), /demo\.4\.author: waiting: session limit: \d\w\w in line, 1 of 1 sessions \(resources\.max-sessions\)/);
 
   // A leftover known to be globex's is listed for the developer and for globex, never for acme.
   e.cb('pref', 'set', 'resources.cleanup-size', '1MiB');

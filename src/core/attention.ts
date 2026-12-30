@@ -32,8 +32,8 @@ const WRONG = new Set([
   'schedule-error', 'schedule-skipped', 'schedule-merge', 'price',
 ]);
 
-/** Routine steps that keep work moving: a prompt to relay, a session to hand back, a task to start or resume, space to free. */
-const HOUSEKEEPING = new Set(['cleanup', 'typed', 'relay', 'ready', 'parked']);
+/** Routine steps that keep work moving: a prompt to relay, a session to hand back, a task to start or resume, space or a place under the session limit to free. */
+const HOUSEKEEPING = new Set(['cleanup', 'typed', 'relay', 'ready', 'parked', 'waiting: session limit', 'waiting: you']);
 
 /**
  * The section an item of this kind goes under. prBody: the item is a
@@ -45,8 +45,9 @@ export function attentionSection(kind: string, prBody = false): AttentionSection
   if (kind === 'decision') return prBody ? 'pr-body' : 'question';
   if (kind === 'pr-body-edited') return 'pr-body';
   if (FINISHED.has(kind)) return 'finished';
-  if (WRONG.has(kind) || kind.startsWith('launch-') || kind.startsWith('handoff-') || kind.startsWith('waiting')) return 'wrong';
   if (HOUSEKEEPING.has(kind)) return 'housekeeping';
+  // A launch short of memory or held by pressure is [waiting: ...] too.
+  if (WRONG.has(kind) || kind.startsWith('launch-') || kind.startsWith('handoff-') || kind.startsWith('waiting')) return 'wrong';
   return 'question';
 }
 
