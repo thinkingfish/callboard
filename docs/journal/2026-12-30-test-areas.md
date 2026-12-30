@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-30
+prs: [217]
 ---
 
 # Group the tests by the area of the code they cover
