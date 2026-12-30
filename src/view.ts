@@ -15,7 +15,7 @@ import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, carriedWords, type Convergence, type Prediction, type SubmissionRef } from './core/predict.ts';
-import { chainForTask, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
+import { chainForTask, ciChoice, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, waitsUntil, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
@@ -250,7 +250,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       else if (coming) out.push(`    PR      ${coming}`);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
       const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr), passed: ciPassed(pr) } : null;
-      const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open);
+      const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open, ciChoice(c.db, t));
       // Its reads may be older than the poll interval while GitHub is slow.
       const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
       const hold = open && prHold(c.db, pr!);

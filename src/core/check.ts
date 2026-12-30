@@ -2,6 +2,7 @@
 // `callboard check` records it. The pure rules: which command a repository
 // declares, which recorded run counts for a commit, and how a run reads.
 // The runs themselves are read and written in src/check.ts.
+import type { CiPass } from './ci.ts';
 import { covers, type Need, needWords } from './scope.ts';
 
 /**
@@ -22,15 +23,13 @@ export interface NeedView {
   on?: BuiltOn;
 }
 
-/** A passing full check of an earlier commit, and the classes of all that changed since. */
-export interface BuiltOn {
-  record: CheckRecord;
-  changed: string[];
-}
+/** A passing full check of an earlier commit, recorded here or CI's own (where CI runs the full check), and the classes of all that changed since. */
+export type BuiltOn = { changed: string[] } & ({ record: CheckRecord } | { ci: CiPass });
 
 /** "Only docs changed since 0123456789ab, whose full check it builds on: `npm run check` passed ...". */
 export function builtOnSentence(on: BuiltOn): string {
-  return `Only ${on.changed.join(' and ')} changed since ${on.record.commit.slice(0, 12)}, whose full check it builds on: ${describeRun(on.record)}`;
+  const [commit, run] = 'ci' in on ? [on.ci.head, `CI's run ${on.ci.run} passed on it merged with ${on.ci.base.slice(0, 12)}`] : [on.record.commit, describeRun(on.record)];
+  return `Only ${on.changed.join(' and ')} changed since ${commit.slice(0, 12)}, whose full check it builds on: ${run}`;
 }
 
 /**
@@ -56,7 +55,8 @@ export interface CheckRecord {
   clean: boolean;
   /** Why the tree was not clean, or null. */
   unclean: string | null;
-  result: 'pass' | 'fail';
+  /** stopped: someone ended the run before its end (wasStopped), so it says nothing of the commit; readChecks never gives one. */
+  result: 'pass' | 'fail' | 'stopped';
   /** The command's exit status, or null when a signal ended it. */
   exit: number | null;
   signal: string | null;
@@ -77,6 +77,11 @@ export interface CheckRecord {
   partial?: PartialRun;
   /** For a full run that maps coverage, the fingerprint of the map it kept, or null when it kept none. */
   map?: string | null;
+}
+
+/** Whether a run was stopped, by a signal or, as a runner says of one it took, with 130 (SIGINT) or 143 (SIGTERM): it neither passed nor failed. */
+export function wasStopped(r: { exit: number | null; signal: string | null }): boolean {
+  return !!r.signal || r.exit === 130 || r.exit === 143;
 }
 
 /**
@@ -262,7 +267,7 @@ export function describeRun(r: CheckRecord): string {
   const tree = r.clean ? 'on a clean tree' : `on a tree that was not clean (${r.unclean ?? 'uncommitted changes'})`;
   const ran = r.scope?.kind === 'quick' ? `, ${needWords(r.scope).replace(/^the /, '')}` : '';
   const left = r.partial ? `, ${leavingOut(r.partial)} (${r.partial.why})` : '';
-  return `\`${r.command}\` ${r.result === 'pass' ? (r.partial ? 'passed in part' : 'passed') : 'failed'} ${tree}${left} (${ending(r)}, ${duration(r.duration_ms)}, finished ${r.finished_at}${ran}${r.by ? `, run by ${r.by}` : ''}); log: ${r.log}`;
+  return `\`${r.command}\` ${r.result === 'pass' ? (r.partial ? 'passed in part' : 'passed') : r.result === 'stopped' ? 'was stopped' : 'failed'} ${tree}${left} (${ending(r)}, ${duration(r.duration_ms)}, finished ${r.finished_at}${ran}${r.by ? `, run by ${r.by}` : ''}); log: ${r.log}`;
 }
 
 /** A standing in a few words, for the event log: "check passed on a clean tree", "no check recorded". */
@@ -331,9 +336,10 @@ export function shq(s: string): string {
  * a passing run on a clean tree of the PR's exact head as polled, when that
  * head contains the PR's base as polled, and only if both still hold when
  * the lead merges: the line gives the commands that confirm them. With no
- * PR, or a PR not yet polled, nothing is reusable.
+ * PR, or a PR not yet polled, nothing is reusable. ci: CI runs the full
+ * check, so the line asks for no local one, and what CI says follows it.
  */
-export function mergeCheckLine(target: MergeTarget, s: CheckStanding, nv: NeedView | null = null): string {
+export function mergeCheckLine(target: MergeTarget, s: CheckStanding, nv: NeedView | null = null, ci = false): string {
   // With a declared scope, what a run must cover is the PR's change's need, which a run of a larger scope covers too.
   const what = nv ? `${needSentence(nv)}. ` : '';
   const runs = nv ? `runs ${needWords(nv.need)}` : 'runs in full';
@@ -344,11 +350,14 @@ export function mergeCheckLine(target: MergeTarget, s: CheckStanding, nv: NeedVi
     : s.kind === 'unclean' ? `its only check${nv ? ' that covers it' : ''} ran on a tree that was not clean`
     : nv ? 'no recorded check covers it' : 'no check is recorded for it';
   if (target.kind === 'no-pr') {
+    if (ci) return `${target.tip.slice(0, 12)} (branch tip): ${what}${standing}. There is no PR yet; ${CI_RUNS_IT}.`;
     return `${target.tip.slice(0, 12)} (branch tip): ${what}${standing}. There is no PR yet; whether the check before merging may reuse a run is decided on the PR's head and base as polled.`;
   }
+  if (ci && (!target.head || !target.base)) return `PR #${target.number}: its head and base are not polled yet, so what CI says of it is not known.`;
   if (!target.head || !target.base) return `PR #${target.number}: its head and base are not polled yet, so nothing is reusable; the check before merging runs in full.`;
   const h = `${target.head.slice(0, 12)} (PR #${target.number}'s head as polled${target.polledAt ? ` at ${target.polledAt}` : ''})`;
   const base = `its base, ${target.baseRef} at ${target.base.slice(0, 12)}`;
+  if (ci && (s.kind !== 'passed' || !target.contained)) return `${h}: ${what}${standing}.${s.kind === 'passed' ? ` It does not contain ${base}, so that run does not stand in for CI's.` : ''}`;
   if (s.kind !== 'passed') return `${h}: ${what}${standing}. The check before merging ${runs}${nv ? ` (${needCommand('<task>', nv)})` : ''}.`;
   if (target.contained === null) return `${h}: ${what}${standing}. ${base[0]!.toUpperCase()}${base.slice(1)}, is not in this repository (git fetch), so the check before merging runs in full.`;
   if (!target.contained) return `${h}: ${what}${standing}. It does not contain ${base}, so the check before merging ${nv ? `${runs} on the merged tree` : 'runs on the merged tree'}.`;

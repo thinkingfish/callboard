@@ -11,10 +11,10 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { basicInitiative, ROOT, setup, tempDir } from './helpers.ts';
+import { basicInitiative, ROOT, seededPair, setup, tempDir } from './helpers.ts';
 import { copyProject, inherited, quick, summary, testDir } from './runner-helpers.ts';
 import { noSockets } from './sockets.ts';
-import { commonGitDir, readChecks, readCoverageMap } from '../src/check.ts';
+import { commonGitDir, readChecks, readCiTasks, readCoverageMap, writeCiTasks } from '../src/check.ts';
 import { describeRun, needCommand } from '../src/core/check.ts';
 import { mergeCheck, needView, scopeFor, standingWith } from '../src/scope.ts';
 
@@ -174,7 +174,7 @@ test('a commit that adds only docs to one whose full check passed needs only the
   const said = () => e.cbRaw({}, 'submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author').out;
   const submitted = said();
   assert.ok(submitted.includes(builds), submitted);
-  assert.match(submitted, /No recorded check covers it; the reviewer runs callboard check --task \S+ --quick --base main before it converges/);
+  assert.match(submitted, /No recorded check covers it\. The reviewer runs no tests, .*record a check of this commit \(callboard check --task \S+ --quick --base main\)/);
   const pr = { number: 7, repo: 'acme/demo', head: head(), base, polledAt: null };
   assert.ok(mergeCheck(e.repo, 'feat/engine', 'main', pr)!.includes(builds));
 
@@ -209,6 +209,85 @@ test('a journal close on a commit whose full check and CI passed: the Check line
   assert.match(line(), /The merge waits for CI: .* but no check of it is recorded\. Once callboard check --task <task> --quick --base [0-9a-f]{12,40} passes on it, the merge need not wait\.$/);
   assert.equal(e.cbRaw({}, 'check', '--task', task, '--quick', '--as', 'claude-author').status, 0);
   assert.match(line(), /The merge need not wait for CI on it: run 9 passed on /);
+});
+
+test('where CI runs the full check, --quick runs for a change that needs it, with the end-to-end files named; its record covers no full scope, and an older Callboard skips it', (t) => {
+  const { e, task, head } = engineBranch(t);
+  const common = commonGitDir(e.repo)!;
+  const quickRun = (...files: string[]) => e.cbRaw({}, 'check', '--task', task, '--quick', ...files, '--as', 'claude-author');
+  commit(e.repo, { 'test/e2e-one.test.ts': '' }, 'an end-to-end file');
+  assert.match(quickRun('test/e2e-one.test.ts').out, /needs the full check, which --quick does not cover/, 'where this machine runs it, nobody runs less');
+
+  writeCiTasks(common, { [task]: { passed: null } });
+  assert.match(quickRun('test/unit.test.ts').out, /test\/unit\.test\.ts is not an end-to-end file here/);
+  assert.match(quickRun('test/e2e-none.test.ts').out, /test\/e2e-none\.test\.ts is not an end-to-end file here/);
+  assert.match(e.cbRaw({}, 'check', '--task', task, 'test/e2e-one.test.ts').out, /end-to-end files go with --quick/);
+  const r = quickRun('test/e2e-one.test.ts');
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /running `node quick\.js test\/e2e-one\.test\.ts` on [0-9a-f]{12}, quick check with 1 end-to-end file, leaving the rest to CI;/);
+  const [rec] = readChecks(common, head());
+  assert.deepEqual(rec!.scope, { kind: 'quick', e2e: ['test/e2e-one.test.ts'], ci: true });
+  assert.equal(standingWith(e.repo, head(), needView(e.repo, head(), 'main')).kind, 'rest-to-ci');
+  const dir = join(common, 'callboard-checks', head());
+  const onDisk = JSON.parse(readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith('.json'))!), 'utf8')) as { result: string };
+  assert.ok(onDisk.result !== 'pass' && onDisk.result !== 'fail', `an older reader takes result ${onDisk.result}`);
+  const said = e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author');
+  assert.match(said, /The recorded check leaves the rest to CI: `node quick\.js test\/e2e-one\.test\.ts` passed .* CI runs the full check once the review converges\./);
+});
+
+test('a run that was stopped is neither a pass nor a failure: an earlier result of the commit stands', (t) => {
+  const { e, task, head, full } = engineBranch(t);
+  commit(e.repo, { 'check.js': "if (process.env.STOP === 'TERM') process.kill(process.pid, 'SIGTERM'); else process.exit(Number(process.env.STOP || 0));\n" }, 'a check that can be stopped');
+  assert.equal(full().status, 0);
+  for (const how of ['130', '143', 'TERM']) {
+    const r = full({ STOP: how });
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /`npm run check` was stopped on a clean tree/);
+    assert.match(r.out, /a stopped run is neither a pass nor a failure: an earlier result of this commit stands/);
+    assert.equal(standingWith(e.repo, head(), null).kind, 'passed', how);
+  }
+  assert.notEqual(full({ STOP: '1' }).status, 0);
+  full({ STOP: '130' });
+  assert.equal(standingWith(e.repo, head(), null).kind, 'failed', 'nor does it hide a failure');
+});
+
+test("where CI runs the full check, a journal close on a commit CI passed on takes the docs check, as on a local full check; any other change since does not", (t) => {
+  const { e, task, head } = engineBranch(t);
+  const base = git(e.repo, 'rev-parse', 'main');
+  const checked = head();
+  const passed = { head: checked, base, run: '9' };
+  commit(e.repo, { 'docs/journal/a.md': 'closed\n' }, 'close');
+  const need = (ci: typeof passed | null) => needView(e.repo, head(), 'main', 'main', false, ci)!;
+  assert.deepEqual(need(null).need, { kind: 'full' });
+  assert.deepEqual(need(passed).need, DOCS_ONLY);
+  writeCiTasks(commonGitDir(e.repo)!, { [task]: { passed } });
+  const ran = e.cbRaw({ LEAVES: JSON.stringify(['test/other.test.ts']) }, 'check', '--task', task, '--quick', '--as', 'claude-author');
+  assert.equal(ran.status, 0, ran.out);
+  assert.match(e.cb('submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author'), new RegExp(`Only docs changed since ${checked.slice(0, 12)}, whose full check it builds on: CI's run 9 passed on it merged with ${base.slice(0, 12)}\\. A recorded check covers it: `));
+  assert.equal(standingWith(e.repo, head(), need(passed)).kind, 'passed');
+  const line = mergeCheck(e.repo, 'feat/engine', 'main', { number: 7, repo: 'acme/demo', head: head(), base, polledAt: null, passed }, { kind: 'ci', from: 'repo x', since: '2026-12-30' })!;
+  assert.match(line, /The merge need not wait for CI on it: run 9 passed on /);
+  commit(e.repo, { 'docs/notes.md': 'more\n' }, 'docs beside the journal');
+  assert.deepEqual(need(passed).need, { kind: 'full' }, 'only the journal builds on CI');
+});
+
+test('a pass tells callboard check which tasks\' full check CI runs, and what CI last passed on, and takes it back', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme', {}) });
+  seededPair(e, task);
+  const listed = () => readCiTasks(commonGitDir(e.repo)!);
+  e.cb('tick');
+  assert.deepEqual(listed(), {});
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.draft-at-convergence', 'on');
+  e.cb('pref', 'set', '--repo', e.repo, 'check.full', 'ci', '--because', 'the secret reason');
+  e.cb('tick');
+  assert.deepEqual(listed(), { [task]: { passed: null } });
+  e.cb('pref', 'unset', '--repo', e.repo, 'check.full');
+  e.cb('tick');
+  assert.deepEqual(listed(), {});
+  // Whatever a session wrote there, it is read as nothing.
+  writeFileSync(join(commonGitDir(e.repo)!, 'callboard-checks', 'ci-tasks.json'), '{"demo.1": {"passed": {"head": "x; rm"}}, "demo.2": 3}');
+  assert.deepEqual(listed(), { 'demo.1': { passed: null } });
 });
 
 test('a commit that changes code beside the journal waits for CI, though a local replacement or graft shows only the journal changing', (t) => {

@@ -17,7 +17,7 @@ import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, t
 import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, settleCarries, signatureProblem, tipOf, type Assigned, type Convergence, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
-import { draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
+import { ciDecides, draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
 import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
@@ -48,7 +48,8 @@ import { progress } from './ticklock.ts';
 import { settleDigests } from './digest.ts';
 import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
-import { needView, quickAfter, standingWith } from './scope.ts';
+import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
+import { ciPassFor, noteCiTasks } from './cigate.ts';
 import { collectUsage } from './agents.ts';
 import { sessionLogsStep } from './sessionlogs.ts';
 import { trackBackground } from './background.ts';
@@ -573,7 +574,7 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   // The rounds signed after it, by number: a round abandoned under its claim leaves a gap in the numbers, not in the count.
   const signed = thread.slice(rounds).map((r) => r.n);
   const later = signed.length ? `; submitted before round${signed.length > 1 ? `s ${signed.join(', ')}` : ` ${signed[0]}`}, signed before this pass read it` : '';
-  const checked = standingWords(standingWith(task.repo, commit, needView(task.repo, commit, task.base)));
+  const checked = standingWords(standingWith(task.repo, commit, needView(task.repo, commit, task.base, task.base, false, ciPassFor(c.db, task))));
   logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${plan ? ', as a plan' : ''}${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}; ${checked}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   // Recorded first: a crash before the check's result leaves an ordinary submission, which is reviewed.
   if (on) carryOver(c, task, r.lastId, on, { commit, plan, rebaseOf, note: String(d['note'] ?? '') });
@@ -1378,7 +1379,7 @@ function assigned(p: ParticipantRow | undefined, parts: ParticipantRow[]): Assig
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, baseRef: baseRefFor(t.repo, t.base, t.branch), brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), scheduled: scheduledCtx(db, t.id), bridge: bridgeVersion(t.repo) };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, baseRef: baseRefFor(t.repo, t.base, t.branch), brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), ci: hasAuthor(db, t.id) && ciDecides(db, t) ? { quick: scopeDeclAt(t.repo, t.base) !== null } : null, scheduled: scheduledCtx(db, t.id), bridge: bridgeVersion(t.repo) };
 }
 
 /**
@@ -1626,14 +1627,14 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const { implementsPlan } = p;
   if (p.kind === 'catch-up') {
     const tip = tipOf(p.round!);
-    const at = atCommit(t, task, tip);
+    const at = atCommit(c, t, task, tip);
     return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null), plan, covers, implementsPlan });
   }
   const rebase = rebaseOf(c, task, p.submission);
   if (p.kind === 'first-review' && p.submission) {
     const [sub] = submittedOf(c, [p.submission]);
     const earlier = submittedOf(c, (p.covers ?? []).filter((s) => s.id !== p.submission!.id));
-    const at = atCommit(t, task, p.submission!.commit);
+    const at = atCommit(c, t, task, p.submission!.commit);
     return P.firstReviewPrompt(at, pc, {
       id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebase, plan,
       check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
@@ -1642,7 +1643,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const prior = rounds.filter((r) => r.agent === target.agent_name && r.role === 'reviewer').map((r) => r.n);
   // An explicit submission names the revision to review; it wins over the round's branch tip.
   const commit = p.submission ? p.submission.commit : p.round!.commit;
-  const at = atCommit(t, task, commit);
+  const at = atCommit(c, t, task, commit);
   return P.reReviewPrompt(at, pc, {
     id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
     author: p.round?.agent ?? 'the author', covers, implementsPlan, rebase, plan, check: standingWith(task.repo, commit, at.need ?? null),
@@ -1663,8 +1664,8 @@ function submittedOf(c: Ctx, subs: readonly SubmissionRef[]): P.Submitted[] {
  * submission may name an earlier commit), and the need is its change's,
  * against its merge base with the task's base.
  */
-function atCommit(t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCtx {
-  return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, task.base), baseRef: baseRefFor(task.repo, task.base, commit) };
+function atCommit(c: Ctx, t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCtx {
+  return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, task.base, task.base, false, ciPassFor(c.db, task)), baseRef: baseRefFor(task.repo, task.base, commit) };
 }
 
 /** Whether a review request says all a covered submission adds: its note, its inputs, and, for the one under review, its rebase. */
@@ -1910,7 +1911,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     if (journal?.kind === 'open') {
       const k = `${key}:journal:${pr.number}`;
       current.add(k);
-      createFollowUp(c, task, ctx, k, 'journal', author, n, commit, (t, id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries, quick: quickAfter(task.repo, commit, task.base, journal.entries), pr: { number: pr.number, url: pr.url } }));
+      createFollowUp(c, task, ctx, k, 'journal', author, n, commit, (t, id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries, quick: ciDecides(c.db, task) ? t.ci?.quick : quickAfter(task.repo, commit, task.base, journal.entries), pr: { number: pr.number, url: pr.url } }));
     }
     if (pr.state === 'OPEN' && pr.head_oid === commit) {
       const failing = failingChecks(pr);
@@ -2335,6 +2336,7 @@ function pass(ctx: Ctx): void {
     // Before the tasks: what applies in a folder follows its address.
     recordFolders(c.db);
     readVisibilities(c.db);
+    noteCiTasks(c.db);
   } catch (e) {
     logEvent(c.db, 'error', `repositories: ${(e as Error).message}`);
     c.out(`error reading repositories: ${(e as Error).message}`);

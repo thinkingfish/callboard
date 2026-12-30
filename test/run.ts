@@ -109,7 +109,7 @@ import { pathToFileURL } from 'node:url';
 import { type Left as LeftOut, needWords, parseScopeDecl, reasonLines, SCOPE_FILE, type ScopeDecl } from '../src/core/scope.ts';
 import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
 import { admit, announce, E2E_RUNS, openFiles, quickWhy, runCost, runSession } from './admission.ts';
-import { commonGitDir } from '../src/check.ts';
+import { commonGitDir, readCiTasks } from '../src/check.ts';
 import { builtOnSentence } from '../src/core/check.ts';
 import { writeCoverageMap } from './coverage.ts';
 import { asCpuLimits, CPU_LIMITS_FILE, type CpuLimits, cpuTimes, pastLimit, pastLimitLine } from './cpu-limit.ts';
@@ -461,7 +461,9 @@ if (unmatched.length) {
 // against its merge base with the base branch (src/scope.ts). Naming files adds to them. Whether a scope is declared is
 // read at that merge base, as the rule reads it, so a change that removes or renames check-scope.json is told it needs
 // the full check; only a project at the top of its repository has one.
-const scoped: ScopeResult | null = QUICK && repoTop(PROJECT) ? scopeFor(PROJECT, null, defaultBase(PROJECT)) : null;
+// Where CI runs the task's full check, the summary asks for none here, and a journal's close builds on CI's pass.
+const byCi = QUICK ? readCiTasks(commonGitDir(PROJECT) ?? '/dev/null')[process.env['CALLBOARD_TASK'] ?? ''] : undefined;
+const scoped: ScopeResult | null = QUICK && repoTop(PROJECT) ? scopeFor(PROJECT, null, defaultBase(PROJECT), false, byCi?.passed) : null;
 const ruled = scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? scoped.scope.need.e2e.filter((f) => existsSync(resolve(PROJECT, f))) : [];
 // A quick check runs every unit and CLI file but those the scope leaves out, and the files the scope gives and those
 // named besides. Run by a callboard check that does not ask what a run leaves out (one from before runs did), it leaves
@@ -931,7 +933,7 @@ function scopeLines(): string[] {
   const at = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(scoped.baseRef) ? `against ${scoped.baseRef.slice(0, 12)}` : `against ${scoped.baseRef} at ${scoped.base.slice(0, 12)}`;
   const need = scoped.scope.need;
   const head = need.kind === 'full'
-    ? `  scope: this change needs the full check (${at}), which a quick check does not cover: run callboard check --task ${process.env['CALLBOARD_TASK'] ?? '<task>'}. Why:`
+    ? byCi ? `  scope: this change needs the full check (${at}), which CI runs once the review converges. Why:` : `  scope: this change needs the full check (${at}), which a quick check does not cover: run callboard check --task ${process.env['CALLBOARD_TASK'] ?? '<task>'}. Why:`
     : `  scope: this change needs ${needWords(need)} (${at}). Why:`;
   const on = scoped.on ? [`  ${builtOnSentence(scoped.on)}`] : [];
   return [head, ...(scoped.scope.reasons.length ? reasonLines(scoped.scope.reasons) : ['no change']).map((l) => `    ${l}`), ...on];

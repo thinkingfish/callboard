@@ -325,3 +325,31 @@ test('a check in parts that ended in success without one of them does not stand 
   e.cb('tick');
   assert.match(checkLine(e), /\(run 9102: .*\), so it stands in/);
 });
+
+test('with check.full set to ci, the Check line says CI decides, where and since when, and how CI stands; it asks for no local full check, and says why when drafts are off', (t) => {
+  const e = setup(t);
+  const { task, gh, head, main } = prTask(e);
+  gh.pr(4, { head, base: main });
+  e.cb('tick');
+  assert.match(checkLine(e), /The check before merging runs in full\.$/);
+  assert.doesNotMatch(checkLine(e), /check\.full/);
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.draft-at-convergence', 'on');
+  e.cb('pref', 'set', '--repo', e.repo, 'check.full', 'ci', '--because', 'the secret reason');
+  const decides = /^CI runs the full check here \(check\.full, repo github\.com\/acme\/demo, since \d{4}-\d\d-\d\d\)\. [0-9a-f]{12} \(PR #4's head as polled/;
+  assert.match(checkLine(e), decides);
+  assert.match(checkLine(e), /no check is recorded for it\. CI has not started on it as last polled\.$/);
+  assert.doesNotMatch(checkLine(e), /check before merging runs|secret/);
+  gh.pr(4, { head, base: main, ci: { run: 9001, checked: { head, base: main }, jobs: [{ id: 31, name: 'build', result: 'passed', minutes: 6 }] } });
+  e.cb('tick');
+  assert.match(checkLine(e), decides);
+  assert.match(checkLine(e), /CI passed on it merged with main at .*, so it stands in for the check before merging if both still hold/);
+  // CI's pass on an older base opens the PR body, and does not let the PR merge.
+  mainMoves(e);
+  e.cb('tick');
+  assert.match(checkLine(e), /CI passed on it .*not on its base as polled, main at .*so it does not stand in for the check before merging/);
+  e.cb('check', '--task', task);
+  assert.match(checkLine(e), /`npm run check` passed on a clean tree .*may reuse this run|`npm run check` passed on a clean tree .*so that run does not stand in for CI's/);
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.draft-at-convergence', 'off');
+  assert.match(checkLine(e), /^check\.full is ci \(repo github\.com\/acme\/demo\), but pr\.draft-at-convergence is off here, so no draft PR opens for CI to run on: this machine runs the full check\. /);
+  assert.match(checkLine(e), /check before merging runs/);
+});

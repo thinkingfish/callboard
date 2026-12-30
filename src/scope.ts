@@ -19,8 +19,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkCommandAt, commonGitDir, readChecks, readCoverageMap, standingOf } from './check.ts';
-import { type BuiltOn, type CheckStanding, describeRun, mergeCheckLine, needCommand, type NeedView, standingFor } from './core/check.ts';
+import { type BuiltOn, type CheckRecord, type CheckStanding, describeRun, mergeCheckLine, needCommand, type NeedView, standingFor } from './core/check.ts';
 import { type CiJob, type CiPass, ciSentence, type Spared } from './core/ci.ts';
+import type { CiChoice } from './prefs.ts';
 import {
   type Change, classOf, docsAlone, hunkSpans, isUnit, JOURNAL, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, scopeSince, type ScopeDecl,
 } from './core/scope.ts';
@@ -158,9 +159,11 @@ export type ScopeResult =
  *
  * Where the full check passed on a commit of the change and only docs changed
  * since, the scope is that of what changed since, and on names that run
- * (checkedSince); with whole, it is the whole change's all the same.
+ * (checkedSince); with whole, it is the whole change's all the same. ci:
+ * where CI runs the full check, the commit it last passed on in full, which
+ * serves as well when only the journal changed since.
  */
-export function scopeFor(repo: string, head: string | null, baseRef: string, whole = false): ScopeResult {
+export function scopeFor(repo: string, head: string | null, baseRef: string, whole = false, ci: CiPass | null = null): ScopeResult {
   const tip = head ?? 'HEAD';
   const has = (ref: string) => git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) !== null;
   const onOrigin = `refs/remotes/origin/${baseRef}`;
@@ -178,7 +181,7 @@ export function scopeFor(repo: string, head: string | null, baseRef: string, who
   const changes = changesOf(repo, base, head, decl);
   if (!changes) return { kind: 'unknown', why: `cannot diff against ${baseRef}` };
   const unit = unitFilesAt(repo, head, decl);
-  const since = whole || docsAlone(changes, decl) ? null : checkedSince(repo, head, base, decl, unit);
+  const since = whole || docsAlone(changes, decl) ? null : checkedSince(repo, head, base, decl, unit, ci);
   return { kind: 'scoped', base, baseRef, decl, ...(since ?? { scope: scopeOf(changes, decl, mapStateFor(repo, base, decl), unit) }) };
 }
 
@@ -190,20 +193,22 @@ export function scopeFor(repo: string, head: string | null, baseRef: string, who
  * covers it as it is. The commit must contain the change's merge base, or
  * what the base brought since was never checked with it.
  */
-function checkedSince(repo: string, head: string | null, base: string, decl: ScopeDecl, unit: string[]): { scope: Scope; on: BuiltOn } | null {
+function checkedSince(repo: string, head: string | null, base: string, decl: ScopeDecl, unit: string[], ci: CiPass | null): { scope: Scope; on: BuiltOn } | null {
   const common = commonGitDir(repo);
   if (!common) return null;
   for (const at of (git(repo, ['rev-list', '--topo-order', `${base}..${head ?? 'HEAD'}`]) ?? '').split('\n').filter(Boolean)) {
     // The runs that cover the full check: whole, on a clean tree.
     const s = standingFor(readChecks(common, at), { kind: 'full' });
     if (s.kind === 'failed' || (s.kind === 'passed' && at === head)) return null;
-    if (s.kind !== 'passed') continue;
+    const byCi = s.kind !== 'passed' && ci?.head === at && at !== head ? ci : null;
+    if (s.kind !== 'passed' && !byCi) continue;
     if (git(repo, ['merge-base', '--is-ancestor', base, at]) === null) return null;
     const then = scopeDeclAt(repo, at);
     if (!then || 'error' in then) return null;
     const changes = changesOf(repo, at, head, decl);
+    if (byCi && !changes?.every((c) => c.path.startsWith(`${JOURNAL}/`))) return null;
     const scope = changes && scopeSince(changes, decl, then, unit);
-    return scope && { scope, on: { record: s.record, changed: [...new Set(changes.map((c) => classOf(c.path, decl)!.name))] } };
+    return scope && { scope, on: { ...(byCi ? { ci: byCi } : { record: (s as { record: CheckRecord }).record }), changed: [...new Set(changes.map((c) => classOf(c.path, decl)!.name))] } };
   }
   return null;
 }
@@ -213,10 +218,10 @@ function checkedSince(repo: string, head: string | null, base: string, decl: Sco
  * against its merge base with against (the base branch, or a commit of it,
  * named branch): null where the repository declares no scope; the full check
  * when it cannot be told. With whole, an earlier commit's full check is not
- * built on.
+ * built on; ci: scopeFor's.
  */
-export function needView(repo: string, head: string, against: string, branch = against, whole = false): NeedView | null {
-  const r = scopeFor(repo, head, against, whole);
+export function needView(repo: string, head: string, against: string, branch = against, whole = false, ci: CiPass | null = null): NeedView | null {
+  const r = scopeFor(repo, head, against, whole, ci);
   const baseRef = branch;
   if (r.kind === 'undeclared') return null;
   if (r.kind === 'unknown') return { need: { kind: 'full' }, baseRef, base: null, why: [`cannot tell what it needs: ${r.why}`] };
@@ -253,7 +258,7 @@ export interface PolledPr {
  * a merge takes, and its failing to say counts as more than the journal
  * changing.
  */
-function sparedBy(repo: string, passed: CiPass, head: string, at: string, base: string): Spared {
+function sparedBy(repo: string, passed: CiPass, head: string, at: string, base: string, ci: boolean): Spared {
   const names = git(repo, ['merge-base', '--is-ancestor', passed.head, head], exactGit()) === null ? null
     : git(repo, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--ignore-submodules=none', passed.head, head], exactGit());
   const files = names?.split('\0').filter(Boolean) ?? [];
@@ -265,7 +270,7 @@ function sparedBy(repo: string, passed: CiPass, head: string, at: string, base: 
     : latest.partial ? { ok: false, words: `its latest check left tests out: ${describeRun(latest)}` }
     : { ok: true, words: describeRun(latest) };
   // The check that would do: a quick one where it builds on the full check of the commit before (scopeFor), else what the whole change needs.
-  const nv = check.ok ? null : polledNeed(needView(repo, head, at, base), at);
+  const nv = check.ok ? null : polledNeed(needView(repo, head, at, base, false, ci ? passed : null), at);
   return { ...passed, command: nv ? needCommand('<task>', nv) : 'callboard check --task <task>', journalOnly: files.length > 0 && files.every((f) => f.startsWith(`${JOURNAL}/`)), check };
 }
 
@@ -292,9 +297,17 @@ const COMMIT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  * would take needs, and the recorded check that covers it, judged against
  * the open PR's head and base as last polled (mergeCheckLine), or the branch
  * tip before there is a PR. Null when there is no head, or it declares no
- * check command and has no record.
+ * check command and has no record. ci: who runs the full check (ciChoice in
+ * src/prefs.ts), which the line says where CI was chosen.
  */
-export function mergeCheck(repo: string, branch: string, taskBase: string, pr: PolledPr | null): string | null {
+export function mergeCheck(repo: string, branch: string, taskBase: string, pr: PolledPr | null, choice: CiChoice = { kind: 'local' }): string | null {
+  const line = mergeLine(repo, branch, taskBase, pr, choice.kind === 'ci');
+  if (line === null || choice.kind === 'local') return line;
+  return choice.kind === 'ci' ? `CI runs the full check here (check.full, ${choice.from}, since ${choice.since}). ${line}`
+    : `check.full is ci (${choice.from}), but ${choice.why}: this machine runs the full check. ${line}`;
+}
+
+function mergeLine(repo: string, branch: string, taskBase: string, pr: PolledPr | null, byCi: boolean): string | null {
   const ok = (args: string[]) => git(repo, args) !== null;
   // A PR may target another branch than the task's base: its base is the branch it targets, as polled.
   const base = pr?.baseRef || taskBase;
@@ -306,19 +319,19 @@ export function mergeCheck(repo: string, branch: string, taskBase: string, pr: P
     // local branch, which may be ahead of it or behind; without that commit here, it cannot be told, so it is the full check.
     // An earlier full check is built on only for a head that contains that base: else what merges was never checked whole.
     const contained = head && at && known ? ok(['merge-base', '--is-ancestor', at, head]) : null;
-    const nv = !head ? null : known ? polledNeed(needView(repo, head, at!, base, !contained), at!) : unknownNeed(repo, head, base, at);
+    const nv = !head ? null : known ? polledNeed(needView(repo, head, at!, base, !contained, byCi ? pr.passed ?? null : null), at!) : unknownNeed(repo, head, base, at);
     const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
-    if (head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
-    const line = mergeCheckLine({ kind: 'pr', number: pr.number, repo: pr.repo, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
-    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }, pr.passed ? sparedBy(repo, pr.passed, head, at, base) : null) : null;
-    return ci ? `${line} ${ci}` : line;
+    if (!byCi && head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
+    const line = mergeCheckLine({ kind: 'pr', number: pr.number, repo: pr.repo, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv, byCi);
+    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }, pr.passed ? sparedBy(repo, pr.passed, head, at, base, byCi) : null) : null;
+    return ci ? `${line} ${ci}` : byCi && head && at ? `${line} CI has not started on it as last polled.` : line;
   }
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();
   if (!tip) return null;
   const nv = needView(repo, tip, base);
   const standing = standingWith(repo, tip, nv);
-  if (standing.kind === 'none' && !nv && !checkCommandAt(repo, tip)) return null;
-  return mergeCheckLine({ kind: 'no-pr', tip }, standing, nv);
+  if (!byCi && standing.kind === 'none' && !nv && !checkCommandAt(repo, tip)) return null;
+  return mergeCheckLine({ kind: 'no-pr', tip }, standing, nv, byCi);
 }
 
 /** A need measured from a PR's polled base, which it names as its branch at that commit. */

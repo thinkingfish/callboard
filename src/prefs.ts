@@ -157,7 +157,7 @@ export function draftAtConvergence(db: DB, t: TaskRow, o: { fresh?: boolean } = 
 
 /**
  * Who runs a task's full check (check.full): this machine, or CI, with the
- * layer that says so and since when; or, where CI was chosen but no draft PR
+ * layer that says so and since which day; or, where CI was chosen but no draft PR
  * opens at convergence for it to run on, this machine again, and why. The
  * developer's reason is not here: sessions read what this gives.
  */
@@ -170,7 +170,7 @@ export function ciChoice(db: DB, t: TaskRow, o: { fresh?: boolean } = {}): CiCho
   if (full.value !== 'ci') return { kind: 'local' };
   const from = full.from!;
   if (!draftsAtConvergence(eff)) return { kind: 'off', from, why: 'pr.draft-at-convergence is off here, so no draft PR opens for CI to run on' };
-  return { kind: 'ci', from, since: winningRow(rowsFor(db, chain), 'check.full')!.set_at };
+  return { kind: 'ci', from, since: localDay(winningRow(rowsFor(db, chain), 'check.full')!.set_at) };
 }
 
 /** Whether CI runs the task's full check, and its agents only the tests of what changed: what every caller asks. */
