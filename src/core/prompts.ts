@@ -405,6 +405,7 @@ export interface FirstReviewArgs {
   note: string;
   /** Earlier submissions the request covers too, which no review has. */
   earlier?: Submitted[];
+  implementsPlan?: boolean;
   verdictRule?: boolean;
   rebase?: RebaseOf;
   /** The revision was submitted as a plan (submit --plan). */
@@ -445,6 +446,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
     `${handoffNonce(a.id)}\n` +
     `Review request for task ${t.taskId}: branch ${t.branch} at ${a.revision === a.commit ? `commit ${a.commit}` : `revision ${a.revision} (commit ${a.commit})`}, base ${t.base}.\n` +
     planLine(a.plan) +
+    implementationLine(a.implementsPlan) +
     (a.inputs.length
       ? `The author supplied these inputs for review${a.earlier?.length ? '' : '. They are the only context from the author'}:\n${a.inputs.map(inputLine).join('')}`
       : `The author supplied no inputs beyond the diff.\n`) +
@@ -648,10 +650,17 @@ export interface RebaseOf {
   range: string | null;
 }
 
+/** Whether a review request already says that the branch was rebased from this commit. */
+export function carriesRebase(prompt: string, old: string): boolean {
+  return prompt.includes(rebasedFrom(old));
+}
+
+const rebasedFrom = (old: string): string => `This revision is a rebase: the author rebased the branch, which was at ${old},`;
+
 function rebaseLine(t: TaskCtx, r: RebaseOf | undefined): string {
   if (!r) return '';
   return (
-    `This revision is a rebase: the author rebased the branch, which was at ${r.old}, onto ${t.base} to resolve conflicts with changes merged there since. ` +
+    `${rebasedFrom(r.old)} onto ${t.base} to resolve conflicts with changes merged there since. ` +
     `Compare the rebased commits with the old ones${r.range ? `: ${r.range}` : ` (git range-diff, from ${r.old})`}. ` +
     `Check the conflict resolutions closely; the rest was reviewed before.\n`
   );

@@ -207,10 +207,14 @@ export function usageData(db: DB, o: UsageQuery): { calls: Call[]; turns: Turn[]
     if (!marks) {
       const subs = all<{ created_at: string; commit_sha: string; plan: number }>(db, 'SELECT created_at, commit_sha, plan FROM submissions WHERE task_id = ? ORDER BY id', task)
         .map((x) => ({ at: ms(x.created_at), commit: x.commit_sha, plan: x.plan === 1 }));
-      const reviews = all<{ written: string | null; seen_at: string; verdict: string | null; commit_sha: string }>(db,
-        "SELECT written, seen_at, verdict, commit_sha FROM rounds WHERE task_id = ? AND role = 'reviewer'", task)
-        .map((x) => ({ at: Number.isFinite(ms(x.written)) ? ms(x.written) : ms(x.seen_at), verdict: x.verdict, commit: x.commit_sha }));
-      marks = phaseTimeline({ submissions: subs.filter((x) => Number.isFinite(x.at)), reviews: reviews.filter((x) => Number.isFinite(x.at)) });
+      const rounds = all<{ role: string; written: string | null; seen_at: string; verdict: string | null; commit_sha: string }>(db,
+        'SELECT role, written, seen_at, verdict, commit_sha FROM rounds WHERE task_id = ?', task)
+        .map((x) => ({ role: x.role, at: Number.isFinite(ms(x.written)) ? ms(x.written) : ms(x.seen_at), verdict: x.verdict, commit: x.commit_sha }))
+        .filter((x) => Number.isFinite(x.at));
+      marks = phaseTimeline({
+        submissions: subs.filter((x) => Number.isFinite(x.at)),
+        reviews: rounds.filter((x) => x.role === 'reviewer'), replies: rounds.filter((x) => x.role === 'author'),
+      });
       phases.set(task, marks);
     }
     return marks;

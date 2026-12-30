@@ -1555,7 +1555,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
     const earlier = submittedOf(c, (p.covers ?? []).filter((s) => s.id !== p.submission!.id));
     const at = atCommit(t, task, p.submission!.commit);
     return P.firstReviewPrompt(at, pc, {
-      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, rebase, plan,
+      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebase, plan,
       check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
     });
   }
@@ -1587,9 +1587,19 @@ function atCommit(t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCtx {
   return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, task.base), baseRef: baseRefFor(task.repo, task.base, commit) };
 }
 
+/** Whether a review request says all a covered submission adds: its note, its inputs, and, for the one under review, its rebase. */
+function carried(c: Ctx, prompt: string, s: SubmissionRef, underReview: SubmissionRef | null): boolean {
+  if (!P.carriesSubmission(prompt, submittedOf(c, [s])[0]!)) return false;
+  const old = s.id === underReview?.id ? rebasedOld(c, s) : null;
+  return !old || P.carriesRebase(prompt, old);
+}
+
+const rebasedOld = (c: Ctx, s: SubmissionRef): string | null =>
+  one<{ rebase_of: string | null }>(c.db, 'SELECT rebase_of FROM submissions WHERE id = ?', s.id)?.rebase_of ?? null;
+
 /** A submission made with --rebase-of: the old head, and how the reviewer compares the two. */
 function rebaseOf(c: Ctx, task: TaskRow, s: SubmissionRef | null): P.RebaseOf | undefined {
-  const old = s ? one<{ rebase_of: string | null }>(c.db, 'SELECT rebase_of FROM submissions WHERE id = ?', s.id)?.rebase_of : null;
+  const old = s ? rebasedOld(c, s) : null;
   return old && s ? { old, range: rangeDiff(task.repo, task.base, old, s.commit) } : undefined;
 }
 
@@ -1640,8 +1650,9 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
       logEvent(c.db, 'handoff-updated', `H${existing.id} now carries submission S${p.submission.id}`, { task: task.id, participant: target.id });
       return;
     }
-    // A submission of the commit already waiting for review makes no request of its own: the one not sent yet carries it.
-    const added = existing.status === 'pending' ? (p.covers ?? []).filter((s) => !P.carriesSubmission(existing.prompt, submittedOf(c, [s])[0]!)) : [];
+    // A submission of the commit already waiting for review makes no request of its own, unless it turns the plan
+    // into its implementation (predict): the request not sent yet carries what it adds.
+    const added = existing.status === 'pending' ? (p.covers ?? []).filter((s) => !carried(c, existing.prompt, s, p.submission)) : [];
     if (added.length) {
       const target = q.participant(c.db, existing.to_participant)!;
       run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, existing.id, rounds), existing.id);

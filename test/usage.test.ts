@@ -108,10 +108,11 @@ test('phases: implementation, a round per submission until the review converges,
 });
 
 /** The phase at each time of a task whose plan (commit P) was submitted at 10:10. */
-const planned = (later: ReturnType<typeof subs>, reviews: [string, string, string][], at: string[]) => {
+const planned = (later: ReturnType<typeof subs>, reviews: [string, string, string][], at: string[], replies: [string, string][] = []) => {
   const marks = phaseTimeline({
     submissions: [{ at: clock('10:10'), commit: 'P', plan: true }, ...later],
     reviews: reviews.map(([h, verdict, commit]) => ({ at: clock(h), verdict, commit })),
+    replies: replies.map(([h, commit]) => ({ at: clock(h), commit })),
   });
   return at.map((h) => phaseAt(marks, clock(h)));
 };
@@ -129,6 +130,9 @@ test('phases of a plan: from its convergence to the next submission is implement
 
 test('phases of an implementation submitted while its plan was reviewed: it is under review until it converges itself', () => {
   assert.deepEqual(planned(subs('10:15'), [['10:20', 'converged', 'P'], ['10:40', 'converged', '10:15']], ['10:12', '10:18', '10:30', '10:45']),
+    ['review 1', 'review 2', 'review 2', 'follow-up']);
+  // The plan converges at the commit of the author's round that answered findings on it, which no submission names.
+  assert.deepEqual(planned(subs('10:35'), [['10:20', 'findings', 'P'], ['10:40', 'converged', 'Q'], ['10:50', 'converged', '10:35']], ['10:32', '10:37', '10:45', '10:55'], [['10:30', 'Q']]),
     ['review 1', 'review 2', 'review 2', 'follow-up']);
 });
 

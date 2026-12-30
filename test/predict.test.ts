@@ -302,6 +302,19 @@ test('a catch-up names the submission made during the review, and none when only
   assert.deepEqual(commits.covers, []);
 });
 
+test('a submission that says the author round\'s commit is no longer only a plan gets its own trigger, and keeps it', () => {
+  const rounds = [round(1, 'reviewer', { verdict: 'findings', commit: 'A' }), round(2, 'author', { commit: 'B', repliesTo: 1 })];
+  const same = (id: number, plan: boolean) => ({ id, revision: 'B', commit: 'B', roundsBefore: 2, plan });
+  const triggers = (...later: ReturnType<typeof same>[]) => {
+    const p = predict({ ...base, rounds, submission: later.at(-1)!, submissions: [planned, ...later] });
+    return p.next === 'reviewer' ? p.trigger : p.next;
+  };
+  assert.equal(triggers(same(2, true)), 'round:2', 'still the plan');
+  assert.equal(triggers(same(2, false)), 'submission:2');
+  assert.equal(triggers(same(2, false), same(3, false)), 'submission:3');
+  assert.equal(triggers(same(2, false), same(3, true)), 'submission:3', 'never back to the round\'s');
+});
+
 test('a review request covers every submission no reviewer round has covered, oldest first', () => {
   const sub = (id: number, commit: string, roundsBefore: number) => ({ id, revision: commit, commit, roundsBefore });
   const covers = (submissions: ReturnType<typeof sub>[], rounds: Round[]) => {

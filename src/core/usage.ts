@@ -212,6 +212,8 @@ export interface PhaseInputs {
   submissions: { at: number; commit: string; plan: boolean }[];
   /** Each reviewer round: when (ms), its verdict, and its commit. */
   reviews: { at: number; verdict: string | null; commit: string }[];
+  /** Each author round: when (ms), and its commit. */
+  replies?: { at: number; commit: string }[];
 }
 
 /** One phase, from a time on (ms; -Infinity for the first). */
@@ -234,11 +236,16 @@ export interface PhaseMark {
 export function phaseTimeline(i: PhaseInputs): PhaseMark[] {
   const reviews = [...i.reviews].sort((a, b) => a.at - b.at);
   const submissions = [...i.submissions].sort((a, b) => a.at - b.at);
-  /** Whether a round reviewed a plan: none was submitted after it, or the round is on its commit still, while its implementation waits for review. */
+  /**
+   * What the author put up for review, in order, and whether it was a plan:
+   * each submission, and each round, whose commit is what the submission
+   * before it was (an answer to findings on a plan is still the plan).
+   */
+  const put = [...submissions, ...(i.replies ?? []).map((r) => ({ ...r, plan: submissions.findLast((s) => s.at <= r.at)?.plan ?? false }))].sort((a, b) => a.at - b.at);
+  /** Whether a round reviewed a plan: by the commit it is on, since an implementation may be waiting for review already; else by the latest put up before it. */
   const onPlan = (r: PhaseInputs['reviews'][number]): boolean => {
-    const before = submissions.filter((s) => s.at <= r.at);
-    const latest = before.at(-1);
-    return !!latest && (latest.plan || (r.commit !== latest.commit && before.some((s) => s.plan && s.commit === r.commit)));
+    const before = put.filter((x) => x.at <= r.at);
+    return (before.findLast((x) => x.commit === r.commit) ?? before.at(-1))?.plan ?? false;
   };
   const lastOpen = reviews.findLastIndex((r) => r.verdict === 'findings' || (r.verdict === 'converged' && onPlan(r)));
   const converged = reviews.slice(lastOpen + 1).find((r) => r.verdict === 'converged')?.at ?? Infinity;

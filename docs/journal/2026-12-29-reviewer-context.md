@@ -49,6 +49,19 @@ submission that a newer one replaced before any review.
   converges on a plan leaves work to review, as findings do, so the follow-up
   starts at the implementation's convergence. No stored row changes.
 
+### Found in review
+
+Round 1 found three faults in the first version (`53a3317`), all reproduced:
+
+- A plan's implementation submitted at the commit of the author's round, with
+  no note or input, left the request saying "This revision is a plan". It now
+  gets a request of its own, so a request already sent is corrected too. A
+  `--rebase-of` alone is now added to the pending request.
+- Usage did not know a plan commit that only an author's round names, so a
+  convergence there, with the implementation waiting, started the follow-up.
+- The first review after a converged plan did not say that the implementation
+  is under review.
+
 ### Rejected
 
 - Recording in the database which submissions each sent request carried. It
@@ -57,7 +70,7 @@ submission that a newer one replaced before any review.
 
 ## Validation
 
-- Failing first: the six tests of `test/cli-review-context.test.ts`, two in
+- Failing first: the tests of `test/cli-review-context.test.ts`, three in
   `test/predict.test.ts`, and two in `test/usage.test.ts` for plans.
 - The simulator's `turn-carries-prompt` property now fails on a request that
   leaves out a submission no review has covered, or repeats one that an accepted

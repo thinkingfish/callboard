@@ -253,6 +253,12 @@ function coveredSubmissions(rounds: Round[], submissions: SubmissionRef[]): numb
   return n;
 }
 
+/** Whether a submission made after the last round says otherwise than the ones before it whether the work is a plan. */
+function planChangedSince(rounds: Round[], submissions: SubmissionRef[]): boolean {
+  const before = submissions.filter((s) => s.roundsBefore < rounds.length).at(-1);
+  return !!before && submissions.some((s) => s.roundsBefore >= rounds.length && !!s.plan !== !!before.plan);
+}
+
 /** What a request for review says of the author's submissions. */
 function requestContext(rounds: Round[], submissions: SubmissionRef[]): Pick<TurnFields, 'covers' | 'implementsPlan'> {
   const n = coveredSubmissions(rounds, submissions);
@@ -469,9 +475,11 @@ export function predict(input: PredictInput): Prediction {
   if (!reviewer) return hold('missing-role', last, `author round ${last.n} needs a reviewer but none is assigned`);
   if (capped) return capped;
   const first = isFirstReview(rounds, submissions);
-  // A submission of a different commit after the author's round is a newer
-  // event with its own trigger. The same commit stays with the round.
-  if (submission && submissionIsLatest && submission.commit !== last.commit) {
+  // A submission after the author's round is a newer event with its own
+  // trigger when it asks for another review: of a different commit, or of the
+  // implementation where the round's was of the plan (or the reverse).
+  // Otherwise the same commit stays with the round.
+  if (submission && submissionIsLatest && (submission.commit !== last.commit || planChangedSince(rounds, submissions))) {
     return {
       next: 'reviewer',
       trigger: `submission:${submission.id}`,
