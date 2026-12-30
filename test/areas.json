@@ -97,13 +97,13 @@
       "name": "publishing",
       "about": "branches, pull requests, and what goes on them",
       "source": [
-        "src/briefingpost.ts", "src/codediff.ts", "src/core/codediff.ts", "src/core/document.ts", "src/core/ghwrites.ts", "src/core/privacy.ts",
+        "src/briefingpost.ts", "src/codediff.ts", "src/conflicts.ts", "src/core/codediff.ts", "src/core/conflicts.ts", "src/core/document.ts", "src/core/ghwrites.ts", "src/core/privacy.ts",
         "src/core/publish.ts", "src/documents.ts", "src/ghwrite.ts", "src/github.ts", "src/guardedwrite.ts", "src/privacy.ts", "src/prwatch.ts",
         "src/publish.ts", "test/fake-gh.ts", "test/gh-here.ts"
       ],
       "tests": [
-        "test/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/cli-prwatch.test.ts", "test/cli-publish-briefing.test.ts",
-        "test/cli-publish.test.ts", "test/cli-slow-github.test.ts", "test/codediff.test.ts", "test/documents.test.ts", "test/e2e-prwatch.test.ts",
+        "test/cli-conflicts.test.ts", "test/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/cli-prwatch.test.ts", "test/cli-publish-briefing.test.ts",
+        "test/cli-publish.test.ts", "test/cli-slow-github.test.ts", "test/codediff.test.ts", "test/conflicts.test.ts", "test/documents.test.ts", "test/e2e-prwatch.test.ts",
         "test/e2e-publish.test.ts", "test/publish-decision.test.ts", "test/publish-pass.test.ts", "test/publish-sequences.test.ts"
       ]
     },
@@ -177,13 +177,13 @@
     },
     {
       "name": "machine",
-      "about": "memory, the test queue as Callboard reads it, clocks, paths",
+      "about": "memory, launches that wait, the test queue as Callboard reads it, clocks, paths",
       "source": [
-        "src/clock.ts", "src/core/testqueue.ts", "src/gate.ts", "src/paths.ts", "src/resources.ts", "src/testqueue.ts", "src/testqueuefiles.ts"
+        "src/clock.ts", "src/core/testqueue.ts", "src/gate.ts", "src/launchwaits.ts", "src/paths.ts", "src/resources.ts", "src/testqueue.ts", "src/testqueuefiles.ts"
       ],
       "tests": [
-        "test/cli-test-files.test.ts", "test/clock.test.ts", "test/e2e-resources.test.ts", "test/resources.test.ts", "test/testlanes.test.ts",
-        "test/testqueue.test.ts"
+        "test/cli-test-files.test.ts", "test/clock.test.ts", "test/e2e-resources.test.ts", "test/launch-waits.test.ts", "test/resources.test.ts",
+        "test/testlanes.test.ts", "test/testqueue.test.ts"
       ]
     },
     {
