@@ -4953,7 +4953,9 @@ read-only. With the admission lock busy for 2 s, or not made yet, it
 tests the locks all the same, and can miss only a run registering at
 that moment; only without flock does the pid stand in. A try of a lock
 that a run has just made never costs that run its registration: the run
-waits up to 2 s for its own ticket, run lock, or the quick place. It
+waits up to 2 s for its own ticket, run lock, or the quick place. Every try
+is for a shared lock, which only a holder's exclusive one refuses, so no
+reader is taken for a holder. It
 cannot read `/proc/locks` instead, as the watcher does: in a lane's pid
 namespace, `/proc/locks` leaves out the locks of processes outside it. It lists the runs
 in progress, those waiting in each lane, in order, and older runners'

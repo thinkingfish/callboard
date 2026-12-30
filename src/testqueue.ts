@@ -175,7 +175,7 @@ function lockHeld(file: string): boolean | null {
     return false;
   }
   try {
-    const r = spawnSync('flock', ['-n', '-E', '75', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
+    const r = spawnSync('flock', ['-s', '-n', '-E', '75', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
     return r.error ? null : r.status === 75;
   } finally {
     closeSync(fd);

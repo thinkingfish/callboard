@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { alive, ends, FULL, logLines, machine, quick, said, testDir, until, world } from './runner-helpers.ts';
+import { alive, ends, FULL, logLines, machine, pausedProbe, quick, said, testDir, until, world } from './runner-helpers.ts';
 import { noSockets } from './sockets.ts';
 
 test('two quick checks do not run at once, however idle the machine: the second waits, says so at once, and starts when the first ends', async (t) => {
@@ -136,6 +136,32 @@ test('a quick check that is just ending is not charged for as a sandboxed one: t
   assert.ok(existsSync(join(bin, 'flock.looked')), 'a run looked at the place just as it was freed');
   assert.equal(full.ran(), false, full.out());
   assert.equal((JSON.parse(readFileSync(join(dir, 'callboard-test-lanes.json'), 'utf8')) as { passed: number }).passed.toFixed(2), '50.70');
+});
+
+test('a reader looking at the free quick place is not charged for as a sandboxed run: the next quick check still goes before the full run', async (t) => {
+  if (noSockets(t)) return;
+  const { dir, m, start } = world(t);
+  const one = start(['test/cli-pass.test.ts'], 'full');
+  await until('a run of one file runs, so no run starts for being alone', one.ran);
+  m.set({ cpu: 14 });
+  const full = start(FULL, 'full');
+  await until('the full run waits', () => said(full));
+  const count = join(dir, 'callboard-test-lanes.json');
+  writeFileSync(count, JSON.stringify({ passed: 30, charged: null }));
+  const reader = await pausedProbe(t, join(dir, 'callboard-test-quick-place.lock'));
+  const why = join(dir, `callboard-test-wait-${full.child.pid}.why`);
+  const checkedAt = () => (JSON.parse(readFileSync(why, 'utf8')) as { at: number }).at;
+  const from = Date.now();
+  await until('the full run checks twice while the reader looks', () => checkedAt() > from + 400);
+  assert.equal(reader.ended(), false);
+  assert.equal((JSON.parse(readFileSync(count, 'utf8')) as { passed: number }).passed, 30);
+  await reader.release();
+  const b = start();
+  await until('the quick check waits', () => said(b));
+  m.set({ cpu: 0.5 });
+  await until('the quick check goes, or yields', () => b.ran() || /slow lane goes first/.test(b.out()));
+  assert.equal(b.ran(), true, b.out());
+  assert.equal(full.ran(), false);
 });
 
 test('a quick check killed with kill -9 frees the quick place', async (t) => {

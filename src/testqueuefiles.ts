@@ -45,11 +45,13 @@ export const LANES_FILE = 'callboard-test-lanes.json';
  * Whether someone holds the flock on a file, by trying it: the try holds
  * the lock for a moment when it is free, so whoever takes that lock
  * meanwhile must wait for it, not try once (`flock -n`), as the runner does
- * (BRIEFLY in test/admission.ts). The runner uses it, mostly under its
- * admission lock, and so do tests.
+ * (BRIEFLY in test/admission.ts). The try is for a shared lock (-s), which
+ * only a holder's exclusive one refuses: two that look at once never take
+ * each other for a holder. The runner uses it, mostly under its admission
+ * lock, and so do tests.
  */
 export function flockHeld(file: string): boolean {
-  return existsSync(file) && spawnSync('flock', ['-n', '-E', '75', file, 'true']).status === 75;
+  return existsSync(file) && spawnSync('flock', ['-s', '-n', '-E', '75', file, 'true']).status === 75;
 }
 
 /** The most times procLocks reads /proc/locks, looking for two readings in a row that agree. */
@@ -59,7 +61,8 @@ export const LOCK_READINGS = 10;
  * Who holds each file's flock, from /proc/locks, which takes no lock: the
  * holders' pids, as this process's /proc numbers them, by file. A FLOCK
  * line names the file as <major>:<minor>:<inode>, the device's numbers in
- * hex, after its holder's pid. Null when it cannot be read (not Linux).
+ * hex, after its holder's pid. A shared lock (READ) is a look (flockHeld),
+ * and no holder's. Null when it cannot be read (not Linux).
  *
  * One reading can miss a lock held throughout it. The kernel serves the
  * file a page (about 4 KiB) at a time and starts each page at the index of
@@ -84,7 +87,7 @@ export function procLocks(locks: string | (() => string | null) = '/proc/locks')
     for (const line of text.split('\n')) {
       const f = line.trim().split(/\s+/);
       // "1: FLOCK  ADVISORY  WRITE 2648640 103:03:16934039 0 EOF"; a waiter's line starts "1: -> FLOCK".
-      if (f[1] !== 'FLOCK' || !f[5]) continue;
+      if (f[1] !== 'FLOCK' || f[3] === 'READ' || !f[5]) continue;
       const key = f[5].toLowerCase();
       holders.set(key, (holders.get(key) ?? new Set()).add(Number(f[4])));
     }

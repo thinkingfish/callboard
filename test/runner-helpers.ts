@@ -288,3 +288,21 @@ export function world(t: TestContext) {
   };
   return { dir, m, start };
 }
+
+/** Another process that asks flockHeld about `file`, stopped at the moment its look has the lock, until released. */
+export async function pausedProbe(t: TestContext, file: string) {
+  const dir = mkdtempSync(join(dirname(file), 'probe-'));
+  // The command a look runs while it has the lock.
+  writeFileSync(join(dir, 'true'), '#!/bin/sh\necho >"$PROBE/looking"\nuntil [ -e "$PROBE/go" ] || [ ! -d "$PROBE" ]; do sleep 0.02; done\n', { mode: 0o755 });
+  const code = `import { flockHeld } from ${JSON.stringify(join(ROOT, 'src', 'testqueuefiles.ts'))}; process.exit(flockHeld(process.argv[1]) ? 1 : 0);`;
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', code, file], { env: { ...inherited(), PATH: `${dir}:${process.env['PATH']}`, PROBE: dir }, stdio: 'ignore' });
+  const exited = new Promise<number | null>((ok) => child.on('exit', ok));
+  const release = async () => {
+    // The test's directory may have gone first, which releases it too.
+    if (existsSync(dir)) writeFileSync(join(dir, 'go'), '');
+    return exited;
+  };
+  t.after(release);
+  await until('the reader looks', () => existsSync(join(dir, 'looking')));
+  return { release, ended: () => child.exitCode !== null };
+}

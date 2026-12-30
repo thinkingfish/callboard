@@ -431,6 +431,12 @@ run with room could go ahead of the quick check that is next. And only `flock`
 holds a lock, not the command it runs (`flock -o`), so a lock goes with the
 process that `/proc/locks` names.
 
+The review found another way to the same wrong charge: a run that only looked
+at the free place held its lock for that moment, with a pid of its own, and
+another run took it for a sandboxed holder. Looks now try for a shared lock,
+which a holder refuses and another look does not, and `/proc/locks` lines for
+shared locks name no holder.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.

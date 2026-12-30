@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, wri
 import { join } from 'node:path';
 import { tempDir } from './base.ts';
 import { added, admittedLine, before, DEFAULT, e2eLimit, FREE, gone, high, holdRoot, IN_MEMORY, inProgress, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, sweepOrphans, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter, hold } from './admission.ts';
+import { pausedProbe } from './runner-helpers.ts';
 import { flockHeld, runsIn } from '../src/testqueuefiles.ts';
 
 const GiB = 1024 ** 3;
@@ -381,4 +382,17 @@ test('a quick place freed while it is looked at is held by nobody', (t) => {
   writeFileSync(join(dir, 'callboard-test-quick-place.lock'), '');
   let looks = 0;
   assert.deepEqual(runsIn(dir, () => looks++ === 0), [], 'held at the first look, and free since');
+});
+
+test('a process that only looks at a lock is never taken for its holder, by a look or by /proc/locks', async (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, 'callboard-test-quick-place.lock');
+  writeFileSync(file, '');
+  const reader = await pausedProbe(t, file);
+  assert.deepEqual(runsIn(dir, flockHeld), [], 'looked at while the reader looks');
+  assert.deepEqual(runsIn(dir, () => true).map((r) => r.unlisted), ['unknown'], 'and not named, when the holder went just before');
+  assert.equal(await reader.release(), 0, 'the reader found it free');
+  const h = await hold(file, true);
+  t.after(() => h!.release());
+  assert.match(runsIn(dir, flockHeld)[0]!.unlisted!, new RegExp(`^${h!.pid}:`), 'a real holder is seen and named');
 });
