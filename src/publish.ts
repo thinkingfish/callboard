@@ -325,10 +325,10 @@ type Approval = { qn: QuestionRow; doc: DocumentRow };
 /** What opening the PR takes: gh's arguments, and what the attempt is for. */
 type Opening = Pick<OpenCtx, 'step' | 'question' | 'title' | 'body' | 'after' | 'drafted' | 'asDraft' | 'byHand'> & { argv: string[] };
 
-/** The PR to open with the approved title and body, or, with none approved, as a draft with the placeholder text. */
-function openingOf(db: DB, task: TaskRow, a: Approval | undefined): Opening {
+/** The PR to open with the approved title and body, or, with none approved, as a draft with the placeholder text; in the repository given, the one checked (null: origin names none on GitHub). */
+function openingOf(db: DB, task: TaskRow, a: Approval | undefined, slug: string | null): Opening {
   const argv = (title: string, args: string[]) =>
-    ['pr', 'create', '--repo', githubSlug(remoteOf(task.repo)) ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', title, ...args];
+    ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', title, ...args];
   const drafted = draftNewest(db, task.id);
   if (!a) {
     const { title, body } = draftText(task.branch);
@@ -362,9 +362,11 @@ function privateDraft(c: Out, task: TaskRow, commit: string): void {
 }
 
 /** Origin is no repository Callboard can open the PR in. */
-function refuseOpen(c: Out, task: TaskRow, commit: string, problem: string, o: Opening): void {
+function refuseOpen(c: Out, task: TaskRow, commit: string, problem: string, a: Approval | undefined): void {
+  const slug = githubSlug(remoteOf(task.repo));
+  const o = openingOf(c.db, task, a, slug);
   const what = noun(o.step, task.branch);
-  if (!githubSlug(remoteOf(task.repo))) {
+  if (!slug) {
     const error = `origin of ${task.repo} is not a GitHub repository, so gh cannot open a PR there`;
     record(c, task, { step: o.step, commit_sha: null, question_id: o.question, status: 'failed', error, command: o.byHand });
     logEvent(c.db, 'publish-failed', `could not open ${what}: ${error}`, { task: task.id });
@@ -815,23 +817,44 @@ interface Found {
   places?: string[];
 }
 
-/** The facts the decision may ask for, each read then. done: what this pass did already, which is not asked again. */
-function factsOf(c: Out, task: TaskRow, x: PublishInput, a: Approval | undefined, done: { noted: boolean; pushed: boolean }): { ask: Ask; found: Found; pr: PrRow | undefined } {
-  const pr = q.pr(c.db, task.id);
+/** Reads once, when first asked. */
+function once<T>(read: () => T): () => T {
+  let got: { value: T } | undefined;
+  return () => (got ??= { value: read() }).value;
+}
+
+/** The facts, and the rows some were read from: what is done uses the same ones. */
+interface PassFacts {
+  ask: Ask;
+  found: Found;
+  approved: () => Approval | undefined;
+  pr: () => PrRow | undefined;
+}
+
+/** The facts the decision may ask for, each read when it is asked for, and nothing before. done: what this pass did already, which is not asked again. */
+function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean; pushed: boolean }): PassFacts {
+  const approved = once(() => approvedBody(c.db, task.id));
+  const pr = once(() => q.pr(c.db, task.id));
   const commit = x.converged?.commit;
   const found: Found = {};
   const last = (step: PublishRow['step'], key: Parameters<typeof lastAttempt>[3]) => lastAttempt(c.db, task.id, step, key);
   const ask: Ask = {
     writeUnderWay: () => writeOf(c.db, task.id) !== undefined,
-    approval: () => (!a ? 'none' : (a.qn.answered_at ?? '') >= getSetting(c.db, 'publishes_since', '') ? 'yes' : 'before-publishing'),
+    approval: () => {
+      const a = approved();
+      return !a ? 'none' : (a.qn.answered_at ?? '') >= getSetting(c.db, 'publishes_since', '') ? 'yes' : 'before-publishing';
+    },
     delivery: () => x.delivery,
     converged: () => x.converged !== null,
     parked: () => x.parked,
     draftAllowedThen: () => draftAllowedThen(c.db, task, x.converged!.n),
     draftAllowedNow: () => draftAllowedNow(c.db, task),
-    pr: () => (!pr ? 'none' : PR_STATES[pr.state ?? ''] ?? (pr.state !== 'OPEN' ? 'unread' : pr.draft === 0 ? 'ready' : 'draft')),
+    pr: () => {
+      const p = pr();
+      return !p ? 'none' : PR_STATES[p.state ?? ''] ?? (p.state !== 'OPEN' ? 'unread' : p.draft === 0 ? 'ready' : 'draft');
+    },
     hasApprovedText: () => {
-      const has = done.noted ? null : carriesApproved(c.db, task, pr!, a);
+      const has = done.noted ? null : carriesApproved(c.db, task, pr()!, approved());
       if (has !== null) found.carried = has;
       return has !== null;
     },
@@ -848,27 +871,29 @@ function factsOf(c: Out, task: TaskRow, x: PublishInput, a: Approval | undefined
       return !head || isAncestor(task.repo, head, commit!);
     },
     draftAttempt: () => attemptOf(last('draft', 'any')),
-    openAttempt: () => attemptOf(last('open', { question: a!.qn.id })),
+    openAttempt: () => attemptOf(last('open', { question: approved()!.qn.id })),
     privateText: () => {
+      const a = approved();
+      const p = pr();
       const { title, body } = a ? { title: prTitle(task, a.qn), body: a.doc.text } : draftText(task.branch);
       // The repository an edit goes to is the PR's, wherever origin points now.
-      found.places = privateInBody(c.db, task, title, body, a ? a.doc.path : 'the PR body', pr && prRemote(pr));
+      found.places = privateInBody(c.db, task, title, body, a ? a.doc.path : 'the PR body', p && prRemote(p));
       return found.places.length > 0;
     },
-    textSet: () => pr!.body_question === a!.qn.id,
-    bodyAttempt: () => attemptOf(last('body', { question: a!.qn.id })),
+    textSet: () => pr()!.body_question === approved()!.qn.id,
+    bodyAttempt: () => attemptOf(last('body', { question: approved()!.qn.id })),
     readyWanted: () => readyWanted(c.db, task.id) !== null,
     // Whatever Callboard changes on the PR makes it due for a read at once.
-    readSince: () => pr!.due_at !== null,
-    headConverged: () => pr!.head_oid === commit,
+    readSince: () => pr()!.due_at !== null,
+    headConverged: () => pr()!.head_oid === commit,
     readyAttempt: () => {
       const want = readyWanted(c.db, task.id)!;
       const r = last('ready', { question: want.question });
       return r && r.at >= want.at ? attemptOf(r) : 'none';
     },
-    textEdited: () => bodyDrift(c.db, pr) !== null,
+    textEdited: () => bodyDrift(c.db, pr()) !== null,
   };
-  return { ask, found, pr };
+  return { ask, found, approved, pr };
 }
 
 /**
@@ -879,40 +904,43 @@ function factsOf(c: Out, task: TaskRow, x: PublishInput, a: Approval | undefined
 export function publishPass(c: Out, task: TaskRow, x: PublishInput): void {
   const done = { noted: false, pushed: false };
   for (;;) {
-    const a = approvedBody(c.db, task.id);
-    const { ask, found, pr } = factsOf(c, task, x, a, done);
-    const act = nextPublish(ask);
+    const facts = factsOf(c, task, x, done);
+    const act = nextPublish(facts.ask);
+    if (act.do === 'nothing' || act.do === 'wait') return;
     if (act.do === 'note-text') {
+      const pr = facts.pr()!;
       tx(c.db, () => {
-        setBodyQuestion(c.db, task, pr!, found.carried!);
-        textApproved(c.db, task, pr!.url);
+        setBodyQuestion(c.db, task, pr, facts.found.carried!);
+        textApproved(c.db, task, pr.url);
       });
       done.noted = true;
     } else if (act.do === 'push') {
-      if (!push(c, task, x.converged!.commit, found.to as { slug: string; local: boolean })) return;
+      if (!push(c, task, x.converged!.commit, facts.found.to as Checked)) return;
       done.pushed = true;
-    } else return perform(c, task, act, x.converged?.commit ?? null, a, pr, found);
+    } else return perform(c, task, act, x.converged?.commit ?? null, facts);
   }
 }
 
+/** The repository destination() found no problem with. */
+type Checked = { slug: string; local: boolean };
+
 /** Does what ends a pass: an open, an edit, a ready, or the record of why there is none. */
-function perform(c: Out, task: TaskRow, act: Exclude<Act, { do: 'note-text' | 'push' }>, commit: string | null, a: Approval | undefined, pr: PrRow | undefined, found: Found): void {
+function perform(c: Out, task: TaskRow, act: Exclude<Act, { do: 'nothing' | 'wait' | 'note-text' | 'push' }>, commit: string | null, { found, approved, pr }: PassFacts): void {
   switch (act.do) {
-    case 'nothing':
-    case 'wait':
-      return;
     case 'draft':
-    case 'open':
-      return open(c, task, commit!, (found.to as { slug: string }).slug, openingOf(c.db, task, a));
+    case 'open': {
+      const { slug } = found.to as Checked;
+      return open(c, task, commit!, slug, openingOf(c.db, task, approved(), slug));
+    }
     case 'set-text':
-      return setBody(c, task, pr!, a!);
+      return setBody(c, task, pr()!, approved()!);
     case 'ready':
-      return markReady(c, task, pr!, a!, commit!, readyWanted(c.db, task.id)!.question);
+      return markReady(c, task, pr()!, approved()!, commit!, readyWanted(c.db, task.id)!.question);
     case 'refuse':
-      if (act.why === 'private text') return act.step === 'draft' ? privateDraft(c, task, commit!) : privateFailure(c, task, act.step, a!, found.places!);
+      if (act.why === 'private text') return act.step === 'draft' ? privateDraft(c, task, commit!) : privateFailure(c, task, act.step, approved()!, found.places!);
       if (act.why === 'force') return refusePush(c, task, commit!, { head: found.head! });
       const { problem } = found.to as { problem: string };
-      return act.step === 'push' ? refusePush(c, task, commit!, { problem }) : refuseOpen(c, task, commit!, problem, openingOf(c.db, task, a));
+      return act.step === 'push' ? refusePush(c, task, commit!, { problem }) : refuseOpen(c, task, commit!, problem, approved());
   }
 }
 

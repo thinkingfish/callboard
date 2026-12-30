@@ -20,6 +20,8 @@ there. Behavior does not change.
   after a push that ended well. Each happens at most once a pass.
 - The rule for a lost open is `lostOpen` in `src/core/ghwrites.ts`, with
   `newestBefore` and `openedSince`, which it depends on.
+- An open goes to the repository its check looked at: `gh pr create`, the read
+  of the branch's head, and the list of PRs all take that one.
 
 ## What the tests show
 
@@ -40,6 +42,12 @@ whenever GitHub's list is read and it is the only one. Without the child's
 guard, or with the latest attempt's number in place of the first's, a sequence
 opens a second one. Without `lostOpen`, or its part for a draft from before the
 approval, the PR opened is lost.
+
+`test/publish-pass.test.ts` watches the queries of a real `publishPass`. It
+changes origin at each query in turn, and checks that an open's three targets
+agree. It also checks that a pass reads only the write under way when there is
+one, and nothing of the PR for a task that nothing allows. Both failed on the
+first version, in review round 1.
 
 **Failing first.** The rules ran against a function that always answers
 "nothing", and seven broke, one for each write among them. The extraction itself
