@@ -319,7 +319,9 @@ function mergeLine(repo: string, branch: string, taskBase: string, pr: PolledPr 
     // local branch, which may be ahead of it or behind; without that commit here, it cannot be told, so it is the full check.
     // An earlier full check is built on only for a head that contains that base: else what merges was never checked whole.
     const contained = head && at && known ? ok(['merge-base', '--is-ancestor', at, head]) : null;
-    const nv = !head ? null : known ? polledNeed(needView(repo, head, at!, base, !contained, byCi ? pr.passed ?? null : null), at!) : unknownNeed(repo, head, base, at);
+    // CI's pass is built on only for the base it tested: a retarget to another that the head contains would else let the close alone be checked.
+    const passed = byCi && pr.passed?.base === at ? pr.passed : null;
+    const nv = !head ? null : known ? polledNeed(needView(repo, head, at!, base, !contained, passed), at!) : unknownNeed(repo, head, base, at);
     const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
     if (!byCi && head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
     const line = mergeCheckLine({ kind: 'pr', number: pr.number, repo: pr.repo, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv, byCi);

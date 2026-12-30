@@ -129,3 +129,19 @@ test('a pass tells callboard check which tasks\' full check CI runs, and what CI
   writeFileSync(join(commonGitDir(e.repo)!, 'callboard-checks', 'ci-tasks.json'), '{"demo.1": {"passed": {"head": "x; rm"}}, "demo.2": 3}');
   assert.deepEqual(listed(), { 'demo.1': { passed: null } });
 });
+
+test("the whole Check line of a journal's close lets no record built on CI's pass be reused once the PR targets a base CI did not test, though its head contains that base", (t) => {
+  const { e, task, head } = engineBranch(t);
+  const release = git(e.repo, 'rev-parse', 'main');
+  // CI passed on the head merged with main, which moved on past release.
+  const tested = git(e.repo, 'commit-tree', `${release}^{tree}`, '-p', release, '-m', 'main moves on');
+  const passed = { head: head(), base: tested, run: '9' };
+  commit(e.repo, { 'docs/journal/a.md': 'closed\n' }, 'close');
+  writeCiTasks(commonGitDir(e.repo)!, { [task]: { passed } });
+  assert.equal(e.cbRaw({ LEAVES: JSON.stringify(['test/other.test.ts']) }, 'check', '--task', task, '--quick', '--as', 'claude-author').status, 0);
+  const line = (base: string, baseRef: string) => mergeCheck(e.repo, 'feat/engine', 'main', { number: 7, repo: 'acme/demo', head: head(), base, baseRef, polledAt: null, passed }, { kind: 'ci', from: 'repo x', since: '2026-12-30' })!;
+  const retargeted = line(release, 'release');
+  assert.match(retargeted, /needs the full check/);
+  assert.doesNotMatch(retargeted, /reuse|builds on|need not wait/);
+  assert.match(line(tested, 'main'), /need not wait/, 'on the base CI tested, the close still spares the wait');
+});

@@ -7,7 +7,7 @@ import { getSetting, setSetting, type DB } from './db.ts';
 import { chainForTask, ciDecides } from './prefs.ts';
 import { type CiPass, type CiVerdict, ciVerdict } from './core/ci.ts';
 import { duration } from './core/check.ts';
-import { isAncestor } from './followup.ts';
+import { hasCommits, isAncestor } from './followup.ts';
 import type { Convergence } from './core/predict.ts';
 import { factsOf } from './policy.ts';
 import { ciJobs, ciPassed, failingChecks } from './prwatch.ts';
@@ -62,18 +62,33 @@ export interface CiHold {
  * only the merge asks for the current one), or a full check of it is
  * recorded here. A round no draft PR opens for (mayDraft) is not held before
  * its body. Once a body is approved, a commit whose own need a recorded run
- * covers, as a journal's close after CI's pass, waits no more either.
+ * covers, as a journal's close after CI's pass on the same base, waits no
+ * more either, but where Callboard itself is to merge it (mergeLacks).
  */
 export function ciHold(db: DB, task: TaskRow, on: Convergence): CiHold | null {
-  if (!ciDecides(db, task) || q.initiative(db, task.initiative_id)?.delivery !== 1) return null;
+  if (!ciDecides(db, task)) return null;
   const pr = q.pr(db, task.id) ?? null;
   const onIt = pr?.head_oid === on.commit;
   const approved = approvedBody(db, task.id) !== undefined;
   if (approved ? !onIt : !mayDraft(db, task, on.round.n)) return null;
   const verdict: CiVerdict = pr && onIt ? ciVerdict(ciJobs(pr), on.commit) : { kind: 'none' };
-  if (verdict.kind === 'passed' || standingOf(task.repo, on.commit).kind === 'passed') return null;
-  if (approved && standingWith(task.repo, on.commit, needView(task.repo, on.commit, task.base, task.base, false, ciPassFor(db, task))).kind === 'passed') return null;
+  if (verdict.kind === 'passed') return null;
+  if (approved && mergesItself(db, task)) {
+    // Nobody but CI, or a full check on the current base, lets that merge go (mergeLacks), whatever a lead could go by.
+    if (!mergeLacks(db, task, pr!)) return null;
+  } else {
+    if (standingOf(task.repo, on.commit).kind === 'passed') return null;
+    const passed = ciPassFor(db, task);
+    if (approved && standingWith(task.repo, on.commit, needView(task.repo, on.commit, task.base, task.base, false, passed?.base === pr!.base_oid ? passed : null)).kind === 'passed') return null;
+  }
+  // Nothing beyond the base gets no PR, and so no CI: the developer decides its close instead.
+  if (!hasCommits(task.repo, task.base, on.commit)) return null;
   return { verdict, pr, beforeBody: !approved };
+}
+
+/** Whether Callboard is to merge the task's PR by itself: it is an open run of a schedule whose policy says so. */
+function mergesItself(db: DB, task: TaskRow): boolean {
+  return one(db, "SELECT 1 FROM schedule_runs r JOIN schedules s ON s.id = r.schedule_id WHERE r.task_id = ? AND r.status = 'queued' AND s.pr_policy != 'review'", task.id) !== undefined;
 }
 
 /** A check that failed on a PR's head, with what its annotations say failed when it is CI's. */
@@ -132,12 +147,18 @@ export function ciTrouble(db: DB, task: TaskRow, on: Convergence): { key: string
   const commit = on.commit.slice(0, 10);
   const what = `${commit}, the converged commit of ${task.id}${pr ? `, on PR #${pr.number}` : ''}`;
   const waits = hold.beforeBody ? 'the briefing and the PR body wait for it' : 'the merge waits for it';
-  const here = `or check the commit here instead: callboard check --task ${task.id}, with ${commit} checked out and nothing uncommitted`;
+  const auto = !hold.beforeBody && mergesItself(db, task) && !(pr?.base_oid && isAncestor(task.repo, pr.base_oid, on.commit));
+  const here = auto ? `or have ${task.id}'s author merge ${pr!.base_ref} into ${task.branch} and submit it, which CI then runs on`
+    : `or check the commit here instead: callboard check --task ${task.id}, with ${commit} checked out and nothing uncommitted`;
   const item = (state: string, at: string, text: string, action: string) => ({ key: `ci:${task.id}:${commit}:${state}`, at, text: `${text}; ${waits}.`, action: `${action}; ${here}` });
   if (pr?.error) {
     const last = pr.polled_at ?? pr.error_at ?? since;
     return for_(last) < START_MS ? null
       : item('unread', last, `Callboard has not been able to read what CI says of ${what} since ${last}: ${pr.error}`, `check that gh works and is logged in: gh pr view ${pr.url}`);
+  }
+  // Nothing pushes a commit no body is approved for with delivery off.
+  if (pr && pr.head_oid !== on.commit && q.initiative(db, task.initiative_id)?.delivery !== 1) {
+    return item('undelivered', since, `Delivery is off for ${task.initiative_id}, so Callboard does not push ${commit}, the converged commit of ${task.id}, to PR #${pr.number}, and CI cannot run on it`, `turn it on: callboard delivery on ${task.initiative_id}`);
   }
   if (v.kind === 'none') {
     if (for_(since) < START_MS) return null;

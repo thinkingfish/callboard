@@ -389,7 +389,7 @@ function choice(e: Env, task = 'demo.1') {
 test('check.full is one repository\'s choice, with a reason, and only where a draft PR opens at convergence', (t) => {
   const e = setup(t);
   fakeGh(e);
-  basicInitiative(e, { profileDir: e.profile('acme') });
+  basicInitiative(e, { profileDir: e.profile('acme'), delivery: 'on' });
   e.cb('tick');
   assert.match(shown(e.cb('pref', 'show', '--for', 'demo.1'), FULL), /^local +\(default\)$/);
   for (const layer of [[], ['--workspace', 'acme'], ['--initiative', 'demo']]) {
@@ -412,7 +412,7 @@ test('check.full is one repository\'s choice, with a reason, and only where a dr
 test('turning drafts off, or an origin that changed, brings back the local full check, and says why; the reason stays the developer\'s', (t) => {
   const e = setup(t);
   fakeGh(e);
-  basicInitiative(e, { profileDir: e.profile('acme') });
+  basicInitiative(e, { profileDir: e.profile('acme'), delivery: 'on' });
   e.cb('tick');
   assert.deepEqual(choice(e), { decides: false, choice: { kind: 'local' } });
   e.cb('pref', 'set', '--workspace', 'acme', DRAFTS, 'on');

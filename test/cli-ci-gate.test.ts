@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { openDb } from '../src/db.ts';
 import { advance, basicInitiative, clockNow, fakeGh, rows, savedHome, seededPair, setup, type Env, type FakeCiRun, type FakeGh, type Seeded } from './helpers.ts';
 
 const SCOPE = { quick: 'true', classes: [{ name: 'docs', paths: ['docs/**', '*.md'], check: 'quick' }, { name: 'engine', paths: ['src/engine.ts'], check: 'full' }] };
@@ -26,6 +27,16 @@ function onGithub(h: Home, ci?: Partial<FakeCiRun>, o: { head?: string; mergeabl
   const head = o.head ?? h.head;
   h.gh.pr(7, { head, base: h.main, headRef: 'feat/demo', checks: o.checks ?? 'passing', ...(o.mergeable ? { mergeable: o.mergeable } : {}),
     ...(ci ? { ci: { run: 9001, checked: { head, base: h.main }, jobs: [{ id: 31, name: 'build', result: 'passed', minutes: 5 }], ...ci } } : {}) });
+}
+
+/** Takes the PR and its draft off the record, as for a task that never had one. */
+function forgetPr(e: Env): void {
+  const db = openDb(join(e.home, 'callboard.db'));
+  try {
+    for (const table of ['prs', 'draft_prs', 'publishes']) db.exec(`DELETE FROM ${table}`);
+  } finally {
+    db.close();
+  }
 }
 
 const cases: { name: string; fn: (h: Home) => void | Promise<void> }[] = [];
@@ -187,6 +198,50 @@ onDraft('[ci] says so after 10 minutes in which GitHub could not be read', (h) =
   assert.match(ciItem(e), /Callboard has not been able to read what CI says of [0-9a-f]{10}, .* since /);
 });
 
+onDraft('turning delivery off while a question waits for CI keeps it waiting; a pass, or a full check here, still raises it', async (h) => {
+  const { e, task, s } = h;
+  onGithub(h, {});
+  await e.tickUntil('the PR-body prompt', () => handoffs(e, 'pr-body').length === 1);
+  onGithub(h, { run: 9002, jobs: [{ id: 51, name: 'build', result: 'running', startedAt: new Date(clockNow(e)).toISOString() }] });
+  ticks(e);
+  const { id } = s.askPrBody();
+  assert.equal(statusOf(e, id), 'waiting');
+  e.cb('delivery', 'off', 'demo');
+  ticks(e);
+  assert.equal(statusOf(e, id), 'waiting', 'the draft is open, and CI runs on it');
+  assert.match(e.cb('status'), /Check {3}.*CI runs the full check here/);
+  onGithub(h, { run: 9002, jobs: [{ id: 51, name: 'build', result: 'passed' }] });
+  ticks(e);
+  assert.equal(statusOf(e, id), 'open');
+
+  // A later revision is not pushed with delivery off: CI cannot run on it, which is said at once, with the way on.
+  const next = s.commit('more.md', 'v2\n');
+  s.submit();
+  s.review('converged');
+  ticks(e);
+  assert.equal(statusOf(e, id), 'waiting');
+  assert.match(ciItem(e), new RegExp(`Delivery is off for demo, so Callboard does not push ${next.slice(0, 10)}, the converged commit of ${task}, to PR #7, and CI cannot run on it`));
+  assert.match(ciItem(e), /callboard delivery on demo/);
+  e.git('checkout', '-q', '--detach', next);
+  assert.equal(e.cbRaw({}, 'check', '--task', task).status, 0);
+  ticks(e);
+  assert.equal(statusOf(e, id), 'open');
+  assert.equal(ciItem(e), '');
+});
+
+onDraft('a convergence with nothing beyond the base waits for no CI: the no-PR decision stays the only thing asked', (h) => {
+  const { e, s } = h;
+  e.git('update-ref', 'refs/heads/main', h.head);
+  s.submit();
+  s.review('converged');
+  forgetPr(e);
+  ticks(e);
+  assert.equal(rows(e, "SELECT 1 FROM questions WHERE kind = 'no-pr' AND status = 'open'").length, 1);
+  advance(e, 60 * MIN);
+  ticks(e);
+  assert.equal(ciItem(e), '');
+});
+
 onDraft('with the setting unset the body is asked for at convergence, whatever CI says, and nothing shows as [ci]', async (h) => {
   const { e } = h;
   e.cb('pref', 'unset', '--repo', e.repo, 'check.full');
@@ -197,8 +252,7 @@ onDraft('with the setting unset the body is asked for at convergence, whatever C
   assert.equal(ciItem(e), '');
 });
 
-test('after a convergence, where CI runs the full check', async (t) => {
-  const e = setup(t);
+function declareChecks(e: Env): void {
   // A change to the engine needs the full check; the quick one passes without running anything.
   mkdirSync(join(e.repo, 'src'));
   writeFileSync(join(e.repo, 'src', 'engine.ts'), '');
@@ -206,11 +260,44 @@ test('after a convergence, where CI runs the full check', async (t) => {
   writeFileSync(join(e.repo, 'check-scope.json'), JSON.stringify(SCOPE));
   e.git('add', '.');
   e.git('commit', '-qm', 'Declare the checks');
+}
+
+function chooseCi(e: Env): void {
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.draft-at-convergence', 'on');
+  e.cb('pref', 'set', '--repo', e.repo, 'check.full', 'ci', '--because', 'CI is free here');
+}
+
+test('with delivery off from the outset no draft opens, so this machine runs the full check: the briefing, the Check line, submit, and the question all say so', (t) => {
+  const e = setup(t);
+  declareChecks(e);
+  fakeGh(e, { here: true });
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  chooseCi(e);
+  const s = seededPair(e, task);
+  e.cb('delivery', 'off', 'demo');
+  e.cb('tick');
+  s.commit('src/engine.ts', 'export const x = 1;\n', 'Change the engine');
+  e.git('checkout', '-q', '--detach', 'feat/demo');
+  assert.match(e.cbRaw({}, 'check', '--task', task, '--quick').out, /needs the full check, which --quick does not cover/);
+  s.submit();
+  s.review('converged');
+  ticks(e);
+  assert.match(e.cb('status'), /Check {3}check\.full is ci \(.*\), but delivery is off, so Callboard opens no draft PR for CI to run on: this machine runs the full check\./);
+  const body = join(e.dir, 'body.md');
+  writeFileSync(body, '## Summary\n');
+  e.cb('ask', '--task', task, '--as', 'fake-author', '--kind', 'pr-body', '--title', 'A change', '--file', body, 'Approve?');
+  ticks(e);
+  assert.equal(rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length, 1, 'nothing would ever raise it otherwise');
+  assert.equal(ciItem(e), '');
+});
+
+test('after a convergence, where CI runs the full check', async (t) => {
+  const e = setup(t);
+  declareChecks(e);
   const gh = fakeGh(e, { here: true });
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
-  e.cb('pref', 'set', '--repo', e.repo, 'pr.draft-at-convergence', 'on');
-  e.cb('pref', 'set', '--repo', e.repo, 'check.full', 'ci', '--because', 'CI is free here');
+  chooseCi(e);
   const s = seededPair(e, task);
   s.converge({ files: [{ file: 'src/engine.ts', text: 'export const x = 1;\n', message: 'Change the engine' }] });
   await e.tickUntil('the draft', () => rows(e, 'SELECT 1 FROM prs WHERE number = 7').length === 1);

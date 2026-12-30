@@ -170,6 +170,9 @@ export function ciChoice(db: DB, t: TaskRow, o: { fresh?: boolean } = {}): CiCho
   if (full.value !== 'ci') return { kind: 'local' };
   const from = full.from!;
   if (!draftsAtConvergence(eff)) return { kind: 'off', from, why: 'pr.draft-at-convergence is off here, so no draft PR opens for CI to run on' };
+  // With delivery off Callboard opens no draft; one that is open already still has CI's runs.
+  const pr = q.pr(db, t.id);
+  if (q.initiative(db, t.initiative_id)?.delivery !== 1 && (!pr || pr.state === 'CLOSED')) return { kind: 'off', from, why: 'delivery is off, so Callboard opens no draft PR for CI to run on' };
   return { kind: 'ci', from, since: localDay(winningRow(rowsFor(db, chain), 'check.full')!.set_at) };
 }
 

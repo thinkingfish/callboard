@@ -659,11 +659,15 @@ for (const [how, lost] of [['its answer comes in a later pass', false], ['its pr
   });
 }
 
-test('where CI runs the full check, a pair run under auto-merge merges only on CI\'s pass, or a full check here, for its head and the base as it is now; green checks of an older base, no checks after 10 minutes, or a quick check do not', async (t) => {
-  const e = setup(t);
+/** A due auto-merge pair run in a repository whose full check CI runs, and which keeps a journal if asked. */
+function ciPairRun(e: Env, files: Record<string, string> = {}): { gh: ReturnType<typeof fakeGh>; id: string } {
   const gh = fakeGh(e, { here: true });
   writeFileSync(join(e.repo, 'package.json'), JSON.stringify({ name: 'demo', private: true, scripts: { check: 'true' } }));
-  writeFileSync(join(e.repo, 'check-scope.json'), JSON.stringify({ quick: 'true', classes: [{ name: 'code', paths: ['**'], check: 'full' }] }));
+  writeFileSync(join(e.repo, 'check-scope.json'), JSON.stringify({ quick: 'true', unit: ['test/*.test.ts'], classes: [{ name: 'docs', paths: ['docs/**'], check: 'quick', tests: ['test/docs.test.ts'] }, { name: 'code', paths: ['**'], check: 'full' }] }));
+  for (const [f, text] of Object.entries({ 'test/docs.test.ts': '', ...files })) {
+    mkdirSync(join(e.repo, f, '..'), { recursive: true });
+    writeFileSync(join(e.repo, f), text);
+  }
   e.git('add', '.');
   e.git('commit', '-qm', 'Declare the checks');
   basicInitiative(e, { profileDir: e.profile('acme'), delivery: 'on' });
@@ -676,6 +680,12 @@ test('where CI runs the full check, a pair run under auto-merge merges only on C
   toNextDue(e);
   e.cb('tick');
   const id = runsOf(e, 'deps')[0]!.task_id!;
+  return { gh, id };
+}
+
+test('where CI runs the full check, a pair run under auto-merge merges only on CI\'s pass, or a full check here, for its head and the base as it is now; green checks of an older base, no checks after 10 minutes, or a quick check do not', async (t) => {
+  const e = setup(t);
+  const { gh, id } = ciPairRun(e);
   const s = seededPair(e, id);
   const head = s.commit('deps.txt', 'v2\n', 'Update the dependencies');
   s.submit();
@@ -729,4 +739,44 @@ test('where CI runs the full check, a pair run under auto-merge merges only on C
   await e.tickUntil('the merge', () => merges().length > 0);
   assert.equal(merges().length, 1);
   assert.match(merges()[0]!, new RegExp(`--match-head-commit ${head}$`));
+});
+
+test('where CI runs the full check, a journal close that an auto-merge waits on shows as [ci] when CI never starts on it, or passes without saying what it checked, though its quick check passed', async (t) => {
+  const e = setup(t);
+  const { gh, id } = ciPairRun(e, { 'docs/journal/README.md': '# Journal\n' });
+  const s = seededPair(e, id);
+  const entry = 'docs/journal/2026-12-06-deps.md';
+  s.commit(entry, '---\nstatus: open\nprs: []\n---\n# Deps\n', 'Update the dependencies');
+  const first = s.commit('deps.txt', 'v2\n', 'Move the versions');
+  s.submit();
+  s.review('converged');
+  await e.tickUntil('the draft', () => rows(e, 'SELECT 1 FROM prs WHERE task_id = ?', id).length === 1);
+  const n = rows<{ number: number }>(e, 'SELECT number FROM prs WHERE task_id = ?', id)[0]!.number;
+  e.git('push', '-q', 'origin', 'main');
+  const base = e.git('rev-parse', 'main');
+  const ran = (head: string, run: number, notice = true) => ({ run, checked: { head, base }, jobs: [{ id: run * 10, name: 'build', result: 'passed' as const, minutes: 5, ...(notice ? {} : { notice: false as const }) }] });
+  gh.pr(n, { head: first, base, checks: 'passing', headRef: s.branch, ci: ran(first, 1) });
+  await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", id).length === 1);
+  e.cb('answer', `Q${s.askPrBody().id}`, '--approve');
+  await e.tickUntil('the journal prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'journal'", id).length === 1);
+
+  const close = s.commit(entry, `---\nstatus: shipped\nprs: [${n}]\n---\n# Deps\n`, 'Close the journal entry');
+  e.git('checkout', '-q', '--detach', close);
+  assert.match(e.cbRaw({}, 'check', '--task', id, '--quick').out, /`true` passed on a clean tree/);
+  s.submit();
+  await e.tickUntil('the close pushed', () => rows(e, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' AND commit_sha = ?", id, close).length === 1);
+  const ticks = () => { for (let i = 0; i < 3; i++) e.cb('tick'); };
+  gh.pr(n, { head: close, base, checks: 'passing', headRef: s.branch });
+  gh.set(n, { statusCheckRollup: [] });
+  ticks();
+  assert.doesNotMatch(e.cb('attention'), /\[ci\]/);
+  advance(e, 11 * 60_000);
+  ticks();
+  assert.match(e.cb('attention'), new RegExp(`\\[ci\\][\\s\\S]*CI has not started on ${close.slice(0, 10)}[\\s\\S]*the merge waits for it`));
+  gh.pr(n, { head: close, base, checks: 'passing', headRef: s.branch, ci: ran(close, 2, false) });
+  ticks();
+  assert.match(e.cb('attention'), /\[ci\][\s\S]*CI's run 2 passed, but build names no commits it checked/);
+  assert.equal(gh.calls().filter((c) => c.startsWith('pr merge')).length, 0);
+  gh.pr(n, { head: close, base, checks: 'passing', headRef: s.branch, ci: ran(close, 3) });
+  await e.tickUntil('the merge', () => gh.calls().some((c) => c.startsWith('pr merge')));
 });

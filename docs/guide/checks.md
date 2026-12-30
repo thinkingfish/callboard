@@ -51,7 +51,7 @@ callboard pref set --repo PATH check.full ci --because "WHY"
 - **While CI runs**, `callboard status` shows how it stands on the task’s **Check** line. The briefing and the PR body wait. If CI fails, the author gets the failed jobs and tests.
 - **If attention shows `[ci]`**, CI didn’t start, is taking far too long, ended without a usable result or can’t be read. Follow the item to rerun or repair it. Or check out the converged commit and run `callboard check --task harvest.1`. A full pass there also lets the task go on.
 - **If CI passed on an older target tip**, the task goes on, but the PR can’t merge on that run. See step 6.
-- **To go back**, run `callboard pref unset --repo PATH check.full`. Turning drafts off has the same effect, and the **Check** line says so.
+- **To go back**, run `callboard pref unset --repo PATH check.full`. Turning drafts off has the same effect. So does turning delivery off for a task with no PR open yet, since no draft would open. The **Check** line says so.
 
 Look again when you get a new machine, the repository changes between public and private, or the suite grows. Callboard asks you after three months. `callboard pref show --repo PATH` shows how long CI and your machine have taken.
 

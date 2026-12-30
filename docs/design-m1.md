@@ -223,7 +223,7 @@ confirm the base.
 
 `check.full` is `local` or `ci`, for one repository only, with a reason. It
 takes effect only where `pr.draft-at-convergence` is on, since CI has nothing to
-run on before the draft; `ciChoice` in `src/prefs.ts` answers it for every
+run on before the draft, and, for a task with no open PR, where delivery is on; `ciChoice` in `src/prefs.ts` answers it for every
 caller. Unset, only what reviewers are told differs from before. The journal
 entry `2026-12-30-ci-first.md` has the measurements and the decisions.
 
@@ -253,6 +253,8 @@ entry `2026-12-30-ci-first.md` has the measurements and the decisions.
   `status` never read it.
 - **Merges Callboard makes itself** need CI's pass on the head and the
   current base, or a recorded full check of a head that contains that base.
+  Until then `[ci]` watches such a PR, also after a journal's close whose
+  quick check would spare a lead the wait.
   The base is read again just before the merge. A solo run, which has no
   review, merges as before.
 
