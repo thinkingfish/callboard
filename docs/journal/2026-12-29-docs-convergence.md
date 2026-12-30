@@ -19,6 +19,9 @@ any code. The outcome is open.
    Callboard in place of a review.
 
 The developer agreed to both on 2026-12-29, and the brief lists the terms.
+They added one the same day: a merge need not wait for CI on such a commit
+when CI passed just before it, as [Merging before CI
+ends](#merging-before-ci-ends) says.
 This plan settles how.
 
 ## Decision Criteria
@@ -35,6 +38,10 @@ Written before the implementation.
   by an accepted commit that changes anything else.
 - A journal close that passes starts no reviewer turn and no second
   briefing. Refuted by a `re-review` handoff or a `briefings` row for it.
+- The `Check` line lets a merge go ahead before CI ends on the final commit
+  only when all four conditions under [Merging before CI
+  ends](#merging-before-ci-ends) hold. Refuted by a line that does so with
+  one missing.
 - Whether docs tasks then take fewer rounds is not measured here. It needs
   finished tasks: compare reviewer rounds per docs task with the brief's 5.4.
 
@@ -233,9 +240,9 @@ How each view tells the two apart:
   commit that touches only the journal, or only noted files, goes to review.
 - The console's task view: the submission's row says `S14 closed the journal
   at 6f7a8b9c0d; checked by Callboard, round 3's convergence carries over`.
-- The `Check` line is unchanged. A local run on the parent does not count for
-  the closing commit, so whoever merges relies on CI's run on the PR's head,
-  or runs the check, as the line already says.
+- The `Check` line judges the PR's head as it does today. A local run on the
+  parent does not count for the closing commit. The one addition is the
+  exception under [Merging before CI ends](#merging-before-ci-ends).
 
 ### What the check accepts
 
@@ -290,6 +297,45 @@ private-name check still reads it before the push.
 - **The PR was replaced.** The new number needs a second close for the same
   round, which is reviewed.
 
+### Merging before CI ends
+
+CI still runs on the final commit. The merge need not wait for it when all of
+these hold:
+
+1. CI passed in full on an earlier commit of the PR: its run ended in
+   success, and every job named the same head and base.
+2. That commit is an ancestor of the PR's head, and the two differ only in
+   files under `docs/journal/`.
+3. The base that run merged with is the target's tip, as last polled. Whoever
+   merges confirms it again with the command the line gives.
+4. The latest check recorded for the PR's head, quick or full, passed on a
+   clean tree and in full.
+
+If the target moved, the merge waits for a test against its new tip: CI, or a
+local check of the merge. If CI has failed on the final commit, or ended
+there in anything but success, the exception does not apply. Nor does it when
+git or the record cannot be read.
+
+- **The earlier pass is kept.** Each poll replaces the jobs of the head it
+  read (`prs.ci_json`), so today a push loses the pass before it. A new
+  column, `prs.ci_passed_json`, keeps the last full pass: head, base, and
+  run.
+- **The line.** `src/core/ci.ts` holds the rule and `src/scope.ts` gathers
+  its facts. When it holds, the line names both commits and the run, and
+  gives the commands that confirm the head and the target's tip. When only
+  some of it holds, the line says what is missing.
+- **The quick check.** In the closing turn the author runs `callboard check
+  --task <task> --quick` on the commit, then submits it. The carry does not
+  depend on that run. Without it the merge waits for CI.
+- **A run cut short.** A push cancels the PR's CI run in progress
+  (`cancel-in-progress` in `check.yml`). A close pushed before CI passed on
+  the converged commit leaves no earlier pass, so the merge waits for CI.
+- **Notes.** A commit that takes the editor's notes changes docs outside the
+  journal, so it waits for CI.
+- **Scheduled auto-merge is not included.** `mergeStand` keeps waiting for CI
+  on the final commit, since nobody is there to confirm the target's tip. The
+  lead confirmed this.
+
 ### Text before convergence
 
 - The author's briefing says to finish the entry's text, with its results and
@@ -297,8 +343,8 @@ private-name check still reads it before the push.
   converge, and to leave `status: open` and `prs: []`.
 - The reviewer's steps, in a repository with a journal and not for a plan,
   say that an entry whose text is unfinished is a finding.
-- The close prompt asks for the three fields only, with no note, and says
-  what follows: Callboard checks the commit and pushes it, and any other
+- The close prompt asks for the three fields only, the quick check, and a
+  submission with no note. It says what follows: Callboard checks the commit and pushes it, and any other
   change is reviewed.
 - **Skill feedback.** The roster and the feedback cover the effort up to
   convergence. A beta skill first used after it, which here is `pr-guide`, is
@@ -332,11 +378,13 @@ fields and run the same check. That is out of scope here.
 - Comments: `ensureFollowUps` in `src/engine.ts`, `mergeStand` in
   `src/schedule.ts`, `src/briefingpost.ts`, and `phaseTimeline` in
   `src/core/usage.ts`.
-- `AGENTS.md`: "Review exchange" (a carried commit needs no author check and
-  no reviewer), "Engineering journal", and "Layout" for the new files.
+- `AGENTS.md`: "Review exchange" (a carried commit needs the quick check
+  and no reviewer, and when a merge need not wait for CI), "Engineering journal", and "Layout" for the new files.
 - `docs/journal/README.md`: when `prs` is filled, and by which commit.
 - `docs/design-m1.md`: "After convergence" (step 2, and the paragraph on the
   journal step), and the schedules' `auto-merge` bullet.
+- `docs/guide/checks.md`, steps 4 and 5, and the comment in
+  `.github/workflows/check.yml`: merging before CI ends.
 - `docs/guide/review.md`, `docs/guide/publication.md`, and
   `docs/guide/schedules.md` (the passage "If auto-merge waits"): the close,
   and how to tell a carried convergence from a reviewer's.
@@ -357,6 +405,11 @@ Each is written first and shown failing.
 - `test/predict.test.ts`: a carry on the last converged round stands; one on
   another round, or with a broken chain, goes to review; the round cap and
   the catch-up rule are as if the carried submission were not there.
+- `test/ci.test.ts` and `test/scope.test.ts`: the `Check` line when all four
+  conditions hold, then with each one missing, with CI failed or cancelled on
+  the final commit, and with the target moved. A poll of a new head keeps the
+  earlier pass.
+- `test/cli-schedule.test.ts`: auto-merge still waits for CI in that state.
 - `test/cli-carry.test.ts`, new: `status`, `log`, attention, and the
   console's rows for a carried and for a refused close.
 - `test/e2e-followup.test.ts`: the close is pushed with no second review and
@@ -372,7 +425,8 @@ The engine and the schema change, so the implementation needs the full check.
 
 1. Part 1: the rule, its prompts, and its docs.
 2. Part 2: the record, the check, the prompts, and the docs.
-3. Part 1's notes in a converged round, on Part 2's record.
+3. Part 2's merge before CI ends.
+4. Part 1's notes in a converged round, on Part 2's record.
 
 ## Outcome
 
