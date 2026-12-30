@@ -15,7 +15,7 @@ import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
-import { draftAtConvergence, maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
+import { chainForTask, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, waitsUntil, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
@@ -40,8 +40,10 @@ import { REACHABLE, rejectionsToSee } from './rejected.ts';
 import { digestItems } from './digest.ts';
 import { openDelegateQuestions, questionFiles } from './standing.ts';
 import { priceItems } from './usage.ts';
+import { policyItems } from './policy.ts';
 import { scheduleItems, taskScheduleLines } from './schedule.ts';
-import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
+import { MAX_ADVISOR_SESSIONS, resolvePrefs } from './core/prefs.ts';
+import { placeOf } from './repository.ts';
 import { DEFERRED, deferring, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { numbersText, taskName, titleBeyond } from './core/names.ts';
 import { ATTENTION_SECTIONS, attentionSection, bySection, itemRef, type AttentionSection } from './core/attention.ts';
@@ -635,8 +637,14 @@ export function mergeWait(db: DB, taskId: string, commit: string): string | unde
 
 /** What the PR line of a task with no PR says while Callboard is to open a draft at its convergence, or null. */
 export function draftComing(db: DB, t: TaskRow): string | null {
+  if (!hasAuthor(db, t.id) || t.closed_at || deferring(t) || q.initiative(db, t.initiative_id)?.delivery !== 1 || approvedBody(db, t.id)) return null;
   const on = draftAtConvergence(db, t);
-  if (!on || !hasAuthor(db, t.id) || t.closed_at || deferring(t) || q.initiative(db, t.initiative_id)?.delivery !== 1 || approvedBody(db, t.id)) return null;
+  if (!on) {
+    // Its layers would open one, but for the folder's changed origin.
+    const { client } = chainForTask(db, t);
+    const { held } = placeOf(db, client!, t.repo);
+    return held && resolvePrefs(rowsFor(db, chainForTask(db, t))).some((e) => e.key === 'pr.draft-at-convergence' && e.value === 'on') ? `none yet, and no draft at convergence: ${heldText(client!, t.repo, held)}` : null;
+  }
   // Converged before it was on: that round opens none, and a later one does.
   const last = one<{ verdict: string | null; draft_ok: number | null }>(db, 'SELECT verdict, draft_ok FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', t.id);
   if (last?.verdict === 'converged' && !last.draft_ok) return null;
@@ -1112,6 +1120,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   items.push(...scheduleItems(c, client));
   // Models sessions used that no price covers, until you set one or dismiss it.
   items.push(...priceItems(c.db, client));
+  // Policies to look at again: due, or something they rest on clearly changed.
+  items.push(...policyItems(c.db, client));
   // Every advisor session of a workspace is busy and work waits for one: said at once, so you can free one or allow more.
   for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
     const f = advisorsFull(c.db, cl.name);

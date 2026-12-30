@@ -103,7 +103,7 @@ test("a workspace's preferences never reach another workspace's tasks; each chan
   setPref(db, { layer: 'global', scope: '' }, 'skills.pr-body', 'pr-guide');
   setPref(db, { layer: 'client', scope: 'acme', }, 'notes', 'ACME-ONLY');
   setPref(db, { layer: 'initiative', scope: 'other-ini' }, 'push.policy', 'allowed');
-  setPref(db, { layer: 'repo', scope: '/repos/acme' }, 'pr.footer', 'Footer for acme repo');
+  setPref(db, { layer: 'repo', scope: '/repos/acme', client: 'acme' }, 'pr.footer', 'Footer for acme repo');
   const acme = prefsForTask(db, q.task(db, 'acme-ini.1')!);
   const other = prefsForTask(db, q.task(db, 'other-ini.1')!);
   const v = (eff: typeof acme, k: string) => eff.find((e) => e.key === k)!.value;
@@ -131,7 +131,7 @@ test("a workspace's preferences never reach another workspace's tasks; each chan
     'pref-set skills.pr-body set on global: "pr-guide"',
     'pref-set notes set on workspace acme: "ACME-ONLY"',
     'pref-set push.policy set on initiative other-ini: "allowed"',
-    'pref-set pr.footer set on repo /repos/acme: "Footer for acme repo"',
+    'pref-set pr.footer set on repo /repos/acme of workspace acme: "Footer for acme repo"',
     'pref-set skills.pr-body set on workspace acme: "acme-pr"',
     'pref-unset skills.pr-body unset on workspace acme',
   ]);
@@ -220,9 +220,9 @@ test("a task's reviewer-round cap: its own, else review.max-rounds on the most s
   assert.deepEqual(acme(), { cap: 10, from: 'default' });
   setPref(db, { layer: 'global', scope: '' }, 'review.max-rounds', '7');
   assert.deepEqual(acme(), { cap: 7, from: 'pref', layer: 'global', scope: '' });
-  setPref(db, { layer: 'repo', scope: '/repos/acme' }, 'review.max-rounds', '9');
+  setPref(db, { layer: 'repo', scope: '/repos/acme', client: 'acme' }, 'review.max-rounds', '9');
   setPref(db, { layer: 'client', scope: 'acme' }, 'review.max-rounds', '8');
-  assert.deepEqual(acme(), { cap: 9, from: 'pref', layer: 'repo', scope: '/repos/acme' });
+  assert.deepEqual(acme(), { cap: 9, from: 'pref', layer: 'repo', scope: '/repos/acme', repo: { path: '/repos/acme', client: 'acme' } });
   assert.deepEqual(other(), { cap: 7, from: 'pref', layer: 'global', scope: '' });
   run(db, "UPDATE tasks SET cap = 3 WHERE id = 'acme-ini.1'");
   assert.deepEqual(acme(), { cap: 3, from: 'task' });
@@ -235,17 +235,17 @@ test("a task's reviewer-round cap: its own, else review.max-rounds on the most s
   assert.equal(maxRoundsCommand({ cap: 3, from: 'task' }).command, 'callboard pref set review.max-rounds <reviewer rounds>');
   assert.deepEqual(maxRoundsCommand({ cap: 8, from: 'pref', layer: 'client', scope: 'acme' }),
     { command: 'callboard pref set --workspace acme review.max-rounds <reviewer rounds>', reaches: "workspace acme's tasks" });
-  assert.deepEqual(maxRoundsCommand({ cap: 9, from: 'pref', layer: 'repo', scope: '/repos/acme' }),
-    { command: 'callboard pref set --repo /repos/acme review.max-rounds <reviewer rounds>', reaches: 'the tasks in /repos/acme' });
+  assert.deepEqual(maxRoundsCommand({ cap: 9, from: 'pref', layer: 'repo', scope: 'github.com/acme/demo', repo: { path: '/repos/acme', client: 'acme' } }),
+    { command: 'callboard pref set --workspace acme --repo /repos/acme review.max-rounds <reviewer rounds>', reaches: "workspace acme's tasks in github.com/acme/demo" });
 });
 
 test('the suggested review.max-rounds command survives the shell for any repository path', () => {
   for (const scope of ['/repos/acme', '/tmp/my repo', "/tmp/it's $HOME `x` *", '/tmp/a\\b"c']) {
-    const { command } = maxRoundsCommand({ cap: 9, from: 'pref', layer: 'repo', scope });
+    const { command } = maxRoundsCommand({ cap: 9, from: 'pref', layer: 'repo', scope: 'github.com/acme/demo', repo: { path: scope, client: 'acme' } });
     // The developer replaces the placeholder and runs it; printf stands in for callboard.
     const line = command.replace('<reviewer rounds>', '11').replace(/^callboard /, "printf '%s\\n' ");
     const argv = execFileSync('sh', ['-c', line], { encoding: 'utf8' }).split('\n').slice(0, -1);
-    assert.deepEqual(argv, ['pref', 'set', '--repo', scope, 'review.max-rounds', '11'], command);
+    assert.deepEqual(argv, ['pref', 'set', '--workspace', 'acme', '--repo', scope, 'review.max-rounds', '11'], command);
   }
   assert.equal(shellWord('/repos/acme'), '/repos/acme', 'a plain path stays as it is');
 });

@@ -802,7 +802,7 @@ export function settlePublishes(c: Out, taskId: string | null = null): void {
 
 /** Whether the setting lets the task's converged round be published before the developer approves a PR body: on when Callboard first saw the round, and on now. */
 export function mayDraft(db: DB, task: TaskRow, round: number): boolean {
-  return one(db, 'SELECT 1 FROM rounds WHERE task_id = ? AND n = ? AND draft_ok = 1', task.id, round) !== undefined && draftAtConvergence(db, task) !== null;
+  return one(db, 'SELECT 1 FROM rounds WHERE task_id = ? AND n = ? AND draft_ok = 1', task.id, round) !== undefined && draftAtConvergence(db, task, { fresh: true }) !== null;
 }
 
 /**

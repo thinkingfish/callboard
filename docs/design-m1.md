@@ -1083,9 +1083,24 @@ briefing carries the values in effect for its task.
   `--workspace W`, `--initiative I`, or `--repo PATH`. For a task, the most
   specific layer wins: global, then the task's workspace, then its
   initiative, then its repository. `pref unset` removes the value from
-  that layer only, so the next less specific layer applies again. A
-  repository preference applies to every task in that repository,
-  whichever workspace the task belongs to.
+  that layer only, so the next less specific layer applies again.
+- **A repository's preferences** belong to one workspace, and follow the
+  repository's origin address, so a moved folder and a second clone have
+  them. With no origin, the folder is the repository. `--workspace W` says
+  whose they are where several workspaces use the repository. When a
+  folder's origin is no longer the one Callboard recorded for it, the old
+  repository's preferences stop applying there. Nothing is pushed or opened
+  early from it, on any layer's word, until you run
+  `callboard pref confirm --repo PATH` or set a preference there.
+- **Reasons and dates.** `--because "<why>"` keeps why you chose a value. A
+  session reads only that there is a reason. Keys in `NEEDS_REASON` (none
+  yet) require one and cannot be set globally. Three months after you set
+  one, or at `--revisit`, attention shows a `[policy]` item with what has
+  changed since; `pref keep` keeps the value, and `--revisit none` stops the
+  asking. A clear change, such as a repository turned private, brings it
+  sooner. `pref show --repo` also lists what Callboard knows of the
+  repository: whether it is public, and how long its CI and its full check
+  on this machine usually take.
 - **Keys.** The keys are listed once, in `PREF_KEYS` in
   `src/core/prefs.ts`. Unknown keys are refused, so adding one is a
   reviewed change. `skills.<work>` names the skill for one kind of work:

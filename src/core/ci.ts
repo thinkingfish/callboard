@@ -127,6 +127,16 @@ export function runToRead(jobs: CiJob[]): string | null {
   return r.run;
 }
 
+/** How long the head's latest run of the CI check took, from its first job's start to its last job's end, and when that was; null unless it passed. */
+export function ciRunTime(jobs: CiJob[]): { ms: number; at: string } | null {
+  const r = latestRun(jobs);
+  if (r?.ended !== 'success') return null;
+  const starts = r.inRun.map((j) => Date.parse(j.startedAt ?? ''));
+  const ends = r.inRun.map((j) => Date.parse(j.completedAt ?? ''));
+  const ms = Math.max(...ends) - Math.min(...starts);
+  return ms > 0 ? { ms, at: new Date(Math.max(...ends)).toISOString() } : null;
+}
+
 /** Whether gh's answer for an Actions run (gh api repos/<o>/<r>/actions/runs/<run>) says it ended. */
 export function runEndedIn(json: unknown): boolean {
   return (json as Record<string, unknown> | null)?.['status'] === 'completed';

@@ -3,6 +3,11 @@
 // it ready, with no session: tasks converge seeded (seededConverged), with
 // fake gh and a bare origin. Also a draft anyone else opened: nobody is told
 // to merge one.
+//
+// GitHub answers in this process (fakeGh's here), which starts no gh. Real
+// programs run where a test is about them: throughout the first test of a
+// draft opened and the console's dialog (gh.real), and wherever an answer is
+// lost, held, or not waited for (test/gh-here.ts).
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -26,7 +31,7 @@ function waitOf(e: Env, task: string, commit: string): string | undefined {
 
 test('a draft PR recorded by hand is not yours to merge until it is marked ready', (t) => {
   const e = setup(t);
-  const gh = fakeGh(e);
+  const gh = fakeGh(e, { here: true });
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
   seededConverged(e, { task });
@@ -45,7 +50,7 @@ test('a draft PR recorded by hand is not yours to merge until it is marked ready
 
 test("the Check line of a draft says first that it is not to merge yet", (t) => {
   const e = setup(t);
-  const gh = fakeGh(e);
+  const gh = fakeGh(e, { here: true });
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
   writeFileSync(join(e.repo, 'package.json'), JSON.stringify({ name: 'demo', scripts: { check: 'true' } }));
@@ -90,7 +95,7 @@ const PLACEHOLDER = 'Callboard opened this draft when the review of its commits 
 
 /** A pair task with its worktree made and delivery on, fake gh, and drafts at convergence on for its workspace (unless off is asked). */
 function drafting(e: Env, o: { off?: true } = {}): { task: string; gh: FakeGh; s: Seeded } {
-  const gh = fakeGh(e);
+  const gh = fakeGh(e, { here: true });
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
   if (!o.off) e.cb('pref', 'set', '--workspace', 'acme', DRAFTS, 'on');
@@ -121,6 +126,7 @@ function onDraft(from: 'open' | 'asked', name: string, fn: (d: Drafted, t: TestC
 test('a converged review is pushed and opened as a draft whose text gives nothing of the task away; a later converged commit goes to it, an unconverged one does not', async (t) => {
   const e = setup(t);
   const { task, gh, s } = drafting(e);
+  gh.real();
   s.commit('draft.md', 'v1\n');
   s.submit();
   e.cb('tick');
@@ -192,6 +198,62 @@ test('removing a repository\'s off publishes nothing that converged under it; th
   s.submit();
   s.review('converged');
   await e.tickUntil('the draft', () => draftOpen(e));
+});
+
+/** Points origin at another GitHub repository; a push there would reach the same bare one, so onOrigin sees it. */
+function repoint(e: Env, gh: FakeGh, name: string): void {
+  const url = `https://github.com/acme/${name}.git`;
+  e.git('config', '--add', `url.${gh.remote}.pushInsteadOf`, url);
+  e.git('remote', 'set-url', 'origin', url);
+}
+
+test('a review that converges after origin changed publishes nothing early, whichever layer allows it; once you confirm, the next convergence does', async (t) => {
+  const e = setup(t);
+  const { task, gh, s } = drafting(e);
+  e.cb('tick');
+  repoint(e, gh, 'elsewhere');
+  s.converge();
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(onOrigin(e, gh), null);
+  assert.match(e.cb('status', task), /no draft at convergence: .*origin was github\.com\/acme\/demo and is now github\.com\/acme\/elsewhere.*callboard pref confirm --workspace acme --repo/);
+  e.cb('pref', 'confirm', '--repo', e.repo);
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(onOrigin(e, gh), null, 'that round converged while nothing was allowed');
+  s.commit('draft.md', 'v2\n');
+  s.submit();
+  s.review('converged');
+  await e.tickUntil('the draft', () => draftOpen(e));
+});
+
+test('a round allowed at the old address is not published at the new one, whichever layer allowed it, until the developer sets the new one', async (t) => {
+  for (const layer of ['--repo', '--workspace'] as const) {
+    const e = setup(t);
+    const { gh, s } = drafting(e, { off: true });
+    e.cb('pref', 'set', layer, layer === '--repo' ? e.repo : 'acme', DRAFTS, 'on');
+    e.cb('tick');
+    repoint(e, gh, 'elsewhere');
+    s.converge();
+    e.cb('tick');
+    // As if the round had been seen just before origin changed.
+    const db = openDb(join(e.home, 'callboard.db'));
+    db.prepare('UPDATE rounds SET draft_ok = 1').run();
+    db.close();
+    for (let i = 0; i < 3; i++) e.cb('tick');
+    assert.equal(onOrigin(e, gh), null, layer);
+    // Nothing but the origin held it.
+    e.cb('pref', 'set', '--repo', e.repo, DRAFTS, 'on');
+    await e.tickUntil('the push', () => onOrigin(e, gh) !== null);
+  }
+});
+
+test("a repository's off does not become its workspace's on when origin changes", (t) => {
+  const e = setup(t);
+  const { gh, s } = drafting(e);
+  e.cb('pref', 'set', '--repo', e.repo, DRAFTS, 'off');
+  repoint(e, gh, 'elsewhere');
+  s.converge();
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(onOrigin(e, gh), null);
 });
 
 onDraft('open', 'the setting turned off again stops the pushes to a draft not approved yet, and leaves the draft', async ({ e, gh, s }) => {
@@ -717,7 +779,8 @@ function dialogPr(e: Env, q: number): ReturnType<typeof questionPr> {
   }
 }
 
-onDraft('asked', 'the dialog names the draft, its checks, and the default; a draft the developer kept defaults to staying one, and a ready PR offers no choice', async ({ e, gh, s, q, head, task }) => {
+onDraft('asked', 'the dialog names the draft, its checks, and the default; a draft the developer kept defaults to staying one, and a ready PR offers no choice', async ({ e, gh, s, q, head, task }, t) => {
+  gh.real(t);
   gh.pr(7, { head, checks: 'passing', headRef: 'feat/demo' });
   gh.set(7, { isDraft: true });
   ticks(e);

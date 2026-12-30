@@ -27,15 +27,18 @@ import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot, branchStart, hasOrigin,
   type Role, type Template, type TemplateRole,
 } from './launch.ts';
-import { ackVia, attention, blockedByQuestion, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
+import { ackVia, ago, attention, blockedByQuestion, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
 import { NOTE_LIMIT as HANDOFF_NOTE_LIMIT, REPORT_LIMIT } from './core/prompts.ts';
 import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPass, parkState, parkTask, parkTimeout, requeueHandoff, resumeTask } from './park.ts';
-import { DEFAULT_MAX_ROUNDS, PREF_KEYS, layerLabel, maskedValue } from './core/prefs.ts';
+import { DEFAULT_MAX_ROUNDS, PREF_KEYS, maskedValue, winningRow, type PrefNote } from './core/prefs.ts';
+import { factsOf, factsText } from './policy.ts';
+import { localDay } from './core/policy.ts';
+import { confirmFolder, placeOf, recordFolder, workspacesOf } from './repository.ts';
 import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
 import { branchEntries, commonDir } from './followup.ts';
 import { assignColors, workspaceColors } from './colors.ts';
-import { chainForTask, deliveryDefault, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, setPref, shellWord, unsetPref, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
+import { chainForTask, deliveryDefault, heldText, keepPref, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, rowsFor, setPref, shellWord, storedAt, unsetPref, whereText, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { stdinLines } from './stdin.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -523,10 +526,19 @@ A delegate's own record, per workspace (from a delegate: --as <agent>, or its la
                                         files; attention lists it, and you answer it as any question
 
 Preferences (the developer's settings; agents never set them)
-  pref set [--workspace W | --initiative I | --repo PATH] <key> <value>
+  pref set [--workspace W | --initiative I | --repo PATH] <key> <value> [--because "<why>"] [--revisit WHEN]
                                         set a key on one layer (global without a flag). The most
-                                        specific layer wins: global, workspace, initiative, repository
+                                        specific layer wins: global, workspace, initiative, repository.
+                                        A repository's belong to one workspace (--workspace W --repo PATH,
+                                        where several use it) and follow its origin's address, so a moved
+                                        folder and a second clone have them. --because keeps why, for you alone
   pref unset [--workspace W | --initiative I | --repo PATH] <key>
+  pref keep [--workspace W | --initiative I | --repo PATH] <key> [--because "<why>"] [--revisit WHEN]
+                                        you looked at a [policy] item and keep the value: it comes back in
+                                        three months, or WHEN: a date, 30d, 2w, 6m, or none for never
+  pref confirm --repo PATH [--workspace W]
+                                        the folder's origin changed and that is meant: preferences set for
+                                        its new address, and your workspace's, apply there from now on
   pref show [--workspace W | --initiative I | --repo PATH | --for <task>]
                                         each key's value in effect there and the layer it came from
                                         keys: ${PREF_KEYS.map((k) => k.key).join(', ')}
@@ -677,6 +689,23 @@ function page(text: string): boolean {
 function die(msg: string): never {
   process.stderr.write(`callboard: ${msg}\n`);
   process.exit(2);
+}
+
+/** What pref show adds under a value: why it was chosen, and when attention asks about it again. A session reads only that there is a reason. */
+function prefNote(r: PrefNote, session: boolean): string | null {
+  if (session) return r.because ? '(a reason is recorded; only the developer sees it)' : null;
+  const dates = [`set ${localDay(r.set_at)}`, ...(r.kept_at ? [`kept ${localDay(r.kept_at)}`] : []), ...(r.basis_json ? [r.revisit_at ? `to look at again ${localDay(r.revisit_at)}` : 'not to be asked about again'] : [])].join(', ');
+  return r.because ? `because: ${r.because} (${dates})` : r.basis_json ? `(${dates})` : null;
+}
+
+/** The workspace a repository's preferences are for when --workspace names none: the only one with work there, or the only one there is. */
+function repoWorkspace(db: DB, repo: string): string {
+  const using = workspacesOf(db, repo);
+  const every = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((c) => c.name);
+  const found = using.length ? using : every;
+  if (found.length === 1) return found[0]!;
+  die(!found.length ? "a repository's preferences belong to a workspace, and there is none yet: callboard workspace set <name>"
+    : `${using.length ? `${found.slice(0, -1).join(', ')} and ${found.at(-1)} ${found.length === 2 ? 'both' : 'all'} use ${repo}` : `no workspace works in ${repo} yet`}: say whose preference this is with --workspace (${found.join(', ')})`);
 }
 
 function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: O) {
@@ -2296,6 +2325,7 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
     addTracked(db, id, tracks);
     setReaders(db, id, readers);
   });
+  recordFolder(db, q.initiative(db, ini)!.client, repo);
   const v = bridgeVersion(repo);
   // Only a template with a reviewer needs the bridge; the task's template is chosen when it is planned.
   // "task <id> added" stays the first words: the console's form, and scripts, read the ID from them.
@@ -3254,10 +3284,11 @@ function dispatch(argv: string[], given: CliIo): void {
     }
     case 'pref': {
       const [sub, ...more] = rest;
-      if (sub !== 'set' && sub !== 'unset' && sub !== 'show') die('usage: pref set|unset|show (see callboard help)');
-      const a = args(more, { workspace: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' }, for: { type: 'string' } });
+      if (sub !== 'set' && sub !== 'unset' && sub !== 'show' && sub !== 'keep' && sub !== 'confirm') die('usage: pref set|unset|keep|confirm|show (see callboard help)');
+      const a = args(more, { workspace: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' }, for: { type: 'string' }, because: { type: 'string' }, revisit: { type: 'string' } });
       const v = a.values;
-      const layers = (['workspace', 'initiative', 'repo'] as const).filter((k) => v[k] !== undefined);
+      // A repository's preferences are a workspace's own, so --workspace goes with --repo and names no layer then.
+      const layers = (['workspace', 'initiative', 'repo'] as const).filter((k) => v[k] !== undefined && !(k === 'workspace' && v.repo !== undefined));
       if (layers.length + (v.for !== undefined ? 1 : 0) > 1) die('name one of --workspace, --initiative, --repo, or --for');
       if (v.workspace !== undefined && !q.client(db, v.workspace)) die(`no workspace ${v.workspace}`);
       const ini = v.initiative !== undefined ? q.initiative(db, v.initiative) : undefined;
@@ -3270,11 +3301,29 @@ function dispatch(argv: string[], given: CliIo): void {
           die(`${v.repo} is not a git repository`);
         }
       }
-      const scope: PrefScope = v.workspace !== undefined ? { layer: 'client', scope: v.workspace }
+      const scope: PrefScope = repo !== undefined ? { layer: 'repo', scope: repo, client: v.workspace ?? repoWorkspace(db, repo) }
+        : v.workspace !== undefined ? { layer: 'client', scope: v.workspace }
         : ini ? { layer: 'initiative', scope: ini.id }
-        : repo !== undefined ? { layer: 'repo', scope: repo }
         : { layer: 'global', scope: '' };
-      const where = layerLabel(scope.layer, scope.scope);
+      if (sub !== 'set' && sub !== 'keep' && (v.because !== undefined || v.revisit !== undefined)) die('--because and --revisit go with pref set and pref keep');
+      const reason = { because: v.because, revisit: v.revisit };
+      if (sub === 'confirm') {
+        if (repo === undefined || a.positionals.length) die('usage: pref confirm --repo PATH [--workspace W]');
+        const held = confirmFolder(db, scope.client!, repo);
+        say(held ? `${repo} is ${held.is ?? 'a repository with no origin'} in workspace ${scope.client} from now on. What applies there: callboard pref show --workspace ${shellWord(scope.client!)} --repo ${shellWord(repo)}` : `${repo}'s origin has not changed; nothing to confirm`);
+        return;
+      }
+      if (sub === 'keep') {
+        const [key, ...extra] = a.positionals;
+        if (!key || extra.length || v.for !== undefined) die('usage: pref keep [--workspace W | --initiative I | --repo PATH] <key> [--because "<why>"] [--revisit <date>|30d|2w|6m|none]');
+        try {
+          const next = keepPref(db, scope, key, reason);
+          say(`${key} stays as it is on ${whereText(storedAt(db, scope))}. ${next ? `Attention asks you to look at it again on ${localDay(next)}, or sooner if what it rests on clearly changes.` : 'Attention does not ask about it again.'}`);
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       if (sub === 'set' || sub === 'unset') {
         if (v.for !== undefined) die('--for goes with pref show');
         const [key, ...words] = a.positionals;
@@ -3283,9 +3332,11 @@ function dispatch(argv: string[], given: CliIo): void {
         if (sub !== 'set' && words.length) die('pref unset takes a key and no value');
         try {
           if (sub === 'set') {
-            const value = maskedValue(key, setPref(db, scope, key, words.join(' ')));
+            const value = maskedValue(key, setPref(db, scope, key, words.join(' '), reason));
+            const where = whereText(storedAt(db, scope));
             say(`${key} set on ${where}:${value.includes('\n') ? '\n' : ' '}${value}`);
           } else {
+            const where = whereText(storedAt(db, scope));
             if (!unsetPref(db, scope, key)) {
               say(`${key} was not set on ${where}; nothing changed`);
               return;
@@ -3320,7 +3371,7 @@ function dispatch(argv: string[], given: CliIo): void {
         task = q.task(db, v.for);
         if (!task) die(`no task ${v.for}`);
         chain = chainForTask(db, task);
-        header = `Preferences in effect for ${task.id} (workspace ${chain.client}, initiative ${chain.initiative}, repo ${chain.repo})`;
+        header = `Preferences in effect for ${task.id} (workspace ${chain.client}, initiative ${chain.initiative}, repo ${placeOf(db, chain.client!, chain.repo!).scope})`;
       } else if (scope.layer === 'client') {
         chain = { client: scope.scope };
         header = `Preferences in effect for workspace ${scope.scope}`;
@@ -3328,11 +3379,14 @@ function dispatch(argv: string[], given: CliIo): void {
         chain = { client: ini.client, initiative: ini.id };
         header = `Preferences in effect for initiative ${ini.id} (workspace ${ini.client})`;
       } else if (repo !== undefined) {
-        chain = { repo };
-        header = `Preferences set globally or on repo ${repo}; a task also gets its workspace's and initiative's (see --for)`;
+        chain = { client: scope.client, repo };
+        header = `Preferences in effect for repo ${placeOf(db, scope.client!, repo).scope} in workspace ${scope.client}; a task also gets its initiative's (see --for)`;
       }
       const eff = prefsFor(db, chain);
+      const stored = rowsFor(db, chain);
       say(`${header}:`);
+      const held = chain.repo !== undefined ? placeOf(db, chain.client!, chain.repo).held : null;
+      if (held) say(`  ${heldText(chain.client!, chain.repo!, held)}.`);
       const width = Math.max(...eff.map((e) => e.key.length));
       // privacy.names is shown only in the developer's unscoped view.
       const unscoped = v.for === undefined && layers.length === 0 && !process.env['CALLBOARD_PARTICIPANT'];
@@ -3344,6 +3398,14 @@ function dispatch(argv: string[], given: CliIo): void {
         const auto = e.key === 'workspace.color' && e.value === null && chain.client !== undefined ? workspaceColors(db).get(chain.client) : undefined;
         say(`  ${e.key.padEnd(width)}  ${auto ?? first}${auto ? '  (picked automatically)' : e.from ? `  (${e.from})` : ''}`);
         for (const l of cont) say(`  ${''.padEnd(width)}  ${l}`);
+        const row = e.from?.startsWith('held: ') ? undefined : winningRow(stored, e.key);
+        if (!row) continue;
+        const note = prefNote(row, !!process.env['CALLBOARD_PARTICIPANT']);
+        if (note) say(`  ${''.padEnd(width)}  ${note}`);
+      }
+      if (chain.repo !== undefined && !process.env['CALLBOARD_PARTICIPANT']) {
+        say(`What Callboard knows of ${placeOf(db, chain.client!, chain.repo).scope}:`);
+        for (const l of factsText(factsOf(db, chain.client!, placeOf(db, chain.client!, chain.repo).scope), ago)) say(`  ${l}`);
       }
       say('New sessions get these in their briefing. A change reaches a session already running only through its next handoff prompt.');
       if (task) {
