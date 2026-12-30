@@ -126,6 +126,48 @@ test('task later leaves a stack held by another link where it is, and refuses a 
   assert.equal(rows(e, 'SELECT 1 FROM task_after').length, 2);
 });
 
+/** demo.1 to demo.3 in acme, side.1 in another initiative of acme, gx.1 in workspace globex. */
+function acrossInitiatives(t: Parameters<typeof setup>[0]): Env {
+  const e = queue(t, 3);
+  e.cb('initiative', 'add', 'side', '--workspace', 'acme', '--name', 'Side', '--repo', e.repo);
+  e.cb('task', 'add', 'side', '--branch', 's1', '--title', 'Side');
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'gx', '--workspace', 'globex', '--name', 'Gx', '--repo', e.repo);
+  e.cb('task', 'add', 'gx', '--branch', 'g1', '--title', 'Hush');
+  return e;
+}
+
+test('task later in one workspace never names another workspace\'s task, alone or beside other waits', (t) => {
+  const e = acrossInitiatives(t);
+  e.cb('task', 'after', 'demo.1', 'gx.1');
+  const alone = e.cb('task', 'later', '--workspace', 'acme');
+  assert.match(alone, /^demo\.1 .* waits for a task of another workspace: /);
+  assert.doesNotMatch(alone, /gx|hush/i);
+  e.cb('task', 'after', 'demo.1', 'demo.2');
+  const mixed = e.cb('task', 'later', '--workspace', 'acme');
+  assert.match(mixed, /demo\.1 .* waits for a task of another workspace: /);
+  assert.match(mixed, /demo\.1 .* waits for demo\.2 name 2: callboard task later demo\.1 --for demo\.2\n/);
+  assert.doesNotMatch(mixed, /gx|hush/i);
+  assert.match(e.cb('task', 'later'), /demo\.1 .* waits for gx\.1 .*callboard task after demo\.1 --clear gx\.1/, "the developer's full view names it");
+});
+
+test('a wait for another initiative\'s task has no place to become: not offered, and refused with its whole batch', (t) => {
+  const e = acrossInitiatives(t);
+  e.cb('task', 'after', 'demo.1', 'side.1');
+  link(e, '23');
+  const list = e.cb('task', 'later');
+  assert.match(list, /demo\.1 .* waits for side\.1 .*initiative side.*callboard task after demo\.1 --clear side\.1\n/);
+  assert.doesNotMatch(list, /task later demo\.1/);
+  const waits = () => rows<{ task_id: string; after: string }>(e, 'SELECT task_id, after FROM task_after ORDER BY task_id').map((r) => `${r.task_id}>${r.after}`);
+  const before = listed(e);
+  for (const batch of [['demo.2', 'demo.1'], ['demo.1', 'demo.2']]) {
+    assert.match(refusal(e, 'task', 'later', ...batch), /demo\.1 waits for side\.1, of initiative side.*callboard task after demo\.1 --clear side\.1/);
+    assert.deepEqual(waits(), ['demo.1>side.1', 'demo.2>demo.3'], 'both waits survive');
+    assert.equal(listed(e), before, 'and the order stays');
+  }
+  assert.match(e.cb('task', 'later', 'demo.2'), /demo\.2 no longer waits for demo\.3/, 'the one that can become a place still does');
+});
+
 test('starting a task ahead of the next one says which was next', (t) => {
   const e = queue(t, 3);
   for (const x of ['demo.1', 'demo.3']) e.cb('plan', x, '--template', 'fakepair');

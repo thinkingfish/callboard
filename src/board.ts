@@ -677,17 +677,17 @@ function prOf(c: Ctx, t: TaskRow): TaskView['pr'] {
 const COUNT_WORDS = ['running', 'queued', 'planned', 'ready', 'held', 'parked', 'converged', 'finished', 'no-go', 'unreadable'];
 
 /**
- * The word an open task counts under, that of its stage where it has one:
+ * The word an open task counts under. notStarted is notStartedLines' word:
  * queued and planned while it waits for another task, ready once it waits for
  * none, held while the developer holds it back; parked, converged, finished,
  * and no-go as its state says; and running for every other task that has
  * started, whoever has the turn, the developer included.
  */
-export function countWord(t: Pick<TaskView, 'state' | 'stage' | 'start'>): string {
-  if (t.state === 'parked') return 'parked';
-  if (t.start !== null) return /, (held|ready)\b/.exec(t.stage)?.[1] ?? (t.stage.startsWith('planned') ? 'planned' : 'queued');
-  if (t.state === 'error') return 'unreadable';
-  return COUNT_WORDS.includes(t.state) ? t.state : 'running';
+function countWord(state: TaskState, notStarted: string | undefined): string {
+  if (state === 'parked') return 'parked';
+  if (notStarted) return notStarted;
+  if (state === 'error') return 'unreadable';
+  return COUNT_WORDS.includes(state) ? state : 'running';
 }
 
 function countsOf(tasks: TaskView[]): StreamView['counts'] {
@@ -730,7 +730,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
   };
   return {
     ...base, ...shown,
-    word: countWord(shown),
+    word: countWord(shown.state, waits?.word),
     bridge: snap.bridge,
     next: describePrediction(snap.prediction),
     who: whoNext(snap.prediction),
@@ -1254,7 +1254,7 @@ function build(c: Ctx, o: BoardOpts): Board {
   const byId = new Map(bare.map((t) => [t.id, t]));
   const queues = new Map(inis.map((i) => {
     const iq = queueOf(c, i.id);
-    // A task's stage says already whether it is ready, so git is not asked again.
+    // Each task's word says already whether it is ready, so git is not asked again.
     return [i.id, { iq, next: nextInQueue(c.db, iq, (id) => byId.get(id)!.word === 'ready') }];
   }));
   const draft = bare.map((t) => {

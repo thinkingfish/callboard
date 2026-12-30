@@ -307,6 +307,15 @@ What differs from the plan:
 - **The queue line** says "2nd in the queue; next to start", so that it cannot
   be read as "2nd in line", which is the line for sessions.
 
+- **A wait for another initiative's task is not converted.** The plan missed
+  that no place in one queue can keep a task behind one in another. The first
+  implementation dropped the wait and called the task later. Review round 4
+  found it, along with a listing that named another workspace's task, and a
+  board that read a task's readiness from its display text, where a task ID
+  can hold the same words. `task later` now refuses the wait and gives the
+  command that clears it, the listing hides the task, and both views read the
+  same readiness.
+
 Proposed as an idea, not built: a start that joins the line behind the launches
 already waiting for a session.
 

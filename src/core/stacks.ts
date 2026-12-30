@@ -109,12 +109,15 @@ export function move(members: readonly Member[], links: readonly Link[], id: str
  * in does not matter. The links dropped are all those of some tasks, or some
  * tasks' links to one task, as task later drops them. Then no stack has to be
  * both before and behind another group; other parts of the links could ask
- * for that, and throw.
+ * for that, and throw. So does a link to a task that is not among the members,
+ * since no place here can keep a task behind it.
  */
 export function later(members: readonly Member[], links: readonly Link[], drop: readonly Link[]): { order: string[] } {
   const dropped = (l: Link) => drop.some((d) => d.task === l.task && d.after === l.after);
   const kept = links.filter((l) => !dropped(l));
   const start = queueOf(members, kept);
+  const stray = drop.find((d) => !members.some((m) => m.id === d.after));
+  if (stray) throw new Error(`${stray.after} is not in this initiative, so no place in its queue can keep ${stray.task} behind it`);
   const groupOf = (task: string) => start.find((g) => g.includes(task));
   const behind = new Map(start.map((g) => [g, new Set<string[]>()]));
   for (const d of drop) {

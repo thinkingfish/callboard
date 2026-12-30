@@ -891,7 +891,11 @@ draw what those give, so both show the same order and the same next task.
   nothing. `callboard task later` lists the open ones, each with its
   command. `callboard task later <task>... [--for <other>]` removes those
   waits, and puts each task behind the ones it waited for. The tasks named
-  are settled together, so their order in the command does not matter.
+  are settled together, so their order in the command does not matter. A
+  wait for another initiative's task has no place to become, since each
+  initiative has a queue of its own. The list gives the command that clears
+  it instead, and `task later` refuses it, changing nothing for any task
+  named.
 - **A stack** is a chain of open tasks of one initiative, each depending on
   the one below. It is worked out from the links and not stored. Links are
   taken oldest first; one joins two tasks when the upper has none below it

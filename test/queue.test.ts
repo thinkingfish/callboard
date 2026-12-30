@@ -261,3 +261,21 @@ test('another workspace\'s task is said only as one', () => {
   assert.doesNotMatch(JSON.stringify(mine) + statusText(c, { client: 'acme' }), /gx\.1|hush/i);
   assert.equal(boardTask('cb.40').queue.needs, 'gx.1, of initiative gx');
 });
+
+test('a wait on a task whose ID begins "ready." or "held." is not read as a state: status and the board agree', () => {
+  for (const id of ['other', 'ready', 'held']) {
+    run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', id, id, 'acme', '', now());
+    run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', `${id}.1`, id, repo, `${id}-1`, 'main', id, now());
+  }
+  run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', 'nx', 'nx', 'acme', '', now());
+  for (const n of [1, 2, 3]) run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, 'nx', ?, ?, 'main', ?, ?)", `nx.${n}`, repo, `nx-${n}`, `nx ${n}`, now());
+  addAfter(db, 'nx.1', 'other.1');
+  addAfter(db, 'nx.1', 'ready.1');
+  addAfter(db, 'nx.2', 'other.1');
+  addAfter(db, 'nx.2', 'held.1');
+  const board = buildBoard(c);
+  const stream = board.streams.find((x) => x.id === 'nx')!;
+  assert.deepEqual(board.tasks.filter((t) => t.initiative === 'nx').map((t) => t.word), ['queued', 'queued', 'ready']);
+  assert.match(stream.queue!, /next to start: nx\.3 /);
+  assert.ok(statusText(c).includes(`\n  Queue     ${stream.queue}\n`));
+});

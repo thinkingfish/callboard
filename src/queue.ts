@@ -108,15 +108,18 @@ export function startCommand(taskId: string, p: Prediction): string {
 /**
  * What status and the console say about a task that has not started: its
  * stage ("queued after callboard.16", "queued, ready", "planned, held, not
- * started") and how it starts. Null for a task that has started.
+ * started"), the stage in a word, and how it starts. Null for a task that
+ * has started. Read the word, never the stage: that names tasks, whose IDs
+ * can hold any of the words.
  */
-export function notStartedLines(db: DB, taskId: string, p: Prediction, client?: string): { stage: string; start: string } | null {
+export function notStartedLines(db: DB, taskId: string, p: Prediction, client?: string): { stage: string; word: 'queued' | 'planned' | 'held' | 'ready'; start: string } | null {
   if (!isNotStarted(p)) return null;
   const held = isTaskHeld(q.task(db, taskId) ?? { held_at: null });
   const ws = waited(db, taskId, client);
   const open = ws.filter((w) => !w.done);
   const after = ws.length ? ` after ${ws.map((w) => (w.done ? `${w.id} (${w.done})` : w.id)).join(', ')}` : '';
-  const mark = held ? ', held' : open.length ? '' : ', ready';
+  const word = held ? 'held' : !open.length ? 'ready' : p.next === 'queued' ? 'queued' : 'planned';
+  const mark = held || !open.length ? `, ${word}` : '';
   const stage = p.next === 'queued' ? `queued${after}${mark}` : `planned${after}${mark}, not started`;
   const cmd = startCommand(taskId, p);
   const waits = open.length ? `waits for ${names(open)} to close or merge` : '';
@@ -124,7 +127,7 @@ export function notStartedLines(db: DB, taskId: string, p: Prediction, client?: 
     ? `held until you release it (callboard task unhold ${taskId})${waits ? `; it also ${waits}` : ''}. A delegate does not start a held task. To start it now: ${cmd}`
     : open.length ? `${waits}; it is then [ready]. To start it sooner: ${cmd}`
       : `ready: ${cmd}`;
-  return { stage, start };
+  return { stage, word, start };
 }
 
 /**
@@ -284,18 +287,30 @@ export function moveTask(c: Ctx, id: string, where: Where): string {
   return `${moved.length > 1 ? `${moved.slice(0, -1).join(', ')} and ${moved.at(-1)}, a stack, are` : `${id} is`} ${place} in the queue of ${ini}; ${next ? `next to start: ${withName(c.db, next)}` : 'none can start yet'}`;
 }
 
+const clearWait = (id: string, other: string) => `callboard task after ${id} --clear ${other}`;
+
 /** The links a task waits on: those to tasks that are still open and not merged. */
 function openWaits(db: DB, id: string): string[] {
   return waited(db, id).filter((w) => !w.done).map((w) => w.id);
 }
 
-/** Every wait between open tasks, one line each, with the command that makes it a place in the queue. */
+/**
+ * Every wait between open tasks, one line each, with the command that makes it
+ * a place in the queue, or, for a task of another initiative, whose queue is
+ * another, the one that clears it. A view of one workspace names no other's task.
+ */
 export function waitsList(db: DB, client?: string): string[] {
   const tasks = all<TaskRow & { client: string }>(db, `SELECT DISTINCT t.*, i.client FROM task_after a JOIN tasks t ON t.id = a.task_id JOIN initiatives i ON i.id = t.initiative_id
     WHERE t.closed_at IS NULL AND i.lifecycle = 'active' ORDER BY t.initiative_id, t.created_at, t.rowid`).filter((t) => !client || t.client === client);
   return tasks.flatMap((t) => {
     const on = openWaits(db, t.id);
-    return on.map((o) => `${withName(db, t.id)} waits for ${withName(db, o)}: callboard task later ${t.id}${on.length > 1 ? ` --for ${o}` : ''}`);
+    return on.map((o) => {
+      const ini = q.initiative(db, q.task(db, o)!.initiative_id)!;
+      const waits = `${withName(db, t.id)} waits for`;
+      if (client && ini.client !== client) return `${waits} ${OTHER_WORKSPACE_TASK}: no place in this queue can stand for it. callboard task later without --workspace names it, with the command that clears it`;
+      if (ini.id !== t.initiative_id) return `${waits} ${withName(db, o)}, of initiative ${ini.id}, so no place in this queue can stand for it. To clear the wait: ${clearWait(t.id, o)}`;
+      return `${waits} ${withName(db, o)}: callboard task later ${t.id}${on.length > 1 ? ` --for ${o}` : ''}`;
+    });
   });
 }
 
@@ -311,6 +326,11 @@ export function makeLater(c: Ctx, ids: readonly string[], only?: string): string
     openTask(db, id);
     const on = openWaits(db, id).filter((o) => only === undefined || o === only);
     if (!on.length) throw new Error(only === undefined ? `${id} waits for no open task` : `${id} does not wait for ${only}, or that task is done`);
+    const mine = q.task(db, id)!.initiative_id;
+    for (const o of on) {
+      const ini = q.task(db, o)!.initiative_id;
+      if (ini !== mine) throw new Error(`${id} waits for ${o}, of initiative ${ini}, so no place in the queue of ${mine} can keep it later. Nothing was changed. To clear that wait, so that nothing keeps ${id} behind ${o}: ${clearWait(id, o)}${on.length > 1 ? `. To make another of its waits a place: callboard task later ${id} --for <task>` : ''}`);
+    }
     drop.push(...on.map((after) => ({ task: id, after })));
   }
   const inis = [...new Set(drop.map((d) => q.task(db, d.task)!.initiative_id))];

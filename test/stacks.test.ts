@@ -123,3 +123,9 @@ test('a wait on a task already ahead, or started, moves nothing', () => {
   assert.deepEqual(later(all('a', 'b', 'c'), [on('c', 'a')], [on('c', 'a')]).order, ['a', 'b', 'c']);
   assert.deepEqual(later([member('a'), member('b', true)], [on('a', 'b')], [on('a', 'b')]).order, ['a']);
 });
+
+test('a wait for a task outside the queue\'s initiative cannot become a place in it', () => {
+  const [a] = IDS as [string];
+  const link = { task: a, after: 'elsewhere' };
+  assert.throws(() => later(all(...IDS), [link], [link]), /elsewhere is not in this initiative/);
+});
