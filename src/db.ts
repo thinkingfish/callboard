@@ -877,7 +877,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 -- The advisor (src/advisor.ts): one standing session per workspace that briefs
--- the developer on each converged change before the PR body is drafted. Its
+-- the developer on each converged change. Its
 -- participant lives in a task of its own, in an initiative of its own whose
 -- lifecycle is 'advisor', so every view of active work leaves it out.
 --
@@ -905,7 +905,7 @@ CREATE TABLE IF NOT EXISTS briefings (
   read_at     TEXT,                  -- the developer first read it (callboard briefing show)
   last_read_at TEXT,                 -- and last read it
   deleted_at  TEXT,
-  depth       TEXT,                  -- short | normal | deep: what the advisor chose for it
+  depth       TEXT,                  -- short | normal | deep: what the advisor chose for one written while a briefing had a depth
   reads       INTEGER NOT NULL DEFAULT 0, -- how many times the developer read it
   docs_note   TEXT,                  -- the advisor's "for the docs" note: an idea's brief, proposed at close
   docs_none   TEXT,                  -- or why it had nothing for the docs
@@ -917,8 +917,12 @@ CREATE TABLE IF NOT EXISTS briefings (
   post_error  TEXT,                  -- or why the last attempt did not post it, in words
   post_attempts INTEGER NOT NULL DEFAULT 0, -- failed attempts to post it
   post_retry_at TEXT,                -- when the next attempt may go; NULL after a failure: held until callboard pr retry
-  brief       TEXT,                  -- its first paragraph of what changed, for the digest: kept when the text is deleted
-  flagged     TEXT,                  -- the questions it left for the developer, for the digest: kept too
+  brief       TEXT,                  -- one written while it summed up the change: that summary, for the digest; kept when the text is deleted
+  flagged     TEXT,                  -- what it says to the developer, for the digest: kept too
+  disagrees   INTEGER,               -- 1: it says where the advisor disagrees; NULL: written while a briefing had other sections
+  bigger      INTEGER,               -- 1: it gives a bigger picture
+  words       INTEGER,               -- its length, kept when the text is deleted
+  asked_by    TEXT,                  -- developer: they asked for it; NULL: Callboard started it at the convergence
   UNIQUE (task_id, round)
 );
 
@@ -998,7 +1002,10 @@ CREATE TABLE IF NOT EXISTS advisor_checks (
   requested_at TEXT NOT NULL,
   done_at     TEXT,
   decision    TEXT,                  -- sent (nothing found: approved at once) | anyway (approved despite it) | revised (a new body replaced it)
-  decided_at  TEXT
+  decided_at  TEXT,
+  purpose     TEXT NOT NULL DEFAULT 'edit', -- edit: the developer's edited body, before its approval goes; look: the author's text, which holds nothing
+  read_at     TEXT,                  -- the developer first read a look's findings
+  briefing_id INTEGER                -- the briefing the approval named, kept until the approval goes
 );
 
 -- The advisor's memory of the developer and the project, per workspace: never
@@ -1551,6 +1558,20 @@ export function setUp(db: DB): void {
   addColumn(db, 'questions', 'pr_ready', 'INTEGER');
   addColumn(db, 'questions', 'pr_ready_at', 'TEXT');
   addColumn(db, 'advisor_checks', 'pr_ready', 'INTEGER');
+  // What a briefing says, kept past the close: whether it disagrees, whether it gives a bigger picture, and its words (NULL: written while
+  // it had other sections); and developer when the developer asked for it (NULL: Callboard started it at the convergence).
+  for (const col of ['disagrees', 'bigger', 'words']) addColumn(db, 'briefings', col, 'INTEGER');
+  addColumn(db, 'briefings', 'asked_by', 'TEXT');
+  // edit: the developer's edited body, before its approval goes; look: the author's text, which holds nothing. read_at: when the developer read a look's findings.
+  addColumn(db, 'advisor_checks', 'purpose', "TEXT NOT NULL DEFAULT 'edit'");
+  addColumn(db, 'advisor_checks', 'read_at', 'TEXT');
+  // The briefing the developer's approval named, which goes on the PR; for an edited body, kept with its check until the approval goes.
+  addColumn(db, 'advisor_checks', 'briefing_id', 'INTEGER');
+  addColumn(db, 'questions', 'briefing_id', 'INTEGER');
+  // Approvals from before they named a briefing keep the rule they were made under (keptHere in src/briefingpost.ts).
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('approvals_name_briefings_since', ?)").run(now());
+  // A briefing has one length now: what was set for its depth says nothing.
+  db.exec("DELETE FROM prefs WHERE key = 'briefing.depth'");
   // A delegate's status may hold its items until a time (note --until).
   addColumn(db, 'delegate_notes', 'good_until', 'TEXT');
   addColumn(db, 'writer_inputs', 'start_failures', 'INTEGER NOT NULL DEFAULT 0');

@@ -38,6 +38,8 @@ export interface DocReply {
   body: string | null;
   /** An approval's choice to mark the PR ready (true) or keep it a draft (false); left out for the default (requestReady). */
   ready?: boolean;
+  /** The briefing an approval names, which Callboard then posts on the PR; null or left out: none. */
+  briefing?: number | null;
 }
 
 /**
@@ -72,7 +74,7 @@ export function answerWithDocument(db: DB, qn: QuestionRow, r: DocReply, how = '
     const reply = replyToDocument(db, qn, r);
     // An approval records the version approved: the developer's when they changed it, else the asker's copy. Callboard publishes that one.
     const approved = r.approve ? (reply.saved ?? q.documents(db, qn.id)[0] ?? null)?.id ?? null : null;
-    run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", reply.answer, now(), approved, qn.id);
+    run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ?, briefing_id = ? WHERE id = ?", reply.answer, now(), approved, approved === null ? null : r.briefing ?? null, qn.id);
     if (approved !== null) requestReady(db, qn, r.ready);
     logEvent(db, 'answer', `Q${qn.id} answered through Callboard (${r.approve ? 'approved' : 'comment'}${reply.saved ? `, your version v${reply.saved.version} at ${reply.saved.path}` : ''}${how ? `, ${how}` : ''}): ${reply.answer}`, { task: qn.task_id });
     return reply;

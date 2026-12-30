@@ -33,8 +33,8 @@ import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { advisorsFull, briefingLine, briefingOf, latestBriefing, overdueWork } from './advisor.ts';
-import { keptHere } from './briefingpost.ts';
+import { advisorLine, advisorsFull, briefingLine, briefingOf, overdueWork, unreadAdvice } from './advisor.ts';
+import { offeredBriefing } from './briefingpost.ts';
 import { writerItems } from './writer.ts';
 import { messageItems } from './message.ts';
 import { REACHABLE, rejectionsToSee } from './rejected.ts';
@@ -586,7 +586,7 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const docs = isDocsTask(c.db, t);
   const readers = docs ? readersOf(c.db, t.id) : [];
   const ask = docs ? ` Whether it helped ${readers.length === 1 ? 'its reader' : 'its readers'} (${readers.join('; ')}) is yours to record, if you like, here or from the day's digest: callboard docs helped ${t.id} yes|partly|no.` : '';
-  // The advisor's briefing on this convergence, once one is due: it goes on the PR and into the day's digest, so nothing waits on reading it here.
+  // The advisor's briefing on this convergence, once one is due: nothing waits on reading it here.
   const b = briefingOf(c.db, t.id, round.n);
   const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
   return {
@@ -945,11 +945,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         : `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
       const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
-      // What else the approval publishes, whatever the author's question says: the briefing, as a comment on the PR.
-      const b = doc ? latestBriefing(c.db, t.id) : undefined;
-      const posts = b && b.audience === 'pr' && b.status !== 'failed' && b.status !== 'off' && !b.posted_url && !keptHere(c.db, b, true)
-        ? ` Approving it also posts the advisor's briefing as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${t.id}.`
-        : '';
+      // Where the advisor stands on it, and what of it the approval may put on the PR.
+      const says = doc || qn.kind === 'no-pr' ? advisorLine(c.db, t.id, doc ? qn.id : null) : null;
+      const b = doc ? offeredBriefing(c.db, t.id) : null;
+      const posts = (says ? ` ${says}` : '') + (b ? ` Approving with --briefing B${b.id} also posts that briefing as a comment on the PR, where anyone who can read the repository sees it; without it, it stays here.` : '');
       const open = doc ? q.pr(c.db, t.id) : undefined;
       const draft = open && open.state !== 'MERGED' && open.state !== 'CLOSED' && unapproved(c.db, open)
         ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
@@ -957,7 +956,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
         text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
         action: doc
-          ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
+          ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'
             ? `close it with no PR: callboard answer Q${qn.id} "close it"; or send it back: callboard answer Q${qn.id} "<what you expected>"`
             : `callboard answer Q${qn.id} "<answer>"${where}`,
@@ -1108,6 +1107,13 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   // A task being parked, or parked: nothing of its sessions is left to clean up, and nothing starts before the resume.
   const parkedIds = new Set(tasks.filter((t) => parkState(t)).map((t) => t.id));
   items.push(...resourceItems(c, client).filter((i) => !parkedIds.has(i.task)));
+  // What the advisor said that you had not read when you approved the text: until you read it, the task's close included.
+  for (const u of unreadAdvice(c.db, client)) {
+    items.push({
+      key: `advisor:${u.ref}`, kind: 'advisor', initiative: u.initiative, task: u.task, at: u.at,
+      text: `${u.text} You approved the PR's text before you read this.`, action: `read it: callboard briefing show ${u.task}; to answer it: callboard advisor consult briefing:${u.task} "<question>"`,
+    });
+  }
   // Advisor work that has waited too long: a briefing, your question to the advisor, or its check of your PR body.
   for (const w of overdueWork(c.db, nowMs()).filter((x) => !client || x.client === client)) {
     const ini = w.task ? one<{ name: string }>(c.db, 'SELECT i.name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', w.task)?.name : undefined;

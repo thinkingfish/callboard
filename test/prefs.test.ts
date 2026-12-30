@@ -15,11 +15,9 @@ test('the keys are one list; unknown keys and bad values are refused with the re
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
     'commit.trailer', 'pr.footer', 'pr.draft-at-convergence', 'check.full', 'push.policy', 'notes', 'privacy.names', 'review.max-rounds',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
-    'advisor', 'advisor.harness', 'advisor.model', 'advisor.max-sessions', 'advisor.standby', 'writer', 'writer.harness', 'writer.model', 'briefing.depth', 'sessions.keep-days', 'digest.at', 'delivery.default', 'repos.roots', 'workspace.color', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env', 'lanes.scratch',
+    'advisor', 'advisor.harness', 'advisor.model', 'advisor.max-sessions', 'advisor.standby', 'writer', 'writer.harness', 'writer.model', 'sessions.keep-days', 'digest.at', 'delivery.default', 'repos.roots', 'workspace.color', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env', 'lanes.scratch',
   ]);
-  assert.equal(prefKey('briefing.depth').default, 'normal');
-  assert.equal(prefKey('briefing.depth').check(' deep '), 'deep');
-  assert.throws(() => prefKey('briefing.depth').check('brief'), /briefing\.depth is short, normal, deep, not "brief"/);
+  assert.throws(() => prefKey('briefing.depth'), 'a briefing has one length');
   assert.equal(prefKey('advisor.max-sessions').default, '3');
   // The writer is off until the developer turns it on for a workspace, and runs on Codex unless told otherwise.
   assert.equal(prefKey('writer').default, 'off');

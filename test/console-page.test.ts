@@ -3485,10 +3485,11 @@ test(':name and :title with a task ID that is closed or mistyped change nothing 
 
 // ---------------------------------------------------------------- the advisor beside what you read
 
-const BRIEFING_MD = '## Why it exists\n\nThe retries never stopped.\n\n## The key insight\n\nA budget per operation.';
+const BRIEFING_MD = '## Where I disagree\n\nThree tries is too few.\n\n## The bigger picture\n\nA budget per operation comes next.';
 const briefed = (o: Record<string, unknown> = {}) => ({
   id: 3, round: 2, commit: 'abcdef1234567', status: 'written', line: 'briefing ready; it asked the author 2 questions: callboard briefing show demo.2',
-  text: BRIEFING_MD, questions: 2, bySection: [['Judgment calls', 2]], written: '5m ago', read: false, advisor: 'fake-advisor', ...o,
+  text: BRIEFING_MD, questions: 2, bySection: [['Judgment calls', 2]], written: '5m ago', read: false, advisor: 'fake-advisor',
+  nothing: false, offered: true, look: null, askable: false, ...o,
 });
 const consult = (id: number, o: Record<string, unknown> = {}) => ({
   id, question: 'Why three tries?', status: 'answered', answer: 'The **old** client retried three times.', reason: null, asked: '2m ago', answered: '1m ago',
@@ -3512,7 +3513,7 @@ test('b on a [converged] item opens the briefing, rendered with its round and qu
   assert.match(d.text, /^acme workspacedemo\.2 · your briefing from the advisor/);
   assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'round2 · commit abcdef1234'));
   assert.ok(d.all().some((e) => e.className === 'row' && e.text === 'questionsit asked the author 2 questions: Judgment calls 2'));
-  assert.deepEqual(d.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['demo.2 · your briefing from the advisor', 'Why it exists', 'The key insight']);
+  assert.deepEqual(d.all().filter((e) => e.tagName === 'H2').map((e) => e.text), ['demo.2 · your briefing from the advisor', 'Where I disagree', 'The bigger picture']);
   await settle();
   assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.2', 'B3'] }], 'the read is recorded, of the briefing shown');
   // One box, for a question to the advisor about this briefing.
@@ -3625,6 +3626,43 @@ test("b from an attention item shows that item's session under the heading, for 
   assert.doesNotMatch(line.className, /\battach\b/);
 });
 
+test('the briefing pane asks the advisor from the start: with no briefing, while one is on its way, and after one; and asks for one when none is coming', async () => {
+  const p = loadPage();
+  const board = (briefing: unknown) => JSON.stringify({ ...BOARD, tasks: [taskView('demo.1'), { ...taskView('demo.2'), state: 'converged', briefing }], advice: NO_ADVICE });
+  const pane = () => dialog(p).all().find((e) => e.attrs['aria-label'] === 'The briefing on demo.2')!;
+  p.run(`B = ${board(null)}; runCommand(':briefing demo.2');`);
+  assert.equal(p.run('DLG.kind'), 'briefing', 'it opens with no briefing');
+  assert.equal(pane().text, 'No briefing on demo.2. Ask the advisor beside this, or ask for a briefing.');
+  const box = areas(p).find((e) => e.attrs['data-ask'] === 'briefing:demo.2')!;
+  assert.ok(box, 'the ask box is there');
+  assert.equal(button(p, 'Ask for a briefing')!.hidden, false);
+  button(p, 'Ask for a briefing')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['ask', 'demo.2'] }]);
+  // On its way: the same box, what it waits for, and no second request.
+  type(box, 'Why three');
+  p.run(`applyBoard(${board(briefed({ status: 'briefing', text: null, line: 'the advisor is reading the change', written: '', offered: false }))});`);
+  assert.equal(pane().text, 'the advisor is reading the change');
+  assert.equal(button(p, 'Ask for a briefing')!.hidden, true);
+  assert.ok(dialog(p).contains(box));
+  assert.equal(box.value, 'Why three');
+  // Written: nothing to ask for, unless a later round converged without one.
+  p.run(`applyBoard(${board(briefed())});`);
+  assert.equal(button(p, 'Ask for a briefing')!.hidden, true);
+  p.run(`applyBoard(${board(briefed({ askable: true }))});`);
+  assert.equal(button(p, 'Ask for a briefing')!.hidden, false);
+  p.run(`applyBoard(${board(briefed({ status: 'failed', text: null, line: 'the briefing failed: x', askable: true }))});`);
+  assert.equal(button(p, 'Ask for a briefing')!.hidden, false);
+});
+
+test('Ask for a briefing that is refused says why in the pane', async () => {
+  const p = loadPage({ reply: { ok: false, output: 'the advisor is off for this work' } });
+  p.run(`B = ${JSON.stringify({ ...BOARD, advice: NO_ADVICE })}; runCommand(':briefing demo.2');`);
+  button(p, 'Ask for a briefing')!.fire('click');
+  await settle(); await settle();
+  assert.match(dialog(p).all().find((e) => e.attrs['role'] === 'alert' && e.text)!.text, /the advisor is off for this work/);
+});
+
 test('Ask sends your question about what you read through advisor consult; the answer shows beside it once the board has it', async () => {
   const p = withBriefing({ read: true });
   p.run("key('b');");
@@ -3646,7 +3684,7 @@ test('Ask sends your question about what you read through advisor consult; the a
   assert.ok(entry.all().some((e) => e.tagName === 'STRONG' && e.text === 'old'), 'the answer is rendered as Markdown');
 });
 
-test("the PR-body dialog shows your briefing above the body; an edited body you approve waits for the advisor's check, its findings show, and Approve anyway sends --anyway", async () => {
+test("the PR-body dialog shows what the advisor says above the body, and names the comment that goes with Approve; an edited body you approve waits for the advisor's check, its findings show, and Approve anyway sends --anyway", async () => {
   const p = loadPage({ reply: { ok: true, output: 'your version of the body is saved as /h/documents/Q7/v2-developer.md\nQ7: the advisor checks your body before it goes to the author (K1).' } });
   const tasks = [{ ...taskView('demo.1'), briefing: briefed({ read: true }) }, taskView('demo.2')];
   const board = (checks: unknown, attention = QBOARD.attention) => JSON.stringify({ ...QBOARD, attention, tasks, advice: { consults: {}, checks } });
@@ -3659,7 +3697,8 @@ test("the PR-body dialog shows your briefing above the body; an edited body you 
   assert.equal(p.run("$('dialog').scrollTop"), 0);
   keydown(p, 'i', briefingBox);
   assert.equal(El.focused, areas(p)[0]);
-  assert.match(d.text, /your briefing, which Callboard posts as a comment on the PR it opensround 2 · commit abcdef1234 · it asked the author 2 questionsWhy it exists/);
+  assert.match(d.text, /what the advisor saysround 2 · commit abcdef1234Where I disagree/);
+  assert.match(d.text, /Approve also posts the advisor's briefing B3, above, as a comment on the PR, where anyone who can read the repository sees it\./);
   // The briefing first, full width and on its own scroll; then the body, with the advisor's hold line and panel beside it.
   const top = d.all().find((e) => e.className === 'briefing-top')!;
   const cols = d.all().find((e) => e.className === 'beside')!;
@@ -3669,7 +3708,6 @@ test("the PR-body dialog shows your briefing above the body; an edited body you 
   assert.ok(top.all().some((e) => e.className === 'report' && e.attrs['tabindex'] === '0'), 'the briefing scrolls with the keyboard');
   assert.ok(cols.children[0]!.all().some((e) => e.attrs['aria-label'] === 'PR body'), 'the body, in the left column');
   assert.ok(cols.children[1]!.all().some((e) => e.attrs['data-ask'] === 'pr-body:Q7'), 'the advisor, beside the body');
-  assert.equal(d.all().find((e) => e.className.includes('no-briefing'))!.hidden, true);
   const [body, , ask] = areas(p);
   assert.equal(ask!.attrs['data-ask'], 'pr-body:Q7', 'the advisor, for this PR body');
   assert.equal(ask!.attrs['rows'], '5');
@@ -3680,7 +3718,7 @@ test("the PR-body dialog shows your briefing above the body; an edited body you 
   type(body!, edited);
   button(p, 'Approve')!.fire('click');
   await settle();
-  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', `--body=${edited}`] });
+  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', `--body=${edited}`, '--briefing=B3'] });
   assert.equal(dialog(p).hidden, false);
   assert.equal(p.run('DLG.checking'), true);
   p.run(`applyBoard(${board({ Q7: { id: 1, status: 'waiting', reason: null, findings: null, items: [], version: 2, decision: null, asked: 'now' } })});`);
@@ -3693,41 +3731,94 @@ test("the PR-body dialog shows your briefing above the body; an edited body you 
   p.run("runAction = (cmd, args) => capture(cmd, args).then(() => ({ ok: true, output: 'approved without the advisor\\'s check K1 and its finding; that is recorded\\nQ7 answered' }));");
   button(p, 'Approve anyway')!.fire('click');
   await settle(); await settle();
-  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', `--body=${edited}`, '--anyway'] });
+  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', `--body=${edited}`, '--anyway', '--briefing=B3'] });
   assert.equal(p.run('DLG'), null);
 });
 
-test('a PR-body dialog without a briefing shows the body and the advisor beside it, and says why there is none; a briefing that comes shows above the body', () => {
+/** QBOARD with demo.1's briefing, and Q7's line on where the advisor stands. */
+const approval = (briefing: unknown, line: string | null, o: Record<string, unknown> = {}) => JSON.stringify({
+  ...QBOARD, attention: (QBOARD.attention as { question?: { id: number } }[]).map((i) => i.question?.id === 7 ? { ...i, question: { ...i.question, advisor: line } } : i),
+  tasks: [{ ...taskView('demo.1'), briefing, ...o }, taskView('demo.2')], advice: NO_ADVICE,
+});
+const LOOK = { id: 7, question: 7, findings: '[overstated] The TL;DR says "never"; one path still does. `a.ts:3`', read: false };
+
+test("the PR-body dialog has one line on where the advisor stands, and a box only when it says something: one that comes while the dialog is open shows, and is what Approve names", async () => {
   const p = loadPage();
-  const board = (briefing: unknown) => JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), briefing }, taskView('demo.2')], advice: NO_ADVICE });
-  p.run(`B = ${board(null)}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  p.run(`B = ${approval(null, null)}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
   const d = dialog(p);
   const top = d.all().find((e) => e.className === 'briefing-top')!;
-  const none = d.all().find((e) => e.className.includes('no-briefing'))!;
-  const cols = d.all().find((e) => e.className === 'beside')!;
-  assert.equal(top.hidden, true, 'nothing above the body');
-  assert.equal(El.focused, d.all().find((e) => e.className === 'preview'), 'the body opens rendered, with the focus on it, as before');
-  assert.equal(none.hidden, false);
-  assert.equal(none.text, 'No briefing on demo.1: the advisor briefs a pair task once its review converges.');
-  assert.ok(cols.children[1]!.all().includes(none), 'the reason sits beside the body');
-  p.run(`applyBoard(${board(briefed({ status: 'skipped', text: null, line: 'you skipped the briefing' }))});`);
-  assert.equal(none.text, 'No briefing to read: you skipped the briefing');
-  assert.equal(top.hidden, true);
-  p.run(`applyBoard(${board(briefed())});`);
-  assert.equal(top.hidden, false);
-  assert.equal(none.hidden, true);
-  assert.match(top.text, /^your briefing, which Callboard posts as a comment on the PR it opensround 2 · commit abcdef1234/);
+  const line = d.all().find((e) => e.className.includes('advisor-line'))!;
+  const posts = d.all().find((e) => e.className.includes('posts-line'))!;
+  assert.deepEqual([top.hidden, line.hidden, posts.hidden], [true, true, true], 'no advisor on this work: nothing about it but the box to ask it');
+  assert.ok(areas(p).some((e) => e.attrs['data-ask'] === 'pr-body:Q7'));
+  assert.equal(El.focused, d.all().find((e) => e.className === 'preview'), 'the body opens rendered, with the focus on it');
+
+  p.run(`applyBoard(${approval(briefed({ status: 'briefing', text: null, offered: false }), 'The advisor is still reading the change; approving does not wait for it.')});`);
+  assert.equal(line.text, 'The advisor is still reading the change; approving does not wait for it.');
+  assert.deepEqual([top.hidden, line.hidden, posts.hidden], [true, false, true]);
+
+  // Nothing to add: the line says so. No box, no read to count, nothing to post.
+  p.run(`applyBoard(${approval(briefed({ text: 'The advisor has nothing to add.', nothing: true, offered: false }), 'The advisor has nothing to add.')});`);
+  assert.equal(line.text, 'The advisor has nothing to add.');
+  assert.deepEqual([top.hidden, posts.hidden], [true, true]);
+  assert.deepEqual(p.sent, []);
+
+  p.run(`applyBoard(${approval(briefed(), 'The advisor disagrees with the PR on something.')});`);
+  assert.deepEqual([top.hidden, posts.hidden], [false, false]);
+  assert.match(top.text, /^what the advisor saysround 2 · commit abcdef1234Where I disagree/);
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', '--briefing=B3'] });
 });
 
-test('the PR-body dialog records one read of the briefing it shows, as the briefing pane does', () => {
+test('a briefing that would not go on the PR is shown, and Approve names none', async () => {
+  const p = loadPage();
+  p.run(`B = ${approval(briefed({ offered: false }), 'The advisor disagrees.')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  assert.equal(dialog(p).all().find((e) => e.className === 'briefing-top')!.hidden, false);
+  assert.equal(dialog(p).all().find((e) => e.className.includes('posts-line'))!.hidden, true);
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve'] });
+});
+
+test('a comment that asks for changes names no briefing', async () => {
+  const p = loadPage();
+  p.run(`B = ${approval(briefed({ read: true }), 'x')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  type(areas(p)[1]!, 'Say it shorter.');
+  button(p, 'Send comment')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--comment=Say it shorter.'] });
+});
+
+test("the PR-body dialog records one read of what it shows: the briefing, and what the advisor found in the PR's text, each when it first shows", () => {
   const p = loadPage({});
-  const tasks = [{ ...taskView('demo.1'), briefing: briefed() }, taskView('demo.2')];
-  const board = JSON.stringify({ ...QBOARD, tasks, advice: { consults: {}, checks: {} } });
-  p.run(`B = ${board}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
-  const reads = () => p.sent.filter((x: { cmd: string }) => x.cmd === 'briefing');
-  assert.deepEqual(reads(), [{ cmd: 'briefing', args: ['read', 'demo.1', 'B3'] }]);
-  p.run(`applyBoard(${board});`);
+  const reads = () => p.sent.filter((x: { cmd: string }) => x.cmd === 'briefing').map((x: { args: string[] }) => x.args.join(' '));
+  p.run(`B = ${approval(briefed(), 'x')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  assert.deepEqual(reads(), ['read demo.1 B3']);
+  p.run(`applyBoard(${approval(briefed(), 'x')});`);
   assert.equal(reads().length, 1, 'a board refresh redraws the same briefing, which is no new read');
+  p.run(`applyBoard(${approval(briefed({ look: LOOK }), 'x')});`);
+  assert.deepEqual(reads(), ['read demo.1 B3', 'read demo.1 K7'], 'the findings alone: the briefing was counted');
+  assert.match(dialog(p).all().find((e) => e.className === 'briefing-top')!.text, /what it found in the PR's text \(K7\)\[overstated\] The TL;DR says "never"; one path still does\./);
+  // Findings with a briefing that has nothing to add: the box holds the findings alone.
+  const q = loadPage({});
+  q.run(`B = ${approval(briefed({ nothing: true, offered: false, text: 'The advisor has nothing to add.', look: LOOK }), 'x')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  const top = dialog(q).all().find((e) => e.className === 'briefing-top')!;
+  assert.equal(top.hidden, false);
+  assert.doesNotMatch(top.text, /nothing to add/);
+  assert.deepEqual(q.sent.at(-1), { cmd: 'briefing', args: ['read', 'demo.1', 'K7'] });
+  // A look at an earlier question's text is not about this one.
+  const r = loadPage({});
+  r.run(`B = ${approval(briefed({ look: { ...LOOK, question: 5 } }), 'x')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  assert.doesNotMatch(dialog(r).text, /what it found/);
+});
+
+test("the briefing pane shows what the advisor found in the PR's text under the briefing, and one read counts both", async () => {
+  const p = loadPage();
+  p.run(`B = ${approval(briefed({ look: LOOK }), 'x')}; runCommand(':briefing demo.1');`);
+  await settle();
+  assert.match(dialog(p).text, /A budget per operation comes next\.what it found in the PR's text \(K7\)\[overstated\]/);
+  assert.deepEqual(p.sent, [{ cmd: 'briefing', args: ['read', 'demo.1', 'B3', 'K7'] }]);
 });
 
 test('with nothing found, the approval goes by itself: the dialog closes and says so', async () => {
@@ -3817,7 +3908,7 @@ test("a report and a PR body whose task an advisor has taken in show it above th
   // A PR body: your briefing above the body, and the advisor that briefed demo.1 beside it, above the panel.
   const p = loadPage();
   p.run(`B = ${JSON.stringify({ ...QBOARD, tasks: [{ ...taskView('demo.1'), briefing: briefed({ read: true }), advisor: HOLD }, taskView('demo.2')], advice: NO_ADVICE })}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
-  assert.match(dialog(p).text, /your briefing, which Callboard posts as a comment on the PR it opensround 2.*the advisor on this taskholds itfake-advisor, on demo\.1 now/);
+  assert.match(dialog(p).text, /what the advisor saysround 2.*the advisor on this taskholds itfake-advisor, on demo\.1 now/);
   assert.ok(holdOf(p).all().some((e) => e.tagName === 'CODE' && e.text === 'callboard advisor consult pr-body:Q7 "<question>"'));
 });
 

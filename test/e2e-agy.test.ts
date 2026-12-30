@@ -10,20 +10,12 @@ import { readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { bwrapStatus, keyringStatus } from '../src/lanes.ts';
+import { briefSteps } from './briefing-fixtures.ts';
 import { MEMORY_MAKER, advance, agentDid, agentEvents, basicInitiative, fakeAgy, rows, seededConverged, setup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
 const kr = keyringStatus();
 const cannot = 'problem' in bw ? `bubblewrap cannot run lanes here: ${bw.problem}` : 'problem' in kr && /xdg-dbus-proxy/.test(kr.problem) ? kr.problem : false;
-
-const BRIEFING = [
-  '## TL;DR', 'A failing operation in {task} gives up after three tries.',
-  '## Why it exists', 'The developer asked for {task}. [author]',
-  '## The key insight', 'A retry budget per operation. [checked] draft.md:1',
-  '## If you run operations', 'A failing operation gives up after three tries. [unverified]',
-  '## Action Items', '**Review judgment calls**', '- Three tries, not five. [author] Accept, or overrule.',
-  '## Addendum: validation (optional)', 'The reviewer converged. [reviewer]',
-].join('\n');
 
 /** The workspace's profile for its fake sessions, which is also agy's here: the advisor's rules are read from it. */
 function profile(e: Env): string {
@@ -31,8 +23,7 @@ function profile(e: Env): string {
   writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify([
     {
       match: 'You are briefing the developer', do: [
-        { write: { file: '{draft}', text: BRIEFING } },
-        { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
+        ...briefSteps(),
         { cb: ['advisor', 'propose', '--task', '{task}', '--kind', 'asks', '--topic', 'retries', '--because', 'the briefing on {task}', 'Asks first how a retry limit was chosen.'] },
       ],
     },
@@ -214,7 +205,7 @@ test('when the fresh session fails at startup too, status and attention say so a
   assert.match(item, /\[advisor-waiting\]/);
   assert.match(item, why);
   assert.match(item, retry);
-  assert.match(item, new RegExp(`To go on without it: callboard briefing skip ${task.replace('.', '\\.')}`));
+  assert.match(item, new RegExp(`[Tt]o call it off: callboard briefing skip ${task.replace('.', '\\.')}`));
 
   rmSync(join(prof, 'advisor.startup-error'));
   e.cb('advisor', 'restart', '--workspace', 'acme');

@@ -1,76 +1,101 @@
-// briefing submit checks a briefing's ## headings before it spools, with no
-// database to read, as in a lane, so the advisor hears what is missing, not
-// the developer. Only the new structure passes: for a code change TL;DR, why,
-// insight, "If you …" per audience, Action Items, and the validation
-// addendum; for a docs task Summary and Action Items. A TL;DR or Summary over
-// its limit is refused, saying what to cut. No session: the command runs
-// against a home with no database.
+// briefing submit checks a briefing before it spools, with no database to
+// read, as in a lane, so the advisor hears what is wrong, not the developer.
+// A briefing says only where the advisor disagrees and the bigger picture,
+// each when there is something, in 250 words at most; with neither, --nothing,
+// for which Callboard writes the one line. The form before it is refused with
+// the new one named. No session: the command runs against a home with no
+// database.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { ROOT, tempDir } from './helpers.ts';
-import { OLD_CODE, OLD_DOCS, REFERENCE, briefing, docsBriefing } from './briefing-fixtures.ts';
+import { OLD_CODE, briefing, docsBriefing, shortBriefing } from './briefing-fixtures.ts';
 
-function submitter(t: { after: (fn: () => void) => void }): (body: string, ...more: string[]) => { status: number | null; stderr: string } {
+type T = { after: (fn: () => void) => void };
+
+function advisor(t: T): { run: (...args: string[]) => { status: number | null; stdout: string; stderr: string }; file: (text: string, name?: string) => string; spooled: () => Record<string, unknown>[] } {
   const home = tempDir(t);
-  const draft = join(home, 'briefing.md');
-  return (body, ...more) => {
-    writeFileSync(draft, body);
-    return spawnSync(join(ROOT, 'bin', 'callboard'), ['briefing', 'submit', '--task', 'demo.4', '--file', draft, '--depth', 'normal', '--no-docs', 'nothing new', ...more], {
-      encoding: 'utf8', env: { ...process.env, CALLBOARD_HOME: join(home, 'cb'), CALLBOARD_PARTICIPANT: 'advisor-acme.advisor', CALLBOARD_LANE: 'acme' },
-    });
+  const cb = join(home, 'cb');
+  return {
+    run: (...args) => spawnSync(join(ROOT, 'bin', 'callboard'), args, {
+      encoding: 'utf8', env: { ...process.env, CALLBOARD_HOME: cb, CALLBOARD_PARTICIPANT: 'advisor-acme.advisor', CALLBOARD_LANE: 'acme' },
+    }),
+    file: (text, name = 'briefing.md') => {
+      writeFileSync(join(home, name), text);
+      return join(home, name);
+    },
+    spooled: () => readdirSync(join(cb, 'spool')).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(join(cb, 'spool', f), 'utf8')) as Record<string, unknown>),
   };
 }
+const submitter = (t: T) => {
+  const a = advisor(t);
+  return (text: string, ...more: string[]) => a.run('briefing', 'submit', '--task', 'demo.4', '--file', a.file(text), ...more);
+};
 
-test('briefing submit refuses a briefing in the old structure, of either kind, with or without --kind, naming the sections it lacks and the order', (t) => {
+test('briefing submit takes a disagreement, a bigger picture, or both, with no depth, kind, or note for the docs', (t) => {
   const submit = submitter(t);
-  const none = submit(OLD_CODE);
-  assert.notEqual(none.status, 0, 'an old code briefing, without --kind');
-  assert.match(none.stderr, /the briefing has no ## heading for: TL;DR; If you …; Action Items; Addendum: validation \(optional\)\. Its sections, as ## headings in this order: TL;DR; Why it exists; The key insight; If you …/);
-  assert.notEqual(submit(OLD_CODE, '--kind', 'code').status, 0, 'an old code briefing, --kind code');
-  assert.notEqual(submit(OLD_DOCS, '--kind', 'docs').status, 0, 'an old docs briefing, --kind docs');
-  assert.notEqual(submit(OLD_DOCS).status, 0, 'an old docs briefing, without --kind');
-});
-
-test('briefing submit takes a briefing in the new structure, for a code change and a docs task', (t) => {
-  const submit = submitter(t);
-  for (const [body, more] of [[briefing(), []], [briefing(), ['--kind', 'code']], [docsBriefing(), ['--kind', 'docs']], [briefing({ audiences: ['If you a', 'If you are b'] }), []]] as const) {
-    const r = submit(body, ...more);
-    assert.equal(r.status, 0, `${more.join(' ') || 'no --kind'}: ${r.stderr}`);
+  for (const text of [shortBriefing({ disagree: '- Three tries is too few: `src/retry.ts:40`.' }), shortBriefing({ bigger: 'Two open tasks need this.' }), shortBriefing({ disagree: 'A.', bigger: 'B.' })]) {
+    const r = submit(text);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /briefing on demo\.4 queued/);
   }
-  // A fence opened on a list bullet, closed by its indented fence, hides no heading after it.
-  const listFence = briefing({ actions: '**Read for yourself**\n- ```sh\n  npm test\n  ```\n- Then read it.' });
-  assert.equal(submit(listFence).status, 0, submit(listFence).stderr);
-  // With CRLF line ends, a fence still closes.
-  const crlf = briefing({ actions: '**Read for yourself**\n```sh\nnpm test\n```\n- Then read it.' }).replace(/\n/g, '\r\n');
-  assert.equal(submit(crlf).status, 0, submit(crlf).stderr);
-  assert.match(submit(briefing(), '--kind', 'other').stderr, /--kind is code or docs/);
 });
 
-test('briefing submit refuses a TL;DR over two sentences or 50 words, saying how far over it is and what to cut', (t) => {
-  const submit = submitter(t);
-  const three = submit(briefing({ tldr: 'One thing changed. Another did. So did a third.' }));
-  assert.notEqual(three.status, 0, 'three sentences');
-  assert.match(three.stderr, /the TL;DR has 3 sentences; the limit is 2 \(a sentence ends at .*code spans end none\)\. Cut /);
-  assert.match(submit(briefing({ tldr: 'Short.\n\n## TL;DR\nOne. Two. Three.' })).stderr, /more than one ## heading for: TL;DR/);
-  const long = submit(briefing({ tldr: `${Array.from({ length: 51 }, (_, i) => `word${i}`).join(' ')}.` }));
-  assert.notEqual(long.status, 0, 'one very long sentence');
-  assert.match(long.stderr, /the TL;DR has 51 words; the limit is 50\. .*Cut /);
+test('briefing submit --nothing takes no file: the advisor has nothing to add', (t) => {
+  const a = advisor(t);
+  const r = a.run('briefing', 'submit', '--task', 'demo.4', '--nothing');
+  assert.equal(r.status, 0, r.stderr);
+  const [x] = a.spooled();
+  assert.match(JSON.stringify(x), /"nothing":true/);
+  assert.notEqual(a.run('briefing', 'submit', '--task', 'demo.4', '--nothing', '--file', a.file(shortBriefing({ bigger: 'B.' }))).status, 0, '--nothing with a file');
+  assert.match(a.run('briefing', 'submit', '--task', 'demo.4').stderr, /usage: briefing submit --task T \(--file F \| --nothing\)/);
 });
 
-test("briefing submit takes only Summary and Action Items for a docs task, and refuses a Summary over 150 words", (t) => {
+test('briefing submit refuses more than 250 words in all, and says to keep the longer case for when the developer asks', (t) => {
   const submit = submitter(t);
-  const old = submit(REFERENCE, '--kind', 'docs');
-  assert.notEqual(old.status, 0, "a code change's sections, for a docs task");
-  assert.match(old.stderr, /no ## heading for: Summary\. Its sections, as ## headings in this order: Summary; Action Items/);
-  const extra = submit(`${docsBriefing()}\n\n## The key insight\nOne idea.`, '--kind', 'docs');
-  assert.notEqual(extra.status, 0, 'a third section');
-  assert.match(extra.stderr, /only Summary and Action Items; leave out: The key insight/);
-  const long = submit(docsBriefing({ summary: 'word '.repeat(151) }), '--kind', 'docs');
+  const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
+  assert.equal(submit(shortBriefing({ bigger: words(247) })).status, 0, 'its heading counts: 3 words and 247');
+  const long = submit(shortBriefing({ bigger: words(248) }));
   assert.notEqual(long.status, 0);
-  assert.match(long.stderr, /the Summary has 151 words; the limit is 150\. /);
-  // In a lane the task's kind cannot be read: without --kind, the refusal says how to give it.
-  assert.match(submit(docsBriefing()).stderr, /for a docs task, pass --kind docs/);
+  assert.match(long.stderr, /the briefing has 251 words; the limit is 250\. .*when the developer asks/);
+});
+
+test('briefing submit refuses any other section, text before the first, a section twice, and one that says nothing', (t) => {
+  const submit = submitter(t);
+  for (const [text, why] of [
+    [`${shortBriefing({ disagree: 'A.' })}\n\n## Action Items\n- Wait for CI.`, /only "## Where I disagree" and "## The bigger picture"; leave out: Action Items/],
+    [`The change adds retries.\n\n${shortBriefing({ disagree: 'A.' })}`, /text before its first section/],
+    [`${shortBriefing({ disagree: 'A.' })}\n\n## Where I disagree\nB.`, /more than one ## heading for: Where I disagree/],
+    [shortBriefing({ disagree: '', bigger: 'B.' }), /"Where I disagree" says nothing: leave the section out/],
+    [shortBriefing({ disagree: 'None.' }), /"Where I disagree" says nothing: .*--nothing/],
+    [shortBriefing({ disagree: 'A.', bigger: 'Nothing to add.' }), /"The bigger picture" says nothing/],
+    ['It looks good.', /no ## heading/],
+  ] as const) {
+    const r = submit(text);
+    assert.notEqual(r.status, 0, text);
+    assert.match(r.stderr, why, text);
+  }
+  // A heading inside a fence is code.
+  const fenced = submit(shortBriefing({ disagree: 'This prints a heading:\n```sh\n# not one\n## nor this\n```\nIt should not.' }));
+  assert.equal(fenced.status, 0, fenced.stderr);
+});
+
+test('a session with the prompt from before is refused, and told the form now', (t) => {
+  const submit = submitter(t);
+  for (const [text, ...more] of [[briefing(), '--depth', 'normal', '--no-docs', 'n'], [docsBriefing(), '--depth', 'short', '--no-docs', 'n', '--kind', 'docs'], [OLD_CODE]] as const) {
+    const r = submit(text, ...more);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /## Where I disagree.*## The bigger picture.*--nothing/s);
+    assert.doesNotMatch(r.stderr, /Unknown option/);
+  }
+});
+
+test('briefing docs hands over a note for the docs after the briefing, read as the brief of a docs task', (t) => {
+  const a = advisor(t);
+  const note = ['# Explain retry budgets', '## The key insight', 'A.', '## The behavior, as users and agents see it', 'B.', '## Concepts the docs do not explain', 'C.', '## Readers', 'D.'].join('\n');
+  const r = a.run('briefing', 'docs', '--task', 'demo.4', '--file', a.file(note, 'docs.md'));
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(a.run('briefing', 'docs', '--task', 'demo.4', '--file', a.file('No title.', 'docs.md')).stderr, /its first line is "# <title>"/);
 });

@@ -92,7 +92,7 @@ test('an author\'s pr-body question is the developer\'s, even when the converged
   const task = addTask(e, 'demo', 'feat/two', true, true);
   e.cb('delegate', 'add', 'claude-lead', '--what', 'converged,ready,own-holds,cleanup', '--initiative', 'demo');
   const body = join(e.dir, 'pr-body.md');
-  writeFileSync(body, '# Delegations\n\nThe body.\n');
+  writeFileSync(body, '## TL;DR\n\nThe body.\n');
   e.cb('ask', '--task', task, '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
   e.cb('tick');
   const att = e.cb('attention');
@@ -343,7 +343,7 @@ test('a converged task whose PR body waits on the developer\'s approval stays th
   const task = addTask(e, 'demo', 'feat/two', true, true);
   e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--initiative', 'demo');
   const body = join(e.dir, 'pr-body.md');
-  writeFileSync(body, '# Two\n\nThe body.\n');
+  writeFileSync(body, '## TL;DR\n\nThe body.\n');
   e.cb('ask', '--task', task, '--kind', 'pr-body', '--title', 'Two', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
   e.cb('tick');
   advance(e, 45 * 60_000);

@@ -388,7 +388,7 @@ text. Change it here, not in a harness-specific copy.
   declaration there, and the map recorded for that code), and
   `src/core/scope.ts` holds the rule.
 - `src/cigate.ts` holds what waits on CI where it runs the full check
-  (`check.full`): the briefing, the PR body, and a merge Callboard makes
+  (`check.full`): the advisor, the PR body, and a merge Callboard makes
   itself; the failures its author is told of; attention's `[ci]` item; and the
   list of such tasks (`ci-tasks.json` beside the recorded checks) that
   `callboard check` and `submit` read in a sandbox. `ciVerdict` in
@@ -455,15 +455,19 @@ text. Change it here, not in a harness-specific copy.
   workspace's advisor initiative (lifecycle `advisor`), `advisor.standby` of
   them kept started and idle with no case, all reading the workspace's one
   memory (none on standby in a lane, which is fixed when its session
-  starts, nor on agy, which always runs in one). It briefs the developer on each converged pair task before
-  the PR body is drafted, answers the developer's questions about what they
+  starts, nor on agy, which always runs in one). It reads each converged pair task's
+  change while the author drafts the PR body, and neither waits for the
+  other. Its briefing (`src/core/advisor.ts`) says only where it disagrees and
+  the bigger picture, or that it has nothing to add; then it looks at the
+  PR's text (`advisor_checks`, purpose `look`), which holds nothing. A PR gets
+  one briefing by itself; `briefing ask` asks for another. It also answers the
+  developer's questions about what they
   read in the console (`advisor consult`, items named `kind:id`), and checks
-  a PR body the developer edited before the approval goes. Each briefing's
-  depth follows what the developer already knows (`briefing.depth` is the
-  default). A code change's briefing has six sections, a docs task's only
-  Summary and Action Items (`sectionsFor` in `src/core/advisor.ts`);
-  `openingProblems` there holds the limits on a TL;DR and a Summary, and
-  `src/core/prose.ts` counts their sentences and words.
+  a PR body the developer edited before the approval goes. What the developer
+  had not read when they approved is an `[advisor]` item (`unreadAdvice`).
+  `src/core/sections.ts` reads a text's `##` sections,
+  `src/core/prtext.ts` holds the rule on how a PR body opens (`## TL;DR`),
+  and `src/core/prose.ts` counts sentences and words.
   The PR-body prompt quotes none of the briefing. The author drafts the body.
   At close, the docs note becomes a proposed idea labeled `docs`.
   `advisor briefings` shows how often each briefing was read and questioned. `advisorHold`
@@ -500,22 +504,21 @@ text. Change it here, not in a harness-specific copy.
   placeholders, and the briefing's section.
 - `src/briefingpost.ts` decides which briefing may post on a PR Callboard
   opened and handles the private-name check, posting and retries.
-  `keptHere` keeps a briefing local if the PR-body approval didn’t select
-  it, if the advisor wrote it for the developer alone under the old
-  instructions, or if the PR’s first approval predates briefing comments.
-  Briefings in the old section structure can still post. For those
-  briefings, `postedText` in `src/core/advisor.ts` omits “What collaborators
-  need to know”. It keeps current briefings whole, including validation
-  even at short depth.
+  Only the briefing the approval named goes there (`answer --approve
+  --briefing B<n>`; the console names the one its form shows), and none that
+  has nothing to add. `keptHere` says why another stays here, and holds the
+  rule for approvals made before they named one. For briefings in the first
+  section structure, `postedText` in `src/core/advisor.ts` omits “What
+  collaborators need to know”.
   `briefing show` reports posting status.
 - `src/digest.ts` is the daily digest (`callboard digest`): at each
   workspace's `digest.at`, once the writer has worked through the inputs
   it had by then (at most six hours), one digest of what merged or closed
-  since the last cut, each task's briefing in brief, what the briefings
-  left for the developer, the docs proposals, and the writer's drift; its
+  since the last cut, each task's change in brief, what the briefings
+  say to the developer, the docs proposals, and the writer's drift; its
   reads, skips, and docs answers, and the `[digest]` attention item.
   Nothing waits on a digest. `src/core/digest.ts` holds its pure rules
-  (the time, a briefing in brief, what it left open, the render).
+  (the time, a change in brief, what a briefing says, the render).
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard);
@@ -603,7 +606,7 @@ stands. CI runs everything either way.
     commit whose tests passed. For each submission or round they make one
     recorded run, `callboard check --task <task> --quick
     [test/e2e-<name>.test.ts ...]`, naming the end-to-end files the change
-    affects and saying why those. The briefing, the PR body, and the
+    affects and saying why those. The advisor, the PR body, and the
     question to the developer wait until CI passes on the converged commit,
     or a full check of it is recorded; CI's failure goes to the author.
   - Where it is `local`, the default, and the scope needs the full check,

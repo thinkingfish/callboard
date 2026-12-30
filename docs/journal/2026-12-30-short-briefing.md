@@ -8,7 +8,8 @@ prs: []
 # Let the advisor say little by default, and the PR text carry the rest
 
 Callboard task `callboard.250`. Single-PR lifecycle: the branch
-`short-briefing` merges it. This revision is the plan; no code is written yet.
+`short-briefing` merges it. The plan converged in review round 3 and is kept
+below as reviewed; [As built](#as-built) says where the code differs.
 
 ## Goal
 
@@ -298,11 +299,60 @@ and 5.0 from its briefing.
   table shows how often each kind comes.
 - The look costs one more turn for each text asked about.
 
+## As built
+
+The code follows the plan. What it adds or settles:
+
+- **A look whose session is gone** goes to a fresh session with the same case,
+  so freeing an advisor does not lose the check of the text.
+- **A kept disagreement** is deleted a day after it is read, not at the read:
+  the developer may want to open it twice.
+- **The prompt for the text** can name the advisor although its launch fails
+  later in the same pass. The author loses nothing: no step of theirs waits.
+- **An approval in a terminal** may name any written briefing of the task that
+  has something to say, not only the latest. `attention` prints the latest.
+- **The digest labels what a briefing says** ("Where the advisor disagrees"),
+  since "I" there would read as the digest's own.
+- **New files:** `src/core/sections.ts` (a text's `##` sections) and
+  `src/core/prtext.ts` (the rule on how a PR text opens).
+
+### Failing first
+
+| Tests | Before the change |
+|---|---|
+| `cli-briefing-submit`, `cli-pr-text` | 7 of 8 fail; the eighth is a text the old code took too |
+| `cli-briefing` | all 12 fail |
+| `console-page`, the advisor's part | 8 fail |
+| `board`, the `[advisor]` item's command | 1 fails |
+
+### What the simulator found
+
+The new invariant says that no briefing starts after an approval unless the
+developer asked for it. With the old behavior put back where the engine
+follows an open PR, 19 of 100 seeded runs fail, as in "B2 on demo.1 was queued
+… after Q1 approved the PR's text, and nobody asked for it". With the change,
+none of 40 seeds with drafts on fails, nor any seed in `npm test`.
+
+### The first answer
+
+A fresh Claude session, with no context, read a merged change of 37 files
+(`bde7fcd`) and its journal entry, and answered a question about it with
+sources in 27 s. This is one run without Callboard: it leaves out the watcher's
+pass, the terminal session's start, and a lane's, and the harness may differ
+from a workspace's own advisor. With the 0.8 min from a session that has the
+task, I expect the first answer within one to two minutes, and the consults'
+recorded times will show it.
+
 ## Outcome
 
-Open: this is the plan.
+Built, and waiting for its measurement: the first ten tasks after the merge,
+by the query under [How to measure it](#how-to-measure-it), against the
+[decision criteria](#decision-criteria). Until `check.full` is `ci` in a
+repository, `from_convergence` there includes no CI.
 
 ## Appendix: Skills Invoked
 
-- `engineering-journal` — opened this entry.
-- `review-exchange` — answered the review's rounds.
+- `engineering-journal`: opened this entry.
+- `review-exchange`: answered the review's rounds.
+- `superpowers:test-driven-development`: ordered the implementation, tests
+  first.

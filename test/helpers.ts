@@ -686,7 +686,7 @@ export function seededPair(e: Env, taskId?: string): Seeded {
       wtGit('review-note', '--as', author, '--role', 'author', '--branch', branch, '--replies-to', String(lastReviewerRound), '-m', body);
       e.cb('tick');
     },
-    askPrBody(text = `## Summary\n\nThe change on ${branch}.\n`) {
+    askPrBody(text = `## TL;DR\n\nThe change on ${branch}.\n\n## Summary\n\nMore.\n`) {
       const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE task_id = ? AND kind = 'pr-body' ORDER BY id DESC LIMIT 1", task);
       const m = h && /callboard ask --task \S+ --kind pr-body --title "[^"]*" --file (\S+) "(.*)"/.exec(h.prompt);
       if (!m) throw new Error(`no PR-body prompt for ${task} that gives the command to ask with`);

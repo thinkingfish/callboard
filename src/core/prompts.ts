@@ -2,7 +2,7 @@
 // harness's own records can prove whether it arrived.
 import { draftsAtConvergence, pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx, roleName } from './docs.ts';
-import { briefingLines, type BriefingNote } from './advisor.ts';
+import { PR_TEXT_RULE } from './prtext.ts';
 import { CI_RUNS_IT, ciQuickCommand, describeRun, needSentence, type CheckStanding, type NeedView } from './check.ts';
 import { scheduledSection, type ScheduledCtx } from './schedule.ts';
 
@@ -759,8 +759,8 @@ export interface ConvergedArgs {
   bodyFile?: string;
   /** pr-body: the converged docs round has notes that give exact text, which the author may take with no review. */
   notes?: boolean;
-  /** pr-body: what became of the advisor's briefing; left out when the advisor had no part. */
-  briefing?: BriefingNote;
+  /** pr-body: the developer's advisor reads the change while the author writes, and may ask it something. */
+  advisor?: boolean;
 }
 
 const PRIVATE_CHECK = (t: TaskCtx, file?: string) => `callboard private-check --task ${t.taskId}${file ? ` --file ${file}` : ''}`;
@@ -834,12 +834,12 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
     : ` No PR is open yet${why}.`;
   return (
     `${head}${state}\n` +
-    briefingLines(a.briefing) +
+    (a.advisor ? `The developer's advisor reads the change while you write. It may ask you something; answer it when it arrives. Neither of you waits for the other.\n` : '') +
     `\nNext: draft the PR body and ask the developer to approve it.\n` +
     (a.notes ? `Before that, you may take notes of round ${a.round} that give exact text. Apply each note you take in all its pairs, word for word, in one commit that changes nothing else, and submit it with no --note: ` +
       `callboard submit --task ${t.taskId} --revision HEAD\n` +
       `Callboard checks that commit itself, and the convergence stands. Anything else in it sends it to the ${roleName(t.docs?.labels, 'reviewer')}. Leaving every note is fine too.\n` : '') +
-    `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed.` +
+    `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed. ${PR_TEXT_RULE}` +
     (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +
     `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_WORKSPACE_NAMES}\n` +
     `3. Ask the developer to approve it, with the PR's title (a subject in the imperative mood):\n` +
@@ -884,7 +884,7 @@ export function prBodyAnswerPrompt(
   return (
     head +
     (a.body ? `The body the developer answered about is Callboard's copy at ${a.body}; your own file may differ from it.\n` : '') +
-    `\nThe developer did not approve it: the answer is a comment. Revise the body as it says, starting from ${body}, check it again (${PRIVATE_CHECK(t, '<path>')}), ` +
+    `\nThe developer did not approve it: the answer is a comment. Revise the body as it says, starting from ${body}. ${PR_TEXT_RULE} Check it again (${PRIVATE_CHECK(t, '<path>')}), ` +
     `and ask again the same way: callboard ask --task ${t.taskId} --kind pr-body --title "<the PR title>" --file <path> "${prBodyQuestion(t, !!a.pr)}". Then stop and wait.`
   );
 }

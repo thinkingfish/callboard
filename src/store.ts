@@ -222,6 +222,8 @@ export interface QuestionRow {
   /** For an approved pr-body question, whether the approval asked for the PR to be ready (1) or a draft (0); null leaves it as it is. */
   pr_ready: number | null;
   pr_ready_at: string | null;
+  /** For an approved pr-body question, the briefing the approval named, which Callboard posts on the PR; null when it named none. */
+  briefing_id: number | null;
   /** A no-pr decision's converged review round. */
   round: number | null;
 }

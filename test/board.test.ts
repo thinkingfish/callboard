@@ -192,6 +192,8 @@ test('each attention item maps to a console command or to the shell command it n
   assert.deepEqual(consoleAct(item('decision', 'decision:Q7')), { command: 'answer Q7 ', run: null });
   assert.deepEqual(consoleAct(item('typed', 'typed:x.1.reviewer:000-hook-ab.json')), { command: 'release x.1.reviewer', run: null });
   assert.deepEqual(consoleAct(item('converged', 'converged:x.1:3')), { command: 'ack x.1', run: null });
+  assert.deepEqual(consoleAct(item('advisor', 'advisor:B3')), { command: 'briefing x.1', run: null }, 'the briefing pane, while the task is on the board');
+  assert.deepEqual(consoleAct(item('advisor', 'advisor:B3'), true), { command: null, run: item('advisor', 'advisor:B3').action }, 'closed: the terminal reads it');
   assert.deepEqual(consoleAct(item('finished', 'finished:x.1:R2')), { command: 'ack x.1', run: null });
   assert.deepEqual(consoleAct(item('no-go', 'no-go:x.1:R3')), { command: 'ack x.1', run: null });
   assert.deepEqual(consoleAct(item('hold-no-verdict', 'hold-no-verdict:x.1:4')), { command: 'verdict x.1 4 ', run: null });

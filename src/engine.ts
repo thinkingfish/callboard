@@ -60,7 +60,7 @@ import { conflictWith, originOf, recordRejection, SignalRefused, workspaceOfTask
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
-  ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
+  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
 
 export interface Ctx {
@@ -110,6 +110,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
       else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
       else if (kind === 'briefing') ingestBriefing(c, data);
+      else if (kind === 'briefing-docs') ingestBriefingDocs(c, data);
       else if (kind === 'advisor-memory') ingestMemory(c, data, name);
       else if (kind === 'advisor-propose') ingestPropose(c, data, name);
       else if (kind === 'advisor-decline') ingestDecline(c, data, name);
@@ -1917,8 +1918,6 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   // A draft whose text the developer has not approved: its body is still to be asked for, and what follows an approval waits.
   const placeholder = !!pr && unapproved(c.db, pr);
   if (pr) {
-    // Every convergence is briefed; with a PR open, Callboard's push, which the developer already approved, does not wait for it.
-    if (fresh && !placeholder) briefingGate(c, task, round);
     // The journal entry is closed once the PR is open with its approved text, so that its close names the PR and merges with the change.
     const journal = fresh && !placeholder ? journalState(task.repo, task.base, commit, pr.number) : null;
     if (journal?.kind === 'open') {
@@ -1944,22 +1943,24 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     if (!placeholder || pr.state === 'MERGED') return current;
   }
   if (!fresh) return current;
-  // Nothing beyond the base: no PR body, one decision instead (close with no PR, or send it back); the briefing is still offered.
+  // Nothing beyond the base: no PR body, one decision instead (close with no PR, or send it back), with a briefing beside it.
   if (!hasCommits(task.repo, task.base, commit)) {
-    briefingGate(c, task, round);
+    briefingDue(c, task, round);
     if (!pr) raiseNoPr(c, task, author, round, commit);
     return current;
   }
   // Where CI runs the full check, the briefing and the body wait for its pass; attention's [ci] item says when that wait needs the developer.
   if (ciHold(c.db, task, p)?.beforeBody) return current;
-  // A body the developer approved (Callboard opens the PR), or one before them or waiting to be: nothing to draft.
-  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND (status IN ('open', 'waiting') OR approved_doc IS NOT NULL)", task.id)) return current;
+  // A body the developer approved: Callboard opens the PR, nothing is left to draft, and no briefing starts by itself.
+  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", task.id)) return current;
+  // The advisor reads the change while the author writes; neither waits for the other.
+  briefingDue(c, task, round);
+  // A body before the developer, or waiting to be: nothing to draft.
+  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting')", task.id)) return current;
   const journal = journalState(task.repo, task.base, commit);
-  // The developer is briefed before the body is drafted: the prompt waits for the advisor, and says when it could not brief.
-  const briefing = briefingGate(c, task, round);
-  if (briefing === 'wait') return current;
+  const reading = briefingOf(c.db, task.id, round.n);
   createFollowUp(c, task, ctx, key, 'pr-body', author, n, commit, (t, id) => P.convergedPrompt(t, {
-    ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), briefing,
+    ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), advisor: !!reading && ['queued', 'briefing'].includes(reading.status),
     pr: pr && { number: pr.number, url: pr.url, ready: pr.draft === 0 }, drafting: !pr && mayDraft(c.db, task, round.n),
     notes: !!t.docs?.textOnly && !p.carried.length && readNotes(round.body).length > 0,
   }));

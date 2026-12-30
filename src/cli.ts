@@ -82,16 +82,18 @@ import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, an
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 import {
-  ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, checkText, checksBody, consult, consultsText, isMemoryMaker, itemOf, itemText, memoryText,
-  evidenceText, forDocsOf, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
+  ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, askBriefing, checkText, checksBody, consult, consultsText, isMemoryMaker, itemOf, readBriefing, itemText, memoryText,
+  docsNoteProblem, evidenceText, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
 import {
   WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, dismissInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
 } from './writer.ts';
 import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
 import {
-  ANSWER_LIMIT, BRIEFING_LIMIT, DEPTHS, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, isDepth, isMemoryKind, missingSections, openingProblems, parseFindings, sectionOf, sectionsFor,
+  ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, briefingProblems, isMemoryKind, parseFindings,
 } from './core/advisor.ts';
+import { prTextProblems } from './core/prtext.ts';
+import { namedBriefing, offeredBriefing } from './briefingpost.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
 
@@ -316,20 +318,25 @@ Ideas (work discussed but not yet scheduled, to choose the next work from; shown
                                         --all or --status
   idea show I<n>                        an idea with its brief, its tasks, its stages, and your answers
 
-Advisor (your coworker: it briefs you on each converged pair task before its PR body is drafted, and answers your questions
-about what you read. Up to advisor.max-sessions sessions per workspace at once, advisor.standby of them kept ready, all reading
+Advisor (your coworker: it reads each converged pair task's change cold, while the author writes the PR's text, and says only where
+it disagrees and what the change means for the bigger picture; often it has nothing to add. It answers your questions about
+what you read. Up to advisor.max-sessions sessions per workspace at once, advisor.standby of them kept ready, all reading
 the workspace's one memory, which the workspace's memory-maker alone writes from their proposals)
-  briefing show <task> [--full]         read the advisor's briefing on the task's latest convergence (your first read is recorded).
-                                        At short depth it leaves a code change's validation addendum out; --full shows it.
-                                        Callboard posts the one your approval of the PR body shows, whole, as a comment on
-                                        the PR it opens; later rounds' stay here.
-                                        Its own copy is kept while the task is open and deleted when it closes. Nothing waits on a read
-  briefing read <task> [B<n>]           record that you read it (B<n>: that briefing), without printing it (the console's)
-  briefing skip <task>                  go on without it: the author drafts the PR body now
+  briefing show <task>                  what the advisor says of the task's latest convergence, and what it found in the PR's
+                                        text (your first read is recorded). It goes on the PR, as a comment, only when your
+                                        approval of the PR's text names it: answer Q<n> --approve --briefing B<n>. Nothing
+                                        waits on it; a disagreement you had not read when you approved is in attention, under
+                                        [advisor]. The copy here is deleted when the task closes; a disagreement you had not
+                                        read by then stays until a day after you read it
+  briefing ask <task>                   ask for one: on a round that converged after your approval, which gets none by itself,
+                                        or after one that failed or that you called off
+  briefing read <task> [B<n>] [K<n>]    record that you read the briefing, or the findings K<n>, without printing it (the console's)
+  briefing skip <task>                  call off one that is not written yet
   advisor consult <kind:id> "<question>" | --file F|-
                                         ask the advisor about what you read: briefing:<task>, brief:<task>, report:R<n>,
                                         pr-body:Q<n>, or idea:I<n>. It goes to the advisor session for it, or a fresh one;
-                                        the advisor asks the author when it cannot settle something itself
+                                        the advisor asks the author when it cannot settle something itself.
+                                        briefing:<task> needs no briefing: ask before it is written, or with none coming
   advisor consults <kind:id>            your questions about it and the advisor's answers, kept while it exists
   advisor item <kind:id>                what the advisor reads for it
   advisor check Q<n>                    the advisor's check of a PR body you edited and approved: when you approve an edited
@@ -338,8 +345,8 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
   advisor status [--workspace W]        its pool (serving and on standby), its memory-maker and the proposals waiting for
                                         it, its memory, and the briefings and questions in progress
   advisor briefings [--workspace W]     each briefing it wrote: how often you read and questioned it, how many questions
-                                        to the author it took, its depth, and what it handed to the docs. The evidence for
-                                        whether briefing every convergence is worth it
+                                        to the author it took, its length, what it says, how many went to each PR, and what it
+                                        handed to the docs. The evidence for whether they are worth reading
   advisor memory [--workspace W] [--log]
                                         what it remembers of you and the project, and (--log) each change with the proposals
                                         behind it, and the proposals declined or waiting. You never edit it: tell an advisor,
@@ -356,28 +363,23 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
             short. The memory-maker runs while proposals wait, beside the pool. All run under the workspace's profile.
             On agy, they run under ~/.gemini, agy's only profile, each in a lane of its own with agy's permission
             checks off, and none is kept on standby: callboard lanes show W says what that lane binds.
-            callboard pref set [--workspace W | --initiative I] briefing.depth short|normal|deep (default normal): how
-            deep briefings go by default; the advisor sets each one's depth from what you already know of the change.
-            At short, TL;DR and Action Items are in full and the rest in a few lines; the validation addendum is left
-            out of your copy (briefing show --full) and kept on the PR. A TL;DR is at most two sentences and 50 words. A docs
-            task's briefing has only a Summary, of at most 150 words, and Action Items
-  When a task closes, its briefing is deleted. Before that, the advisor's note for the docs is proposed to you as an
-  idea labeled docs (callboard idea list --label docs); queue it, and the task it adds is a docs task.
+  When a task closes, the advisor's note for the docs is proposed to you as an idea labeled docs (callboard idea list
+  --label docs); queue it, and the task it adds is a docs task.
   Run by the advisor and authors:
-  advisor ask --task T (--section S | --consult C<n> | --check K<n>) "<question>"
-                                        the advisor asks the task's author, for a briefing section, your question, or a check
+  advisor ask --task T [--consult C<n> | --check K<n>] "<question>"
+                                        the advisor asks the task's author, for the briefing, your question, or a check
   advisor answer --task T --question A<n> "<answer>" | --file F    the author answers it
   advisor reply C<n> --file F           the advisor answers your question
-  advisor checked K<n> --file F | --none  the advisor's findings on your edited body, or none
+  advisor checked K<n> --file F | --none  the advisor's findings on the PR's text, or none
   advisor propose --kind K --topic "<topic>" --because "<why>" [--replaces N<n> | --forget N<n>] [--developer "<their words>"]
                 [--task T] "<note>"     the advisor proposes a change to the memory; --developer when you said so yourself
   advisor remember --for P<n>[,..] --kind K --topic "<topic>" [--replaces N<n>] [--because "<why>"] "<note>"
   advisor forget N<n> --for P<n>[,..] [--because "<why>"]
   advisor decline P<n> --because "<why>"  the memory-maker settles the proposals in order; each change is logged with them
-  briefing submit --task T --file F --depth short|normal|deep (--docs F | --no-docs "<why>") [--kind code|docs]
-                                        the advisor's briefing, with its fixed sections, the depth it chose, and its
-                                        note for the docs (proposed to you as an idea labeled docs when the task
-                                        closes), or why it has none
+  briefing submit --task T (--file F | --nothing)
+                                        the advisor's briefing: "Where I disagree", "The bigger picture", or both, at most
+                                        250 words; or that it has nothing to add
+  briefing docs --task T --file F       after it, when the docs need a change: its note for the docs
 
 Writer (keeps a workspace's docs current: one session per workspace at most, off until you turn it on. It takes one input at a
 time, oldest first: an idea labeled docs, drift in a repository it tracks, or your request. For each it starts a docs task
@@ -415,10 +417,12 @@ reason. It never edits docs itself. Each docs task's PR body, its verdicts, docs
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
-  answer Q<id> --approve [--body F|-] [--comment TEXT] [--anyway] [--ready | --draft]
+  answer Q<id> --approve [--briefing B<n>] [--body F|-] [--comment TEXT] [--anyway] [--ready | --draft]
                                         approve a PR-body question ("open it"). --body: your edited body, which the
                                         advisor checks first (advisor check Q<id>); --anyway: approve without the check
                                         (- reads it from stdin), saved as a new version the asker must use.
+                                        --briefing: post that briefing on the PR as a comment, where anyone who can
+                                        read the repository sees it; without it, none is posted.
                                         A PR Callboard opens, or its draft with no approved text yet, is marked ready
                                         for review; --draft keeps it a draft. An approved draft stays one: --ready
   answer Q<id> --comment TEXT [--body F|-]
@@ -753,8 +757,8 @@ function roleOpt(r: string | undefined): TemplateRole[] | undefined {
 }
 
 /** The --approve, --comment, and --body form of answer, for a question that carries a document. */
-function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null; anyway: boolean; ready?: boolean } {
-  const a = args(argv, { approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' }, ready: { type: 'boolean' }, draft: { type: 'boolean' } });
+function docReply(db: DB, qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null; anyway: boolean; ready?: boolean; briefing?: number | null } {
+  const a = args(argv, { briefing: { type: 'string' }, approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' }, ready: { type: 'boolean' }, draft: { type: 'boolean' } });
   if (a.positionals.length) die(`answer with --approve or --comment takes no other text: put it in --comment`);
   // A plain question takes a comment, which is its answer text; only a document can be approved or edited.
   if (qn.kind !== 'pr-body' && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
@@ -774,7 +778,16 @@ function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment:
   if (a.values.anyway && !a.values.approve) die('--anyway goes with --approve: it approves without the advisor\'s check, or despite it');
   if (a.values.ready && a.values.draft) die('choose one of --ready and --draft');
   for (const f of ['ready', 'draft'] as const) if (a.values[f] && (!a.values.approve || qn.kind !== 'pr-body')) die(`--${f} goes with --approve of a PR body`);
-  return { approve: !!a.values.approve, comment, body, anyway: !!a.values.anyway, ...(a.values.ready || a.values.draft ? { ready: !!a.values.ready } : {}) };
+  let briefing: number | null = null;
+  if (a.values.briefing !== undefined) {
+    if (!a.values.approve || qn.kind !== 'pr-body') die('--briefing goes with --approve of a PR body: it names the briefing to post on the PR');
+    try {
+      briefing = namedBriefing(db, questionTask(qn), a.values.briefing);
+    } catch (e) {
+      die((e as Error).message);
+    }
+  }
+  return { approve: !!a.values.approve, comment, briefing, body, anyway: !!a.values.anyway, ...(a.values.ready || a.values.draft ? { ready: !!a.values.ready } : {}) };
 }
 
 function idNum(s: string | undefined, prefix: string): number {
@@ -1248,8 +1261,8 @@ export const LANES: Record<string, LaneEntry> = {
     },
     other: DEV,
   },
-  // A briefing is the developer's to read; only the advisor submits one.
-  briefing: { subs: { submit: SIGNAL }, other: DEV },
+  // A briefing is the developer's to read and to ask for; only the advisor submits one, and its note for the docs.
+  briefing: { subs: { submit: SIGNAL, docs: SIGNAL }, other: DEV },
   // The daily digest is the developer's: it spans a workspace's tasks, and its reads and answers are the developer's own.
   digest: DEV,
   // The writer's status and memory are its workspace's to read; task, close, remember, and forget are its signals.
@@ -2414,7 +2427,7 @@ function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void
 }
 
 /**
- * advisor ask, answer, propose, reply, checked, and briefing submit (the
+ * advisor ask, answer, propose, reply, checked, and briefing submit and docs (the
  * advisor's), and remember, forget, and decline (the memory-maker's):
  * checked here first (a session that is not its workspace's advisor, or not its
  * memory-maker, is refused at once), then written to the spool, where ingest
@@ -2428,6 +2441,8 @@ function advisorSignal(argv: string[]): void {
     task: { type: 'string' }, section: { type: 'string' }, question: { type: 'string' }, file: { type: 'string' }, as: { type: 'string' },
     kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, replaces: { type: 'string' }, forget: { type: 'string' },
     developer: { type: 'string' }, for: { type: 'string' }, consult: { type: 'string' }, check: { type: 'string' }, none: { type: 'boolean' },
+    nothing: { type: 'boolean' },
+    // What a prompt from before the briefing was short gives: read so that its refusal names the form now.
     depth: { type: 'string' }, docs: { type: 'string' }, 'no-docs': { type: 'string' },
   });
   const v = a.values;
@@ -2462,57 +2477,43 @@ function advisorSignal(argv: string[]): void {
   };
   const base = { participant, as: v.as ?? null, at: now() };
   if (cmd === 'briefing') {
-    const usage = `usage: briefing submit --task T --file F --depth ${DEPTHS.join('|')} (--docs F | --no-docs "<why nothing is worth documenting>") [--kind code|docs]`;
-    if (!v.task || v.file === undefined) die(usage);
-    if (!v.depth || !isDepth(v.depth)) die(`${usage}: --depth is the depth you chose, one of ${DEPTHS.join(', ')}`);
-    if (v.kind !== undefined && v.kind !== 'code' && v.kind !== 'docs') die(`${usage}: --kind is code or docs, as your prompt gives it`);
-    // The kind says which sections the briefing has. --kind, which the prompt passes, is refused when it is not the task's; in a lane the database cannot be read here, and it is all there is.
-    const found: { kind: 'code' | 'docs' | null } = { kind: v.kind ?? null };
-    advisorOnly(v.task, (rdb) => {
-      const t = q.task(rdb, v.task!);
-      const kind = t && isDocsTask(rdb, t) ? 'docs' : 'code';
-      found.kind = kind;
-      return v.kind !== undefined && v.kind !== kind ? `${v.task} is a ${kind === 'docs' ? 'docs task' : 'code change'}, not --kind ${v.kind}` : null;
-    });
-    const body = text();
-    const kind = found.kind ?? 'code';
-    const missing = missingSections(body, kind);
-    if (missing.length) {
-      die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${sectionsFor(kind).map((x) => x.title).join('; ')}` +
-        `${kind === 'code' ? ' (one "If you …" section per reader)' : ''}${found.kind ? '' : '; for a docs task, pass --kind docs'}`);
+    if (sub === 'docs') {
+      if (!v.task || v.file === undefined) die('usage: briefing docs --task T --file F');
+      advisorOnly(v.task);
+      const note = text();
+      const problem = docsNoteProblem(note);
+      if (problem) die(problem);
+      writeSpool('briefing-docs', { ...base, task: v.task, text: note });
+      process.stdout.write(`your note for the docs of ${v.task} queued; Callboard proposes it to the developer when the task closes\n`);
+      return;
     }
-    const problems = openingProblems(body, kind);
-    if (problems.length) die(`${problems.join(' ')} Then submit it again.`);
-    if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
-    let docs: string | null = null;
-    if (v.docs !== undefined) {
-      try {
-        docs = readFileSync(v.docs, 'utf8');
-      } catch (e) {
-        die(`cannot read ${v.docs}: ${(e as Error).message}`);
-      }
+    const usage = 'usage: briefing submit --task T (--file F | --nothing)';
+    if ([v.depth, v.kind, v.docs, v['no-docs']].some((x) => x !== undefined)) {
+      die(`${usage}. A briefing has no --depth, --kind, --docs, or --no-docs now, and is short. ${BRIEFING_FORM}. A note for the docs goes after it: callboard briefing docs --task T --file F`);
     }
-    try {
-      forDocsOf({ docs, no_docs: v['no-docs'] ?? null });
-    } catch (e) {
-      die(`${(e as Error).message.replace(/^briefing submit: /, '')}. ${usage}`);
+    if (!v.task || (v.file === undefined) !== !!v.nothing) die(usage);
+    advisorOnly(v.task);
+    if (v.nothing) {
+      writeSpool('briefing', { ...base, task: v.task, nothing: true });
+    } else {
+      const body = text();
+      const problems = briefingProblems(body);
+      if (problems.length) die(`${problems.join(' ')} Then submit it again.`);
+      if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
+      writeSpool('briefing', { ...base, task: v.task, text: body });
     }
-    writeSpool('briefing', { ...base, task: v.task, text: body, depth: v.depth, docs, no_docs: v['no-docs'] ?? null });
-    process.stdout.write(`briefing on ${v.task} queued; Callboard stores it on its next pass, for the developer to read${docs ? ', and proposes your note for the docs when the task closes' : ''}. Now propose what it taught you, then end your turn.\n`);
+    process.stdout.write(`briefing on ${v.task} queued; Callboard stores it on its next pass${v.nothing ? ', and tells the developer you have nothing to add' : ', for the developer to read'}. Then a note for the docs and what it taught you, if anything, and end your turn.\n`);
     return;
   }
   if (sub === 'ask') {
     const q0 = text();
-    // Either kind's: ingest, which reads the task, refuses one its briefing does not have.
-    const keys = [...new Set([...sectionsFor('code'), ...sectionsFor('docs')].map((x) => x.key))];
-    const usage = `usage: advisor ask --task T (--section ${keys.join('|')} | --consult C<n> | --check K<n>) "<question>"`;
+    const usage = 'usage: advisor ask --task T [--consult C<n> | --check K<n>] "<question>"';
     const forDev = v.consult ?? v.check;
-    if (!v.task || !q0 || [v.section, v.consult, v.check].filter((x) => x !== undefined).length !== 1) die(usage);
-    if (v.section !== undefined && !sectionOf(v.section) && !sectionOf(v.section, 'docs')) die(`--section is one of ${keys.join(', ')}`);
+    if (!v.task || !q0 || (v.consult !== undefined && v.check !== undefined)) die(usage);
     if (forDev !== undefined && !/^[CK]?\d+$/i.test(forDev)) die(usage);
     if (q0.length > QUESTION_LIMIT) die(`the question is ${q0.length} characters; the limit is ${QUESTION_LIMIT}. Ask one thing at a time.`);
     advisorOnly(v.task);
-    writeSpool('advisor-ask', { ...base, task: v.task, section: v.section ?? null, consult: v.consult ?? null, check: v.check ?? null, text: q0 });
+    writeSpool('advisor-ask', { ...base, task: v.task, consult: v.consult ?? null, check: v.check ?? null, text: q0 });
     process.stdout.write(`question for ${v.task}'s author queued; Callboard delivers it, and the answer arrives here. End your turn now.\n`);
     return;
   }
@@ -2533,7 +2534,7 @@ function advisorSignal(argv: string[]): void {
     advisorOnly(null);
     if (v.none) {
       writeSpool('advisor-checked', { ...base, check: id, none: true });
-      process.stdout.write(`${id}: nothing found; Callboard sends the developer's approval to the author. End your turn.\n`);
+      process.stdout.write(`${id}: nothing found; recorded. End your turn.\n`);
       return;
     }
     const body = text();
@@ -2541,7 +2542,7 @@ function advisorSignal(argv: string[]): void {
     if (parsed.problems.length) die(`the findings: ${parsed.problems.join('; ')}. Each finding is a list item that starts with [unsupported], [overstated], or [left out], with its evidence`);
     if (Buffer.byteLength(body) > ANSWER_LIMIT) die(`the findings are ${Buffer.byteLength(body)} bytes; the limit is ${ANSWER_LIMIT}`);
     writeSpool('advisor-checked', { ...base, check: id, text: body });
-    process.stdout.write(`${id}: ${parsed.findings.length} finding${parsed.findings.length === 1 ? '' : 's'} queued; the developer reads them before the approval goes. End your turn.\n`);
+    process.stdout.write(`${id}: ${parsed.findings.length} finding${parsed.findings.length === 1 ? '' : 's'} queued for the developer. End your turn.\n`);
     return;
   }
   if (sub === 'answer') {
@@ -2851,6 +2852,9 @@ function dispatch(argv: string[], given: CliIo): void {
     let doc: { path: string; text: string } | null = null;
     // Read now: the developer reviews the file as it is when the question is raised.
     if (file) doc = readAsked(file);
+    // The developer reads the text's opening first, and may read no more: the author fixes it now, not they.
+    const problems = kind === 'pr-body' && doc ? prTextProblems(doc.text) : [];
+    if (problems.length) die(`${problems.join(' ')} Then ask again.`);
     writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc, title } : {}) });
     process.stdout.write(`question queued for the developer on ${a.values.task}. ${doc ? `Callboard keeps a copy of ${doc.path} as it is now; later edits to the file do not reach the developer. ` : ''}Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
     return;
@@ -3007,7 +3011,7 @@ function dispatch(argv: string[], given: CliIo): void {
   }
 
   // The advisor's signals, and an author's answer to it: through the spool, like every signal.
-  if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked'].includes(rest[0] ?? '')) || (cmd === 'briefing' && rest[0] === 'submit')) {
+  if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked'].includes(rest[0] ?? '')) || (cmd === 'briefing' && (rest[0] === 'submit' || rest[0] === 'docs'))) {
     return advisorSignal(argv);
   }
   // The writer's signals: through the spool, like every signal.
@@ -3834,21 +3838,24 @@ function dispatch(argv: string[], given: CliIo): void {
       return;
     }
     case 'briefing': {
-      // --full: at short depth too, the validation addendum the developer's copy leaves out.
+      // --full: a stored briefing at short depth too, with the validation addendum the developer's copy leaves out.
       const sub = rest[0];
       const full = sub === 'show' && rest.at(-1) === '--full';
-      const [, task, which] = full ? rest.slice(0, -1) : rest;
-      const usage = 'usage: briefing show <task> [--full] | briefing read <task> [B<n>] | briefing skip <task>';
-      if (!task || !['show', 'skip', 'read'].includes(sub ?? '')) die(usage);
-      if (rest.length - (full ? 1 : 0) > (sub === 'read' ? 3 : 2) || (which !== undefined && !/^B\d+$/.test(which))) die(usage);
+      const [, task, ...which] = full ? rest.slice(0, -1) : rest;
+      const usage = 'usage: briefing show <task> | briefing ask <task> | briefing read <task> [B<n>] [K<n>] | briefing skip <task>';
+      if (!task || !['show', 'ask', 'skip', 'read'].includes(sub ?? '')) die(usage);
+      const idOf = (letter: string) => which.find((x) => new RegExp(`^${letter}\\d+$`).test(x))?.slice(1);
+      const [b, k] = [idOf('B'), idOf('K')];
+      if (which.length !== (sub === 'read' ? Number(b !== undefined) + Number(k !== undefined) : 0)) die(usage);
       try {
-        if (sub === 'read') {
-          // The console's: counts your read of the briefing it shows (B<n>), as show does, without printing it.
-          const out = showBriefing(db, task, { developer: true, id: which ? Number(which.slice(1)) : undefined });
-          say(out.startsWith(`${task}: `) ? out : `${task}: your read of the briefing is recorded`);
-          return;
-        }
-        say(sub === 'show' ? showBriefing(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'], full }) : skipBriefing(db, task));
+        // read is the console's: it counts your read of what it shows (the briefing B<n>, the findings K<n>), as show does, without printing it.
+        if (sub === 'read') say(readBriefing(db, task, b === undefined ? undefined : Number(b), k === undefined ? undefined : Number(k)));
+        else if (sub === 'ask') {
+          const t = q.task(db, task);
+          if (!t) die(`no task ${task}`);
+          const at = taskSnapshot(c, t).converged;
+          say(askBriefing(c, t, at && { n: at.round.n, commit: at.commit }));
+        } else say(sub === 'show' ? showBriefing(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'], full }) : skipBriefing(db, task));
       } catch (e) {
         die((e as Error).message);
       }
@@ -3985,7 +3992,7 @@ function dispatch(argv: string[], given: CliIo): void {
       if (!qn) die(`no question Q${id}`);
       // --approve, --comment, and --body answer a question that carries a document;
       // anything else is the answer text, as always.
-      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft)(=|$)/.test(x)) ? docReply(qn, rest.slice(1)) : null;
+      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft|briefing)(=|$)/.test(x)) ? docReply(db, qn, rest.slice(1)) : null;
       const doc = flags && qn.kind === 'pr-body' ? flags : null;
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
@@ -4038,7 +4045,7 @@ function dispatch(argv: string[], given: CliIo): void {
           const k = tx(db, () => {
             const mine = q.documents(db, id).filter((v) => v.by === 'developer').at(-1);
             const saved = mine && mine.text === doc.body ? mine : storeVersion(db, id, 'developer', doc.body!, null);
-            return { check: requestCheck(db, qn, saved.version, doc.comment, doc.ready), saved };
+            return { check: requestCheck(db, qn, saved.version, doc.comment, doc.ready, doc.briefing), saved };
           });
           say(`your version of the body is saved as ${k.saved.path}`);
           say(`Q${id}: the advisor checks your body before it goes to the author (K${k.check.id}). If it finds nothing, your approval goes at once; ` +
@@ -4052,9 +4059,13 @@ function dispatch(argv: string[], given: CliIo): void {
         }
         // Marked under way with the answer, so no pass closes the task at the same time.
         let closing: (() => void) | null = null;
+        // A briefing the approval could have named and did not: said, since it stays off the PR.
+        const offered = qn.kind === 'pr-body' && (doc ? doc.approve && !doc.briefing : approves(text)) ? offeredBriefing(db, questionTask(qn)) : null;
+        const unnamed = offered && `the advisor's briefing B${offered.id} stays here, off the PR: this approval did not name it (--briefing B${offered.id})`;
         if (doc) {
           const reply = answerWithDocument(db, qn, doc);
           if (reply.saved) say(`your version of the body is saved as ${reply.saved.path}`);
+          if (unnamed) say(unnamed);
         } else {
           // 'open it' typed as the answer to a PR body approves the copy the developer read.
           const approved = qn.kind === 'pr-body' && approves(text) ? (q.documents(db, id)[0]?.id ?? null) : null;
@@ -4062,6 +4073,7 @@ function dispatch(argv: string[], given: CliIo): void {
             run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", text, now(), approved, id);
             logEvent(db, 'answer', `Q${id} answered through Callboard${approved ? ' (approved)' : ''}: ${text}`, { task: qn.task_id });
             if (approved !== null) requestReady(db, qn);
+            if (approved !== null && unnamed) say(unnamed);
             if (qn.kind === 'no-pr' && closesWithNoPr(text)) closing = beginClose(db, questionTask(qn));
           });
         }

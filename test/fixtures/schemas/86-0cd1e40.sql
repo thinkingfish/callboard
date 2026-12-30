@@ -33,7 +33,10 @@ CREATE TABLE advisor_checks (
   requested_at TEXT NOT NULL,
   done_at     TEXT,
   decision    TEXT,                  -- sent (nothing found: approved at once) | anyway (approved despite it) | revised (a new body replaced it)
-  decided_at  TEXT
+  decided_at  TEXT,
+  purpose     TEXT NOT NULL DEFAULT 'edit', -- edit: the developer's edited body, before its approval goes; look: the author's text, which holds nothing
+  read_at     TEXT,                  -- the developer first read a look's findings
+  briefing_id INTEGER                -- the briefing the approval named, kept until the approval goes
 , pr_ready INTEGER);
 
 CREATE TABLE advisor_consults (
@@ -167,7 +170,7 @@ CREATE TABLE briefings (
   read_at     TEXT,                  -- the developer first read it (callboard briefing show)
   last_read_at TEXT,                 -- and last read it
   deleted_at  TEXT,
-  depth       TEXT,                  -- short | normal | deep: what the advisor chose for it
+  depth       TEXT,                  -- short | normal | deep: what the advisor chose for one written while a briefing had a depth
   reads       INTEGER NOT NULL DEFAULT 0, -- how many times the developer read it
   docs_note   TEXT,                  -- the advisor's "for the docs" note: an idea's brief, proposed at close
   docs_none   TEXT,                  -- or why it had nothing for the docs
@@ -179,8 +182,12 @@ CREATE TABLE briefings (
   post_error  TEXT,                  -- or why the last attempt did not post it, in words
   post_attempts INTEGER NOT NULL DEFAULT 0, -- failed attempts to post it
   post_retry_at TEXT,                -- when the next attempt may go; NULL after a failure: held until callboard pr retry
-  brief       TEXT,                  -- its first paragraph of what changed, for the digest: kept when the text is deleted
-  flagged     TEXT,                  -- the questions it left for the developer, for the digest: kept too
+  brief       TEXT,                  -- one written while it summed up the change: that summary, for the digest; kept when the text is deleted
+  flagged     TEXT,                  -- what it says to the developer, for the digest: kept too
+  disagrees   INTEGER,               -- 1: it says where the advisor disagrees; NULL: written while a briefing had other sections
+  bigger      INTEGER,               -- 1: it gives a bigger picture
+  words       INTEGER,               -- its length, kept when the text is deleted
+  asked_by    TEXT,                  -- developer: they asked for it; NULL: Callboard started it at the convergence
   UNIQUE (task_id, round)
 );
 
@@ -681,7 +688,7 @@ CREATE TABLE questions (
   commit_sha   TEXT,                -- the converged commit a pr-body question was asked for
   title        TEXT,                -- a pr-body question's PR title
   round        INTEGER,             -- the converged round a no-pr decision was asked for
-  approved_doc INTEGER, pr_ready INTEGER, pr_ready_at TEXT,             -- the document version the developer approved
+  approved_doc INTEGER, pr_ready INTEGER, pr_ready_at TEXT, briefing_id INTEGER,             -- the document version the developer approved
   CHECK (task_id IS NOT NULL OR client IS NOT NULL)
 );
 
