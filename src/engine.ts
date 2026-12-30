@@ -1634,15 +1634,22 @@ function handoffCommit(p: Turn): string | null {
   return p.submission?.commit ?? p.round?.commit ?? null;
 }
 
+/** Makes a turn's handoff that was never sent anew, as of the rounds there are: what it asks, and the round after which an answer counts. */
+function remake(c: Ctx, task: TaskRow, p: Turn, h: HandoffRow, rounds: Round[]): void {
+  run(c.db, 'UPDATE handoffs SET kind = ?, round = ?, base_round = ?, round_hash = ?, commit_sha = ?, prompt = ? WHERE id = ?',
+    p.kind!, p.round?.n ?? null, lastRoundNumber(rounds), p.round?.hash ?? null, handoffCommit(p), composePrompt(c, task, p, q.participant(c.db, h.to_participant)!, h.id, rounds), h.id);
+}
+
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
   if (!isTurn(p)) return;
   if (!p.trigger || !p.target) return;
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
   if (existing) {
     if (superseded(existing)) {
-      const target = q.participant(c.db, existing.to_participant)!;
-      revive(c, task, existing, p.kind === 'first-review' && !p.submission ? NEEDS_SUBMISSION : null,
-        handoffCommit(p), composePrompt(c, task, p, target, existing.id, rounds));
+      // Rounds may have been signed since it was queued: a verdict the developer gave later, on the plan's round.
+      remake(c, task, p, existing, rounds);
+      const made = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE id = ?', existing.id)!;
+      revive(c, task, existing, p.kind === 'first-review' && !p.submission ? NEEDS_SUBMISSION : null, made.commit_sha, made.prompt);
       return;
     }
     // The submission it was held for has arrived: carry its commit and inputs.
@@ -1651,6 +1658,14 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
       run(c.db, 'UPDATE handoffs SET commit_sha = ?, hold_reason = NULL, prompt = ? WHERE id = ?',
         p.submission.commit, composePrompt(c, task, p, target, existing.id, rounds), existing.id);
       logEvent(c.db, 'handoff-updated', `H${existing.id} now carries submission S${p.submission.id}`, { task: task.id, participant: target.id });
+      return;
+    }
+    // A round signed since it was queued did not answer a request not sent yet: a plan's verdict, while its
+    // implementation's request waits (planVerdicts). It is made anew as of now, so that what answers it is
+    // counted from the rounds there are, and its text says what the turn is now.
+    if (existing.status === 'pending' && lastRoundNumber(rounds) > existing.base_round) {
+      remake(c, task, p, existing, rounds);
+      logEvent(c.db, 'handoff-updated', `H${existing.id} made anew after round ${lastRoundNumber(rounds)}, signed before it was sent`, { task: task.id, participant: existing.to_participant });
       return;
     }
     // A submission of the commit already waiting for review makes no request of its own, unless it turns the plan

@@ -19,8 +19,21 @@ function write(e: Env, sql: string): void {
   db.close();
 }
 /** Marks the reviewer's latest request as delivered now, as a pass does with a session there. */
-const deliver = (e: Env) =>
-  write(e, `UPDATE handoffs SET status = 'sent', sending_at = '${new Date(clockNow(e)).toISOString()}' WHERE id = (SELECT MAX(id) FROM handoffs WHERE to_participant = 'demo.1.reviewer')`);
+const deliver = (e: Env, status: 'sent' | 'uncertain' = 'sent') =>
+  write(e, `UPDATE handoffs SET status = '${status}', sending_at = '${new Date(clockNow(e)).toISOString()}' WHERE id = (SELECT MAX(id) FROM handoffs WHERE to_participant = 'demo.1.reviewer')`);
+/** Sends the latest request with an unknown outcome, and checks that only a round signed after it answers it. */
+function answeredOnlyByItsOwnVerdict(e: Env, s: Seeded, commit: string): void {
+  const last = () => rows<{ status: string; receipt: string | null; acted_at: string | null }>(e,
+    "SELECT status, receipt, acted_at FROM handoffs WHERE to_participant = 'demo.1.reviewer' ORDER BY id DESC LIMIT 1")[0]!;
+  const before = rows(e, "SELECT 1 FROM rounds WHERE task_id = 'demo.1'").length;
+  deliver(e, 'uncertain');
+  e.cb('tick');
+  assert.deepEqual({ ...last() }, { status: 'uncertain', receipt: null, acted_at: null }, 'a verdict signed before the send does not answer it');
+  sign(e, s, commit, 'converged');
+  e.cb('tick');
+  assert.equal(last().status, 'sent');
+  assert.match(last().receipt ?? '', new RegExp(`signed round ${before + 1}$`));
+}
 const authorKinds = (e: Env) => rows<{ kind: string }>(e, "SELECT kind FROM handoffs WHERE to_participant = 'demo.1.author' ORDER BY id").map((h) => h.kind);
 
 const T = (m: number) => new Date(Date.UTC(2026, 10, 30, 10, m)).toISOString();
@@ -157,10 +170,13 @@ for (const sent of [false, true]) {
       assert.equal(kept.status, 'pending', 'the request for the implementation outlives the verdict on the plan');
       assert.match(kept.prompt, /Author's note: Review code\n/);
       assert.deepEqual(authorKinds(e), ['findings'], 'no PR work, and nothing to implement');
+      answeredOnlyByItsOwnVerdict(e, s, built);
+      assert.equal(kept.kind, 'first-review', 'the plan has converged, so this is the first review of the implementation');
+    } else {
+      deliver(e);
+      sign(e, s, built, 'converged');
+      e.cb('tick');
     }
-    deliver(e);
-    sign(e, s, built, 'converged');
-    e.cb('tick');
     assert.deepEqual(authorKinds(e), ['findings', 'pr-body'], 'the verdict on the implementation converges the task');
     assert.equal(requests(e).length, all.length);
 
@@ -172,7 +188,7 @@ for (const sent of [false, true]) {
   });
 }
 
-test('an implementation submitted at the plan\'s commit just before the verdict on the plan, both read in one pass, is still reviewed', (t) => {
+for (const onePass of [true, false]) test(`an implementation submitted at the plan's commit just before the verdict on the plan, read in ${onePass ? 'one pass' : 'two'}, is still reviewed`, (t) => {
   const e = setup(t);
   const s = seededPair(e);
   s.commit('plan.md', 'The plan\n');
@@ -180,6 +196,7 @@ test('an implementation submitted at the plan\'s commit just before the verdict 
   e.cb('tick');
   deliver(e);
   s.submit({ note: 'It is built already' });
+  if (!onePass) e.cb('tick');
   sign(e, s, plan, 'converged');
   e.cb('tick');
   const r = requests(e).at(-1)!;
@@ -187,6 +204,8 @@ test('an implementation submitted at the plan\'s commit just before the verdict 
   assert.match(r.prompt, /Author's note: It is built already\n/);
   assert.match(r.prompt, /The implementation of the plan is now under review/);
   assert.deepEqual(authorKinds(e), []);
+  answeredOnlyByItsOwnVerdict(e, s, plan);
+  assert.deepEqual(authorKinds(e), ['pr-body']);
 });
 
 test('a rebase named by a submission of the commit already waiting for review is added to the request not sent yet', (t) => {
@@ -211,6 +230,24 @@ test('the first review of a converged plan\'s implementation says that the imple
   const r = requests(e).at(-1)!;
   assert.equal(r.kind, 'first-review');
   assert.match(r.prompt, /The implementation of the plan is now under review/);
+});
+
+test('a request cancelled while the plan\'s round had no verdict, and current again once the developer gives it one, is not answered by that round', (t) => {
+  const e = setup(t);
+  const s = seededPair(e);
+  s.commit('plan.md', 'The plan\n');
+  const plan = s.submit({ plan: true });
+  e.cb('tick');
+  deliver(e);
+  s.submit({ note: 'It is built already' });
+  e.cb('tick');
+  e.git('review-note', '--as', 'fake-reviewer', '--role', 'reviewer', '--branch', s.branch, '--commit', plan, '-m', 'Nothing actionable.');
+  e.cb('tick');
+  assert.equal(requests(e).at(-1)!.status, 'cancelled');
+  e.cb('verdict', 'demo.1', '1', 'converged');
+  e.cb('tick');
+  assert.equal(requests(e).at(-1)!.status, 'pending');
+  answeredOnlyByItsOwnVerdict(e, s, plan);
 });
 
 test('usage counts the work between a plan\'s convergence and the next submission as implementation, from the rows already stored', (t) => {

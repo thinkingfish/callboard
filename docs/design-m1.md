@@ -2195,7 +2195,9 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   had already been sent the request for the plan, its convergence at that
   commit is the plan's: the implementation then counts as submitted after
   that round (`planVerdicts`, from the requests Callboard sent), so its own
-  request still goes and the task has not converged. With delivery off,
+  request still goes and the task has not converged. That request, not sent
+  yet, is made anew as of the verdict, so the verdict is no evidence that it
+  arrived. With delivery off,
   Callboard cannot tell which request a round answers, and takes the round
   as a review of the latest submission. When the reviewer's last round was on a plan and the
   latest submission implements it, the request says so. The commit a

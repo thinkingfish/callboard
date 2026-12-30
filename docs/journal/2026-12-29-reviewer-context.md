@@ -70,6 +70,12 @@ last sent before the round, and places the implementation after it. Usage uses
 the same rule. With delivery off there is no such record, and the verdict is
 taken as before.
 
+Round 5 found that the kept request still counted its answer from the round
+before the plan's verdict, so that verdict marked a send of unknown outcome as
+received. A pending request that a round has passed is now made anew: its kind,
+round, baseline, and text. The same holds for one cancelled and made current
+again, as when the developer gives the plan's round its verdict later.
+
 ### Rejected
 
 - Recording in the database which submissions each sent request carried. It
