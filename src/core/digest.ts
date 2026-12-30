@@ -7,8 +7,9 @@ import { sectionText, type BriefingKind } from './advisor.ts';
 
 /** How long a cut waits for the writer to finish the inputs it had by then. */
 export const WRITER_WAIT_MS = 6 * 60 * 60_000;
-/** The briefing in brief is cut, on a word, at this many characters: its TL;DR, or an old briefing's first paragraph of what changed. */
+/** The briefing in brief is cut, on a word, at this many characters: its TL;DR; a docs task's Summary (150 words fit); or an old briefing's first paragraph of what changed. */
 export const TLDR_CHARS = 800;
+export const SUMMARY_CHARS = 1500;
 export const BRIEF_CHARS = 400;
 
 export interface DigestAt {
@@ -35,8 +36,10 @@ function cutOnWord(text: string, chars: number): string | null {
   return `${cut.slice(0, cut.lastIndexOf(' ') > 0 ? cut.lastIndexOf(' ') : chars)}…`;
 }
 
-/** The briefing in brief: its TL;DR, whole, cut at TLDR_CHARS; a briefing stored before it had one, the first paragraph of what changed (a code change) or of what the docs now say (a docs task). */
+/** The briefing in brief: its TL;DR, or a docs task's Summary, whole up to its limit; a docs briefing stored before Summary, its TL;DR; a briefing stored before it had one, the first paragraph of what changed (a code change) or of what the docs now say (a docs task). */
 export function briefOf(text: string, kind: BriefingKind): string | null {
+  const summary = kind === 'docs' ? sectionText(text, 'summary') : null;
+  if (summary) return cutOnWord(summary, SUMMARY_CHARS);
   const tldr = sectionText(text, 'tldr');
   if (tldr) return cutOnWord(tldr, TLDR_CHARS);
   return cutOnWord((sectionText(text, kind === 'docs' ? 'says' : 'behavior') ?? '').split(/\n\s*\n/)[0]!, BRIEF_CHARS);

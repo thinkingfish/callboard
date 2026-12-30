@@ -19,7 +19,7 @@ import { knownIssue } from './known.ts';
 export const SEED_GROUPS: readonly (readonly number[])[] = [[11, 9], [30, 18], [4, 33, 7]];
 
 /** Fails the test on an invariant violation; marks it todo for a known issue. */
-function judge(t: TestContext, r: RunResult): void {
+export function judge(t: TestContext, r: RunResult): void {
   if (!r.failure) return;
   const k = knownIssue(r.failure.inv, r.failure.message);
   if (k) {

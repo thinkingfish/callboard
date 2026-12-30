@@ -7,9 +7,10 @@
 // Its name does not end in .test.ts, so the suite does not run it.
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { after, beforeEach } from 'node:test';
-import { availableParallelism, loadavg, tmpdir } from 'node:os';
+import { availableParallelism, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { offline } from './offline.ts';
+import { ownRoot } from './place.ts';
 
 export const ROOT = resolve(import.meta.dirname, '..');
 
@@ -41,9 +42,11 @@ export function sleep(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** Where tests put their temp files: CALLBOARD_TEST_TMP when set (test/run.ts sets it per run), else the system temp directory. */
+/** Where tests put their temp files: the run's root, which test/run.ts names in CALLBOARD_TEST_TMP, or a root of this process's own, for a file run without it (ownRoot in test/place.ts). */
 export function testRoot(): string {
-  return process.env['CALLBOARD_TEST_TMP'] || tmpdir();
+  // Before the root is made: the tests' cleanups run at exit ahead of its removal.
+  hook();
+  return ownRoot();
 }
 
 /** The part of a test context the helpers use: node:test's TestContext has it. */
@@ -69,17 +72,21 @@ export function track(fn: () => void): () => void {
     }
   };
   pending.add(once);
-  if (!hooked) {
-    hooked = true;
-    process.once('exit', () => [...pending].forEach((f) => f()));
-    for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-      process.once(sig, () => {
-        [...pending].forEach((f) => f());
-        process.exit(130);
-      });
-    }
-  }
+  hook();
   return once;
+}
+
+/** Runs the cleanups not yet run when the process exits, or a signal ends it. */
+function hook(): void {
+  if (hooked) return;
+  hooked = true;
+  process.once('exit', () => [...pending].forEach((f) => f()));
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(sig, () => {
+      [...pending].forEach((f) => f());
+      process.exit(130);
+    });
+  }
 }
 
 /**

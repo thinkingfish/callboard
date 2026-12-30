@@ -162,21 +162,25 @@ function questionWaits(db: DB, questions: QuestionRow[]): CloseWait[] {
  * watcher closes it (closeMerged). Null for a task the watcher does not
  * close: one closed already, outside an active initiative, whose PR has not
  * merged, a scheduled run (its schedule closes it), or one in an initiative
- * with delivery off (`off` says so: the developer drives its sessions).
+ * with delivery off, or reopened since the merge (`off` says so: its close
+ * is the developer's, and `questions` what would refuse it).
  */
-export function mergedCloseWaits(c: Ctx, task: TaskRow): CloseWait[] | { off: string } | null {
+export function mergedCloseWaits(c: Ctx, task: TaskRow): CloseWait[] | { off: string; questions: CloseWait[] } | null {
   const ini = q.initiative(c.db, task.initiative_id);
   if (task.closed_at || ini?.lifecycle !== 'active' || q.pr(c.db, task.id)?.state !== 'MERGED') return null;
   if (one(c.db, 'SELECT 1 FROM schedule_runs WHERE task_id = ?', task.id)) return null;
-  if (!ini.delivery) return { off: `Delivery is off in ${ini.id}, so Callboard leaves its close to you` };
+  const off = !ini.delivery ? `Delivery is off in ${ini.id}, so Callboard leaves its close to you`
+    : reopenedSinceMerge(c.db, task) ? `You reopened ${task.id} after its PR merged, so Callboard leaves its close to you` : null;
   const waits: CloseWait[] = [];
   let snap: TaskSnapshot;
   try {
     snap = taskSnapshot(c, task);
   } catch (e) {
+    if (off) return { off, questions: [] };
     return [{ what: `a thread Callboard can read (${(e as Error).message.split('\n')[0]})`, command: null }];
   }
   const held = endingBehindQuestion(c.db, task.id, snap);
+  if (off) return { off, questions: questionWaits(c.db, held?.questions ?? []) };
   if (held) waits.push(...questionWaits(c.db, held.questions));
   const end = held?.end ?? endingOf(c.db, snap.prediction);
   if (!end) {
@@ -190,6 +194,12 @@ export function mergedCloseWaits(c: Ctx, task: TaskRow): CloseWait[] | { off: st
   // Without waiting for a screen to settle: attention and every pass read this. closeTask settles each session before it types /exit.
   for (const { l, why } of notReadyToExit(c, task, { settle: false, automatic: true })) waits.push({ what: `${l.p.id} (${l.p.agent_name}) to be ready for /exit: ${why}`, command: null });
   return waits;
+}
+
+/** Whether the developer reopened the task since its PR merged, which the watcher's close must not undo. As times, not text: GitHub gives whole seconds, and 12:00:00.999Z sorts before 12:00:00Z. */
+function reopenedSinceMerge(db: DB, task: TaskRow): boolean {
+  const pr = q.pr(db, task.id);
+  return !!one(db, "SELECT 1 FROM events WHERE task_id = ? AND kind = 'reopen' AND julianday(at) >= julianday(?)", task.id, pr?.merged_at ?? pr?.state_at ?? '');
 }
 
 /**

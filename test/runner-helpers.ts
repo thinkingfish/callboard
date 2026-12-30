@@ -5,11 +5,12 @@
 import { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import type { FakeMachine } from './admission.ts';
+import { DEFAULT, IN_MEMORY, type FakeMachine } from './admission.ts';
 import { meminfo, pressureFile, ROOT, tempDir } from './base.ts';
+import { TMPFS_MAGIC } from './place.ts';
 
 /** Whether a process runs: it exists and is not a zombie, which has ended and waits for init to reap it. */
 export const alive = (pid: number) => {
@@ -109,7 +110,7 @@ export function machine(t: TestContext, dir: string) {
 export function inherited(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   // A session's own task (CALLBOARD_TASK and the rest) is not the runners': a test names theirs.
-  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_TEST_CPU_GATE', 'CALLBOARD_TEST_GATE', 'CALLBOARD_TEST_GATE_FIRST_MS', 'CALLBOARD_TEST_FILE_BUDGET_MS', 'CALLBOARD_TEST_MACHINE', 'CALLBOARD_TEST_MIDNIGHT', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO', 'CALLBOARD_TASK', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID']) delete env[k];
+  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_TEST_CPU_GATE', 'CALLBOARD_TEST_GATE', 'CALLBOARD_TEST_GATE_FIRST_MS', 'CALLBOARD_TEST_FILE_BUDGET_MS', 'CALLBOARD_TEST_MEMORY_LIMIT', 'CALLBOARD_TEST_MACHINE', 'CALLBOARD_TEST_MIDNIGHT', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO', 'CALLBOARD_TASK', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID']) delete env[k];
   return env;
 }
 
@@ -155,6 +156,13 @@ export function runner(t: TestContext, dir: string, name: string, env: NodeJS.Pr
     }
   });
   return { child, exited, stderr: () => err, testPid, release: () => writeFileSync(join(probe, 'release'), '') };
+}
+
+/** What a runner here projects for a run of this cost before any history, and what its log says of its files: they are where this suite's are, in memory or on the disk (test/place.ts). */
+export function expected(dir: string, cost: number): { memory: string; disk: string; files: 'memory' | 'disk' } {
+  const files = process.platform === 'linux' && statfsSync(dir).type === TMPFS_MAGIC ? 'memory' : 'disk';
+  const f = files === 'memory' ? IN_MEMORY : DEFAULT;
+  return { memory: `${((f.memory * cost) / 1024 ** 3).toFixed(2)}GiB`, disk: `${(f.disk * cost).toFixed(0)}%`, files };
 }
 
 export const logLines = (dir: string) => {

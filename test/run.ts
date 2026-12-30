@@ -90,20 +90,22 @@
 // test/tmux-server.ts), and touches the default server only for homes that
 // shared it.
 //
-// The root goes under CALLBOARD_TEST_TMP when that is set, and under the
-// system temp directory otherwise. Tests see the run's root as
-// CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
+// The root goes under CALLBOARD_TEST_TMP when that is set, and otherwise in
+// memory, under /dev/shm, or on the disk where it cannot (test/place.ts). A
+// run that keeps more in memory than its limit is stopped, and fails. Tests
+// see the run's root as CALLBOARD_TEST_TMP; test/helpers.ts puts everything
+// under it.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { spawnSync } from '../src/spawn.ts';
 import { withStdio } from '../src/stdio.ts';
 import { createRequire } from 'node:module';
-import { existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type Left as LeftOut, needWords, parseScopeDecl, reasonLines, SCOPE_FILE, type ScopeDecl } from '../src/core/scope.ts';
 import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
-import { admit, announce, E2E_RUNS, holdRoot, openFiles, quickWhy, sweepOrphans, runCost, runSession } from './admission.ts';
+import { admit, announce, E2E_RUNS, openFiles, quickWhy, runCost, runSession } from './admission.ts';
 import { commonGitDir } from '../src/check.ts';
 import { builtOnSentence } from '../src/core/check.ts';
 import { writeCoverageMap } from './coverage.ts';
@@ -115,6 +117,7 @@ import { type Left, outputWatch } from './left-output.ts';
 import { offline } from './offline.ts';
 import { readsOf, undeclaredReads } from './reads.ts';
 import type { FileTime } from './tier-times.ts';
+import { makeRoot, memoryLimit, placeEnv, placeFiles, watchMemory } from './place.ts';
 import { NO_SOCKETS_VAR, socketProblem } from './sockets.ts';
 import { sweepRun } from './tmux-server.ts';
 
@@ -125,7 +128,6 @@ const args = process.argv.slice(2);
 const QUICK = args[0] === '--quick';
 /** What callboard tests lists this run as. */
 const KIND = QUICK ? 'quick' : 'run';
-const base = process.env['CALLBOARD_TEST_TMP'] || tmpdir();
 const lockDir = process.env['XDG_RUNTIME_DIR'] || tmpdir();
 
 function count(name: string, fallback: number): number;
@@ -146,6 +148,12 @@ const UNIT = count('CALLBOARD_TEST_UNIT_CONCURRENCY', 8);
 const E2E = count('CALLBOARD_TEST_CONCURRENCY', QUICK ? 2 : 4);
 /** The least time a test file may run before the runner ends it (test/file-budget.ts). */
 const FILE_BUDGET = count('CALLBOARD_TEST_FILE_BUDGET_MS', FILE_BUDGET_MS);
+try {
+  memoryLimit();
+} catch (e) {
+  process.stderr.write(`${(e as Error).message}\n`);
+  process.exit(2);
+}
 const gateSetting = process.env['CALLBOARD_TEST_CPU_GATE'] || 'on';
 if (gateSetting !== 'on' && gateSetting !== 'off') {
   process.stderr.write(`CALLBOARD_TEST_CPU_GATE is on or off, not "${gateSetting}"\n`);
@@ -360,12 +368,16 @@ function watchBudgets(phase: number, list: string[], times: Map<string, number>)
     if (!procs) return;
     const open = w.open();
     openFiles(lockDir, KIND, open);
+    openNow = open.map((f) => f.file);
     for (const f of due(open)) process.stderr.write(`${f.file} is still running: ${lasting(f.ms)} of its ${lasting(f.budgetMs)} budget used\n`);
   };
   look();
+  lookNow = look;
   const timer = setInterval(look, everyMs);
   return async () => {
     clearInterval(timer);
+    lookNow = () => {};
+    openNow = [];
     openFiles(lockDir, KIND, []);
     await Promise.all(endings);
     return over;
@@ -561,22 +573,21 @@ const shown = (() => {
   }
   return { cwd, session: runSession(), commit: commit.status === 0 ? commit.stdout.trim() : null, named: new Set((QUICK ? named : paths).map((f) => resolve(PROJECT, f))).size };
 })();
-const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown });
+const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), inMemory: placeFiles().memory, slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown });
 // A quick check never waits, but says it runs, so callboard tests lists it outside the queue.
 const unannounce = QUICK ? await announce(lockDir, { ...shown, e2e: e2eFiles.length > 0 }) : () => {};
-// The roots of earlier runs that were killed: their tests' sessions and files go now.
-sweepOrphans(base, (l) => process.stderr.write(`${l}\n`));
-const root = mkdtempSync(join(base, 'cb-run-'));
-// Held until this process exits, so no other runner, in any pid namespace, takes the root for an orphan.
-const rootLock = holdRoot(root);
+// The roots of earlier runs that were killed go now, with their tests' sessions, and the run gets its own.
+const { root, lock: rootLock, memory } = makeRoot((l) => process.stderr.write(`${l}\n`));
 const stopBusy = reportBusy(root);
 /** The run's CPU gate, once it has measured its first window; opened below, after the cleanup is in place. */
 let gate: Gate | null = null;
 let finished = false;
+let stopWatch = () => {};
 const finish = () => {
   if (finished) return;
   finished = true;
   stopBusy();
+  stopWatch();
   gate?.close();
   sweepRun(root);
   rootLock.close();
@@ -595,21 +606,34 @@ const endings: Promise<void>[] = [];
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   // Kept installed: a signal that comes while the run stops changes nothing, and must neither end the runner before
   // its tests nor start a second stop, which would find node --test gone and wait for nothing.
-  process.on(sig, () => {
+  process.on(sig, () => stopRun(sig, 130));
+}
+/** Stops the run before its end. Only this process may have been signalled (kill <pid>), and the tests run in their own process group: stop them, wait, then sweep and release. */
+function stopRun(sig: NodeJS.Signals, code: number): void {
+  if (stopping) return;
+  stopping = true;
+  void Promise.all([stopTests(sig), ...endings]).then(() => {
+    finish();
+    process.exit(code);
+  });
+}
+/** The test files running now, as last seen. */
+let openNow: string[] = [];
+/** Brings that up to date. */
+let lookNow = () => {};
+// Files on a disk have no limit.
+if (memory) {
+  stopWatch = watchMemory(root, (line) => {
     if (stopping) return;
-    stopping = true;
-    // Only this process may have been signalled (kill <pid>), and the tests
-    // run in their own process group: stop them, wait, then sweep and release.
-    void Promise.all([stopTests(sig), ...endings]).then(() => {
-      finish();
-      process.exit(130);
-    });
+    lookNow();
+    process.stderr.write(`${line}${openNow.length ? ` Running then: ${openNow.join(', ')}` : ''}\n`);
+    stopRun('SIGTERM', 1);
   });
 }
 
 // Every Node process of the run loads src/stdio.ts first, so what one prints reaches the pipe that reads it inside an
 // agent's sandbox: the test files' reports to node --test, and the output of the children a test reads.
-const env: NodeJS.ProcessEnv = offline(withStdio({ ...process.env, CALLBOARD_TEST_TMP: root }));
+const env: NodeJS.ProcessEnv = offline(withStdio({ ...process.env, ...placeEnv(root) }));
 delete env['CALLBOARD_TEST_GATE'];
 /** Where each test file's process records its output (test/output-preload.ts), for watchBudgets. */
 const outputsDir = join(root, 'outputs');
@@ -721,7 +745,7 @@ const held = gate ? gateLine(gate.stats()) : null;
 process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `${suiteHead()}\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
 const check = await node(['--test', join(ROOT, 'test', 'leftovers.check.ts')], env);
 if (stopping) await halt();
-admission?.finished();
+admission?.finished(memory);
 if (QUICK) process.stdout.write(`\n${quickSummary()}\n`);
 finish();
 process.exit(failed || check);

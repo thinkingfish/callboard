@@ -10,7 +10,6 @@ import { createServer } from 'node:net';
 import { type ClientRequest, type IncomingMessage, type RequestOptions, request } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-
 import { stripTypeScriptTypes } from 'node:module';
 import { basename, join, resolve } from 'node:path';
 import { runInProcess } from './inprocess.ts';
@@ -209,6 +208,8 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
   const env: NodeJS.ProcessEnv = {
     ...process.env, CALLBOARD_HOME: home, TMPDIR: join(dir, 'tmp'),
     CALLBOARD_MEMINFO: proc.meminfo, CALLBOARD_PRESSURE: proc.pressure, CALLBOARD_MOUNTS: proc.mounts,
+    // Nor /dev/shm, where other runs keep their files, which `cleanup tests` would remove. A test of it names a directory of its own.
+    CALLBOARD_SHM: join(dir, 'no-shm'),
   };
   // Callboard's clock, which the test advances instead of waiting (see
   // advance). Callboard reads it only for a home inside a run's cb-run-*
@@ -408,48 +409,12 @@ export function frozenClock(t: Cleanup, dir: string): { advance: (ms: number) =>
 
 /** Runs the CLI without blocking, so the test can act while the command waits: always spawned, as a process the test can watch and signal. */
 export function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | null; out: string }> {
-  return cbAsyncWith(e, {}, ...args);
-}
-
-function cbAsyncWith(e: Env, extra: Record<string, string>, ...args: string[]): Promise<{ status: number | null; out: string }> {
-  return spawnCb(e, extra, args).done;
-}
-
-function spawnCb(e: Env, extra: Record<string, string>, args: string[]): { child: ChildProcess; done: Promise<{ status: number | null; out: string }> } {
   addTime(`n:async:${args[0] ?? ''}`, 1);
-  const child = spawn(BIN, args, { cwd: e.repo, env: { ...e.env, ...extra } });
+  const child = spawn(BIN, args, { cwd: e.repo, env: e.env });
   let out = '';
   child.stdout.on('data', (d) => (out += d));
   child.stderr.on('data', (d) => (out += d));
-  return { child, done: new Promise((r) => child.on('close', (status) => r({ status, out }))) };
-}
-
-/**
- * A spawned Callboard command that stops at a pause point (src/faults.ts):
- * `reached` waits until it is there, and `open` lets it go on. The test acts
- * in between, inside what is otherwise one command's uninterrupted run.
- */
-export function cbPaused(e: Env, point: 'close-checked', ...args: string[]): {
-  done: Promise<{ status: number | null; out: string }>; reached: (what: string) => Promise<void>; open: () => void;
-} {
-  const dir = join(e.dir, `pause-${point}-${Date.now()}`);
-  mkdirSync(dir);
-  const { child, done } = spawnCb(e, { CALLBOARD_PAUSE_AT: point, CALLBOARD_PAUSE_DIR: dir }, args);
-  // A test that fails before it opens the point would leave the command waiting for good: teardown ends it first.
-  e.stopFirst(() => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-  });
-  let ended: { status: number | null; out: string } | null = null;
-  void done.then((r) => (ended = r));
-  return {
-    done,
-    reached: (what) => waitFor(what, () => {
-      if (existsSync(join(dir, `${point}.waiting`))) return true;
-      if (ended) throw new Error(`callboard ${args.join(' ')} ended (status ${ended.status}) before it reached ${point}:\n${ended.out}`);
-      return false;
-    }, { env: e }).then(() => undefined),
-    open: () => writeFileSync(join(dir, `${point}.open`), ''),
-  };
+  return new Promise((r) => child.on('close', (status) => r({ status, out })));
 }
 
 /** The least time between two ticks of tickUntil, from the end of one to the start of the next. */

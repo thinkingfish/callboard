@@ -77,9 +77,18 @@ text. Change it here, not in a harness-specific copy.
   holds the file's output once the file has ended (`test/left-output.ts`),
   and names it; the file's result stands. It says how
   long each tier took, and how many files the gate held back, if any,
-  and for how long, puts its
-  files under `CALLBOARD_TEST_TMP` or the system temp directory, and fails
-  if a test leaves a directory, tmux session, tmux server, or claimed tag behind. A
+  and for how long, and fails
+  if a test leaves a directory, tmux session, tmux server, or claimed tag behind.
+  It keeps the tests' files in memory, under `/dev/shm`, to spare the disk
+  (`test/place.ts`), as do a test file run on its own and `npm run sim`;
+  `CALLBOARD_TEST_TMP` names another directory. Where `/dev/shm` is missing,
+  is no tmpfs, runs no scripts, or has less free than a run may keep there,
+  or where less memory is available than that above
+  `resources.min-available`, the files go under the system temp directory,
+  and one line says so and why; systems other than Linux always use that. GitHub's runners
+  have a `/dev/shm`, so CI follows the same rule. A run that keeps more than
+  512 MiB in memory (`CALLBOARD_TEST_MEMORY_LIMIT`) is stopped and fails,
+  naming the largest directory and the test files it was running. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
   or `setup(t)` from `test/helpers.ts`, which remove it when the test
   ends. A file whose tests all start from one long preparation makes it
@@ -209,6 +218,8 @@ text. Change it here, not in a harness-specific copy.
   `test/reads.ts` what each test read of the repository, against what
   `check-scope.json` says, which `test/reads-preload.ts` records;
   `test/base.ts` the helpers that need nothing of Callboard's own;
+  `test/place.ts` where the tests' files go, and the limit on what a run
+  keeps in memory;
   `test/offline.ts` the environment that keeps tests off the network;
   `test/sockets.ts` the probe for whether sockets are refused, and the mark
   of a test that needs one;
@@ -220,9 +231,13 @@ text. Change it here, not in a harness-specific copy.
   `gh`, under a seeded scheduler, with invariants checked after every
   event. `npm run sim -- --seeds N` explores seeds; a failure not listed in
   `test/sim/known.ts` is shrunk to a regression in `test/sim/regressions/`.
+  `--closing` also closes, abandons, parks, and reopens the task at any
+  moment and judges what each close did (`test/sim/closing.ts`).
   `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),
-  `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`, and
-  `test/sim-publish.test.ts` run it in `npm test`. `npm run sim:core` checks the pure core exhaustively.
+  `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`,
+  `test/sim-publish.test.ts`, and `test/sim-close*.test.ts` (closing, whose
+  scenarios drive a run by hand through `test/sim/drive.ts`) run it in
+  `npm test`. `npm run sim:core` checks the pure core exhaustively.
 - `src/spawn.ts` holds the synchronous spawns (`execFileSync`,
   `spawnSync`) every other file imports instead of `node:child_process`'s,
   so no child's standard input is a pipe, which Codex's sandbox cannot
@@ -235,7 +250,11 @@ text. Change it here, not in a harness-specific copy.
   adds a fixture: run `node test/fixtures/schemas/generate.ts` and commit
   the file it writes. `test/migration.test.ts` fails while the current
   schema has none, and upgrades every fixture to it, which finds a column
-  that only new databases get (`test/schemas.ts`).
+  that only new databases get (`test/schemas.ts`). The fixtures are few:
+  the current schema, and the older ones that between them take every
+  upgrade step. The same test fails when a step has no fixture that takes
+  it, and names each older fixture the others make unnecessary: delete it
+  in the same change, after adding the new one.
 - `src/clock.ts` is the one clock: every time decision in `src/` reads
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it, or freeze it (`CALLBOARD_TEST_CLOCK`).
@@ -319,6 +338,10 @@ text. Change it here, not in a harness-specific copy.
   (`callboard message`): an agent's request, the `[message]` item, the
   developer's deliver and decline, and the handoffs that carry the message
   to its target and tell the sender the outcome.
+- `src/rejected.ts` holds the signals ingest refused: whose each is, the
+  `signal-rejected` handoff that tells the session that sent it, what its
+  workspace may read of the reason, and which ones the developer sees
+  (attention's `[signal-rejected]` item).
 - `src/speakers.ts` holds who talks to a session: who gave its last
   prompt (Callboard, a delegate, or the developer), `callboard say`, and
   whether a session stopped on its turn without a signal (attention's
@@ -352,8 +375,10 @@ text. Change it here, not in a harness-specific copy.
   read in the console (`advisor consult`, items named `kind:id`), and checks
   a PR body the developer edited before the approval goes. Each briefing's
   depth follows what the developer already knows (`briefing.depth` is the
-  default). Code and docs briefings share sections
-  with guidance tailored to each kind (`sectionsFor` in `src/core/advisor.ts`).
+  default). A code change's briefing has six sections, a docs task's only
+  Summary and Action Items (`sectionsFor` in `src/core/advisor.ts`);
+  `openingProblems` there holds the limits on a TL;DR and a Summary, and
+  `src/core/prose.ts` counts their sentences and words.
   The PR-body prompt quotes none of the briefing. The author drafts the body.
   At close, the docs note becomes a proposed idea labeled `docs`.
   `advisor briefings` shows how often each briefing was read and questioned. `advisorHold`

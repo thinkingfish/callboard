@@ -2,9 +2,9 @@
 // thresholds, what Callboard's own sessions and temp files use, the sweep for
 // what it does not track, the watcher's health, and the attention items and
 // report built from them. The figures come from src/resources.ts.
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
@@ -12,7 +12,7 @@ import { callboardHome } from './paths.ts';
 import { all, one, q, run, type FindingRow, type ParticipantRow, type Requester, type TaskRow, type WaitRow } from './store.ts';
 import { prefsFor, prefsForTask } from './prefs.ts';
 import { formatBytes, parseBytes, valueOf, type Effective } from './core/prefs.ts';
-import { diskUsage, processTable, readMemory, tmpfsUsage, treeRss, type Memory, type Tmpfs } from './resources.ts';
+import { diskUsage, processTable, procPaths, readMemory, tmpfsUsage, treeRss, type Memory, type Tmpfs } from './resources.ts';
 import { unlessStuck } from './adapters/tmux.ts';
 import { taskSnapshot, type Ctx } from './engine.ts';
 import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
@@ -180,6 +180,13 @@ export function waitOf(db: DB, participantId: string): WaitRow | undefined {
  */
 /** How the reason of a launch that waits for its base to be fetched begins, not for memory. */
 export const FETCH_WAIT = 'fetching origin/';
+/** How the reason of a launch that waits for tmux begins: while it cannot be asked, the role's last session may still run. */
+export const TMUX_WAIT = 'no answer to go by from tmux: ';
+
+/** What starts a waiting launch by itself, for a view; null when it waits for memory, which the developer can overrule. */
+export function waitsUntil(w: Pick<WaitRow, 'reason'>): string | null {
+  return w.reason.startsWith(FETCH_WAIT) ? 'the fetch ends' : w.reason.startsWith(TMUX_WAIT) ? 'tmux answers' : null;
+}
 
 export function holdLaunch(db: DB, p: ParticipantRow, via: string, g: Pick<Gate, 'reasons'>, by: Requester): WaitRow {
   const reason = g.reasons.join('; ');
@@ -477,7 +484,7 @@ export function recordTmux(c: Ctx, answered: boolean): void {
   if (answered === !since) return;
   setSetting(c.db, TMUX_STUCK, answered ? '' : now());
   if (answered) logEvent(c.db, 'tmux-answered', `tmux answers again; it had not since ${since}`);
-  else logEvent(c.db, 'tmux-stuck', 'tmux did not answer in time; nothing is typed, started, or ended until it does');
+  else logEvent(c.db, 'tmux-stuck', 'tmux did not answer, or could not be reached; nothing is typed, started, or ended until it does');
   c.out(answered ? 'tmux answers again' : 'tmux does not answer; shown in attention');
 }
 
@@ -489,7 +496,7 @@ function tmuxItem(c: Ctx): AttentionItem | null {
   return {
     key: `tmux:${since}`, kind: 'tmux', initiative: '-', task: '-', at: since,
     text: `tmux has not answered Callboard since ${clock(since)}. Until it does, Callboard types into no session and starts or ends none, and it takes none of them for ended: they may be running as before. This clears by itself once tmux answers.`,
-    action: `see whether tmux answers you: ${list}. If that hangs too, its server is stuck. Killing the server ends every session on it, so do that only if it does not recover`,
+    action: `see whether tmux answers you: ${list}. If that hangs, its server is stuck; if it fails, or does not list your sessions, their server may still run with its socket file gone. Killing the server ends every session on it, so do that only if it does not recover`,
   };
 }
 
@@ -510,6 +517,36 @@ export function testTmpRoot(): string {
 
 function tempRoots(): string[] {
   return [...new Set([tmpdir(), testTmpRoot()].map((r) => resolve(r)))];
+}
+
+/**
+ * Where test runs leave their directories: the temp roots, and /dev/shm,
+ * where a run keeps its files by default (test/place.ts). That one is shared
+ * by every program on the machine, so Callboard reads nothing there but
+ * directories named as test runs name theirs (TEST_DIR).
+ */
+export function testRoots(): string[] {
+  const shm = procPaths().shm;
+  return [...new Set([...tempRoots(), ...(existsSync(shm) ? [resolve(shm)] : [])])];
+}
+
+/** The test runs' directories in a root: directories only, never a file or a link of that name, which may be another program's (a shared memory object is a file). */
+export function testDirsIn(root: string): string[] {
+  try {
+    return readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && TEST_DIR.test(d.name)).map((d) => join(root, d.name));
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a path lies in a test run's directory in /dev/shm. */
+function inSharedTestDir(path: string): boolean {
+  try {
+    const rel = relative(realpathSync(procPaths().shm), realpathSync(path));
+    return TEST_DIR.test(rel);
+  } catch {
+    return false;
+  }
 }
 
 /** The home tag of a Callboard home: the cb<tag>- prefix of its session names. */
@@ -535,6 +572,8 @@ function liveTempDirs(db: DB): Set<string> {
 
 export interface TestTemp {
   bytes: number;
+  /** How much of it is in memory, under /dev/shm; absent when an earlier Callboard measured it. */
+  memory?: number;
   count: number;
   roots: string[];
   at: string;
@@ -568,7 +607,7 @@ export function sweep(c: Ctx, force = false): void {
     // Another home's session is that home's to track, unless it works in a
     // temp directory, as a test run's sessions do.
     const own = name.startsWith(ownTag);
-    if (!own && !insideTempRoot(path)) continue;
+    if (!own && !insideTempRoot(path) && !inSharedTestDir(path)) continue;
     found.push({
       key: `session:${name}`, kind: 'session', subject: name, size: table && pid ? treeRss(table, pid) : null, client: null, found_at: at,
       detail: own ? 'a tmux session named like this Callboard home\'s, which its database has no launch for'
@@ -587,15 +626,18 @@ export function sweep(c: Ctx, force = false): void {
     } catch {
       continue;
     }
+    const dirsHere = new Set(testDirsIn(root));
     for (const n of names) {
       const path = join(root, n);
-      if (TEST_DIR.test(n)) tests.push(path);
+      if (dirsHere.has(path)) tests.push(path);
       else if (n === `claude-${uid}` || n === `fake-${uid}`) {
         // Per-session directories, so a live session's files are told from an ended one's.
         for (const slug of safeList(path)) for (const s of safeList(join(path, slug))) candidates.push(join(path, slug, s));
       } else candidates.push(path);
     }
   }
+  const shared = testRoots().filter((r) => !tempRoots().includes(r)).flatMap(testDirsIn);
+  tests.push(...shared);
   const sizes = diskUsage([...new Set([...candidates, ...tests])]);
   const min = cleanupSize(c.db);
   const ended = new Map(all<{ temp_dir: string; participant_id: string; id: number; client: string }>(c.db,
@@ -615,12 +657,14 @@ export function sweep(c: Ctx, force = false): void {
   }
   // A lane's scratch that a crash or a moved root left behind; removed, not listed: nothing reads it once its session has ended.
   removeEndedScratch(c, scratchLanesDirs(c.db));
-  const bytes = tests.reduce((s, p) => s + (sizes.get(p) ?? 0), 0);
-  setSetting(c.db, TEST_TEMP, JSON.stringify({ bytes, count: tests.length, roots: tempRoots(), at } satisfies TestTemp));
+  const sum = (paths: string[]) => paths.reduce((s, p) => s + (sizes.get(p) ?? 0), 0);
+  const bytes = sum(tests);
+  const memory = sum(shared);
+  setSetting(c.db, TEST_TEMP, JSON.stringify({ bytes, memory, count: tests.length, roots: testRoots(), at } satisfies TestTemp));
   if (tests.length && bytes >= min) {
     found.push({
-      key: 'tests', kind: 'tests', subject: tempRoots().join(', '), size: bytes, client: null, found_at: at,
-      detail: `${dirs(tests.length, 'test temp')} (cb-e2e-*, cb-test-*, cb-run-*) left by test runs`,
+      key: 'tests', kind: 'tests', subject: testRoots().join(', '), size: bytes, client: null, found_at: at,
+      detail: `${dirs(tests.length, 'test temp')} (cb-e2e-*, cb-test-*, cb-run-*) left by test runs${memory ? `, ${fmt(memory)} of it in memory` : ''}`,
     });
   }
   tx(c.db, () => {
@@ -782,8 +826,8 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   const waits = all<WaitRow & { task_id: string; client: string }>(c.db,
     `SELECT w.*, p.task_id, i.client FROM launch_waits w JOIN participants p ON p.id = w.participant_id JOIN tasks t ON t.id = p.task_id
      JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL ORDER BY w.since`).filter((w) => v.client === null || w.client === v.client)
-    // One waiting for a fetch needs nothing from anyone.
-    .filter((w) => !w.reason.startsWith(FETCH_WAIT));
+    // One waiting for a fetch needs nothing from anyone, and [tmux] says what one waiting for tmux needs.
+    .filter((w) => !waitsUntil(w));
   const t = viewThresholds(c.db, v);
   let m: Measured | null = null;
   const lowNow = (mm: Memory) => mm.available !== null && mm.available < t.minAvailable;
@@ -837,7 +881,7 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
     ? all<FindingRow>(c.db, 'SELECT * FROM cleanup_findings ORDER BY size DESC')
     : all<FindingRow>(c.db, 'SELECT * FROM cleanup_findings WHERE client = ? ORDER BY size DESC', v.client);
   for (const f of findings) {
-    const size = f.size === null ? 'size unknown' : f.kind === 'session' ? `${fmt(f.size)} resident` : `${fmt(f.size)} on disk`;
+    const size = f.size === null ? 'size unknown' : f.kind === 'session' ? `${fmt(f.size)} resident` : f.kind === 'tests' ? `${fmt(f.size)} in all` : `${fmt(f.size)} on disk`;
     const action = f.kind === 'session' ? `if it is not yours to keep: callboard cleanup session ${f.subject}`
       : f.kind === 'tests' ? 'callboard cleanup tests (removes test directories untouched for an hour, and their tmux sessions)'
       : `if you do not need it: callboard cleanup temp ${f.subject}`;
@@ -895,7 +939,7 @@ export function resourcesText(c: Ctx, client?: string): string {
   for (const x of m.tasks) out.push(`${pad('')}  ${taskUseText(x)}${x.done ? ` → ${closeCommand(x)}` : ''}`);
   if (v.client === null) {
     const tt = testTemp(c.db);
-    out.push(`${pad('')}test temp space ${tt ? `${fmt(tt.bytes)} in ${dirs(tt.count)} under ${tt.roots.join(', ')} (as of ${clock(tt.at)})` : 'not measured yet (the watcher measures it)'}`);
+    out.push(`${pad('')}test temp space ${tt ? `${fmt(tt.bytes)} in ${dirs(tt.count)} under ${tt.roots.join(', ')} (${tt.memory ? `${fmt(tt.memory)} of it in memory; ` : ''}as of ${clock(tt.at)})` : 'not measured yet (the watcher measures it)'}`);
   }
   const rest = everythingElse(mem, own);
   if (rest !== null) out.push(`${pad('')}${ELSE}: ${fmt(rest)}`);

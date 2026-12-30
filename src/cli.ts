@@ -54,7 +54,7 @@ import { askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, req
 import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
-import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
+import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, testDirsIn, testRoots, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { githubBudget, sayGone } from './github.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, progress, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
@@ -83,11 +83,11 @@ import {
   evidenceText, forDocsOf, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
 import {
-  WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
+  WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, dismissInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
 } from './writer.ts';
 import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
 import {
-  ANSWER_LIMIT, BRIEFING_LIMIT, DEPTHS, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, SECTIONS, isDepth, isMemoryKind, missingSections, parseFindings, sectionOf,
+  ANSWER_LIMIT, BRIEFING_LIMIT, DEPTHS, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, isDepth, isMemoryKind, missingSections, openingProblems, parseFindings, sectionOf, sectionsFor,
 } from './core/advisor.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -316,7 +316,7 @@ Advisor (your coworker: it briefs you on each converged pair task before its PR 
 about what you read. Up to advisor.max-sessions sessions per workspace at once, advisor.standby of them kept ready, all reading
 the workspace's one memory, which the workspace's memory-maker alone writes from their proposals)
   briefing show <task> [--full]         read the advisor's briefing on the task's latest convergence (your first read is recorded).
-                                        At short depth it leaves the validation addendum out; --full shows it.
+                                        At short depth it leaves a code change's validation addendum out; --full shows it.
                                         Callboard posts the one your approval of the PR body shows, whole, as a comment on
                                         the PR it opens; later rounds' stay here.
                                         Its own copy is kept while the task is open and deleted when it closes. Nothing waits on a read
@@ -355,7 +355,8 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
             callboard pref set [--workspace W | --initiative I] briefing.depth short|normal|deep (default normal): how
             deep briefings go by default; the advisor sets each one's depth from what you already know of the change.
             At short, TL;DR and Action Items are in full and the rest in a few lines; the validation addendum is left
-            out of your copy (briefing show --full) and kept on the PR
+            out of your copy (briefing show --full) and kept on the PR. A TL;DR is at most two sentences and 50 words. A docs
+            task's briefing has only a Summary, of at most 150 words, and Action Items
   When a task closes, its briefing is deleted. Before that, the advisor's note for the docs is proposed to you as an
   idea labeled docs (callboard idea list --label docs); queue it, and the task it adds is a docs task.
   Run by the advisor and authors:
@@ -390,7 +391,10 @@ reason. It never edits docs itself. Each docs task's PR body, its verdicts, docs
                                         what it remembers of the docs (structure, voice, readers, your decisions), and
                                         (--log) each change with what prompted it. You never edit it: tell the writer
   writer restart [--workspace W]        end its session; the input it was on starts again in a fresh one
-  writer retry W<n>                     a failed input waits again
+  writer retry W<n>                     a failed input waits again; one paused after a failed start starts on the next pass.
+                                        Callboard tries a session that failed to start again by itself, after 5 minutes,
+                                        30 minutes, and 2 hours, and only then lists it in attention ([writer-failed])
+  writer dismiss W<n>                   leave a failed input for good: attention stops listing it (never delegated)
   Settings: callboard pref set [--workspace W] writer on|off (default off); writer.harness codex|claude|fake (default
             codex), writer.model M. It runs under the workspace's profile for that harness, counted apart from
             resources.max-sessions; a launch still waits for memory.
@@ -886,21 +890,14 @@ function cleanupCommand(c: Ctx, rest: string[], say: (s: string) => void): void 
     return;
   }
   if (sub === 'tests') {
-    const roots = [...new Set([tmpdir(), testTmpRoot()].map((r) => resolve(r)))];
+    const roots = testRoots();
     const sessions = c.adapter.sessions();
     let removed = 0;
     let kept = 0;
     let bytes = 0;
     let killed = 0;
     for (const root of roots) {
-      let names: string[] = [];
-      try {
-        names = readdirSync(root).filter((n) => TEST_DIR.test(n));
-      } catch {
-        continue;
-      }
-      for (const n of names) {
-        const dir = join(root, n);
+      for (const dir of testDirsIn(root)) {
         // A run still going touches its home's database every tick.
         const homes = [dir, join(dir, 'home'), ...safeDirs(dir).map((d) => join(dir, d, 'home'))];
         const touched = Math.max(...[dir, ...homes, ...homes.map((h) => join(h, 'callboard.db'))].map(mtimeMs));
@@ -2438,15 +2435,23 @@ function advisorSignal(argv: string[]): void {
     if (!v.task || v.file === undefined) die(usage);
     if (!v.depth || !isDepth(v.depth)) die(`${usage}: --depth is the depth you chose, one of ${DEPTHS.join(', ')}`);
     if (v.kind !== undefined && v.kind !== 'code' && v.kind !== 'docs') die(`${usage}: --kind is code or docs, as your prompt gives it`);
-    // Both kinds have the same sections; --kind, which the prompt passes, is still refused when it is not the task's (in a lane the database cannot be read here).
+    // The kind says which sections the briefing has. --kind, which the prompt passes, is refused when it is not the task's; in a lane the database cannot be read here, and it is all there is.
+    const found: { kind: 'code' | 'docs' | null } = { kind: v.kind ?? null };
     advisorOnly(v.task, (rdb) => {
       const t = q.task(rdb, v.task!);
       const kind = t && isDocsTask(rdb, t) ? 'docs' : 'code';
+      found.kind = kind;
       return v.kind !== undefined && v.kind !== kind ? `${v.task} is a ${kind === 'docs' ? 'docs task' : 'code change'}, not --kind ${v.kind}` : null;
     });
     const body = text();
-    const missing = missingSections(body);
-    if (missing.length) die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${SECTIONS.map((x) => x.title).join('; ')} (one "If you …" section per reader)`);
+    const kind = found.kind ?? 'code';
+    const missing = missingSections(body, kind);
+    if (missing.length) {
+      die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${sectionsFor(kind).map((x) => x.title).join('; ')}` +
+        `${kind === 'code' ? ' (one "If you …" section per reader)' : ''}${found.kind ? '' : '; for a docs task, pass --kind docs'}`);
+    }
+    const problems = openingProblems(body, kind);
+    if (problems.length) die(`${problems.join(' ')} Then submit it again.`);
     if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
     let docs: string | null = null;
     if (v.docs !== undefined) {
@@ -2467,11 +2472,12 @@ function advisorSignal(argv: string[]): void {
   }
   if (sub === 'ask') {
     const q0 = text();
-    const keys = SECTIONS.map((x) => x.key);
+    // Either kind's: ingest, which reads the task, refuses one its briefing does not have.
+    const keys = [...new Set([...sectionsFor('code'), ...sectionsFor('docs')].map((x) => x.key))];
     const usage = `usage: advisor ask --task T (--section ${keys.join('|')} | --consult C<n> | --check K<n>) "<question>"`;
     const forDev = v.consult ?? v.check;
     if (!v.task || !q0 || [v.section, v.consult, v.check].filter((x) => x !== undefined).length !== 1) die(usage);
-    if (v.section !== undefined && !sectionOf(v.section)) die(`--section is one of ${keys.join(', ')}`);
+    if (v.section !== undefined && !sectionOf(v.section) && !sectionOf(v.section, 'docs')) die(`--section is one of ${keys.join(', ')}`);
     if (forDev !== undefined && !/^[CK]?\d+$/i.test(forDev)) die(usage);
     if (q0.length > QUESTION_LIMIT) die(`the question is ${q0.length} characters; the limit is ${QUESTION_LIMIT}. Ask one thing at a time.`);
     advisorOnly(v.task);
@@ -3712,7 +3718,13 @@ function dispatch(argv: string[], given: CliIo): void {
         say(attempt(() => retryInput(db, ref)));
         return;
       }
-      die('usage: writer status|memory|restart [--workspace W] (memory: [--log]) | writer ask [--workspace W] "<request>" | --file F|- | writer track|untrack <repo> [--workspace W] | writer retry W<n>; the writer runs writer task, close, remember, and forget');
+      if (sub === 'dismiss') {
+        const [ref] = a.positionals;
+        if (!ref || a.positionals.length !== 1) die('usage: writer dismiss W<n>');
+        say(attempt(() => dismissInput(db, ref)));
+        return;
+      }
+      die('usage: writer status|memory|restart [--workspace W] (memory: [--log]) | writer ask [--workspace W] "<request>" | --file F|- | writer track|untrack <repo> [--workspace W] | writer retry|dismiss W<n>; the writer runs writer task, close, remember, and forget');
     }
     case 'digest': {
       const a = args(rest, { workspace: { type: 'string' } });

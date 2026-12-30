@@ -33,7 +33,7 @@ function harnesses(e: Env): { log: string; bin: string } {
     'case "$*" in',
     '  *new-session*) exit 0 ;;',
     '  *respawn-pane*) echo "create window failed: stand-in" >&2; exit 1 ;;',
-    '  *) echo "no server running" >&2; exit 1 ;;',
+    '  *) echo "error connecting to /tmp/cb-no-such/stub (No such file or directory)" >&2; exit 1 ;;',
     'esac',
     '',
   ].join('\n'), { mode: 0o755 });

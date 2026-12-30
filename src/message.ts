@@ -124,7 +124,7 @@ function lastRound(db: DB, taskId: string): number {
 }
 
 /** Inserts a handoff whose prompt names its own ID; returns that ID, or the existing one's for the same trigger. */
-function addHandoff(db: DB, task: TaskRow, key: string, kind: string, to: string, prompt: (id: number) => string): number {
+export function addHandoff(db: DB, task: TaskRow, key: string, kind: string, to: string, prompt: (id: number) => string): number {
   const existing = one<{ id: number }>(db, 'SELECT id FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key);
   if (existing) return existing.id;
   const id = run(db, `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)

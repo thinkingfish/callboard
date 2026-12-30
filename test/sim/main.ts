@@ -1,4 +1,4 @@
-// npm run sim -- [--seeds N] [--from S] [--seed S] [--jobs J] [--no-shrink] [--shrink-known] [--log] [--drafts]
+// npm run sim -- [--seeds N] [--from S] [--seed S] [--jobs J] [--no-shrink] [--shrink-known] [--log] [--drafts] [--closing]
 //
 // Explores seeds: runs the simulation for seeds S..S+N-1 (default 1..100),
 // J processes at once (default 4), and prints each failing seed with its
@@ -7,27 +7,30 @@
 // regression under test/sim/regressions/, unless --no-shrink; a known one
 // only with --shrink-known. --seed S runs one seed and prints its event
 // log; --log prints every run's. --drafts turns pr.draft-at-convergence on in
-// every run with the PR flow. Exits 1 when a seed fails in a way not
+// every run with the PR flow. --closing closes, abandons, parks, and reopens the
+// task at any moment (test/sim/closing.ts). Exits 1 when a seed fails in a way not
 // known. A seed whose worker exits badly or reports no result, or whose
 // actions throw, fails as a simulator failure.
 import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { configFor, formatLog, runSim, type RunConfig, type RunResult } from './scheduler.ts';
+import { closingFor } from './closing.ts';
 import { shrink, writeRegression } from './shrink.ts';
 import { knownIssue } from './known.ts';
 import type { InvariantName } from './invariants.ts';
 import { failedSeed, type Line, workerResult } from './workers.ts';
+import { simTempRoot } from './world.ts';
 
 const a = parseArgs({
   options: {
     seeds: { type: 'string' }, from: { type: 'string' }, seed: { type: 'string' }, jobs: { type: 'string' },
-    'no-shrink': { type: 'boolean' }, 'shrink-known': { type: 'boolean' }, log: { type: 'boolean' }, drafts: { type: 'boolean' }, worker: { type: 'boolean' },
+    'no-shrink': { type: 'boolean' }, 'shrink-known': { type: 'boolean' }, log: { type: 'boolean' }, drafts: { type: 'boolean' }, closing: { type: 'boolean' }, worker: { type: 'boolean' },
   },
 });
 
 /** A seed's configuration, as this command's options change it. */
 function config(seed: number): RunConfig {
-  const cfg = configFor(seed);
+  const cfg = a.values.closing ? closingFor(seed) : configFor(seed);
   return a.values.drafts && cfg.prFlow ? { ...cfg, drafts: true } : cfg;
 }
 
@@ -54,6 +57,8 @@ if (a.values.worker) {
   process.exit(0);
 }
 
+// Made here, before the workers start: they put their seeds' files in it, and it goes when this process ends.
+simTempRoot();
 const jobs = Math.max(1, Math.min(Number(a.values.jobs ?? 4), count));
 const lines: Line[] = [];
 const t0 = Date.now();
@@ -72,7 +77,7 @@ if (jobs === 1 || a.values.log || a.values.seed) {
 
 async function worker(seeds: number[]): Promise<void> {
   for (const s of seeds) {
-    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, '--worker', '--seed', String(s), ...(a.values.drafts ? ['--drafts'] : [])], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, '--worker', '--seed', String(s), ...(a.values.drafts ? ['--drafts'] : []), ...(a.values.closing ? ['--closing'] : [])], { stdio: ['ignore', 'pipe', 'inherit'] });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     const [code, signal] = await new Promise<[number | null, string | null]>((r) => child.on('close', (c, sig) => r([c, sig])));

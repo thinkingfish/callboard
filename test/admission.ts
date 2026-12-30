@@ -17,7 +17,10 @@
 //   measured it, per unit of cost, times this run's cost. A run's cost is
 //   its end-to-end concurrency plus half its unit concurrency, as far as it
 //   has files for them (8 with the defaults; 0.5 for one unit file). Before
-//   any history, DEFAULT per unit of cost.
+//   any history, DEFAULT per unit of cost. A run's test files count as
+//   memory when they are kept there (test/place.ts) and as disk otherwise, so
+//   the log says which (files=), and those two are learned from runs of the
+//   same kind only.
 // - A run starts when, with its projected footprint and that of every run
 //   admitted in the last SETTLE_MS (whose use the measurement does not show
 //   yet) added, busy CPU stays within CPU_SHARE of the cores, the busiest
@@ -115,6 +118,8 @@ export const MIN_WINDOWS = 3;
 export const E2E_RUNS = DEFAULT_E2E_RUNS;
 /** A run's footprint per unit of cost before there is history: a full suite (cost 8) as 8 cores, 1.5 GiB, and a fifth of the disk's time. */
 export const DEFAULT: Footprint = { cpu: 1, memory: (1.5 * GiB) / 8, disk: 20 / 8 };
+/** The same for a run that keeps its tests' files in memory (test/place.ts): they count as memory (a full suite keeps up to 73 MB), and what it writes elsewhere, about 4 MB, is no load on the disk. */
+export const IN_MEMORY: Footprint = { ...DEFAULT, memory: DEFAULT.memory + (0.1 * GiB) / 8, disk: 0 };
 
 /** What a run adds: busy cores, bytes of memory, and percent of the busiest disk's time. */
 export interface Footprint {
@@ -263,6 +268,8 @@ export interface Learned {
   cpu: number | null;
   memory: number | null;
   disk: number | null;
+  /** Whether it kept its tests' files in memory; a line that does not say is an older runner's, which kept them on the disk. */
+  inMemory?: boolean;
 }
 
 const median = (xs: number[]) => {
@@ -271,11 +278,17 @@ const median = (xs: number[]) => {
   return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
 };
 
-/** A run's projected footprint: per resource, the median per unit of cost over the last HISTORY runs that measured it, times this run's cost. */
-export function project(history: readonly Learned[], cost: number): { footprint: Footprint; runs: number } {
+/**
+ * A run's projected footprint: per resource, the median per unit of cost over
+ * the last HISTORY runs that measured it, times this run's cost. What the
+ * tests' files take is memory or disk by where a run keeps them, so those two
+ * are learned only from runs that kept theirs where this one does.
+ */
+export function project(history: readonly Learned[], cost: number, inMemory = false): { footprint: Footprint; runs: number } {
+  const first = inMemory ? IN_MEMORY : DEFAULT;
   const per = (k: keyof Footprint) => {
-    const xs = history.filter((h) => h[k] !== null && h.cost > 0).slice(-HISTORY).map((h) => h[k]! / h.cost);
-    return { value: xs.length ? median(xs) : DEFAULT[k], n: xs.length };
+    const xs = history.filter((h) => h[k] !== null && h.cost > 0 && (k === 'cpu' || !!h.inMemory === inMemory)).slice(-HISTORY).map((h) => h[k]! / h.cost);
+    return { value: xs.length ? median(xs) : first[k], n: xs.length };
   };
   const cpu = per('cpu');
   const memory = per('memory');
@@ -433,7 +446,7 @@ export function history(lockDir: string): Learned[] {
       return m ? Number(m[1]) : null;
     };
     const memory = get(/ added-memory=([\d.]+)GiB/);
-    out.push({ cost: get(/ cost=([\d.]+)/) ?? 0, cpu: get(/ added-cpu=([\d.]+)/), memory: memory === null ? null : memory * GiB, disk: get(/ added-disk=([\d.]+)%/) });
+    out.push({ cost: get(/ cost=([\d.]+)/) ?? 0, cpu: get(/ added-cpu=([\d.]+)/), memory: memory === null ? null : memory * GiB, disk: get(/ added-disk=([\d.]+)%/), inMemory: / files=memory\b/.test(line) });
   }
   return out.filter((h) => h.cost > 0);
 }
@@ -871,6 +884,8 @@ function measureRun(lockDir: string, footprint: Footprint, every: number, alone:
 export interface AdmitOptions {
   lockDir: string;
   cost: number;
+  /** Whether its tests' files would go in memory if it started now (test/place.ts). */
+  inMemory: boolean;
   /** CALLBOARD_TEST_SLOTS, or null when unset. */
   slots: number | null;
   /** Whether this run has end-to-end files. */
@@ -889,8 +904,8 @@ export interface AdmitOptions {
 export interface Admission {
   /** Frees the run's place. */
   release(): void;
-  /** Logs what the run added, once it has run to its end. */
-  finished(): void;
+  /** Logs what the run added, once it has run to its end, and whether it kept its tests' files in memory. */
+  finished(inMemory: boolean): void;
 }
 
 /** Waits until the machine has room for this run, registers it, and returns its admission. */
@@ -898,7 +913,7 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
   if (!hasFlock()) return pidLock(o.lockDir, o.say);
   const every = Number(process.env['CALLBOARD_TEST_CHECK_MS']) || CHECK_MS;
   const rules = { ...machineRules(), capSet: o.slots !== null, e2eRuns: o.e2eRuns };
-  const { footprint, runs: learnedFrom } = project(history(o.lockDir), o.cost);
+  const { footprint, runs: learnedFrom } = project(history(o.lockDir), o.cost, o.inMemory);
   const asked = Date.now();
   // A ticket marks this run's place in line until it is admitted, held like
   // a run's lock, so a waiter that dies leaves a ticket the others skip.
@@ -994,7 +1009,7 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
               mine!.release();
               rmSync(file, { force: true });
             },
-            finished: () => {
+            finished: (inMemory) => {
               const r = stop();
               if (!r) return;
               // A baseline that held another run's use would make this run's look smaller.
@@ -1003,6 +1018,7 @@ export async function admit(o: AdmitOptions): Promise<Admission> {
                 'finished', `pid=${process.pid}`, `took=${Math.round((Date.now() - now.at) / 1000)}s`, `cost=${num(o.cost)}`,
                 `baseline=${clean ? 'alone' : 'shared'}`, `alone-windows=${r.windows.length}`, `shared-windows=${r.shared}`,
                 `added-cpu=${known(a.cpu, (n) => n.toFixed(2))}`, `added-memory=${known(a.memory, gib)}`, `added-disk=${known(a.disk, (n) => `${n.toFixed(1)}%`)}`,
+                `files=${inMemory ? 'memory' : 'disk'}`,
               ]);
             },
           };

@@ -19,7 +19,7 @@ import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
 import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
-import { NOT_ANSWERING, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
+import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
 import { startWaiting } from './launch.ts';
@@ -50,7 +50,8 @@ import { sessionLogsStep } from './sessionlogs.ts';
 import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
-import { ingestMessage, sendMessageHandoffs, settleMessages } from './message.ts';
+import { ingestMessage, messageTarget, sendMessageHandoffs, settleMessages } from './message.ts';
+import { conflictWith, originOf, recordRejection, SignalRefused, workspaceOfTask } from './rejected.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
@@ -85,6 +86,7 @@ export function receiptTimeout(db: DB): number {
 export function ingestSpool(c: Ctx): void {
   const lanes = new Map(all<{ name: string }>(c.db, 'SELECT name FROM clients').map((r) => [laneDirName(r.name), r.name]));
   for (const { name, data, lane } of readSpool()) {
+    const from = lane === undefined ? undefined : lanes.get(lane) ?? null;
     const kind = String(data['kind'] ?? '');
     try {
       if (lane !== undefined) ownWorkspaceOnly(c, lanes.get(lane), lane, kind, data);
@@ -111,9 +113,9 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'writer-task') ingestWriterTask(c, data);
       else if (kind === 'writer-close') ingestWriterClose(c, data);
       else if (kind === 'writer-memory') ingestWriterMemory(c, data);
-      else reject(c, name, `unknown signal kind "${kind}"`, data);
+      else reject(c, name, new Error(`unknown signal kind "${kind}"`), data, from);
     } catch (e) {
-      reject(c, name, (e as Error).message, data);
+      reject(c, name, e as Error, data, from);
     }
     removeSpool(name);
   }
@@ -128,7 +130,7 @@ function ingestNotifyFailed(c: Ctx, d: Record<string, unknown>): void {
 }
 
 /** Signals that name a task: a session sends them only for its own. */
-const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note', 'message'];
+const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note', 'message', 'pr'];
 
 /**
  * The second check of a session's lane (the CLI makes the first): a signal
@@ -140,9 +142,14 @@ function ownTaskOnly(c: Ctx, kind: string, d: Record<string, unknown>): void {
   const p = typeof pid === 'string' && pid ? q.participant(c.db, pid) : undefined;
   // An unknown participant is the kind's own check to report.
   if (p && p.task_id !== String(d['task'] ?? '')) {
-    throw new Error(`${kind} for ${String(d['task'] ?? '')} came from ${p.id}, a session of task ${p.task_id}; a session sends signals only for its own task`);
+    const named = String(d['task'] ?? '');
+    const why = notOwnTask(kind, named, p);
+    // The sender named that task itself: said back to it, it tells nothing.
+    throw new SignalRefused(why, why);
   }
 }
+
+const notOwnTask = (kind: string, task: string, p: ParticipantRow): string => `${kind} for ${task} came from ${p.id}, a session of task ${p.task_id}; a session sends signals only for its own task`;
 
 /**
  * A signal from a lane's spool directory names only that lane's workspace: its
@@ -152,29 +159,38 @@ function ownTaskOnly(c: Ctx, kind: string, d: Record<string, unknown>): void {
  */
 function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind: string, d: Record<string, unknown>): void {
   if (client === undefined) throw new Error(`a ${kind} signal in spool directory ${dir}, which belongs to no workspace`);
-  const workspaceOfTask = (id: string) => one<{ client: string }>(c.db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
-  const other = (what: string) => new Error(`a ${kind} signal from workspace ${client}'s lane names ${what}, which is not workspace ${client}'s; a lane sends signals only for its own workspace`);
+  // A task or session of another workspace and one that does not exist are refused here, together: the workspace
+  // reads the same of both (SignalRefused), so a session does not learn what another holds. The developer reads which.
+  const refused = (what: string, told: string, exists: boolean) => !exists ? new SignalRefused(told, told)
+    : new SignalRefused(`a ${kind} signal from workspace ${client}'s lane names ${what}, which is not workspace ${client}'s; a lane sends signals only for its own workspace`, told);
+  const from = originOf(c.db, d, client).participant;
   const task = d['task'];
   // A delegate's question that names no task is the developer's shell's alone (askAsDelegateCli): a lane names none.
   if (kind === 'ask' && (typeof task !== 'string' || !task)) {
     throw new Error(`an ask that names no task came from workspace ${client}'s lane; only the developer's shell asks a question that names no task`);
   }
   if (typeof task === 'string' && task) {
-    const owner = workspaceOfTask(task);
-    if (owner !== undefined && owner !== client) throw other(`task ${task}`);
+    const owner = workspaceOfTask(c.db, task);
+    if (owner !== client) {
+      const told = from && OWN_TASK_SIGNALS.includes(kind) ? notOwnTask(kind, task, from) : `a ${kind} signal names unknown task "${task}"`;
+      throw refused(`task ${task}`, told, owner !== undefined);
+    }
   }
   // A message's target, too, is a participant the lane must not reach.
   for (const key of ['participant', 'to']) {
     const pid = d[key];
     if (typeof pid !== 'string' || !pid) continue;
     const p = q.participant(c.db, pid);
-    if (p && workspaceOfTask(p.task_id) !== client) throw other(`participant ${pid}`);
+    if (!p || workspaceOfTask(c.db, p.task_id) !== client) {
+      const none = key === 'to' && from ? messageTarget(c.db, from.task_id, pid) : null;
+      throw refused(`participant ${pid}`, none && 'refuse' in none ? none.refuse : `unknown participant ${pid}`, !!p);
+    }
   }
   for (const key of ['launch', 'session_launch']) {
     const id = Number(d[key]);
     if (!d[key] || !Number.isInteger(id)) continue;
     const l = one<{ task_id: string }>(c.db, 'SELECT p.task_id FROM launches l JOIN participants p ON p.id = l.participant_id WHERE l.id = ?', id);
-    if (l && workspaceOfTask(l.task_id) !== client) throw other(`launch L${id}`);
+    if (l && workspaceOfTask(c.db, l.task_id) !== client) throw refused(`launch L${id}`, `unknown launch L${id}`, true);
   }
 }
 
@@ -204,14 +220,17 @@ function ingestRefused(c: Ctx, d: Record<string, unknown>): void {
   const commands = [...new Set(recent.map((e) => /ran callboard (.*?); refused/.exec(e.detail)?.[1] ?? '?'))];
   const reason = `${who} was refused ${recent.length === 1 ? 'a command' : `${recent.length} commands`} that a session cannot run: ${commands.map((x) => `callboard ${x}`).join(', ')}. `
     + 'A session reads only its own workspace\'s work and sends signals only for its own task. Look at what it is trying to do; if it needs one of these, answer it or run the command yourself.';
-  run(c.db, `INSERT INTO rejected_signals (at, spool_name, reason, payload) VALUES (?, ?, ?, ?)
-             ON CONFLICT(spool_name) DO UPDATE SET at = excluded.at, reason = excluded.reason, payload = excluded.payload, dismissed = 0`,
-    now(), key, reason, JSON.stringify(d));
+  const o = originOf(c.db, d, undefined);
+  run(c.db, `INSERT INTO rejected_signals (at, spool_name, reason, payload, client, task_id, participant_id) VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(spool_name) DO UPDATE SET at = excluded.at, reason = excluded.reason, payload = excluded.payload, dismissed = 0,
+               client = excluded.client, task_id = excluded.task_id, participant_id = excluded.participant_id`,
+    now(), key, reason, JSON.stringify(d), o.client, o.task, o.participant?.id ?? null);
 }
 
-function reject(c: Ctx, name: string, reason: string, data: Record<string, unknown>): void {
-  run(c.db, 'INSERT OR IGNORE INTO rejected_signals (at, spool_name, reason, payload) VALUES (?, ?, ?, ?)', now(), name, reason, JSON.stringify(data));
-  c.out(`rejected signal ${name}: ${reason}`);
+/** lane: the workspace whose lane sent it, null for a lane directory of none, undefined for the spool itself. */
+function reject(c: Ctx, name: string, error: Error, data: Record<string, unknown>, lane: string | null | undefined): void {
+  recordRejection(c.db, name, error, data, originOf(c.db, data, lane));
+  c.out(`rejected signal ${name}: ${error.message}`);
 }
 
 function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
@@ -713,7 +732,7 @@ function ingestPr(c: Ctx, d: Record<string, unknown>): void {
   if (had && samePr(had.url, url)) return;
   const at = String(d['at'] ?? now());
   const other = othersDraft(c.db, task.id, pr, at);
-  if (other) throw new Error(`pr for ${task.id}: ${other}, so ${task.id} cannot record it as its own`);
+  if (other) throw conflictWith(c.db, workspaceOfTask(c.db, task.id), other.task, `pr for ${task.id}: ${other.why}, so ${task.id} cannot record it as its own`);
   tx(c.db, () => {
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
     // A PR opened by hand carries the latest body the developer approved, if any: an edit on GitHub is compared with it.
@@ -923,36 +942,58 @@ function hookEvidence(db: DB, launchId: number): HookEvidence[] {
   });
 }
 
+/**
+ * The rollout in a launch's Codex profile, started since the launch, that
+ * carries its nonce: Codex writes the first prompt there as it takes it. A
+ * subagent the session spawned may carry the nonce too, and is left out; one
+ * that cannot yet say whose it is comes back as unknown.
+ */
+function codexRolloutOf(p: ParticipantRow, launch: LaunchRow): { file: string; sessionId: string; source: RolloutSource; nonce: string } | null {
+  const profile = resolve(p.profile);
+  const nonce = `[callboard launch L${launch.id}]`;
+  const root = join(profile, 'sessions');
+  const t0 = Date.parse(launch.requested_at) - 60_000;
+  const days = new Set<string>();
+  for (const t of [t0, nowMs()]) {
+    const d = new Date(t);
+    days.add(join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')));
+  }
+  for (const day of days) {
+    if (!existsSync(day)) continue;
+    for (const f of readdirSync(day)) {
+      const m = /-([0-9a-f-]{36})\.jsonl$/.exec(f);
+      if (!m) continue;
+      const file = join(day, f);
+      // Only inside the profile, as the filesystem resolves it.
+      if (!inside(file, profile)) continue;
+      const source = rolloutSource(file);
+      if (source === 'subagent') continue;
+      if (readFileSync(file, 'utf8').includes(nonce)) return { file, sessionId: m[1]!, source, nonce };
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether a launch's session took its first prompt, so that it may have acted
+ * on it: a hook event besides its session's start and end, or, for Codex,
+ * which reports nothing before its first turn ends or asks for approval, a
+ * rollout with the prompt in it. One that cannot yet say whose it is counts:
+ * a caller that starts the work again must not do so on a doubt.
+ */
+export function tookPrompt(db: DB, launch: LaunchRow): boolean {
+  if (one(db, "SELECT 1 FROM hook_events WHERE launch_id = ? AND event NOT IN ('SessionStart', 'SessionEnd')", launch.id)) return true;
+  const p = q.participant(db, launch.participant_id);
+  return p?.harness === 'codex' && !!codexRolloutOf(p, launch);
+}
+
 /** Look for the session's own record under the profile when hooks are missing. */
 function scanForSession(p: ParticipantRow, launch: LaunchRow): { sessionId: string; how: string } | null {
   const profile = resolve(p.profile);
   if (p.harness === 'codex') {
-    // Find a rollout started after the launch whose briefing carries the nonce.
-    const nonce = `[callboard launch L${launch.id}]`;
-    const root = join(profile, 'sessions');
-    const t0 = Date.parse(launch.requested_at) - 60_000;
-    const days = new Set<string>();
-    for (const t of [t0, nowMs()]) {
-      const d = new Date(t);
-      days.add(join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')));
-    }
-    for (const day of days) {
-      if (!existsSync(day)) continue;
-      for (const f of readdirSync(day)) {
-        const m = /-([0-9a-f-]{36})\.jsonl$/.exec(f);
-        if (!m) continue;
-        const file = join(day, f);
-        // Only inside the profile, as the filesystem resolves it; a subagent the session spawned may carry the nonce
-        // too, and is never the session; a rollout that cannot yet say which it is holds the scan until it can.
-        if (!inside(file, profile)) continue;
-        const source = rolloutSource(file);
-        if (source === 'subagent') continue;
-        if (!readFileSync(file, 'utf8').includes(nonce)) continue;
-        if (source === 'unknown') return null;
-        return { sessionId: m[1]!, how: `found rollout ${file} carrying ${nonce}` };
-      }
-    }
-    return null;
+    const r = codexRolloutOf(p, launch);
+    // A rollout that cannot yet say whose it is holds the scan until it can.
+    return r && r.source === 'session' ? { sessionId: r.sessionId, how: `found rollout ${r.file} carrying ${r.nonce}` } : null;
   }
   if (p.harness === 'agy') {
     // agy names its session itself, so only its first prompt says which launch a transcript is of.
@@ -1254,6 +1295,7 @@ export function refreshParticipants(c: Ctx): void {
       state = ev.state;
       if (!screen.idle && /dialog|permission/.test(screen.why)) state = 'permission';
       else if (!screen.idle && /working/.test(screen.why)) state = 'working';
+      else if (screen.why === TOO_NARROW && state === 'idle') state = 'unknown'; // A turn Callboard did not start may run (busyUnaccounted).
       status = 'running';
     }
     if (state !== p.state || status !== p.status) {
@@ -1507,6 +1549,16 @@ function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number, 
   const r = run(c.db, 'INSERT INTO predictions (task_id, at, rounds, next, agent, profile, reason, key, delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     task.id, now(), rounds, p.next, target?.agentName ?? null, target?.profile ?? null, p.reason, key, delivery ? 1 : 0);
   c.out(`P${r.lastId} ${task.id}: ${describePrediction(p)}`);
+}
+
+/**
+ * When the turn a prediction says is open began: when a pass first saw it.
+ * Null while no pass has: the thread, or an answer, moved the turn since the
+ * last one, whose recorded time is the turn's before it.
+ */
+export function turnBegan(db: DB, taskId: string, p: Prediction): string | null {
+  const last = q.lastPrediction(db, taskId);
+  return last && last.key === predictionKey(p) ? last.at : null;
 }
 
 export function describePrediction(p: Prediction): string {
@@ -1844,9 +1896,9 @@ function raiseNoPr(c: Ctx, task: TaskRow, author: ParticipantRow, round: Round):
  * read, so an answer is evidence on its own.
  */
 export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, rounds: Round[]): string | null {
-  // A message between tasks, or its outcome, asks for no answer: the recipient's next round, read, or signal may be
+  // A message between tasks, its outcome, or a refused signal's notice asks for no answer: the recipient's next round, read, or signal may be
   // its own work, so only the message's own marker says it arrived.
-  if (!P.MESSAGE_KINDS.has(h.kind)) {
+  if (!P.ASIDE_KINDS.has(h.kind)) {
     const inferred = answeredEvidence(c, h, target, rounds);
     if (inferred) return inferred;
   }
@@ -1982,7 +2034,7 @@ export function receiptOverdue(db: DB, h: HandoffRow): boolean {
 function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
   for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'sent' AND acted_at IS NULL", task.id)) {
     const target = q.participant(c.db, h.to_participant)!;
-    if (h.kind === 'answer' || h.kind === PARK_NOTE || FOLLOW_UPS.has(h.kind) || ADVISOR_KINDS.has(h.kind) || P.MESSAGE_KINDS.has(h.kind)) continue;
+    if (h.kind === 'answer' || h.kind === PARK_NOTE || FOLLOW_UPS.has(h.kind) || ADVISOR_KINDS.has(h.kind) || P.ASIDE_KINDS.has(h.kind)) continue;
     const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
     if (acted) {
       run(c.db, 'UPDATE handoffs SET acted_at = ?, read_at = COALESCE(read_at, ?) WHERE id = ?', now(), now(), h.id);
@@ -2021,8 +2073,8 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
     if (!followUps && FOLLOW_UPS.has(h.kind)) continue;
     // A pending review handoff that the thread has moved past is obsolete.
     const current = isTurn(p) ? p.trigger : null;
-    // The advisor's questions and answers are not turns of the review: ensureAdvisorHandoffs cancels them.
-    if (ADVISOR_KINDS.has(h.kind) ? false : FOLLOW_UPS.has(h.kind) ? !followUps!.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
+    // The advisor's questions and answers are not turns of the review: ensureAdvisorHandoffs cancels them. Nor is a refused signal's notice.
+    if (ADVISOR_KINDS.has(h.kind) || h.kind === P.SIGNAL_REJECTED ? false : FOLLOW_UPS.has(h.kind) ? !followUps!.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
       if (openQ.length > 0 && p.next === 'waiting-on-yao' && p.why === 'question') {
         setHold(c, h, `paused: question Q${openQ[0]!.id} is waiting on Yao`);
         continue;

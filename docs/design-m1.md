@@ -480,7 +480,10 @@ the applicable Callboard prompt, Attention lists `[stopped]` after
 `stopped-after` minutes (default 2, `callboard config set stopped-after <minutes>`).
 Count from the later of the first idle event after the last prompt and
 the watcher’s last observation of live background work (`background_live_at`),
-which can differ from the process exit time. A progressing command,
+which can differ from the process exit time, or, on the session’s own
+turn, from when that turn began. While nobody holds the turn, a question
+of the session’s own that waits on the developer, or whose answer has not
+reached it yet, suppresses the item, whenever it was asked. A progressing command,
 subagent or harness task suppresses the item even past `waiting-after`
 (default 120 minutes), when a long wait moves to the idle list. Other
 idle turns use `idle-after` (default 30 minutes). Work with no progress
@@ -1569,32 +1572,47 @@ carries what they would read instead:
   command, a successful read returns the item as it stands when the
   advisor runs the command after delivery. Callboard records no time for
   that read, so the developer knows only that it happened after `sent`.
-- **Which sections a briefing needs.** A code change's briefing and a
-  docs task's have the same sections, in this order: TL;DR, Why it
-  exists, The key insight, one "If you …" section per audience (the
+- **Which sections a briefing needs.** A code change's briefing has these
+  sections, in this order: TL;DR, Why it exists, The key insight, one "If you …" section per audience (the
   task's declared readers, which case.md lists, or the readers the
   change affects), Action Items (everything that may call for the
   developer's action, grouped under kinds such as Review judgment calls
   and Double-check risks, each item ending with a suggested action), and
-  Addendum: validation (optional). Only each section's help differs by
-  kind. `briefing submit` checks the `##` headings before it spools, and
+  Addendum: validation (optional). A docs task's has two: Summary (what
+  the docs now tell their readers) and Action Items, which also carry what
+  the checks left open; what passed stays in `callboard docs show` and the
+  review thread. `briefing submit` checks the `##` headings before it spools, and
   ingest checks them again: any heading starting "If you" counts as the
   audience section. The briefing prompt, a fresh session's or a standby
   session's taking the case, still passes `--kind code` or `--kind docs`,
   and with the database readable a `--kind` that disagrees with the task
-  is refused. `advisor ask --section` takes the new keys (`tldr`, `why`,
-  `insight`, `audience`, `actions`, `validation`).
+  is refused. `advisor ask --section` takes the keys of the task's own
+  sections (`tldr`, `why`, `insight`, `audience`, `actions`, `validation`;
+  for a docs task `summary`, `actions`).
+- **How long the opening is.** A TL;DR has at most two sentences and 50
+  words, a Summary at most 150 words. Neither has a list or a source
+  label, and a TL;DR names no file path or line number: the evidence goes
+  in the sections below. `briefing submit` refuses one that breaks this,
+  saying what to cut, and ingest checks again (`openingProblems` in
+  `src/core/advisor.ts`). A sentence ends at `.`, `!`, `?`, or `…` before
+  a space, and at a blank line, but not inside a code span or after an
+  abbreviation (`src/core/prose.ts`); the word limit holds one very long
+  sentence. Each section but "If you …" comes once, since whatever reads
+  a section reads the first. A path with no extension, such as
+  `bin/callboard`, passes: it reads like "and/or".
 - **Briefings stored in the old structure.** A briefing written before
-  this structure (its sections were what changed, judgment calls,
+  these structures (its sections were what changed, judgment calls,
   correctness assurance, risks, open questions, and what collaborators
   need to know; a docs task's had its own) is never refused once stored:
   it still shows, its questions under old section keys still count by
   section, and it still posts without "What collaborators need to know".
   The digest quotes its behavior (or "says") section and its open
-  questions, where a new briefing's gives its TL;DR and Action Items.
-- **Short depth.** At `short` depth the advisor writes TL;DR and Action
-  Items in full and the rest in a few lines, and still writes the
-  addendum. The developer's copy (`briefing show`, the console's
+  questions, where a new briefing's gives its TL;DR (a docs task's, its
+  Summary) and Action Items. A docs task's briefing stored with a code
+  change's sections shows and posts whole, and the digest quotes its TL;DR.
+- **Short depth.** For a code change at `short` depth the advisor writes
+  TL;DR and Action Items in full and the rest in a few lines, and still
+  writes the addendum. The developer's copy (`briefing show`, the console's
   briefing pane and PR-body dialog) replaces the addendum's body with a
   line pointing at `briefing show <task> --full`; the comment on the PR
   keeps it.
@@ -2224,7 +2242,8 @@ task, to an author, reviewer, or worker of another open task in its own
 workspace. A session of another workspace reads as no session at all.
 Outside a lane the CLI checks the target at once; in a lane, which cannot
 read the database, ingest makes the same checks, and a lane's message
-naming another workspace's session is rejected like any of its signals.
+naming another workspace's session is rejected like any of its signals,
+and its sender is told (Refused signals).
 
 Each message is `X<n>` in its own table, `messages`, not a question: an
 open question pauses its task's exchange, and a message must not pause
@@ -2265,6 +2284,35 @@ Callboard prompt before them. Approval by a delegate, or messages let
 through without approval, are left for later; `decided_by` already
 records who approved each one.
 
+## Refused signals (callboard.221)
+
+A session's signal goes through the spool, so the command that sent it can
+only say it was queued; most checks come when a pass reads it. A refusal is
+kept in `rejected_signals` with its workspace, its task, and its sender.
+`src/rejected.ts` holds the rules.
+
+- **The sender is told.** For a submission, question, report, derived task,
+  message, PR, idea, or answer to the advisor from an author, reviewer, or
+  worker of an open task, with delivery on, the refusal makes a handoff of
+  kind `signal-rejected`: what was refused, why, and the command that sends
+  it again. No turn of the review supersedes it, and it asks for no signal,
+  so a submission still owed is still owed.
+- **The developer sees only what no session will act on.** `[signal-rejected]`
+  is listed when the sender is unknown, external, or ended, when its task is
+  closed, when delivery is off, and when a session that had been told sent
+  the same again. So are a handoff note's refusal, since the park that asked
+  for the note ends its session, and an advisor's or the writer's.
+- **It is listed under its task,** and in a view narrowed to its workspace.
+  A signal from a lane is that lane's workspace's, whatever it names.
+- **A workspace never reads what another holds.** A lane's signal that names
+  another workspace's task or session is refused in the same place, and in
+  the same words, as one that names nobody's. Where Callboard finds that a
+  branch or a PR is another workspace's task's, the sender and the narrowed
+  view read only that the signal conflicts with work outside the workspace.
+  The code that looks up the other task says so (`conflictWith`): the reason
+  is never searched for names, since it also holds the sender's own words.
+  The developer's full view keeps the whole reason.
+
 ## Shadow review, removed on 2026-11-30
 
 Until 2026-11-30 you could judge each recorded prediction right or wrong
@@ -2292,7 +2340,10 @@ is listed only if Callboard launched it and it is idle. Callboard never
 prompts an idle session again; the list is for you. A session that
 stopped without a signal after Callboard's or a delegate's prompt is
 listed sooner, as `[stopped]`, and not here (see "Who is talking to a
-session").
+session"). A turn counts from the pass that saw it begin. The thread, or
+an answer, can move it before that pass, and the time on record is then
+the turn's before it, so until a pass has recorded a turn nobody is idle,
+or stopped, on it (callboard.221).
 
 **Waiting, not idle.** A launched session that finished its turn while
 work it started still runs and makes progress (for example `npm run check`
@@ -2958,8 +3009,8 @@ tmux refused to type does not count. The rejection leaves no entry in
 the task log (`callboard@9a268e0:src/engine.ts:634`, `src/engine.ts:199`).
 
 To check for a rejected note, the developer runs `callboard attention`
-without `--workspace` in their own shell and looks for `[signal-rejected]`.
-A view limited to one workspace omits rejected notes. Outside a lane,
+in their own shell and looks for `[signal-rejected]`, which names the
+note's task. A view limited to the task's workspace lists it too. Outside a lane,
 Callboard limits an agent’s view to its own workspace even without the
 flag. Inside a lane, Callboard refuses the command. In either case,
 the agent asks the developer to check (`callboard@9a268e0:src/cli.ts:1321`,
@@ -2985,7 +3036,9 @@ goes back to the delegate who covers it once the question is answered.
 its ended participants again. It also ends a park that was under way, or
 done, when the task closed. `callboard start` then launches fresh
 sessions and recreates a removed worktree. `start` and `retry` refuse a
-closed task.
+closed task. A task reopened after its PR merged stays open until the
+developer closes it: the watcher's own close of merged tasks leaves it, and
+`[merged]` says so.
 
 `callboard close <task>...` closes several tasks, each on its own. A task
 that is refused, for example one that has not converged, gets its own
@@ -4252,7 +4305,10 @@ a pass sweeps for what Callboard does not track and lists it as
   directory (and `CALLBOARD_TEST_TMP`), looking inside `claude-<uid>` at
   each session's directory; never the directory of a running Callboard
   session. `callboard cleanup temp <path>`.
-- test temp directories (`cb-e2e-*`, `cb-test-*`, `cb-run-*`), in total.
+- test temp directories (`cb-e2e-*`, `cb-test-*`, `cb-run-*`), in total,
+  in those two and in `/dev/shm`, where test runs keep their files by
+  default and where Callboard looks at nothing else. The report says how
+  much of it is in memory.
   `callboard cleanup tests` removes those untouched for an hour, so a run
   in progress keeps its own, and kills their homes' tmux sessions.
 - a converged or finished task whose sessions have all been idle for
@@ -4408,7 +4464,11 @@ watcher runs either.
 A tmux that does not answer cannot hold a pass, or the lock, for longer
 than a call's limit. Every tmux command Callboard reads runs with a 10 s
 timeout, and then throws `TmuxTimeout`: no answer is never read as "no
-such session". The adapter's later calls fail at once for 10 s. The pass
+such session". The adapter's later calls fail at once for 10 s. A command
+that fails at once says as little, unless tmux says it has no such session
+or no process listens on its socket path any longer: it throws
+`TmuxUnreachable`, a `TmuxTimeout`. So does an answer from a new server
+while an earlier one still listens on the same path. The pass
 leaves out each step that starts, ends, or judges a session, does the
 rest, and records since when, which attention lists as `[tmux]`, first
 under "Something looks wrong". A prompt cut off while it was typed is
@@ -4419,10 +4479,8 @@ its input box.
 
 `submit`, `ask`, `done`, and the other agent signals take no lock: they
 write to the spool, and the next pass takes them in. They were never
-blocked by the watcher. A signal the pass refuses is listed in the
-developer's full attention as `[signal-rejected]`, but not in a view
-narrowed to a workspace, so a lead working in one does not see it; that is
-left for another change.
+blocked by the watcher. What becomes of a signal the pass refuses is under
+Refused signals.
 
 The simulator needed no change: it runs whole passes and whole commands
 in one process, one at a time, which is the order the per-pass lock
@@ -4458,7 +4516,8 @@ unit files. It runs unit and CLI files together, `CALLBOARD_TEST_UNIT_CONCURRENC
 (default 4; at Node's default of 15 the load reached 50 on 16 cores and
 seven timing-dependent tests failed). It
 puts the run's files in a new `cb-run-*` directory under
-`CALLBOARD_TEST_TMP` (or the system temp directory), runs the suite, then
+`CALLBOARD_TEST_TMP` (or `/dev/shm`, or the system temp directory where that
+cannot hold it: `test/place.ts`), runs the suite, then
 `test/leftovers.check.ts`, which fails if any `cb-e2e-*` or `cb-test-*`
 directory, or any tmux session or server of a home the run made, is
 left, and finally removes the run's directory.
@@ -5192,7 +5251,7 @@ turn it on: `callboard pref set --workspace W writer on`.
   command in full, and says in the same rule that `callboard writer close`
   and `callboard writer task` are its own: Codex's approval review reads
   the prompt, and rejects a command the rule could cover. `writer track`,
-  `untrack`, and `restart` are never delegated. Each signal carries the session it came
+  `untrack`, `restart`, and `dismiss` are never delegated. Each signal carries the session it came
   from: a decision from a session that has since ended decides nothing,
   even for an input a restart gave to the same writer, and a question or a
   note belongs to the input its session was given, from the moment its
@@ -5200,9 +5259,17 @@ turn it on: `callboard pref set --workspace W writer on`.
   input; a later session for that input reads it in its first prompt.
 - **Turned off,** the writer starts nothing new; an input whose session has
   not started yet waits again, and one whose session started finishes.
-- **When it goes wrong.** A session that fails or exits before deciding
-  fails its input (`[writer-failed]` in attention), and `writer retry W<n>`
-  queues it again. A turn that ended with no decision and no question
+- **When it goes wrong.** A session that failed to start (its launch failed
+  before it took a prompt, as when the network is down) decided nothing, so
+  Callboard starts the input again by itself after 5 minutes, 30 minutes,
+  and 2 hours. The input waits meanwhile, saying why and until when, and
+  the queue waits behind it, since the next start would fail the same way.
+  `writer retry W<n>` or `writer restart` starts it at once. The fourth
+  failure in a row fails the input. So does, at once, a launch that was
+  blocked by a setting, or a session that ran and then failed or exited
+  before deciding. A failed input is `[writer-failed]` in attention:
+  `writer retry W<n>` queues it again, and `writer dismiss W<n>` leaves it
+  for good, recorded as `dismissed`. A turn that ended with no decision and no question
   leaves the input in progress with that reason, shown as
   `[writer-waiting]`, as is an input worked on for over 30 minutes;
   `writer restart` ends the session, and the input starts again in a

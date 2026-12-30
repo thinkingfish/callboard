@@ -124,7 +124,7 @@ test('a delegate acts only where a delegation covers it, and never on what stays
 
   // Never delegable, whatever the delegation names.
   for (const argv of [['delivery', 'on', 'demo'], ['answer', 'Q1', 'yes'], ['answered', 'Q1'], ['verdict', two, '1', 'converged'],
-    ['workspace', 'set', 'acme', '--fake', e.dir], ['pref', 'set', 'notes', 'x'], ['delegate', 'add', 'claude-lead', '--what', 'ready', '--workspace', 'acme']]) {
+    ['workspace', 'set', 'acme', '--fake', e.dir], ['pref', 'set', 'notes', 'x'], ['delegate', 'add', 'claude-lead', '--what', 'ready', '--workspace', 'acme'], ['writer', 'dismiss', 'W1']]) {
     const r = e.cbRaw({}, ...argv, '--as', 'claude-lead');
     assert.equal(r.status, 2, `${argv.join(' ')}: ${r.out}`);
     assert.match(r.out, /stays the developer's; no delegation covers it, whatever kinds it names/, argv.join(' '));

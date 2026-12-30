@@ -4,8 +4,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from '../src/spawn.ts';
+import { mkdirSync, readdirSync, statfsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, tempDir } from './helpers.ts';
+import { meminfo, ROOT, tempDir } from './helpers.ts';
+import { TMPFS_MAGIC } from './place.ts';
 import { configFor, runSim, World } from './sim/scheduler.ts';
 import { workerResult } from './sim/workers.ts';
 
@@ -32,10 +34,10 @@ test('a worker result counts only from a worker that exited 0 and printed one re
 });
 
 /** npm run sim with two seeds on two workers, in an environment of the test's making. */
-function explore(env: Record<string, string>): { status: number | null; out: string } {
+function explore(env: Record<string, string>): { status: number | null; out: string; err: string } {
   const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'sim', 'main.ts'), '--seeds', '2', '--jobs', '2', '--no-shrink'],
     { cwd: ROOT, env: { ...process.env, ...env }, encoding: 'utf8' });
-  return { status: r.status, out: r.stdout };
+  return { status: r.status, out: r.stdout, err: r.stderr };
 }
 
 test('npm run sim fails when its workers exit before reporting a result', () => {
@@ -53,6 +55,19 @@ test('npm run sim fails when a seed cannot run at all', (t) => {
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /2 seeds in \d+s: 2 failed/);
   assert.match(r.out, /seed 1 could not run: Error: ENOENT/);
+});
+
+test('npm run sim puts its seeds\' files in one root, in memory when it can, and removes it', { skip: process.platform !== 'linux' && 'no /dev/shm' }, (t) => {
+  const dir = tempDir(t);
+  const [shm, disk] = [join(dir, 'shm'), join(dir, 'disk')];
+  for (const d of [shm, disk]) mkdirSync(d);
+  writeFileSync(join(dir, 'meminfo'), meminfo({ available: 24 }));
+  const r = explore({ CALLBOARD_TEST_TMP: '', CALLBOARD_SHM: shm, TMPDIR: disk, CALLBOARD_MEMINFO: join(dir, 'meminfo') });
+  assert.equal(r.status, 0, r.out + r.err);
+  // On the disk only where this suite's files are: one line, from the driver, not one from each worker.
+  const inMemory = statfsSync(dir).type === TMPFS_MAGIC;
+  assert.equal((r.err.match(/not in memory/g) ?? []).length, inMemory ? 0 : 1, r.err);
+  assert.deepEqual([readdirSync(shm), readdirSync(disk)], [[], []]);
 });
 
 test('an action that throws inside a run fails the run, with its seed and event log', (t) => {

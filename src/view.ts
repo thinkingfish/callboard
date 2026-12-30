@@ -10,15 +10,15 @@ import {
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
+import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, turnBegan, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import { composerDraft, unlessStuck } from './adapters/tmux.ts';
-import { handoffNonce } from './core/prompts.ts';
+import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { draftAtConvergence, maxRoundsCommand, roundCapSource, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
+import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, waitsUntil, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
@@ -36,6 +36,7 @@ import { advisorsFull, briefingLine, briefingOf, latestBriefing, overdueWork } f
 import { keptHere } from './briefingpost.ts';
 import { writerItems } from './writer.ts';
 import { messageItems } from './message.ts';
+import { REACHABLE, rejectionsToSee } from './rejected.ts';
 import { digestItems } from './digest.ts';
 import { openDelegateQuestions, questionFiles } from './standing.ts';
 import { priceItems } from './usage.ts';
@@ -162,7 +163,7 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const task = w ? q.task(db, part.task_id) : undefined;
   const waiting = !w ? ''
     : task && parkState(task) ? ` · waiting to start since ${clock(w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${task.id}) and memory is available`
-      : ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once memory is available, or now with: ${forceCommand(part)}`;
+      : ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once ${waitsUntil(w) ?? `memory is available, or now with: ${forceCommand(part)}`}`;
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
 }
 
@@ -752,7 +753,13 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     const close = `callboard close ${t.id}`;
     let closing = '';
     let action = `${close}: it ends the sessions and removes the worktrees`;
-    if (waits && 'off' in waits) closing = ` ${waits.off}.`;
+    if (waits && 'off' in waits) {
+      closing = ` ${waits.off}.`;
+      if (waits.questions.length) {
+        closing += ` It is refused until ${waits.questions.map((w) => w.what).join(' and ')}.`;
+        action = `${waits.questions.map((w) => w.command).join('; ')}; then: ${close}`;
+      }
+    }
     else if (waits?.length) {
       closing = ` Callboard closes ${t.id} once nothing waits on its close: it waits on ${waits.map((w) => (w.command ? `${w.what} (${w.command})` : w.what)).join('; ')}.`;
       const next = waits.find((w) => w.command)?.command;
@@ -977,6 +984,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const to = q.participant(c.db, h.to_participant)!;
       // A prompt for a session that ended waits for it to start again: the [session-ended] line says so once.
       if (h.status === 'pending' && isLost(c.db, to)) continue;
+      // One that would tell of a refused signal, to a session that is over: [signal-rejected] tells you instead.
+      if (h.status === 'pending' && h.kind === SIGNAL_REJECTED && !REACHABLE.includes(to.status)) continue;
       if (h.status === 'sent') {
         if (receiptOverdue(c.db, h)) items.push(unconfirmedItem(c, t, h, to));
       } else if (h.status === 'uncertain') {
@@ -1102,13 +1111,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       action: f.max < MAX_ADVISOR_SESSIONS ? `${free}; or: callboard pref set --workspace ${cl.name} advisor.max-sessions ${f.max + 1}` : free,
     });
   }
-  // A session refused repeatedly (keyed lane:<participant>) belongs to its workspace; other rejected signals only to the full view.
-  const rejected = all<{ id: number; at: string; reason: string; ini_name: string | null; task_id: string | null; client: string | null }>(c.db,
-    `SELECT r.id, r.at, r.reason, i.name AS ini_name, t.id AS task_id, i.client FROM rejected_signals r
-     LEFT JOIN participants p ON r.spool_name = 'lane:' || p.id LEFT JOIN tasks t ON t.id = p.task_id LEFT JOIN initiatives i ON i.id = t.initiative_id
-     WHERE r.dismissed = 0 ORDER BY r.id`);
-  for (const r of rejected.filter((x) => !client || x.client === client)) {
-    items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: r.ini_name ?? '-', task: r.task_id ?? '-', at: r.at, text: r.reason, action: `callboard signal dismiss ${r.id}` });
+  // Signals Callboard refused that no session will act on; the rest their senders are told of (src/rejected.ts).
+  for (const r of rejectionsToSee(c.db, client)) {
+    items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: r.ini_name ?? '-', task: r.task_id ?? '-', at: r.at, text: r.text, action: `callboard signal dismiss ${r.id}` });
   }
   // Predictable order: decisions, relays, launch problems and typed holds, then
   // the rest, and converged, finished, and no-go tasks last: they are news, not
@@ -1239,14 +1244,15 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
     const relayed = relayedAt(c, t.id, p.trigger);
     const part = q.participant(c.db, p.target.participantId);
     if (!part) continue;
-    const since = relayed ?? one<{ at: string }>(c.db, 'SELECT at FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t.id)?.at ?? null;
+    const since = relayed ?? turnBegan(c.db, t.id, p);
+    if (!since) continue; // It began since the last pass: whoever holds it has been idle on another's turn, not on this one.
     const who = sessionName(c.db, part);
     if (part.adapter_ref && part.status === 'running') {
       // A launched session: idle per hooks and screen, and quiet since its turn began.
       if (part.state !== 'idle' || !part.state_at) continue;
       // Stopped without a signal after Callboard's or a delegate's prompt: listed sooner, as [stopped].
       if (unsignalledStop(c, part, procs)) continue;
-      const quiet = [part.state_at, since].filter((x): x is string => !!x).sort().at(-1)!;
+      const quiet = [part.state_at, since].sort().at(-1)!;
       // Idle, but waiting on work it started (a check waiting for a test run, a build, a subagent) that still makes
       // progress: waiting, not an idle turn, until it has waited longer than waiting-after.
       const bg = idleBackground(procs, part);
@@ -1271,7 +1277,7 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
             : `${who} has been idle on its turn since ${quiet} with no new round or signal (${p.reason}).`,
         action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; Callboard does not prompt it again`,
       });
-    } else if (p.trigger && since) {
+    } else if (p.trigger) {
       // An external session: Callboard cannot see it, only how long the turn has been open.
       if (nowMs() - Date.parse(since) < limitMs) continue;
       items.push({

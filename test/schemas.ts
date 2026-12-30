@@ -1,7 +1,8 @@
-// The schema fixtures (test/fixtures/schemas): one for each distinct schema
-// openDb has created for a new database, which test/migration.test.ts
-// upgrades to the current one. This file says what makes two schemas the
-// same, for that test and for generate.ts, which writes the fixtures.
+// The schema fixtures (test/fixtures/schemas): the current schema, and the
+// few that main had before whose upgrades to it take every upgrade step
+// (test/migration.test.ts, which names a file that is no longer needed).
+// This file says what makes two schemas the same, for that test and for
+// generate.ts, which writes the fixtures.
 // Its name does not end in .test.ts, so the suite does not run it.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

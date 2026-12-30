@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { EXIT_CONFIRM_KEY, agyStartupError, agyTranscript, agyTurns, buildLaunch, confirmStartup, exitConfirmation, extractNonces, findAgyTranscript, isHarnessInternal, judgePrompts, judgeThread, profileSelection, queuedAt, rolloutSource, sessionTempDir, takenAt, unjudgedFrom } from '../src/adapters/harness.ts';
-import { TMUX_COMMAND_MAX, TmuxAdapter, stripSgr, inputBoxText } from '../src/adapters/tmux.ts';
+import { TOO_NARROW, TMUX_COMMAND_MAX, TmuxAdapter, stripSgr, inputBoxText } from '../src/adapters/tmux.ts';
 import { briefingFileOf } from '../src/core/prompts.ts';
 import { tempDir } from './helpers.ts';
 
@@ -360,6 +360,30 @@ test('a harness at work reads as working, wherever it draws its working line', (
   for (const other of ['◦ Reconnecting... waiting for network (8s • esc to interrupt)', '• Working (6s • esc to interrupt…', '◦ Working (6s • esc to interrupt)…', '◦ Working (7s • esc to interrupt) …']) {
     assert.deepEqual(looks(stripSgr(codex).replace(line, other)), WORKING_SHOWN, other);
   }
+});
+
+test('a window that cuts the working line short never reads as idle, and a narrow one that shows no line does not either', () => {
+  // Captured from Claude Code 2.1.358 and Codex 0.179.0, w<columns> wide, with a turn running, or idle.
+  const at = (name: string) => {
+    const screen = fixture(`${name}.txt`);
+    return new TmuxAdapter().screenLooksIdle({ tag: 't', launchId: 1, alive: true, exitStatus: null, screen: stripSgr(screen), rawScreen: screen, width: Number(/\d+$/.exec(name)![0]) });
+  };
+  const tail = (name: string) => stripSgr(fixture(`${name}.txt`));
+  assert.match(tail('claude-working-w40'), /accept edits on · esc to interru…$/m);
+  assert.match(tail('claude-working-w22'), /accept edits on\s*$/, 'too narrow for even the cut hint');
+  assert.match(tail('codex-working-w12'), /^• Working \(…$/m);
+  for (const name of ['claude-working-w40', 'claude-working-w30', 'claude-working-w22', 'codex-working-w30', 'codex-working-w18', 'codex-working-w12']) {
+    assert.deepEqual(at(name), { idle: false, why: TOO_NARROW }, name);
+  }
+  // Wide enough to tell, and nothing cut.
+  for (const name of ['claude-idle-w40', 'codex-idle-w40']) assert.equal(at(name).idle, true, `${name}: ${at(name).why}`);
+  // The cut line is enough where the width is not known; the last is all Claude Code leaves of the hint at 26 columns.
+  assert.deepEqual(looks(fixture('claude-working-w30.txt')), { idle: false, why: TOO_NARROW });
+  assert.deepEqual(looks(stripSgr(fixture('claude-working-w30.txt')).replace('esc …', '…')), { idle: false, why: TOO_NARROW });
+  assert.deepEqual(looks(fixture('codex-working-w12.txt')), { idle: false, why: TOO_NARROW });
+  // Text that ends with an ellipsis is not a cut working line: a reply, and a path Codex shortens in its status line.
+  const box = `${'─'.repeat(20)}\n❯\u00a0\n${'─'.repeat(20)}`;
+  assert.equal(looks(`• Working on it (as you asked…\n  press esc …\n\n${box}\n  gpt-5 default · /tmp/…`).idle, true);
 });
 
 test("a draft that starts with a number, or quotes a list or a dialog's words, is unsent text, not a dialog", () => {

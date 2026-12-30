@@ -1,0 +1,126 @@
+// Signals Callboard refused (rejected_signals). A session's signal goes
+// through the spool, and most checks come when a pass reads it: the command
+// that sent it said it was queued, and the session has gone on. So a refusal
+// is told to the session that sent it, by a handoff, and only one no session
+// will act on is the developer's to see: its sender is unknown, external, or
+// ended; its task is closed; delivery is off; or it was told once and sent
+// the same again. Each row names its workspace and its task, so the item is
+// listed under them.
+import { type DB, now, tx } from './db.ts';
+import { all, one, q, run, type ParticipantRow } from './store.ts';
+import { SIGNAL_REJECTED, SIGNAL_WORDS, signalRejectedPrompt } from './core/prompts.ts';
+import { addHandoff } from './message.ts';
+
+/** A refusal whose reason names what another workspace holds: `told` is what the sender and its workspace's views read instead. */
+export class SignalRefused extends Error {
+  told: string;
+  constructor(reason: string, told: string) {
+    super(reason);
+    this.told = told;
+  }
+}
+
+/** The roles told of a refusal: a task's own sessions. The memory-maker is told with its next batch (nextBatch), and an advisor's or the writer's refusal is the developer's. */
+const TOLD_ROLES = new Set(['author', 'reviewer', 'worker']);
+
+/** A session that a prompt still reaches: it runs, or is to start, or was lost and starts again (callboard resume). Not one planned, ended, failed, or external. */
+export const REACHABLE: readonly string[] = ['launching', 'running', 'offline'];
+
+export const workspaceOfTask = (db: DB, id: string): string | undefined =>
+  one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
+
+export interface Origin { client: string | null; task: string | null; participant: ParticipantRow | null }
+
+/**
+ * Who sent a signal, as far as it can be trusted. `lane` is the workspace
+ * whose lane sent it, null for a lane directory of none, undefined for the
+ * spool itself: a lane's signal is its workspace's, whatever task or session
+ * of another it names.
+ */
+export function originOf(db: DB, d: Record<string, unknown>, lane: string | null | undefined): Origin {
+  if (lane === null) return { client: null, task: null, participant: null };
+  const str = (k: string): string => (typeof d[k] === 'string' || typeof d[k] === 'number' ? String(d[k]) : '');
+  const ours = (task: string) => {
+    const w = workspaceOfTask(db, task);
+    return w !== undefined && (lane === undefined || w === lane);
+  };
+  // Another workspace's participant counts for no more than one nobody has, before anything falls back on it: who is told must not differ either.
+  const mine = (p: ParticipantRow | undefined) => (p && ours(p.task_id) ? p : null);
+  let participant = str('participant') ? mine(q.participant(db, str('participant'))) : null;
+  if (!participant && str('launch')) participant = mine(one<ParticipantRow>(db, 'SELECT p.* FROM participants p JOIN launches l ON l.participant_id = p.id WHERE l.id = ?', Number(str('launch'))));
+  if (!participant && !str('participant') && str('as') && str('task')) participant = mine(one<ParticipantRow>(db, 'SELECT * FROM participants WHERE task_id = ? AND agent_name = ?', str('task'), str('as')));
+  // The sender's own task: one it named wrongly is in the reason.
+  const task = participant?.task_id ?? (str('task') && ours(str('task')) ? str('task') : null);
+  const named = str('workspace') && one(db, 'SELECT 1 FROM clients WHERE name = ?', str('workspace')) ? str('workspace') : null;
+  return { client: lane ?? (task ? workspaceOfTask(db, task)! : named), task, participant };
+}
+
+/** What a workspace reads of a refusal over work it may not see. */
+const OUTSIDE = 'it conflicts with work outside this workspace; the developer can see the details';
+
+/**
+ * What a workspace reads of a reason that Callboard found another task for:
+ * OUTSIDE when that task is another workspace's, null (the reason as it is)
+ * when it is its own. Asked where the other task is looked up, never by
+ * searching the reason for a task's name: the sender's own words are in it
+ * too, and a name in them must read the same whether or not anybody has it.
+ */
+export const toldOf = (db: DB, client: string | null | undefined, other: string): string | null =>
+  client && workspaceOfTask(db, other) !== client ? OUTSIDE : null;
+
+/** The refusal of a signal over another task (toldOf). */
+export function conflictWith(db: DB, client: string | null | undefined, other: string, reason: string): Error {
+  const told = toldOf(db, client, other);
+  return told === null ? new Error(reason) : new SignalRefused(reason, told);
+}
+
+/** Records a refused signal, and queues its sender's notice when a session can act on it. A signal read again after a crash is recorded once. */
+export function recordRejection(db: DB, spool: string, error: Error, d: Record<string, unknown>, o: Origin): void {
+  if (one(db, 'SELECT 1 FROM rejected_signals WHERE spool_name = ?', spool)) return;
+  const reason = error.message;
+  const told = error instanceof SignalRefused ? error.told : null;
+  tx(db, () => {
+    const id = run(db, 'INSERT INTO rejected_signals (at, spool_name, reason, payload, client, task_id, participant_id, told) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      now(), spool, reason, JSON.stringify(d), o.client, o.task, o.participant?.id ?? null, told).lastId;
+    const words = SIGNAL_WORDS[String(d['kind'] ?? '')];
+    const p = o.participant;
+    if (!words || !p || !TOLD_ROLES.has(p.role) || !REACHABLE.includes(p.status)) return;
+    const task = q.task(db, p.task_id)!;
+    const ini = q.initiative(db, task.initiative_id);
+    if (task.closed_at || ini?.lifecycle !== 'active' || !ini.delivery) return;
+    // The same refusal, not typed yet, is told once.
+    const queued = one<{ handoff_id: number }>(db, `SELECT r.handoff_id FROM rejected_signals r JOIN handoffs h ON h.id = r.handoff_id
+      WHERE r.participant_id = ? AND r.reason = ? AND h.status = 'pending' LIMIT 1`, p.id, reason)?.handoff_id;
+    const h = queued ?? addHandoff(db, task, `${SIGNAL_REJECTED}:${id}`, SIGNAL_REJECTED, p.id, (hid) => signalRejectedPrompt({
+      id: hid, task: task.id, what: words.what, to: d['kind'] === 'message' && typeof d['to'] === 'string' ? d['to'] : null, command: words.command, reason: told ?? reason,
+    }));
+    run(db, 'UPDATE rejected_signals SET handoff_id = ? WHERE id = ?', h, id);
+  });
+}
+
+export interface Rejection { id: number; at: string; ini_name: string | null; task_id: string | null; text: string }
+
+/**
+ * The refused signals the developer has to see, oldest first: not one its
+ * sender has been told of, or is about to be, unless it had been told the
+ * same before and sent it again. For one workspace, its own only, with
+ * nothing in them of another's.
+ */
+export function rejectionsToSee(db: DB, client?: string): Rejection[] {
+  // Rows from before they kept their sender: a lane refusal's key names it.
+  return all<{ id: number; at: string; reason: string; told: string | null; ini_name: string | null; task_id: string | null; client: string | null }>(db,
+    `SELECT r.id, r.at, r.reason, r.told, i.name AS ini_name, t.id AS task_id, COALESCE(r.client, i.client) AS client FROM rejected_signals r
+     LEFT JOIN participants p ON r.spool_name = 'lane:' || p.id
+     LEFT JOIN tasks t ON t.id = COALESCE(r.task_id, p.task_id)
+     LEFT JOIN initiatives i ON i.id = t.initiative_id
+     LEFT JOIN handoffs h ON h.id = r.handoff_id
+     LEFT JOIN participants s ON s.id = r.participant_id
+     WHERE r.dismissed = 0 AND NOT (
+       h.id IS NOT NULL
+       AND (h.status IN ('sending', 'uncertain', 'sent') OR (h.status = 'pending' AND i.delivery = 1 AND s.status IN (${REACHABLE.map((x) => `'${x}'`).join(', ')})))
+       AND NOT EXISTS (SELECT 1 FROM rejected_signals e JOIN handoffs eh ON eh.id = e.handoff_id
+         WHERE e.participant_id = r.participant_id AND e.reason = r.reason AND e.id < r.id AND eh.sent_at < r.at))
+     ORDER BY r.id`)
+    .filter((r) => !client || r.client === client)
+    .map((r) => ({ id: r.id, at: r.at, ini_name: r.ini_name, task_id: r.task_id, text: client ? r.told ?? r.reason : r.reason }));
+}

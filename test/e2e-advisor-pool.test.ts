@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, seededConverged, seededPair, setup, typeInto, type Env, type Seeded } from './helpers.ts';
 
 const BRIEFING = [
-  '## TL;DR', 'A failing operation in {task} gives up after three tries. [unverified]',
+  '## TL;DR', 'A failing operation in {task} gives up after three tries.',
   '## Why it exists', 'The developer asked for {task}. [author]',
   '## The key insight', 'A retry budget per operation. [checked] draft.md:1',
   '## If you run operations', 'A failing operation gives up after three tries. [unverified]',

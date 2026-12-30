@@ -22,7 +22,7 @@ import { checksDirFor } from './check.ts';
 import { crashPoint } from './faults.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
-import { FETCH_WAIT, dropWait, forceCommand, holdLaunch, launchGate, waitOf } from './gate.ts';
+import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, holdLaunch, launchGate, waitOf, waitsUntil } from './gate.ts';
 import { agyLaneFor, bwrapStatus, harnessLaned, inLane, keyringStatus, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
@@ -668,28 +668,50 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     return { participant: p.id, launch: null, outcome: closed };
   }
   const last = q.latestLaunch(db, p.id);
+  const lost = last?.status === 'confirmed' && p.status === 'offline';
+  /** A launch that does not go on, and would not on a later pass either: a wait left behind would be tried first on each pass, ahead of the rest. */
+  const stop = (outcome: string, launch: number | null = null): StartResult => {
+    dropWait(db, p.id);
+    return { participant: p.id, launch, outcome };
+  };
+  if (last && !lost && LIVE.includes(last.status)) return stop(`refused: launch L${last.id} is ${last.status}; resolve it first`, last.id);
+  // Before anything changes, and with --force too: while tmux cannot be asked, the role's last session may still run in
+  // the worktree, and a launch would start a new tmux server beside its own. A later pass starts it.
+  try {
+    adapter.sessions();
+    // What is recorded of that session may be older than tmux's answer: offline or failed, and still at work.
+    const was = last?.adapter_ref ? adapter.status(last.adapter_ref) : null;
+    if (last && was?.alive && was.launchId === last.id) {
+      const then = lost ? "Callboard records that on the watcher's next pass" : `to end it, so that another can start: callboard launch abandon L${last.id}`;
+      return stop(`refused: L${last.id}'s session ${last.adapter_ref} still runs; ${then}`, last.id);
+    }
+  } catch (e) {
+    if (!(e instanceof TmuxTimeout)) throw e;
+    const before = waitOf(db, p.id);
+    const w = holdLaunch(db, p, before?.via ?? o.via ?? 'start', { reasons: [`${TMUX_WAIT}${e.message}`] }, o.by ?? (before && requesterOf(before)) ?? { by: 'developer' });
+    if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${w.reason}`, { task: p.task_id, participant: p.id });
+    return { participant: p.id, launch: null, outcome: `waiting: ${w.reason}. Callboard starts it by itself once tmux answers, unless its session still runs` };
+  }
   // The first launch since callboard resume carries its predecessor's note and unfinished prompts; read before that session is superseded.
   const resume = resumeFor({ db, adapter, out: () => {} }, p);
   // Any other relaunch: what the previous session took in and never finished is sent again to the new one.
   const owed = resume ? [] : owedOnRelaunch(db, p);
-  if (last && last.status === 'confirmed' && p.status === 'offline') {
+  if (last && lost) {
     // The confirmed session has exited; a new launch replaces it, and the empty tmux session it left goes.
     clearDeadPane({ db, adapter, out: () => {} }, last);
     run(db, "UPDATE launches SET status = 'superseded', resolved_at = ? WHERE id = ?", now(), last.id);
-  } else if (last && LIVE.includes(last.status)) {
-    return { participant: p.id, launch: last.id, outcome: `refused: launch L${last.id} is ${last.status}; resolve it first` };
   }
   const chk = checkProfile(db, p);
   if (!chk.ok) {
     logEvent(db, 'launch-blocked', `${p.role}: ${chk.problem}`, { task: p.task_id, participant: p.id });
-    return { participant: p.id, launch: null, outcome: `blocked: ${chk.problem}` };
+    return stop(`blocked: ${chk.problem}`);
   }
   const task = q.task(db, p.task_id)!;
   // Refused before the worktree is made; checked again, on the switches the launch takes, as it is recorded.
   const unswitchable = switchRefusal(p, parseSwitches(task), 'not asked yet');
   if (unswitchable) {
     logEvent(db, 'launch-blocked', `${p.role}: ${unswitchable}`, { task: p.task_id, participant: p.id });
-    return { participant: p.id, launch: null, outcome: `blocked: ${unswitchable}` };
+    return stop(`blocked: ${unswitchable}`);
   }
   const pending = waitOf(db, p.id);
   const by: Requester = o.by ?? (pending && requesterOf(pending)) ?? { by: 'developer' };
@@ -721,7 +743,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const waited = waitOf(db, p.id);
   if (waited) {
     dropWait(db, p.id);
-    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : waited.reason.startsWith(FETCH_WAIT) ? 'the fetch ended' : 'the thresholds are met'}`, { task: p.task_id, participant: p.id });
+    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : waitsUntil(waited) ? `it waited until ${waitsUntil(waited)}` : 'the thresholds are met'}`, { task: p.task_id, participant: p.id });
   }
   const readers = missingReaders(db, task);
   if (readers) {
