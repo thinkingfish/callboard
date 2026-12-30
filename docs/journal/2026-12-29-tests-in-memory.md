@@ -80,6 +80,12 @@ another program's shared memory is a file there.
 and disk are projected only from runs that kept theirs in the same place, so
 the first runs after this merges start from the defaults.
 
+**A test that needed a used disk.** CI's first run on the PR failed one test
+of `callboard resources`: it named its own directory as a tmpfs, and
+attention lists one only when it holds 64 MiB. A disk always did, and so did
+the developer's `/dev/shm`, at 70 MB; a new runner's is nearly empty. The
+test names the checkout's file system instead.
+
 ## Decisions
 
 - **Tests never see the real `/dev/shm`.** Callboard under test runs

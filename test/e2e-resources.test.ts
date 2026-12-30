@@ -67,7 +67,8 @@ test('a launch waits below the memory threshold, starts by itself once memory is
 test('callboard resources reports memory, swap, pressure, tmpfs, and Callboard\'s sessions by task from injected files; [memory] and [cleanup] name ended tasks first', async (t) => {
   const e = setup(t);
   e.memory({ available: 5.5, total: 32, swapTotal: 4, swapFree: 0.25, pressure: 12.5 });
-  const fakeTmpfs = join(e.dir, 'tmp');
+  // The checkout's file system stands in for a tmpfs: attention names one only when it holds 64 MiB or more, which the one the tests' files are on may not.
+  const fakeTmpfs = ROOT;
   writeFileSync(join(e.dir, 'proc-mounts'), `tmpfs ${fakeTmpfs} tmpfs rw 0 0\n/dev/sda1 / ext4 rw 0 0\n`);
 
   let r = e.cb('resources');
