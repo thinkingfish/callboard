@@ -292,7 +292,15 @@ text. Change it here, not in a harness-specific copy.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
   has not answered (`[tmux]`).
-- `src/publish.ts` is what Callboard publishes once the developer approves
+- `src/core/publish.ts` holds what Callboard does next with a task's PR as one
+  pure function (`nextPublish`), which asks for each fact only when nothing
+  before it decides. `test/publish-decision.test.ts` checks it in every case
+  against rules, and takes out each of its conditions: write one condition to
+  an `if`, and add a rule with a new one. `test/publish-sequences.test.ts`
+  follows every sequence of lost answers to an open, and
+  `test/publish-pass.test.ts` checks when a pass reads each thing, and that an
+  open goes where its check looked.
+- `src/publish.ts` reads those facts and does what it says: what Callboard publishes once the developer approves
   a PR body: each converged commit pushed (never forced), the PR opened, a
   newly approved body set on it, the PR marked ready, failures and an edited
   body raised to the developer; and, where `pr.draft-at-convergence` is on, a
