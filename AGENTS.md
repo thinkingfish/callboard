@@ -209,6 +209,12 @@ text. Change it here, not in a harness-specific copy.
   `test/tier-times.ts` its reporter of when each file ended;
   `test/ordered.ts` the process that starts the unit and CLI files in the
   order given, longest first by the times `test/file-times.ts` keeps;
+  `test/parts.ts` how CI's six jobs divide the test files, by the times in
+  `test/ci-times.json`, which `node test/parts.ts --refresh` rewrites from
+  CI's last passing runs (do so when one part's tests take over 1.3 times
+  as long as another's of the same kind); a run given them
+  (`CALLBOARD_TEST_TIMES`) starts end-to-end files longest first too, and
+  prints each file's time;
   `test/cpugate.ts` its CPU gate, which `test/cpugate-preload.ts`
   makes each test file's process wait for;
   `test/file-budget.ts` how long a test file may run, and which have run
