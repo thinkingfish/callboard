@@ -27,19 +27,31 @@ text. Change it here, not in a harness-specific copy.
   unit files are the rest: the pure core, the engine against a temp
   database, the simulator, and the runner. A new test that needs no
   session goes in a CLI or unit file.
-  A run starts when the machine has room for it: it waits, and says why,
-  while CPU, disk, or memory use, with what earlier runs added, would not
-  take one more run, starts in the order runs arrived (unless one was
-  moved to the head), and starts at once
-  when no other run is in progress or waiting. At most two runs with
+  Every run, a quick check too, waits in one of two lanes, by its cost:
+  the CPU time its files used when they last passed, in core-minutes (one
+  for a file with no record). The fast lane takes a run that costs at most
+  four fifths of the whole suite, the slow lane the rest. A run starts when
+  the machine has room for it: it waits, and says why, while CPU, disk, or
+  memory use, with what earlier runs added, would not take one more run,
+  and starts at once when no other run is in progress or waiting. Within a
+  lane runs start in the order they arrived (unless one was moved to the
+  head). The fast lane goes first, until fast runs that cost twice the line
+  between the lanes have passed a slow run that could go; then that one
+  goes. A quick check or a fast run that costs more than 2 core-minutes
+  starts only when no other such run is in progress; a cheaper one, as of
+  docs or of one file, needs only room. At most two slow runs with
   end-to-end files go at once (`CALLBOARD_TEST_E2E_RUNS`; 1 runs them one
-  at a time); runs with no end-to-end file start beside anything, and ahead
-  of earlier runs that wait on that limit (`test/admission.ts`;
+  at a time) (`turnOf` in `src/core/testqueue.ts`, `test/admission.ts`;
   `CALLBOARD_TEST_SLOTS`, when set, is the most runs at once; admissions
   and what each run added are logged to
-  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). `callboard tests` lists the
-  runs in progress and waiting, with each one's task and why it waits, and
-  `callboard tests first <task>|<pid>` moves one to the head of the queue.
+  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). So start a check in the
+  background: it may wait longer than your harness lets a command run. A
+  run that cannot write `$XDG_RUNTIME_DIR`, as in Codex's sandbox, waits
+  its turn too, but later runs may go before it; a slow one fails at once
+  and says to run it outside. `callboard tests` lists the
+  runs in progress and each lane's waiting runs, with each one's task, cost,
+  and why it waits, and
+  `callboard tests first <task>|<pid>` moves one to the head of its lane.
   To stop `npm test` or `npm run check:quick`, press Ctrl-C once. Without
   a terminal, find the runner PID with `callboard tests` outside a lane.
   In a lane that command is unavailable. For a run you started there,
@@ -51,7 +63,7 @@ text. Change it here, not in a harness-specific copy.
   deadlines.
   During shutdown the runner ignores further SIGINT and SIGTERM while it
   waits for tests to stop. It then sweeps its directory, releases any
-  admission and removes its listing (quick checks appear outside the queue).
+  admission and removes its listing.
   Killing the runner outright (SIGKILL) frees its queue place but skips
   cleanup. Tests can keep running and the directory can remain for a
   later run to sweep. Step 5 also explains how to identify surviving
@@ -177,12 +189,11 @@ text. Change it here, not in a harness-specific copy.
   With unknown scope it selects all unit and CLI files and only named
   end-to-end files. Full or unknown scope still needs the full check.
   Socket omissions apply after selection. See “The unit and CLI files it
-  leaves out” in `docs/design-m1.md`. It never
-  enters the test queue: it starts at once, takes no place, and writes no
-  admission log line, whatever else runs. A separate lock lets
-  `callboard tests` list it outside the queue when announcement succeeds. Everything else is as in
+  leaves out” in `docs/design-m1.md`. It
+  waits in the test queue like any other run, most often in the fast lane.
+  Everything else is as in
   `npm test`: its own temp root, a tmux server per test home, the CPU gate
-  (while it holds files back, `callboard tests` says how many the check
+  (while it holds a run's files back, `callboard tests` says how many it
   runs at once), and the leftovers check. It ends with a summary of what it ran, and how each
   part ended and how long it took, and the change's scope and why; quote it
   in your round.
@@ -310,10 +321,11 @@ text. Change it here, not in a harness-specific copy.
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it, or freeze it (`CALLBOARD_TEST_CLOCK`).
 - `src/testqueue.ts` is `callboard tests`: the test runs as they announce
-  themselves, and moving one to the head of the queue. It also reads the
+  themselves, by lane, and moving one to the head of its lane. It also reads the
   runner's files for the runner (tickets, run locks, requests) and finds
   the queue place of a session's command that waits for a test run;
-  `src/core/testqueue.ts` holds the order, which `test/admission.ts` reads
+  `src/core/testqueue.ts` holds the order, the lanes' rules, and what a
+  run is expected to cost, which `test/admission.ts` reads
   too, and the estimates. `src/testqueuefiles.ts` holds the runner's files
   themselves, which the runner reads through it without loading the
   database.

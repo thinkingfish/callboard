@@ -5,11 +5,13 @@
 import { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DEFAULT, IN_MEMORY, type FakeMachine } from './admission.ts';
 import { meminfo, pressureFile, ROOT, tempDir } from './base.ts';
+import { commonGitDir } from '../src/check.ts';
+import { spawnSync } from '../src/spawn.ts';
 import { TMPFS_MAGIC } from './place.ts';
 
 /** Whether a process runs: it exists and is not a zombie, which has ended and waits for init to reap it. */
@@ -181,28 +183,64 @@ export const logLines = (dir: string) => {
  * CPU, it would hold files back as the load comes and goes.
  */
 export async function quick(t: TestContext, dir: string, files: string[], env: NodeJS.ProcessEnv = {}, mode: '--quick' | 'full' = '--quick') {
-  const probe = join(dir, `probe-quick-${readdirSync(dir).length}`);
-  mkdirSync(probe);
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), ...(mode === 'full' ? [] : [mode]), ...files], {
-    env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_CHECK_MS: '200', CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick'), RUNNER_PROBE: probe, CALLBOARD_TEST_CPU_GATE: 'off', ...env },
+  const q = startQuick(t, dir, files, env, mode);
+  let timer: NodeJS.Timeout | undefined;
+  const code = await Promise.race([q.exited, new Promise<'late'>((r) => (timer = setTimeout(() => r('late'), 60_000)))]);
+  clearTimeout(timer);
+  assert.notEqual(code, 'late', `the quick check ended within a minute:\n${q.out()}`);
+  const marked = (prefix: string) => readdirSync(q.probe).filter((n) => n.startsWith(prefix)).map((n) => n.slice(prefix.length)).sort();
+  // With RUNNER_OVERLAP_MS, the files that saw another of the run's files running (test/fixtures/quick/test/ran.ts).
+  const order = existsSync(join(q.probe, 'order')) ? readFileSync(join(q.probe, 'order'), 'utf8').split('\n').filter(Boolean) : [];
+  return { code, out: q.out(), ran: marked('ran-'), overlap: marked('overlap-'), order, pid: q.child.pid! };
+}
+
+export interface Started {
+  child: ChildProcess;
+  exited: Promise<number | null>;
+  out: () => string;
+  /** Its probe directory. */
+  probe: string;
+  /** Whether a file of its runs, or ran. */
+  ran: () => boolean;
+  /** With RUNNER_HOLD=1, lets its files pass. */
+  release: () => void;
+}
+
+/** Starts what quick() runs, and leaves it running. `wrap` is a command that runs it, as bwrap and its arguments; `queueDir` its lock directory, dir unless given. */
+export function startQuick(t: TestContext, dir: string, files: string[], env: NodeJS.ProcessEnv = {}, mode: '--quick' | 'full' = '--quick', o: { wrap?: string[]; queueDir?: string } = {}): Started {
+  const probe = mkdtempSync(join(dir, 'probe-quick-'));
+  const [command, ...argv] = [...(o.wrap ?? []), process.execPath, '--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), ...(mode === 'full' ? [] : [mode]), ...files];
+  const child = spawn(command!, argv, {
+    env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: o.queueDir ?? dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_CHECK_MS: '200', CALLBOARD_TEST_PROJECT: QUICK_PROJECT, RUNNER_PROBE: probe, CALLBOARD_TEST_CPU_GATE: 'off', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
   child.stdout!.on('data', (d: Buffer) => (out += d.toString()));
   child.stderr!.on('data', (d: Buffer) => (out += d.toString()));
   const exited = new Promise<number | null>((ok) => child.on('exit', (code) => ok(code)));
+  const release = () => writeFileSync(join(probe, 'release'), '');
   atEnd(t, () => {
+    release();
     child.kill('SIGTERM');
     return exited;
   });
-  let timer: NodeJS.Timeout | undefined;
-  const code = await Promise.race([exited, new Promise<'late'>((r) => (timer = setTimeout(() => r('late'), 60_000)))]);
-  clearTimeout(timer);
-  assert.notEqual(code, 'late', `the quick check ended within a minute:\n${out}`);
-  const marked = (prefix: string) => readdirSync(probe).filter((n) => n.startsWith(prefix)).map((n) => n.slice(prefix.length)).sort();
-  // With RUNNER_OVERLAP_MS, the files that saw another of the run's files running (test/fixtures/quick/test/ran.ts).
-  const order = existsSync(join(probe, 'order')) ? readFileSync(join(probe, 'order'), 'utf8').split('\n').filter(Boolean) : [];
-  return { code, out, ran: marked('ran-'), overlap: marked('overlap-'), order, pid: child.pid! };
+  return { child, exited, out: () => out, probe, ran: () => existsSync(join(probe, 'order')), release };
+}
+
+/** The fixture project quick() runs, unless its test names another. */
+export const QUICK_PROJECT = join(ROOT, 'test', 'fixtures', 'quick');
+
+/**
+ * Records what files of a project cost, as runs that passed do: each one's
+ * CPU time and time, in minutes. A run's lane and expected cores come from
+ * these, never from this machine.
+ */
+export function recordCosts(dir: string, project: string, costs: Record<string, { cpu: number; took: number }>): void {
+  const prefix = spawnSync('git', ['rev-parse', '--show-prefix'], { cwd: project, encoding: 'utf8' }).stdout.trim();
+  const key = join(commonGitDir(project)!, prefix);
+  const put = (name: string, k: 'cpu' | 'took') => writeFileSync(join(dir, name), JSON.stringify({ [key]: Object.fromEntries(Object.entries(costs).map(([f, c]) => [f, c[k] * 60_000])) }));
+  put('callboard-test-times.json', 'took');
+  put('callboard-test-cpu.json', 'cpu');
 }
 
 /** Makes dir a copy of the fixture project (test/fixtures/quick), for a test that changes it. */
@@ -216,3 +254,55 @@ export function copyProject(dir: string): string {
 
 /** The summary a quick check ends with, from its first line to the end. */
 export const summary = (out: string) => out.slice(out.lastIndexOf('\nQuick check ') + 1).trimEnd();
+
+const HOLD = { RUNNER_HOLD: '1' };
+/**
+ * The fixture project's costs in core-minutes: a suite of 40.2, so a line of
+ * 32.2 and a bound of 64.3. A quick check costs 25.35 on one core, the full
+ * run of the three files below 40.1, and the CLI file alone 0.1. The
+ * end-to-end file uses 30 cores, so the full run fits only on a machine with
+ * no other run.
+ */
+const COSTS = {
+  'test/unit.test.ts': { cpu: 25, took: 25 }, 'test/cli-pass.test.ts': { cpu: 0.1, took: 0.1 },
+  'test/e2e-pass.test.ts': { cpu: 15, took: 0.5 }, 'test/e2e-fail.test.ts': { cpu: 0.1, took: 0.1 },
+};
+/** The files of a full run in `world`: a slow one. */
+export const FULL = ['test/unit.test.ts', 'test/cli-pass.test.ts', 'test/e2e-pass.test.ts'];
+/** Whether a run said it waits. */
+export const said = (q: Started) => /waiting for the machine/.test(q.out());
+/** Lets a run's files pass, and waits for it to pass. */
+export const ends = async (q: Started) => {
+  q.release();
+  assert.equal(await q.exited, 0, q.out());
+};
+/** A queue directory, a fake machine, and what starts a run of the fixture project there at COSTS, its files held. */
+export function world(t: TestContext) {
+  const dir = testDir(t);
+  const m = machine(t, dir);
+  const env = { ...m.env, ...HOLD };
+  /** Starts a run, the costs recorded anew: a run that passed before it recorded what the fixture's files really cost. */
+  const start = (files: string[] = [], mode: '--quick' | 'full' = '--quick', o: { queueDir?: string; wrap?: string[]; env?: NodeJS.ProcessEnv } = {}) => {
+    recordCosts(o.queueDir ?? dir, QUICK_PROJECT, COSTS);
+    return startQuick(t, dir, files, { ...env, ...o.env }, mode, o);
+  };
+  return { dir, m, start };
+}
+
+/** Another process that asks flockHeld about `file`, stopped at the moment its look has the lock, until released. */
+export async function pausedProbe(t: TestContext, file: string) {
+  const dir = mkdtempSync(join(dirname(file), 'probe-'));
+  // The command a look runs while it has the lock.
+  writeFileSync(join(dir, 'true'), '#!/bin/sh\necho >"$PROBE/looking"\nuntil [ -e "$PROBE/go" ] || [ ! -d "$PROBE" ]; do sleep 0.02; done\n', { mode: 0o755 });
+  const code = `import { flockHeld } from ${JSON.stringify(join(ROOT, 'src', 'testqueuefiles.ts'))}; process.exit(flockHeld(process.argv[1]) ? 1 : 0);`;
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', code, file], { env: { ...inherited(), PATH: `${dir}:${process.env['PATH']}`, PROBE: dir }, stdio: 'ignore' });
+  const exited = new Promise<number | null>((ok) => child.on('exit', ok));
+  const release = async () => {
+    // The test's directory may have gone first, which releases it too.
+    if (existsSync(dir)) writeFileSync(join(dir, 'go'), '');
+    return exited;
+  };
+  t.after(release);
+  await until('the reader looks', () => existsSync(join(dir, 'looking')));
+  return { release, ended: () => child.exitCode !== null };
+}
