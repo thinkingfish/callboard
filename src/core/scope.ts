@@ -243,9 +243,10 @@ export function changedFunctions(fns: [number, number, number[]][], s: Span): [n
 /**
  * The check a change needs. A quick need names the end-to-end files to run,
  * and the unit and CLI files it need not run (left), when there are any; of a
- * run, the ones it left out.
+ * run, the ones it left out. Of a run too, ci: the change needs the full
+ * check, which CI runs (check.full), and this ran what its author named.
  */
-export type Need = { kind: 'quick'; e2e: string[]; left?: string[] } | { kind: 'full' };
+export type Need = { kind: 'quick'; e2e: string[]; left?: string[]; ci?: true } | { kind: 'full' };
 
 /** Why: one path, the class it fell in, and what that asks for. */
 export interface Reason {
@@ -377,7 +378,7 @@ function reasonFor(c: Change, decl: ScopeDecl, map: MapState): Reason {
 export function needWords(n: Need): string {
   if (n.kind === 'full') return 'the full check';
   const left = n.left?.length ? `, leaving out ${plural(n.left.length, 'unit and CLI file')}` : '';
-  return `${n.e2e.length ? `the quick check with ${plural(n.e2e.length, 'end-to-end file')}` : 'the quick check, with no end-to-end file'}${left}`;
+  return `${n.e2e.length ? `the quick check with ${plural(n.e2e.length, 'end-to-end file')}` : 'the quick check, with no end-to-end file'}${left}${n.ci ? ', leaving the rest to CI' : ''}`;
 }
 
 /** The reasons, grouped by what each path needs and its class, a line each: "docs (no end-to-end file): docs/a.md, README.md". */

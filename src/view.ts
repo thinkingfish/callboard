@@ -15,7 +15,7 @@ import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, carriedWords, type Convergence, type Prediction, type SubmissionRef } from './core/predict.ts';
-import { chainForTask, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
+import { chainForTask, ciChoice, ciDecides, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, waitsUntil, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
@@ -26,6 +26,7 @@ import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBack
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
+import { ciTrouble } from './cigate.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
@@ -250,7 +251,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       else if (coming) out.push(`    PR      ${coming}`);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
       const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr), passed: ciPassed(pr) } : null;
-      const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open);
+      const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open, ciChoice(c.db, t));
       // Its reads may be older than the poll interval while GitHub is slow.
       const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
       const hold = open && prHold(c.db, pr!);
@@ -707,6 +708,17 @@ function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportR
 /** Changed lines of an edited PR body that attention shows; the rest are counted. */
 const DRIFT_LINES = 12;
 
+/** What the task's converged commit waits on CI for that needs the developer (ciTrouble); a parked task publishes nothing, and an unreadable thread is told elsewhere. */
+function ciItem(c: Ctx, t: TaskRow): ReturnType<typeof ciTrouble> {
+  if (deferring(t) || !ciDecides(c.db, t)) return null;
+  try {
+    const { converged } = taskSnapshot(c, t);
+    return converged && ciTrouble(c.db, t, converged);
+  } catch {
+    return null;
+  }
+}
+
 function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): AttentionItem[] {
   const items: AttentionItem[] = [];
   const base = { initiative: t.ini_name, task: t.id };
@@ -723,6 +735,8 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }
+  const ci = ciItem(c, t);
+  if (ci) items.push({ ...base, kind: 'ci', ...ci });
   const unsure = unsureWrite(c.db, t.id);
   if (unsure) {
     items.push({

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { githubRefPath, tipCommand } from '../src/core/check.ts';
-import { CI_WORKFLOW, type CiJob, ciSentence, fullPass, partsProblem, readCheckedNotice, readEndedRun, runToRead, type Spared, withEndedRun } from '../src/core/ci.ts';
+import { CI_WORKFLOW, type CiJob, ciSentence, ciVerdict, errorsOf, fullPass, partsProblem, readCheckedNotice, readEndedRun, runToRead, type Spared, withEndedRun } from '../src/core/ci.ts';
 import { readPoll } from '../src/prwatch.ts';
 import { PARTS } from './parts.ts';
 
@@ -310,4 +310,43 @@ test('a run missing a part of the check is no full pass, so no later commit rest
   assert.deepEqual(fullPass(six()), { head: H, base: B, run: '10' });
   assert.equal(fullPass(six((j) => j.slice(0, 5))), null);
   assert.equal(fullPass(six((j) => [...j, job({ id: '7', name: 'end-to-end, again (part 5 of 6)' })])), null);
+});
+
+test('the verdict on a head: a pass is every job passed on it and one base, whichever base; a failure names each failed job; anything else says what it is', () => {
+  const running = { runConclusion: undefined, checked: undefined, result: 'running' };
+  assert.deepEqual(ciVerdict([], H), { kind: 'none' });
+  assert.deepEqual(ciVerdict([job({ workflow: 'release', result: 'failed' })], H), { kind: 'none' }, "another workflow's job is no run of CI");
+  assert.deepEqual(ciVerdict(both({}, {}), H), { kind: 'passed', pass: { head: H, base: B, run: '10' } });
+  assert.deepEqual(ciVerdict(both({ checked: { head: H, base: C } }, { checked: { head: H, base: C } }), H), { kind: 'passed', pass: { head: H, base: C, run: '10' } }, 'an older base passes the head; the merge rule asks for the current one');
+  assert.deepEqual(ciVerdict(both({ startedAt: '2026-12-05T10:01:00Z', ...running }, { startedAt: '2026-12-05T10:00:00Z', ...running }), H), { kind: 'running', run: '10', startedAt: '2026-12-05T10:00:00Z' });
+  assert.equal(ciVerdict(both({ runConclusion: undefined }, { runConclusion: undefined }), H).kind, 'running', 'every job seen passed, but the run has not ended');
+  assert.equal(ciVerdict(both({}, { checked: undefined }), H).kind, 'running', 'what a job checked is still to be read');
+  // A failure waits for the run's other jobs, so that the author hears of every failure at once.
+  assert.equal(ciVerdict(both({ result: 'failed', runConclusion: undefined }, running), H).kind, 'running');
+  assert.deepEqual(ciVerdict(both({ result: 'failed', runConclusion: 'failure', errors: ['test/a.test.ts: one'] }, { runConclusion: 'failure' }), H),
+    { kind: 'failed', run: '10', failed: [{ name: 'unit and CLI', run: '10', errors: ['test/a.test.ts: one'] }] });
+  assert.equal(ciVerdict(both({ result: 'failed', runConclusion: undefined, checked: undefined }, { runConclusion: undefined }), H).kind, 'failed', 'its end is not read, but no job of it is running');
+  const unclear = (jobs: CiJob[], why: RegExp) => {
+    const v = ciVerdict(jobs, H);
+    assert.equal(v.kind, 'unclear');
+    assert.match((v as { why: string }).why, why);
+  };
+  unclear(both({ runConclusion: 'failure' }, { runConclusion: 'failure' }), /^run 10 ended in failure, but no failed job of it is named$/);
+  unclear(both({ runConclusion: 'cancelled' }, { runConclusion: 'cancelled', result: 'cancelled' }), /^run 10 ended cancelled$/);
+  unclear(both({}, { result: 'skipped' }), /^run 10 ended in success, but end-to-end ended skipped$/);
+  unclear(both({}, { checked: null }), /^run 10 passed, but end-to-end names no commits it checked$/);
+  unclear(both({}, { checked: { head: H, base: C } }), /^run 10 passed, but its jobs checked different commits$/);
+  unclear(both({ checked: { head: C, base: B } }, { checked: { head: C, base: B } }), /^run 10 passed on c{12}, not on this commit$/);
+  unclear([job({ name: 'tests (part 1 of 2)' })], /^run 10 passed, but no job of it is part 2 of 2$/);
+  unclear(both({ runAmbiguous: 'unit and CLI', result: 'failed' }, { runAmbiguous: 'unit and CLI' }), /^run 10 was run again in part, and which of its jobs named unit and CLI count is unclear$/);
+});
+
+test("a failed job's error annotations are its failures, cleaned and cut: control characters go, and no more than ten are kept", () => {
+  const error = (message: string, title = '') => ({ annotation_level: 'failure', title, message });
+  assert.deepEqual(errorsOf([notice(`head ${H} merged with base ${B}`), error('it broke\nat line 3', 'test/a.test.ts: one'), error('Process completed with exit code 1.')]), ['test/a.test.ts: one: it broke at line 3']);
+  assert.deepEqual(errorsOf([error('Process completed with exit code 1.')]), [], "GitHub's own line for any failed step says nothing");
+  assert.deepEqual(errorsOf([error('\u001b[31mred\u0007 \u009b2J\u202ereversed')]), ['[31mred 2Jreversed']);
+  assert.equal(errorsOf([error('x'.repeat(5000))])[0]!.length, 200);
+  assert.equal(errorsOf(Array.from({ length: 30 }, (_, i) => error(`failure ${i}`))).length, 10);
+  assert.deepEqual(errorsOf('no list'), []);
 });

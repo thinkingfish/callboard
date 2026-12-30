@@ -110,7 +110,7 @@ import { type Left as LeftOut, needWords, parseScopeDecl, reasonLines, SCOPE_FIL
 import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
 import { admit, type Admission, CannotAdmit, E2E_RUNS, gateNote, openFiles, runCost, runSession } from './admission.ts';
 import { estimate, type FileCosts, lineOf } from '../src/core/testqueue.ts';
-import { commonGitDir } from '../src/check.ts';
+import { commonGitDir, readCiTasks } from '../src/check.ts';
 import { builtOnSentence } from '../src/core/check.ts';
 import { writeCoverageMap } from './coverage.ts';
 import { asCpuLimits, CPU_LIMITS_FILE, type CpuLimits, cpuTimes, pastLimit, pastLimitLine } from './cpu-limit.ts';
@@ -120,7 +120,7 @@ import { CPU_FILE, inheritsTestOptions, longestFirst, ownTimes, readTimes, recor
 import { type Left, outputWatch } from './left-output.ts';
 import { offline } from './offline.ts';
 import { readsOf, undeclaredReads } from './reads.ts';
-import type { FileTime } from './tier-times.ts';
+import { errorAnnotations, type FileTime } from './tier-times.ts';
 import { makeRoot, memoryLimit, placeEnv, placeFiles, watchMemory } from './place.ts';
 import { asTimes, fileTimeLine } from './parts.ts';
 import { NO_SOCKETS_VAR, socketProblem } from './sockets.ts';
@@ -460,7 +460,9 @@ if (unmatched.length) {
 // against its merge base with the base branch (src/scope.ts). Naming files adds to them. Whether a scope is declared is
 // read at that merge base, as the rule reads it, so a change that removes or renames check-scope.json is told it needs
 // the full check; only a project at the top of its repository has one.
-const scoped: ScopeResult | null = QUICK && repoTop(PROJECT) ? scopeFor(PROJECT, null, defaultBase(PROJECT)) : null;
+// Where CI runs the task's full check, the summary asks for none here, and a journal's close builds on CI's pass.
+const byCi = QUICK ? readCiTasks(commonGitDir(PROJECT) ?? '/dev/null')[process.env['CALLBOARD_TASK'] ?? ''] : undefined;
+const scoped: ScopeResult | null = QUICK && repoTop(PROJECT) ? scopeFor(PROJECT, null, defaultBase(PROJECT), false, byCi?.passed) : null;
 const ruled = scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? scoped.scope.need.e2e.filter((f) => existsSync(resolve(PROJECT, f))) : [];
 // A quick check runs every unit and CLI file but those the scope leaves out, and the files the scope gives and those
 // named besides. Run by a callboard check that does not ask what a run leaves out (one from before runs did), it leaves
@@ -771,6 +773,8 @@ const took = seconds(Date.now() - started);
 if (givenTimes) process.stdout.write(`\n${[...taught(first.times), ...taught(last.times)].map(([f, ms]) => fileTimeLine(f, ms)).join('\n')}\n`);
 const held = gate ? gateLine(gate.stats()) : null;
 // A quick check says the same in its summary, at the end.
+// GitHub shows these on the PR, and Callboard's prompt to its author names them.
+if (process.env['GITHUB_ACTIONS'] === 'true') for (const l of errorAnnotations([...(first.times ?? []), ...(last.times ?? [])], PROJECT)) process.stdout.write(`${l}\n`);
 process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `${suiteHead()}\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
 const check = await node(['--test', join(ROOT, 'test', 'leftovers.check.ts')], env);
 if (stopping) await halt();
@@ -945,7 +949,7 @@ function scopeLines(): string[] {
   const at = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(scoped.baseRef) ? `against ${scoped.baseRef.slice(0, 12)}` : `against ${scoped.baseRef} at ${scoped.base.slice(0, 12)}`;
   const need = scoped.scope.need;
   const head = need.kind === 'full'
-    ? `  scope: this change needs the full check (${at}), which a quick check does not cover: run callboard check --task ${process.env['CALLBOARD_TASK'] ?? '<task>'}. Why:`
+    ? byCi ? `  scope: this change needs the full check (${at}), which CI runs once the review converges. Why:` : `  scope: this change needs the full check (${at}), which a quick check does not cover: run callboard check --task ${process.env['CALLBOARD_TASK'] ?? '<task>'}. Why:`
     : `  scope: this change needs ${needWords(need)} (${at}). Why:`;
   const on = scoped.on ? [`  ${builtOnSentence(scoped.on)}`] : [];
   return [head, ...(scoped.scope.reasons.length ? reasonLines(scoped.scope.reasons) : ['no change']).map((l) => `    ${l}`), ...on];

@@ -10,7 +10,7 @@ for: ["operator"]
 
 ## Steps
 
-1. **If you are the reviewer**, read the commit, scope, command and recorded result in the review request. If the repository declares no recognized check and has no record, follow the repository’s own review instructions. The request still names the code and how to sign. A missing record says nothing about whether tests passed.
+1. **If you are the reviewer**, run no tests. Judge the author’s evidence in the review request, the submission’s note or the author’s round: the command, the test files and the result, for the exact commit under review. Missing evidence, a failure or a risk the tests don’t cover is a finding. To show a bug you suspect, you may run an experiment of your own with only the files it needs. Undo it before you sign, and say in the round what you ran and what it showed. If the repository declares no recognized check and has no record, follow the repository’s own review instructions.
 2. **If you see `Only docs changed since`**, run the quick check named for the new commit, for example `callboard check --task harvest.1 --quick --base main`. Match the earlier commit and full run in `submit`, the review request, the status **Check** line and the quick summary. A full pass on engine work can still cover that work after a journal edit.
 
    Callboard uses this shortcut when all of these hold.
@@ -22,9 +22,9 @@ for: ["operator"]
    If code changes again or the target advances outside the PR head, read **Check** afresh for the whole change. The engine example needs full again. A docs-only branch can still need just quick.
 
    **Upgrade the installed Callboard first** if sandboxed agents use runners that return zero for partial success. An old CLI provides no report path and can record a whole pass. An old watcher skips records with result `partial`.
-3. **Before signing**, run the exact requested `callboard check --task` command on that commit unless a passing record covers it. A clean quick pass “leaving out … unit and CLI files” can cover the same head if all omissions are still allowed and every required end-to-end file ran. Older readers ignore that narrower pass. An older reporting CLI driving this quick runner selects all unit and CLI files. Use the current CLI and recheck coverage in step 7.
+3. **If you are the author**, record a check of the exact commit you submit with `callboard check --task harvest.1`, or with `--quick` where the change’s scope or [CI](#choose-where-the-full-check-runs) allows it. Otherwise, give the command, the test files and the result in `--note` or your round. A run that **passed in part** left tests out because the agent’s sandbox refuses sockets, so it covers nothing. Run the command outside the sandbox. A run that **was stopped** counts as neither a pass nor a failure. A clean quick pass “leaving out … unit and CLI files” can cover the same head if all omissions are still allowed and every required end-to-end file ran. Older readers ignore that narrower pass. An older reporting CLI driving this quick runner selects all unit and CLI files. Use the current CLI and recheck coverage in step 7.
 
-   Among clean runs on this commit covering the required scope, use **start order**. A later failure counts even with omissions. A later partial pass replaces neither a counted pass nor a counted failure. Dirty runs never count. If only partial passes qualify, `submit`, the review request and status warn **passed in part**. Check the run log and rerun the indicated command on that commit where nothing required is omitted. A review request is a snapshot. Check status again before signing. See [which run counts](../design-m1.md#recorded-checks-callboard99-requested-by-yao-on-2026-12-03).
+   Among clean runs on this commit covering the required scope, use **start order**. A later failure counts even with omissions. A later partial pass replaces neither a counted pass nor a counted failure. Dirty runs never count. If only partial passes qualify, `submit`, the review request and status warn **passed in part**. The author checks the run log and reruns the indicated command on that commit where nothing required is omitted. A review request is a snapshot. Check status again before signing. See [which run counts](../design-m1.md#recorded-checks-callboard99-requested-by-yao-on-2026-12-03).
 4. **Before merging**, heed `Not to merge yet:` even without check evidence. Wait for [approved text and ready status](publication.md#steps). A qualifying `pull_request` run from the draft can still count after ready with unchanged head and base. Don’t assume CI ran or will rerun. Apply all the live checks below. A hosted partial rerun replaces particular jobs, independently of local omissions.
 5. **If you are ready to merge**, open the task’s **Check** line. Suppose the task was created against main but the PR now targets release. Confirm the live PR head and target using the command on that line. Query the tip of **release**. To rely on CI, the latest run of the [check workflow](#set-up-hosted-checks) on this head must end in `success`. Every job must pass and name the live head merged with that target tip. After a partial rerun, Callboard finds the latest attempt for each display name and counts every job with that name in that attempt. A skipped, neutral, failed or notice-free job that still counts rules out relying on CI, even if the run is green.
 
@@ -39,6 +39,34 @@ for: ["operator"]
    Two jobs with the same display name still count as two jobs. If two jobs shared the name `build` and the latest attempt for that name reran only one, which one it replaced is **unclear**. If the head and base still match, choose **Re-run all jobs** or check the merge locally. If either moved, check the current merge locally. A push to the PR branch starts a fresh run. A change to the target alone doesn’t.
 6. **If release advanced**, a run naming the old tip cannot verify the new combination. A rerun checks the original merge again. Run the indicated check on the PR merged locally with the current **release** tip. This holds for a commit that only changes the journal too. After the next push to the PR branch, reassess CI against both live commits.
 7. **If the record covers the PR head**, confirm the same head still stands. For full scope, follow the line’s ancestry check that the head contains the current base. For quick scope, confirm the measured base still matches. If it moved, let the watcher poll again and read the new scope and file list. Reuse a clean covering pass only when the live conditions on the new line hold.
+
+## Choose where the full check runs
+
+By default your machine runs a pair task’s full check. For one repository, you can have CI run it on the draft PR Callboard opens when the review converges. Agents then run only the tests their change affects, and you’re asked to approve the PR body only after CI passes.
+
+| | Your machine | CI |
+| --- | --- | --- |
+| **Cost** | Your hardware, and the tasks each run holds up | Free on standard runners for public repositories. Private ones use a monthly allowance, then [pay by the minute](https://docs.github.com/en/billing/concepts/product-billing/github-actions) |
+| **Speed** | Runs queue for the machine. A failure shows before the review converges | [Several jobs at once](https://docs.github.com/en/actions/reference/limits). A failure shows after convergence and costs another round |
+| **Coverage** | Your hardware, system and logged-in services | The runner’s systems, and only the secrets you give the workflow |
+
+**Example for CI.** A public repository’s suite takes 20 minutes here and 5 minutes in six hosted jobs. Three tasks often wait for one another’s runs. Choose CI.
+
+**Example for your machine.** A private repository’s tests need a GPU that hosted runners lack, or its suite would use up the monthly minutes. Keep `local`.
+
+To choose CI, first [set up the hosted check](#set-up-hosted-checks). Callboard doesn’t look for the workflow. Then turn on drafts and set the choice with your reason. Only you see the reason.
+
+```sh
+callboard pref set --repo PATH pr.draft-at-convergence on
+callboard pref set --repo PATH check.full ci --because "WHY"
+```
+
+- **While CI runs**, `callboard status` shows how it stands on the task’s **Check** line. The briefing and the PR body wait. If CI fails, the author gets the failed jobs and tests.
+- **If attention shows `[ci]`**, CI didn’t start, is taking far too long, ended without a usable result or can’t be read. With delivery off, the item also shows a failure, a conflict or a commit Callboard hasn’t pushed, because no prompt reaches the author. Turn delivery on and Callboard carries on. For the others, follow the item to rerun or repair the run. Or check out the converged commit and run `callboard check --task harvest.1`. A full pass there also lets the task go on.
+- **If CI passed on an older target tip**, the task goes on, but the PR can’t merge on that run. See step 6.
+- **To go back**, run `callboard pref unset --repo PATH check.full`. Turning drafts off has the same effect. So does turning delivery off for a task with no PR open yet, since no draft would open. The **Check** line says so.
+
+Look again when you get a new machine, the repository changes between public and private, or the suite grows. Callboard asks you after three months. `callboard pref show --repo PATH` shows how long CI and your machine have taken.
 
 ## Report local omissions
 

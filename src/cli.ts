@@ -13,15 +13,15 @@ import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, rem
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
-import { checkCommandAt, commonGitDir, readCoverageMap, runCheck } from './check.ts';
+import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, runCheck } from './check.ts';
 import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
-import { needWords, reasonLines } from './core/scope.ts';
+import { classOf, needWords, reasonLines } from './core/scope.ts';
 import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, TmuxTimeout, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, type TaskSnapshot, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { bodyWait, deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, type TaskSnapshot, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, answeredClose, answeredCloseReason, beginClose, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot, branchStart, hasOrigin,
@@ -30,7 +30,7 @@ import {
 import { ackVia, ago, attention, blockedByQuestion, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
 import { NOTE_LIMIT as HANDOFF_NOTE_LIMIT, REPORT_LIMIT } from './core/prompts.ts';
 import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPass, parkState, parkTask, parkTimeout, requeueHandoff, resumeTask } from './park.ts';
-import { DEFAULT_MAX_ROUNDS, PREF_KEYS, maskedValue, winningRow, type PrefNote } from './core/prefs.ts';
+import { DEFAULT_MAX_ROUNDS, GUIDED, PREF_KEYS, maskedValue, winningRow, type PrefNote } from './core/prefs.ts';
 import { factsOf, factsText } from './policy.ts';
 import { localDay } from './core/policy.ts';
 import { confirmFolder, placeOf, recordFolder, workspacesOf } from './repository.ts';
@@ -238,13 +238,14 @@ Sessions
   release <participant>                 you are done typing into a session; Callboard may deliver to it again
 
 Signals (run by agents)
-  check --task T [--quick [--base BRANCH]] [--as NAME]
+  check --task T [--quick [--base BRANCH] [<end-to-end test file> ...]] [--as NAME]
                                         run the repository's check command (a "check" script in package.json, or a
                                         check target in its Makefile) in the current checkout, and record the result
-                                        by commit, with whether the tree was clean, so its reviewer need not run it again.
+                                        by commit, with whether the tree was clean: the evidence its reviewer judges, who runs no tests.
                                         --quick: run what the commit's change needs instead, where check-scope.json
                                         declares a quick check: its quick command with the end-to-end files the change
-                                        runs; refused when the change needs the full check. The change is measured
+                                        runs, and any you name; refused when the change needs the full check, unless
+                                        CI runs that here (check.full), and the record then says so. The change is measured
                                         against BRANCH, else the task's base as its session has it
                                         (CALLBOARD_CHECK_BASE), else origin's default branch
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--plan] [--rebase-of OLD] [--as NAME]
@@ -2794,21 +2795,24 @@ function dispatch(argv: string[], given: CliIo): void {
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
     process.stdout.write(`submission of ${shown}${a.values.plan ? ' as a plan' : ''} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
-    const nv = needView(process.cwd(), at.commit, defaultBase(process.cwd()));
-    process.stdout.write(`${submitCheckLine(at.commit, standingWith(process.cwd(), at.commit, nv), checkCommandAt(process.cwd(), at.commit), nv, a.values.task)}\n`);
+    const against = defaultBase(process.cwd());
+    const ci = ciTask(process.cwd(), a.values.task);
+    const nv = needView(process.cwd(), at.commit, against, against, false, ci?.passed);
+    process.stdout.write(`${submitCheckLine(at.commit, standingWith(process.cwd(), at.commit, nv), checkCommandAt(process.cwd(), at.commit), nv, a.values.task, ci ? { quick: nv !== null } : null)}\n`);
     return;
   }
   if (cmd === 'check') {
     const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, quick: { type: 'boolean' }, base: { type: 'string' } });
     if (!a.values.task) die('check needs --task');
+    if (a.positionals.length && !a.values.quick) die('end-to-end files go with --quick: the full check runs every one');
     if (a.values.base !== undefined && !a.values.quick) die('--base goes with --quick: the full check runs everything, whatever the base');
     const by = process.env['CALLBOARD_PARTICIPANT'] || a.values.as || null;
     const cwd = process.cwd();
-    const plan = checkPlan(cwd, a.values.task, a.values.quick === true, a.values.base ?? defaultBase(cwd));
+    const plan = checkPlan(cwd, a.values.task, a.values.quick === true, a.values.base ?? defaultBase(cwd), a.positionals);
     let running: Promise<CheckRecord>;
     try {
       running = runCheck({ cwd, task: a.values.task, by, echo: (chunk) => process.stdout.write(chunk), ...plan }, (s) => {
-        const what = s.scope.kind === 'quick' ? `, ${needWords(s.scope).replace(/^the /, '')}, which this commit's change needs` : plan.map ? ', recording a coverage map of the end-to-end files' : '';
+        const what = s.scope.kind === 'quick' ? `, ${needWords(s.scope).replace(/^the /, '')}${s.scope.ci ? '' : ", which this commit's change needs"}` : plan.map ? ', recording a coverage map of the end-to-end files' : '';
         process.stdout.write(`callboard check: running \`${s.command}\` on ${s.commit.slice(0, 12)}${what}; its output also goes to ${s.log}\n`);
       });
     } catch (e) {
@@ -2816,6 +2820,7 @@ function dispatch(argv: string[], given: CliIo): void {
     }
     void running.then((r) => {
       process.stdout.write(`\ncallboard check: recorded for ${r.commit.slice(0, 12)}: ${describeRun(r)}\n`);
+      if (r.result === 'stopped') process.stdout.write('callboard check: a stopped run is neither a pass nor a failure: an earlier result of this commit stands\n');
       if (r.map) process.stdout.write('callboard check: kept the coverage map of the end-to-end files for this commit\'s code; a quick check of a change from it runs only the end-to-end files that ran the changed code\n');
       else if (r.partial) process.stdout.write(`callboard check: this run does not cover the commit: it left out what its log names; ${RUN_WHOLE.replace('run it', 'run it again')}\n`);
       else if (plan.map && r.result === 'pass' && r.clean) process.stdout.write('callboard check: the run wrote no coverage map, so changes from this code still need the full check wherever they touch mapped code\n');
@@ -3358,6 +3363,7 @@ function dispatch(argv: string[], given: CliIo): void {
           if ([...colors].some(([w, x]) => w !== scope.scope && x === mine)) say(`Another workspace is ${mine} too: callboard pref set --workspace ${shellWord(scope.scope)} workspace.color <color> tells them apart.`);
           return;
         }
+        if (GUIDED[key]) say(`What to weigh, and when to look again: ${GUIDED[key]}.`);
         say(key === 'review.max-rounds'
           ? 'Callboard applies it on its next pass to every task it reaches that has no cap of its own (callboard cap).'
           : 'New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
@@ -3402,6 +3408,7 @@ function dispatch(argv: string[], given: CliIo): void {
         if (!row) continue;
         const note = prefNote(row, !!process.env['CALLBOARD_PARTICIPANT']);
         if (note) say(`  ${''.padEnd(width)}  ${note}`);
+        if (GUIDED[e.key]) say(`  ${''.padEnd(width)}  what to weigh: ${GUIDED[e.key]}`);
       }
       if (chain.repo !== undefined && !process.env['CALLBOARD_PARTICIPANT']) {
         say(`What Callboard knows of ${placeOf(db, chain.client!, chain.repo).scope}:`);
@@ -3983,7 +3990,7 @@ function dispatch(argv: string[], given: CliIo): void {
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
       const note = cmd === 'answered' ? args(rest.slice(1), { note: { type: 'string' } }).values.note : undefined;
-      if (qn.status === 'waiting') die(`Q${id} waits: the review of ${qn.task_id}'s latest revision has not converged, so its PR body is not before you yet. It comes back once that review converges.`);
+      if (qn.status === 'waiting') die(`Q${id} waits: ${bodyWait(c, q.task(db, qn.task_id!)!)}.`);
       if (qn.status === 'withdrawn') {
         const why = one<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'question-withdrawn' AND detail LIKE ? ORDER BY id DESC LIMIT 1", `Q${id} withdrawn:%`)?.detail;
         die(`${why ?? `Q${id} was withdrawn`}. Nothing was recorded; see callboard attention for what is before you now.`);
@@ -5012,22 +5019,37 @@ if (!existsSync(callboardHome())) {
 // Run as the CLI, not when a test imports the lane table.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2));
 
+/** The task among those whose full check CI runs, as a pass listed it where a session can read it; undefined for any other. */
+function ciTask(cwd: string, task: string): CiTasks[string] | undefined {
+  const common = commonGitDir(cwd);
+  return common ? readCiTasks(common)[task] : undefined;
+}
+
 /**
  * What callboard check runs in cwd: with --quick, the quick command and the
  * end-to-end files the change's scope against baseRef gives, refused when the scope needs
- * the full check, since nobody runs less than it gives; without, the full
+ * the full check, since nobody runs less than it gives, unless CI runs the
+ * task's full check (readCiTasks), and then only the end-to-end files named;
+ * without, the full
  * check, which also records a coverage map when the commit's code maps
  * coverage and has none recorded yet.
  */
-function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string): { quick?: { command: string; e2e: string[]; left?: string[]; base: string; baseRef: string }; map?: { fingerprint: string } } {
+function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string, named: string[] = []): { quick?: { command: string; e2e: string[]; left?: string[]; ci?: true; base: string; baseRef: string }; map?: { fingerprint: string } } {
   if (quick) {
-    const sc = scopeFor(cwd, 'HEAD', baseRef);
+    const ci = ciTask(cwd, task);
+    const sc = scopeFor(cwd, 'HEAD', baseRef, false, ci?.passed);
+    if (ci && sc.kind !== 'scoped') die(`${sc.kind === 'unknown' ? `cannot tell what this commit's change needs (${sc.why})` : 'this repository declares no quick check (check-scope.json at its merge base)'}, so there is no quick check to record: run the tests your change affects, and give the command, the test files, and the result in --note or your round. CI runs the full check once the review converges`);
     if (sc.kind === 'undeclared') die(`this repository declares no quick check (check-scope.json at its merge base); run callboard check --task ${task}, the full check`);
     if (sc.kind === 'unknown') die(`cannot tell what this commit's change needs (${sc.why}), so it needs the full check: run callboard check --task ${task}`);
+    const notE2e = named.find((f) => classOf(f, sc.decl)?.check !== 'self' || !existsSync(join(cwd, f)));
+    if (notE2e !== undefined) die(`${notE2e} is not an end-to-end file here: --quick takes those by their paths from the top of the repository, and runs the unit and CLI files by itself`);
+    if (sc.scope.need.kind === 'full' && ci) {
+      return { quick: { command: sc.decl.quick, e2e: [...new Set(named)], left: sc.scope.left.flatMap((l) => l.files).sort(), ci: true, base: sc.base, baseRef } };
+    }
     if (sc.scope.need.kind === 'full') {
       die(`this commit's change against ${sc.baseRef} needs the full check, which --quick does not cover: run callboard check --task ${task}. Why:\n${reasonLines(sc.scope.reasons).map((l) => `  ${l}`).join('\n')}`);
     }
-    return { quick: { command: sc.decl.quick, e2e: sc.scope.need.e2e, left: sc.scope.need.left, base: sc.base, baseRef } };
+    return { quick: { command: sc.decl.quick, e2e: [...new Set([...sc.scope.need.e2e, ...named])], left: sc.scope.need.left, base: sc.base, baseRef } };
   }
   const decl = scopeDeclAt(cwd, 'HEAD');
   if (!decl || 'error' in decl || !decl.classes.some((c) => c.check === 'map')) return {};
