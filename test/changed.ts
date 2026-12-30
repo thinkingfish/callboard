@@ -17,7 +17,7 @@ import { classOf, docsAlone, type ScopeDecl } from '../src/core/scope.ts';
 import { changesOf } from '../src/scope.ts';
 import { execFileSync } from '../src/spawn.ts';
 import { type Areas, AREAS_FILE, asAreas } from './areas.ts';
-import { type At, type FileRecord, inOther, ranBlock, readFailed, readRecords, type TwoHunk, twoHunks } from './blocks.ts';
+import { type At, type FileRecord, HUNKS_ONLY, inOther, ranBlock, readFailed, readRecords, type TwoHunk, twoHunks } from './blocks.ts';
 import { type Block, type Pick, pickLines, pickTests } from './pick.ts';
 
 function git(cwd: string, args: string[]): string | null {
@@ -94,7 +94,7 @@ export function blobsAt(repo: string, rev: string): Map<string, string> {
 function blocksOf(repo: string, from: string, changes: { path: string; status: 'A' | 'M' | 'D' }[], records: ReturnType<typeof readRecords>): Block[] {
   if (!changes.length) return [];
   const old = changes.filter((c) => c.status !== 'A').map((c) => c.path);
-  const hunks = old.length ? twoHunks(git(repo, ['diff', '-U0', '--no-renames', '--no-ext-diff', '--no-color', from, '--', ...old]) ?? '') : new Map<string, TwoHunk[]>();
+  const hunks = old.length ? twoHunks(git(repo, [...HUNKS_ONLY, from, '--', ...old]) ?? '') : new Map<string, TwoHunk[]>();
   const blobs = blobsAt(repo, from);
   const between = new Map<string, TwoHunk[] | null>();
   /** Whether a record's text ran the lines, wherever they are in it. */
@@ -104,15 +104,19 @@ function blocksOf(repo: string, from: string, changes: { path: string; status: '
     const key = `${blob} ${r.blob}`;
     let h = between.get(key);
     if (h === undefined) {
-      const diff = git(repo, ['diff', '-U0', '--no-ext-diff', '--no-color', blob, r.blob]);
-      between.set(key, (h = diff === null ? null : [...twoHunks(diff).values()].flat()));
+      const diff = git(repo, [...HUNKS_ONLY, blob, r.blob]);
+      // Two blobs differ: a diff that shows no hunk was not read, and says nothing of where a line is.
+      const read = diff === null ? [] : [...twoHunks(diff).values()].flat();
+      between.set(key, (h = read.length ? read : null));
     }
     const there = h && inOther(at, h);
     return !!there && ranBlock(r, there);
   };
   return changes.flatMap((c): Block[] => {
     if (c.status === 'A') return [{ path: c.path, at: 'new', tests: [] }];
-    return (hunks.get(c.path) ?? []).map((h) => ({
+    const mine = hunks.get(c.path);
+    if (!mine) return [{ path: c.path, at: 'a diff that cannot be read', tests: [] }];
+    return mine.map((h) => ({
       path: c.path,
       at: !h.count ? `after ${h.start}` : h.count === 1 ? `${h.start}` : `${h.start}-${h.start + h.count - 1}`,
       tests: [...records].filter(([, r]) => ran(r[c.path], blobs.get(c.path) ?? '', h)).map(([t]) => t),

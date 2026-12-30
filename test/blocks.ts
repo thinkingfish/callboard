@@ -35,13 +35,19 @@ export interface TwoHunk {
   toCount: number;
 }
 
-/** The hunks in the output of `git diff -U0`, by each file's path (its old one). */
+/** The arguments of a diff twoHunks reads, whatever the developer's own settings for git diff. */
+export const HUNKS_ONLY = ['diff', '-U0', '--inter-hunk-context=0', '--no-renames', '--no-ext-diff', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'];
+
+/** The hunks in the output of `git diff` with HUNKS_ONLY, by each file's path (its old one). A file whose hunks cannot be read, as a binary one's, has no entry. */
 export function twoHunks(diff: string): Map<string, TwoHunk[]> {
   const out = new Map<string, TwoHunk[]>();
   let cur: TwoHunk[] = [];
+  let path = '';
   for (const line of diff.split('\n')) {
     const head = /^diff --git a\/(.*) b\/.*$/.exec(line);
-    if (head) out.set(head[1]!, (cur = []));
+    if (head) out.set((path = head[1]!), (cur = []));
+    else if (line.startsWith('diff --git ')) cur = [];
+    if (line.startsWith('Binary files ')) out.delete(path);
     const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (h) cur.push({ start: Number(h[1]), count: Number(h[2] ?? 1), to: Number(h[3]), toCount: Number(h[4] ?? 1) });
   }

@@ -204,7 +204,7 @@ when the file passes whole. Nobody has to run everything to refresh it.
   pattern that matches nothing passes too, and would otherwise erase what every
   worktree shares. The runner already leaves such runs out of its times. A file that left a test out for
   lack of sockets does neither as well. One that skipped a test for another
-  reason, such as a missing program, only adds to its record.
+  reason, such as a missing program, only adds to its record, and its failure stays pending.
 - **Which text the lines are of.** Changed lines are those of the old side of the diff being
   picked for: the last pass's commit, or the merge base when there is none. A
   record made on that same blob is read directly. For a record of another blob, `git diff`
@@ -452,6 +452,17 @@ the same day without the recorder (ideas I432 and I458). The test that failed th
 of 120 with the recorder and 120 out of 120 without, six loops at once. So I take it for the known flake,
 but the recorder making it likelier under load is not ruled out.
 
+### What the review of the build found
+
+- **A skipped test cleared its file's failure.** A file that failed, then passed with that test
+  skipped, was no longer pending. Now only a file that passed whole clears one. On a machine that
+  always skips a test of a file, a failure of that file stays pending there, and the file runs in every pick.
+- **The developer's Git settings changed the pick.** With `diff.noprefix`, no changed block was read,
+  and nothing said so. The diffs now set their own prefixes and context, and a file whose diff
+  cannot be read is listed among the unknown blocks.
+- **A record with a malformed `from` stopped whoever read it.** It now reads as naming no commit.
+- **A new test failed where sockets are refused**, since its first run left a test out for real.
+
 ## Outcome
 
 Open. The runs a task makes are counted again, the brief's way, once some tasks
@@ -464,5 +475,6 @@ first convergence.
 - `engineering-journal`: this entry.
 - `review-exchange`: the rounds of the plan's review.
 - `superpowers:test-driven-development`: the build. The pure rule's tests and code were written
-  together, so I took out each of 13 conditions in turn. One survived, and its test now
-  catches it.
+  together: I wrote each module and its test in one step, and never ran the test without the code.
+  In its place I took out each of 13 conditions in turn. One survived, and its test now
+  catches it. For where a pick starts, I did the same with 3 conditions, and all were caught.

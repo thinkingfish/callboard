@@ -8,6 +8,7 @@ import { execFileSync } from '../src/spawn.ts';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { commonGitDir, readChecks, readCiTasks, writeCiTasks } from '../src/check.ts';
+import { describeRun } from '../src/core/check.ts';
 import { mergeCheck, needView, standingWith } from '../src/scope.ts';
 import { basicInitiative, seededPair, setup, type tempDir } from './helpers.ts';
 
@@ -108,6 +109,14 @@ test('where the quick command picks its own files, the record names the commit t
   assert.equal(standingWith(e.repo, head(), need).kind, 'passed');
   // What a session wrote there that is no pick names no commit.
   assert.equal(quickRun({ from: 'main; rm', e2e: [] }, ['test/other.test.ts']).rec.from, undefined);
+  // Nor does a record a session changed: it reads as one that names none.
+  const dir = join(common, 'callboard-checks', head());
+  for (const wrong of [1, 'main; rm', { slice: 1 }]) {
+    for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) writeFileSync(join(dir, f), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, f), 'utf8')) as object, from: wrong }));
+    const read = readChecks(common, head());
+    assert.ok(read.length > 1);
+    for (const r of read) assert.doesNotMatch(describeRun(r), /picked for/);
+  }
 });
 
 test('a run that was stopped is neither a pass nor a failure: an earlier result of the commit stands', (t) => {

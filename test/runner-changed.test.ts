@@ -8,9 +8,11 @@ import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { commonGitDir, writeCiTasks } from '../src/check.ts';
 import type { CheckRecord } from '../src/core/check.ts';
+import { parseScopeDecl, type ScopeDecl } from '../src/core/scope.ts';
 import { ROOT, tempDir } from './base.ts';
+import { asAreas } from './areas.ts';
 import { readFailed, readRecords } from './blocks.ts';
-import { startOf } from './changed.ts';
+import { pickChanged, startOf } from './changed.ts';
 import { copyProject, quick, recordCosts, testDir } from './runner-helpers.ts';
 
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -163,25 +165,51 @@ test('a file that failed runs again until it passes whole; a run of some of its 
   assert.deepEqual(readFailed(common, top), []);
 });
 
-test('a file that left a test out for lack of sockets keeps its failure and its record; one that skipped a test adds to its record', async (t) => {
+test('a file that left a test out for lack of sockets keeps its failure and its record; one that skipped a test keeps its failure and adds to its record', async (t) => {
   const { proj, run, common } = world(t);
   const top = git(proj, 'rev-parse', '--show-toplevel');
   const file = 'test/paint.test.ts';
-  const sockets = `import { noSockets } from '${join(ROOT, 'test', 'sockets.ts')}';\ntest('one', async (t) => {\n  if (noSockets(t)) return;\n  mix(1);\n  if (process.env['FAIL_PAINT']) assert.fail('told to');\n});\n`;
+  const sockets = `import { noSockets } from '${join(ROOT, 'test', 'sockets.ts')}';\ntest('one', async (t) => {\n  if (process.env['LEAVES_OUT'] && noSockets(t)) return;\n  mix(1);\n  if (process.env['FAIL_PAINT']) assert.fail('told to');\n});\n`;
   const skips = `test('two', { skip: !!process.env['SKIP'] }, () => {\n  mix(2);\n});\n`;
   commit(proj, { [file]: testing('paint', 'assert.ok(true);', `${sockets}${skips}`), 'src/paint.ts': PAINT(SEVEN('seven')) }, 'change');
   const lines = () => readRecords(common, [file]).get(file)!['src/paint.ts']!.ran;
   assert.equal((await run([file], 'full')).code, 0);
   assert.deepEqual(lines(), [1, 5, 8, 9], 'mix(1) and mix(2) ran all but the block of the seven');
+  await run([file], 'full', { FAIL_PAINT: '1' });
+  assert.deepEqual(readFailed(common, top), [file]);
   const skipped = await run([file], 'full', { SKIP: '1' });
   assert.equal(skipped.code, 0, skipped.out);
   assert.deepEqual(lines(), [1, 5, 8, 9], 'what the skipped test ran stays');
-  await run([file], 'full', { FAIL_PAINT: '1' });
-  assert.deepEqual(readFailed(common, top), [file]);
-  const refused = await run([file], 'full', { NODE_OPTIONS: `--require=${join(ROOT, 'test', 'fixtures', 'refuse-listen.cjs')}`, RUNNER_LISTEN: 'EPERM' });
+  assert.deepEqual(readFailed(common, top), [file], 'the test it skipped may be the one that failed');
+  const refused = await run([file], 'full', { NODE_OPTIONS: `--require=${join(ROOT, 'test', 'fixtures', 'refuse-listen.cjs')}`, RUNNER_LISTEN: 'EPERM', LEAVES_OUT: '1' });
   assert.match(refused.out, /Suite passed in part/);
   assert.deepEqual(readFailed(common, top), [file]);
   assert.deepEqual(lines(), [1, 5, 8, 9]);
+  assert.equal((await run([file], 'full')).code, 0);
+  assert.deepEqual(readFailed(common, top), []);
+});
+
+test("a developer's settings for git diff change no pick, and a file whose diff cannot be read is a block of its own", (t) => {
+  const repo = init(tempDir(t));
+  const file = 'src/paint.ts';
+  const base = commit(repo, { [file]: PAINT(SEVEN('seven')), 'src/bin.ts': 'a\0b\n' }, 'base');
+  const older = commit(repo, { [file]: `// Paint.\n// More.\n${PAINT(SEVEN('seven'))}` }, 'another text of it');
+  const blob = git(repo, 'rev-parse', `${older}:${file}`);
+  git(repo, 'reset', '-q', '--hard', base);
+  // What the test ran, in the other text: the line that returns 'seven', two lines further on.
+  put(commonGitDir(repo)!, { 'callboard-checks/blocks/seven.json': JSON.stringify({ version: 1, files: { [file]: { blob, ran: [8, 8], inner: [] } } }) });
+  put(repo, { [file]: PAINT(SEVEN('seven!')) });
+  const d = asAreas(areas(['test/seven.test.ts']));
+  const picked = () => pickChanged({ project: repo, base, decl: parseScopeDecl(JSON.stringify(DECL)) as ScopeDecl, areas: { ...d, core: [] }, suite: ['test/seven.test.ts'], named: [], cost: new Map(), again: false })!.pick;
+  const same = () => assert.deepEqual([[...picked().files], picked().unknown], [[['test/seven.test.ts', 'ran src/paint.ts:6']], []]);
+  same();
+  for (const [key, value] of [['diff.noprefix', 'true'], ['diff.mnemonicPrefix', 'true'], ['diff.interHunkContext', '9']] as const) {
+    git(repo, 'config', key, value);
+    same();
+    git(repo, 'config', '--unset', key);
+  }
+  put(repo, { 'src/bin.ts': 'a\0c\n' });
+  assert.deepEqual(picked().unknown, [{ path: 'src/bin.ts', at: 'a diff that cannot be read', tests: [] }]);
 });
 
 test('the quick check of a task whose full check CI runs is a pick, and tells callboard check what it ran; any other runs every unit and CLI file', async (t) => {

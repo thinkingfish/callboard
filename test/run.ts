@@ -930,9 +930,10 @@ function remember(): void {
   const ran = [...(first.times ?? []), ...(last.times ?? [])];
   const rel = (f: string) => relative(PROJECT, f);
   const whole = ordered ? new Set(taught(ran).keys()) : new Set<string>();
+  // A file that skipped a test adds what it ran, but clears no failure: the skipped test may be the one that failed.
   const teaches = new Map(ran.filter((x) => whole.has(rel(x.file))).map((x): [string, Taught] => [rel(x.file), x.skipped ? 'add' : 'replace']));
   try {
-    saveFailed(common, topOf(PROJECT), ran.filter((x) => x.failed).map((x) => rel(x.file)).filter((f) => suite.includes(f)), [...whole]);
+    saveFailed(common, topOf(PROJECT), ran.filter((x) => x.failed).map((x) => rel(x.file)).filter((f) => suite.includes(f)), [...teaches].filter(([, how]) => how === 'replace').map(([f]) => f));
     if (!blocksDir || !teaches.size) return;
     // A file edited or committed as the run went may not be the text that ran.
     const now = committed();

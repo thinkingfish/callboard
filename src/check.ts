@@ -215,6 +215,8 @@ export function readChecks(common: string, commit: string): CheckRecord[] {
         const r = decoded(JSON.parse(text));
         // Only a record of this commit, with the fields a reader relies on.
         if (r.commit !== commit || typeof r.clean !== 'boolean' || (r.result !== 'pass' && r.result !== 'fail') || typeof r.started_at !== 'string' || typeof r.command !== 'string') continue;
+        // What names no commit is no start of a pick.
+        if (r.from !== undefined && !(typeof r.from === 'string' && COMMIT_NAME.test(r.from))) delete r.from;
         out.push(r);
       } catch {
         /* not a record */
