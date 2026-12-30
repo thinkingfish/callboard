@@ -338,8 +338,8 @@ fields and run the same check. That is out of scope here.
 - `docs/design-m1.md`: "After convergence" (step 2, and the paragraph on the
   journal step), and the schedules' `auto-merge` bullet.
 - `docs/guide/review.md`, `docs/guide/publication.md`, and
-  `docs/guide/schedules.md` step 2: the close, and how to tell a carried
-  convergence from a reviewer's.
+  `docs/guide/schedules.md` (the passage "If auto-merge waits"): the close,
+  and how to tell a carried convergence from a reviewer's.
 
 ## Tests
 
