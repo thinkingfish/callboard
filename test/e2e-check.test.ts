@@ -1,6 +1,6 @@
 // callboard check runs the repository's check command and records the run by
 // commit; submit shows the record, and the review request tells the reviewer
-// whether it still has to run the full suite.
+// what evidence it judges in place of running tests.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
@@ -59,13 +59,13 @@ test('a passing check on a clean tree is recorded, shown by submit, and spares t
   assert.equal(e.git('status', '--porcelain'), '', 'the record and its log stay out of the tree');
 
   const { said, request } = submitAndReview(e, task);
-  assert.match(said, new RegExp(`recorded check of ${tip.slice(0, 12)}: \`npm run check\` passed on a clean tree .*The reviewer is told it need not run the full suite again\\.`));
+  assert.match(said, new RegExp(`recorded check of ${tip.slice(0, 12)}: \`npm run check\` passed on a clean tree .*The review request shows it\\.`));
   assert.match(request, new RegExp(`Recorded check of ${tip.slice(0, 12)}: \`npm run check\` passed on a clean tree`));
-  assert.match(request, /so do not run the full suite again: run the specific tests that bear on a finding/);
+  assert.match(request, /Run no test suite, no quick check, and none of the author's tests again/);
   assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'submission'")[0]!.detail, /; check passed on a clean tree \(`npm run check`, \d+s\)/);
 });
 
-test('a check on a tree with uncommitted changes is not counted, and the reviewer runs the suite', (t) => {
+test('a check on a tree with uncommitted changes is not counted, and the reviewer is told where the evidence is then', (t) => {
   const { e, task, tip } = checkedRepo(t);
   writeFileSync(join(e.repo, 'scratch.txt'), 'not committed\n');
   const r = check(e, task);
@@ -77,27 +77,27 @@ test('a check on a tree with uncommitted changes is not counted, and the reviewe
 
   const { said, request } = submitAndReview(e, task);
   assert.match(said, new RegExp(`no counted check of ${tip.slice(0, 12)}: the latest, .* ran with uncommitted changes, which does not count\\.`));
-  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} counts: the latest, .*ran with changes that are not in the commit\\. Run the specific tests that bear on a finding\\. If the repository's agent instructions keep a full check`));
-  assert.doesNotMatch(request, /do not run the full suite/);
+  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} counts: the latest, .*ran with changes that are not in the commit\\. The author's evidence is then in the submission's note or their round\\.`));
+  assert.doesNotMatch(request, /callboard check --task/);
 });
 
-test('a failing check is recorded and exits as the command did; the reviewer is told it failed and runs the suite', (t) => {
+test('a failing check is recorded and exits as the command did; the reviewer is told it failed which is a finding', (t) => {
   const { e, task, tip } = checkedRepo(t);
   const r = check(e, task, 3);
   assert.equal(r.status, 3);
   assert.match(r.out, /failed on a clean tree \(exit 3,/);
   const { said, request } = submitAndReview(e, task);
-  assert.match(said, /failed on a clean tree \(exit 3,.*The review request says it failed; where the repository keeps a full check for converging on this revision, the reviewer records a passing one on the commit before it converges\./);
+  assert.match(said, /failed on a clean tree \(exit 3,.*The review request shows the failure, which is a finding until a later run passes\./);
   assert.match(request, new RegExp(`Recorded check of ${tip.slice(0, 12)}: \`npm run check\` failed on a clean tree \\(exit 3,`));
-  assert.match(request, /If the repository's agent instructions keep a full check for converging on this revision, run it on this commit with callboard check --task demo\.1, which runs `npm run check` and records the result/);
+  assert.match(request, /That failure is a finding\./);
 });
 
-test('an unchecked commit is submitted as before, and its reviewer is told to record the check before it converges', (t) => {
+test('an unchecked commit is submitted as before, and its reviewer is told where the evidence is, not to run one', (t) => {
   const { e, task, tip } = checkedRepo(t);
   const { said, request } = submitAndReview(e, task);
-  assert.match(said, new RegExp(`no recorded check of ${tip.slice(0, 12)}; where the repository keeps a full check for converging on this revision, the reviewer records a passing one on the commit before it converges\\.`));
+  assert.match(said, new RegExp(`no recorded check of ${tip.slice(0, 12)}\\. The reviewer runs no tests, .*record a check of this commit`));
   assert.doesNotMatch(said, /before you submit|next time/);
-  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} is recorded\\. Run the specific tests that bear on a finding\\. If the repository's agent instructions keep a full check`));
+  assert.match(request, new RegExp(`No check of ${tip.slice(0, 12)} is recorded\\. The author's evidence is then in the submission's note or their round\\.`));
 });
 
 test('check refuses a repository that declares no check command, and a task that is not the session\'s', (t) => {
@@ -119,7 +119,7 @@ test('a review request and submit read the check command at the submitted commit
   rmSync(join(e.repo, 'package.json'));
   e.git('commit', '-qam', 'drop the check');
   const said = e.cb('submit', '--task', task, '--revision', checked, '--as', 'claude-author');
-  assert.match(said, new RegExp(`no recorded check of ${checked.slice(0, 12)}; where the repository keeps a full check for converging on this revision`));
+  assert.match(said, new RegExp(`no recorded check of ${checked.slice(0, 12)}\\. The reviewer runs no tests`));
   e.cb('tick');
   const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'first-review'");
   assert.match(h!.prompt, new RegExp(`No check of ${checked.slice(0, 12)} is recorded\\. Run the specific tests that bear on a finding\\. If the repository's agent instructions keep a full check for converging on this revision, run it on this commit with callboard check --task demo\\.1, which runs \`npm run check\``));
@@ -300,6 +300,6 @@ test('with a declared scope, the review request says what the change needs, and 
   const { said, request } = submitAndReview(e, task);
   const needs = `${tip.slice(0, 12)}: its change against main needs the quick check, with no end-to-end file \\(docs \\(no end-to-end file\\): docs/notes\\.md\\)\\. A recorded check covers it: \`node quick\\.js\` passed on a clean tree`;
   assert.match(said, new RegExp(needs));
-  assert.match(request, new RegExp(`${needs}.*Do not run it again: run the specific tests that bear on a finding\\.`));
+  assert.match(request, new RegExp(`${needs}.*log: \\S+`));
   assert.match(rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'submission'")[0]!.detail, /; check passed on a clean tree \(`node quick\.js`, \d+s\)/);
 });
