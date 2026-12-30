@@ -19,11 +19,12 @@ import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkCommandAt, commonGitDir, readChecks, readCoverageMap, standingOf } from './check.ts';
-import { type CheckStanding, mergeCheckLine, type NeedView, standingFor } from './core/check.ts';
-import { type CiJob, ciSentence } from './core/ci.ts';
+import { type CheckStanding, describeRun, mergeCheckLine, type NeedView, standingFor } from './core/check.ts';
+import { type CiJob, type CiPass, ciSentence, type Spared } from './core/ci.ts';
 import {
   type Change, classOf, hunkSpans, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, type ScopeDecl,
 } from './core/scope.ts';
+import { JOURNAL } from './followup.ts';
 
 function git(cwd: string, args: string[]): string | null {
   try {
@@ -202,6 +203,27 @@ export interface PolledPr {
   polledAt: string | null;
   /** The head's Actions jobs as polled, for the line's CI part (ciSentence); none when left out. */
   ci?: CiJob[];
+  /** The last run of CI that passed in full on any head of the PR; none when left out. */
+  passed?: CiPass | null;
+}
+
+/**
+ * Whether an earlier pass of CI may spare a PR's head the wait for its own:
+ * what changed between the two commits, and the head's latest recorded
+ * check. Git failing to say counts as more than the journal changing.
+ */
+function sparedBy(repo: string, passed: CiPass, head: string): Spared {
+  const names = git(repo, ['merge-base', '--is-ancestor', passed.head, head]) === null ? null
+    : git(repo, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--ignore-submodules=none', passed.head, head]);
+  const files = names?.split('\0').filter(Boolean) ?? [];
+  const common = commonGitDir(repo);
+  const latest = (common ? readChecks(common, head) : []).sort((a, b) => (a.started_at < b.started_at ? 1 : -1))[0];
+  const check = !latest ? { ok: false, words: 'no check of it is recorded' }
+    : !latest.clean ? { ok: false, words: 'its latest check ran on a tree that was not clean' }
+    : latest.result !== 'pass' ? { ok: false, words: `its latest check failed: ${describeRun(latest)}` }
+    : latest.partial ? { ok: false, words: `its latest check left tests out: ${describeRun(latest)}` }
+    : { ok: true, words: describeRun(latest) };
+  return { ...passed, journalOnly: files.length > 0 && files.every((f) => f.startsWith(`${JOURNAL}/`)), check };
 }
 
 const COMMIT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -228,7 +250,7 @@ export function mergeCheck(repo: string, branch: string, taskBase: string, pr: P
     if (head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
     const contained = head && at && known ? ok(['merge-base', '--is-ancestor', at, head]) : null;
     const line = mergeCheckLine({ kind: 'pr', number: pr.number, repo: pr.repo, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
-    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }) : null;
+    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }, pr.passed ? sparedBy(repo, pr.passed, head) : null) : null;
     return ci ? `${line} ${ci}` : line;
   }
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();

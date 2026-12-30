@@ -209,6 +209,19 @@ and records it, so the reviewer of that commit does not run it again.
   repository, nothing is reusable, and the check before merging runs as
   before.
 
+**Merging before CI ends** (callboard.240). A journal close is one more
+commit, and CI runs on it, but the merge need not wait for that run. The
+`Check` line says so when an earlier run of CI passed in full on an ancestor
+of the PR's head merged with the base as polled, the two commits differ only
+under `docs/journal/`, and the latest check recorded for the head passed in
+full on a clean tree (`ciSentence` in `src/core/ci.ts`; the facts are read in
+`src/scope.ts`). Each poll keeps the last full pass (`prs.ci_passed_json`),
+since a push replaces the head's jobs. When only the base or the head's own
+check is wrong, the line says which. Once CI fails or is cancelled on the
+head, its own result is all the line gives. A merge Callboard makes itself
+(`auto-merge`) waits for CI on the head as before, since nobody is there to
+confirm the base.
+
 ### Check scope (callboard.109, requested by Yao on 2026-12-04)
 
 Which check a change needs follows from what it can break, by one rule

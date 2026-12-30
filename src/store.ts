@@ -297,6 +297,8 @@ export interface PrRow {
   unsettled_json: string | null;
   /** [CiJob] of head_oid: its Actions jobs, and what each CI check job said it checked (src/core/ci.ts). */
   ci_json: string | null;
+  /** CiPass: the last run of the CI check that passed in full on any head of the PR. */
+  ci_passed_json: string | null;
   review_decision: string | null;
   review_at: string | null;
   seen_at: string | null;

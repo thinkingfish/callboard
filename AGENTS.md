@@ -485,6 +485,14 @@ say what the scope is, why, and whether a recorded run covers it.
   the PR's next push. CI starts only once the PR is open, when Callboard
   first pushes a pair task's branch, so the author's and reviewer's
   checks above are unchanged.
+- The merge need not wait for CI on a head that only closes the journal.
+  CI still runs on it. The `Check` line says so when CI passed in full on an
+  earlier commit of the PR merged with the base as polled, only files under
+  `docs/journal/` changed since, and the latest check recorded for the head
+  passed in full on a clean tree. The lead confirms the head and the base
+  with the commands the line gives. If the base moved, the merge waits for a
+  test against its new tip: CI, or a local check of the merge. A scheduled
+  auto-merge always waits for CI on the head.
 - A run that passed in part, as in an agent's sandbox, covers nothing for
   any of these: it is recorded with what it left out, and the commit still
   needs a run outside the sandbox. An author or reviewer who cannot make

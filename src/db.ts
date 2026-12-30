@@ -1454,6 +1454,8 @@ export function setUp(db: DB): void {
   addColumn(db, 'prs', 'unsettled_json', 'TEXT');
   // The head's GitHub Actions jobs, with what each CI check job's notice says it checked: the Check line's CI part.
   addColumn(db, 'prs', 'ci_json', 'TEXT');
+  // The last run of the CI check that passed in full on any head of the PR ({head, base, run}): a push replaces ci_json, and a later commit that changes only the journal can rest on it.
+  addColumn(db, 'prs', 'ci_passed_json', 'TEXT');
   // A pr-body question's PR title, and the document version the developer approved (NULL until approved).
   addColumn(db, 'questions', 'title', 'TEXT');
   // The converged review round a no-pr decision was asked for: a later round (even at the same commit) gets a decision of its own.

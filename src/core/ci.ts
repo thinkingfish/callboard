@@ -220,8 +220,65 @@ export interface CiTarget {
   baseRef: string;
 }
 
+/** A run that passed in full: every job named this head merged with this base. */
+export interface CiPass {
+  head: string;
+  base: string;
+  run: string;
+}
+
+/** The latest run among jobs, when it ended in success and every job that counts for it passed and named the same head and base; else null. */
+export function fullPass(jobs: CiJob[]): CiPass | null {
+  const r = latestRun(jobs);
+  if (!r || r.ended !== 'success' || r.ambiguous !== undefined) return null;
+  const at = r.inRun[0]?.checked;
+  if (!at || r.inRun.some((j) => j.result !== 'passed' || j.checked?.head !== at.head || j.checked.base !== at.base)) return null;
+  return { head: at.head, base: at.base, run: r.run };
+}
+
 /**
- * The CI part of a PR's Check line: the latest run of the CI check on the
+ * An earlier full pass of CI on the PR, and what decides whether it spares
+ * the merge a wait for CI on the head: whether the head descends from its
+ * commit and differs from it only in the journal, and the head's own latest
+ * recorded check, in words that follow "and" or "but".
+ */
+export interface Spared extends CiPass {
+  journalOnly: boolean;
+  check: { ok: boolean; words: string };
+}
+
+/**
+ * Whether the merge has to wait for a run of CI that has not ended, or not
+ * started, on the PR's head. It need not when CI passed in full on an
+ * earlier commit merged with the base as polled, only the journal changed
+ * since, and the head's own check passed. Null when the head changes more
+ * than that, and there is nothing to say.
+ */
+function spareSentence(p: Spared, t: CiTarget): string | null {
+  if (!p.journalOnly || p.head === t.head) return null;
+  const since = `only the journal changed since`;
+  const head = p.head.slice(0, 12);
+  if (p.base !== t.base) return `The merge waits for CI: ${since} ${head}, which run ${p.run} passed on, but merged with ${t.baseRef} at ${p.base.slice(0, 12)}, not at ${t.base.slice(0, 12)} as polled.`;
+  if (!p.check.ok) return `The merge waits for CI: ${since} ${head}, which run ${p.run} passed on, but ${p.check.words}. Once callboard check --task <task> --quick passes on it, the merge need not wait.`;
+  return `The merge need not wait for CI on it: run ${p.run} passed on ${head} merged with ${t.baseRef} at ${p.base.slice(0, 12)}, ${since}, and ${p.check.words}. ` +
+    `It may go ahead if both still hold when you merge: ${confirmPr(t.number, t.head, t.baseRef)}, and ${tipCommand(t.repo, t.baseRef)} must show ${t.base}.`;
+}
+
+/**
+ * The CI part of a PR's Check line: what CI says of the head (headSentence)
+ * and, while its run there has not ended and nothing in it failed, whether
+ * an earlier pass spares the merge the wait (spareSentence).
+ */
+export function ciSentence(jobs: CiJob[], t: CiTarget, earlier: Spared | null = null): string | null {
+  const own = headSentence(jobs, t);
+  const r = latestRun(jobs);
+  const open = !r || (r.ended === null && r.inRun.every((j) => j.result === 'passed' || j.result === 'running'));
+  const spare = earlier && open ? spareSentence(earlier, t) : null;
+  return spare ? `${own ?? 'CI has not started on it as last polled.'} ${spare}` : own;
+}
+
+/**
+ * What CI says of the PR's head: the latest run of the CI check on the
  * polled head, how each of its jobs ended and how long each took, and
  * whether its pass stands in for the check before merging: only when the
  * run ended in success and every job that counts for it as gh listed them
@@ -230,7 +287,7 @@ export interface CiTarget {
  * Null when no job on the head is the CI check's (a repository without the
  * check, or a head CI has not reached).
  */
-export function ciSentence(jobs: CiJob[], t: CiTarget): string | null {
+function headSentence(jobs: CiJob[], t: CiTarget): string | null {
   const r = latestRun(jobs);
   if (!r) return null;
   const { run, inRun, ended, ambiguous } = r;
