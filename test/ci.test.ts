@@ -80,6 +80,18 @@ test('.github/workflows/check.yml takes a run asked for with a base, and hands i
   assert.match(code, /cache: \$\{\{ github\.event_name != 'workflow_dispatch' && 'npm' \|\| '' \}\}/, "a run asked for writes no cache");
 });
 
+test('.github/workflows/check.yml restores the built tmux before the setup, and saves one it built before any test runs, from one part, never in a run asked for', () => {
+  const yml = readFileSync(new URL('../.github/workflows/check.yml', import.meta.url), 'utf8');
+  const steps = yml.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n').split(/^ {6}- /m).slice(1);
+  const at = (text: string) => steps.findIndex((s) => s.includes(text));
+  const order = ['setup-runner.sh --cache', 'actions/cache/restore@', 'run: .github/setup-runner.sh\n', 'actions/cache/save@', 'run: npm ci', 'npm test'].map(at);
+  assert.ok(order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1]!)), `the steps are at ${order.join(', ')}`);
+  // actions/cache itself saves at the job's end, after the tests ran.
+  assert.ok(!steps.some((s) => /uses: actions\/cache@/.test(s)));
+  assert.match(steps[at('actions/cache/save@')]!, /if: github\.event_name != 'workflow_dispatch' && matrix\.part == 1 && steps\.tmux\.outputs\.cache-hit != 'true'\n/);
+  for (const s of ['actions/cache/restore@', 'actions/cache/save@']) assert.match(steps[at(s)]!, /path: \$\{\{ steps\.tmux-cache\.outputs\.path \}\}\n +key: \$\{\{ steps\.tmux-cache\.outputs\.key \}\}/);
+});
+
 const t = { number: 4, repo: 'acme/demo', head: H, base: B, baseRef: 'main' };
 const C = 'c'.repeat(40);
 const job = (o: Partial<CiJob>): CiJob => ({ id: '1', run: '10', name: 'unit and CLI', workflow: 'check', result: 'passed', startedAt: null, completedAt: null, checked: { head: H, base: B }, runConclusion: 'success', ...o });
