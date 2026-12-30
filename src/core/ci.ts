@@ -176,6 +176,13 @@ export function ownRun(jobs: CiJob[]): OwnRun | null {
   };
 }
 
+/** The latest attempt, in gh's answer for an Actions run; null where it does not say. */
+export function attemptIn(json: unknown): Attempt | null {
+  const r = json as Record<string, unknown> | null;
+  const [n, at] = [r?.['run_attempt'], r?.['run_started_at']];
+  return typeof n === 'number' && typeof at === 'string' ? { n, at } : null;
+}
+
 /** Whether gh's answer for an Actions run (gh api repos/<o>/<r>/actions/runs/<run>) says it ended. */
 export function runEndedIn(json: unknown): boolean {
   return (json as Record<string, unknown> | null)?.['status'] === 'completed';
@@ -196,6 +203,7 @@ export function readEndedRun(run: unknown, pages: unknown): EndedRun | null {
   const r = run as Record<string, unknown> | null;
   if (!runEndedIn(r) || typeof r!['conclusion'] !== 'string' || typeof r!['run_attempt'] !== 'number') return null;
   const attempt = r!['run_attempt'] as number;
+  const began = attemptIn(r);
   const list = (Array.isArray(pages) ? pages : [pages]) as (Record<string, unknown> | null)[];
   const totals = new Set(list.map((p) => p?.['total_count']));
   const listed = list.flatMap((p) => (Array.isArray(p?.['jobs']) ? (p!['jobs'] as Record<string, unknown>[]) : [null]));
@@ -223,7 +231,7 @@ export function readEndedRun(run: unknown, pages: unknown): EndedRun | null {
     const inAttempt = (a: number) => of.filter((j) => j.attempt === a).length;
     return of.some((j) => inAttempt(j.attempt) > inAttempt(last));
   });
-  return { conclusion: String(r!['conclusion']), jobs: kept.map(({ attempt: _, ...j }) => j), ...(typeof r!['run_started_at'] === 'string' ? { attempt: { n: attempt, at: r!['run_started_at'] } } : {}), ...(ambiguous !== undefined ? { ambiguous } : {}) };
+  return { conclusion: String(r!['conclusion']), jobs: kept.map(({ attempt: _, ...j }) => j), ...(began ? { attempt: began } : {}), ...(ambiguous !== undefined ? { ambiguous } : {}) };
 }
 
 /**

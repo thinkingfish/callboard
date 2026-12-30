@@ -20,7 +20,7 @@ import { type DB, logEvent, now, tx } from './db.ts';
 import { type CallRow, githubStep, GithubPending, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { gh, githubHead } from './privacy.ts';
 import { progress } from './ticklock.ts';
-import { type CiJob, ownRun, readEndedRun, runEndedIn } from './core/ci.ts';
+import { attemptIn, type CiJob, ownRun, readEndedRun, runEndedIn } from './core/ci.ts';
 import { ASKED_WORKFLOW_FILE, type AskedNotice, type AskedOutcome, askedOutcome, type AskedRun, dispatchAnswer, ownIsLater, readAskedNotice, runTitled } from './core/cirun.ts';
 import { ciJobs, pollAgain, prInterval } from './prwatch.ts';
 import { all, one, type PrRow, q, run } from './store.ts';
@@ -51,6 +51,8 @@ interface CiRunRow {
   asked_at: string;
   sent_at: string | null;
   run: string | null;
+  attempt: number | null;
+  attempt_at: string | null;
   moot: string | null;
   cancel_at: string | null;
   outcome: AskedOutcome | null;
@@ -287,6 +289,9 @@ function findRun(c: Ctx, r: CiRunRow): void {
 function readRun(c: Ctx, r: CiRunRow): void {
   const path = `repos/${r.repo}/actions/runs/${r.run}`;
   const said = JSON.parse(gh(['api', path])) as Record<string, unknown> | null;
+  // Kept while it runs too: a run started again may be later than a pass of the PR's own.
+  const attempt = attemptIn(said);
+  if (attempt) run(c.db, 'UPDATE ci_runs SET attempt = ?, attempt_at = ? WHERE id = ?', attempt.n, attempt.at, r.id);
   if (!runEndedIn(said)) return;
   const pages = JSON.parse(gh(['api', `${path}/jobs?filter=all&per_page=100`, '--paginate', '--slurp'])) as { total_count?: unknown }[];
   // A run cancelled, or refused by GitHub, before it had a job.
@@ -327,7 +332,9 @@ export function askedFor(db: DB, pr: PrRow): AskedFor {
   const plain = rows.filter((r) => r.after_commit === null);
   const last = plain.find((r) => r.outcome !== 'refused' && !(r.outcome === 'cancelled' && !r.sent_at));
   const own = ownRun(ciJobs(pr));
-  const later = last && own && (own.base === null || own.base === pr.base_oid) && ownIsLater(own, { run: last.run, at: last.sent_at ?? last.asked_at });
+  const later = last && own && (own.base === null || own.base === pr.base_oid) && ownIsLater(own, {
+    run: last.run, at: last.sent_at ?? last.asked_at, attempt: last.attempt !== null && last.attempt_at ? { n: last.attempt, at: last.attempt_at } : null,
+  });
   const also = [plain[0]?.outcome === 'refused' ? plain[0] : undefined, rows.find((r) => r.after_commit !== null)];
   return { decides: last && !later ? view(last) : null, also: also.filter((r) => r !== undefined).map(view), any: rows.length > 0 };
 }

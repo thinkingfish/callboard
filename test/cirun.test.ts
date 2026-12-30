@@ -3,7 +3,7 @@
 // pass, and what the Check line says of it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { ActionsJob, EndedRun, OwnRun } from '../src/core/ci.ts';
+import type { ActionsJob, Attempt, EndedRun, OwnRun } from '../src/core/ci.ts';
 import { type AskedRun, askedOutcome, askedSentence, dispatchAnswer, ownIsLater, readAskedNotice, runTitled } from '../src/core/cirun.ts';
 
 const [H, B, A, T, X] = ['a', 'b', 'c', 'd', 'e'].map((c) => c.repeat(40)) as [string, string, string, string, string];
@@ -12,7 +12,7 @@ const note = (message: string, o: Record<string, unknown> = {}) => ({ annotation
 test('the PR\'s own run is later than one asked for by its id, or by when a further attempt of it began', () => {
   const [before, sent, after] = ['2026-12-30T10:00:00Z', '2026-12-30T10:02:00Z', '2026-12-30T10:03:00Z'];
   const own = (run: string, o: Partial<OwnRun> = {}): OwnRun => ({ run, base: B, attempt: null, going: null, again: false, ...o });
-  const later = (o: OwnRun, run: string | null = '102') => ownIsLater(o, { run, at: sent });
+  const later = (o: OwnRun, run: string | null = '102', attempt: Attempt | null = null) => ownIsLater(o, { run, at: sent, attempt });
   assert.equal(later(own('103', { attempt: { n: 1, at: before } })), true, 'a clock that differs changes nothing');
   assert.equal(later(own('99')), false, 'ids are numbers, not text');
   assert.equal(later(own('101', { attempt: { n: 1, at: after } })), false);
@@ -20,6 +20,14 @@ test('the PR\'s own run is later than one asked for by its id, or by when a furt
   assert.equal(later(own('101', { attempt: { n: 2, at: after } })), true);
   assert.equal(later(own('101', { attempt: { n: 2, at: before } })), false);
   assert.equal(later(own('101', { going: after, again: true })), true);
+  // The run asked for was started again: its attempt counts too, whichever id is larger.
+  const [third, fourth] = ['2026-12-30T10:06:00Z', '2026-12-30T10:09:00Z'];
+  assert.equal(later(own('101', { attempt: { n: 2, at: after } }), '102', { n: 2, at: third }), false, 'both again, the asked one last');
+  assert.equal(later(own('101', { attempt: { n: 2, at: fourth } }), '102', { n: 2, at: third }), true);
+  assert.equal(later(own('103', { attempt: { n: 1, at: after } }), '102', { n: 2, at: third }), false, 'a larger id, but begun before');
+  assert.equal(later(own('103', { attempt: { n: 1, at: fourth } }), '102', { n: 2, at: third }), true);
+  assert.equal(later(own('103'), '102', { n: 2, at: third }), true, 'a newer run none of whose jobs started yet');
+  assert.equal(later(own('103', { attempt: { n: 1, at: before } }), '102', { n: 1, at: after }), true, 'neither again: the ids');
   // The request's run is not known: only the times are left.
   assert.equal(later(own('101', { attempt: { n: 1, at: after } }), null), true);
   assert.equal(later(own('101', { attempt: { n: 1, at: before } }), null), false);

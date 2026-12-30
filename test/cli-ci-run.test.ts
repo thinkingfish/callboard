@@ -171,6 +171,32 @@ test('the latest run decides by which run is newer, or when a rerun began, and n
   assert.match(checkLine(e), /CI failed on it .*\(run 9501, /, 'a newer run of another base says nothing of this one');
 });
 
+test('a run asked for that was started again before Callboard read it is ordered by its latest attempt, while it runs and once it ended', (t) => {
+  const { e, gh, main, head } = home(t);
+  e.cb('ci', 'run', 'demo.1');
+  e.cb('tick');
+  const at = (min: number) => new Date(clockNow(e) + min * MIN).toISOString();
+  const [first, second, last] = [at(1), at(4), at(8)];
+  const own = (run: number, job: number, attemptAt: string, attempt: number) =>
+    gh.pr(1, { head, headRef: 'feat/demo', ci: { run, checked: { head, base: main }, attemptAt, jobs: [{ id: job, name: 'build', result: 'passed', startedAt: attemptAt, attempt }] } });
+  const asked = (result: 'running' | 'failed') => gh.run({ run: 9501, checked: { head, base: main }, attemptAt: second, jobs: [{ id: 95012, name: 'build', result, startedAt: second, attempt: 2 }] });
+  // The PR's own run was started again and passed; then the one asked for was started again.
+  own(9400, 2, first, 2);
+  asked('running');
+  e.cb('tick');
+  assert.match(checkLine(e), /CI is running on it .*\(run 9501, /);
+  asked('failed');
+  e.cb('tick');
+  assert.match(checkLine(e), /CI failed on it .*\(run 9501, /);
+  // A run of the PR's own with a larger id, but begun before that attempt; and one begun after it.
+  own(9600, 3, first, 1);
+  e.cb('tick');
+  assert.match(checkLine(e), /CI failed on it .*\(run 9501, /);
+  own(9601, 4, last, 1);
+  e.cb('tick');
+  assert.match(checkLine(e), /CI passed on it .*\(run 9601: /);
+});
+
 test('a schedule\'s solo task shows the run asked for on its PR, though it has no Check line otherwise', (t) => {
   const { e, gh, main } = home(t);
   e.cb('template', 'set', 'fakesolo', '--worker', 'fake');

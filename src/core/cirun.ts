@@ -13,7 +13,7 @@
 // The second is a stacked run's: another commit was merged first. The rules
 // for a PR's own runs (src/core/ci.ts) do not read it, so it is never taken
 // for a pass on that base.
-import { CHECKED_TITLE, type CiTarget, eachJob, type EndedRun, type ActionsJob, type OwnRun, partsProblem, standsInIf } from './ci.ts';
+import { type Attempt, CHECKED_TITLE, type CiTarget, eachJob, type EndedRun, type ActionsJob, type OwnRun, partsProblem, standsInIf } from './ci.ts';
 
 /** The workflow file a request names: the one place its name matters, since GitHub takes no workflow by its display name. */
 export const ASKED_WORKFLOW_FILE = 'check.yml';
@@ -134,16 +134,17 @@ export function askedOutcome(ended: EndedRun, notices: Map<string, AskedNotice |
 /**
  * Whether the PR's own run is later than one asked for on the same head. Run
  * ids grow, so they give the order, and never when a job started, since one
- * may wait long for a runner. A run started again keeps its id: then its
- * attempt counts, by when that began. So does any run beside a request
- * whose run is not known.
+ * may wait long for a runner. A run started again keeps its id: once either
+ * was, the latest attempts count, by when each began. Those times count too
+ * beside a request whose run is not known, with when it was sent for its own.
  */
-export function ownIsLater(own: OwnRun, asked: { run: string | null; at: string }): boolean {
-  if (asked.run !== null && Number(own.run) > Number(asked.run)) return true;
-  if (asked.run !== null && !own.again && (own.attempt?.n ?? 1) === 1) return false;
+export function ownIsLater(own: OwnRun, asked: { run: string | null; at: string; attempt: Attempt | null }): boolean {
+  const newer = asked.run !== null && Number(own.run) > Number(asked.run);
+  const again = own.again || (own.attempt?.n ?? 1) > 1 || (asked.attempt?.n ?? 1) > 1;
+  if (asked.run !== null && !again) return newer;
   // Of an attempt under way only its first job's start is known. It decides nothing yet, and is judged by its own start once it ended.
   const began = own.attempt?.at ?? own.going;
-  return began !== null && Date.parse(began) > Date.parse(asked.at);
+  return began === null ? newer : Date.parse(began) > Date.parse(asked.attempt?.at ?? asked.at);
 }
 
 /** A request about the PR's head and base as polled, for the Check line. */

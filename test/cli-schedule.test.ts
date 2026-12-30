@@ -778,6 +778,16 @@ test('where CI runs the full check, an auto-merge goes on the pass of a run aske
   ticks();
   assert.equal(rows(e, "SELECT 1 FROM prs WHERE task_id = ? AND ci_json LIKE '%runConclusion%tests%'", id).length, 1, 'read');
   assert.equal(merges(), 0, 'not on an older run, though a job of it started later');
+  // That run started again passes, and then the next one asked for, started again too, fails, all before Callboard reads either.
+  const again = ask();
+  const [then, next] = [2, 4].map((min) => new Date(clockNow(e) + min * 60_000).toISOString()) as [string, string];
+  gh.pr(n, { head, base: moved, checks: 'passing', headRef: s.branch, ci: { run: 5, checked: { head, base: moved }, attemptAt: then, jobs: [{ id: 52, name: 'build', result: 'passed', startedAt: then, attempt: 2 }] } });
+  gh.set(n, { title: was['title'], body: was['body'], isDraft: false, mergeable: 'MERGEABLE' });
+  gh.run({ run: again, checked: { head, base: moved }, attemptAt: next, jobs: [{ id: again * 10 + 1, name: 'build', result: 'failed', startedAt: next, attempt: 2 }] });
+  ticks();
+  assert.equal(rows(e, "SELECT 1 FROM ci_runs WHERE outcome = 'failed'").length, 2, 'read');
+  assert.equal(merges(), 0, 'not on a pass older than the latest attempt, which failed');
+  advance(e, 10 * 60_000);
   // Another task's PR, merged first: its pass says nothing of this one alone.
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/first', '--title', 'First', '--brief', 'x');
   const other = rows<{ id: string }>(e, "SELECT id FROM tasks WHERE branch = 'feat/first'")[0]!.id;

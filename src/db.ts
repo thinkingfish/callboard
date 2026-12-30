@@ -431,6 +431,8 @@ CREATE TABLE IF NOT EXISTS ci_runs (
   asked_at     TEXT NOT NULL,
   sent_at      TEXT,
   run          TEXT,                  -- the Actions run
+  attempt      INTEGER,               -- its latest attempt as last read, from 1, and when that began
+  attempt_at   TEXT,
   moot         TEXT,                  -- why nobody needs it any more
   cancel_at    TEXT,
   outcome      TEXT,                  -- passed | failed | cancelled | unreadable | lost | refused; NULL: under way
