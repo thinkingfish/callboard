@@ -38,6 +38,7 @@ import { callboardBin, callboardHome, dbPath, expandHome } from './paths.ts';
 import { SESSION_COLS, TMUX_SERVER_SETTING, TmuxTimeout, adapterNow } from './adapters/tmux.ts';
 import { layoutPanes } from './core/layout.ts';
 import { ATTENTION_SECTIONS } from './core/attention.ts';
+import { boardAge } from './core/boardage.ts';
 import { CONSOLE_VIEWS } from './core/views.ts';
 import { judgePrompts } from './adapters/harness.ts';
 import { PR_LIMIT, PR_SEARCHES, PR_TTL_MS, type PrEntry, type PrSource, type RepoPrs, bothPrs, mergePrSearches, readPrs } from './board.ts';
@@ -162,9 +163,7 @@ function writeSaved(s: Saved): void {
 
 /** A board is rebuilt at least this often while a page is connected, so ages and idle turns move. */
 const SLOW_MS = 10_000;
-/** A build that runs longer than this makes the page say how old the board it shows is. */
-const STALE_MS = 3_000;
-/** How long the page says that the board's worker stopped and was restarted. */
+/** How long the health view says that the board's worker stopped and was restarted. */
 const RESTART_NOTE_MS = 60_000;
 /** How long GET /api/board waits for a board that covers what changed before the request. */
 const BOARD_WAIT_MS = 15_000;
@@ -721,8 +720,10 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   /** The last board built, as JSON; '' before the first. */
   let board = '';
   let compare = '';
-  /** When the build that made the board started. */
-  let boardAt = 0;
+  /** How old the board is, when the page should say so, and the pause between builds. */
+  const aging = boardAge();
+  /** Whether a page's own action changed something no build covers yet: its build skips the pause. */
+  let hurry = false;
   /** When the last build started, and the changes it covers. */
   let lastStart = 0;
   let started = -1;
@@ -767,17 +768,23 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     for (const s of streams) s.write(`event: ${event}\ndata: ${data}\n\n`);
   };
 
-  /** How the board stands, for the page: how long a slow build has run, the board's age, a failed build, a restarted worker. */
+  /**
+   * How the board stands, for the page's notice: its age once it is old, the
+   * last build failed, or the worker stopped and no board came since; and
+   * then how long a build has run. All null while there is nothing to say,
+   * however long a build runs.
+   */
   const stateNow = (): string => {
     const now = nowMs();
-    const running = building ? now - building.since : 0;
-    const slow = running >= STALE_MS;
-    const note = restarted && now - restarted.at < RESTART_NOTE_MS ? restarted.reason : null;
+    const old = aging.old(now);
+    const stopped = restarted && restarted.at >= (lastBuild?.at ?? 0) ? restarted.reason : null;
+    const say = old !== null || buildError !== null || stopped !== null;
+    const age = say ? aging.age(now) : null;
     return JSON.stringify({
-      building: slow ? Math.floor(running / 1000) : null,
-      age: board && (slow || buildError || note) ? Math.floor((now - boardAt) / 1000) : null,
+      building: say && building ? Math.floor((now - building.since) / 1000) : null,
+      age: age === null ? null : Math.floor(age / 1000),
       error: buildError,
-      restarted: note,
+      restarted: stopped,
     });
   };
   let lastState = '';
@@ -796,13 +803,14 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     const covers = seen();
     lastStart = since;
     started = covers;
+    hurry = false;
     building = { since };
     const prs: PrSnapshot = { ghMissing, entries: [...prCache] };
     void boardWorker.call({ kind: 'board', client: o.client ?? null, prs }).then((d) => {
       lastBuild = { at: nowMs(), ms: nowMs() - since };
       buildError = null;
       stops = 0;
-      boardAt = since;
+      aging.built(since, nowMs());
       covered = covers;
       if (d.same !== compare) {
         compare = d.same;
@@ -815,6 +823,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       }
     }, (e: Error) => {
       buildError = e.message;
+      aging.failed(since, nowMs());
       if (!board) send('board', shown());
     }).finally(() => {
       building = null;
@@ -827,10 +836,15 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
     });
   };
 
-  /** Starts a build if a page or a request waits on the board and it is out of date; a build that runs now is followed by one more. */
+  /**
+   * Starts a build if a page or a request waits on the board and it is out of
+   * date; a build that runs now is followed by one more, after a pause, so
+   * that changes that keep coming do not keep a core busy. A request that
+   * waits, or a page's own action, has its build at once.
+   */
   const refresh = () => {
     try {
-      if (watched() && stale()) build();
+      if (watched() && stale() && (hurry || waiters.length > 0 || aging.rested(nowMs()))) build();
     } catch {
       /* the next interval tries again */
     }
@@ -846,7 +860,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const fresh = (): Promise<string | null> => {
     // A board shows more than the database (git, tmux, gh, ages): one SLOW_MS old, as the page's would be rebuilt, answers no request.
     // With no build running, the request needs a new one; with one running, that one, which started after this board's.
-    const old = nowMs() - (building ? boardAt : lastStart) >= SLOW_MS;
+    const old = building ? (aging.age(nowMs()) ?? Infinity) >= SLOW_MS : nowMs() - lastStart >= SLOW_MS;
     if (old && !building) touch();
     const need = old && building ? Math.max(seen(), started) : seen();
     if (board && covered >= need) return Promise.resolve(null);
@@ -1342,6 +1356,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       }
       log.finish(e, r.state, nowMs(), r.code, r.output);
       touch();
+      hurry = true;
       refresh();
       sendJson(res, 200, { ok: r.state === 'done', id, state: r.state, ms: (e.finishedAt ?? receivedAt) - receivedAt, command: commandText(plan.argv), output: r.output });
       return;

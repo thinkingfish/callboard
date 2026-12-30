@@ -305,6 +305,43 @@ test('a workstream with no open task and nothing that needs you is quiet, with i
   run(db, "UPDATE tasks SET closed_at = ? WHERE id = 'calm.2'", now());
 });
 
+test("a workstream's counts of its open tasks add up to them, in the words of each task's stage", () => {
+  run(db, "INSERT INTO initiatives (id, name, client, goal, created_at) VALUES ('sums', 'Sums', 'acme', 'g', ?)", now());
+  for (const n of [1, 2, 3, 4, 5]) task(`sums.${n}`, 'sums', `sums-${n}`, `Sum ${n}`);
+  participant('sums.1.worker', 'sums.1', 'worker', wt('sums-1'), 'running', null, 'cbxx-sums-1');
+  logEvent(db, 'launch', 'started', { task: 'sums.1' });
+  // sums.2 waits for sums.1; sums.3 waits for nothing; sums.4 is held; sums.5 is parked.
+  run(db, "INSERT INTO task_after (task_id, after, at) VALUES ('sums.2', 'sums.1', ?)", now());
+  run(db, "UPDATE tasks SET held_at = ? WHERE id = 'sums.4'", now());
+  run(db, "UPDATE tasks SET park_requested_at = ?, parked_at = ?, parked_how = 'park' WHERE id = 'sums.5'", now(), now());
+  const b = buildBoard(c);
+  const s = b.streams.find((x) => x.id === 'sums')!;
+  const why = JSON.stringify(b.tasks.filter((t) => t.initiative === 'sums').map((t) => [t.id, t.state, t.stage]));
+  assert.deepEqual(s.counts, [['running', 1], ['queued', 1], ['ready', 1], ['held', 1], ['parked', 1]], why);
+  for (const x of b.streams) assert.equal(x.counts.reduce((n, [, k]) => n + k, 0), x.tasks.length, x.id);
+  run(db, "UPDATE tasks SET closed_at = ?, outcome = 'abandoned' WHERE initiative_id = 'sums'", now());
+});
+
+test("a task's PR carries its number and state in words, and headings in status and attention show the numbers beside the task's ID", () => {
+  const url = 'https://github.com/acme/demo/pull/198';
+  run(db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, state, draft) VALUES ('one.1', ?, 'acme/demo', 198, ?, 'OPEN', 1)", url, now());
+  const q1 = run(db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('one.1', 'one.1.author', 'Which way?', 'open', ?)", now()).lastId;
+  const ref = () => buildBoard(c).tasks.find((t) => t.id === 'one.1')!.pr!;
+  assert.deepEqual({ ref: ref().ref, url: ref().url }, { ref: '#198 draft', url });
+  const it = buildBoard(c).attention.find((i) => i.key === `decision:Q${q1}`)!;
+  assert.deepEqual({ ref: it.ref, pr: it.pr }, { ref: `Q${q1}`, pr: { ref: '#198 draft', url } });
+  const name = buildBoard(c).tasks.find((t) => t.id === 'one.1')!.name;
+  assert.ok(attentionText(c).includes(`[decision] Initiative one · one.1 · Q${q1} · #198 draft · ${name} · `), attentionText(c));
+  assert.ok(statusText(c).includes(`  ▸ one.1 · #198 draft  ${name}  (`), statusText(c));
+  for (const [state, draft, word] of [['OPEN', 0, '#198'], ['MERGED', 0, '#198 merged'], ['CLOSED', 1, '#198 closed']] as const) {
+    run(db, "UPDATE prs SET state = ?, draft = ? WHERE task_id = 'one.1'", state, draft);
+    assert.equal(ref().ref, word);
+  }
+  run(db, "DELETE FROM prs WHERE task_id = 'one.1'");
+  run(db, 'DELETE FROM questions WHERE id = ?', q1);
+  assert.equal(buildBoard(c).tasks.find((t) => t.id === 'one.1')!.pr, null);
+});
+
 test('an attention item is about the session its producer names; else the task\'s author or worker; a dialog opened on it always has a line', () => {
   const it = (task: string, key: string, participant?: string | null) => ({ key, kind: key.split(':')[0]!, initiative: 'x', task, text: '', action: '', at: null, ...(participant === undefined ? {} : { participant }) });
   assert.equal(itemParticipant(c, it('one.1', 'converged:one.1:3')), 'one.1.author', 'the task as a whole: its author, who acts next');

@@ -262,10 +262,11 @@ test('a board build that does not finish holds up no request: the page, the usag
   await waitFor('no unreaped children of the console', () => zombies(c.proc.pid!).length === 0, { env: e });
   assert.equal(sse.boards.length, shown, 'no board came while the build was held');
 
-  // The page hears how old its board is once the build has run a while.
-  advance(e, 5_000);
-  const slow = await waitFor('a state that says the build is slow', () => sse.states.find((s) => s.building !== null && s.building >= 3), { env: e });
-  assert.ok(slow.age !== null && slow.age >= 5, JSON.stringify(slow));
+  // The page hears how old its board is once it is old, and how long the build has run.
+  assert.deepEqual(sse.states.filter((s) => s.age !== null), [], 'a build that is only slow says nothing');
+  advance(e, 25_000);
+  const slow = await waitFor('a state that says the board is old', () => sse.states.find((s) => s.age !== null), { env: e });
+  assert.ok(slow.age! > 30 && slow.building! >= 25, JSON.stringify(slow));
   assert.equal(slow.error, null);
 
   // The worker stops: the console says so and starts another, whose build covers the task added and waits at the gate too.
@@ -324,6 +325,93 @@ test('a board build that does not finish holds up no request: the page, the usag
   writeFileSync(gate('usage'), '');
   assert.equal((await prompt('the next usage read', http(c, 'GET', '/api/usage?rows=task&since=all'))).status, 200);
   sse.close();
+});
+
+/** How the board stands now, as a page that opens hears it first. */
+async function stateNow(c: Console, e: Env): Promise<BoardState> {
+  const s = subscribe(c);
+  const st = await waitFor('the state a page starts with', () => s.states[0], { env: e });
+  s.close();
+  return st;
+}
+
+test('builds of 4 s one after another, with changes that never stop, show no notice and leave a pause between them; once builds stop, the notice shows until a fresh board comes', async (t) => {
+  if (noSockets(t)) return;
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  const gates = join(e.dir, 'gates');
+  mkdirSync(gates);
+  const gate = join(gates, 'board');
+  const waiting = () => existsSync(join(gates, 'board.waiting'));
+  const passed = () => (existsSync(`${gate}.passed`) ? readFileSync(`${gate}.passed`, 'utf8').split('\n').filter(Boolean).length : 0);
+  const c = await startConsoleWith(e, { [WORKER_GATE]: gates }, 'console');
+  const sse = subscribe(c);
+  let paused = 0;
+  /** One build that takes 4 s: it waits at the gate meanwhile. */
+  const slowBuild = async (n: number) => {
+    const retitled = `Title ${n}`;
+    e.cb('task', 'title', task, retitled);
+    // The last build's pause: no build starts until it is over.
+    if (n > 1 && !waiting()) paused++;
+    await waitFor(`build ${n} at its gate`, () => {
+      if (waiting()) return true;
+      advance(e, 500);
+      return false;
+    }, { env: e });
+    advance(e, 4_000);
+    const st = await stateNow(c, e);
+    assert.deepEqual({ age: st.age, error: st.error }, { age: null, error: null }, `build ${n}, ${JSON.stringify(st)}`);
+    const before = passed();
+    writeFileSync(gate, '');
+    await waitFor(`build ${n} past its gate`, () => passed() > before, { env: e });
+    rmSync(gate);
+    await sse.until((b) => b.tasks.some((x) => x.title === retitled), retitled);
+  };
+  for (let n = 1; n <= 8; n++) await slowBuild(n);
+  assert.deepEqual(sse.states.filter((s) => s.age !== null), [], 'no notice came at any time');
+  assert.ok(paused >= 6, `a pause followed ${paused} of 7 builds`);
+
+  // Builds stop: the next one never passes its gate.
+  await waitFor('the next build at its gate', () => waiting() || (advance(e, 1_000), false), { env: e });
+  advance(e, 31_000);
+  const old = await stateNow(c, e);
+  assert.ok(old.age !== null && old.age > 30, JSON.stringify(old));
+  writeFileSync(gate, '');
+  // That build took over 30 s, so a board as slow to come would be old again at once: the notice goes with the next quick one.
+  await waitFor('a state with no notice', () => {
+    if (sse.states.at(-1)!.age === null) return true;
+    advance(e, 1_000);
+    return false;
+  }, { env: e });
+  sse.close();
+});
+
+test("a page's own action and a request that waits for the board skip the pause between builds", async (t) => {
+  if (noSockets(t)) return;
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  const gates = join(e.dir, 'gates');
+  mkdirSync(gates);
+  const gate = join(gates, 'board');
+  const clock = frozenClock(t, e.dir);
+  const c = await startConsoleWith(e, { [WORKER_GATE]: gates }, 'console');
+  const sse = subscribe(c);
+  const at = (what: string) => waitFor(what, () => existsSync(join(gates, 'board.waiting')), { env: e });
+  await at('the first build at its gate');
+  clock.advance(4_000);
+  writeFileSync(gate, '');
+  await sse.until((b) => b.tasks.length > 0, 'the first board');
+  // The clock stands still from here: a build that waited out a pause would never start.
+  assert.equal((await action(c, 'task', ['title', task, 'By the page'])).ok, true);
+  await sse.until((b) => b.tasks.some((x) => x.title === 'By the page'), "the page's own change");
+  e.cb('task', 'title', task, 'By a command');
+  const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as { streams: { id: string; tasks: string[]; counts: [string, number][] }[]; tasks: { title: string }[] };
+  assert.ok(board.tasks.some((x) => x.title === 'By a command'));
+  sse.close();
+  // The title line of the initiative counts what callboard initiative list does.
+  const open = board.streams.find((x) => x.id === 'demo')!;
+  assert.equal(open.counts.reduce((n, [, k]) => n + k, 0), open.tasks.length);
+  assert.match(e.cb('initiative', 'list'), new RegExp(`^demo .* ${open.tasks.length} open task`, 'm'));
 });
 
 test('a script that only asks GET /api/board sees a change outside the database once its board is 10 s old', async (t) => {

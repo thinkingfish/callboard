@@ -559,6 +559,20 @@ export function prSummary(db: DB, p: PrRow | undefined): string | null {
   return parts.join(' · ');
 }
 
+/** A task's PR as a heading shows it beside the task's ID. */
+export interface PrRef {
+  /** Its number, and in a word how it stands unless it is open and ready: "#198", "#198 draft", "#198 merged", "#198 closed". */
+  ref: string;
+  url: string;
+}
+
+/** The task's PR for a heading; null while it has none. */
+export function prRef(p: PrRow | undefined): PrRef | null {
+  if (!p) return null;
+  const word = p.state === 'MERGED' ? ' merged' : p.state === 'CLOSED' ? ' closed' : p.draft ? ' draft' : '';
+  return { ref: `#${p.number}${word}`, url: p.url };
+}
+
 export function failingChecks(p: PrRow): FailingCheck[] {
   return p.failing_json ? (JSON.parse(p.failing_json) as FailingCheck[]) : [];
 }
