@@ -59,7 +59,7 @@ let B = null;
 const S = {
   mode: 'streams', level: 0, stream: null, repo: null, task: null, focus: 0, only: false,
   msg: '', tone: '', out: null, cmd: null, confirm: null, conn: 'connecting', insert: false,
-  /** How the console's board stands (its state event): a build running long, one that failed, a worker restarted. */
+  /** How the console's board stands (its state event): its age once it is old, a build that failed, a worker restarted. */
   build: null,
   /** Which Callboard serves the event stream, since when, and its pid (its hello event). */
   server: null,
@@ -183,8 +183,9 @@ function renderWorkspace() {
   shownWorkspace = key;
   const el = $('workspace');
   el.className = `workspace ${cls}`;
-  el.title = name === null ? 'This console shows every workspace' : `This console is for workspace ${name}. To change its color: callboard pref set --workspace ${name} workspace.color <color>`;
-  el.replaceChildren(h('b', null, name === null ? 'All workspaces' : name), name === null ? '' : h('span', null, ' workspace'));
+  const label = $('workspace-name');
+  label.title = name === null ? 'This console shows every workspace' : `This console is for workspace ${name}. To change its color: callboard pref set --workspace ${name} workspace.color <color>`;
+  label.replaceChildren(h('b', null, name === null ? 'All workspaces' : name), name === null ? '' : h('span', null, ' workspace'));
   document.title = `${name === null ? 'All workspaces' : name} · Callboard`;
   $('icon').setAttribute('href', wsIcon(name, wsValue(cls.replace('ws ws-', '')), wsValue('text')));
 }
@@ -514,6 +515,35 @@ const nameOf = (id) => { const t = task(id); return t && t.name ? t.name : (B &&
 const tid = (id, name) => { const n = name === undefined ? nameOf(id) : name; return n ? [id, h('span', { class: 'tname' }, ` ${n}`)] : id; };
 /** The same as text, for headings and messages that take no markup. */
 const tidText = (id, name) => { const n = name === undefined ? nameOf(id) : name; return n ? `${id} ${n}` : id; };
+/** A task's PR for a heading, { ref: '#198 draft', url }, from the board's task or from an attention item (whose task may be closed); null while it has none. */
+const prOf = (id, pr) => { const t = task(id); const x = (t && t.pr) || pr; return x && x.ref ? x : null; };
+/** A PR's number, a link to it that opens nothing else: neither its click nor its double click is the pane's. */
+const prLink = (x) => (/^https:\/\//.test(x.url)
+  ? h('a', { class: 'pr', href: x.url, target: '_blank', rel: 'noopener noreferrer', title: `PR ${x.ref} on GitHub`, onclick: (e) => e.stopPropagation(), ondblclick: (e) => e.stopPropagation() }, x.ref)
+  : h('span', { class: 'pr' }, x.ref));
+/**
+ * The heading of a pane about a task or an item: its kind, then every
+ * number the developer uses for it, the task's ID, a question's or an
+ * item's own (Q306, S12), and the PR's. As text (title), and as elements
+ * (head): the numbers in one part that is never cut, with the PR's a link.
+ */
+function numbered(kind, id, o = {}) {
+  const pr = id === '-' ? null : prOf(id, o.pr);
+  const plain = [id === '-' ? '' : id, o.ref || ''].filter(Boolean).join(' · ');
+  const title = [kind, [plain, pr ? pr.ref : ''].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
+  return { title, head: () => [
+    kind ? h('span', { class: 'kind' }, plain || pr ? `${kind} ` : kind) : '',
+    plain || pr ? h('span', { class: 'ids' }, plain, pr ? [plain ? ' · ' : '', prLink(pr)] : '') : '',
+  ] };
+}
+/** A task's ID, its PR's number, and its name, for a dialog's title: "demo.4 · #198 draft · lanes". */
+function tidHead(id, name, pr) {
+  const x = prOf(id, pr);
+  const n = name === undefined ? nameOf(id) : name;
+  return x ? [`${id} · `, prLink(x), n ? ` · ${n}` : ''] : tidText(id, n);
+}
+/** The same as text, for the crumbs and a y/n question. */
+const tidLong = (id) => { const x = prOf(id); const n = nameOf(id); return x ? `${id} · ${x.ref}${n ? ` · ${n}` : ''}` : tidText(id, n); };
 const stream = (id) => (B ? B.streams.find((s) => s.id === id) : null);
 const repo = (key) => (B ? B.repos.find((r) => r.key === key) : null);
 const GLYPH = { live: '●', you: '◆', idle: '◆', waiting: '◔', converged: '✓', finished: '✓', 'no-go': '⊘', planned: '○', queued: '○', parked: '◌', error: '✗' };
@@ -538,7 +568,7 @@ function taskRows(t) {
 
 function taskPane(t) {
   return {
-    key: `task:${t.id}`, kind: 'task', title: t.id, sub: t.name || '', tag: `${t.template} · ${t.branch}`,
+    key: `task:${t.id}`, kind: 'task', ...numbered('', t.id), sub: t.name || '', tag: `${t.template} · ${t.branch}`,
     body: () => [
       h('div', { class: 'dim' }, t.title),
       sep(),
@@ -614,7 +644,7 @@ function threadPane(t) {
   const reports = t.thread.filter((r) => r.report && !r.report.superseded);
   const latest = reports.length ? reports[reports.length - 1].report : null;
   return {
-    key: `thread:${t.id}`, kind: 'thread', title: `thread · ${t.id}`, sub: t.name || '', tag: `${t.branch} · ${t.stage}`,
+    key: `thread:${t.id}`, kind: 'thread', ...numbered('thread ·', t.id), sub: t.name || '', tag: `${t.branch} · ${t.stage}`,
     body: () => [
       row('next', t.next, whoTone(t.who)),
       row('stage', t.stage, 'dim'),
@@ -638,9 +668,19 @@ function threadPane(t) {
   };
 }
 
+/** What each word on an initiative's title line counts (countWord in src/board.ts). */
+const COUNTS_HELP = 'Open tasks, by what each does. running: started, whoever has the turn, you included; queued and planned: waits for another task; ready: can start; held: you hold it back; parked, converged, finished, no-go: as its stage says.';
+
 function streamPane(s) {
+  const n = s.tasks.length;
   return {
-    key: `stream:${s.id}`, kind: 'stream', stream: s, title: s.id, tag: [wsTag(s.client), ` · ${s.delivery ? 'delivery ON' : 'delivery off'}`],
+    key: `stream:${s.id}`, kind: 'stream', stream: s, title: s.id, sub: '', says: `${n} open`,
+    more: () => [
+      h('span', { class: 'count', title: COUNTS_HELP }, `${n} open`),
+      (s.counts || []).length ? h('span', { class: 'parts', title: COUNTS_HELP }, `· ${s.counts.map(([word, k]) => `${k} ${word}`).join(', ')}`) : '',
+      s.closed ? h('span', { class: 'closed' }, `· ${s.closed} closed`) : '',
+    ],
+    tag: [wsTag(s.client), ` · ${s.delivery ? 'delivery ON' : 'delivery off'}`],
     body: () => [
       h('div', { class: 'dim' }, s.name),
       s.goal ? row('goal', s.goal, 'dim') : '',
@@ -649,8 +689,8 @@ function streamPane(s) {
       s.tasks.length ? s.tasks.map((id) => {
         const t = task(id);
         if (!t) return '';
-        return row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [t.name ? h('div', { class: 'tname' }, t.name) : '', waiting(t) ? t.stage : h('span', { class: whoTone(t.who) }, t.next)], waiting(t) ? 'dim' : '', STATE_TONE[t.state]);
-      }) : h('div', { class: 'dim' }, `no open tasks${s.closed ? ` · ${s.closed} closed` : ''}${s.lastAgo ? ` · last activity ${s.lastAgo}` : ''}`),
+        return row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [prOf(id) ? h('div', null, prLink(prOf(id)), t.name ? h('span', { class: 'tname' }, ` ${t.name}`) : '') : t.name ? h('div', { class: 'tname' }, t.name) : '', waiting(t) ? t.stage : h('span', { class: whoTone(t.who) }, t.next)], waiting(t) ? 'dim' : '', STATE_TONE[t.state]);
+      }) : h('div', { class: 'dim' }, `no open tasks${s.lastAgo ? ` · last activity ${s.lastAgo}` : ''}`),
     ],
     enter: () => { S.stream = s.id; S.level = 1; S.focus = 0; },
     act: () => startCmd(`delivery ${s.delivery ? 'off' : 'on'} ${s.id}`),
@@ -752,7 +792,7 @@ function heldPane(i) {
   const d = i.delegated;
   const t = task(i.task);
   return {
-    key: `del:${i.key}`, kind: 'item', item: i, title: `[${i.kind}] ${i.task}`, sub: i.task === '-' ? undefined : nameOf(i.task) || i.name || '',
+    key: `del:${i.key}`, kind: 'item', item: i, ...numbered(`[${i.kind}]`, i.task, i), sub: i.task === '-' ? undefined : nameOf(i.task) || i.name || '',
     tag: d.waits ? `${d.agent} · waits on ${d.waits}` : `${d.agent} · back to you in ${d.leftMin} min`,
     tone: d.near ? 'hold' : '',
     body: () => [
@@ -814,7 +854,7 @@ function waitingPane(w) {
   const t = task(w.task);
   const look = w.read || w.attach;
   return {
-    key: `wait:${w.key}`, kind: 'item', title: `[waiting] ${w.task}`, sub: nameOf(w.task) || w.name || '', tag: `${w.initiative} · since ${w.ago}`,
+    key: `wait:${w.key}`, kind: 'item', ...numbered('[waiting]', w.task), sub: nameOf(w.task) || w.name || '', tag: `${w.initiative} · since ${w.ago}`,
     tone: 'dim',
     body: () => [
       row('session', w.who, 'dim'),
@@ -907,7 +947,7 @@ function bodyLeft(d) {
 /** What you wrote to a question that is gone, and that was not recorded: a opens its dialog, to copy it; closing that puts the pane away. */
 function leftPane({ d, why }) {
   return {
-    key: `left:Q${d.qn.id}`, kind: 'item', title: `[not recorded] ${d.item.task}`, sub: d.item.task === '-' ? undefined : nameOf(d.item.task) || d.item.name || '', tag: d.item.initiative, tone: 'hold',
+    key: `left:Q${d.qn.id}`, kind: 'item', ...numbered('[not recorded]', d.item.task, { ref: `Q${d.qn.id}`, pr: d.item.pr }), sub: d.item.task === '-' ? undefined : nameOf(d.item.task) || d.item.name || '', tag: d.item.initiative, tone: 'hold',
     body: () => [
       h('div', { class: 'v' }, `Your ${why} Q${d.qn.id} is no longer open, so it cannot be sent there.`),
       h('div', { class: 'v you' }, commentIn(loadDraft(d.qn.id))),
@@ -944,7 +984,7 @@ function attentionPane(i) {
     tail(),
   ];
   return {
-    key: `att:${i.key}`, kind: 'item', title: `[${i.idle ? 'idle' : doc ? 'PR body' : i.kind}] ${i.task}`, sub: i.task === '-' ? undefined : nameOf(i.task) || i.name || '', tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}${i.delegated ? ` · ${i.delegatedLabel}` : ''}`, item: i,
+    key: `att:${i.key}`, kind: 'item', ...numbered(`[${i.idle ? 'idle' : doc ? 'PR body' : i.kind}]`, i.task, i), sub: i.task === '-' ? undefined : nameOf(i.task) || i.name || '', tag: `${i.initiative}${i.ago ? ` · ${i.ago}` : ''}${i.delegated ? ` · ${i.delegatedLabel}` : ''}`, item: i,
     // A PR body to read takes more room than a one-line item.
     minCol: doc ? 100 : undefined,
     tone: i.delegated && !i.delegated.stale ? 'dim' : i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' || i.kind === 'stopped' ? 'hold' : i.kind === 'no-go' ? 'bad' : '',
@@ -1025,7 +1065,7 @@ function repoPane(r) {
       r.primary.warning ? h('div', { class: 'warn' }, `⚠ ${r.primary.warning}`, h('pre', { class: 'dim' }, r.primary.paths.join('\n') + (r.primary.dirty > r.primary.paths.length ? `\n… ${r.primary.dirty - r.primary.paths.length} more` : ''))) : '',
       r.primary.error ? row('primary', r.primary.error, 'bad') : row('primary', `${r.primary.branch || 'detached'}${r.primary.dirty ? '' : ', clean'}`, 'dim'),
       heading(`tasks (${r.tasks.length})`),
-      r.tasks.length ? r.tasks.map((t) => row(`${GLYPH[t.state] || '·'} ${t.id}`, [nameOf(t.id) || t.branch, h('span', { class: 'dim' }, ` · ${t.branch} · ${t.template} · ${t.initiative}`), h('div', { class: STATE_TONE[t.state] }, t.next)], '', STATE_TONE[t.state])) : h('div', { class: 'dim' }, 'no open tasks'),
+      r.tasks.length ? r.tasks.map((t) => row(`${GLYPH[t.state] || '·'} ${t.id}`, [prOf(t.id) ? [prLink(prOf(t.id)), ' '] : '', nameOf(t.id) || t.branch, h('span', { class: 'dim' }, ` · ${t.branch} · ${t.template} · ${t.initiative}`), h('div', { class: STATE_TONE[t.state] }, t.next)], '', STATE_TONE[t.state])) : h('div', { class: 'dim' }, 'no open tasks'),
       heading(`worktrees under .callboard-worktrees (${r.worktrees.length})`),
       r.worktrees.length ? r.worktrees.map((w) => row(w.kind === 'in-use' ? 'in use' : w.kind === 'left-over' ? 'left' : 'other', [w.name, h('span', { class: 'dim' }, ` · ${w.head}${w.created ? ` · ${w.created === 'callboard' ? 'made by Callboard' : w.created === 'before' ? 'existed before launch' : 'maker not recorded'}` : ''}`), h('div', { class: w.tone }, w.why)], '', w.tone)) : h('div', { class: 'dim' }, 'none'),
       heading(`sessions (${r.sessions.length})`),
@@ -2595,6 +2635,23 @@ function openTask(id, from) {
   S.only = false;
 }
 
+/** :e #198 opens the open task with that PR; repositories number their PRs apart, so more than one can have it. */
+function openPr(ref) {
+  const ids = B ? B.tasks.filter((t) => prOf(t.id) && prOf(t.id).ref.split(' ')[0] === ref).map((t) => t.id) : [];
+  if (!ids.length) return say(`E94: no open task here has PR ${ref}`, 'bad');
+  if (ids.length > 1) return say(`PR ${ref} is in more than one repository: ${ids.map((id) => `:e ${id}`).join(' or ')} opens its task`, 'hold');
+  return openTask(ids[0], S.mode === 'repos' ? 'repos' : 'streams');
+}
+
+/** :e Q306 opens the task an open question is about, or for one of no open task, its item in attention. */
+function openQuestion(ref) {
+  const i = B ? B.attention.find((x) => x.key === `decision:${ref}`) : null;
+  if (!i) return say(`E94: no open question ${ref} here`, 'bad');
+  if (task(i.task)) return openTask(i.task, S.mode === 'repos' ? 'repos' : 'streams');
+  S.mode = yours(i) ? 'attention' : 'delegated'; S.level = 0; S.only = false;
+  S.focus = Math.max(0, panesNow().findIndex((x) => x.item && x.item.key === i.key));
+}
+
 // ---------------------------------------------------------------- geometry
 // layoutPanes (src/core/layout.ts) decides the grid in character cells; the
 // page measures its font's cell and line and sets the grid's tracks from it.
@@ -2788,8 +2845,8 @@ function renderPanes() {
       headEls.set(c.row, el);
     }
     const body = h('div', { class: 'pane-body' }, p.body());
-    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': p.sub ? `${p.title} ${p.sub}` : p.title },
-      h('div', { class: 'pane-title' }, h('span', { class: 'dim' }, String(i + 1)), h('span', { class: `name${p.sub !== undefined ? ' id' : ''} ${p.tone || ''}` }, p.ws ? [p.title.slice(0, -p.ws.length), wsTag(p.ws)] : p.title),
+    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': [p.title, p.says, p.sub].filter(Boolean).join(' ') },
+      h('div', { class: 'pane-title' }, h('span', { class: 'dim' }, String(i + 1)), h('span', { class: `name${p.sub !== undefined ? ' id' : ''} ${p.tone || ''}` }, p.head ? p.head() : p.ws ? [p.title.slice(0, -p.ws.length), wsTag(p.ws)] : p.title), p.more ? p.more() : '',
         p.sub ? h('span', { class: 'sub', title: p.sub }, p.sub) : '', h('span', { class: 'tag' }, p.tag || '')),
       body);
     el.style.gridColumn = `${c.col + 1} / span ${c.span}`;
@@ -2857,8 +2914,8 @@ function renderTabs() {
     S.mode === 'ideas' ? [`ideas: proposed first, then newest first discussed${ideaFilterText() ? `, ${ideaFilterText()}` : ''}${S.ideas.all ? ', with done and dropped' : ''}`] :
     S.mode === 'agents' && S.level === 1 ? [`agents › usage: ${useChoiceText()}${Object.keys(useWhere()).length ? ` · where ${useWhereText(useWhere())}` : ''}`] :
     S.mode === 'agents' ? [`agents: sessions by ${S.ag.sort}${agFilterText() ? `, ${agFilterText()}` : ''}${S.ag.all ? ', with ended' : ''}; usage ${useChoiceText()}; profiles and their quotas`] :
-    S.mode === 'repos' ? [S.search && S.level === 0 ? `search: /${S.search.q}` : 'all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? tidText(S.task) : null] :
-    ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? tidText(S.task) : null];
+    S.mode === 'repos' ? [S.search && S.level === 0 ? `search: /${S.search.q}` : 'all repositories', S.level >= 1 ? S.repo : null, S.level === 2 ? tidLong(S.task) : null] :
+    ['all workstreams', S.level >= 1 ? S.stream : null, S.level === 2 ? tidLong(S.task) : null];
   const parts = trail.filter(Boolean);
   parts.forEach((p, i) => { if (i) c.append(' ▸ '); c.append(i === parts.length - 1 ? h('b', null, p) : p); });
 }
@@ -2889,7 +2946,8 @@ function renderStatus() {
     bits.push(h('span', { class: B.health.resources.tone }, B.health.resources.text));
   }
   if (B && B.client) bits.push(h('span', { class: 'dim' }, `workspace ${B.client}`));
-  bits.push(h('span', { class: S.conn === 'live' ? 'go' : 'bad' }, S.conn === 'live' ? '⇅ live' : `⇅ ${S.conn}`));
+  // "lost" is as wide as "live", so the line does not wrap and move the panes; the notice in the workspace bar says the rest.
+  bits.push(h('span', { class: S.conn === 'live' ? 'go' : 'bad' }, `⇅ ${lost() ? 'lost' : S.conn}`));
   if (L) bits.push(h('span', { class: 'dim', title: 'How the panes are arranged: :layout auto|columns|rows|grid, = for equal sizes' }, `${L.label}${P.rule !== 'auto' ? ` · :layout ${P.rule}` : ''}${P.equal ? ' · equal sizes' : ''}`));
   bits.push(h('span', null, `pane ${ps.length ? S.focus + 1 : 0}/${ps.length}${S.only ? ' (only)' : ''}`));
   $('status').replaceChildren(...bits);
@@ -3339,8 +3397,8 @@ function openDialog(item) {
     comment.el,
   ];
   const el = h('div', { class: panel ? 'dialog wide' : 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Answer Q${qn.id}`, tabindex: '-1' },
-    h('h2', null, doc ? `Q${qn.id} · approve the PR body for ${tidText(item.task, nameOf(item.task) || item.name || '')}`
-      : delegate ? `Q${qn.id} · answer ${who}, delegate in ${item.initiative.replace(/^Delegate \S+ of /, '')}` : `Q${qn.id} · answer ${who} on ${tidText(item.task, nameOf(item.task) || item.name || '')}`),
+    h('h2', null, doc ? [`Q${qn.id} · approve the PR body for `, tidHead(item.task, nameOf(item.task) || item.name || '', item.pr)]
+      : delegate ? `Q${qn.id} · answer ${who}, delegate in ${item.initiative.replace(/^Delegate \S+ of /, '')}` : [`Q${qn.id} · answer ${who} on `, tidHead(item.task, nameOf(item.task) || item.name || '', item.pr)]),
     attach,
     h('div', { class: 'v' }, qn.text),
     doc && qn.title ? h('div', { class: 'detail' }, `PR title: ${qn.title}`) : '',
@@ -3443,7 +3501,7 @@ function openReport(rep) {
     return false;
   };
   d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Report R${rep.id} on ${rep.task}`, tabindex: '-1' },
-    h('h2', null, `R${rep.id} · ${nogo ? 'no-go report' : 'report'} on ${tidText(rep.task, rep.name || nameOf(rep.task))}`),
+    h('h2', null, `R${rep.id} · ${nogo ? 'no-go report' : 'report'} on `, tidHead(rep.task, rep.name || nameOf(rep.task))),
     attachEl,
     row('task', [tid(rep.task, rep.name || nameOf(rep.task)), rep.title && rep.title !== rep.name ? h('div', { class: 'dim' }, rep.title) : ''], 'dim'),
     row('worker', rep.worker, 'dim'),
@@ -4405,7 +4463,7 @@ function openBrief(id) {
   const panel = askPanel(`brief:${id}`);
   const attach = itemAttachLine(itemFor(id));
   const el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the brief of ${id}`, tabindex: '-1' },
-    h('h2', null, `${tidText(id)} · edit the brief`), attach, h('div', { class: 'v' }, t.title),
+    h('h2', null, tidHead(id), ' · edit the brief'), attach, h('div', { class: 'v' }, t.title),
     beside(ed.el, panel.el), err,
     h('div', { class: 'buttons' }, save, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
     h('div', { class: 'help-line' }, `Save replaces the brief (callboard task brief); the old text stays in callboard log ${id}. It can change until a session of ${id} starts. Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. The brief opens rendered. In the dialog: i edits it, p shows it rendered again, e shows your edits once you have made some, and p or e again goes to the text box; b writes a question for the advisor.`));
@@ -4451,7 +4509,7 @@ function openTitle(id) {
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
   d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the title of ${id}`, tabindex: '-1' },
-    h('h2', null, `${tidText(id)} · edit the title`), input, err,
+    h('h2', null, tidHead(id), ' · edit the title'), input, err,
     h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
     h('div', { class: 'help-line' }, 'Enter or Save sets it (callboard task title). A title is a one-sentence tagline of what the task does; the workstream panes show it.'));
   showDialog(d);
@@ -4479,7 +4537,7 @@ function openName(id) {
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
   d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the name of ${id}`, tabindex: '-1' },
-    h('h2', null, `${tidText(id)} · edit the name`), h('div', { class: 'v' }, t.title), input, err,
+    h('h2', null, tidHead(id), ' · edit the name'), h('div', { class: 'v' }, t.title), input, err,
     h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
     h('div', { class: 'help-line' }, `Enter or Save sets it (callboard task name). The name shows beside ${id} in every pane, heading, and push. Saved empty, it is cleared, and the title's first words show instead. The branch keeps its name.`));
   showDialog(d);
@@ -4649,7 +4707,7 @@ function openBriefing(id) {
     return false;
   };
   d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Briefing on ${id}`, tabindex: '-1' },
-    h('h2', null, `${tidText(id)} · your briefing from the advisor`),
+    h('h2', null, tidHead(id), ' · your briefing from the advisor'),
     attach,
     h('div', { class: 'v' }, t.title),
     beside([meta, body], right),
@@ -4705,7 +4763,7 @@ async function openBriefRead(id) {
     return false;
   } };
   d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `The brief of ${id}`, tabindex: '-1' },
-    h('h2', null, `${tidText(id)} · the brief`),
+    h('h2', null, tidHead(id), ' · the brief'),
     attach,
     h('div', { class: 'v' }, r.title),
     beside(h('div', { class: 'report', tabindex: '0' }, MD.render(r.brief || '(no brief)')), panel.el),
@@ -5049,7 +5107,7 @@ function equalize() {
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'theme', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'tests', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
-  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health', 'instruction', 'digest'];
+  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health', 'instruction', 'digest', 'notice'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -5115,7 +5173,8 @@ function names(head, parts = [head, '']) {
     if (head === 'label') return named ? [...new Set(ideas.flatMap((x) => x.labels))].filter((l) => !parts.slice(2, -1).includes(l)) : [];
     return [];
   }
-  if (head === 'e' || head === 'edit') return [...B.streams.map((s) => s.id), ...B.tasks.map((t) => t.id), ...B.repos.map((r) => r.key), ...ideas.map((x) => x.id)];
+  if (head === 'e' || head === 'edit') return [...B.streams.map((s) => s.id), ...B.tasks.map((t) => t.id), ...B.repos.map((r) => r.key), ...ideas.map((x) => x.id),
+    ...B.tasks.filter((t) => prOf(t.id)).map((t) => prOf(t.id).ref.split(' ')[0]), ...B.attention.filter((i) => i.kind === 'decision').map((i) => i.key.split(':')[1])];
   if (['ack', 'cap', 'verdict', 'park', 'resume', 'close'].includes(head)) return B.tasks.map((t) => t.id);
   if (head === 'take') return heldItems().map((i) => i.takeRef);
   if (head === 'tests') return parts.length === 2 ? ['first'] : parts.length === 3 ? [...(B.tests ? B.tests.runs.filter((r) => r.state === 'waiting').map((r) => String(r.pid)) : []), ...B.tasks.map((t) => t.id)] : parts.length === 4 ? ['--undo'] : [];
@@ -5233,7 +5292,7 @@ function runCommand(line) {
     case 'start': {
       const t = args[0] || focusedTask();
       if (!t) return need('task');
-      S.confirm = { ws: taskWs(t), text: `Start ${tidText(t)}? It launches the task's planned sessions (callboard start); while memory is short a launch waits and starts by itself.`, run: () => runAction('start', [t]) };
+      S.confirm = { ws: taskWs(t), text: `Start ${tidLong(t)}? It launches the task's planned sessions (callboard start); while memory is short a launch waits and starts by itself.`, run: () => runAction('start', [t]) };
       return;
     }
     case 'hold': case 'unhold': {
@@ -5279,13 +5338,17 @@ function runCommand(line) {
       openDelegated();
       return say(delegatedLine());
     case 'e': case 'edit': {
-      if (!rest) return say('E32: no name: :e <workstream|task|repository|idea>', 'bad');
+      if (!rest) return say('E32: no name: :e <workstream|task|repository|idea|#PR|question>', 'bad');
       if (/^I\d+$/i.test(rest)) return ideaCommand('edit', [rest]);
+      if (/^#\d+$/.test(rest)) return openPr(rest);
+      if (/^Q\d+$/i.test(rest)) return openQuestion(rest.toUpperCase());
       if (stream(rest)) { S.mode = 'streams'; S.stream = rest; S.level = 1; S.focus = 0; S.only = false; return; }
       if (task(rest)) return openTask(rest, S.mode === 'repos' ? 'repos' : 'streams');
       if (repo(rest)) { S.mode = 'repos'; S.repo = rest; S.level = 1; S.focus = 0; S.only = false; return; }
       return say(`E94: no workstream, task, or repository named "${rest}"`, 'bad');
     }
+    case 'notice':
+      return toggleNotice();
     case 'only': case 'on':
       S.only = true; return;
     case 'layout':
@@ -5395,7 +5458,7 @@ function runCommand(line) {
         flags.push(f);
       }
       if (m) flags.push(`--reason=${m[1].trim()}`);
-      S.confirm = { ws: taskWs(t), text: `Close ${tidText(t)}${flags.length ? ` (${flags.join(' ')})` : ''}? It ends the sessions Callboard launched and removes worktrees that lose nothing.`, run: () => runAction('close', [t, ...flags]) };
+      S.confirm = { ws: taskWs(t), text: `Close ${tidLong(t)}${flags.length ? ` (${flags.join(' ')})` : ''}? It ends the sessions Callboard launched and removes worktrees that lose nothing.`, run: () => runAction('close', [t, ...flags]) };
       return;
     }
     default:
@@ -5472,6 +5535,8 @@ function key(k) {
     return;
   }
   if (k === '?') { $('help').hidden = !$('help').hidden; return; }
+  if (k === '!') { say(''); toggleNotice(); renderCmd(); return; }
+  if (k === 'Escape' && noticeOpen) { toggleNotice(); return; }
   if (k === 'T') { setTheme(THEMES[(THEMES.indexOf(THEME) + 1) % THEMES.length]); render(); return; }
   if (S.mode === 'ideas' && $('help').hidden && ideasKey(k)) {
     render();
@@ -5548,6 +5613,8 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  // Enter and space on one of the notice's buttons are that button's.
+  if ((e.key === 'Enter' || e.key === ' ') && t && t.closest && t.closest('.notice')) return;
   if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '/', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoain1-9]$/.test(e.key)) e.preventDefault();
   if (S.pending && e.key === 'Shift') return;
   // Shift+Tab arrives as Tab; it goes to the previous view.
@@ -5568,6 +5635,8 @@ $('panes').addEventListener('click', (e) => {
 });
 $('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane-title')) key('Enter'); });
 for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
+$('notice-short').addEventListener('click', () => { noticeOpen = !noticeOpen; renderNotice(); });
+$('notice-reload').addEventListener('click', () => location.reload());
 for (const t of TABS) $('tabs').insertBefore(t, $('crumbs'));
 // The help names each view by its number on the tabs.
 for (const el of document.querySelectorAll('.vk')) el.textContent = viewKey(el.dataset.view);
@@ -5671,57 +5740,88 @@ document.addEventListener('visibilitychange', pollScreens);
 
 // ---------------------------------------------------------------- the connection
 // The console keeps its URL across restarts, so the event stream reconnects by
-// itself. While it can't, or the console refuses this page's token, a banner
-// across the top says so and the board is dimmed: what it shows may be old.
+// itself. While it can't, or the console refuses this page's token, a notice
+// in the workspace bar says so and the board is dimmed: what it shows may be old.
+// The notice also says that the page is older than the console, that the
+// console could not build a newer board, and that the board shown is old. It
+// is a few words; a click, ! or :notice opens it in full, over the board. It
+// takes no room of its own, so nothing on the page moves when it comes,
+// changes, or goes.
 
 let ES = null;
 const lost = () => S.conn === 'reconnecting' || S.conn === 'refused';
 
-/** A number of seconds as the banner says it. */
+/** A number of seconds as the notice says it. */
 const span = (n) => (n < 120 ? `${n}s` : n < 7200 ? `${Math.floor(n / 60)} min` : `${Math.floor(n / 3600)} h`);
 
-/** What the banner says when the board shown is out of date, or null when it is not. */
-function staleText() {
+/**
+ * What the notice has to say, the most serious first: each with its few
+ * words for the bar (short), its text in full (head, text), and what tells it
+ * from another (id), so that an age that only grows is not news.
+ */
+function notices() {
+  if (lost()) {
+    return [{ id: S.conn, short: 'connection lost', head: 'This page lost its connection; what you see may be out of date. ', text: S.conn === 'refused'
+      ? 'Callboard refused its token: the console was started with --new-token since. Open the URL callboard console printed.'
+      : 'It reconnects by itself once callboard console is running again. If it does not, open the URL callboard console printed.' }];
+  }
+  const out = [];
+  if (pageStale()) {
+    // The console was restarted with another Callboard: this page's code may not match what it serves.
+    out.push({ id: 'page', short: 'page outdated', reload: true, head: 'This page is older than the console. ',
+      text: `The console was restarted with ${versionText(S.server.version)}; this page came from ${versionText(PAGE_VERSION)}. Reload it to use the console's page: until then, what you do here may not work as it shows.` });
+  }
   const b = S.build;
-  if (!b || !B || B.error) return null;
+  // A board that is only an error says so in the panes.
+  if (!b || !B || B.error || (b.age === null && !b.error && !b.restarted)) return out;
   const said = [];
   if (b.error) said.push(`Callboard could not build a newer one: ${b.error}. It tries again by itself.`);
-  else if (b.building !== null) said.push(`Callboard has been building a newer one for ${span(b.building)}, and the page shows it as soon as it is done. Your actions still go through.`);
   if (b.restarted) said.push(`The console's board worker stopped (${b.restarted}), and Callboard started it again.`);
-  if (!said.length) return null;
-  return { head: b.age === null ? 'This board may be out of date. ' : `This board is from ${span(b.age)} ago. `, text: said.join(' ') };
+  if (!said.length) {
+    said.push(b.building !== null ? `Callboard has been building a newer one for ${span(b.building)}, and the page shows it as soon as it is done.` : 'No newer one has come since.', 'Your actions still go through.');
+  }
+  out.push({ id: `board ${b.error || ''} ${b.restarted || ''}`, short: b.error ? 'no new board' : b.restarted ? 'worker stopped' : `board ${span(b.age)} old`,
+    head: b.age === null ? 'This board may be out of date. ' : `This board is from ${span(b.age)} ago. `, text: said.join(' ') });
+  return out;
 }
 
-function renderBanner() {
-  const el = $('banner');
-  const st = lost() ? null : staleText();
-  const old = !lost() && pageStale();
-  el.hidden = !lost() && !st && !old;
+/** Whether the notice is open in full. */
+let noticeOpen = false;
+/** What the notice's elements show, so that only a change touches them. */
+let noticeShown = { id: '', full: '' };
+
+function renderNotice() {
+  const ns = notices();
+  const id = ns.map((n) => n.id).join('\n');
+  const full = ns.map((n) => n.head + n.text).join('\n');
   $('app').className = lost() ? 'app lost' : 'app';
-  if (old) {
-    // The console was restarted with another Callboard: this page's code may not match what it serves.
-    el.replaceChildren(h('b', null, 'This page is older than the console. '),
-      h('span', null, `The console was restarted with ${versionText(S.server.version)}; this page came from ${versionText(PAGE_VERSION)}. Reload it to use the console's page: until then, what you do here may not work as it shows. `),
-      h('button', { type: 'button', class: 'small', onclick: () => location.reload() }, 'Reload'),
-      ...(st ? [h('br'), h('b', null, st.head), h('span', null, st.text)] : []));
-    return;
+  if (!ns.length) noticeOpen = false;
+  $('notice').hidden = !ns.length;
+  $('notice-full').hidden = !noticeOpen;
+  $('notice-short').setAttribute('aria-expanded', String(noticeOpen));
+  $('notice-reload').hidden = !ns.some((n) => n.reload);
+  if (full !== noticeShown.full) {
+    $('notice-short').textContent = ns.length ? `⚠ ${ns[0].short}` : '';
+    $('notice-text').replaceChildren(...ns.map((n) => h('div', null, h('b', null, n.head), n.text)));
   }
-  if (!lost()) { el.replaceChildren(...(st ? [h('b', null, st.head), h('span', null, st.text)] : [])); return; }
-  el.replaceChildren(
-    h('b', null, 'This page lost its connection; what you see may be out of date. '),
-    h('span', null, S.conn === 'refused'
-      ? 'Callboard refused its token: the console was started with --new-token since. Open the URL callboard console printed.'
-      : 'It reconnects by itself once callboard console is running again. If it does not, open the URL callboard console printed.'));
+  // A screen reader hears it in full when it comes or says something new, not each time an age grows.
+  if (id !== noticeShown.id) $('notice-said').textContent = full;
+  noticeShown = { id, full };
+}
+
+/** ! and :notice: opens the notice in full, with the focus on it, or closes it. */
+function toggleNotice() {
+  if ($('notice').hidden) return say('no notice: the page is connected, and its board is current', 'dim');
+  noticeOpen = !noticeOpen;
+  renderNotice();
+  if (noticeOpen) $('notice-short').focus();
 }
 
 function setConn(c) {
   if (S.conn === c) return;
-  const was = lost();
   S.conn = c;
-  renderBanner();
+  renderNotice();
   renderStatus();
-  // The banner takes room from the panes.
-  if (was !== lost()) relayout();
 }
 
 function connect() {
@@ -5740,15 +5840,13 @@ function connect() {
   es.addEventListener('action', (e) => applyAction(JSON.parse(e.data)));
 }
 
-/** Which Callboard serves the stream: a console restarted with another than the one that served this page makes the banner say to reload. */
+/** Which Callboard serves the stream: a console restarted with another than the one that served this page makes the notice say to reload. */
 function applyHello(hello) {
   const was = pageStale();
   S.server = hello;
   if (pageStale() !== was) {
-    const shown = !$('banner').hidden;
-    renderBanner();
+    renderNotice();
     renderTabs();
-    if (shown !== !$('banner').hidden) relayout();
   }
 }
 
@@ -5770,13 +5868,10 @@ function applyAction(a) {
   }
 }
 
-/** The console's word on its board: the banner says how old the board is while a newer one is slow to come or failed. */
+/** The console's word on its board: whether it is old, could not be built again, or lost its worker. */
 function applyState(st) {
-  const shown = !$('banner').hidden;
   S.build = st;
-  renderBanner();
-  // The banner takes room from the panes.
-  if (shown !== !$('banner').hidden) relayout();
+  renderNotice();
 }
 
 /** After a refused stream: a 403 is a token this console does not take. Either way, try again later. */
@@ -5795,11 +5890,10 @@ async function checkToken(es) {
 function applyBoard(board) {
   const first = !B;
   B = board;
-  // Before the panes, which it takes room from.
   renderWorkspace();
   if (DLG) drawDialogWs(DLG);
   setConn('live');
-  // The banner's word on the board's age holds only for a board without an error.
+  // The notice's word on the board's age holds only for a board without an error.
   if (S.build) applyState(S.build);
   // A board that could not be built is only its error, which the empty panes say: the rest needs a whole board.
   if (board.error) {
@@ -5904,7 +5998,7 @@ else init();
   --bad: #f07a6b;
   --sel: #1f2a3a;
   --well: #0b0e12;
-  --banner: #24120f;
+  --notice: #a3180f;
   --strike: rgba(240, 122, 107, 0.4);
   --scrim: rgba(0, 0, 0, 0.55);
   --ws-text: #ffffff;
@@ -5934,7 +6028,7 @@ else init();
   --bad: #bd2320;
   --sel: #e6dfca;
   --well: #fdf6e3;
-  --banner: #fbe4dc;
+  --notice: #a3180f;
   --strike: rgba(189, 35, 32, 0.4);
   --scrim: rgba(0, 43, 54, 0.3);
   --ws-text: #ffffff;
@@ -5961,7 +6055,7 @@ else init();
   --bad: #e87977;
   --sel: #073642;
   --well: #00212a;
-  --banner: #2e1f1f;
+  --notice: #a3180f;
   --strike: rgba(232, 121, 119, 0.4);
   --scrim: rgba(0, 0, 0, 0.55);
   --ws-text: #ffffff;
@@ -6000,12 +6094,25 @@ body {
 .ws-olive { background: var(--ws-olive); }
 .ws-neutral { background: var(--ws-neutral); }
 .ws-chip { padding: 0 5px; border-radius: 2px; font-weight: 600; overflow-wrap: anywhere; }
-/* Across the top, edge to edge, over the body's padding. A long name wraps to a second line, then is cut; its title has it whole. */
-.workspace { flex: none; position: sticky; top: 0; z-index: 4; margin: -12px calc(-1 * max(8px, env(safe-area-inset-right, 0px))) 0 calc(-1 * max(8px, env(safe-area-inset-left, 0px))); padding: 3px 14px; font-size: 12px; line-height: 1.3; }
-.workspace b { font-size: 19px; }
-.workspace, .dialog-ws { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+/* Across the top, edge to edge, over the body's padding. A long name wraps to a second line, then is cut; its title has it whole.
+   At its right is room for the notice, kept free of the name whether or not one shows, so the bar never changes height. */
+.workspace { flex: none; position: sticky; top: 0; z-index: 4; margin: -12px calc(-1 * max(8px, env(safe-area-inset-right, 0px))) 0 calc(-1 * max(8px, env(safe-area-inset-left, 0px))); padding: 3px calc(14px + var(--notice-room)) 3px 14px; font-size: 12px; line-height: 1.3; --notice-room: 200px; }
+.workspace-name b { font-size: 19px; }
+.workspace-name, .dialog-ws { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .dialog-ws { position: sticky; top: -4vh; z-index: 1; margin: -12px -16px 10px; padding: 3px 16px; font-size: 12px; }
 .dialog-ws b { font-size: 15px; }
+/* Drawn in the reverse of the bar: its fill is the text color every workspace color carries at 4.5:1 or more. */
+.notice { position: absolute; top: 50%; right: 14px; transform: translateY(-50%); display: flex; gap: 4px; }
+.notice[hidden] { display: none; }
+.notice button { position: relative; font: inherit; font-weight: 700; line-height: 1.3; white-space: nowrap; color: var(--notice); background: var(--ws-text); border: 0; border-radius: 3px; padding: 2px 6px; cursor: pointer; }
+/* As tall to a finger as the bar. */
+.notice button::after { content: ''; position: absolute; inset: -5px 0; }
+.notice button:focus-visible { outline: 2px solid var(--ws-text); outline-offset: 1px; }
+.notice #notice-reload { text-decoration: underline; }
+/* In full, over the board: it takes no room from it. */
+.notice-full { position: absolute; top: calc(100% + 8px); right: 0; width: min(520px, calc(100vw - 28px)); box-sizing: border-box; max-height: 60vh; overflow: auto; color: var(--fg); background: var(--pane); border: 1px solid var(--bad); padding: 8px 12px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; cursor: auto; }
+.notice-full div + div { margin-top: 6px; }
+.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .tabline { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
 .tab { background: none; border: 0; color: var(--dim); font: inherit; padding: 3px 12px; cursor: pointer; border-right: 1px solid var(--line); }
@@ -6034,9 +6141,6 @@ body {
 .section-head { grid-column: 1 / -1; display: flex; align-items: flex-end; gap: 6px; padding: 0 8px 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; overflow: hidden; }
 .section-head .n { color: var(--dim); font-weight: 400; }
 .probe { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
-.banner { border: 1px solid var(--bad); color: var(--bad); background: var(--banner); padding: 6px 10px; overflow-wrap: anywhere; }
-.banner b { color: var(--fg); font-weight: 600; }
-.banner button { margin-left: 6px; }
 .dialog .progress { margin-top: 6px; }
 .action { margin: 4px 0; }
 .delegated-bar button { width: 100%; text-align: left; font: inherit; color: var(--dim); background: var(--pane); border: 1px solid var(--line); padding: 2px 10px; cursor: pointer; overflow-wrap: anywhere; }
@@ -6046,10 +6150,17 @@ body {
 .pane-title { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
 .pane.focus .pane-title { background: var(--sel); }
 .pane-title .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
-/* A task's pane: its ID never shrinks; its name, set apart in dim, gives way first, then the tag. */
-.pane-title .name.id { flex: none; }
-.pane-title .sub { color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1000 auto; }
-.pane-title .tag { margin-left: auto; font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+/* A pane about a task or an item: its numbers (.ids) never shrink; its name, set apart in dim, gives way first, then the
+   tag, then the kind. An initiative's: its count of open tasks stays; its closed ones give way first, then what the open ones do. */
+.pane-title .name.id { display: contents; }
+.pane-title .kind { font-weight: 700; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.pane-title .ids { flex: none; }
+.pane-title .ids, .pane-title .name.id { font-weight: 700; }
+.pane-title .count { flex: none; }
+.pane-title .parts { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 10000 auto; }
+.pane-title .closed { color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1000000 auto; }
+.pane-title .sub { color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 10000 auto; }
+.pane-title .tag { margin-left: auto; font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; flex: 0 100 auto; min-width: 0; }
 .tname { color: var(--dim); }
 .attach { margin: 2px 0 8px; overflow-wrap: anywhere; }
 .attach .cmd { user-select: all; }
@@ -6231,6 +6342,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
   .beside { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 700px) {
+  .workspace { --notice-room: 168px; }
+  .notice { font-size: 11px; }
   .crumbs { margin-left: 0; width: 100%; }
   .status span { white-space: normal; overflow-wrap: anywhere; }
   .panes.spaced .pane { margin: 4px 2px; }
@@ -6241,8 +6354,15 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 </head>
 <body>
 <div class="app" id="app">
-  <div class="workspace ws ws-neutral" id="workspace" role="banner"><b>Callboard</b></div>
-  <div class="banner" id="banner" role="alert" hidden></div>
+  <div class="workspace ws ws-neutral" id="workspace" role="banner">
+    <div class="workspace-name" id="workspace-name"><b>Callboard</b></div>
+    <div class="notice" id="notice" hidden>
+      <button type="button" id="notice-short" aria-expanded="false" aria-controls="notice-full"></button>
+      <button type="button" id="notice-reload" title="Reload this page, to use the console's" hidden>Reload</button>
+      <div class="notice-full" id="notice-full" hidden><div id="notice-text"></div></div>
+    </div>
+  </div>
+  <div class="said" id="notice-said" role="alert"></div>
   <div class="tabline" id="tabs" role="tablist" aria-label="Mode">
     <span class="crumbs" id="crumbs"></span>
   </div>
@@ -6285,6 +6405,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog shows your briefing above the body, and when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
+      <tr><td>!</td><td>Open the notice in the workspace bar in full, or close it (also :notice, or a click on it). It shows while the page is not connected, is older than the console, or shows a board that is old or could not be built again.</td></tr>
       <tr><td>T</td><td>Change the theme: today's dark, then Solarized Light, then Solarized Dark (:theme names one).</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
     </table>
@@ -6313,8 +6434,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:queue [I3] [REPO]</td><td>The new-task form for an idea (q). When its initiative has several repositories, the command line stays open for you to name one; Tab completes.</td></tr>
       <tr><td>:accept :done :drop :reopen :label :split [I3]</td><td>In ideas, what a, D, x, R, L, and s do, for the named idea or the picked one. :drop I3 WHY drops it with that reason, and :label I3 WORD... adds labels, without the dialog. :e I3 edits it (e). Tab completes the ideas each one takes, and after :label I3, the labels in use.</td></tr>
       <tr><td><span class="vk" data-view="delegated">:6</span> :delegated</td><td>The items your delegates hold, by delegate: each one's latest status, and when it comes back to you if the delegate posts none, or what it waits on when that is something no delegate does, such as a parked task's resume or your merge, which never comes back to you for want of a status (also :del). The tab's title counts them, and the waiting sessions below, with ⚠ when one comes back to you soon. Attention shows them in one banner at the bottom, below its panes, with ⚠ when one comes back to you soon: click it to open this view. It is not a pane, so j and k skip it. After the items comes a pane per delegate with its standing instructions in force (callboard instruction): each one's kind, topic, text, the words of yours it came from, its end, and how often the delegate acted under it, so you see which grants recur; a puts :instruction end on the command line to revoke one. After those, dimmed, are the sessions of delegated tasks that wait on work they started, which the delegate follows.</td></tr>
-      <tr><td><span class="vk" data-view="health">:7</span> :health</td><td>The console itself: since when it runs and which Callboard, and whether this page came from it (after the console restarts with another, a banner says to reload); the actions you did here, newest first, each with when the console received it, when its command started and ended, how it ended, and what it waited on (an action sent before it on the same item, or the tick lock and who holds it); the requests it serves and the times something held it up so it answered nothing; and the watcher's last pass and the tick lock's holder. It reads again every 2 s while open.</td></tr>
-      <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. Tab completes.</td></tr>
+      <tr><td><span class="vk" data-view="health">:7</span> :health</td><td>The console itself: since when it runs and which Callboard, and whether this page came from it (after the console restarts with another, a notice in the workspace bar says to reload); the actions you did here, newest first, each with when the console received it, when its command started and ended, how it ended, and what it waited on (an action sent before it on the same item, or the tick lock and who holds it); the requests it serves and the times something held it up so it answered nothing; and the watcher's last pass and the tick lock's holder. It reads again every 2 s while open.</td></tr>
+      <tr><td>:e NAME</td><td>Open a workstream, a task, or a repository, e.g. :e callboard.3, or edit an idea, e.g. :e I3. A task also opens by its PR's number, e.g. :e #198, or by an open question's, e.g. :e Q306. Tab completes.</td></tr>
       <tr><td>:only</td><td>Show only the focused pane.</td></tr>
       <tr><td>:layout auto|columns|rows|grid</td><td>How panes are arranged. auto (the default) keeps each pane between 60 and 120 characters wide and at least 16 lines tall, in as few rows as that allows, and scrolls when they don't fit. columns puts every pane side by side across the full width; rows stacks them; grid arranges them in a square. This browser remembers your choice.</td></tr>
       <tr><td>:theme dark|solarized-light|solarized-dark</td><td>The page's colors: dark (the default), Solarized Light, or Solarized Dark. T steps through them. This browser remembers your choice.</td></tr>

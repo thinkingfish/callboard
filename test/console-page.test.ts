@@ -1209,69 +1209,155 @@ test('quiet workstreams fold into one pane at the end; zo opens them, zc folds o
   assert.equal(String(p.run('S.msg')), 'folds are in the lists of workstreams and repositories: :1 or :4 shows one');
 });
 
-test('a refused event stream puts a banner across the top and dims the board; reconnecting clears it', async () => {
+/** The notice in the workspace bar: whether it shows, its short text, its full text, and what a screen reader was told last. */
+const notice = (p: Page) => ({
+  shown: !p.byId('notice').hidden, short: p.byId('notice-short').text, open: !p.byId('notice').hidden && !p.byId('notice-full').hidden,
+  full: p.byId('notice-text').text, said: p.byId('notice-said').text, reload: !p.byId('notice-reload').hidden,
+});
+/** The panes as drawn, to tell that nothing was laid out or drawn again. */
+const drawn = (p: Page) => ({ panes: p.panes(), layout: p.run('L') });
+
+test('a refused event stream shows a short notice in the workspace bar and dims the board; reconnecting clears it, and no pane is drawn again', async () => {
   const p = loadPage({ search: '?token=t0', fetch: async () => ({ status: 403 }) });
   const es = p.run('ES') as FakeEvents;
   assert.match(es.url, /token=t0/);
   es.fire('open');
   p.run(`applyBoard(${JSON.stringify(BOARD)});`);
-  const banner = p.byId('banner');
-  assert.equal(banner.hidden, true);
+  assert.equal(notice(p).shown, false);
+  const before = drawn(p);
   // The console restarted with a new token: the stream is refused, and the browser stops trying.
   es.readyState = 2;
   es.fire('error');
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(banner.hidden, false);
-  assert.match(banner.text, /^This page lost its connection; what you see may be out of date\. Callboard refused its token.*Open the URL callboard console printed\./);
+  assert.equal(notice(p).shown, true);
+  assert.equal(notice(p).short, '⚠ connection lost');
+  assert.match(notice(p).full, /^This page lost its connection; what you see may be out of date\. Callboard refused its token.*Open the URL callboard console printed\./);
+  assert.equal(notice(p).said, notice(p).full, 'a screen reader hears all of it');
+  assert.match(p.byId('status').text, /⇅ lost/, 'as wide as "⇅ live", so the status line does not wrap and move the panes');
   assert.equal(p.byId('app').className, 'app lost');
   assert.ok(p.fetched.includes('/api/board'));
-  // The page tries again later; a stream that opens clears the banner.
+  // The page tries again later; a stream that opens clears the notice.
   assert.equal(p.timers.length, 1);
   p.timers[0]!();
   const again = p.run('ES') as FakeEvents;
   assert.notEqual(again, es);
   again.fire('open');
-  assert.equal(banner.hidden, true);
+  assert.equal(notice(p).shown, false);
+  assert.equal(notice(p).said, '');
   assert.equal(p.byId('app').className, 'app');
 
-  // The console stopped: the browser keeps trying by itself, and the banner says so.
+  // The console stopped: the browser keeps trying by itself, and the notice says so.
   again.fire('error');
-  assert.equal(banner.hidden, false);
-  assert.match(banner.text, /reconnects by itself once callboard console is running again/);
+  assert.equal(notice(p).shown, true);
+  assert.match(notice(p).full, /reconnects by itself once callboard console is running again/);
+  assert.deepEqual(drawn(p), before, 'the notice came, changed, and went, and the panes stayed as they were');
   again.fire('board', { data: JSON.stringify(BOARD) });
-  assert.equal(banner.hidden, true);
+  assert.equal(notice(p).shown, false);
 });
 
-test('while a newer board is slow to come, fails, or its worker restarts, a banner says how old the board is; the board is not dimmed', () => {
+test('an old board, a failed build, or a stopped worker shows in the workspace bar, the most serious in short and all of them in full; the board is not dimmed', () => {
   const p = loadPage({ search: '?token=t0' });
   const es = p.run('ES') as FakeEvents;
   es.fire('open');
-  const banner = p.byId('banner');
   const state = (s: object) => es.fire('state', { data: JSON.stringify({ building: null, age: null, error: null, restarted: null, ...s }) });
-  // Before any board, the page says it is connecting: no banner about a board it does not have.
-  state({ building: 4, age: null });
-  assert.equal(banner.hidden, true);
+  // Before any board, the page says it is connecting: no notice about a board it does not have.
+  state({ age: 40 });
+  assert.equal(notice(p).shown, false);
   es.fire('board', { data: JSON.stringify(BOARD) });
-  assert.equal(banner.hidden, false);
-  assert.match(banner.text, /^This board may be out of date\. Callboard has been building a newer one for 4s, and the page shows it as soon as it is done\. Your actions still go through\.$/);
-  state({ building: 130, age: 150 });
-  assert.match(banner.text, /^This board is from 2 min ago\. Callboard has been building a newer one for 2 min/);
+  assert.equal(notice(p).short, '⚠ board 40s old');
+  assert.equal(notice(p).full, 'This board is from 40s ago. No newer one has come since. Your actions still go through.');
+  const before = drawn(p);
+  const said = notice(p).said;
+  state({ age: 250, building: 130 });
+  assert.equal(notice(p).short, '⚠ board 4 min old');
+  assert.match(notice(p).full, /^This board is from 4 min ago\. Callboard has been building a newer one for 2 min, and the page shows it as soon as it is done\. Your actions still go through\.$/);
+  assert.equal(notice(p).said, said, 'an age that only grew is not read out again');
   assert.equal(p.byId('app').className, 'app', 'an old board is still the board: it is not dimmed');
   // A failed build, and a worker that stopped.
   state({ age: 40, error: 'database is locked', restarted: 'it exited with code 1' });
-  assert.equal(banner.text, "This board is from 40s ago. Callboard could not build a newer one: database is locked. It tries again by itself. The console's board worker stopped (it exited with code 1), and Callboard started it again.");
-  // The newer board came: the banner goes.
+  assert.equal(notice(p).short, '⚠ no new board');
+  assert.equal(notice(p).full, "This board is from 40s ago. Callboard could not build a newer one: database is locked. It tries again by itself. The console's board worker stopped (it exited with code 1), and Callboard started it again.");
+  assert.equal(notice(p).said, notice(p).full, 'something new is read out');
+  state({ age: 10, restarted: 'it exited with code 1' });
+  assert.equal(notice(p).short, '⚠ worker stopped');
+  assert.deepEqual(drawn(p), before, 'no pane was drawn again');
+  // The newer board came: the notice goes.
   state({});
-  assert.equal(banner.hidden, true);
-  // A board that is itself an error says so in the panes; the banner does not repeat it.
+  assert.equal(notice(p).shown, false);
+  // A build that is only slow says nothing.
+  state({ building: 12 });
+  assert.equal(notice(p).shown, false);
+  // A board that is itself an error says so in the panes; the notice does not repeat it.
   state({ error: 'no such table: tasks' });
   es.fire('board', { data: JSON.stringify({ error: 'cannot build the board: no such table: tasks' }) });
-  assert.equal(banner.hidden, true);
+  assert.equal(notice(p).shown, false);
   // A lost connection says that instead.
   es.fire('board', { data: JSON.stringify(BOARD) });
-  assert.equal(banner.hidden, false);
+  assert.equal(notice(p).shown, true);
   es.fire('error');
-  assert.match(banner.text, /^This page lost its connection/);
+  assert.equal(notice(p).short, '⚠ connection lost');
+  assert.match(notice(p).full, /^This page lost its connection/);
+});
+
+test('the notice opens in full by a click, by !, and by :notice, and Esc closes it before anything else', () => {
+  const p = onBoard(ONE_WS, { search: '?token=t0' });
+  p.run("key('!');");
+  assert.match(String(p.run('S.msg')), /^no notice/);
+  assert.equal(notice(p).open, false);
+  p.run("applyState({ building: null, age: 40, error: null, restarted: null });");
+  assert.equal(notice(p).open, false, 'only the short text, until asked');
+  assert.equal(p.byId('notice-short').attrs['aria-expanded'], 'false');
+  p.byId('notice-short').fire('click');
+  assert.equal(notice(p).open, true);
+  assert.equal(p.byId('notice-short').attrs['aria-expanded'], 'true');
+  p.byId('notice-short').fire('click');
+  assert.equal(notice(p).open, false);
+  // By keyboard: from a task's sessions, Esc closes the notice and stays where you are.
+  p.run("openTask('demo.1', 'streams'); render(); key('!');");
+  assert.equal(notice(p).open, true);
+  assert.equal(El.focused, p.byId('notice-short'), 'the focus is on it, so a screen reader reads it');
+  p.run("key('Escape');");
+  assert.equal(notice(p).open, false);
+  assert.equal(p.run('S.level'), 2);
+  p.run("runCommand(':notice');");
+  assert.equal(notice(p).open, true);
+  // Enter and space on a button of the notice are the button's, not the board's.
+  const target = Object.assign(new El(), { closest: (q: string) => (q === '.notice' ? {} : null) });
+  let prevented = false;
+  p.doc.fire('keydown', { key: 'Enter', target, preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, false);
+  // It goes: nothing stays open, and the next one starts closed.
+  p.run("applyState({ building: null, age: null, error: null, restarted: null }); applyState({ building: null, age: 40, error: null, restarted: null });");
+  assert.equal(notice(p).open, false);
+  assert.match(html(), /<tr><td>!<\/td><td>[^<]*notice/);
+});
+
+test('the workspace bar keeps its height: the notice is out of its flow, in room the name never takes, and stands out from every workspace color', () => {
+  const page = html();
+  const css = /<style>([\s\S]*?)<\/style>/.exec(page)![1]!;
+  // In the bar, not a section of its own below it.
+  const bar = /<div class="workspace[\s\S]*?\n {2}<\/div>/.exec(page)![0];
+  assert.match(bar, /id="workspace-name"/);
+  assert.match(bar, /id="notice"/);
+  assert.doesNotMatch(page, /id="banner"/);
+  assert.match(css, /\.notice \{[^}]*position: absolute;/);
+  assert.match(css, /\.workspace \{[^}]*padding: 3px calc\(14px \+ var\(--notice-room\)\) 3px 14px;/, 'the room is kept whether or not a notice shows');
+  assert.match(css, /\.notice-full \{[^}]*position: absolute;/);
+  // A screen reader hears it: the live region is there before anything is said in it.
+  assert.match(page, /<div class="said" id="notice-said" role="alert"><\/div>/);
+  // Its fill is the text color of the workspace colors, which each of them carries at 4.5:1 or more.
+  assert.match(css, /\.notice button \{[^}]*color: var\(--notice\); background: var\(--ws-text\);/);
+  for (const [t, v] of Object.entries(themes().blocks)) {
+    const r = contrast(v['notice']!, v['ws-text']!);
+    assert.ok(r >= 4.5, `${t}: the notice's text is ${r.toFixed(2)}:1`);
+  }
+});
+
+test('an all-workspaces console has the same bar, and shows the notice in it', () => {
+  const p = onBoard(ALL_WS, { search: '?token=t0' });
+  p.run("applyState({ building: null, age: 40, error: null, restarted: null });");
+  assert.equal(p.byId('workspace-name').text, 'All workspaces');
+  assert.equal(notice(p).short, '⚠ board 40s old');
 });
 
 test('a board that could not be built shows its error to a returning viewer with open workstreams and repositories, and the next board renders as usual', () => {
@@ -3031,8 +3117,9 @@ test('every pane that names a task shows its name after the ID, set apart; the I
   }
   // The CSS: the ID part never shrinks, the name is cut with an ellipsis before the tag gives way.
   const css = /<style>([\s\S]*?)<\/style>/.exec(pageSource())![1]!;
-  assert.match(css, /\.pane-title \.name\.id \{ flex: none; \}/);
-  assert.match(css, /\.pane-title \.sub \{[^}]*text-overflow: ellipsis;[^}]*flex: 0 1000 auto;/);
+  assert.match(css, /\.pane-title \.ids \{ flex: none; \}/);
+  assert.match(css, /\.pane-title \.kind \{[^}]*text-overflow: ellipsis;/, 'the kind is cut after the name and the tag, before any number');
+  assert.match(css, /\.pane-title \.sub \{[^}]*text-overflow: ellipsis;[^}]*flex: 0 10000 auto;/);
   assert.match(css, /\.pane-title \{[^}]*white-space: nowrap;/, 'one line');
 
   // The workstream's rows, the task pane and its thread pane, the crumbs, and the status line.
@@ -3070,6 +3157,119 @@ test('repository rows, idea task rows, agents rows, usage labels, and the brief 
   assert.equal(p.run("useLabel('task', 'other')"), 'other');
   p.run("openBrief('demo.1');");
   assert.equal(dialog(p).children[0]!.children.find((e) => e.tagName === 'H2')!.text, 'demo.1 advisor console · edit the brief');
+});
+
+const PR = (n: number, word = '') => ({ url: `https://github.com/acme/demo/pull/${n}`, ref: `#${n}${word ? ` ${word}` : ''}` });
+/** demo.1 has a draft PR and a question; demo.2 a merged PR; a delegate's question names no task. */
+const NUMBERED = {
+  ...NAMED,
+  tasks: NAMED.tasks.map((t) => ({ ...t, brief: 'A brief.', ownTitle: t.title, pr: t.id === 'demo.1' ? { summary: 'PR #198 draft', ...PR(198, 'draft') } : { summary: 'PR #7 merged', ...PR(7, 'merged') } })),
+  attention: [
+    { ...item('decision', 'decision:Q306', 'demo.1', 'answer Q306 '), ref: 'Q306', pr: PR(198, 'draft') },
+    { ...item('decision', 'decision:Q9', '-', 'answer Q9 '), ref: 'Q9', pr: null },
+    { ...item('signal-rejected', 'signal-rejected:S12', 'demo.2', null), ref: 'S12', pr: PR(7, 'merged') },
+    { ...item('watcher', 'watcher:never', '-', null), ref: null, pr: null },
+  ],
+};
+/** A pane's heading: its kind and numbers, as text. */
+const headOf = (p: Page, key: string) => p.panes().find((e) => e.dataset['key'] === key)!.children[0]!.children[1]!;
+
+test("a heading shows a task's ID, its question's or item's number, and its PR's number, equally easy to see; the PR's is a link that opens nothing else", () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(NUMBERED)}; runCommand(':attention'); render();`);
+  assert.equal(headOf(p, 'att:decision:Q306').text, '[decision] demo.1 · Q306 · #198 draft');
+  assert.equal(headOf(p, 'att:decision:Q9').text, '[decision] Q9', 'no task: its number alone');
+  assert.equal(headOf(p, 'att:signal-rejected:S12').text, '[signal-rejected] demo.2 · S12 · #7 merged');
+  assert.equal(headOf(p, 'att:watcher:never').text, '[watcher]');
+  // All the numbers are in the part that is never cut, none dimmed.
+  const ids = headOf(p, 'att:decision:Q306').querySelector('.ids')!;
+  assert.equal(ids.text, 'demo.1 · Q306 · #198 draft');
+  assert.ok(!ids.all().some((e) => /dim|tname/.test(e.className)));
+  const link = ids.all().find((e) => e.tagName === 'A')!;
+  assert.equal(link.attrs['href'], 'https://github.com/acme/demo/pull/198');
+  assert.equal(link.attrs['target'], '_blank');
+  for (const type of ['click', 'dblclick']) {
+    let stopped = false;
+    link.fire(type, { stopPropagation: () => { stopped = true; } });
+    assert.ok(stopped, `a ${type} on the number stays with it`);
+  }
+  assert.equal(p.run('S.mode'), 'attention');
+  // The pane's name for a screen reader, and the status line, have them too.
+  assert.equal(p.panes().find((e) => e.dataset['key'] === 'att:decision:Q306')!.attrs['aria-label'], '[decision] demo.1 · Q306 · #198 draft advisor console');
+  p.run("S.focus = panesNow().findIndex((x) => x.key === 'att:decision:Q306'); render();");
+  assert.match(p.byId('status').text, /\[decision\] demo\.1 · Q306 · #198 draft advisor console/);
+
+  // The workstream's list, the task's pane, its thread, and the crumbs.
+  p.run("runCommand(':streams'); render();");
+  assert.match(p.panes()[0]!.text, /● 1#198 draft advisor console/);
+  assert.match(p.panes()[0]!.text, /● 2#7 merged lanes/);
+  p.run("S.stream = 'demo'; S.level = 1; render();");
+  assert.equal(headOf(p, 'task:demo.1').text, 'demo.1 · #198 draft');
+  p.run("openTask('demo.1', 'streams'); render();");
+  assert.equal(headOf(p, 'thread:demo.1').text, 'thread · demo.1 · #198 draft');
+  assert.match(p.byId('crumbs').text, /demo\.1 · #198 draft · advisor console/);
+  // Dialogs' titles.
+  p.run("openBrief('demo.1');");
+  assert.equal(dialog(p).children[0]!.children.find((e) => e.tagName === 'H2')!.text, 'demo.1 · #198 draft · advisor console · edit the brief');
+  // A URL that is not https is no link.
+  p.run(`B.tasks[0].pr.url = 'javascript:alert(1)'; closeDialog(); render();`);
+  assert.equal(headOf(p, 'thread:demo.1').all().some((e) => e.tagName === 'A'), false);
+});
+
+test('the delegated tab and the repositories view show the numbers too', () => {
+  const p = loadPage();
+  const held = { agent: 'lead', waits: null, leftMin: 9, near: false, note: '', until: null, stale: false, command: 'x' };
+  const board = {
+    ...NUMBERED, attention: [{ ...NUMBERED.attention[0]!, delegated: held, notes: [], takeRef: 'demo.1' }],
+    repos: [{ key: 'app', path: '/w/app', name: 'app', remote: null, initiatives: ['demo'], bridge: 3, worktrees: [], sessions: [], quiet: false, defaultBranch: 'main',
+      primary: { branch: 'main', dirty: 0, paths: [], warning: null, error: null },
+      prs: { yours: { status: 'unavailable', note: 'n', prs: [] }, review: { status: 'unavailable', note: 'n', prs: [] } },
+      tasks: [{ id: 'demo.2', initiative: 'demo', title: 'T', name: '', branch: 'b-demo.2', state: 'live', next: 'author', template: 'pair' }] }],
+  };
+  p.run(`B = ${JSON.stringify(board)}; runCommand(':delegated'); render();`);
+  assert.equal(headOf(p, 'del:decision:Q306').text, '[decision] demo.1 · Q306 · #198 draft');
+  p.run("runCommand(':repos'); render();");
+  assert.match(p.panes()[0]!.text, /● demo\.2#7 merged lanes · b-demo\.2/);
+});
+
+test(':e finds a task by its PR\'s number or a question\'s', () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(NUMBERED)};`);
+  p.run("runCommand(':e #198');");
+  assert.equal(p.run('S.level + S.task'), '2demo.1');
+  p.run("runCommand(':streams'); runCommand(':e q306');");
+  assert.equal(p.run('S.level + S.task'), '2demo.1');
+  // A question of no open task: its item in attention.
+  p.run("runCommand(':e Q9');");
+  assert.equal(p.run('S.mode'), 'attention');
+  assert.equal(p.run('panesNow()[S.focus].key'), 'att:decision:Q9');
+  p.run("runCommand(':e #19');");
+  assert.equal(p.run('S.msg'), 'E94: no open task here has PR #19');
+  p.run("runCommand(':e Q5');");
+  assert.equal(p.run('S.msg'), 'E94: no open question Q5 here');
+  // Two repositories can each have a #198: it names them rather than pick one.
+  p.run("runCommand(':streams'); B.tasks[1].pr.ref = '#198 merged'; runCommand(':e #198');");
+  assert.equal(p.run('S.level'), 0);
+  assert.equal(p.run('S.msg'), 'PR #198 is in more than one repository: :e demo.1 or :e demo.2 opens its task');
+  assert.equal(p.run("complete('e Q3')"), 'e Q306 ');
+});
+
+test("an initiative's title line counts its open tasks, what they are doing, and its closed ones", () => {
+  const p = loadPage();
+  const counts = [['running', 9], ['queued', 7]];
+  const heads = (s: object) => {
+    p.run(`B = ${JSON.stringify({ ...BOARD, streams: [{ ...BOARD.streams[0], ...s }] })}; render();`);
+    return p.panes()[0]!.children[0]!.children.map((e) => ({ cls: e.className, text: e.text }));
+  };
+  const head = heads({ closed: 220, counts, tasks: Array.from({ length: 16 }, (_, i) => `demo.${i + 1}`) });
+  assert.deepEqual(head.slice(1, 5), [
+    { cls: 'name id ', text: 'demo' }, { cls: 'count', text: '16 open' }, { cls: 'parts', text: '· 9 running, 7 queued' }, { cls: 'closed', text: '· 220 closed' },
+  ]);
+  const none = heads({ closed: 3, counts: [], tasks: [] });
+  assert.deepEqual(none.slice(2, 4).map((x) => x.text), ['0 open', '· 3 closed']);
+  assert.deepEqual(heads({ closed: 0, counts: [['running', 2]] }).map((x) => x.cls).filter((x) => x === 'closed'), []);
+  const css = /<style>([\s\S]*?)<\/style>/.exec(html())![1]!;
+  assert.match(css, /\.pane-title \.count \{ flex: none; \}/);
 });
 
 test(':name names a task through task name, or opens a box; the new-task form takes a name and names the branch from it', async () => {
@@ -3815,24 +4015,27 @@ test("Cancel while the answer goes: one the console has, it cancels; one it conf
 const V1 = { commit: 'aaaaaaaaaaaa', changed: false, page: '111111111111', id: 'aaaaaaaaaaaa:111111111111' };
 const V2 = { commit: 'bbbbbbbbbbbb', changed: true, page: '222222222222', id: 'bbbbbbbbbbbb+:222222222222' };
 
-test('a console restarted with another Callboard: the banner says to reload this page, and the health tab warns', () => {
+test('a console restarted with another Callboard: the notice says to reload this page, and the health tab warns', () => {
   const p = loadPage({ version: V1, search: '?token=t' });
   p.run(`B = ${JSON.stringify(BOARD)}; render();`);
   const es = FakeEvents.all.at(-1)!;
   es.fire('hello', { data: JSON.stringify({ version: V1, startedAt: 1, pid: 10 }) });
-  assert.equal(p.byId('banner').hidden, true, 'the same Callboard: nothing to say');
+  assert.equal(notice(p).shown, false, 'the same Callboard: nothing to say');
   assert.equal(p.byId('tabs').children[6]!.text, ':7 console health');
   // The console restarts with another, and the stream reconnects.
   es.fire('hello', { data: JSON.stringify({ version: V2, startedAt: 2, pid: 11 }) });
-  const banner = p.byId('banner');
-  assert.equal(banner.hidden, false);
-  assert.match(banner.text, /^This page is older than the console\. The console was restarted with Callboard bbbbbbbbbbbb with changes not committed, page 222222222222; this page came from Callboard aaaaaaaaaaaa, page 111111111111\. Reload it to use the console's page: until then, what you do here may not work as it shows\. Reload$/);
-  assert.ok(banner.all().some((e) => e.tagName === 'BUTTON' && e.text === 'Reload'));
+  assert.equal(notice(p).short, '⚠ page outdated');
+  assert.match(notice(p).full, /^This page is older than the console\. The console was restarted with Callboard bbbbbbbbbbbb with changes not committed, page 222222222222; this page came from Callboard aaaaaaaaaaaa, page 111111111111\. Reload it to use the console's page: until then, what you do here may not work as it shows\.$/);
+  assert.equal(notice(p).reload, true, 'Reload is beside it, one press away');
+  // With an old board too, the short text says the more serious, and the full text both.
+  p.run("applyState({ building: null, age: 40, error: null, restarted: null });");
+  assert.equal(notice(p).short, '⚠ page outdated');
+  assert.match(notice(p).full, /^This page is older.*This board is from 40s ago\./);
   assert.equal(p.byId('tabs').children[6]!.text, ':7 console health ⚠');
   // A page served with no version (a test's) never says so.
   const q = loadPage({ search: '?token=t' });
   FakeEvents.all.at(-1)!.fire('hello', { data: JSON.stringify({ version: V2, startedAt: 2, pid: 11 }) });
-  assert.equal(q.byId('banner').hidden, true);
+  assert.equal(notice(q).shown, false);
 });
 
 test('the console health view: the server and whether this page came from it, the actions and what each waited on, the requests and hold-ups, and the watcher and tick lock', async () => {
@@ -5003,7 +5206,7 @@ test('every color is a theme variable, and each theme sets the same variables', 
   const literal = /#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(/g;
   assert.deepEqual(rest.match(literal) ?? [], [], 'no color written outside the theme blocks');
   const names = Object.keys(blocks['dark']!).sort();
-  for (const v of ['banner', 'strike', 'scrim']) assert.ok(names.includes(v), `--${v} is a variable`);
+  for (const v of ['notice', 'strike', 'scrim']) assert.ok(names.includes(v), `--${v} is a variable`);
   for (const [t, vars] of Object.entries(blocks)) assert.deepEqual(Object.keys(vars).sort(), names, `${t} sets every variable`);
 });
 
@@ -5020,11 +5223,11 @@ function contrast(a: string, b: string): number {
 test('in every theme, text is at least 4.5:1 on every surface it is drawn on', () => {
   const { blocks } = themes();
   // Text in each of these colors is drawn on each of these backgrounds: panes, the page, wells (screens, editors, diffs), and
-  // --sel (the status bar, a selected tab, a focused pane's title, picked table rows); the banner's text on its tint; and the
+  // --sel (the status bar, a selected tab, a focused pane's title, picked table rows); the notice's text on its fill; and the
   // status bar's mode, and a pressed button, in --bg on an accent.
   const pairs: [string, string][] = [];
   for (const fg of ['fg', 'dim', 'focus', 'go', 'hold', 'bad']) for (const bg of ['bg', 'pane', 'well', 'sel']) pairs.push([fg, bg]);
-  pairs.push(['bad', 'banner'], ['fg', 'banner'], ['bg', 'focus'], ['bg', 'go'], ['bg', 'hold']);
+  pairs.push(['notice', 'ws-text'], ['bg', 'focus'], ['bg', 'go'], ['bg', 'hold']);
   // Today's dark palette is kept as it is, with its one shortfall.
   const known = new Set(['dark: dim on sel']);
   const low: string[] = [];
@@ -5071,7 +5274,7 @@ const strip = (p: Page) => p.byId('dialog').querySelector('.dialog-ws')!;
 test('the banner, the tab title, and the icon name the workspace, in its color', () => {
   const p = onBoard(ONE_WS);
   const b = p.byId('workspace');
-  assert.match(b.text, /^acme/);
+  assert.match(p.byId('workspace-name').text, /^acme/);
   assert.ok(has(b, 'ws') && has(b, 'ws-teal'), b.className);
   assert.equal(p.run('document.title'), 'acme · Callboard');
   const icon = iconOf(p);
@@ -5085,7 +5288,7 @@ test('the banner, the tab title, and the icon name the workspace, in its color',
 
 test('a console for every workspace says so, in the neutral color', () => {
   const p = onBoard(ALL_WS);
-  assert.equal(p.byId('workspace').text, 'All workspaces');
+  assert.equal(p.byId('workspace-name').text, 'All workspaces');
   assert.ok(has(p.byId('workspace'), 'ws-neutral'));
   assert.equal(p.run('document.title'), 'All workspaces · Callboard');
   assert.ok(iconOf(p).includes(themes().blocks['dark']!['ws-neutral']!));
@@ -5094,7 +5297,7 @@ test('a console for every workspace says so, in the neutral color', () => {
 
 test('the banner stays through every view, a lost connection, and a board that could not be built', () => {
   const p = onBoard(ONE_WS);
-  const said = () => { assert.match(p.byId('workspace').text, /^acme/); assert.equal(p.run('document.title'), 'acme · Callboard'); };
+  const said = () => { assert.match(p.byId('workspace-name').text, /^acme/); assert.equal(p.run('document.title'), 'acme · Callboard'); };
   for (const v of p.run('VIEWS.map((x) => x.mode)') as string[]) { p.run(`S.mode = '${v}'; S.level = 0; render();`); said(); }
   p.run("setConn('reconnecting');"); said();
   p.run("applyBoard({ error: 'no' });"); said();
@@ -5103,11 +5306,11 @@ test('the banner stays through every view, a lost connection, and a board that c
 test('a workspace name is text wherever it goes, whatever it holds, and an unknown color is the neutral one', () => {
   const name = '<b>&"x';
   const p = onBoard({ ...ONE_WS, client: name, clients: [{ name, color: 'plaid', profiles: [] }] });
-  assert.ok(p.byId('workspace').text.startsWith(name));
+  assert.ok(p.byId('workspace-name').text.startsWith(name));
   assert.ok(has(p.byId('workspace'), 'ws-neutral'));
   assert.match(iconOf(p), />&lt;<\/text>/);
   // A console started for a workspace nobody set up still says which it was asked for.
-  assert.match(onBoard({ ...ONE_WS, client: 'nobody', clients: [] }).byId('workspace').text, /^nobody/);
+  assert.match(onBoard({ ...ONE_WS, client: 'nobody', clients: [] }).byId('workspace-name').text, /^nobody/);
 });
 
 test('a dialog that acts says the workspace it acts in, in its color', () => {

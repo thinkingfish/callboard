@@ -68,6 +68,10 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
    With several consoles open, **check the banner before you act**. It names the workspace in large text on that workspace's color. The browser tab starts with the same name, and its icon has the color and first letter. Dialogs and `y/n` questions repeat the name. A console opened without `--workspace` says **All workspaces** in gray, and its dialogs name the workspace they act in. To change a color, see [Sign in and bind workspace profiles](accounts.md#tell-workspaces-apart).
 
+   A short notice at the right of that banner means what you see may be old: the connection is lost, the page is older than the console, or no newer board has come for 30 seconds. Click it, or press `!`, to read what to do.
+
+   A heading shows every number you use for the work, such as **harvest.1 · Q306 · #198 draft**: the task, its question, and its PR, which links to GitHub. `callboard status` and `callboard attention` show the same. In the console, `:e #198` or `:e Q306` opens the task.
+
    Names usually combine harness and role, such as **claude-author**. With `callboard assign` you supply a name. If two roles share it, status adds the role, as in **helper (reviewer)**. A docs reviewer’s row is labeled **editor**. Run `callboard probe harvest.1.reviewer` and use the printed **open it** command to attach to that launch.
 
    **For one task**, run `callboard status harvest.1`. To check that it belongs to orchard, run `callboard status harvest.1 --workspace orchard`. Either command shows one task block under its initiative heading, even after closure. For a closed task, the **Closed** line gives the outcome, when it closed and any recorded reason. The view omits **Goal**, **Lane**, **Progress** and **Scope**. If **queued after** names “a task of another workspace”, the dependency is outside this workspace. Watcher warnings can still appear.

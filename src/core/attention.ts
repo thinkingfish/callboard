@@ -50,6 +50,16 @@ export function attentionSection(kind: string, prBody = false): AttentionSection
   return 'question';
 }
 
+/**
+ * The item's own number, which its heading shows beside its task's ID: the
+ * one its key carries (decision:Q306, signal-rejected:S12), when the
+ * developer types it in the command the item offers. Null for an item whose
+ * command names only the task.
+ */
+export function itemRef(i: { key: string; action: string }): string | null {
+  return i.key.split(':').slice(1).find((x) => /^[A-Z]\d+$/.test(x) && new RegExp(`\\b${x}\\b`).test(i.action)) ?? null;
+}
+
 /** Items in section order, attention's own order kept within each section. */
 export function bySection<T extends { section: AttentionSection }>(items: T[]): T[] {
   const at = (s: AttentionSection) => ATTENTION_SECTIONS.findIndex((x) => x.key === s);

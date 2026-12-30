@@ -181,6 +181,8 @@ text. Change it here, not in a harness-specific copy.
   request waits on either; `src/consolelog.ts` its record of itself (each
   action and what it waited on, its requests, and the times its event loop
   was held up), which the console health view shows.
+  `src/core/boardage.ts` says when the board shown is old enough for the
+  page's notice, and how long the console pauses between two builds.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes. With
   `--harness agy` (`fakeAgy` in `test/helpers.ts`) it draws agy's screens
