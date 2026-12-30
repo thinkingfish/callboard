@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from './spawn.ts';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { type DB, logEvent, now } from './db.ts';
-import { type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
+import { type ParticipantRow, type TaskRow, all, one, q, run, submissionRefs } from './store.ts';
 import { ensureExclude, repoRoot, roleLabel, templateOrNull, type Role, type Template } from './launch.ts';
 import { keepsJournal } from './followup.ts';
 import { forkPoint as baseForkPoint } from './privacy.ts';
@@ -16,7 +16,7 @@ import { prefsForTask } from './prefs.ts';
 import { findCodexRollout } from './adapters/harness.ts';
 import { ALWAYS, codexSkillCall, describeWhen, parseDeclared, resolveSkills, sameSkill, short, type DocsCtx, type Skill } from './core/docs.ts';
 import { classify, codeHunks, commentsChanged, isScript, parseHunks, sameCode, syntaxFor } from './core/textonly.ts';
-import { currentExchangeStart, type DocsBlock, type SubmissionRef } from './core/predict.ts';
+import { currentExchangeStart, settleCarries, type DocsBlock, type SubmissionRef } from './core/predict.ts';
 import type { Round } from './core/thread.ts';
 
 function git(cwd: string, args: string[]): string {
@@ -562,8 +562,11 @@ function unitsOf(db: DB, task: TaskRow, rounds: Round[]): Unit[] {
   const parts = q.participantsOf(db, task.id);
   const author = parts.find((p) => p.role === 'author');
   const units: Unit[] = [];
+  // A submission that carried a convergence over (src/carry.ts) is no writing to check: its text was reviewed before it.
+  const ordinary = new Set(settleCarries(rounds, submissionRefs(db, task.id)).ordinary.map((s) => s.id));
   for (const s of all<{ id: number; commit_sha: string; note: string; by_participant: string | null; created_at: string }>(db,
     'SELECT id, commit_sha, note, by_participant, created_at FROM submissions WHERE task_id = ? ORDER BY id', task.id)) {
+    if (!ordinary.has(s.id)) continue;
     const by = (s.by_participant && q.participant(db, s.by_participant)) || author;
     if (by) units.push({ subject: `S${s.id}`, label: `submission S${s.id}`, role: 'author', participant: by, at: s.created_at, text: s.note, commit: s.commit_sha });
   }
@@ -703,8 +706,7 @@ export function openChecks(db: DB, task: TaskRow, rounds: Round[]): CheckRow[] {
       if (!r.ok && decisionOf(db, task.id, 'behavior-change', c)?.decision !== 'accept') out.push({ ...r, detail: openDetail(db, r) });
     }
   }
-  const subs = all<{ id: number; revision: string; commit_sha: string; rounds_before: number }>(db, 'SELECT id, revision, commit_sha, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id)
-    .map((x) => ({ id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before }));
+  const subs = settleCarries(rounds, submissionRefs(db, task.id)).ordinary;
   // A miss in an exchange that has converged since no longer holds anything.
   const current = currentUnits(rounds, subs);
   for (const { check } of skillChecks(db, task, rounds)) {

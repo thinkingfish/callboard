@@ -4,7 +4,7 @@
 // before merging only on the PR's head merged into its base as polled.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, basicInitiative, fakeGh, rows, setup, type Env, type FakeGh } from './helpers.ts';
 
@@ -274,6 +274,44 @@ test('a job whose annotations gh will not give is read again on the next poll of
   const reads = annotationReads(gh).length;
   e.cb('tick');
   assert.equal(annotationReads(gh).length, reads, 'once read, an unchanged PR\'s jobs are not read again');
+});
+
+test('a push that only changes the journal keeps CI\'s pass on the commit before it: the merge need not wait once that commit\'s own check passed, and waits again when main moves', (t) => {
+  const e = setup(t);
+  const { task, gh, head, main } = prTask(e);
+  const jobs = [{ id: 31, name: 'build', result: 'passed' as const, minutes: 6 }];
+  gh.pr(4, { head, base: main, ci: { run: 9001, checked: { head, base: main }, jobs } });
+  e.cb('tick');
+  assert.match(checkLine(e), /CI passed on it/);
+
+  mkdirSync(join(e.repo, 'docs', 'journal'), { recursive: true });
+  writeFileSync(join(e.repo, 'docs', 'journal', 'é.md'), '---\nstatus: shipped\n---\n');
+  e.git('add', '.');
+  e.git('commit', '-qm', 'Close the entry');
+  const close = e.git('rev-parse', 'HEAD');
+  const running = [{ id: 41, name: 'build', result: 'running' as const }];
+  gh.pr(4, { head: close, base: main, ci: { run: 9002, checked: { head: close, base: main }, jobs: running } });
+  e.cb('tick');
+  assert.match(checkLine(e), new RegExp(`The merge waits for CI: only the journal changed since ${head.slice(0, 12)}, which run 9001 passed on, but no check of it is recorded\\.`));
+  e.cb('check', '--task', task);
+  assert.match(checkLine(e), new RegExp(`The merge need not wait for CI on it: run 9001 passed on ${head.slice(0, 12)} merged with main at ${main.slice(0, 12)}, only the journal changed since, and \\\`npm run check\\\` passed on a clean tree`));
+
+  // A later failed check of the commit is the one that counts.
+  writeFileSync(join(e.repo, 'left.txt'), 'x\n');
+  e.cbRaw({}, 'check', '--task', task);
+  assert.match(checkLine(e), /The merge waits for CI: .* but its latest check ran on a tree that was not clean\./);
+
+  const moved = mainMoves(e);
+  gh.pr(4, { head: close, base: moved, ci: { run: 9002, checked: { head: close, base: main }, jobs: running } });
+  e.cb('tick');
+  assert.match(checkLine(e), new RegExp(`The merge waits for CI: .* but merged with main at ${main.slice(0, 12)}, not at ${moved.slice(0, 12)} as polled\\.`));
+
+  // A push that changes code too waits as any other.
+  e.git('rm', '-q', '--cached', 'check.js');
+  e.git('commit', '-qm', 'More');
+  gh.pr(4, { head: e.git('rev-parse', 'HEAD'), base: main, ci: { run: 9003, checked: { head: close, base: main }, jobs: [] } });
+  e.cb('tick');
+  assert.doesNotMatch(checkLine(e), /The merge/);
 });
 
 test('a check in parts that ended in success without one of them does not stand in, and with all of them does', (t) => {

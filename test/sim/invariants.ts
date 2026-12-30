@@ -12,7 +12,7 @@
 import { resolve } from 'node:path';
 import { draftText } from '../../src/core/ghwrites.ts';
 import { eventState, hasStarted, holdingQuestions, taskSnapshot } from '../../src/engine.ts';
-import { predict, predictionKey, type SubmissionRef } from '../../src/core/predict.ts';
+import { type CarryKind, predict, predictionKey, type SubmissionRef } from '../../src/core/predict.ts';
 import { all, one, q, type HandoffRow } from '../../src/store.ts';
 import { spoolDir } from '../../src/paths.ts';
 import { roundCapFor } from '../../src/prefs.ts';
@@ -20,7 +20,7 @@ import { readSpool } from '../../src/spool.ts';
 import { execFileSync } from '../../src/spawn.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Actor } from './harness.ts';
+import { SIM_ENTRY, type Actor } from './harness.ts';
 import { unsignalledStop } from '../../src/speakers.ts';
 import { memoryMakerIds } from '../../src/advisor.ts';
 import { prefsFor } from '../../src/prefs.ts';
@@ -203,6 +203,17 @@ function publishSeen(w: World): PublishSeen {
   let seen = published.get(w);
   if (!seen) published.set(w, (seen = { head: null, calls: 0, accepted: new Set() }));
   return seen;
+}
+
+/** Why a commit is not the one a journal's close may be, or null: its parent and its whole text follow from what the world's author writes. */
+function wrongCarry(w: World, commit: string, from: string | null): string | null {
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: w.paths.repo, encoding: 'utf8' });
+  if (git('rev-list', '--parents', '-n1', commit).trim() !== `${commit} ${from}`) return `${commit.slice(0, 10)} is not the one commit after ${from?.slice(0, 10)}`;
+  const files = git('diff', '--name-only', from!, commit).trim();
+  if (files !== SIM_ENTRY) return `it changes ${files}`;
+  const pr = one<{ number: number }>(w.db, 'SELECT number FROM prs WHERE task_id = ?', w.taskId)?.number;
+  const text = git('show', `${from}:${SIM_ENTRY}`).replace('status: open', 'status: shipped').replace('prs: []', `prs: [${pr}]`);
+  return git('show', `${commit}:${SIM_ENTRY}`) === text ? null : 'it changes more of the entry than its status and prs';
 }
 
 /** The one thing gh may write before an approval, with drafts at convergence on: a draft whose text says nothing of the task. */
@@ -396,14 +407,22 @@ function predictionHistory(w: World): Violation[] {
   if (w.predictionChecked === key) return [];
   w.predictionChecked = key;
   const snap = taskSnapshot(w.ctx, task);
-  const rows = all<{ id: number; revision: string; commit_sha: string; rounds_before: number; plan: number }>(w.db,
-    'SELECT id, revision, commit_sha, rounds_before, plan FROM submissions WHERE task_id = ? ORDER BY id', task.id);
+  const rows = all<{ id: number; revision: string; commit_sha: string; rounds_before: number; plan: number; carry: CarryKind | null; carry_round: number | null; carry_from: string | null }>(w.db,
+    'SELECT id, revision, commit_sha, rounds_before, plan, carry, carry_round, carry_from FROM submissions WHERE task_id = ? ORDER BY id', task.id);
   const rejected = new Set(all<{ spool_name: string }>(w.db, 'SELECT spool_name FROM rejected_signals').map((r) => r.spool_name));
   const seen = w.submits.filter((s) => !existsSync(join(spoolDir(), s.spool)) && !rejected.has(s.spool));
   if (seen.length !== rows.length) {
     return [{ inv: 'prediction-history', text: `Callboard holds ${rows.length} submission(s) for ${task.id}, but the authors' ${seen.length} ingested submit(s) were accepted` }];
   }
-  const truth: SubmissionRef[] = rows.map((r, i) => ({ id: r.id, revision: r.revision, commit: seen[i]!.commit, roundsBefore: seen[i]!.roundsBefore, plan: !!r.plan }));
+  // A submission Callboard says it checked itself in place of a reviewer: judged here from git alone.
+  for (const [i, r] of rows.entries()) {
+    const wrong = r.carry ? wrongCarry(w, seen[i]!.commit, r.carry_from) : null;
+    if (wrong) return [{ inv: 'publish', text: `S${r.id} kept round ${r.carry_round}'s convergence with no review, but ${wrong}` }];
+  }
+  const truth: SubmissionRef[] = rows.map((r, i) => ({
+    id: r.id, revision: r.revision, commit: seen[i]!.commit, roundsBefore: seen[i]!.roundsBefore, plan: !!r.plan,
+    ...(r.carry ? { carry: { kind: r.carry, round: r.carry_round!, from: r.carry_from! } } : {}),
+  }));
   const author = snap.parts.find((p) => p.role === 'author');
   const reviewer = snap.parts.find((p) => p.role === 'reviewer');
   const as = (p: typeof author) => (p ? { participantId: p.id, agentName: p.agent_name, profile: p.profile, harness: p.harness } : null);
@@ -421,7 +440,7 @@ function predictionHistory(w: World): Violation[] {
   // The verdict is the round's own, or the one the developer set for it: snap.rounds carries both.
   // An open question holds the turn, not the review's outcome: a convergence under one is accepted, as the engine publishes it.
   const outcome = expected.next === 'waiting-on-yao' && expected.why === 'question' ? predict({ ...input, openQuestions: [] }) : expected;
-  if (outcome.next === 'converged') publishSeen(w).accepted.add(outcome.round.commit);
+  if (outcome.next === 'converged') publishSeen(w).accepted.add(outcome.commit);
   const got = predictionKey(snap.prediction);
   const want = predictionKey(expected);
   if (got === want) return [];

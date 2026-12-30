@@ -84,6 +84,17 @@ export const DRAFT_TO_READY: Scenario = {
 };
 
 /**
+ * The journal's close once the PR is open: with its fields alone, Callboard
+ * checks the commit itself and pushes it; with other text too, it waits for
+ * a review. The invariants judge each carry from git.
+ */
+export const journalClose = (text: 0 | 1): Scenario => ({
+  name: `journal close: ${text ? 'one that changes other text is reviewed' : 'one of its fields alone needs no review'}`,
+  cfg: { ...quiet(10), findingsRounds: 0, prFlow: true, journal: { text } },
+  log: [],
+});
+
+/**
  * A convergence waiting for a catch-up, after the PR opened: the PR is open
  * on commit W when the developer has the author revise the draft (X). The
  * pass that records X hands its review to the reviewer; before the reviewer

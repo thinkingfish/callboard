@@ -799,9 +799,9 @@ export function mayDraft(db: DB, task: TaskRow, round: number): boolean {
   return draftAllowedThen(db, task, round) && draftAllowedNow(db, task);
 }
 
-/** What a pass brings to a task's publishing: the round the latest submission's review converged on (null while a review is under way), whether the task's delivery is on, and whether it is parked. */
+/** What a pass brings to a task's publishing: the commit the latest submission's review converged on, and its round (null while a review is under way), whether the task's delivery is on, and whether it is parked. */
 export interface PublishInput {
-  converged: { commit: string; n: number } | null;
+  converged: { commit: string; round: { n: number } } | null;
   delivery: boolean;
   parked: boolean;
 }
@@ -847,7 +847,7 @@ function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean;
     delivery: () => x.delivery,
     converged: () => x.converged !== null,
     parked: () => x.parked,
-    draftAllowedThen: () => draftAllowedThen(c.db, task, x.converged!.n),
+    draftAllowedThen: () => draftAllowedThen(c.db, task, x.converged!.round.n),
     draftAllowedNow: () => draftAllowedNow(c.db, task),
     pr: () => {
       const p = pr();

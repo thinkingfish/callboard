@@ -70,3 +70,29 @@ then fails, and the developer approves a new body, the next open has no number
 to compare with. The same model with a second approval opens a second PR. The
 real GitHub refuses one while the first is open, so it takes the first being
 closed meanwhile. Proposed as an idea.
+
+## Outcome
+
+It merges from the branch `pr-decision`, which holds all of the above. The
+existing tests of the PR (`cli-draft-pr`, `cli-publish`, `cli-slow-github`,
+`e2e-publish`, and the simulator's) pass unedited by this branch: they are what
+shows that the facts are read right and the calls do what is meant. The full
+check is CI's.
+
+Review round 1 found the two faults that `test/publish-pass.test.ts` now
+covers: an open whose create could go to another repository than its check, and
+rows read before the decision asked for them. The decision's own tests could
+see neither, since both were in how `publishPass` read the facts.
+
+## Deferred or Reopen Items
+
+- The second approval above, proposed as an idea.
+- The sequences cover opening a PR only, not a lost edit or a lost ready. Reopen
+  if one of those is ever made twice.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development`: the rules against a stub, and the
+  tests of the two findings.
+- `superpowers:receiving-code-review`: review round 1.
+- `engineering-journal`: this entry.

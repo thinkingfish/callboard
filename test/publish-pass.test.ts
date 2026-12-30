@@ -94,7 +94,7 @@ function world(t: TestContext, o: { approved: boolean }): World {
     db, opens,
     pass(x = {}) {
       seen = [];
-      publishPass({ db: watched, out: () => {} }, task, { converged: { commit, n: 1 }, delivery: true, parked: false, ...x });
+      publishPass({ db: watched, out: () => {} }, task, { converged: { commit, round: { n: 1 } }, delivery: true, parked: false, ...x });
     },
     tables: () => [...new Set(seen)],
     before: (fn) => (hook = fn),

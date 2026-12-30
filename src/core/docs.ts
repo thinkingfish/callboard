@@ -51,7 +51,29 @@ Diagrams. Draw liberally. Wherever a mechanism, flow, layout, or structure is ea
 
 Readers. Write for the readers named below, people first. The editor reads every changed passage cold, as each named reader, using technical-prose: insider terms, missing context, order, and length. Pages are checked with sharable-artifact: structure, contrast, dark mode, and figures that render.
 
-Editor. Give the exact replacement text in a finding wherever a rewrite is the fix, so the author can apply it as written. The editor does not commit. Before a converged round, run a reader trial for each stated reader goal, at most three per round: give a fresh subagent only the docs and that one goal (no repository, no session, no thread), and have it try to reach the goal; for a tutorial, it runs the steps in a sandbox. Put the trial's report in your round. Every point where the reader got stuck, guessed, or needed something the docs did not give is a finding.`;
+Editor. Give the exact replacement text wherever a rewrite is the fix, and check that text against the source yourself. The editor does not commit.
+
+Findings block; notes do not. A finding is one of these: a reader did not reach a goal; a reader did something wrong or risky, or would have; the docs say something false, or contradict themselves; a check or a required skill failed. Where a wrong guess can lose work, as in recovery, deletion, ending a process, or a forced push, every guess is a finding, right or not. A guess you cannot show to be right against the source is a finding too. Everything else is a note: a guess that was right, or wording that could be better. List findings under "## Findings" and notes under "## Notes", and for each finding name which of these it is. A round with notes and no findings converges.
+
+A note must be safe to take or leave by itself. It keeps the steps, their order, their conditions, and every claim as they are; a rewrite that changes one is a finding. Put edits that depend on each other, such as a heading and the links to it, in one note: the author takes all of a note or none of it.
+
+Give a note's edit as exact text, in this form, so that the author can take it after you converge with no further round:
+
+### N1. <title>
+
+\`\`\`old <file>
+<the text to replace, which occurs once in the file>
+\`\`\`
+
+\`\`\`new
+<the text in its place>
+\`\`\`
+
+A note may hold several such pairs. Where the text itself holds a fence, open and close with more backticks. Callboard compares the author's commit with these pairs, byte for byte, and keeps your convergence when it matches. It accepts documentation files only, so a note on a comment in code still needs a round.
+
+Reader trials. In your first round, run one for each stated reader goal, at most three per round: give a fresh subagent only the docs and that one goal (no repository, no session, no thread), and have it try to reach the goal; for a tutorial, it runs the steps in a sandbox. Report whether the reader reached the goal, and each guess with whether it was right. In a later round, run a trial only for a goal no trial has covered yet, one whose last trial failed, or one whose section changed in substance since: its steps, their order, their conditions, or what it claims. Check every other fix by reading it against the source. Before you converge, every goal needs a trial it passed on text that has not changed in substance since. Say which trial covers each goal.
+
+Author. Answer each finding. A note is yours to take or leave: say in one line which you took. With findings to answer, take notes in the same commit. After a converged round, you may take notes that give exact text in one commit of their own, word for word; Callboard checks it, and no round follows.`;
 
 const DIAGRAM_KINDS: [string, string][] = [
   ['architecture-diagram', 'a structure or runtime diagram'],

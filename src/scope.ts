@@ -14,20 +14,20 @@
 // for a merge base with the same fingerprint, so the code it saw run is the
 // code the change starts from, byte for byte; any other merge base has no
 // map, and its mapped paths need the full check.
-import { execFileSync } from './spawn.ts';
+import { exactGit, execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkCommandAt, commonGitDir, readChecks, readCoverageMap, standingOf } from './check.ts';
-import { type BuiltOn, type CheckStanding, mergeCheckLine, type NeedView, standingFor } from './core/check.ts';
-import { type CiJob, ciSentence } from './core/ci.ts';
+import { type BuiltOn, type CheckStanding, describeRun, mergeCheckLine, needCommand, type NeedView, standingFor } from './core/check.ts';
+import { type CiJob, type CiPass, ciSentence, type Spared } from './core/ci.ts';
 import {
-  type Change, classOf, docsAlone, hunkSpans, isUnit, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, scopeSince, type ScopeDecl,
+  type Change, classOf, docsAlone, hunkSpans, isUnit, JOURNAL, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, scopeSince, type ScopeDecl,
 } from './core/scope.ts';
 
-function git(cwd: string, args: string[]): string | null {
+function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = process.env): string | null {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 });
+    return execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 });
   } catch {
     return null;
   }
@@ -242,6 +242,47 @@ export interface PolledPr {
   polledAt: string | null;
   /** The head's Actions jobs as polled, for the line's CI part (ciSentence); none when left out. */
   ci?: CiJob[];
+  /** The last run of CI that passed in full on any head of the PR; none when left out. */
+  passed?: CiPass | null;
+}
+
+/**
+ * Whether an earlier pass of CI may spare a PR's head the wait for its own:
+ * what changed between the two commits, and the head's latest recorded
+ * check. Git is asked about the commits themselves (exactGit), which are what
+ * a merge takes, and its failing to say counts as more than the journal
+ * changing.
+ */
+function sparedBy(repo: string, passed: CiPass, head: string, at: string, base: string): Spared {
+  const names = git(repo, ['merge-base', '--is-ancestor', passed.head, head], exactGit()) === null ? null
+    : git(repo, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--ignore-submodules=none', passed.head, head], exactGit());
+  const files = names?.split('\0').filter(Boolean) ?? [];
+  const common = commonGitDir(repo);
+  const latest = (common ? readChecks(common, head) : []).sort((a, b) => (a.started_at < b.started_at ? 1 : -1))[0];
+  const check = !latest ? { ok: false, words: 'no check of it is recorded' }
+    : !latest.clean ? { ok: false, words: 'its latest check ran on a tree that was not clean' }
+    : latest.result !== 'pass' ? { ok: false, words: `its latest check failed: ${describeRun(latest)}` }
+    : latest.partial ? { ok: false, words: `its latest check left tests out: ${describeRun(latest)}` }
+    : { ok: true, words: describeRun(latest) };
+  // The check that would do: a quick one where it builds on the full check of the commit before (scopeFor), else what the whole change needs.
+  const nv = check.ok ? null : polledNeed(needView(repo, head, at, base), at);
+  return { ...passed, command: nv ? needCommand('<task>', nv) : 'callboard check --task <task>', journalOnly: files.length > 0 && files.every((f) => f.startsWith(`${JOURNAL}/`)), check };
+}
+
+/**
+ * Whether one more commit that changes only these files, which the commit's
+ * change touches already, could take callboard check --quick, as scopeFor
+ * will judge it: the change needs only the quick check as it is, or this
+ * commit's full check passed and the files are ones a later commit builds on
+ * it with (scopeSince).
+ */
+export function quickAfter(repo: string, commit: string, against: string, files: string[]): boolean {
+  const r = scopeFor(repo, commit, against);
+  if (r.kind !== 'scoped') return false;
+  if (r.scope.need.kind === 'quick') return true;
+  const then = scopeDeclAt(repo, commit);
+  const changes = files.map((path): Change => ({ path, status: 'M', spans: null }));
+  return standingOf(repo, commit).kind === 'passed' && then !== null && !('error' in then) && [r.decl, then].every((d) => docsAlone(changes, d));
 }
 
 const COMMIT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -269,7 +310,7 @@ export function mergeCheck(repo: string, branch: string, taskBase: string, pr: P
     const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
     if (head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
     const line = mergeCheckLine({ kind: 'pr', number: pr.number, repo: pr.repo, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
-    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }) : null;
+    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }, pr.passed ? sparedBy(repo, pr.passed, head, at, base) : null) : null;
     return ci ? `${line} ${ci}` : line;
   }
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();

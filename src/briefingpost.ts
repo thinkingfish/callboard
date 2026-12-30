@@ -7,8 +7,8 @@
 // whose body the developer approved before then, stays here. So does every
 // briefing but the one the PR-body approval announced and showed, which is
 // the task's latest when the developer approved: an earlier round's, and the
-// later ones of the rounds that converge once the PR is open, such as the
-// journal's close or a merge of main
+// later ones of the rounds that converge once the PR is open, such as a
+// merge of main; the journal's close starts no round, and so no briefing
 // (docs/journal/2026-12-16-briefing-reposts.md). The comment
 // passes the PR body's private-name check. Its first line is a marker, by
 // which a comment GitHub took though gh lost the answer is found and
