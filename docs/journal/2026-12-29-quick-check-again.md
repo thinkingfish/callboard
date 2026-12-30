@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
+prs: [202]
+beta_skills: [pr-guide]
 ---
 
 # Make the quick check quick again
@@ -117,7 +118,7 @@ a machine whose load average was above 30:
 
 A full run on the fixture project slept 2 s before its first admission
 check and 10 s between checks, as `quick()` in `test/runner-helpers.ts` did
-not set the 200 ms its neighbour `runner()` sets. Set, one such run takes
+not set the 200 ms its neighbor `runner()` sets. Set, one such run takes
 1.2 s, not 3.0 s. Measured at different times, so only roughly: `runner`
 went from 138 s to 91 s, and `runner-queue` from 82 s to 66 s.
 
@@ -181,3 +182,35 @@ missing import.
 
 All pass after. The trims change no behavior, so they have no test of
 their own: the same tests pass before and after.
+
+## Outcome
+
+[PR #202](https://github.com/thinkingfish/callboard/pull/202) merges the
+branch `quick-again`. Checked on `eec6586`:
+
+- `npm run check` passed on a clean tree: 97 unit, 40 CLI, and 42
+  end-to-end files, in 618 s once it started. The recorder named no
+  undeclared read, and no file passed its CPU limit.
+- CI's two jobs, which run every file on the PR merged with its base,
+  passed.
+- The review converged after one round of findings, both fixed.
+
+A docs-only quick check went from 876 s to 42 s. One for a `src/` change
+did not get faster on the clock. The times were not measured again after
+the docs-after-a-full-check rule and the review's fixes.
+
+## Skill feedback
+
+### pr-guide (beta)
+
+- **Confirmation:** asking what the opening would mislead by leaving out put
+  the `src/` result beside the docs one, not under validation.
+
+## Appendix: skills invoked
+
+The session's context was compacted once, so this list may be short.
+
+- `superpowers:test-driven-development`: the rules, the recorder, the limit.
+- `superpowers:receiving-code-review`: the review's two findings.
+- `pr-guide` (beta): the PR's body.
+- `engineering-journal`: this close.
