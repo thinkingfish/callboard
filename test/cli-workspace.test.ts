@@ -3,11 +3,12 @@
 // under the old name keep applying, and read as a workspace's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { renamedArgs } from '../src/cli.ts';
 import { homeId } from '../src/db.ts';
-import { announce } from './admission.ts';
 import { basicInitiative, setup } from './helpers.ts';
 
 const NOTE = /The old form still works for now; use the new one\./g;
@@ -64,15 +65,22 @@ test('preferences and delegations saved under the old client scope apply to the 
 test('callboard tests --json names each run\'s workspace as workspace', async (t) => {
   const e = setup(t);
   basicInitiative(e, { profileDir: e.profile('acme') });
-  // A quick check started from a session of demo.1 maps to that task, and so to its workspace.
+  // A run started from a session of demo.1 maps to that task, and so to its workspace.
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
   const home = homeId(db);
   db.close();
   const session = { task: 'demo.1', home, participant: 'demo.1.author' };
-  const release = await announce(e.env['CALLBOARD_TEST_QUEUE']!, { cwd: e.repo, commit: null, named: 0, e2e: false, session });
-  t.after(release);
+  const file = join(e.env['CALLBOARD_TEST_QUEUE']!, 'callboard-test-run-4100001.lock');
+  writeFileSync(file, JSON.stringify({ pid: 4_100_001, started: 1, cwd: e.repo, commit: null, named: 0, e2e: false, session }));
+  const holder = spawn('flock', [file, '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const gone = new Promise((ok) => holder.on('exit', ok));
+  t.after(() => {
+    holder.kill();
+    return gone;
+  });
+  await new Promise((ok) => holder.stdout.once('data', ok));
   const run = (JSON.parse(e.cb('tests', '--json')) as { runs: Record<string, unknown>[] }).runs.find((r) => r['task'] === 'demo.1');
-  assert.ok(run, 'the quick check is listed under demo.1');
+  assert.ok(run, 'the run is listed under demo.1');
   assert.equal(run['workspace'], 'acme');
   assert.ok(!('client' in run), 'no field keeps the old name');
 });

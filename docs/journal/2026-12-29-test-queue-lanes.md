@@ -7,7 +7,6 @@ updated: 2026-12-29
 # Admit test runs by estimated cost, in a fast and a slow lane
 
 Callboard task `callboard.241`, branch `quick-queue`. Single-PR lifecycle.
-**This is a plan: nothing below is built yet.**
 
 ## Goal
 
@@ -287,8 +286,35 @@ Failing first, with fake times, loads, and clocks:
   see it; the third yields, and the slow quick check starts.
 - `callboard tests`, the console's pane, and the waiting session.
 
-`test/runner.test.ts` has a test that a quick check starts at once and leaves
-no trace in admission. It says the opposite of the brief, and is replaced.
+`test/runner.test.ts` had a test that a quick check starts at once and leaves
+no trace in admission. It said the opposite of the brief, and is replaced.
+
+### Failing first
+
+Before the change, all nine tests of `test/runner-lanes.test.ts` failed for
+the behavior they name: the second quick check did not wait, a one-file run
+was logged with no lane, a full run was never held behind quick checks, and a
+run with a read-only directory hung. Of the fourteen in
+`test/testlanes.test.ts`, run against stubs that kept the order of arrival,
+thirteen failed; the other guards that no mixed queue is stuck.
+
+## Implementation
+
+As designed. What the design left open:
+
+- `src/core/testqueue.ts` holds the rules, with no I/O: `estimate`, `lineOf`,
+  `laneOf`, `needsPlace`, `turnOf`, and the count's `chargeStart` and
+  `chargeHolder`. The runner, `callboard tests`, and the watcher all call
+  `turnOf`, so they count alike.
+- **When its files start, a run writes the time into its lock file**, in
+  place, as the lock is on the file.
+- **Whether the directory can be written is found by writing a file.** The
+  file's mode does not show what a sandbox refuses.
+- **The process that holds the quick place writes its pid in the file.** A
+  listed run lets go of its run lock and the place one after the other; the
+  pid tells such a run, just ending, from one in a sandbox.
+- Where the holder cannot be named, as `/proc/locks` hides those of another
+  pid namespace, it is charged once until the place is seen free.
 
 ## Before and after
 

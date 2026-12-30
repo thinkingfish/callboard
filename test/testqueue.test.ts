@@ -6,15 +6,16 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homeId, openDb, now } from '../src/db.ts';
 import { nowIso, nowMs } from '../src/clock.ts';
 import { run } from '../src/store.ts';
 import { FIRST_TTL_MS, ORDER_FORMAT, arrivedBefore, firstFor, inOrder, parseRequest, placeOf, requestsFor, taskKey, usualTook, waitForNew, type FirstRequest, type RunSession } from '../src/core/testqueue.ts';
 import { moveFirst, readQueueFiles, testQueueView, testsText, waitingRunTask } from '../src/testqueue.ts';
-import { announce, openFiles, queue, quickWhy, runSession, type Waiter } from './admission.ts';
+import { queue, runSession, type Waiter } from './admission.ts';
 import { frozenClock, tempDir } from './helpers.ts';
+import { until } from './runner-helpers.ts';
 
 const T0 = 1_000_000_000;
 const w = (pid: number, arrived: number, more: Partial<Waiter> = {}): Waiter => ({ pid, arrived, e2e: true, e2eRuns: 2, format: ORDER_FORMAT, cwd: `/w/${pid}`, ...more });
@@ -136,7 +137,7 @@ test('every waiter, old runner or new, counts ahead of it the runs listed before
   assert.ok(taskMoves >= 80, `of them, moved by a task's request: ${taskMoves}`);
 });
 
-test('a unit-only run that passes runs the end-to-end limit holds is shown as next, as admission counts it', () => {
+test('a unit-only run of a runner from before the lanes, which passes runs the end-to-end limit holds, is shown as next, as that runner counts it', () => {
   const held = w(1, T0);
   const unit = w(2, T0 + 1, { e2e: false });
   assert.deepEqual(placeOf(held, [held, unit], 2, [], T0), { ahead: 0, passing: 0 });
@@ -153,6 +154,9 @@ test('a run\'s time left is from the usual time of recent runs of its size; a ne
   const h = [{ took: 100, cost: 8 }, { took: 900, cost: 8 }, { took: 1200, cost: 8 }, { took: 50, cost: 0.5 }, { took: 1000, cost: 8 }];
   assert.equal(usualTook(h, 8), 950, 'median of 100, 900, 1200, 1000');
   assert.equal(usualTook(h, 2), null, 'no run of its size yet');
+  const costed = [{ took: 20, cost: 0.5, coreMin: 0.2 }, { took: 90, cost: 0.5, coreMin: 1.5 }, { took: 50, cost: 0.5 }];
+  assert.equal(usualTook(costed, 0.5, 1.4), 90, 'with its cost in core-minutes, the runs that cost about as much');
+  assert.equal(usualTook(costed, 0.5, 0.7), null);
   assert.equal(waitForNew([], [], 2), 0, 'an idle queue: no wait');
   assert.equal(waitForNew([300], [], 2), 0, 'a place is free');
   assert.equal(waitForNew([300, 500], [], 2), 300, 'the first of two to end');
@@ -241,8 +245,11 @@ test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees al
   // A ticket whose lock nobody holds is a dead waiter's, even with a live pid: this process's.
   writeFileSync(join(q, `callboard-test-wait-${process.pid}.ticket`), JSON.stringify({ pid: process.pid, arrived: at, format: ORDER_FORMAT }));
   writeFileSync(join(q, 'callboard-test-runs.log'), `${nowIso()} finished pid=1 took=900s cost=8 baseline=alone\n`);
-  const stop = await announce(q, { cwd: author, commit: 'fedcba9876543', named: 1, e2e: true });
-  t.after(stop);
+  // A quick check of a runner from before the lanes, which starts at once.
+  const old = pidOf();
+  const quickFile = `callboard-test-quick-${old}`;
+  const stop = await put(`${quickFile}.lock`, { pid: old, started: at, cwd: author, commit: 'fedcba9876543', named: 1, e2e: true });
+  const quickWhy = (why: string | null) => (why ? writeFileSync(join(q, `${quickFile}.why`), JSON.stringify({ at, why })) : rmSync(join(q, `${quickFile}.why`)));
 
   const v = view();
   assert.deepEqual(v.runs.map((r) => [r.state, r.position, r.task, r.role]), [
@@ -271,24 +278,22 @@ test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees al
   assert.equal(v.newWaitMs, 900_000);
   const text = testsText(v);
   assert.match(text, /pid \d+ {2}demo\.1 title demo\.1 \(reviewer\): full suite at abcdef1234, running 2m, about 13m left \(usually 15m\); waited 8m/);
-  assert.match(text, /Waiting, in queue order \(each says when it can start\):\n/);
+  assert.match(text, /Waiting in the slow lane, in order:\n/);
   assert.match(text, /2\. pid \d+ {2}demo\.1 title demo\.1 \(author\): 2 files named, waiting 3m; after 1 run\n {7}why: CPU 13\.0 of 16 cores busy/);
-  assert.match(text, /Outside the queue \(quick checks start at once\):\n {2}pid \d+ {2}demo\.1 title demo\.1 \(author\): quick check, with end-to-end files at fedcba9876/);
+  assert.match(text, /Outside the queue \(quick checks of an older test runner, which start at once\):\n {2}pid \d+ {2}demo\.1 title demo\.1 \(author\): quick check, with end-to-end files at fedcba9876/);
 
   const acme = view({ client: 'acme' });
   assert.deepEqual(acme.runs.map((r) => r.task), ['demo.1', 'demo.1', 'demo.1', 'demo.1'], "only the workspace's own tasks' runs");
   assert.deepEqual(acme.others, { running: 0, waiting: 2, quick: 0 }, "another workspace's run, and a run of no task, as counts");
   assert.match(testsText(acme), /other workspaces' runs or runs of no task: 0 running, 2 waiting/);
   // While its CPU gate holds files back, a quick check says how many it runs at once.
-  quickWhy(q, 'running 1 file at once; 7 held back for CPU (CPU 15.2 of 16 cores busy)');
+  quickWhy('running 1 file at once; 7 held back for CPU (CPU 15.2 of 16 cores busy)');
   assert.equal(view().runs[5]!.why, 'running 1 file at once; 7 held back for CPU (CPU 15.2 of 16 cores busy)');
   assert.match(testsText(view()), /\(author\): quick check, with end-to-end files at fedcba9876, running \S+; running 1 file at once; 7 held back for CPU \(CPU 15\.2 of 16 cores busy\)\n/);
-  quickWhy(q, null);
+  quickWhy(null);
   assert.equal(view().runs[5]!.why, null, 'once it holds none back, it says nothing');
-  quickWhy(q, 'running 2 files at once; 6 held back for CPU');
   stop();
-  assert.ok(!view().runs.some((r) => r.state === 'quick'), 'a quick check that ends disappears');
-  assert.deepEqual(readdirSync(q).filter((n) => n.startsWith(`callboard-test-quick-${process.pid}`)), [], 'with what it said');
+  await until('the quick check that ended disappears', () => !view().runs.some((r) => r.state === 'quick'));
 });
 
 test('a run in progress and a quick check are listed with the test files they are still running, each with its time used and its budget', async (t) => {
@@ -305,15 +310,64 @@ test('a run in progress and a quick check are listed with the test files they ar
   writeFileSync(join(q, `callboard-test-run-${r1}.files`), '[{"file":3},null]');
   assert.deepEqual(view().runs[0]!.files, [], 'an entry that says nothing usable is left out');
 
-  const stop = await announce(q, { cwd: author, commit: null, named: 0, e2e: false });
-  t.after(stop);
-  openFiles(q, 'quick', open.slice(0, 1));
+  const old = pidOf();
+  await put(`callboard-test-quick-${old}.lock`, { pid: old, started: nowMs(), cwd: author, commit: null, named: 0, e2e: false });
+  writeFileSync(join(q, `callboard-test-quick-${old}.files`), JSON.stringify(open.slice(0, 1)));
   assert.match(testsText(view()), /quick check[^\n]*\n {7}test files still running: test\/slow\.test\.ts \(6m of its 20m budget\)\n/);
-  openFiles(q, 'quick', []);
-  assert.deepEqual(view().runs[1]!.files, []);
-  openFiles(q, 'quick', open);
-  stop();
-  assert.deepEqual(readdirSync(q).filter((n) => n.startsWith(`callboard-test-quick-${process.pid}`)), [], 'what it said goes with it');
+});
+
+/** What a run of this runner says of its lane, on its ticket and its lock file. */
+const inLane = (lane: 'fast' | 'slow', coreMin: number, more: object = {}) => ({ lane, coreMin, line: 30, quick: lane === 'fast', e2e: lane === 'slow', expectMs: 300_000, ...more });
+
+test('callboard tests lists the fast lane, then the slow one, each in order, with what each run costs, about how long it takes, and why it waits', async (t) => {
+  const { q, author, reviewer, other, put, ticket, view } = world(t);
+  const [r1, f1, f2, s1] = [pidOf(), pidOf(), pidOf(), pidOf()];
+  await put(`callboard-test-run-${r1}.lock`, { pid: r1, started: nowMs() - 60_000, arrived: nowMs() - 60_000, cwd: other, cost: 4, ...inLane('fast', 22), place: true, filesAt: nowMs() });
+  writeFileSync(join(q, `callboard-test-run-${r1}.why`), JSON.stringify({ at: nowMs(), why: 'running 2 files at once; 6 held back for CPU' }));
+  await put('callboard-test-quick-place.lock', {});
+  await ticket(s1, 300_000, { cwd: other, ...inLane('slow', 37.6) });
+  await ticket(f1, 200_000, { cwd: author, cost: 4, ...inLane('fast', 22) });
+  await ticket(f2, 100_000, { cwd: reviewer, cost: 0.5, named: 1, ...inLane('fast', 0.4, { quick: false, expectMs: 24_000 }) });
+  const v = view();
+  assert.deepEqual(v.runs.map((r) => [r.pid, r.state, r.lane, r.position, r.ahead, r.held]), [
+    [r1, 'running', 'fast', null, null, null], [f1, 'waiting', 'fast', 1, 0, 'place'], [f2, 'waiting', 'fast', 2, 1, null], [s1, 'waiting', 'slow', 1, 0, null],
+  ], 'the quick place holds the fast lane, so the slow lane\'s first run goes next');
+  const text = testsText(v);
+  assert.match(text, /^Test queue: 1 running, 3 waiting \(2 in the fast lane, 1 in the slow lane\)\. /);
+  assert.doesNotMatch(text, /outside the queue/i);
+  assert.match(text, /Running:\n {2}pid \d+ {2}side\.1 [^\n]*: quick check, no end-to-end files, running 1m, about 4m left \(usually 5m\); about 22 core-minutes; running 2 files at once; 6 held back for CPU\n/);
+  assert.match(text, /Waiting in the fast lane, in order:\n {2}1\. pid \d+ {2}demo\.1 [^\n]*: quick check, no end-to-end files, waiting 3m; about 22 core-minutes, usually 5m; next, once the quick run in progress ends\n/);
+  assert.match(text, /\n {2}2\. pid \d+ {2}demo\.1 [^\n]*: 1 file named, no end-to-end files, waiting 2m; about 0\.4 core-minutes, usually 24s; after 1 run\n/);
+  assert.match(text, /\n\nWaiting in the slow lane, in order:\n {2}1\. pid \d+ {2}side\.1 [^\n]*: full suite, waiting 5m; about 37\.6 core-minutes, usually 5m; next, once the machine has room\n/);
+  // Once fast runs have passed the slow lane's first run by the bound, that one goes first.
+  writeFileSync(join(q, 'callboard-test-lanes.json'), JSON.stringify({ passed: 59.9 }));
+  await ticket(pidOf(), 50_000, { cwd: author, cost: 0.5, ...inLane('fast', 22) });
+  assert.deepEqual(view().runs.filter((r) => r.lane === 'fast' && r.state === 'waiting').map((r) => r.ahead), [1, 2, 3]);
+  assert.match(testsText(view()), /; after 1 run, the slow lane's first: quick runs have passed it enough\n/);
+});
+
+test('a run in a sandbox, which cannot list itself, is shown as in progress while it holds the quick place', async (t) => {
+  const { put, view } = world(t);
+  const release = await put('callboard-test-quick-place.lock', {});
+  const v = view();
+  assert.deepEqual(v.runs.map((r) => [r.pid, r.state, r.unlisted]), [[0, 'running', true]]);
+  assert.match(testsText(v), /^Test queue: 1 running, 0 waiting\. /);
+  assert.match(testsText(v), /Running:\n {2}a run in a sandbox, not listed: it holds the quick place\n/);
+  release();
+  await until('it goes with its lock', () => view().runs.length === 0);
+});
+
+test('tests first moves a run to the head of its own lane', async (t) => {
+  const { author, other, ticket, view, move } = world(t);
+  const [f1, f2, s1, s2] = [pidOf(), pidOf(), pidOf(), pidOf()];
+  await ticket(f1, 400_000, { cwd: other, ...inLane('fast', 5) });
+  await ticket(f2, 300_000, { cwd: author, ...inLane('fast', 5) });
+  await ticket(s1, 200_000, { cwd: other, ...inLane('slow', 40) });
+  await ticket(s2, 100_000, { cwd: other, ...inLane('slow', 40) });
+  assert.deepEqual(view().runs.map((r) => [r.pid, r.movable]), [[f1, false], [f2, true], [s1, false], [s2, true]], 'the first of a lane has nowhere to go');
+  assert.match(move(String(s2), 'developer'), /moved to the head of the slow lane; it starts once the machine has room, and quick runs may still go before it, by at most 60 core-minutes in all/);
+  assert.match(move(String(f2), 'developer'), /moved to the head of the fast lane; it starts once the machine has room$/);
+  assert.deepEqual(view().runs.map((r) => r.pid), [f2, f1, s2, s1]);
 });
 
 test('with both end-to-end places taken, a unit-only waiter behind a full one is shown as next, and the full one as held by the limit', async (t) => {
@@ -323,7 +377,7 @@ test('with both end-to-end places taken, a unit-only waiter behind a full one is
   await ticket(w1, 200_000, { cwd: other });
   await ticket(w2, 100_000, { cwd: author, e2e: false, cost: 0.5, named: 1 });
   const v = view().runs.filter((r) => r.state === 'waiting');
-  assert.deepEqual(v.map((r) => [r.pid, r.ahead, r.passing, r.held, r.movable]), [[w1, 0, 0, true, false], [w2, 0, 1, false, false]]);
+  assert.deepEqual(v.map((r) => [r.pid, r.ahead, r.passing, r.held, r.movable]), [[w1, 0, 0, 'limit', false], [w2, 0, 1, null, false]]);
   assert.equal(v[0]!.place, 'next, once an end-to-end place frees');
   assert.equal(v[1]!.place, 'next, once the machine has room; ahead of 1 earlier run the end-to-end limit holds (no end-to-end files)');
 });
@@ -358,13 +412,13 @@ test('tests first moves a waiting run, or a task\'s next run, to the head, and s
   assert.throws(() => move(String(old), 'developer'), /older test runner/, "an older runner's run cannot be moved: it would not agree");
   const late = pidOf();
   await ticket(late, 10_000, { cwd: other });
-  assert.match(move(String(late), 'developer'), new RegExp(`pid ${late} moved up to place 5 of the test queue: pid ${old}, an older test runner's run that arrived before it, keeps its place ahead of it`));
+  assert.match(move(String(late), 'developer'), new RegExp(`pid ${late} moved up to place 5 of the slow lane: pid ${old}, an older test runner's run that arrived before it, keeps its place ahead of it`));
   assert.match(move(String(late), 'developer', { undo: true }), /goes back to its place/);
   assert.throws(() => move('999999999', 'developer'), /no test run with pid 999999999 is waiting/);
   assert.throws(() => move('nope.1', 'developer'), /no task nope\.1/);
 
   clock.advance(1000); // later than demo.1's move
-  assert.match(move(String(w2), 'developer'), /moved to the head of the test queue/);
+  assert.match(move(String(w2), 'developer'), /moved to the head of the slow lane/);
   assert.deepEqual(order(), [w2, w3, w1, old, late], 'the run moved later goes first');
   assert.match(move(String(w2), 'developer', { undo: true }), /goes back to its place/);
   assert.deepEqual(order(), [w3, w1, w2, old, late]);
@@ -372,7 +426,7 @@ test('tests first moves a waiting run, or a task\'s next run, to the head, and s
   assert.deepEqual(order(), [w1, w2, w3, old, late]);
 
   // A task with no run waiting: its next run goes first.
-  assert.match(move('demo.2', 'developer'), /demo\.2's next test run goes to the head of the queue when it starts waiting/);
+  assert.match(move('demo.2', 'developer'), /demo\.2's next test run goes to the head of its lane when it starts waiting/);
   const v = view();
   assert.deepEqual(v.pending.map((p) => [p.task, p.by]), [['demo.2', 'developer']]);
   assert.match(testsText(v), /Next runs moved first \(no run of theirs waits yet\):\n {2}demo\.2 title demo\.2: by the developer/);
@@ -434,7 +488,7 @@ test('a run of another Callboard home\'s session is no task of this home: not sh
   const acme = view({ client: 'acme' });
   assert.deepEqual([acme.runs, acme.others], [[], { running: 0, waiting: 1, quick: 0 }], 'demo.1\'s workspace counts it as another\'s');
   assert.deepEqual(waitingRunTask(db, foreign, q), { found: true, task: null }, 'so moving it is the developer\'s, never a delegate\'s for demo.1');
-  assert.match(move('demo.1', 'developer'), /demo\.1's next test run goes to the head of the queue when it starts waiting/, 'demo.1 has no run waiting: the foreign one is not taken for it');
+  assert.match(move('demo.1', 'developer'), /demo\.1's next test run goes to the head of its lane when it starts waiting/, 'demo.1 has no run waiting: the foreign one is not taken for it');
   assert.match(move(String(foreign), 'developer', { undo: true }), /was not moved first; nothing to undo/);
   assert.ok(existsSync(join(q, `callboard-test-first-${req.key}.json`)), 'its own home\'s request is not this home\'s to take back');
 });

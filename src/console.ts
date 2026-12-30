@@ -519,7 +519,7 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     if (!task || !ID.test(task) || a.length !== 1) throw new HttpError(400, 'usage: :resume <task>');
     return { argv: ['resume', task], target: { kind: 'task', id: task } };
   },
-  // Moving a waiting test run, by pid, or a task's next run, to the head of the test queue; --undo puts it back.
+  // Moving a waiting test run, by pid, or a task's next run, to the head of its lane of the test queue; --undo puts it back.
   tests: (a) => {
     const [sub, ref, undo] = a;
     if (sub !== 'first' || !ref || !(ID.test(ref)) || (undo !== undefined && undo !== '--undo') || a.length > 3) throw new HttpError(400, 'usage: :tests first <task>|<pid> [--undo]');

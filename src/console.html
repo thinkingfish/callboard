@@ -1958,10 +1958,10 @@ function agentsSessionsPane() {
 }
 
 // The test queue (callboard tests): the npm test runs in progress, those
-// waiting in queue order (each says when it can start), and quick checks,
-// which run outside the queue. In a workspace's console, other workspaces' runs,
-// and runs of no task, are counts only. A waiting run's "first" moves it to the head of the
-// queue (:tests first), where it still waits for room on the machine.
+// waiting in each lane, in the order they go (each says when it can start),
+// and older runners' quick checks, which run outside the queue. In a workspace's console, other workspaces' runs,
+// and runs of no task, are counts only. A waiting run's "first" moves it to the head of its
+// lane (:tests first), where it still waits for room on the machine.
 function testsSpan(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 60) return `${s}s`;
@@ -1970,12 +1970,17 @@ function testsSpan(ms) {
 }
 const testsBy = (by) => (by === 'developer' ? 'you' : by);
 function testsWho(r) {
+  if (r.unlisted) return h('span', { class: 'dim' }, 'a run in a sandbox, not listed');
   return r.task ? [taskOpener(r.task), h('span', { class: 'dim' }, ` ${r.role}`)] : h('span', { class: 'dim' }, r.dir || 'an older runner');
 }
 function testsTime(r) {
   if (r.state === 'waiting') return r.forMs === null ? 'waiting' : `waiting ${testsSpan(r.forMs)}`;
   const left = r.leftMs === null ? '' : r.leftMs >= 0 ? `, about ${testsSpan(r.leftMs)} left` : `, ${testsSpan(-r.leftMs)} past its usual ${testsSpan(r.usualMs)}`;
   return `${r.forMs === null ? 'running' : `running ${testsSpan(r.forMs)}`}${left}`;
+}
+function testsCost(r) {
+  const cost = r.coreMin === null ? '' : `, about ${Number(r.coreMin.toFixed(1))} core-minutes`;
+  return `${cost}${r.state === 'waiting' && r.usualMs !== null ? `, usually ${testsSpan(r.usualMs)}` : ''}`;
 }
 function testsPane() {
   const T = B.tests;
@@ -1991,29 +1996,28 @@ function testsPane() {
   const wait = T.newWaitMs === null ? (T.newWaitUnknown === 'older-runner' ? 'not known: an older test runner\'s run is in progress, its start not recorded' : 'not known yet') : T.newWaitMs < 60_000 ? 'none beyond room on the machine' : `about ${testsSpan(T.newWaitMs)}`;
   return {
     key: 'agents:tests', kind: 'item', title: 'test queue',
-    tag: `${running.length} running · ${waiting.length} waiting${quick.length ? ` · ${quick.length} quick` : ''}`,
+    tag: `${running.length} running · ${waiting.length} waiting${quick.length ? ` · ${quick.length} outside` : ''}`,
     tone: waiting.length ? 'hold' : '',
     body: () => [
       heading(`running (${running.length})`),
-      running.length ? running.map((r) => h('div', null, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}`, moved(r)))
+      running.length ? running.map((r) => h('div', null, testsWho(r), `: ${r.kind}`, r.unlisted ? '' : [at(r), `, ${testsTime(r)}${testsCost(r)}`, moved(r), r.why ? `; ${r.why}` : '']))
         : h('div', { class: 'dim' }, 'No run in progress.'),
-      heading(`waiting, in queue order (${waiting.length})`),
-      waiting.length ? waiting.map((r) => h('div', null,
-        h('div', null, `${r.position}. `, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}`, h('span', { class: r.ahead === 0 ? 'go' : 'dim' }, ` · ${r.place}`), moved(r), ' ',
+      waiting.length ? ['fast', 'slow'].map((l) => [l, waiting.filter((r) => r.lane === l)]).filter(([, rs]) => rs.length).map(([l, rs]) => [heading(`waiting in the ${l} lane, in order (${rs.length})`), rs.map((r) => h('div', null,
+        h('div', null, `${r.position}. `, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}${testsCost(r)}`, h('span', { class: r.ahead === 0 ? 'go' : 'dim' }, ` · ${r.place}`), moved(r), ' ',
           r.movable ? h('button', {
-            type: 'button', class: 'link', title: `Move pid ${r.pid} to the head of the test queue (callboard tests first ${r.pid})`,
+            type: 'button', class: 'link', title: `Move pid ${r.pid} to the head of its lane of the test queue (callboard tests first ${r.pid})`,
             onclick: (e) => { e.stopPropagation(); runAction('tests', ['first', String(r.pid)]); },
           }, 'first') : ''),
-        h('div', { class: 'dim' }, `pid ${r.pid} · ${r.why ? `why: ${r.why}` : 'why: not said yet'}`)))
-        : h('div', { class: 'dim' }, 'No run waiting.'),
-      quick.length ? [heading(`outside the queue (${quick.length})`), quick.map((r) => h('div', null, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}${r.why ? `; ${r.why}` : ''}`))] : '',
+        h('div', { class: 'dim' }, `pid ${r.pid} · ${r.why ? `why: ${r.why}` : 'why: not said yet'}`)))])
+        : [heading('waiting (0)'), h('div', { class: 'dim' }, 'No run waiting.')],
+      quick.length ? [heading(`outside the queue, by an older test runner (${quick.length})`), quick.map((r) => h('div', null, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}${r.why ? `; ${r.why}` : ''}`))] : '',
       T.pending.length ? [heading('next runs moved first'), T.pending.map((p) => h('div', null, taskOpener(p.task), h('span', { class: 'dim' }, ` by ${testsBy(p.by)}`)))] : '',
       sep(),
       others ? h('div', { class: 'dim' }, others) : '',
       h('div', { class: 'dim' }, `${T.load ? `${T.load}; ` : ''}A new full run's wait: ${wait}.`),
-      h('div', { class: 'dim' }, ':tests first TASK|PID moves a waiting run, or a task\'s next run, to the head of the queue; it still waits for room on the machine. In a terminal: callboard tests'),
+      h('div', { class: 'dim' }, ':tests first TASK|PID moves a waiting run, or a task\'s next run, to the head of its lane; it still waits for room on the machine. In a terminal: callboard tests'),
     ],
-    act: () => say(':tests first TASK|PID moves a waiting run, or a task\'s next run, to the head of the queue; --undo puts it back', 'fx'),
+    act: () => say(':tests first TASK|PID moves a waiting run, or a task\'s next run, to the head of its lane; --undo puts it back', 'fx'),
   };
 }
 
@@ -6302,7 +6306,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <table>
       <tr><td><span class="vk" data-view="streams">:1</span> :streams</td><td>All workstreams side by side (also :ws).</td></tr>
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
-      <tr><td><span class="vk" data-view="agents">:3</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then the test queue: the npm test runs in progress, with about how long each has left; those waiting, in queue order, each with its task, when it can start, how long it has waited, and why, and a first button that moves it to the head of the queue (:tests first); and the quick checks, which run outside the queue, each with how many files it runs at once while the CPU is too busy for more. A workspace's console lists its own tasks' runs and counts the rest. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each workspace with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row opens its task; so does Enter on the picked row, which j and k move while the sessions pane is focused (past the first or last row, they move between panes again). An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
+      <tr><td><span class="vk" data-view="agents">:3</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then the test queue: the npm test runs in progress, with about how long each has left; those waiting in the fast lane and in the slow one, in order, each with its task, what it costs, when it can start, how long it has waited, and why, and a first button that moves it to the head of its lane (:tests first). A run in progress also says how many files it runs at once while the CPU is too busy for more. A workspace's console lists its own tasks' runs and counts the rest. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each workspace with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row opens its task; so does Enter on the picked row, which j and k move while the sessions pane is focused (past the first or last row, they move between panes again). An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
       <tr><td>:usage [rows=D[,D…]] [cols=D|none] [measure=cost|tokens|calls|coverage] [D=V[,V…]] [clear] [top=N|none] [since=1d|7d|30d|all]</td><td>In agents, what the usage pane shows, as a pivot: rows nested by each dimension in rows (with subtotals), one dimension across in cols (with a total), and the measure. D is one of task, initiative, workspace, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and class (the token class). D=V keeps only those values, as one step that Esc or - backs out; clear drops every filter. top=N keeps the largest N values per level and folds the rest into other. Coverage is, of the turns in each group, the share that invoked the skill: put skill in the rows or columns, or filter on one skill. A turn is one session's work from the prompt that started it (its launch, or a handoff) until the next, and a turn's calls count under each skill invoked in it. Costs are estimates from list prices, not a bill; callboard config show lists the prices. Tab completes settings, dimensions, and the values in the slice. :usage alone goes back to cost by task over the last 7 days.</td></tr>
       <tr><td>Enter on the usage pane</td><td>Zooms into the pivot: j and k move between rows, h and l between columns (the last is the total), and Enter drills into the cell, adding its row's and column's values as filters; the line above the table shows them. Esc or - backs out the last drill, and leaves the zoom when there is none. m changes the measure; r, c, and f open :usage to change the rows, the column, or the filters. A click on a cell drills into it.</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
@@ -6347,7 +6351,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:park [TASK] [--now] [--reason=TEXT]</td><td>Park a task while its work waits (callboard park): each session writes a handoff note, then ends; the task and its worktrees stay. --now ends them without notes. Asks first.</td></tr>
       <tr><td>:resume [TASK]</td><td>Start a parked task's sessions again, or those that ended unexpectedly (callboard resume): each starts from its handoff note.</td></tr>
       <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
-      <tr><td>:tests first TASK|PID [--undo]</td><td>Move a waiting test run (by its pid), or a task's next run, to the head of the test queue (callboard tests first): it starts before earlier waiters once the machine has room. --undo puts it back. The test queue pane in :agents lists the runs, and has a first button on each waiting one.</td></tr>
+      <tr><td>:tests first TASK|PID [--undo]</td><td>Move a waiting test run (by its pid), or a task's next run, to the head of its lane of the test queue (callboard tests first): it starts before that lane's earlier waiters once the machine has room. --undo puts it back. The test queue pane in :agents lists the runs, and has a first button on each waiting one.</td></tr>
       <tr><td colspan="2" class="dim">Each runs the Callboard command of the same name for the focused task, session, or workstream when you leave out the target. Agents' signals (submit, ask, derive, and done for a task) are not available here; :done marks an idea done.</td></tr>
     </table>
   </div>

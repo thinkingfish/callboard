@@ -244,7 +244,7 @@ test('a tests delegate moves a covered task\'s next test run to the head of the 
 
   assert.match(e.cbRaw({}, 'tests', 'first', mine, '--as', 'claude-lead').out, /claude-lead holds no tests delegation for demo\.2/);
   e.cb('delegate', 'add', 'claude-lead', '--what', 'tests', '--initiative', 'demo');
-  assert.match(e.cb('tests', 'first', mine, '--as', 'claude-lead'), /demo\.2's next test run goes to the head of the queue when it starts waiting/);
+  assert.match(e.cb('tests', 'first', mine, '--as', 'claude-lead'), /demo\.2's next test run goes to the head of its lane when it starts waiting/);
   assert.match(e.cb('tests'), /Next runs moved first \(no run of theirs waits yet\):\n {2}demo\.2 Task on feat\/two: by claude-lead/);
   assert.match(e.cbRaw({}, 'tests', 'first', theirs, '--as', 'claude-lead').out, /claude-lead holds no tests delegation for other\.1/);
   assert.match(e.cbRaw({}, 'tests', 'first', '999999999', '--as', 'claude-lead').out, /no test run with pid 999999999 is waiting/);

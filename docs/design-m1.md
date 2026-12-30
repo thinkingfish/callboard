@@ -4179,8 +4179,8 @@ runner counts them, by the same code (src/testqueue.ts, which
 `test/admission.ts` uses): waiters are tickets whose lock is held, runs in
 progress are run files whose lock is held and held slot locks of an older
 runner that name none of those runs, runs moved to the head of the queue
-(`callboard tests first`, below) go first, and a run with no end-to-end files
-passes earlier runs the end-to-end limit holds. The runner sees a lock is held
+(`callboard tests first`, below) go first, and the lanes' rules say which
+of the other lane's runs count. The runner sees a lock is held
 by trying it, under its admission lock, where a run also registers its
 ticket. The watcher never tries one: a try could take a new ticket's free
 lock just before its runner does, and an older runner's registration
@@ -4684,21 +4684,22 @@ day). `test/admission.ts` decides:
   windows. A run admitted beside another learns nothing, even if it ends
   alone: its baseline holds the other run's use. A run stopped by a signal
   logs nothing. The projection for a run is, per resource, the median over
-  the last five runs that measured it, per unit of cost, times this run's
-  cost. A run's cost is its end-to-end concurrency plus half its unit
+  the last five runs that measured it, per unit of size, times this run's
+  size. A run's size is its end-to-end concurrency plus half its unit
   concurrency, as far as it has files for them: 8 for the full suite with
-  the defaults, 0.5 for one unit file. Before any history a unit of cost
-  is 1 core, 192 MiB, and 2.5% of the disk's time.
+  the defaults, 0.5 for one unit file. Before any history a unit of size
+  is 1 core, 192 MiB, and 2.5% of the disk's time. Since the lanes
+  (below) only memory and disk are learned so; expected CPU comes from the
+  run's files.
 - **The rule.** A run starts when, with its projection and that of every
-  run admitted in the last 20 s (still starting, so not yet measured)
-  added, busy CPU stays within 80% of the cores, the busiest disk within
+  run whose files started in the last 20 s, or have not yet (so not yet
+  measured), added, busy CPU stays within 80% of the cores, the busiest disk within
   80% of its time, and available memory at or above
   `resources.min-available`; memory pressure is at or below
-  `resources.max-pressure`; and fewer runs are in progress than the cap:
-  `CALLBOARD_TEST_SLOTS` when set, `floor(cores / projected CPU)`
-  otherwise. An unknown figure never holds a run, and a run always starts
+  `resources.max-pressure`; and fewer runs are in progress than
+  `CALLBOARD_TEST_SLOTS`, when set. An unknown figure never holds a run, and a run always starts
   when no other is in progress, so a busy machine still makes progress.
-- **At most two runs with end-to-end files at once.** Until 2026-11-30
+- **At most two slow runs with end-to-end files at once.** Until 2026-11-30
   it was one: two suites' end-to-end tests at once failed on timing on
   this machine (run side by side, main failed 4 and this branch 5 of the
   same 26 tests, which passed alone; handoffs left unsubmitted in a fake
@@ -4714,8 +4715,7 @@ day). `test/admission.ts` decides:
   one (`callboard-test-slot-<n>.lock`), with its pid written in them, so a
   runner on a branch without this change waits for it, and this runner
   does not count it twice; a slot another run of this runner holds is
-  left to it. A unit-only run goes ahead of a waiting run that this
-  limit holds (below).
+  left to it. Since the lanes the limit counts slow runs only.
 - **First come, first served.** A waiting run holds a ticket,
   `callboard-test-wait-<pid>.ticket` under `$XDG_RUNTIME_DIR`, with its
   arrival time, locked with flock(1) like a run's lock file. Only the
@@ -4728,21 +4728,36 @@ day). `test/admission.ts` decides:
   2026-11-29 after a run waited 31 minutes on the old single slot while
   later runs took it first. Runners from before this change take their
   slot without a ticket, so they can still go out of turn.
-- **Unit-only runs pass runs held by the end-to-end limit.** The ticket
-  also says whether the run has end-to-end files and the limit it waits
-  under. A run of unit files only goes ahead of an earlier run with
-  end-to-end files when, at this check, that many runs with end-to-end
-  files are in progress: that run cannot start before one of them ends,
-  whatever else holds it. It still waits for its own room on the machine,
-  and behind earlier unit-only runs, tickets of unknown kind, and runs
-  with end-to-end files that the limit lets go. Those wait on CPU, disk,
-  memory, or pressure alone, which a unit run would take, so a stream of
-  unit runs cannot starve them: once the limit lets a full run go, no
-  new run passes it. Such a run says so, waiting or starting ("starting
-  ahead of 2 earlier runs that wait on the end-to-end limit (this run
-  has no end-to-end files): …"), and its admission logs `passed=<n>`. Asked
-  on 2026-12-03 after a one-file unit rerun waited over 40 minutes
-  behind three full runs at 12 of 16 cores busy.
+- **Two lanes, by cost (callboard.241, 2026-12-29).** The developer:
+  quick checks queue too, and go first; weigh runs by estimated cost, in a
+  fast and a slow lane. A run's cost is the CPU time its files used when
+  they last passed (`callboard-test-cpu.json`), in core-minutes, plus 0.25
+  for a quick check's typecheck; a file with no record counts as 1. It is
+  fast when that is at most four fifths of its checkout's whole suite, the
+  *line*. Its expected CPU is, for its larger tier, the files' CPU time
+  over the time the tier should take.
+  - Each lane is the one line of arrivals and moves, less the other lane's
+    runs. A lane's first run that its lane's limit or the quick place holds
+    does not hold the other lane.
+  - The first fast run goes next, unless fast runs of twice the line would
+    then have passed a slow run that its limit lets go: that one goes, and
+    the count (`callboard-test-lanes.json`) starts again.
+  - A run of more than 2 core-minutes that is fast, or a quick check in
+    either lane, holds the *quick place* while it runs
+    (`callboard-test-quick-place.lock`), so one goes at a time. A cheaper
+    one needs only room.
+  - A run that cannot write the directory, as in Codex's sandbox, can still
+    take the locks there. It leaves no ticket, waits its turn by its arrival,
+    and always takes the quick place. The slow lane's first run charges each
+    such holder one line, as it cannot write the count. A slow one, or one
+    that finds no lock file, fails at once and says what to do.
+  - Beside an older runner: its quick check counts as in progress and as
+    holding the quick place; its waiter counts as slow, and no fast run
+    ahead of it yields to it, as it waits for every run before it.
+
+  This replaced two rules: runs with no end-to-end files passing those the
+  end-to-end limit holds, and a cap worked out from the cores. Evidence
+  and the replay are in `2026-12-29-test-queue-lanes.md`.
 
 The two preferences are read from the global layer of the developer's
 Callboard database, read-only (a runner on another branch must not
@@ -4756,15 +4771,15 @@ waited.
 Each admitted run holds `callboard-test-run-<pid>.lock` under
 `$XDG_RUNTIME_DIR` with flock(1), kept by a `cat` reading the runner's
 pipe, so a run killed with `kill -9` frees its place. The file holds the
-run's start and projection. A file whose lock is free is a dead run's,
+run's start, projection, and lane, and when its test files started. A file whose lock is free is a dead run's,
 and the next admission check removes it. A check holds
 `callboard-test-admit.lock` while it reads the runs and registers its
 own, so two runs never decide on the same picture. A held
 `callboard-test-slot-<n>.lock` of the runner before this one counts as a
 run in progress. `$XDG_RUNTIME_DIR/callboard-test-runs.log` gets an
 `admitted` line per admission (the time, pid, CPU, disk, memory,
-pressure, runs in progress, cost, projection and what it came from, the
-wait, and whether the run started on room or because it was alone) and a
+pressure, runs in progress, size (`cost=`), lane, core-minutes, projection
+and what it came from, the wait, and whether the run started on room or because it was alone) and a
 `finished` line per run that ends (what it added, and how many windows it
 measured alone or shared); the projection reads the `finished` lines.
 Without flock, runs go one at a time with a pid lock file.
@@ -4776,7 +4791,8 @@ through admission, and on 2026-12-03 full runs waited 30 to 80 minutes.
 Only the converged commit's full run matters for the merge. So
 `npm run check:quick` (`test/run.ts --quick`) runs `tsc --noEmit`, every
 unit file, and only the end-to-end files named after `--`, two at once
-(`CALLBOARD_TEST_CONCURRENCY` overrides). It never enters admission: no
+(`CALLBOARD_TEST_CONCURRENCY` overrides). Until callboard.241 it never
+entered admission: no
 ticket, no lock, no log line, whatever else runs ("quick check doesnt
 enter the test queue and is allowed to run freely", the developer's
 words). It keeps the rest: its own `cb-run-*` root, a tmux server per test
@@ -4787,9 +4803,9 @@ and runs the full `npm run check` on the exact commit before
 `--verdict converged`; a docs-only commit needs only the quick check; the
 lead's full check before a merge is unchanged (`AGENTS.md`, Review
 exchange). Callboard's prompts point at the repository's rule rather
-than name a command, since they serve every repository. Admission does
-not see quick runs, so a full run's `finished` line may count a quick
-run's use as its own.
+than name a command, since they serve every repository. Now it
+waits in the queue as any run does (Two lanes, above): the checks slowed
+each other, from about 5 minutes alone to 19 at worst.
 
 **Test queue view (callboard.102, 2026-12-03).** The developer asked
 "how do you check the state of the test queue?": the lead pieced it
@@ -4803,8 +4819,8 @@ none for a run started by hand), its commit, its cost, how many files it
 names, and `format: 2`; at every check the waiter
 writes why it waits to `callboard-test-wait-<pid>.why`, which goes with
 its ticket. A run's lock file carries the same, its arrival, and who
-moved it first. A quick check holds `callboard-test-quick-<pid>.lock`
-while it runs: it still takes no place and waits for nothing.
+moved it first. A quick check of a runner from before the lanes holds
+`callboard-test-quick-<pid>.lock` instead, and waits for nothing.
 
 `callboard tests [--workspace W] [--json]` (`src/testqueue.ts`) reads these
 files and changes nothing. A run is alive while its file's flock is held,
@@ -4818,11 +4834,11 @@ read-only. With the admission lock busy for 2 s, or not made yet, it
 tests the locks all the same, and can miss only a run registering at
 that moment; only without flock does the pid stand in. A try of a lock
 that a run has just made never costs that run its registration: the run
-waits up to 2 s for its own ticket, run lock, or quick check's file. It
+waits up to 2 s for its own ticket, run lock, or the quick place. It
 cannot read `/proc/locks` instead, as the watcher does: in a lane's pid
 namespace, `/proc/locks` leaves out the locks of processes outside it. It lists the runs
-in progress, those waiting in queue order, and the quick checks outside
-the queue, each with its task or
+in progress, those waiting in each lane, in order, and older runners'
+quick checks, outside the queue, each with its cost, its task or
 its directory, full suite or files named, its commit, how long it has
 waited or run, and why it waits. The runs in progress are the ones
 admission counts: a held slot lock that names no run of this runner is an
@@ -4842,12 +4858,13 @@ task's request until it is relaunched, since its task could be another
 home's. A run started by hand belongs to the task that owns its
 directory: of the tasks that used one worktree (reused on a later
 branch), an open one, then the latest. The waiting runs are numbered in
-queue order, and each says when it can start, as admission counts it (the same `placeOf`): next, once the
-machine has room; next, once an end-to-end place frees; or after how
-many runs; and a unit-only run that goes ahead of runs the end-to-end
-limit holds says so. A run in progress shows about how long it has left:
-the median `took=` of the last five finished runs of its cost, less the
-time it has run. The summary gives the load and about how long a new
+each lane, and each says when it can start, as admission counts it (the
+same `turnOf`): next, once the machine has room; next, once an end-to-end
+place frees, or the quick run in progress ends; or after how many runs. A
+run that holds the quick place and could not list itself shows as "in a
+sandbox, not listed". A run in progress shows about how long it has left:
+the median `took=` of the last five finished runs that cost about as much,
+or else what its files should take, less the time it has run. The summary gives the load and about how long a new
 full run would wait, modeled on the end-to-end limit alone (the runs in
 progress free their places as they end, and each waiter with end-to-end
 files ahead takes the next place for its usual time), under the
@@ -4858,7 +4875,7 @@ workspaces' tasks and runs of no task are counts only. The console shows the sam
 in a test queue pane in the agents view.
 
 `callboard tests first <task>|<pid> [--undo]` moves a waiting run, or a
-task's next run, to the head of the queue ("having the ability to get to
+task's next run, to the head of its lane ("having the ability to get to
 the head of the test queue is valuable", 2026-12-03). It writes a
 request beside the tickets, `callboard-test-first-pid-<pid>.json` or
 `callboard-test-first-task-<home tag>-<task>.json` (with the task and

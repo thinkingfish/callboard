@@ -7,12 +7,12 @@ import { spawnSync } from '../src/spawn.ts';
 import { chmodSync, existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './base.ts';
-import { added, admittedLine, before, capFor, DEFAULT, e2eLimit, gone, high, holdRoot, IN_MEMORY, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, sweepOrphans, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
+import { added, admittedLine, before, DEFAULT, e2eLimit, FREE, gone, high, holdRoot, IN_MEMORY, inProgress, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, sweepOrphans, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
 
 const GiB = 1024 ** 3;
 const NOW = 1_000_000_000;
 const idle: Usage = { cores: 16, cpu: 0.5, disk: 2, device: 'nvme0n1', available: 24 * GiB, pressure: 0 };
-const rules: Rules = { cap: 2, capSet: false, e2eRuns: 2, maxPressure: 20, minAvailable: 4 * GiB };
+const rules: Rules = { cap: null, e2eRuns: 2, maxPressure: 20, minAvailable: 4 * GiB };
 const suite: Footprint = { cpu: 6, memory: 1.5 * GiB, disk: 10 };
 const running = (agoMs: number, footprint = suite): Run => ({ pid: 1, started: NOW - agoMs, footprint });
 const settled = [running(5 * 60_000)];
@@ -29,13 +29,10 @@ test('utilization is the change in the counters between two samples', () => {
   assert.equal(usage({ ...a, cpu: null, disks: null }, b).disk, null);
 });
 
-test('a run is sized by its concurrency, and the cap by its projected CPU', () => {
+test('a run is sized by its concurrency', () => {
   assert.equal(runCost(30, 20, 8, 4), 8, 'the full suite with the defaults');
   assert.equal(runCost(1, 0, 8, 4), 0.5, 'one unit file');
   assert.equal(runCost(0, 2, 8, 4), 2, 'two end-to-end files');
-  assert.equal(capFor(null, 16, 6), 2, 'unset: cores / projected CPU');
-  assert.equal(capFor(null, 4, 8), 1, 'never below one');
-  assert.equal(capFor(3, 16, 6), 3, 'CALLBOARD_TEST_SLOTS');
 });
 
 test('the projection is the median of the last five runs that measured it, per unit of cost, and the default before any', () => {
@@ -84,7 +81,7 @@ test('two suites started together on an idle machine both start when what a suit
   const v = judge(idle, [running(1_000, big)], big, rules, NOW);
   assert.equal(v.ok, false, 'the default of 8 cores does not fit twice');
   assert.equal(waitingLine(v, 10_000),
-    'waiting for the machine: CPU 0.5 of 16 cores busy, plus 8 for a run started in the last 20 s (this run adds about 8, and starts while the total stays within 12.8), 1 run in progress; next check in 10 s');
+    'waiting for the machine: CPU 0.5 of 16 cores busy, plus 8 for a run that has just started (this run adds about 8, and starts while the total stays within 12.8), 1 run in progress; next check in 10 s');
 });
 
 test('CPU, disk, memory, and pressure each hold a run, and say what lets it start', () => {
@@ -107,11 +104,16 @@ test('CPU, disk, memory, and pressure each hold a run, and say what lets it star
   assert.equal(judge({ ...idle, pressure: 20 }, settled, suite, rules, NOW).ok, true, 'at the threshold is fine');
 });
 
-test('a run admitted in the last 20 s counts with its projection, since the measurement does not show it yet', () => {
+test('a run whose files started in the last 20 s, or have not started, counts with its projection, since the measurement does not show it yet', () => {
   assert.equal(judge({ ...idle, cpu: 4 }, [running(5_000)], suite, rules, NOW).ok, false, '4 + 6 + 6 passes 12.8');
   assert.equal(judge({ ...idle, cpu: 4 }, [running(SETTLE_MS)], suite, rules, NOW).ok, true, 'once settled, the measurement counts');
+  // This runner's runs say when their files started: a quick check's typecheck comes first, and would hide the tier behind it.
+  const files = (filesAt: number | null) => judge({ ...idle, cpu: 4 }, [{ ...running(60_000), filesAt }], suite, rules, NOW).ok;
+  assert.equal(files(null), false, 'admitted a minute ago, still in its typecheck');
+  assert.equal(files(NOW - 5_000), false);
+  assert.equal(files(NOW - SETTLE_MS), true);
   const mem = judge({ ...idle, available: 6 * GiB }, [running(5_000)], suite, rules, NOW);
-  assert.match(mem.reasons[0]!, /^6 GiB of memory available, plus 1\.5 GiB for a run started in the last 20 s \(this run needs about 1\.5 GiB above 4 GiB/);
+  assert.match(mem.reasons[0]!, /^6 GiB of memory available, plus 1\.5 GiB for a run that has just started \(this run needs about 1\.5 GiB above 4 GiB/);
 });
 
 test('a run always starts when no other is in progress', () => {
@@ -120,14 +122,13 @@ test('a run always starts when no other is in progress', () => {
   assert.equal(v.alone, true);
 });
 
-test('the cap holds however idle the machine', () => {
+test('CALLBOARD_TEST_SLOTS, when set, is the most runs at once, however idle the machine; unset, room alone decides', () => {
   const two = [running(60_000), running(60_000)];
   const tiny = { cpu: 0.3, memory: 0, disk: 0 };
-  const v = judge(idle, two, tiny, rules, NOW);
+  const v = judge(idle, two, tiny, { ...rules, cap: 2 }, NOW);
   assert.equal(v.ok, false);
-  assert.deepEqual(v.reasons, ['at most 2 at once on 16 cores (set CALLBOARD_TEST_SLOTS to change it)']);
-  assert.deepEqual(judge(idle, two, tiny, { ...rules, capSet: true }, NOW).reasons, ['at most 2 at once (CALLBOARD_TEST_SLOTS)']);
-  assert.equal(judge(idle, two, tiny, { ...rules, cap: 3 }, NOW).ok, true);
+  assert.deepEqual(v.reasons, ['at most 2 at once (CALLBOARD_TEST_SLOTS)']);
+  assert.equal(judge(idle, [...two, ...two, ...two], tiny, rules, NOW).ok, true);
 });
 
 test('unknown figures never hold a run', () => {
@@ -256,45 +257,49 @@ test('a root an older runner made, with no lock, is orphaned only once its pid i
   assert.equal(orphaned(root('making', null, OLD_ROOT_IDLE_MS + 60_000)), false, 'no pid yet: still being made, or not a runner\'s');
 });
 
-test('first come, first served: a run waits while an earlier one waits, even on an empty machine', () => {
-  const v = judge(idle, [], suite, rules, NOW, 2);
+test('a run waits for its turn, even on an empty machine, and says who goes first', () => {
+  const v = judge(idle, [], suite, rules, NOW, { ...FREE, ahead: 2 });
   assert.equal(v.ok, false);
   assert.equal(waitingLine(v, 10_000), 'waiting for the machine: CPU 0.5 of 16 cores busy, 0 runs in progress, 2 earlier runs waiting first; next check in 10 s');
-  assert.equal(judge(idle, [], suite, rules, NOW, 0).ok, true);
+  assert.deepEqual(judge(idle, [], suite, rules, NOW, { ...FREE, ahead: 1, afterFast: true }).reasons, ['a run in the fast lane goes first']);
+  assert.deepEqual(judge(idle, [], suite, rules, NOW, { ...FREE, ahead: 2, yields: true }, 44).reasons, ['1 earlier run waiting first', 'a run in the slow lane goes first: runs in the fast lane that cost 44.0 core-minutes have passed it']);
+  assert.equal(judge(idle, [], suite, rules, NOW).ok, true);
   assert.equal(before({ pid: 9, arrived: 1 }, { pid: 1, arrived: 2 }), true);
   assert.equal(before({ pid: 1, arrived: 2 }, { pid: 9, arrived: 2 }), true, 'the pid breaks a tie');
   assert.equal(before({ pid: 9, arrived: 2 }, { pid: 1, arrived: 2 }), false);
 });
 
-test('two runs with end-to-end files at once by default; a third waits; unit-only runs start beside anything', () => {
-  const unitOnly = { ...running(60_000), e2e: false };
-  const full = { ...running(60_000), e2e: true };
-  const roomy = { ...rules, cap: 8 }; // so only the end-to-end limit can hold a run
-  assert.equal(judge(idle, [full], suite, roomy, NOW, 0, true).ok, true, 'a second beside one');
-  const third = judge(idle, [full, full], suite, roomy, NOW, 0, true);
+test('two slow runs with end-to-end files at once by default; a third waits; a fast run\'s end-to-end files do not count', () => {
+  const full: Run = { ...running(60_000), e2e: true, lane: 'slow' };
+  const older: Run = { ...running(60_000), e2e: true };
+  const quick: Run = { ...running(60_000), e2e: true, lane: 'fast' };
+  const me: Waiter = { pid: 30, arrived: 30, e2e: true, e2eRuns: 2, lane: 'slow', coreMin: 37, line: 30 };
+  const go = (inProgress: Run[], e2eRuns = 2) => judge(idle, inProgress, suite, { ...rules, e2eRuns }, NOW, queue({ ...me, e2eRuns }, [], inProgress));
+  assert.equal(go([full]).ok, true, 'a second beside one');
+  const third = go([full, full]);
   assert.equal(third.ok, false, 'a third waits');
   assert.deepEqual(third.reasons, ['2 runs are in their end-to-end tests (at most 2 runs with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it)']);
-  assert.equal(judge(idle, [full, running(60_000)], suite, roomy, NOW, 0, true).ok, false, 'a run of unknown kind counts as end-to-end');
-  assert.equal(judge(idle, [full, unitOnly], suite, roomy, NOW, 0, true).ok, true, 'a unit-only run does not count');
-  assert.equal(judge(idle, [full, full], suite, roomy, NOW, 0, false).ok, true, 'a unit-only run beside two full ones');
-  assert.equal(judge(idle, [full, full, full], suite, { ...roomy, e2eRuns: 3 }, NOW, 0, true).ok, false, 'three at the limit of three');
+  assert.equal(go([full, older]).ok, false, 'an older runner\'s run counts as slow');
+  assert.equal(go([full, quick, quick]).ok, true);
+  assert.equal(go([full, full, full], 3).ok, false, 'three at the limit of three');
+  const one = go([full], 1);
+  assert.deepEqual(one.reasons, ['1 run is in its end-to-end tests (at most 1 run with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it)']);
+  assert.equal(e2eLimit(1, 1), one.reasons[0]);
+  assert.equal(go([], 1).ok, true, 'alone');
 });
 
-test('CALLBOARD_TEST_E2E_RUNS=1 restores one run with end-to-end files at a time', () => {
-  const full = { ...running(60_000), e2e: true };
-  const one = { ...rules, cap: 8, e2eRuns: 1 };
-  const v = judge(idle, [full], suite, one, NOW, 0, true);
+test('a run the quick place holds waits, however idle the machine, and says so', () => {
+  const quick: Run = { ...running(60_000), e2e: false, lane: 'fast', place: true };
+  const me: Waiter = { pid: 30, arrived: 30, e2e: false, e2eRuns: 2, lane: 'fast', coreMin: 22, line: 30, quick: true };
+  const v = judge(idle, [quick], suite, rules, NOW, queue(me, [], [quick]));
   assert.equal(v.ok, false);
-  assert.deepEqual(v.reasons, ['1 run is in its end-to-end tests (at most 1 run with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it)']);
-  assert.equal(judge(idle, [{ ...full, e2e: false }], suite, one, NOW, 0, true).ok, true, 'beside a unit-only run');
-  assert.equal(judge(idle, [], suite, one, NOW, 0, true).ok, true, 'alone');
-  assert.equal(e2eLimit(1, 1), v.reasons[0]);
+  assert.deepEqual(v.reasons, ['a quick run that costs more than 2 core-minutes is in progress, and those go one at a time']);
+  assert.equal(judge(idle, [quick], suite, rules, NOW, queue({ ...me, coreMin: 0.4 }, [], [quick])).ok, true, 'a cheap one goes beside it');
 });
 
 test('the machine still holds a second run with end-to-end files', () => {
-  const full = [{ ...running(5 * 60_000), e2e: true }];
-  const roomy = { ...rules, cap: 8 };
-  const second = (u: Partial<Usage>, r: Rules = roomy, ahead = 0) => judge({ ...idle, ...u }, full, suite, r, NOW, ahead, true);
+  const full: Run[] = [{ ...running(5 * 60_000), e2e: true, lane: 'slow' }];
+  const second = (u: Partial<Usage>) => judge({ ...idle, ...u }, full, suite, rules, NOW);
   assert.equal(second({}).ok, true, 'room for it');
   const cpu = second({ cpu: 7 });
   assert.equal(cpu.ok, false, '7 + 6 passes 12.8');
@@ -302,62 +307,40 @@ test('the machine still holds a second run with end-to-end files', () => {
   assert.match(second({ disk: 75 }).reasons.join(), /^disk nvme0n1 busy 75%/);
   assert.match(second({ available: 5 * GiB }).reasons.join(), /resources\.min-available/);
   assert.match(second({ pressure: 25 }).reasons.join(), /resources\.max-pressure/);
-  assert.deepEqual(second({}, { ...roomy, cap: 1 }).reasons, ['at most 1 at once on 16 cores (set CALLBOARD_TEST_SLOTS to change it)']);
-  assert.match(second({}, roomy, 1).reasons.join(), /1 earlier run waiting first/);
-  for (const v of [cpu, second({ disk: 75 }), second({ available: 5 * GiB }), second({ pressure: 25 }), second({}, { ...roomy, cap: 1 }), second({}, roomy, 1)]) assert.equal(v.ok, false);
-  // A second that just started counts toward the projection.
-  assert.equal(judge(idle, [{ ...running(5_000), e2e: true }], suite, roomy, NOW, 0, true).ok, true, '0.5 + 6 + 6 is within 12.8');
-  assert.equal(judge(idle, [{ ...running(5_000), e2e: true }, { ...running(5_000), e2e: false }], suite, roomy, NOW, 0, true).ok, false, '0.5 + 6 + 6 + 6 passes 12.8');
+  for (const v of [second({ disk: 75 }), second({ available: 5 * GiB }), second({ pressure: 25 })]) assert.equal(v.ok, false);
 });
 
-test('a run of unit files only goes ahead of earlier runs that wait on the end-to-end limit, and says so', () => {
-  const full = { ...running(5 * 60_000), e2e: true };
-  const twoFull = [full, full];
-  const roomy = { ...rules, cap: 8 };
-  const oneFile: Footprint = { cpu: 0.4, memory: 0.1 * GiB, disk: 1 };
-  const waiting = (pid: number, e2e?: boolean, e2eRuns = 2): Waiter => ({ pid, arrived: pid, ...(e2e === undefined ? {} : { e2e, e2eRuns }) });
-  const two = [waiting(21, true), waiting(22, true)];
-  const me = { pid: 30, arrived: 30, e2e: false };
-
-  // Two full runs in progress and two more waiting on the limit: a one-file unit run starts at once.
-  assert.deepEqual(queue(me, [...two, me], twoFull), { ahead: 0, passing: 2 });
-  const v = judge({ ...idle, cpu: 12 }, twoFull, oneFile, roomy, NOW, 0, false, 2);
-  assert.equal(v.ok, true, '12 + 0.4 is within 12.8');
-  assert.equal(admittedLine(v, 0, false),
-    'starting ahead of 2 earlier runs that wait on the end-to-end limit (this run has no end-to-end files): CPU 12.0 of 16 cores busy, 2 runs in progress');
-  assert.equal(admittedLine(v, 30_000, true),
-    'admitted after waiting 30 s, ahead of 2 earlier runs that wait on the end-to-end limit (this run has no end-to-end files): CPU 12.0 of 16 cores busy, 2 runs in progress');
-  assert.equal(admittedLine({ ...v, passing: 0 }, 0, false), null, 'a run that passed nobody and never waited says nothing');
-
-  // Passing frees it from the line, not from the machine: one that would push the CPU over waits, and says whom it will pass.
-  const hot = judge({ ...idle, cpu: 12.6 }, twoFull, oneFile, roomy, NOW, 0, false, 2);
-  assert.equal(hot.ok, false);
-  assert.equal(waitingLine(hot, 10_000),
-    'waiting for the machine: CPU 12.6 of 16 cores busy (this run adds about 0.4, and starts while the total stays within 12.8), 2 runs in progress; ahead of 2 earlier runs that wait on the end-to-end limit (this run has no end-to-end files); next check in 10 s');
-
-  // Only unit runs pass, and only full runs the limit holds now.
-  assert.deepEqual(queue({ ...me, e2e: true }, two, twoFull), { ahead: 2, passing: 0 }, 'a full run keeps its place in line');
-  assert.deepEqual(queue(me, [waiting(20, false), ...two], twoFull), { ahead: 1, passing: 2 }, 'an earlier unit run goes first');
-  assert.deepEqual(queue(me, [waiting(20), ...two], twoFull), { ahead: 1, passing: 2 }, "an older runner's ticket, of unknown kind, goes first");
-  assert.deepEqual(queue(me, [waiting(21, true, 3)], twoFull), { ahead: 1, passing: 0 }, 'one whose limit of three is not reached goes first');
-  assert.deepEqual(queue(me, [...two, waiting(40, true)], twoFull), { ahead: 0, passing: 2 }, 'a later waiter is neither');
-  assert.deepEqual(queue(me, two, [full, { ...full, e2e: false }]), { ahead: 2, passing: 0 }, 'a unit run in progress does not fill the limit');
+test('a run that waited says how long, once admitted', () => {
+  const v = judge({ ...idle, cpu: 6 }, settled, suite, rules, NOW);
+  assert.equal(admittedLine(v, 30_000), 'admitted after waiting 30 s: CPU 6.0 of 16 cores busy, 1 run in progress');
 });
 
-test('a run of unit files only does not pass a full run that waits on the machine alone', () => {
-  const roomy = { ...rules, cap: 8 };
-  const oneFile: Footprint = { cpu: 0.4, memory: 0.1 * GiB, disk: 1 };
-  const one = [{ ...running(5 * 60_000), e2e: true }];
-  const w: Waiter = { pid: 21, arrived: 21, e2e: true, e2eRuns: 2 };
-  const me = { pid: 30, arrived: 30, e2e: false };
-  // One full run in progress, so the limit of two lets the waiter go; the CPU holds it.
-  assert.equal(judge({ ...idle, cpu: 7 }, one, suite, roomy, NOW, 0, true).cpuHolds, true, 'the full run waits on the CPU: 7 + 6 passes 12.8');
-  assert.deepEqual(queue(me, [w], one), { ahead: 1, passing: 0 });
-  const v = judge({ ...idle, cpu: 7 }, one, oneFile, roomy, NOW, 1, false, 0);
-  assert.equal(v.ok, false, 'the unit run would take CPU the full run waits for, though 7 + 0.4 fits');
-  assert.equal(waitingLine(v, 10_000), 'waiting for the machine: CPU 7.0 of 16 cores busy, 1 run in progress, 1 earlier run waiting first; next check in 10 s');
-  // The same goes for disk, memory, or pressure: none of them is the end-to-end limit.
-  assert.deepEqual(queue(me, [w], []), { ahead: 1, passing: 0 }, 'nor onto an empty machine');
+test('in progress beside the listed runs: an older runner\'s quick check, and a run that holds the quick place and could not list itself; each has the quick place', async (t) => {
+  const dir = tempDir(t);
+  const lock = async (name: string, text: string) => {
+    writeFileSync(join(dir, name), text);
+    const h = spawn('flock', [join(dir, name), '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const gone = new Promise<void>((ok) => h.on('exit', () => ok()));
+    t.after(() => h.kill());
+    await new Promise<void>((ok) => h.stdout!.once('data', () => ok()));
+    return { pid: h.pid!, release: () => (h.kill(), gone) };
+  };
+  const kinds = () => inProgress(dir, suite, false).map((r) => [r.pid, r.lane, r.place, r.unlisted ? 'unlisted' : '']);
+  writeFileSync(join(dir, 'callboard-test-quick-place.lock'), '');
+  assert.deepEqual(kinds(), [], 'the file alone is no run');
+  const place = await lock('callboard-test-quick-place.lock', '');
+  assert.deepEqual(kinds(), [[0, 'fast', true, 'unlisted']]);
+  assert.match(inProgress(dir, suite, false)[0]!.unlisted!, new RegExp(`^${place.pid}:\\d+$`), 'the process that holds it, and when it started');
+  writeFileSync(join(dir, 'callboard-test-quick-place.lock'), String(place.pid));
+  assert.deepEqual(kinds(), [[0, 'fast', true, '']], 'a listed run\'s that is just ending is not taken for one');
+  const listed = await lock('callboard-test-run-21.lock', JSON.stringify({ pid: 21, started: 1, e2e: false, lane: 'fast', coreMin: 22, line: 30, quick: true, place: true, filesAt: null }));
+  assert.deepEqual(kinds(), [[21, 'fast', true, '']], 'a listed run\'s hold is its own');
+  await listed.release();
+  await place.release();
+  const quick = await lock('callboard-test-quick-22.lock', JSON.stringify({ pid: 22, started: 5, e2e: true }));
+  assert.deepEqual(kinds(), [[22, 'fast', true, '']]);
+  await quick.release();
+  assert.deepEqual(kinds(), []);
 });
 
 test('a locked ticket without a pid holds nobody; an unlocked one is a dead waiter, swept', async (t) => {
@@ -371,8 +354,9 @@ test('a locked ticket without a pid holds nobody; an unlocked one is a dead wait
   await lock('callboard-test-wait-11.ticket', JSON.stringify({ pid: 11, arrived: 5 })); // an older runner's: no kind
   await lock('callboard-test-wait-12.ticket', ''); // recreated empty by flock after a sweep
   await lock('callboard-test-wait-14.ticket', JSON.stringify({ pid: 14, arrived: 6, e2e: true, e2eRuns: 2 }));
+  await lock('callboard-test-wait-15.ticket', JSON.stringify({ pid: 15, arrived: 7, e2e: false, e2eRuns: 2, lane: 'fast', coreMin: 22, line: 30, quick: true }));
   writeFileSync(join(dir, 'callboard-test-wait-13.ticket'), JSON.stringify({ pid: 13, arrived: 1 })); // its waiter died
-  assert.deepEqual(waiters(dir, true).sort((a, b) => a.pid - b.pid), [{ pid: 11, arrived: 5 }, { pid: 14, arrived: 6, e2e: true, e2eRuns: 2 }]);
+  assert.deepEqual(waiters(dir, true).sort((a, b) => a.pid - b.pid), [{ pid: 11, arrived: 5 }, { pid: 14, arrived: 6, e2e: true, e2eRuns: 2 }, { pid: 15, arrived: 7, e2e: false, e2eRuns: 2, lane: 'fast', coreMin: 22, line: 30, quick: true }]);
   assert.ok(!existsSync(join(dir, 'callboard-test-wait-13.ticket')), 'the dead waiter\'s ticket was swept');
   assert.ok(existsSync(join(dir, 'callboard-test-wait-12.ticket')), 'a locked ticket is never swept');
 });

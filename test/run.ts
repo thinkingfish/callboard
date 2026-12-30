@@ -105,14 +105,15 @@ import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type Left as LeftOut, needWords, parseScopeDecl, reasonLines, SCOPE_FILE, type ScopeDecl } from '../src/core/scope.ts';
 import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
-import { admit, announce, E2E_RUNS, openFiles, quickWhy, runCost, runSession } from './admission.ts';
+import { admit, type Admission, CannotAdmit, E2E_RUNS, gateNote, openFiles, runCost, runSession } from './admission.ts';
+import { estimate, type FileCosts, lineOf } from '../src/core/testqueue.ts';
 import { commonGitDir } from '../src/check.ts';
 import { builtOnSentence } from '../src/core/check.ts';
 import { writeCoverageMap } from './coverage.ts';
 import { asCpuLimits, CPU_LIMITS_FILE, type CpuLimits, cpuTimes, pastLimit, pastLimitLine } from './cpu-limit.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
 import { budgetFor, commandLine, FILE_BUDGET_MS, fileRunBy, fileWatch, type Over, type Proc, processes, quarterNotices, runs, under } from './file-budget.ts';
-import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
+import { CPU_FILE, inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
 import { type Left, outputWatch } from './left-output.ts';
 import { offline } from './offline.ts';
 import { readsOf, undeclaredReads } from './reads.ts';
@@ -126,8 +127,6 @@ const ROOT = resolve(import.meta.dirname, '..');
 const PROJECT = process.env['CALLBOARD_TEST_PROJECT'] ? resolve(process.env['CALLBOARD_TEST_PROJECT']) : ROOT;
 const args = process.argv.slice(2);
 const QUICK = args[0] === '--quick';
-/** What callboard tests lists this run as. */
-const KIND = QUICK ? 'quick' : 'run';
 const lockDir = process.env['XDG_RUNTIME_DIR'] || tmpdir();
 
 function count(name: string, fallback: number): number;
@@ -367,7 +366,7 @@ function watchBudgets(phase: number, list: string[], times: Map<string, number>)
     for (const x of procs ? outputs.look(procs) : []) endings.push(endLeft(x));
     if (!procs) return;
     const open = w.open();
-    openFiles(lockDir, KIND, open);
+    openFiles(lockDir, open);
     openNow = open.map((f) => f.file);
     for (const f of due(open)) process.stderr.write(`${f.file} is still running: ${lasting(f.ms)} of its ${lasting(f.budgetMs)} budget used\n`);
   };
@@ -378,7 +377,7 @@ function watchBudgets(phase: number, list: string[], times: Map<string, number>)
     clearInterval(timer);
     lookNow = () => {};
     openNow = [];
-    openFiles(lockDir, KIND, []);
+    openFiles(lockDir, []);
     await Promise.all(endings);
     return over;
   };
@@ -573,9 +572,19 @@ const shown = (() => {
   }
   return { cwd, session: runSession(), commit: commit.status === 0 ? commit.stdout.trim() : null, named: new Set((QUICK ? named : paths).map((f) => resolve(PROJECT, f))).size };
 })();
-const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), inMemory: placeFiles().memory, slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown });
-// A quick check never waits, but says it runs, so callboard tests lists it outside the queue.
-const unannounce = QUICK ? await announce(lockDir, { ...shown, e2e: e2eFiles.length > 0 }) : () => {};
+const store = timesAt ? { dir: timesAt, project: timesKey() } : null;
+/** Each file's last time, for its budget and, with the CPU time it used, what the run costs. */
+const lastTimes = store ? readTimes(store.dir, store.project) : new Map<string, number>();
+const costs: FileCosts = { times: lastTimes, cpu: store ? readTimes(store.dir, store.project, CPU_FILE) : new Map() };
+const admission = await admit({
+  lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E),
+  estimate: estimate([{ files: [...unitFiles, ...cliFiles], atOnce: UNIT }, { files: e2eFiles, atOnce: E2E }], costs, QUICK), line: lineOf(suite, costs), quick: QUICK,
+  inMemory: placeFiles().memory, slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown,
+}).catch((e: unknown): Admission => {
+  if (!(e instanceof CannotAdmit)) throw e;
+  process.stderr.write(`${e.message}\n`);
+  process.exit(1);
+});
 // The roots of earlier runs that were killed go now, with their tests' sessions, and the run gets its own.
 const { root, lock: rootLock, memory } = makeRoot((l) => process.stderr.write(`${l}\n`));
 const stopBusy = reportBusy(root);
@@ -591,9 +600,9 @@ const finish = () => {
   gate?.close();
   sweepRun(root);
   rootLock.close();
-  openFiles(lockDir, KIND, []);
-  admission?.release();
-  unannounce();
+  openFiles(lockDir, []);
+  gateNote(lockDir, null);
+  admission.release();
 };
 process.once('exit', finish);
 let stopping = false;
@@ -677,10 +686,10 @@ if (coverageDir) mkdirSync(coverageDir);
 delete env['NODE_TEST_CONTEXT'];
 /** After a signal, the handler owns the exit: the run goes no further. */
 const halt = () => new Promise<never>(() => {});
-// A quick check says how many files it runs at once while the gate holds some back, so callboard tests shows it.
+// A run says how many files it runs at once while the gate holds some back, so callboard tests shows it.
 if (gateSetting === 'on') {
   const firstMs = count('CALLBOARD_TEST_GATE_FIRST_MS', FIRST_GATE_MS);
-  const opened = await openGate(root, QUICK ? (n) => quickWhy(lockDir, gateWhy(n)) : undefined, undefined, firstMs);
+  const opened = await openGate(root, (n) => gateNote(lockDir, gateWhy(n)), undefined, firstMs);
   // A signal while it measured its first window: the run is ending.
   if (finished || stopping) {
     opened?.close();
@@ -701,24 +710,23 @@ const typesStart = Date.now();
 const types: Part = { code: QUICK ? await node([createRequire(import.meta.url).resolve('typescript/bin/tsc'), '--noEmit', '-p', PROJECT], env) : 0, ms: Date.now() - typesStart };
 if (stopping) await halt();
 // Unit and CLI files run in one node --test process, so the CLI files fill the slots beside the unit files' longest.
-const store = timesAt ? { dir: timesAt, project: timesKey() } : null;
-/** Each file's last time, for its budget. */
-const lastTimes = store ? readTimes(store.dir, store.project) : new Map<string, number>();
 const kept = ordered ? store : null;
+admission.filesStarted();
 const first = await files([...unitFiles, ...cliFiles], UNIT, readsEnv, kept);
 const unit = first.tier('unit', unitFiles);
 const cli = first.tier('cli', cliFiles);
 if (stopping) await halt();
 /** The tests that left themselves out: each one's file and name. */
 const testsLeft = leftOut();
-// What the phase teaches of its files' times, for the next run's order: each file that passed whole and left nothing holding its output, less what the gate held it.
-if (kept && first.times) recordTimes(kept.dir, kept.project, PROJECT, ownTimes(first.times.filter((x) => !leftHolding.some((l) => l.file === relative(PROJECT, x.file)) && !testsLeft.some((l) => l.file === relative(PROJECT, x.file))), gate?.held() ?? new Map(), (f) => relative(PROJECT, f)));
+// What the phase teaches of its files, for the next runs' order and cost.
+record(first.times);
 /** The CPU time each unit and CLI file used, and those past their limits. */
 const cpuUsed = cpuTimes(outputsDir, (f) => relative(PROJECT, f));
 const limits = cpuLimits();
 const slow = limits ? pastLimit(cpuUsed, limits) : [];
 const last = await files(e2eFiles, E2E, coverageEnv);
 const e2e = last.tier('e2e', e2eFiles);
+record(last.times);
 /** The coverage map written for callboard check: how many files it maps, and which test files' coverage is incomplete. */
 let mapped: { files: number; incomplete: string[]; cut: string[] } | { error: string } | null = null;
 if (mapOut && coverageDir) {
@@ -745,7 +753,7 @@ const held = gate ? gateLine(gate.stats()) : null;
 process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `${suiteHead()}\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
 const check = await node(['--test', join(ROOT, 'test', 'leftovers.check.ts')], env);
 if (stopping) await halt();
-admission?.finished(memory);
+admission.finished(memory);
 if (QUICK) process.stdout.write(`\n${quickSummary()}\n`);
 finish();
 process.exit(failed || check);
@@ -801,6 +809,20 @@ async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, k
       return { code: mine.some((x) => x.failed) || (code && !blamed) ? 1 : 0, ms: mine.length ? Math.max(...mine.map((x) => x.end)) - begin : ms, n: mine.length };
     },
   };
+}
+
+/**
+ * Records what a phase's files took (less what the gate held each) and the
+ * CPU time each used: of each file that passed whole and left nothing
+ * holding its output. A run with options of its own records nothing.
+ */
+function record(times: FileTime[] | null): void {
+  if (!kept || !times) return;
+  const rel = (f: string) => relative(PROJECT, f);
+  const whole = times.filter((x) => !leftHolding.some((l) => l.file === rel(x.file)) && !testsLeft.some((l) => l.file === rel(x.file)));
+  const own = ownTimes(whole, gate?.held() ?? new Map(), rel);
+  recordTimes(kept.dir, kept.project, PROJECT, own);
+  recordTimes(kept.dir, kept.project, PROJECT, new Map([...cpuTimes(outputsDir, rel)].filter(([f]) => own.has(f))), CPU_FILE);
 }
 
 /** The tests that recorded that they left themselves out (noSockets in test/sockets.ts), by file and name. */
@@ -928,7 +950,7 @@ function quickSummary(): string {
     return n ? `none run, ${n} left out` : 'none';
   };
   return [
-    `Quick check ${failed || check ? 'failed' : partial ? 'passed in part' : 'passed'} (npm run check:quick, outside the test queue, ${took}):${partial ? ' it does not cover what it left out' : ''}`,
+    `Quick check ${failed || check ? 'failed' : partial ? 'passed in part' : 'passed'} (npm run check:quick, ${took}):${partial ? ' it does not cover what it left out' : ''}`,
     `  typecheck (tsc --noEmit): ${result(types)}`,
     `  unit files: ${unitFiles.length ? `${result(unit)}, ${every(unitFiles, 'unit')}` : none('unit')}`,
     `  CLI files: ${cliFiles.length ? `${result(cli)}, ${every(cliFiles, 'cli')}` : none('cli')}`,
