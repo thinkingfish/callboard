@@ -32,7 +32,7 @@
 //   fail-graphql     if present, gh api graphql fails with its text
 //   fail-ready       if present, gh pr ready fails with its text
 //   fail-create-after, fail-edit-after, fail-ready-after  as those, once GitHub took the write
-//   lose             create, edit, merge, ready, edit-before, or ready-before: the call and its wrapper are
+//   lose             create, edit, merge, ready, dispatch, edit-before, or ready-before: the call and its wrapper are
 //                    killed there (once GitHub took the write, or before it), once
 //   create-prints    if present, gh pr create succeeds but prints its text, and
 //                    opens no PR
@@ -59,6 +59,16 @@
 // status (completed or in_progress), and conclusion, or 404 when there is none;
 // gh api repos/<o>/<r>/actions/runs/<id>/jobs?... --paginate --slurp answers
 // all its jobs, of every attempt, as one page.
+// gh api repos/<o>/<r>/actions/workflows/<file>/dispatches -X POST -f ref=<branch>
+// -f inputs[<k>]=<v>... starts a run: it writes run-<id>.json, in progress with no
+// job yet, adds {id, ref, inputs, headers} to asked.json, and answers the run's id as
+// GitHub's API version 2026-03-10 does, or nothing for another version, as
+// earlier ones. With the file fail-dispatch it fails with its text and starts none;
+// with fail-dispatch-after it starts one, then fails. gh api
+// repos/<o>/<r>/actions/workflows/check.yml/runs?event=...&branch=<b>&per_page=<n>... lists those of
+// the branch, the newest first, n a page (all pages with --paginate --slurp), titled as .github/workflows/check.yml titles them (fail-runs: it
+// fails with its text). gh api repos/<o>/<r>/actions/runs/<id>/cancel -X POST ends one as
+// cancelled, or answers 409 for one that ended.
 // gh api graphql -f query=... -f owner=<o> -f name=<r> -F number=<n> answers the
 // pull request's comment and review authors with their type and time, from
 // pr-<n>.json, in the window the query asks (comments(first: n) or (last: n));
@@ -205,6 +215,33 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
     const { jobs, ...run } = JSON.parse(readFileSync(file, 'utf8')) as { jobs: unknown[] };
     const page = { total_count: jobs.length, jobs };
     print(`${JSON.stringify(!b!.includes('/jobs') ? run : args.includes('--slurp') ? [page] : page)}\n`);
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/actions\/workflows\/check\.yml\/dispatches$/.test(b ?? '') && opt('-X') === 'POST') {
+    failIf('fail-dispatch');
+    const fields = Object.fromEntries(args.flatMap((x, i) => (args[i - 1] === '-f' ? [[x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)]] : []))) as Record<string, string>;
+    const inputs = Object.fromEntries(Object.entries(fields).flatMap(([k, v]) => (/^inputs\[\w+\]$/.test(k) ? [[k.slice(7, -1), v]] : [])));
+    const had = asked();
+    const id = 9501 + had.length;
+    writeFileSync(join(dir, `run-${id}.json`), JSON.stringify({ id, run_attempt: 1, status: 'in_progress', conclusion: null, jobs: [] }));
+    writeFileSync(join(dir, 'asked.json'), JSON.stringify([...had, { id, ref: fields['ref'], inputs }]));
+    failIf('fail-dispatch-after');
+    lose('dispatch');
+    if (args.includes('X-GitHub-Api-Version: 2026-03-10')) print(`${JSON.stringify({ workflow_run_id: id, run_url: `https://api.github.com/${b}/${id}`, html_url: `https://github.com/acme/demo/actions/runs/${id}` })}\n`);
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/actions\/workflows\/check\.yml\/runs\?/.test(b ?? '')) {
+    failIf('fail-runs');
+    const query = new URLSearchParams(b!.slice(b!.indexOf('?')));
+    const runs = asked().filter((r) => r.ref === query.get('branch') && query.get('event') === 'workflow_dispatch').reverse()
+      .map((r) => ({ id: r.id, event: 'workflow_dispatch', head_branch: r.ref, display_title: `check asked for by Callboard (${r.inputs['request']})` }));
+    const size = Number(query.get('per_page') ?? 30);
+    const pages = Array.from({ length: Math.max(1, Math.ceil(runs.length / size)) }, (_, i) => ({ total_count: runs.length, workflow_runs: runs.slice(i * size, (i + 1) * size) }));
+    print(`${JSON.stringify(args.includes('--slurp') ? pages : pages[0])}\n`);
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/actions\/runs\/\d+\/cancel$/.test(b ?? '') && opt('-X') === 'POST') {
+    const file = join(dir, `run-${/runs\/(\d+)/.exec(b!)![1]}.json`);
+    const r = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (r['status'] === 'completed') {
+      complain('gh: Cannot cancel a workflow run that is completed. (HTTP 409)\n');
+      exit(1);
+    }
+    writeFileSync(file, JSON.stringify({ ...r, status: 'completed', conclusion: 'cancelled' }));
   } else if (a === 'api' && b === 'graphql') {
     failIf('fail-graphql');
     const field = (k: string) => args.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
@@ -348,6 +385,12 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
   } else {
     complain(`fake gh: unsupported: ${args.join(' ')}\n`);
     exit(1);
+  }
+
+  /** The runs asked for so far. */
+  function asked(): { id: number; ref: string; inputs: Record<string, string> }[] {
+    const f = join(dir, 'asked.json');
+    return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as { id: number; ref: string; inputs: Record<string, string> }[] : [];
   }
 
   /** Whether the branch a policy path names, read as GitHub reads the URL, is the one linear-branch names (any, without that file). */

@@ -197,7 +197,7 @@ test('each attention item maps to a console command or to the shell command it n
   assert.deepEqual(consoleAct(item('hold-no-verdict', 'hold-no-verdict:x.1:4')), { command: 'verdict x.1 4 ', run: null });
   assert.deepEqual(consoleAct(item('hold-round-cap', 'hold-round-cap:x.1:9')), { command: 'cap x.1 ', run: null });
   assert.deepEqual(consoleAct(item('close-left', 'close-left:x.1.author:L3')), { command: 'close x.1', run: null });
-  assert.deepEqual(consoleAct(item('waiting: memory', 'waiting:x.1.reviewer:2026-11-29T14:00:00.000Z')), { command: 'start x.1 --role reviewer --force', run: null });
+  assert.deepEqual(consoleAct({ ...item('waiting: memory', 'waiting:x.1:2026-11-29T14:00:00.000Z'), action: 'start it now: callboard start x.1 --role reviewer --force' }), { command: 'start x.1 --role reviewer --force', run: null });
   assert.deepEqual(consoleAct(item('permission', 'permission:x.1.author:t')), { command: null, run: 'do permission' });
   // [advisor-full]: the one busy session named, or several for you to pick from.
   const full = (action: string): AttentionItem => ({ ...item('advisor-full', 'advisor-full:acme'), task: '-', action });

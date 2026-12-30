@@ -18,8 +18,9 @@ import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, carrie
 import { chainForTask, ciChoice, ciDecides, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
 import { notStartedLines, readyItem } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, waitsUntil, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
+import { forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
+import { otherPrConflicts } from './conflicts.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
@@ -27,11 +28,13 @@ import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
 import { ciTrouble } from './cigate.ts';
+import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
+import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorsFull, briefingLine, briefingOf, latestBriefing, overdueWork } from './advisor.ts';
 import { keptHere } from './briefingpost.ts';
@@ -111,8 +114,8 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     return `${how}, report R${p.report.id} (callboard report show ${part.task_id})`;
   }
   if (p.next === 'waiting-on-yao') return `held: ${p.reason}`;
-  const w = waitOf(db, part.id);
-  if (w) return `waiting to start: ${w.reason}`;
+  const w = heldLaunch(db, part.id);
+  if (w) return `waiting to start: ${waitText([w])}`;
   if (isNotStarted(p)) return 'planned, not started';
   if (part.role === 'worker') return 'working on the chore';
   if (p.next === part.role) {
@@ -162,11 +165,10 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const seen = part.status === 'external' ? 'external session' : `${part.status}/${state}, seen ${ago(part.last_seen_at)}`;
   const held = typedHold(db, part);
   const typed = held ? ` · ${holdWords(db, held, part)}, held until: ${releaseCommand(db, part)}` : '';
-  const w = waitOf(db, part.id);
-  const task = w ? q.task(db, part.task_id) : undefined;
-  const waiting = !w ? ''
-    : task && parkState(task) ? ` · waiting to start since ${clock(w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${task.id}) and memory is available`
-      : ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once ${waitsUntil(w) ?? `memory is available, or now with: ${forceCommand(part)}`}`;
+  const h = heldLaunch(db, part.id);
+  const waiting = !h ? ''
+    : parkState(h.task) ? ` · waiting to start since ${clock(h.w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${h.task.id}) and there is room`
+      : ` · waiting to start since ${clock(h.w.since)}: ${waitText([h])}; starts by itself once ${startsOnce(h)}${h.until ? '' : `, or now with: ${forceCommand(part)}`}`;
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
 }
 
@@ -242,7 +244,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       const off = switchesText(parseSwitches(t));
       if (off) out.push(`    Off     ${off} (this task's sessions only)`);
       const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
-      out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
+      out.push(`    Stage   ${waits?.stage ?? waitingStage(c.db, t) ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
@@ -250,12 +252,15 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})`);
       else if (coming) out.push(`    PR      ${coming}`);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
-      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr), passed: ciPassed(pr) } : null;
-      const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open, ciChoice(c.db, t));
+      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr), passed: ciPassed(pr), asked: askedFor(c.db, pr) } : null;
+      // A solo task has none, but where someone asked CI for a run on it.
+      const checked = (snap.solo && !open?.asked.any) || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open, ciChoice(c.db, t));
       // Its reads may be older than the poll interval while GitHub is slow.
       const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
       const hold = open && prHold(c.db, pr!);
-      if (checked || hold) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}`].filter(Boolean).join(' ')}`);
+      // Only the lead is told of a conflict with another open PR: neither author has anything to fix until one of them merges.
+      const beside = open && !snap.solo ? otherPrConflicts(c.db, t, pr!) : null;
+      if (checked || hold || beside) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}${later && beside ? '.' : ''}`, beside].filter(Boolean).join(' ')}`);
       const parked = parkLine(c, t, clock);
       if (parked) {
         out.push(`    Parked  ${parked}`);
@@ -359,6 +364,8 @@ export interface AttentionItem {
   waitsOn?: string;
   /** When the item last stopped waiting on the developer (a question answered): delegate-stale counts from it, as from a note. */
   waitEnded?: string;
+  /** The finished tasks the delegate that started this waiting task may close to free room (src/launchwaits.ts). */
+  delegateCloses?: string[];
   /** Set when a delegation covers the item: it is the delegate's, not the developer's, until it goes stale. */
   delegated?: Delegated;
   /** Set when the developer took the item back from its delegate: theirs until the delegate posts again. */
@@ -1027,6 +1034,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       } else if (h.status === 'uncertain') {
         items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
       } else if (h.hold_reason && !/^waiting: (tmux is not answering$|.* is (working|idle)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
+        // One for a session whose own launch waits goes once that starts: the launch's item says so when that needs someone (src/launchwaits.ts).
+        if (heldLaunch(c.db, to.id) && /^waiting: .* is (planned|failed|offline)$/.test(h.hold_reason)) continue;
         // A typed hold is listed once, as the [typed] item above. A prompt behind an answer is not listed: the answer's own item says what holds both.
         items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
       }
@@ -1161,6 +1170,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   // A stopped session may hold a question, so it comes right after the questions asked properly.
   const rank = (k: string) => (k === 'watcher' || k === 'lock' || k === 'tmux' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k === 'close-waits' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
+  // Read from the items above, and whose they are: whether the sessions that hold the places wait on the developer.
+  const waits = launchWaitItems(c, client, items);
+  markDelegated(c.db, waits);
+  items.push(...waits);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));
   if (ended.length >= 2) {

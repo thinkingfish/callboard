@@ -199,6 +199,23 @@ text. Change it here, not in a harness-specific copy.
   runs at once), and the leftovers check. It ends with a summary of what it ran, and how each
   part ended and how long it took, and the change's scope and why; quote it
   in your round.
+- `npm run test:changed -- [test/<name>.test.ts ...]`: the type check and the
+  tests that bear on what changed since the last pass, uncommitted and
+  untracked files included, with any named besides. It starts from the
+  nearest commit of the branch with a passing recorded check (clean, whole,
+  and containing the merge base), or else from the merge base. It picks the
+  test files that changed, those that failed since, a small core, the light
+  tests of each area the change touches, and for each changed block the
+  cheapest test known to run it (`test/pick.ts`). Its summary names each file
+  and why, the areas that ran and those that did not, and the changed blocks
+  no test is known to run. `--list` prints that and runs nothing. A pick is a
+  guess: it never counts as a full check.
+- `npm run test:area -- <name> ...`: every test of those areas; with no name,
+  lists the areas.
+- `test/areas.json` declares the areas of the code: each one's source and
+  tests, the files most areas change (`shared`), and the core. A file is in
+  one place. `test/areas.test.ts` fails for a new source or test file no area
+  claims, and says what to add.
 - `check-scope.json` declares the scope rule's path classes and the quick
   command (`src/core/scope.ts` reads it), and which unit and CLI files a
   quick check may leave out: a class's `tests` are the only ones that read
@@ -264,6 +281,12 @@ text. Change it here, not in a harness-specific copy.
   longer; `test/left-output.ts` what a file that has ended left holding its
   output, which `test/output-preload.ts` records in each file's process;
   `test/cpu-limit.ts` the limit on a file's CPU time;
+  `test/pick.ts` which tests a change picks, from the areas
+  (`test/areas.ts` reads `test/areas.json`), and `test/changed.ts` what
+  changed and since which commit; `test/blocks.ts` the record of which lines
+  each test file ran, by blob, which `test/blocks-preload.ts` takes in each
+  process of a run and a file replaces when it passes whole, and which files
+  failed since (`callboard-checks/blocks` under the common git directory);
   `test/reads.ts` what each test read of the repository, against what
   `check-scope.json` says, which `test/reads-preload.ts` records;
   `test/base.ts` the helpers that need nothing of Callboard's own;
@@ -347,7 +370,11 @@ text. Change it here, not in a harness-specific copy.
   from a stuck one.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
-  has not answered (`[tmux]`).
+  has not answered (`[tmux]`). Each reason a launch waits is a shortage
+  (memory, pressure) or a policy the developer set (the session limit), and
+  `heldLaunches` there gives every waiting launch as it stands, with its
+  place in line. `src/launchwaits.ts` decides which of them ask something
+  of anyone, and of whom (the `[waiting: ...]` items).
 - `src/core/publish.ts` holds what Callboard does next with a task's PR as one
   pure function (`nextPublish`), which asks for each fact only when nothing
   before it decides. `test/publish-decision.test.ts` checks it in every case
@@ -398,12 +425,24 @@ text. Change it here, not in a harness-specific copy.
   a change's scope from git (its paths against its merge base, the
   declaration there, and the map recorded for that code), and
   `src/core/scope.ts` holds the rule.
+- `src/conflicts.ts` reads which files a merge would conflict on, with
+  `git merge-tree`: a branch against its base, for the findings and conflict
+  prompts, and a PR against the workspace's other open PRs, for the `Check`
+  line. It never fetches; `onFreshBase` in `src/engine.ts` does, before a
+  prompt is made. `src/core/conflicts.ts` holds how the files are named.
 - `src/cigate.ts` holds what waits on CI where it runs the full check
   (`check.full`): the briefing, the PR body, and a merge Callboard makes
   itself; the failures its author is told of; attention's `[ci]` item; and the
   list of such tasks (`ci-tasks.json` beside the recorded checks) that
   `callboard check` and `submit` read in a sandbox. `ciVerdict` in
   `src/core/ci.ts` is the one reading of what CI says of a commit.
+- `src/cirun.ts` is `callboard ci run`: a run of CI asked for on a PR's
+  branch, merged in the runner with its base as it is now, or after another
+  PR (`.github/merge-checked.sh`), with no push. It keeps each request in
+  `ci_runs`, sends it, finds its run by the request's ID when the answer was
+  lost, and reads what each job says it checked; `askedFor` says when such a
+  run speaks for CI in place of the PR's own. Nothing asks by itself.
+  `src/core/cirun.ts` holds the rules and the `Check` line's words.
 - `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it, and
   the narrower lane an advisor on agy always starts in (`agyLaneFor`): agy's
@@ -610,11 +649,13 @@ stands. CI runs everything either way.
   the repository, so your briefing says which holds.
   - Where `check.full` is `ci`, CI runs it on the draft PR Callboard opens
     once the review converges, and nobody runs it here. Between commits, the
-    author runs the type check and the tests of what changed since the last
-    commit whose tests passed. For each submission or round they make one
-    recorded run, `callboard check --task <task> --quick
-    [test/e2e-<name>.test.ts ...]`, naming the end-to-end files the change
-    affects and saying why those. The briefing, the PR body, and the
+    author runs `npm run test:changed`. For each submission or round they make
+    one recorded run, `callboard check --task <task> --quick`. It picks its
+    files as `test:changed` does (`picks` in `check-scope.json`), and its
+    record names the commit it picked from, so the reviewer can follow the
+    runs back to the merge base. Name a test file after it only when the pick
+    misses one the change affects, and say why.
+    `npm run check:quick` picks the same way there. The briefing, the PR body, and the
     question to the developer wait until CI passes on the converged commit,
     or a full check of it is recorded; CI's failure goes to the author.
   - Where it is `local`, the default, and the scope needs the full check,
@@ -640,7 +681,10 @@ stands. CI runs everything either way.
   passed on the PR's head merged with its base, both as last polled, the
   lead confirms both still hold with the command the line gives, and
   runs nothing. A pass on an older base does not count; CI runs again on
-  the PR's next push. CI starts only once the PR is open, when Callboard
+  the PR's next push, or without one when the developer, or a lead with a
+  `converged` delegation, asks: `callboard ci run <task>`. The latest run on
+  the head and base decides. One asked for with `--after <task>`, which
+  merges that task's PR first, is only reported. CI starts only once the PR is open, when Callboard
   first pushes a pair task's branch, so a round's
   checks above are unchanged.
 - The merge need not wait for CI on a head that only closes the journal.

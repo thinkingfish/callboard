@@ -13,9 +13,9 @@ import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, rem
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
-import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, runCheck } from './check.ts';
+import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, type CheckRun, runCheck } from './check.ts';
 import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
-import { classOf, needWords, reasonLines } from './core/scope.ts';
+import { classOf, isUnit, needWords, reasonLines } from './core/scope.ts';
 import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
@@ -59,6 +59,7 @@ import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from '.
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
 import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, testDirsIn, testRoots, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { githubBudget, sayGone } from './github.ts';
+import { askRun, CI_RUN_USAGE, ciRunArgs } from './cirun.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, progress, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
 import { moveFirst, testQueueView, testsText, waitingRunTask } from './testqueue.ts';
@@ -223,8 +224,9 @@ Sessions
                                         Once a session has started, the task keeps its shape
   plan show <task>
   start <task> [--role R] [--force]     launch every planned role (one explicit Start), or only role R.
-                                        A launch waits while memory is short (see callboard resources) and
-                                        starts by itself once it is available; --force starts it at once
+                                        A launch waits while memory is short, and waits its turn at the session
+                                        limit you set (resources.max-sessions); callboard resources shows both.
+                                        It starts by itself once there is room; --force starts it at once
   retry <participant> [--force]         relaunch one role whose launch failed
   park <task> [--reason TEXT] [--now]   end a task's sessions while its work waits, and keep the task and its
                                         worktrees: each session first writes a handoff note (up to park-timeout);
@@ -460,6 +462,9 @@ Decisions
   pr ready <task>                       mark the task's approved draft PR ready for review, once its review has converged
   pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
   pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
+  ci run <task> [--after <task>]        ask GitHub to run the check workflow on the task's PR merged with its base as it
+                                        is now, without a push; --after merges that task's PR first, and only reports.
+                                        The Check line in callboard status shows how it stands
   private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
   derive list [--workspace W] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
@@ -467,7 +472,8 @@ Delegation (the developer's; delegates act with --as <agent>)
   delegate add <agent> --what <kind>[,<kind>...] (--workspace W | --initiative I | --repo PATH [--workspace W])
                                         let an agent take some of your actions; the items they answer
                                         are listed by callboard delegated, not as yours. Kinds:
-                                        converged  ack and close a converged pair task, after its PR
+                                        converged  ack and close a converged pair task, after its PR;
+                                                   ask CI to run on its PR (callboard ci run)
                                         ready      plan and start a [ready] task (never --force)
                                         own-holds  type into a session with callboard say, and release
                                                    the hold that causes
@@ -1183,6 +1189,8 @@ export const LANES: Record<string, LaneEntry> = {
   // Listing the logs due is a view, scoped to the session's workspace; deleting them is the developer's.
   gc: { subs: { '--dry-run': { lane: 'read', scope: gcScope } }, other: DEV },
   launch: DEV,
+  // Asks GitHub for a run of a PR's CI: the developer's, or a converged delegate's.
+  ci: DEV,
   assign: DEV,
   release: DEV,
   answer: DEV,
@@ -4461,6 +4469,22 @@ function dispatch(argv: string[], given: CliIo): void {
       say(`PR #${pr.number} of ${t.id} seen; [pr-review] and [pr-closed] come back only for newer activity`);
       return;
     }
+    case 'ci': {
+      const named = ciRunArgs(rest);
+      if (!named) die(`usage: ${CI_RUN_USAGE}`);
+      const { task: id, after } = named;
+      const by = acting as Acting | null;
+      let done = '';
+      try {
+        done = askRun(db, id, after, by?.agent ?? 'developer');
+      } catch (e) {
+        die(`ci run: ${(e as Error).message}`);
+      }
+      logEvent(db, 'ci-run', `a run of CI asked for${after ? ` after ${after}` : ''} ${byWhom(by)}`, { task: id });
+      if (by) logDelegated(db, by, `ci run ${id}${after ? ` --after ${after}` : ''}`, id);
+      say(done);
+      return;
+    }
     case 'private-name': {
       const t = q.task(db, rest[1] ?? '');
       if (rest[0] !== 'dismiss' || !rest[1]) die('usage: private-name dismiss <task>');
@@ -4740,7 +4764,7 @@ function dispatch(argv: string[], given: CliIo): void {
         const t = q.task(db, x ?? '');
         if (!x) die('usage: relay show <task>');
         if (!t) die(`no task ${x}`);
-        const w = wouldSend(c, t);
+        const w = wouldSend(c, t, { fresh: true });
         if (!w) {
           say('No prompt is due: nobody is to be prompted for this task right now.');
           return;
@@ -5029,20 +5053,25 @@ function ciTask(cwd: string, task: string): CiTasks[string] | undefined {
  * What callboard check runs in cwd: with --quick, the quick command and the
  * end-to-end files the change's scope against baseRef gives, refused when the scope needs
  * the full check, since nobody runs less than it gives, unless CI runs the
- * task's full check (readCiTasks), and then only the end-to-end files named;
+ * task's full check (readCiTasks), and then only the end-to-end files named,
+ * or, where the declaration says so (picks), what the command picks itself;
  * without, the full
  * check, which also records a coverage map when the commit's code maps
  * coverage and has none recorded yet.
  */
-function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string, named: string[] = []): { quick?: { command: string; e2e: string[]; left?: string[]; ci?: true; base: string; baseRef: string }; map?: { fingerprint: string } } {
+function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string, named: string[] = []): { quick?: CheckRun['quick']; map?: { fingerprint: string } } {
   if (quick) {
     const ci = ciTask(cwd, task);
     const sc = scopeFor(cwd, 'HEAD', baseRef, false, ci?.passed);
     if (ci && sc.kind !== 'scoped') die(`${sc.kind === 'unknown' ? `cannot tell what this commit's change needs (${sc.why})` : 'this repository declares no quick check (check-scope.json at its merge base)'}, so there is no quick check to record: run the tests your change affects, and give the command, the test files, and the result in --note or your round. CI runs the full check once the review converges`);
     if (sc.kind === 'undeclared') die(`this repository declares no quick check (check-scope.json at its merge base); run callboard check --task ${task}, the full check`);
     if (sc.kind === 'unknown') die(`cannot tell what this commit's change needs (${sc.why}), so it needs the full check: run callboard check --task ${task}`);
-    const notE2e = named.find((f) => classOf(f, sc.decl)?.check !== 'self' || !existsSync(join(cwd, f)));
+    const picks = ci && sc.decl.picks;
+    const isE2e = (f: string) => classOf(f, sc.decl)?.check === 'self';
+    const notE2e = named.find((f) => !(isE2e(f) || (picks && isUnit(f, sc.decl))) || !existsSync(join(cwd, f)));
+    if (notE2e !== undefined && picks) die(`${notE2e} is not a test file here: --quick picks the files itself, and takes more by their paths from the top of the repository`);
     if (notE2e !== undefined) die(`${notE2e} is not an end-to-end file here: --quick takes those by their paths from the top of the repository, and runs the unit and CLI files by itself`);
+    if (picks) return { quick: { command: sc.decl.quick, e2e: [...new Set(named.filter(isE2e))], named: [...new Set(named)], ci: true, picks: sc.scope.need, base: sc.base, baseRef } };
     if (sc.scope.need.kind === 'full' && ci) {
       return { quick: { command: sc.decl.quick, e2e: [...new Set(named)], left: sc.scope.left.flatMap((l) => l.files).sort(), ci: true, base: sc.base, baseRef } };
     }

@@ -2,7 +2,7 @@
 id: "checks"
 kind: "troubleshooting"
 requires: ["review"]
-teaches: ["check", "status", "config set"]
+teaches: ["check", "status", "config set", "ci run"]
 for: ["operator"]
 ---
 
@@ -28,6 +28,7 @@ for: ["operator"]
 4. **Before merging**, heed `Not to merge yet:` even without check evidence. Wait for [approved text and ready status](publication.md#steps). A qualifying `pull_request` run from the draft can still count after ready with unchanged head and base. Don’t assume CI ran or will rerun. Apply all the live checks below. A hosted partial rerun replaces particular jobs, independently of local omissions.
 5. **If you are ready to merge**, open the task’s **Check** line. Suppose the task was created against main but the PR now targets release. Confirm the live PR head and target using the command on that line. Query the tip of **release**. To rely on CI, the latest run of the [check workflow](#set-up-hosted-checks) on this head must end in `success`. Every job must pass and name the live head merged with that target tip. After a partial rerun, Callboard finds the latest attempt for each display name and counts every job with that name in that attempt. A skipped, neutral, failed or notice-free job that still counts rules out relying on CI, even if the run is green.
 
+   - **Conflicts with open PR** names another open PR in your workspace, into the same target, whose head conflicts with this one, and the files. Nobody else is told. Either can merge first. The other may then conflict with the target, depending on where each branch left it. If it does, Callboard asks its author to fix it once GitHub reports the conflict.
    - **Running** means GitHub shows an unfinished job. **Has not ended as last polled** means the jobs seen so far passed, but a dependent job may still start or Callboard may lack the completed job list. In either case, wait for another PR poll. The normal interval is 120 seconds (`callboard config set pr-poll <seconds>`). Repeated poll failures can extend the wait.
    - **The merge need not wait for CI** means only `docs/journal/` changed since an earlier commit that CI passed on in full, merged with the current target tip, and the latest recorded check of the live head passed. Run both commands on the line. If both match, you can merge while CI still runs. **The merge waits for CI** names the condition that is missing. If it is the head’s own check, run `callboard check --task harvest.1 --quick`. A [scheduled auto-merge](schedules.md) always waits for CI on the head.
    - **Ended** with a conclusion other than `success` means you need to inspect and resolve the run or check the merge locally.
@@ -37,7 +38,7 @@ for: ["operator"]
    After **Re-run failed jobs**, jobs that didn’t run again still count. Suppose attempt 1’s `build` passed without a notice and `test` failed. Attempt 2 reruns only `test`, which passes with a notice. The original `build` still lacks a notice, so the run cannot replace the local check.
 
    Two jobs with the same display name still count as two jobs. If two jobs shared the name `build` and the latest attempt for that name reran only one, which one it replaced is **unclear**. If the head and base still match, choose **Re-run all jobs** or check the merge locally. If either moved, check the current merge locally. A push to the PR branch starts a fresh run. A change to the target alone doesn’t.
-6. **If release advanced**, a run naming the old tip cannot verify the new combination. A rerun checks the original merge again. Run the indicated check on the PR merged locally with the current **release** tip. This holds for a commit that only changes the journal too. After the next push to the PR branch, reassess CI against both live commits.
+6. **If release advanced**, a run naming the old tip cannot verify the new combination. A rerun checks the original merge again. Ask CI to test the new combination with [`callboard ci run harvest.1`](#ask-ci-to-test-the-current-target), or run the indicated check on the PR merged locally with the current **release** tip. This holds for a commit that only changes the journal too. After the next push to the PR branch, reassess CI against both live commits.
 7. **If the record covers the PR head**, confirm the same head still stands. For full scope, follow the line’s ancestry check that the head contains the current base. For quick scope, confirm the measured base still matches. If it moved, let the watcher poll again and read the new scope and file list. Reuse a clean covering pass only when the live conditions on the new line hold.
 
 ## Choose where the full check runs
@@ -67,6 +68,28 @@ callboard pref set --repo PATH check.full ci --because "WHY"
 - **To go back**, run `callboard pref unset --repo PATH check.full`. Turning drafts off has the same effect. So does turning delivery off for a task with no PR open yet, since no draft would open. The **Check** line says so.
 
 Look again when you get a new machine, the repository changes between public and private, or the suite grows. Callboard asks you after three months. `callboard pref show --repo PATH` shows how long CI and your machine have taken.
+
+## Ask CI to test the current target
+
+When the target moves, CI’s pass on the PR no longer shows what a merge would produce. `callboard ci run harvest.1` asks GitHub to run the check workflow on the PR’s branch, merged in the runner with the target as it is now. Nothing is pushed. You can run it, or a lead whose `converged` [delegation](delegation.md) covers the task. Callboard never starts one on its own.
+
+- **Read the result** on the task’s **Check** line. GitHub doesn’t list this run among the PR’s own checks. If every job passed and named the commits you asked about, the run counts like the PR’s own, and the line gives the commands that confirm both commits before you merge. The latest run on those commits decides, so a later failure replaces an earlier pass. To repeat a run that has ended, use the command again: Callboard doesn’t see a rerun started on GitHub after that.
+- **If the branch or the target moves again**, or the PR closes, Callboard cancels the run. Ask again for the new commits.
+- **To see whether two PRs work together**, run `callboard ci run harvest.1 --after harvest.2`. It merges `harvest.2`’s PR first. The line reports the result, but you can’t merge on it.
+- **If the run failed**, was cancelled or can’t be found, the line says so. Run the command again to retry. If GitHub’s answer to the request was lost, Callboard looks for the run by an ID in its title. If none is listed after 5 minutes, it asks once more.
+- **If GitHub refused**, the line gives its reason. Most often the workflow doesn’t accept requests yet.
+
+At most two of these runs are in progress in a repository. Others wait their turn.
+
+The workflow must be in `.github/workflows/check.yml`, and must accept `workflow_dispatch` on the default branch and on the PR’s branch. Copy the `workflow_dispatch` inputs, `run-name` and the merge step from [Callboard’s workflow](https://github.com/thinkingfish/callboard/blob/main/.github/workflows/check.yml), with its [merge script](https://github.com/thinkingfish/callboard/blob/main/.github/merge-checked.sh). The script fetches without credentials, so it works as is only for a public repository.
+
+## Let the quick check pick its tests
+
+Where CI runs the full check, your quick command can choose its own test files, such as those that bear on what changed since the last pass. Add `"picks": true` to `check-scope.json`. It takes effect for changes whose merge base has it. `callboard check --task harvest.1 --quick` then runs the command without the files the scope would give, and takes the names of any test files you want added.
+
+The command reports what it did in two files, before it returns. In `CALLBOARD_CHECK_PICK` it writes the commit it measured from and the end-to-end files it ran, such as `{"from":"<full commit ID>","e2e":["test/e2e-one.test.ts"]}`. In `CALLBOARD_CHECK_LEFT` it lists the unit and CLI files it left out. The record then reads “picked for what changed since” that commit. Follow those commits back to see what each run covered.
+
+A pick is a guess, so it counts only as far as it ran what the change needs. The rest waits for CI. Where your machine runs the full check, `picks` changes nothing.
 
 ## Report local omissions
 
