@@ -3,6 +3,11 @@
 // it ready, with no session: tasks converge seeded (seededConverged), with
 // fake gh and a bare origin. Also a draft anyone else opened: nobody is told
 // to merge one.
+//
+// GitHub answers in this process (fakeGh's here), which starts no gh. Real
+// programs run where a test is about them: throughout the first test of a
+// draft opened and the console's dialog (gh.real), and wherever an answer is
+// lost, held, or not waited for (test/gh-here.ts).
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -26,7 +31,7 @@ function waitOf(e: Env, task: string, commit: string): string | undefined {
 
 test('a draft PR recorded by hand is not yours to merge until it is marked ready', (t) => {
   const e = setup(t);
-  const gh = fakeGh(e);
+  const gh = fakeGh(e, { here: true });
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
   seededConverged(e, { task });
@@ -45,7 +50,7 @@ test('a draft PR recorded by hand is not yours to merge until it is marked ready
 
 test("the Check line of a draft says first that it is not to merge yet", (t) => {
   const e = setup(t);
-  const gh = fakeGh(e);
+  const gh = fakeGh(e, { here: true });
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
   writeFileSync(join(e.repo, 'package.json'), JSON.stringify({ name: 'demo', scripts: { check: 'true' } }));
@@ -90,7 +95,7 @@ const PLACEHOLDER = 'Callboard opened this draft when the review of its commits 
 
 /** A pair task with its worktree made and delivery on, fake gh, and drafts at convergence on for its workspace (unless off is asked). */
 function drafting(e: Env, o: { off?: true } = {}): { task: string; gh: FakeGh; s: Seeded } {
-  const gh = fakeGh(e);
+  const gh = fakeGh(e, { here: true });
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('config', 'set', 'pr-poll', '0');
   if (!o.off) e.cb('pref', 'set', '--workspace', 'acme', DRAFTS, 'on');
@@ -121,6 +126,7 @@ function onDraft(from: 'open' | 'asked', name: string, fn: (d: Drafted, t: TestC
 test('a converged review is pushed and opened as a draft whose text gives nothing of the task away; a later converged commit goes to it, an unconverged one does not', async (t) => {
   const e = setup(t);
   const { task, gh, s } = drafting(e);
+  gh.real();
   s.commit('draft.md', 'v1\n');
   s.submit();
   e.cb('tick');
@@ -717,7 +723,8 @@ function dialogPr(e: Env, q: number): ReturnType<typeof questionPr> {
   }
 }
 
-onDraft('asked', 'the dialog names the draft, its checks, and the default; a draft the developer kept defaults to staying one, and a ready PR offers no choice', async ({ e, gh, s, q, head, task }) => {
+onDraft('asked', 'the dialog names the draft, its checks, and the default; a draft the developer kept defaults to staying one, and a ready PR offers no choice', async ({ e, gh, s, q, head, task }, t) => {
+  gh.real(t);
   gh.pr(7, { head, checks: 'passing', headRef: 'feat/demo' });
   gh.set(7, { isDraft: true });
   ticks(e);

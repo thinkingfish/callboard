@@ -312,11 +312,25 @@ function sweepCalls(db: DB): void {
 /** Writes its pid, runs the command given after its directory, and leaves the status last, whole. */
 const WRAPPER = 'echo $$ >"$0/pid"; "$@" >"$0/out" 2>"$0/err" </dev/null; echo $? >"$0/status.tmp"; mv "$0/status.tmp" "$0/status"';
 
-interface Command {
+export interface Command {
   file: string;
   args: string[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+}
+
+/** A command's exit status and output. */
+export interface Answer {
+  status: number;
+  out: string;
+  err: string;
+}
+
+let answering: ((c: Command) => Answer | null) | null = null;
+
+/** For tests: answers a call instead of the process it would start, or, with null, leaves it to that process; null for none. */
+export function useAnswers(answer: ((c: Command) => Answer | null) | null): void {
+  answering = answer;
 }
 
 function record(db: DB, r: Omit<CallRow, 'id' | 'started_at'>): CallRow {
@@ -328,6 +342,14 @@ function record(db: DB, r: Omit<CallRow, 'id' | 'started_at'>): CallRow {
 }
 
 function start(r: CallRow, c: Command): void {
+  const given = answering?.(c);
+  if (given) {
+    // As the wrapper leaves them, for the same code to settle.
+    writeFileSync(join(dirOf(r.id), 'out'), given.out);
+    writeFileSync(join(dirOf(r.id), 'err'), given.err);
+    writeFileSync(join(dirOf(r.id), 'status'), `${given.status}\n`);
+    return;
+  }
   const child: ChildProcess = spawn('/bin/sh', ['-c', WRAPPER, dirOf(r.id), c.file, ...c.args], { cwd: c.cwd, env: { ...(c.env ?? process.env), [MARK]: dirOf(r.id) }, detached: true, stdio: 'ignore' });
   // No process (its directory is gone, say): its status says so, as a shell's would.
   child.on('error', () => {});
@@ -398,6 +420,9 @@ export function githubRead(c: Command & { limitMs?: number }): string {
 }
 
 function readNow(c: Command & { limitMs?: number }): string {
+  const given = answering?.(c);
+  if (given?.status === 0) return given.out;
+  if (given) throw new Error(firstLine(given.err) ?? `Command failed: ${[c.file, ...c.args].join(' ')}`);
   try {
     return execFileSync(c.file, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: c.limitMs ?? 20_000 });
   } catch (e) {

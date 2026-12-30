@@ -14,6 +14,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync
 import { availableParallelism, loadavg } from 'node:os';
 import { stripTypeScriptTypes } from 'node:module';
 import { basename, join, resolve } from 'node:path';
+import { giveHere, WAIT_MS } from './gh-here.ts';
 import { runInProcess } from './inprocess.ts';
 import { ensureExclude } from '../src/launch.ts';
 import { TEST_CLOCK, advanceClock, clockText, parseClock } from '../src/clock.ts';
@@ -326,7 +327,7 @@ export function setup(t: Cleanup, opts: { tries?: string[] } = {}): Env {
   // advance). Callboard reads it only for a home inside a run's cb-run-*
   // root, so outside npm test the variable is not set at all.
   // A pass waits for the fake gh as long as it takes: on a busy machine it can take seconds. A test of a slow GitHub sets it lower.
-  env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
+  env['CALLBOARD_GITHUB_WAIT_MS'] = WAIT_MS;
   delete env['CALLBOARD_TEST_CLOCK'];
   let clock: string | null = null;
   if (resolve(dir).split('/').some((part) => part.startsWith('cb-run-'))) {
@@ -1045,6 +1046,8 @@ export function typeInto(e: Env, ref: string, text: string): void {
 }
 
 export interface FakeGh {
+  /** From here on every call starts gh, for a fake that answers in the test's process (fakeGh's here); until t ends, when given. */
+  real: (t?: Cleanup) => void;
   /** Changes fields of a PR as gh gives them; removes one, as if it never was. */
   set: (n: number, fields: Record<string, unknown>) => void;
   remove: (n: number) => void;
@@ -1230,8 +1233,13 @@ let ghPrograms: Record<string, string> | null = null;
  * test's repository, so Callboard treats it as a GitHub repository. A push
  * to origin goes to a bare repository in the test's directory
  * (pushInsteadOf), so the origin's URL still reads as GitHub's.
+ *
+ * here: the calls Callboard's passes make are answered in the test's process,
+ * from the same files (test/gh-here.ts), unless lost, held, slowed, or not
+ * waited for, or the test asks for the programs (real()).
  */
-export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): FakeGh {
+export function fakeGh(e: Env, o: { origin?: string; here?: boolean } = {}): FakeGh {
+  const origin = o.origin ?? 'https://github.com/acme/demo.git';
   const dir = join(e.dir, 'gh');
   const bin = join(e.dir, 'gh-bin');
   mkdirSync(dir, { recursive: true });
@@ -1252,8 +1260,13 @@ export function fakeGh(e: Env, origin = 'https://github.com/acme/demo.git'): Fak
     if (msg === null) rmSync(join(dir, name), { force: true });
     else writeFileSync(join(dir, name), `${msg}\n`);
   };
+  giveHere(dir, o.here ?? false);
   return {
     remote,
+    real(t) {
+      giveHere(dir, false);
+      t?.after(() => giveHere(dir, o.here ?? false));
+    },
     githubAt: (path) => toggle('github', path),
     createNumber: (n) => writeFileSync(join(dir, 'create-number'), String(n)),
     failAfter: (what, msg) => toggle(`fail-${what}-after`, msg),
