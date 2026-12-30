@@ -210,12 +210,15 @@ export const NO_CHECK_COMMAND = 'declares no check command: add a "check" script
  * Where a commit's check stands for its reviewer: the latest run on a clean
  * tree counts; a run on a tree with uncommitted changes never does, nor
  * does a pass that left tests out (partial): nobody ran those. A failure
- * counts though the run left some out.
+ * counts though the run left some out. rest-to-ci is no run that counts
+ * either: the latest that ran only what its author named, passed or failed,
+ * where CI runs the full check.
  */
 export type CheckStanding =
   | { kind: 'passed'; record: CheckRecord }
   | { kind: 'failed'; record: CheckRecord }
   | { kind: 'partial'; record: CheckRecord }
+  | { kind: 'rest-to-ci'; record: CheckRecord }
   | { kind: 'unclean'; record: CheckRecord }
   | { kind: 'none' };
 
@@ -237,7 +240,10 @@ export function checkStanding(records: CheckRecord[]): CheckStanding {
  * not count; nor does any run on a tree that was not clean.
  */
 export function standingFor(records: CheckRecord[], need: Need): CheckStanding {
-  return checkStanding(records.filter((r) => !r.clean || covers(scopeRan(r), need)));
+  const s = checkStanding(records.filter((r) => !r.clean || covers(scopeRan(r), need)));
+  if (s.kind !== 'none' && s.kind !== 'unclean') return s;
+  const some = checkStanding(records.filter((r) => { const ran = scopeRan(r); return r.clean && ran.kind === 'quick' && ran.ci; }));
+  return some.kind === 'none' ? s : { kind: 'rest-to-ci', record: some.record };
 }
 
 /** "9m 12s", "48s". */
@@ -264,6 +270,7 @@ export function standingWords(s: CheckStanding): string {
   if (s.kind === 'passed') return `check passed on a clean tree (\`${s.record.command}\`, ${duration(s.record.duration_ms)})`;
   if (s.kind === 'failed') return `check failed on a clean tree (\`${s.record.command}\`, ${ending(s.record)})`;
   if (s.kind === 'partial') return `no counted check: the latest passed in part${s.record.partial ? `, ${leavingOut(s.record.partial)}` : ''}`;
+  if (s.kind === 'rest-to-ci') return `check ${s.record.result === 'pass' ? 'passed' : 'failed'} on a clean tree, leaving the rest to CI (\`${s.record.command}\`, ${duration(s.record.duration_ms)})`;
   if (s.kind === 'unclean') return 'no counted check: the latest ran on a tree that was not clean';
   return 'no check recorded';
 }
@@ -333,6 +340,7 @@ export function mergeCheckLine(target: MergeTarget, s: CheckStanding, nv: NeedVi
   const standing = s.kind === 'passed' ? describeRun(s.record)
     : s.kind === 'failed' ? `its check failed: ${describeRun(s.record)}`
     : s.kind === 'partial' ? `its only check passed in part, which does not cover what it left out: ${describeRun(s.record)}`
+    : s.kind === 'rest-to-ci' ? `its only check left the rest to CI, so it does not cover it: ${describeRun(s.record)}`
     : s.kind === 'unclean' ? `its only check${nv ? ' that covers it' : ''} ran on a tree that was not clean`
     : nv ? 'no recorded check covers it' : 'no check is recorded for it';
   if (target.kind === 'no-pr') {
@@ -353,26 +361,41 @@ export function mergeCheckLine(target: MergeTarget, s: CheckStanding, nv: NeedVi
     `${confirmPr(target.number, target.head, target.baseRef)}, and git merge-base --is-ancestor <the commit ${tipCommand(target.repo, target.baseRef)} shows> ${target.head.slice(0, 12)} must succeed.`;
 }
 
+/** CI's part in the full check, for a line about a commit it has not run on. */
+export const CI_RUNS_IT = 'CI runs the full check once the review converges';
+
+/** The command by which an author records what a change needs of them where CI runs the full check. */
+export const ciQuickCommand = (task: string) => `callboard check --task ${task} --quick [<end-to-end test file> ...]`;
+
 /**
  * What `callboard submit` tells the author about the submitted commit's
- * check: its standing, and what the reviewer does about it. When the author
- * runs the full check is the repository's rule, so this says nothing of it.
+ * check: its standing, and, where nothing recorded shows the reviewer that
+ * the commit was tested, how to show it, for the reviewer runs no tests.
+ * When the author runs the full check is the repository's rule, so this says
+ * nothing of it. ci: CI runs it (check.full), and whether the repository
+ * declares a quick check to record here.
  */
-export function submitCheckLine(commit: string, s: CheckStanding, command: string | null, nv: NeedView | null = null, task = 'T'): string {
+export function submitCheckLine(commit: string, s: CheckStanding, command: string | null, nv: NeedView | null = null, task = 'T', ci: { quick: boolean } | null = null): string {
   const short = commit.slice(0, 12);
+  const rest = ci ? ` ${CI_RUNS_IT}.` : '';
+  const record = ci ? (ci.quick ? ciQuickCommand(task) : null) : nv ? needCommand(task, nv) : command ? `callboard check --task ${task}` : null;
+  const give = 'The reviewer runs no tests, and takes missing evidence for a finding: ' +
+    (record ? `record a check of this commit (${record})${s.kind === 'partial' ? ` and ${RUN_WHOLE}` : ''}, or give the command, the test files, and the result for it in --note or your round.`
+      : 'give the command, the test files, and the result for this commit in --note or your round.');
+  const shows = 'The review request shows it.';
+  const showsFailure = 'The review request shows the failure, which is a finding until a later run passes.';
+  if (s.kind === 'rest-to-ci') return `${short}: ${nv ? `${needSentence(nv)}. ` : ''}The recorded check leaves the rest to CI: ${describeRun(s.record)}. ${s.record.result === 'pass' ? shows : showsFailure}${rest}`;
   if (nv) {
     const head = `${short}: ${needSentence(nv)}`;
-    const run = needCommand(task, nv);
-    if (s.kind === 'passed') return `${head}. A recorded check covers it: ${describeRun(s.record)}. The reviewer is told not to run it again.`;
-    if (s.kind === 'failed') return `${head}. The recorded check that covers it failed: ${describeRun(s.record)}. The reviewer runs ${run} before it converges.`;
-    if (s.kind === 'partial') return `${head}. No recorded check covers it: the latest, ${describeRun(s.record)}, does not cover what it left out. The reviewer runs ${run} before it converges; ${RUN_WHOLE}.`;
-    if (s.kind === 'unclean') return `${head}. No recorded check covers it: the latest, ${describeRun(s.record)}, ran with uncommitted changes. The reviewer runs ${run} before it converges.`;
-    return `${head}. No recorded check covers it; the reviewer runs ${run} before it converges.`;
+    if (s.kind === 'passed') return `${head}. A recorded check covers it: ${describeRun(s.record)}. ${shows}${rest}`;
+    if (s.kind === 'failed') return `${head}. The recorded check that covers it failed: ${describeRun(s.record)}. ${showsFailure}${rest}`;
+    if (s.kind === 'partial') return `${head}. No recorded check covers it: the latest, ${describeRun(s.record)}, does not cover what it left out. ${give}${rest}`;
+    if (s.kind === 'unclean') return `${head}. No recorded check covers it: the latest, ${describeRun(s.record)}, ran with uncommitted changes. ${give}${rest}`;
+    return `${head}. No recorded check covers it. ${give}${rest}`;
   }
-  const converge = 'where the repository keeps a full check for converging on this revision, the reviewer records a passing one on the commit before it converges';
-  if (s.kind === 'passed') return `recorded check of ${short}: ${describeRun(s.record)}. The reviewer is told it need not run the full suite again.`;
-  if (s.kind === 'failed') return `recorded check of ${short}: ${describeRun(s.record)}. The review request says it failed; ${converge}.`;
-  if (s.kind === 'partial') return `no counted check of ${short}: the latest, ${describeRun(s.record)}, does not cover what it left out. The review request says so; ${converge}: ${RUN_WHOLE}.`;
-  if (s.kind === 'unclean') return `no counted check of ${short}: the latest, ${describeRun(s.record)}, ran with uncommitted changes, which does not count. The review request says so; ${converge}.`;
-  return command ? `no recorded check of ${short}; ${converge}.` : `no recorded check of ${short}; this repository declares no check command.`;
+  if (s.kind === 'passed') return `recorded check of ${short}: ${describeRun(s.record)}. ${shows}${rest}`;
+  if (s.kind === 'failed') return `recorded check of ${short}: ${describeRun(s.record)}. ${showsFailure}${rest}`;
+  if (s.kind === 'partial') return `no counted check of ${short}: the latest, ${describeRun(s.record)}, does not cover what it left out. ${give}${rest}`;
+  if (s.kind === 'unclean') return `no counted check of ${short}: the latest, ${describeRun(s.record)}, ran with uncommitted changes, which does not count. ${give}${rest}`;
+  return `no recorded check of ${short}${command ? '' : '; this repository declares no check command'}. ${give}${rest}`;
 }
