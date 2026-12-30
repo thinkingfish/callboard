@@ -325,15 +325,49 @@ As designed. What the design left open:
 - **Cheap runs go ahead of quick checks the quick place holds.** The first
   build kept each lane strictly in order, so a quick check of docs waited
   behind a quick check that could not start, though the plan says it needs
-  only room. The measurement below showed it: 4 seconds of work waited 46.
+  only room. The measurement below showed it: 4 seconds of work waited 46, at the median.
 
 ## Before and after
 
-One mix, on main and on the branch, in turn, three times each: two full runs,
+**Criteria 2 and 3 are not measured on a quiet machine.** The comparison was
+stopped on 2026-12-30, unfinished, as it took CPU from other tasks' checks.
+
+One mix, on the runner before (`aa5c383`) and after, in turn: two full runs,
 three quick checks, one of docs, and two of one file, at fixed offsets. The
 files are stand-ins that use a tenth of the recorded CPU time, in a queue
-directory of their own, with the real runner and gate. Real suites would
-hold this machine for hours. The PR body gives both, with the replay.
+directory of their own, with the real gate. The runner's own times (its
+checks, the 20 s) and its fixed costs were scaled by ten too.
+
+Seconds, median, at a load of 7 to 14 on 16 cores. "After" is `f63f169`,
+before cheap runs went ahead of held quick checks:
+
+| | Rounds | Before: running / asking to ending | After: running / asking to ending |
+| --- | --- | --- | --- |
+| Quick check, alone | 2 | 32 / 32 | 34 / 34 |
+| Quick check, in the mix | 2 | 77 / 77 | 41 / 85 |
+| Full run, in the mix | 2 | 92 / 124 | 74 / 106 |
+| Quick check of docs | 2 | 4 / 4 | 4 / 50 |
+| One file | 2 | 2 / 32 | 1 / 37 |
+
+A quick check ran in 1.2 times its time alone, against 2.4 before, and full
+runs did no worse. Two rounds with other work beside them settle neither
+criterion.
+
+One more round each, with `e16e470` as "after", while other tasks' checks
+kept the machine full: a load of 18 before and 24 after.
+
+| | Before: asking to ending | After: asking to ending |
+| --- | --- | --- |
+| Quick check, alone | 103 | 136 |
+| Quick check, in the mix | 83 | 570 |
+| Full run, in the mix | 179 | 512 |
+| Quick check of docs | 5 | 284 |
+| One file | 45 | 220 |
+
+The loads differ, so this is no comparison of the two. It does show the
+cost of the rule asked for, to start when there is room: **on a machine that
+other work keeps full, quick checks now wait, and so do runs of one file**,
+where they used to start at once and slow the rest.
 
 ## Scope
 
@@ -341,13 +375,18 @@ hold this machine for hours. The PR body gives both, with the replay.
 `src/testqueuefiles.ts`, `src/core/testqueue.ts`, the console's pane, their
 tests, `check-scope.json` if a read asks for it, and the text on the queue in
 `AGENTS.md`, `docs/design-m1.md`, and `docs/guide/waiting.md`. The change
-touches the runner, so it needs the full check.
+touches the runner, so CI's full check covers it, and local runs are the quick
+check and the end-to-end files the change affects.
 
 ## Deferred
 
 - Letting a sandboxed session write the queue's directory, so its runs are
   listed and hold a place in line. It changes what a sandbox may write, which
   is the developer's to decide.
+- Runs with a queue directory of their own (`XDG_RUNTIME_DIR` set to another)
+  are seen by no other run and by no `callboard tests`, and use the same CPU.
+  The comparison above was such a set. Its CPU use held other runs back as any
+  other work does, but nothing named it.
 
 ## Review
 
