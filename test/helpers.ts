@@ -897,7 +897,17 @@ export interface FakeGh {
   /** Makes gh pr create or edit fail with msg after GitHub took the write; null: not. */
   failAfter: (what: 'create' | 'edit' | 'ready', msg: string | null) => void;
   /** Kills the next such call, its wrapper with it: once GitHub took the write, or (edit-before) before. */
-  lose: (point: 'create' | 'edit' | 'merge' | 'edit-before' | 'ready' | 'ready-before') => void;
+  lose: (point: 'create' | 'edit' | 'merge' | 'edit-before' | 'ready' | 'ready-before' | 'dispatch') => void;
+  /** The runs of the check workflow asked for by workflow_dispatch, the oldest first. */
+  asked: () => { id: number; ref: string; inputs: Record<string, string> }[];
+  /** Makes a request for a run fail with msg, or work again with null; after: once GitHub started the run. */
+  failDispatch: (msg: string | null, o?: { after?: boolean }) => void;
+  /** Makes the list of runs fail with msg; null: it answers again. */
+  failRuns: (msg: string | null) => void;
+  /** Adds runs others asked for on a branch, newer than any so far, to those GitHub lists. */
+  addAsked: (n: number, ref: string) => void;
+  /** A run as gh gives it from now on: its state, its jobs, and their annotations. */
+  run: (ci: FakeCiRun) => void;
   /** Makes gh pr ready fail with msg; null: not. */
   failReady: (msg: string | null) => void;
   /** Makes every gh call take ms before it answers; null: at once. */
@@ -998,7 +1008,9 @@ export interface PrState {
 export interface FakeCiRun {
   run: number;
   /** The commits the jobs' notice names; left out, the jobs write none. */
-  checked?: { head: string; base: string };
+  checked?: { head: string; base: string; after?: string; tree?: string };
+  /** When its latest attempt started, as GitHub says once asked for the run; left out, it does not. */
+  attemptAt?: string;
   /** Whether GitHub says the run ended; left out, it ended once no job of it is running. */
   ended?: boolean;
   /** How the run ended once it did; left out, failure if a job failed, cancelled if one was, else success. */
@@ -1107,9 +1119,40 @@ export function fakeGh(e: Env, o: { origin?: string; here?: boolean } = {}): Fak
     if (msg === null) rmSync(join(dir, name), { force: true });
     else writeFileSync(join(dir, name), `${msg}\n`);
   };
+  /** The run as gh api answers it, its jobs as its job list does, and each job's annotations (test/fake-gh.ts). */
+  const writeRun = (ci: FakeCiRun) => {
+    const all = [...ci.jobs, ...(ci.unlisted ?? [])];
+    for (const j of all) {
+      const c = ci.checked;
+      const message = c && `head ${c.head} merged with base ${c.base}${c.after ? ` after ${c.after} giving tree ${c.tree}` : ''}`;
+      const notice = message && j.notice !== false ? [{ annotation_level: 'notice', title: 'callboard check', message, path: '.github', start_line: 1, end_line: 1 }] : [];
+      const errors = (j.errors ?? []).map((x) => ({ annotation_level: 'failure', ...x, path: '.github', start_line: 1, end_line: 1 }));
+      writeFileSync(join(dir, `annotations-${j.id}.json`), JSON.stringify([...notice, ...errors]));
+    }
+    const ended = ci.ended ?? !all.some((j) => j.result === 'running');
+    const conclusion = ci.conclusion ?? (all.some((j) => j.result === 'failed') ? 'failure' : all.some((j) => j.result === 'cancelled') ? 'cancelled' : 'success');
+    const jobs = all.map((j) => {
+      const { started, ended: at } = ciTimes(j);
+      return { id: j.id, run_id: ci.run, run_attempt: j.attempt ?? 1, name: j.name, workflow_name: 'check', status: j.result === 'running' ? 'in_progress' : 'completed',
+        conclusion: j.result === 'running' ? null : j.result === 'passed' ? 'success' : j.result === 'failed' ? 'failure' : j.result, started_at: started, completed_at: j.result === 'running' ? null : at };
+    });
+    writeFileSync(join(dir, `run-${ci.run}.json`), JSON.stringify({ id: ci.run, run_attempt: Math.max(1, ...all.map((j) => j.attempt ?? 1)), status: ended ? 'completed' : 'in_progress', conclusion: ended ? conclusion : null, ...(ci.attemptAt ? { run_started_at: ci.attemptAt } : {}), jobs }));
+  };
   giveHere(dir, o.here ?? false);
   return {
     remote,
+    run: writeRun,
+    asked: () => (existsSync(join(dir, 'asked.json')) ? JSON.parse(readFileSync(join(dir, 'asked.json'), 'utf8')) : []) as ReturnType<FakeGh['asked']>,
+    addAsked(n, ref) {
+      const f = join(dir, 'asked.json');
+      const had = (existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []) as unknown[];
+      writeFileSync(f, JSON.stringify([...had, ...Array.from({ length: n }, (_, i) => ({ id: 20_000 + had.length + i, ref, inputs: { request: `other-${i}` } }))]));
+    },
+    failDispatch: (msg, o = {}) => {
+      toggle('fail-dispatch', o.after ? null : msg);
+      toggle('fail-dispatch-after', o.after ? msg : null);
+    },
+    failRuns: (msg) => toggle('fail-runs', msg),
     real(t) {
       giveHere(dir, false);
       t?.after(() => giveHere(dir, o.here ?? false));
@@ -1149,23 +1192,7 @@ export function fakeGh(e: Env, o: { origin?: string; here?: boolean } = {}): Fak
     pr(n, s) {
       const failing = s.checks === 'failing';
       const had = read(n);
-      const all = [...(s.ci?.jobs ?? []), ...(s.ci?.unlisted ?? [])];
-      for (const j of all) {
-        const notice = s.ci!.checked && j.notice !== false ? [{ annotation_level: 'notice', title: 'callboard check', message: `head ${s.ci!.checked.head} merged with base ${s.ci!.checked.base}`, path: '.github', start_line: 1, end_line: 1 }] : [];
-        const errors = (j.errors ?? []).map((x) => ({ annotation_level: 'failure', ...x, path: '.github', start_line: 1, end_line: 1 }));
-        writeFileSync(join(dir, `annotations-${j.id}.json`), JSON.stringify([...notice, ...errors]));
-      }
-      if (s.ci) {
-        // The run as gh api answers it, and its jobs as its job list does (test/fake-gh.ts).
-        const ended = s.ci.ended ?? !all.some((j) => j.result === 'running');
-        const conclusion = s.ci.conclusion ?? (all.some((j) => j.result === 'failed') ? 'failure' : all.some((j) => j.result === 'cancelled') ? 'cancelled' : 'success');
-        const jobs = all.map((j) => {
-          const { started, ended: at } = ciTimes(j);
-          return { id: j.id, run_id: s.ci!.run, run_attempt: j.attempt ?? 1, name: j.name, workflow_name: 'check', status: j.result === 'running' ? 'in_progress' : 'completed',
-            conclusion: j.result === 'running' ? null : j.result === 'passed' ? 'success' : j.result === 'failed' ? 'failure' : j.result, started_at: started, completed_at: j.result === 'running' ? null : at };
-        });
-        writeFileSync(join(dir, `run-${s.ci.run}.json`), JSON.stringify({ id: s.ci.run, run_attempt: Math.max(1, ...all.map((j) => j.attempt ?? 1)), status: ended ? 'completed' : 'in_progress', conclusion: ended ? conclusion : null, jobs }));
-      }
+      if (s.ci) writeRun(s.ci);
       writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
         ...(s.body !== undefined ? { body: s.body } : had.body !== undefined ? { body: had.body } : {}),
         ...(had.title !== undefined ? { title: had.title } : {}),

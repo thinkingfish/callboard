@@ -425,6 +425,13 @@ text. Change it here, not in a harness-specific copy.
   list of such tasks (`ci-tasks.json` beside the recorded checks) that
   `callboard check` and `submit` read in a sandbox. `ciVerdict` in
   `src/core/ci.ts` is the one reading of what CI says of a commit.
+- `src/cirun.ts` is `callboard ci run`: a run of CI asked for on a PR's
+  branch, merged in the runner with its base as it is now, or after another
+  PR (`.github/merge-checked.sh`), with no push. It keeps each request in
+  `ci_runs`, sends it, finds its run by the request's ID when the answer was
+  lost, and reads what each job says it checked; `askedFor` says when such a
+  run speaks for CI in place of the PR's own. Nothing asks by itself.
+  `src/core/cirun.ts` holds the rules and the `Check` line's words.
 - `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it, and
   the narrower lane an advisor on agy always starts in (`agyLaneFor`): agy's
@@ -663,7 +670,10 @@ stands. CI runs everything either way.
   passed on the PR's head merged with its base, both as last polled, the
   lead confirms both still hold with the command the line gives, and
   runs nothing. A pass on an older base does not count; CI runs again on
-  the PR's next push. CI starts only once the PR is open, when Callboard
+  the PR's next push, or without one when the developer, or a lead with a
+  `converged` delegation, asks: `callboard ci run <task>`. The latest run on
+  the head and base decides. One asked for with `--after <task>`, which
+  merges that task's PR first, is only reported. CI starts only once the PR is open, when Callboard
   first pushes a pair task's branch, so a round's
   checks above are unchanged.
 - The merge need not wait for CI on a head that only closes the journal.

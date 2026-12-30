@@ -86,11 +86,13 @@
       "name": "checks",
       "about": "recorded checks, a change's scope, and what CI says",
       "source": [
-        "src/check.ts", "src/cigate.ts", "src/core/check.ts", "src/core/ci.ts", "src/core/scope.ts", "src/scope.ts", ".github/**", "check-scope.json"
+        "src/check.ts", "src/cigate.ts", "src/cirun.ts", "src/core/check.ts", "src/core/ci.ts", "src/core/cirun.ts", "src/core/scope.ts",
+        "src/scope.ts", ".github/**", "check-scope.json"
       ],
       "tests": [
-        "test/check-rules.test.ts", "test/check.test.ts", "test/ci.test.ts", "test/cli-check-ci.test.ts", "test/cli-check-scope.test.ts",
-        "test/cli-ci-gate.test.ts", "test/cli-ci.test.ts", "test/e2e-check.test.ts", "test/scope.test.ts", "test/setup-runner.test.ts"
+        "test/check-rules.test.ts", "test/check.test.ts", "test/ci.test.ts", "test/cirun.test.ts", "test/cli-check-ci.test.ts",
+        "test/cli-check-scope.test.ts", "test/cli-ci-gate.test.ts", "test/cli-ci-run.test.ts", "test/cli-ci.test.ts", "test/e2e-check.test.ts",
+        "test/merge-checked.test.ts", "test/scope.test.ts", "test/setup-runner.test.ts"
       ]
     },
     {

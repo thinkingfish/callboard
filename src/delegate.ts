@@ -11,6 +11,7 @@ import { holdingQuestions, releaseHold, taskSnapshot, typedHold, type Ctx } from
 import { notReadyReason, readyItem } from './queue.ts';
 import { resourceItems } from './gate.ts';
 import { waitingRunTask } from './testqueue.ts';
+import { CI_RUN_USAGE, ciRunArgs } from './cirun.ts';
 import { type AttentionItem, blockedByQuestion } from './view.ts';
 
 /** What a delegation can cover. The list is fixed. */
@@ -23,7 +24,7 @@ export function isDelegationKind(s: string): s is DelegationKind {
 
 /** Each kind: what it lets the delegate do, in the developer's words. */
 export const KIND_HELP: Record<DelegationKind, string> = {
-  converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
+  converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, a run of CI asked for on the PR (callboard ci run), and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
   ready: 'planning and starting a task once it is [ready] (not held, and nothing left to wait for: no task, or only tasks that have closed or merged), subject to the memory gate (callboard plan, callboard start, never --force), and retrying or abandoning a launch the delegate itself started (callboard retry, callboard launch abandon). Covers [ready], and the launch problems of launches it started',
   'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's workspace (callboard cleanup temp). Covers those [cleanup] items",
@@ -613,7 +614,7 @@ export interface Acting {
 const positionals = (tokens: string[]) => tokens.filter((t) => !t.startsWith('-'));
 const hasFlag = (tokens: string[], ...names: string[]) => tokens.some((t) => names.some((n) => t === `--${n}` || t.startsWith(`--${n}=`)));
 
-const COVERED = 'the kinds are converged (ack, close), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), cleanup (close, cleanup temp), park (park, resume), and tests (tests first); every delegate may post status with note, and name a task it covers with task name';
+const COVERED = 'the kinds are converged (ack, close, ci run), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), cleanup (close, cleanup temp), park (park, resume), and tests (tests first); every delegate may post status with note, and name a task it covers with task name';
 
 /**
  * Whether a delegation lets agent take the action argv names (without
@@ -691,6 +692,16 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
         return none(s.p.next === 'converged' || s.p.next === 'finished' ? `${agent} holds no delegation to ${cmd} ${id}` : `${id} has not converged`);
       }
       return { agent, kind, tasks };
+    }
+    case 'ci': {
+      const named = ciRunArgs(rest);
+      if (!named) return { refuse: `usage: ${CI_RUN_USAGE} --as ${agent}` };
+      const tasks = [named.task, ...(named.after === null ? [] : [named.after])];
+      for (const id of tasks) {
+        if (!taskScope(db, id)) return { refuse: `ci run: no task ${id}` };
+        if (!mine('converged', id)) return none(`${agent} holds no converged delegation for ${id}`);
+      }
+      return { agent, kind: 'converged', tasks };
     }
     case 'plan':
     case 'start': {

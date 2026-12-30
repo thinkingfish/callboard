@@ -405,10 +405,44 @@ CREATE TABLE IF NOT EXISTS github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
   task_id    TEXT,
-  step       TEXT,               -- a write: push | draft | open | body | ready | comment | merge; NULL: a read
+  step       TEXT,               -- a write: push | draft | open | body | ready | comment | merge | dispatch | cancel; NULL: a read
   what       TEXT NOT NULL,      -- in words, for whoever asks what a pass waits on
   ctx_json   TEXT,               -- a write: what it was for
   started_at TEXT NOT NULL
+);
+
+-- Runs of the CI check asked for on a PR's branch by callboard ci run
+-- (src/cirun.ts), one row a request: the commits it is to test, the run
+-- GitHub gave it, and what came of it. A row counts for its head and base only.
+CREATE TABLE IF NOT EXISTS ci_runs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  request      TEXT NOT NULL UNIQUE,  -- the ID in the run's title, by which a run whose answer was lost is found
+  repeat_of    INTEGER REFERENCES ci_runs(id),  -- the lost request this one was made again for
+  task_id      TEXT NOT NULL REFERENCES tasks(id),
+  repo         TEXT NOT NULL,         -- owner/name on GitHub
+  branch       TEXT NOT NULL,
+  head         TEXT NOT NULL,
+  base_ref     TEXT NOT NULL,
+  base         TEXT NOT NULL,
+  after_task   TEXT,                  -- a stacked run: the task whose PR's head goes into the base first
+  after_commit TEXT,
+  after_tree   TEXT,                  -- the tree that gave, as the run's jobs name it
+  asked_by     TEXT NOT NULL,         -- developer, or the delegate
+  asked_at     TEXT NOT NULL,
+  sent_at      TEXT,
+  run          TEXT,                  -- the Actions run
+  attempt      INTEGER,               -- its latest attempt as last read, from 1, and when that began
+  attempt_at   TEXT,
+  moot         TEXT,                  -- why nobody needs it any more
+  cancel_at    TEXT,
+  outcome      TEXT,                  -- passed | failed | cancelled | unreadable | lost | refused; NULL: under way
+  why          TEXT,
+  jobs_json    TEXT,                  -- [ActionsJob] of the run that ended
+  ended_at     TEXT,
+  reading_at   TEXT,                  -- when the read now under way began
+  due_at       TEXT,                  -- no read before this
+  error        TEXT,                  -- the last failure to read it, until a read succeeds
+  error_at     TEXT                   -- when reads began to fail
 );
 
 -- Each PR Callboard opened as a draft before the developer approved its title
