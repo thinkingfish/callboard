@@ -224,6 +224,8 @@ export interface QuestionRow {
   /** For an approved pr-body question, whether the approval asked for the PR to be ready (1) or a draft (0); null leaves it as it is. */
   pr_ready: number | null;
   pr_ready_at: string | null;
+  /** For an approved pr-body question, the briefing the approval named, which Callboard posts on the PR; null when it named none. */
+  briefing_id: number | null;
   /** A no-pr decision's converged review round. */
   round: number | null;
 }
@@ -420,4 +422,13 @@ export function submissionRefs(db: DB, taskId: string): SubmissionRef[] {
     id: x.id, revision: x.revision, commit: x.commit_sha, roundsBefore: x.rounds_before, plan: x.plan === 1,
     ...(x.carry && x.carry_round !== null && x.carry_from ? { carry: { kind: x.carry, round: x.carry_round, from: x.carry_from } } : {}),
   }));
+}
+
+/** A task's review rounds with the verdicts the developer gave (callboard verdict) put on the reviewer rounds that carry none: what every reading of a verdict takes. */
+export function withVerdicts<R extends { n: number; role: string; verdict: string | null }>(db: DB, taskId: string, rounds: R[]): R[] {
+  for (const o of all<{ n: number; verdict: string }>(db, 'SELECT n, verdict FROM verdict_overrides WHERE task_id = ?', taskId)) {
+    const r = rounds.find((x) => x.n === o.n);
+    if (r && r.verdict === null && r.role === 'reviewer') r.verdict = o.verdict as R['verdict'];
+  }
+  return rounds;
 }

@@ -31,7 +31,7 @@ for: ["operator"]
 
    As author, if the finding asks you to correct the flag, resubmit the same commit with `--plan`. For other findings, commit any fixes, run the repository’s check and reply with the exact `git review-note` command in the findings prompt. It includes `--replies-to` with the round number and `-F` with the path to your reply file. A reply to plan findings keeps the plan in design review unless you’ve already submitted the implementation (step 3).
 
-   As reviewer, use `--verdict converged` for a clean review. If the branch has moved, follow step 3. Otherwise, once any questions and docs or skills holds are clear, check what converged. **Implementation convergence** then raises `[converged]` and starts the briefing if enabled. Where [CI runs the full check](checks.md#choose-where-the-full-check-runs), the briefing and the PR body first wait for it to pass. Look in `callboard delegated` while a delegate holds the item under the `converged` grant. Otherwise, look in `callboard attention`, including when the developer has taken the item back or the delegate’s status has gone stale.
+   As reviewer, use `--verdict converged` for a clean review. If the branch has moved, follow step 3. Otherwise, once any questions and docs or skills holds are clear, check what converged. **Implementation convergence** then raises `[converged]`, asks the author for the PR body and starts the advisor if enabled. Where [CI runs the full check](checks.md#choose-where-the-full-check-runs), the PR body and the advisor first wait for it to pass. Look in `callboard delegated` while a delegate holds the item under the `converged` grant. Otherwise, look in `callboard attention`, including when the developer has taken the item back or the delegate’s status has gone stale.
 
    **Plan convergence without code already submitted** sends the author an `implement` handoff. Status shows `plan converged at round N (commit …); implementation`, the author “implementing the reviewed plan” and the reviewer waiting for the author to submit. There’s no developer plan approval to wait for. The `[converged]` item, briefing, PR-body prompt and push all wait for implementation review to converge.
 
@@ -85,11 +85,12 @@ flowchart TD
   T -->|Converged at tip and clear| S{What converged?}
   S -->|Plan| I[Author implements and commits] -->|Submit without --plan| A
   S -->|Implementation| G[Review complete]
-  G --> B[Briefing if enabled] --> P[Author drafts PR body for approval]
+  G --> P[Author drafts PR body for approval]
+  G --> B[Advisor reads the change if enabled]
   G --> K[Read and acknowledge]
 ```
 
-**Figure 1. Who acts after review.** Findings return to the author. Convergence behind the tip sends the reviewer back for a catch-up. A missing verdict, round limit, open question or unresolved docs or skills check can pause the exchange. Once clear, a plan accepted at the tip goes to the author to implement and submit for review. Only implementation convergence completes review. You can read and acknowledge the change while the author waits for any briefing and drafts the PR body. Automatic close after merge requires acknowledgment.
+**Figure 1. Who acts after review.** Findings return to the author. Convergence behind the tip sends the reviewer back for a catch-up. A missing verdict, round limit, open question or unresolved docs or skills check can pause the exchange. Once clear, a plan accepted at the tip goes to the author to implement and submit for review. Only implementation convergence completes review. You can read and acknowledge the change while the author drafts the PR body and the advisor reads the change. Automatic close after merge requires acknowledgment.
 
 Suppose implementation review converges while the author’s Q3 on harvest.1 is open. With automatic delivery, your answer goes to that author before the same task’s PR-body prompt. The prompt waits while the author works. If a new submission supersedes that convergence, Callboard cancels the old prompt. [Trace a held prompt to its answer](attention.md) in step 6.
 

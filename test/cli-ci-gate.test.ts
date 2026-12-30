@@ -150,7 +150,7 @@ onDraft('[ci] says so when no run started 10 minutes after the push, not a minut
   ticks(e);
   const item = ciItem(e);
   assert.match(item, new RegExp(`CI has not started on ${h.head.slice(0, 10)}, the converged commit of ${task}, on PR #7`));
-  assert.match(item, new RegExp(`the briefing and the PR body wait for it`));
+  assert.match(item, new RegExp(`the PR body and the advisor wait for it`));
   assert.match(item, new RegExp(`callboard check --task ${task}`));
   onGithub(h, undefined, { mergeable: 'CONFLICTING' });
   ticks(e);
@@ -243,7 +243,7 @@ onDraft('with delivery off a failure or a conflict on the draft, which no prompt
   assert.equal(statusOf(e, id), 'waiting');
   assert.equal(handoffs(e, 'checks').length, 0);
   assert.match(ciItem(e), new RegExp(`CI's run 9002 failed on ${h.head.slice(0, 10)}, the converged commit of ${task}, on PR #7 \\(build\\)`));
-  assert.match(ciItem(e), /Delivery is off for demo, so Callboard does not prompt the author to fix it; the briefing and the PR body wait for it/);
+  assert.match(ciItem(e), /Delivery is off for demo, so Callboard does not prompt the author to fix it; the PR body and the advisor wait for it/);
   assert.match(ciItem(e), /callboard delivery on demo/);
 
   // GitHub starts no run on a PR that conflicts.
@@ -324,7 +324,7 @@ test('with delivery off from the outset no draft opens, so this machine runs the
   ticks(e);
   assert.match(e.cb('status'), /Check {3}check\.full is ci \(.*\), but delivery is off, so Callboard opens no draft PR for CI to run on: this machine runs the full check\./);
   const body = join(e.dir, 'body.md');
-  writeFileSync(body, '## Summary\n');
+  writeFileSync(body, '## TL;DR\n\nIt changes.\n');
   e.cb('ask', '--task', task, '--as', 'fake-author', '--kind', 'pr-body', '--title', 'A change', '--file', body, 'Approve?');
   ticks(e);
   assert.equal(rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length, 1, 'nothing would ever raise it otherwise');

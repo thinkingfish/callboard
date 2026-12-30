@@ -234,7 +234,9 @@ A prompt for a session that is still waiting to start is not listed as **[handof
 
    **If the closed task’s PR merged**, add a new task for the changes with `callboard task add`, as in [First pair](first-pair.md#steps) step 1. If you reopen the merged task anyway, it stays open until you run `callboard close harvest.1`. The watcher doesn’t close it again.
 
-9. Look for **[digest]** under **Finished work to read**. In the console, press `a` on it, type `:digest` for the first digest waiting there, or type `:digest D1` for a specific one. All three open only items still in Attention. Opening as developer records a read and clears the item. To dismiss it unread, use `:digest skip D1` or `callboard digest skip D1`. Nothing waits on it.
+9. **If you see [advisor]**, the advisor disagrees, or found something in the PR’s text, and you approved before you read it. Press `a`, then Enter, to open the briefing pane, or run the command it gives, such as `callboard briefing show harvest.1 B12`. Reading it clears the item. To act on it, tell the author, or ask the advisor beside it. See [Advisor](advisor.md).
+
+   Look for **[digest]** under **Finished work to read**. In the console, press `a` on it, type `:digest` for the first digest waiting there, or type `:digest D1` for a specific one. All three open only items still in Attention. Opening as developer records a read and clears the item. To dismiss it unread, use `:digest skip D1` or `callboard digest skip D1`. Nothing waits on it.
 
    **Recover a skipped digest.** Run `callboard digest list --workspace orchard`. Match the day to the digest ID in the history, newest first, with each entry marked `read`, `skipped` or `unread`. A day with no digest has no entry. When you run `callboard digest show D1` as developer, Callboard records your read and the list marks D1 `read`. Bare `callboard digest` shows the newest. The `--workspace` filter is optional for both `digest list` and `digest`. See [Writer](writer.md) step 6 to answer for several docs tasks together.
 
@@ -244,22 +246,22 @@ A prompt for a session that is still waiting to start is not listed as **[handof
 
    Each task appears once, with its PR and briefing summary when available, including what the briefing left for you. A merge discovered late can appear next time even if the task is still open. Drift appears again when its ending revision or the writer input’s state changes. Moving between `working` and `waiting` alone doesn’t count as a change.
 
-   **Look for “Left for your judgment”** in the console or `callboard digest show D1`. The task summary is the briefing’s TL;DR, or a docs task’s Summary. The digest counts briefings with Action Items, so both kinds below count as one briefing. Bold headings in the briefing become plain list labels under the task.
+   **Look for “Left for your judgment”** in the console or `callboard digest show D1`. The task summary is the **TL;DR** of the PR text you approved. What the advisor said stands under the task, and the digest counts each briefing that said something:
 
    ```text
    Left for your judgment:
      harvest.1:
-       - Review judgment calls:
-         - Decide whether three retries are enough.
-       - Double-check risks:
-         - Check the retry budget under load.
+       - Where the advisor disagrees:
+         - Three retries are too few for a cold start.
+       - The bigger picture:
+         - harvest.4 raises the same limit.
    ```
 
-   A single line stays beside the task name. “None” adds nothing. For older briefings the summary uses up to 400 characters of the first paragraph of **What changed, as behavior** or **What the docs now say, and for whom**. Unsettled questions take the place of Action Items.
+   A single line stays beside the task name. A briefing with nothing to add adds nothing here. For briefings written while they had more sections, the summary is their **TL;DR** or **Summary**, and their **Action Items** stand under the task. The first ones give the opening paragraph of **What changed, as behavior** or **What the docs now say, and for whom**, and their unsettled questions.
 
-   **If the PR comment differs**, the digest summarizes the latest briefing the advisor wrote. Its link opens the latest briefing Callboard posted. Suppose your PR-body approval showed round 1 and round 2 converged later. The digest can summarize round 2 while the link opens round 1. Callboard posts round 2 only if you approve a newer body that shows it. The difference alone doesn’t mean posting failed. While the task is open, check the latest briefing’s status with [`callboard briefing show harvest.1`](advisor.md).
+   **If the PR comment differs**, the digest gives the latest briefing the advisor wrote. Its link opens the latest one Callboard posted. Callboard posts only the one [your approval named](publication.md#which-briefing-reaches-the-pr). While the task is open, check the latest briefing’s status with [`callboard briefing show harvest.1`](advisor.md).
 
-   **After the task closes**, Callboard deletes the briefing text. Run `callboard advisor briefings --workspace orchard` and find the task and round. Each written briefing still has an **On PR** entry. **posted** means the comment appeared on the PR. **kept here** means the briefing won’t be posted. **not posted** means Callboard hadn’t confirmed a post when the task closed. The post failed or was still waiting. Callboard won’t retry after close. Check the PR itself if you need to verify whether the comment arrived. A dash means Callboard didn’t open a PR for the task.
+   **After the task closes**, Callboard deletes the briefing text. A disagreement you hadn’t read stays until a day after you read it. Run `callboard advisor briefings --workspace orchard` and find the task and round. Each written briefing still has an **On PR** entry. **posted** means the comment appeared on the PR. **kept here** means the briefing won’t be posted. **not posted** means Callboard hadn’t confirmed a post when the task closed. The post failed or was still waiting. Callboard won’t retry after close. Check the PR itself if you need to verify whether the comment arrived. A dash means Callboard didn’t open a PR for the task.
 10. For a slow console action, distinguish the command result from the board refresh. A successful rename followed by a 503 fetching the board calls for a refresh.
 11. **While an answer or approval is sending**, the text boxes and **undo my edits** lock. Esc leaves a focused text box first. Outside it, Esc closes the dialog while the page follows the send. Look for **sending** on the question and press `a` to reopen it. **Cancel** requests cancellation, which can arrive after execution.
 

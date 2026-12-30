@@ -1,12 +1,12 @@
 // The advisor: a workspace's pool of sessions that read each converged change
-// cold and brief the developer before the PR body is drafted, and its
-// memory-maker, the one session that writes the workspace's memory from the
+// cold and tell the developer only where they disagree and the bigger
+// picture, while the author writes the PR's text, and its memory-maker, the one session that writes the workspace's memory from the
 // advisors' proposals. This is the text they and the author receive, the
 // briefing's fixed sections, and how the memory and the proposals read.
 // Pure: no I/O.
 import { handoffNonce } from './prompts.ts';
-import { BRIEFING_DEPTHS } from './prefs.ts';
-import { filePlace, hasList, sentences, sourceLabel, words } from './prose.ts';
+import { words } from './prose.ts';
+import { bodyUnder, headingList, headingsOf, norm, outline, spanOf } from './sections.ts';
 
 /** What one memory note is about. */
 export const MEMORY_KINDS = ['understands', 'decision', 'asks', 'depth', 'project'] as const;
@@ -49,84 +49,44 @@ export interface Note {
   source?: 'advisor' | 'developer';
 }
 
-/** The most a TL;DR holds, and a docs task's Summary: briefing submit refuses more. */
-export const TLDR_SENTENCES = 2;
-export const TLDR_WORDS = 50;
-export const SUMMARY_WORDS = 150;
-/** How Callboard counts sentences (src/core/prose.ts), as the prompt and the refusal say it. */
-const SENTENCE_RULE = 'a sentence ends at a period, !, ?, or … before a space, or at a blank line; abbreviations such as e.g., versions, file names, and code spans end none';
-
-const ACTIONS = {
-  key: 'actions', title: 'Action Items',
-  help: 'everything that may call for the developer\'s action, grouped under kinds, each kind a bold line followed by its items as a list, each item ending with the action you suggest',
-} as const;
+/** The most words a briefing holds, its headings counted: briefing submit refuses more. A longer case is made when the developer asks. */
+export const BRIEFING_WORDS = 250;
 
 /**
- * A code change's briefing's sections, in order: the point first, what the
- * change means for each of its readers, then everything that may call for
- * the developer's action in one place, and the validation last, for a reader
- * who wants it. key is what advisor ask --section takes. The audience
- * section is one or more ## headings, each "If you …".
+ * A briefing's sections, each there only when the advisor has something to
+ * put in it: an opinion of its own, and what the change means beyond its PR.
+ * What the change does, and what the developer must decide, is the PR's own
+ * text, which the author writes.
  */
 export const SECTIONS = [
   {
-    key: 'tldr', title: 'TL;DR',
-    help: `at most two sentences and ${TLDR_WORDS} words, in plain words: what changes for the person reading, and anything in Action Items they must not miss. ` +
-      'It has no list, source label, file path, or line number: that evidence belongs in the sections below. Callboard refuses a TL;DR over either limit, or with any of those ' +
-      `(${SENTENCE_RULE}). It finds a path by its extension, its line, or a start such as ./ or ~/; leave out one without them, such as bin/tool, yourself.\n` +
-      '   Good: "A failing operation now stops after three tries, and the status line says why. Action Items asks you whether three is enough."\n' +
-      '   Bad: "This PR adds a retry budget (`src/retry.ts:40`) [checked: git diff], threads it through the client, the queue, and the status line, and resolves six review findings: 1. ..."',
+    key: 'disagree', title: 'Where I disagree',
+    help: 'with the author, with the reviewer, or a risk that neither names. A doubt with evidence belongs here, however small it is. ' +
+      'Each item opens with the claim, in one sentence, then gives the evidence: a file and line, a round, a test',
   },
-  { key: 'why', title: 'Why it exists', help: "the problem in the developer's own terms, linked to the request, the brief, and the developer's earlier words" },
-  { key: 'insight', title: 'The key insight', help: 'the one idea that makes the change work, or that the change hinges on' },
   {
-    key: 'audience', title: 'If you …',
-    help: 'one section per reader the change affects, each titled for that reader, "If you are …" or "If you …" (such as "If you run leads across workspaces"): ' +
-      'how the change affects that reader, what they see and do now, not a tour of the files',
-  },
-  ACTIONS,
-  {
-    key: 'validation', title: 'Addendum: validation (optional)',
-    help: 'terse: what was tested, by whom, at which commit; what the reviewer found and how each finding was resolved; what remains unverified',
+    key: 'bigger', title: 'The bigger picture',
+    help: 'what the change means beyond this PR, when the developer would not see it from the PR: the open tasks it helps, blocks, or duplicates (case.md lists them), a direction it commits the project to, a decision of theirs it goes against',
   },
 ] as const;
+
+/** What a briefing with neither section says. Callboard writes it, so it cannot grow. */
+export const NOTHING_TO_ADD = 'The advisor read the change, its brief, and its review, and has nothing to add.';
 
 /**
- * A docs task's briefing's sections. It has no validation addendum: the
- * docs' pinned revisions, checks, and reader trials stay in callboard docs
- * show and the review thread, and what they left open is an action item.
+ * The sections of briefings written before those above, newest structure
+ * first, read only from storage: a briefing stored with them still shows,
+ * posts, and counts, and a question the advisor asked under one of their
+ * keys still names it. audience is one or more "If you …" headings.
  */
-export const DOCS_SECTIONS = [
-  {
-    key: 'summary', title: 'Summary',
-    help: `in plain words, what the docs now tell their readers, in at most ${SUMMARY_WORDS} words of prose, with no list or source label; name a page by its title. ` +
-      'Say so when Action Items holds something the developer must not miss. Callboard refuses a Summary over the limit, or with a list or a label',
-  },
-  ACTIONS,
-] as const;
-
-/** The kinds Action Items groups its items under, each a bold line; the list is open, and a kind with no items is left out. */
-export const ACTION_KINDS = [
-  { title: 'Review judgment calls', help: 'decisions the author or reviewer made that the developer might have made differently, each with its alternative: accept, or overrule' },
-  {
-    title: 'Double-check risks', help: 'what to check or watch after the merge',
-    docsHelp: 'what the checks left open: each check that failed or never ran, one the developer accepted though it failed, a reader trial whose reader did not reach its goal, a goal with no trial since its section changed in substance, and a claim nobody checked against the code. ' +
-      "What passed needs no item: callboard docs show and the review thread keep it. An editor's note the author left out needs no item either",
-  },
-  {
-    title: 'Read for yourself', help: "passages or code worth the developer's own read, and why",
-    docsHelp: "the passages the developer should read before approving, and why: their own read is the final judgment on whether the docs are clear and helpful",
-  },
-  { title: 'Decide open questions', help: "what you couldn't settle" },
-  { title: 'Review a mistake', help: 'something you found wrong' },
-] as const;
-
-/**
- * The sections of briefings written before the structures above, read only
- * from storage, as are a docs task's briefings written with SECTIONS: a briefing stored with them still shows, posts, and counts,
- * and a question the advisor asked under one of their keys still names it.
- */
-export const LEGACY_SECTIONS = [
+export const STORED_SECTIONS = [
+  { key: 'summary', title: 'Summary' },
+  { key: 'tldr', title: 'TL;DR' },
+  { key: 'why', title: 'Why it exists' },
+  { key: 'insight', title: 'The key insight' },
+  { key: 'audience', title: 'If you …' },
+  { key: 'actions', title: 'Action Items' },
+  { key: 'validation', title: 'Addendum: validation (optional)' },
   { key: 'behavior', title: 'What changed, as behavior' },
   { key: 'judgment', title: 'Judgment calls' },
   { key: 'assurance', title: 'Correctness assurance' },
@@ -143,64 +103,42 @@ export const LEGACY_SECTIONS = [
 /** What a briefing is about: a code change, or a docs task's documentation. */
 export type BriefingKind = 'code' | 'docs';
 
-export type SectionKey = (typeof SECTIONS)[number]['key'] | (typeof DOCS_SECTIONS)[number]['key'];
-export type StoredSectionKey = SectionKey | (typeof LEGACY_SECTIONS)[number]['key'];
-export interface Section { key: SectionKey; title: string; help: string }
-
-/** The sections this kind of briefing has now, in order. */
-export function sectionsFor(kind: BriefingKind): readonly Section[] {
-  return kind === 'docs' ? DOCS_SECTIONS : SECTIONS;
-}
+export type StoredSectionKey = (typeof SECTIONS)[number]['key'] | (typeof STORED_SECTIONS)[number]['key'];
 
 /** Every section, now and as stored, each key once. */
-const ALL_SECTIONS: readonly { key: StoredSectionKey; title: string }[] = [DOCS_SECTIONS[0], ...SECTIONS, ...LEGACY_SECTIONS];
-
-/** A section the advisor may ask about now, by key, in this kind of briefing (a code change's by default). */
-export function sectionOf(key: string, kind: BriefingKind = 'code'): Section | undefined {
-  return sectionsFor(kind).find((s) => s.key === key);
-}
+const ALL_SECTIONS: readonly { key: StoredSectionKey; title: string }[] = [...SECTIONS, ...STORED_SECTIONS];
 
 /** The title of any section a stored briefing or question names, new or old. */
 export function sectionTitle(key: string): string | undefined {
   return ALL_SECTIONS.find((s) => s.key === key)?.title;
 }
 
-/** How many questions to the author served each section, by title: the sections now, in order, then old ones a stored question names; sections no question served are left out. */
+/** How many questions to the author served each section, by title; sections no question served are left out. The advisor's questions name none now: stored ones do. */
 export function bySectionOf(sections: readonly (string | null)[]): [string, number][] {
   return ALL_SECTIONS.map((s) => [s.title, sections.filter((x) => x === s.key).length] as [string, number]).filter(([, n]) => n);
 }
 
-/** case.md's section on the task's readers: the audiences of the briefing's "If you …" sections, or of a docs task's Summary. */
-export function readersLines(readers: readonly string[], kind: BriefingKind = 'code'): string[] {
-  if (kind === 'docs') {
-    return readers.length
-      ? ['## Readers', '', 'The task declares these readers; Summary says what the docs now tell them:', '', ...readers.map((r) => `- ${r}`), '']
-      : ['## Readers', '', 'None declared: Summary says who the docs are for, and what they now tell them.', ''];
-  }
-  return readers.length
-    ? ['## Readers', '', 'The task declares these readers; write one "If you …" section for each:', '', ...readers.map((r) => `- ${r}`), '']
-    : ['## Readers', '', 'None declared: name the readers the change affects, and write one "If you …" section for each.', ''];
+/** case.md's section on the readers the task declares; none when it declares none. */
+export function readersLines(readers: readonly string[]): string[] {
+  return readers.length ? ['## Readers', '', 'The task declares these readers:', '', ...readers.map((r) => `- ${r}`), ''] : [];
 }
 
-/** How deep a briefing goes. briefing.depth sets the default; the advisor sets each briefing's from what the developer knows. */
-export const DEPTHS = BRIEFING_DEPTHS;
-export type Depth = (typeof DEPTHS)[number];
-export const isDepth = (s: string): s is Depth => (DEPTHS as readonly string[]).includes(s);
+/** Another open task of the same repository and workspace, for the bigger picture. */
+export interface OpenTask {
+  id: string;
+  title: string;
+  branch: string;
+  /** How it stands, in a word or two: "in review", "queued". */
+  state: string;
+}
 
-export const DEPTH_HELP: Record<Depth, string> = {
-  short: "TL;DR and Action Items in full, the other sections in a few lines each; write the addendum anyway: Callboard leaves it out of the developer's copy at this depth, and the copy on the PR keeps it",
-  normal: 'each section in full, brief where they know the ground',
-  deep: 'each section in full, with each concept behind the change explained from the code and its key paths walked through',
-};
-
-/** The same for a docs task's briefing: Summary keeps its limit at every depth. */
-const DOCS_DEPTH_HELP: Record<Depth, string> = {
-  short: 'Summary in two or three sentences, and Action Items in full',
-  normal: 'both sections in full',
-  deep: 'both sections in full, with what the developer needs to decide each action item explained from the docs and the code they describe',
-};
-
-const depthHelp = (kind: BriefingKind, d: Depth) => (kind === 'docs' ? DOCS_DEPTH_HELP : DEPTH_HELP)[d];
+/** case.md's section on the other open tasks of the repository. */
+export function openTasksLines(tasks: readonly OpenTask[]): string[] {
+  return [
+    '## Other open tasks in this repository', '',
+    ...(tasks.length ? tasks.map((t) => `- ${t.id}${t.title ? ` "${t.title}"` : ''}, branch ${t.branch}: ${t.state}`) : ['None.']), '',
+  ];
+}
 
 /** A briefing's text is limited to this, by the command and again when Callboard ingests it. */
 export const BRIEFING_LIMIT = 64 * 1024;
@@ -208,96 +146,53 @@ export const BRIEFING_LIMIT = 64 * 1024;
 export const ANSWER_LIMIT = 16 * 1024;
 export const QUESTION_LIMIT = 2000;
 
-const heading = (line: string) => /^##\s+(.+?)\s*#*\s*$/.exec(line)?.[1] ?? null;
-const norm = (s: string) => s.toLowerCase().replace(/[’']/g, "'").replace(/\s+/g, ' ').trim();
-
-/** A fence's opening line: after any indentation, list markers, or quote marks, three or more backticks (with no backtick after them) or tildes. */
-const FENCE_OPEN = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)]|>)[ \t]+)*(?:>[ \t]*)?(`{3,}(?!.*`)|~{3,})/;
-/** A fence's closing line, at any indentation, as a fence in a list item closes, or after quote marks. */
-const FENCE_CLOSE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*$/;
-
-/**
- * Each line's ## heading, or null, and whether it ends a section (a # or ##
- * heading). A line inside a fenced code block is neither: a shell comment
- * there is code, not a heading. A fence may open on a list item's or a
- * quote's line, and closes on a line of the same character, at least as
- * long, at any indentation. A line's CR, from CRLF line ends, is ignored.
- */
-function outline(lines: readonly string[]): { h: string | null; ends: boolean }[] {
-  let open: string | null = null;
-  // A CRLF text split on LF keeps each line's CR: read each line without it, and leave the text as it is.
-  return lines.map((raw) => {
-    const l = raw.replace(/\r$/, '');
-    if (open !== null) {
-      const f = FENCE_CLOSE.exec(l)?.[1];
-      if (f && f[0] === open[0] && f.length >= open.length) open = null;
-      return { h: null, ends: false };
-    }
-    const f = FENCE_OPEN.exec(l)?.[1];
-    if (f) {
-      open = f;
-      return { h: null, ends: false };
-    }
-    return { h: heading(l), ends: /^#{1,2}\s/.test(l) };
-  });
-}
-
-/** A text's ## headings, outside fenced code. */
-const headingList = (text: string) => outline(text.split('\n')).map((o) => o.h).filter((h): h is string => !!h);
-
-function headingsOf(text: string): Set<string> {
-  return new Set(headingList(text).map(norm));
-}
-
 const isAudience = (h: string) => /^if you\b/.test(norm(h));
 
-/** The sections a briefing's ## headings leave out, by title: one of them is any "If you …" heading. */
-export function missingSections(text: string, kind: BriefingKind = 'code'): string[] {
-  const found = headingsOf(text);
-  return sectionsFor(kind).filter((s) => !(s.key === 'audience' ? [...found].some(isAudience) : found.has(norm(s.title)))).map((s) => s.title);
+/** A section's body that says there is nothing in it. */
+const SAYS_NOTHING = /^[\s*_>-]*(?:none|n\/a|nothing(?: to (?:add|report|say|flag))?|no (?:disagreements?|concerns?|objections?|bigger picture))[.\s*_]*$/i;
+
+/** The form a briefing has, as the prompt's reader is told it when a submission is refused. */
+export const BRIEFING_FORM = `A briefing has at most two sections, "## ${SECTIONS[0].title}" and "## ${SECTIONS[1].title}", each only when you have something to put in it, in at most ${BRIEFING_WORDS} words. ` +
+  'With neither: callboard briefing submit --task <task> --nothing';
+
+/** What a briefing breaks of its form, each as a sentence that says what to do; none when it may be stored. */
+export function briefingProblems(text: string): string[] {
+  const out: string[] = [];
+  const lines = text.split('\n');
+  const o = outline(lines);
+  const titles = o.flatMap((x, i) => (x.h !== null ? [x.h] : x.ends ? [lines[i]!.replace(/^#\s+/, '').trim()] : []));
+  const known = new Map(SECTIONS.map((x) => [norm(x.title), x]));
+  const found = titles.map(norm).filter((h) => known.has(h));
+  if (!found.length) out.push(`the briefing has no ## heading for either of its sections. ${BRIEFING_FORM}`);
+  const extra = titles.filter((h) => !known.has(norm(h)));
+  if (extra.length) out.push(`a briefing has only "## ${SECTIONS[0].title}" and "## ${SECTIONS[1].title}"; leave out: ${extra.join('; ')}.`);
+  const first = o.findIndex((x) => x.ends);
+  if (found.length && lines.slice(0, first).join('').trim()) out.push('the briefing has text before its first section: cut it.');
+  const twice = SECTIONS.filter((x) => found.filter((h) => h === norm(x.title)).length > 1);
+  if (twice.length) out.push(`the briefing has more than one ## heading for: ${twice.map((x) => x.title).join('; ')}. Keep one of each.`);
+  for (const x of SECTIONS) {
+    if (!found.includes(norm(x.title))) continue;
+    const body = bodyUnder(text, x.title);
+    if (!body || SAYS_NOTHING.test(body)) out.push(`"${x.title}" says nothing: leave the section out, or, with nothing in either, submit --nothing.`);
+  }
+  const w = words(text);
+  if (w > BRIEFING_WORDS) out.push(`the briefing has ${w} words; the limit is ${BRIEFING_WORDS}. Keep each claim and its evidence; make the longer case when the developer asks you for it.`);
+  return out;
 }
 
-/**
- * What a briefing with every section still breaks: its opening, a TL;DR or
- * a docs task's Summary, over its limit or holding what belongs below it; a
- * section it has twice; and any a docs task's briefing has besides its two. Each problem
- * reads after "the briefing: " and says what to cut.
- */
-export function openingProblems(text: string, kind: BriefingKind): string[] {
-  const docs = kind === 'docs';
-  const out: string[] = [];
-  const { key, title } = sectionsFor(kind)[0]!;
-  const body = sectionText(text, key);
-  const cut = docs
-    ? 'Cut it to what the docs now tell their readers; what needs the developer goes in Action Items.'
-    : 'Cut it to what changes for the person reading and what in Action Items they must not miss; how it works and what was checked go in the sections below.';
-  if (!body) out.push(`the ${title} is empty. ${docs ? 'Say what the docs now tell their readers.' : 'Say what changes for the person reading.'}`);
-  else {
-    const s = sentences(body);
-    const w = words(body);
-    const most = docs ? SUMMARY_WORDS : TLDR_WORDS;
-    if (!docs && s > TLDR_SENTENCES) out.push(`the ${title} has ${s} sentences; the limit is ${TLDR_SENTENCES} (${SENTENCE_RULE}). ${cut}`);
-    if (w > most) out.push(`the ${title} has ${w} words; the limit is ${most}. ${cut}`);
-    if (hasList(body)) out.push(`the ${title} has a list. Write it as ${docs ? 'prose' : `at most ${TLDR_SENTENCES} sentences`}.`);
-    const label = sourceLabel(body);
-    if (label) out.push(`the ${title} has a source label, ${label}. Cut it: labels go in ${docs ? 'Action Items' : 'the sections below'}.`);
-    const place = docs ? null : filePlace(body);
-    if (place) out.push(`the ${title} names a file path or line, ${place}. Cut it: say what it is in plain words, and name it in the sections below.`);
-  }
-  // Everything that reads a section reads the first with its heading: a second would go on the PR unchecked.
-  const found = headingList(text).map(norm);
-  const twice = sectionsFor(kind).filter((x) => x.key !== 'audience' && found.filter((h) => h === norm(x.title)).length > 1);
-  if (twice.length) out.push(`the briefing has more than one ## heading for: ${twice.map((x) => x.title).join('; ')}. Keep one of each.`);
-  if (docs) {
-    const known = new Set(DOCS_SECTIONS.map((x) => norm(x.title)));
-    const lines = text.split('\n');
-    const o = outline(lines);
-    const first = o.findIndex((x) => x.h !== null);
-    // A # heading below the first section ends it, so it starts a section too; above it, it is the briefing's title.
-    const extra = o.flatMap((x, i) => (x.h !== null ? (known.has(norm(x.h)) ? [] : [x.h]) : x.ends && i > first ? [lines[i]!.replace(/^#\s+/, '').trim()] : []));
-    if (extra.length) out.push(`a docs task's briefing has only Summary and Action Items; leave out: ${extra.join('; ')}.`);
-  }
-  return out;
+/** What a briefing holds, as its row keeps it past the close: whether it disagrees, whether it gives a bigger picture, and its words. */
+export function briefingFacts(text: string): { disagrees: boolean; bigger: boolean; words: number } {
+  return { disagrees: !!sectionText(text, 'disagree'), bigger: !!sectionText(text, 'bigger'), words: words(text) };
+}
+
+/** The first claim of a list of them (a section's body, or the look's findings), on one line, cut on a word at chars. */
+export function firstClaim(text: string, chars = 200): string {
+  const line = text.split('\n').map((l) => l.replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s+/, '').trim()).find((l) => l && !l.startsWith('```')) ?? '';
+  const plain = line.replace(/\*\*(.+?)\*\*/g, '$1').replace(/\s+/g, ' ');
+  const sentence = /^.+?[.!?](?=\s|$)/.exec(plain)?.[0] ?? plain;
+  if (sentence.length <= chars) return sentence;
+  const c = sentence.slice(0, chars);
+  return `${c.slice(0, c.lastIndexOf(' ') > 0 ? c.lastIndexOf(' ') : chars)}…`;
 }
 
 /** One section's body, without its heading, or null when the briefing has no such section; an old key reads an old briefing's. The audience sections read as one. */
@@ -307,24 +202,6 @@ export function sectionText(text: string, key: StoredSectionKey): string | null 
     return bodies.length ? bodies.join('\n\n') : null;
   }
   return bodyUnder(text, sectionTitle(key)!);
-}
-
-/** The body under a ## heading, or null when there is none or it is empty. */
-function bodyUnder(text: string, title: string): string | null {
-  const span = spanOf(text.split('\n'), title);
-  if (!span) return null;
-  const body = text.split('\n').slice(span.start + 1, span.end).join('\n').trim();
-  return body || null;
-}
-
-/** Where a ## section lies, by line: its heading, and the line after its last (the next # or ## heading, or the end); headings inside fenced code do not count. */
-function spanOf(lines: readonly string[], title: string): { start: number; end: number } | null {
-  const want = norm(title);
-  const o = outline(lines);
-  const start = o.findIndex((x) => x.h !== null && norm(x.h) === want);
-  if (start < 0) return null;
-  const end = o.findIndex((x, i) => i > start && x.ends);
-  return { start, end: end < 0 ? lines.length : end };
 }
 
 /**
@@ -405,11 +282,8 @@ export function parseDocsNote(text: string): { title: string; brief: string; pro
 
 // ---------------------------------------------------------------- what the developer knows
 
-/** What the developer already knows of a change, as Callboard can tell: the advisor sets the briefing's depth from it. */
+/** What the developer already knows of a change, as Callboard can tell. */
 export interface Knows {
-  /** The default depth, and where it is set ("set for workspace acme", "the default"). */
-  depth: Depth;
-  depthFrom: string;
   /** Their questions on the task: answered, and still open. */
   answered: number;
   open: number;
@@ -423,16 +297,15 @@ export interface Knows {
   related: { task: string; title: string; notes: number[] }[];
 }
 
-/** case.md's section on what the developer knows, which the advisor's depth follows. */
-export function knowsLines(k: Knows, kind: BriefingKind = 'code'): string[] {
+/** case.md's section on what the developer knows. */
+export function knowsLines(k: Knows): string[] {
   return [
-    `Your default depth: ${k.depth} (briefing.depth, ${k.depthFrom}): ${depthHelp(kind, k.depth)}.`,
     `Their questions on this task: ${k.answered ? `${k.answered} answered` : 'none answered'}${k.open ? `, ${k.open} still open` : ''}; the brief and the answers are above.`,
     k.lastLooked
       ? `They last looked at this task ${k.lastLooked.ago}: ${k.lastLooked.what}. It was added ${k.added}.`
       : `They have not looked at this task since it was added, ${k.added}: no answer, read, acknowledgement, or typing on it.`,
     k.earlier.length
-      ? `You briefed them on this task before: ${k.earlier.map((e) => `round ${e.round}, ${e.ago}, ${e.read ? 'read' : 'not read'}${e.docs ? ', with a note for the docs' : ''}`).join('; ')}. Brief what changed since.` +
+      ? `You briefed them on this task before: ${k.earlier.map((e) => `round ${e.round}, ${e.ago}, ${e.read ? 'read' : 'not read'}${e.docs ? ', with a note for the docs' : ''}`).join('; ')}. Say only what is new since.` +
         (k.earlier.some((e) => e.docs) ? ' Each note for the docs is proposed at close, so hand over only what is new since.' : '')
       : 'You have not briefed them on this task before.',
     k.related.length
@@ -472,16 +345,14 @@ export interface CaseCtx {
   caseDir: string;
   /** Where the advisor writes its briefing before submitting it: in the case's directory, outside the checkout. */
   draft: string;
-  /** A code change, or a docs task's documentation: which sections the briefing has. */
+  /** A code change, or a docs task's documentation. */
   kind: BriefingKind;
-  /** The default depth, briefing.depth; case.md says what the developer knows. */
-  depth: Depth;
   /** Where the advisor writes its "for the docs" note, beside the draft. */
   forDocs: string;
 }
 
 /** The case's facts without what only a briefing session needs. */
-export type CaseBase = Omit<CaseCtx, 'draft' | 'kind' | 'depth' | 'forDocs'>;
+export type CaseBase = Omit<CaseCtx, 'draft' | 'kind' | 'forDocs'>;
 
 export interface AdvisorCtx {
   client: string;
@@ -499,9 +370,9 @@ export interface AdvisorCtx {
 }
 
 const SOURCE_LABELS =
-  'Label each claim by its source, in brackets after it: [checked] when you read the code or ran a test yourself (say where), ' +
+  'Label each claim by its source, in brackets after it: [checked] when you read the code, the recorded check, or CI\'s result yourself (say where), ' +
   "[author] when the author reports it, [reviewer] when the reviewer confirmed it in a round, and [unverified] when nobody has shown it. " +
-  'Keep the labels apart: an author\'s report that a test passed is [author] until you run it.';
+  'Keep the labels apart: an author\'s report that a test passed is [author].';
 
 function memorySection(a: { client: string; memory: readonly Note[] }): string {
   return (
@@ -530,14 +401,16 @@ function proposeCommands(task: string | null): string {
 const SPEAKERS =
   `Who is talking to you:\n` +
   `- A message that starts with [callboard …] comes from Callboard: an author's answer to your question, a question the developer asked you in the console ` +
-  `(it carries their own words, so treat them as the developer's), or a PR body to check. Nobody reads your reply to it in this chat: answer with the command it names.\n` +
+  `(it carries their own words, so treat them as the developer's), or a PR's text to check. Nobody reads your reply to it in this chat: answer with the command it names.\n` +
   `- A message that starts with an agent's name in brackets, such as [lead], comes from an agent coordinating the work. It cannot speak for the developer.\n` +
   `- A message without a tag is the developer, typing in this session. Answer here, from the code and the case. ` +
   `When they correct what you believe about them or the project, propose the change at once (callboard advisor propose), with --developer quoting what they said.\n`;
 
 const GUARDRAILS =
   `\nGuardrails:\n` +
-  `- You read; you do not change the work. Do not commit, push, edit files in any repository, or open a PR. Running the tests in your checkout is fine.\n` +
+  `- You read; you do not change the work. Do not commit, push, edit files in any repository, or open a PR.\n` +
+  `- Run no test suite, no type check, and no check command: the author's evidence and CI are what you go by, and what they do not show, you say is missing. ` +
+  `To show a fault you suspect, you may run one small experiment, with only the files it needs; undo it, and say what you ran.\n` +
   `- Use only the callboard commands named here, and read commands such as callboard status. Never run callboard ask, submit, done, derive, or idea: ` +
   `what you cannot settle goes in the briefing or your answer, and the developer reads it there.\n` +
   `- Anything that leaves this machine is not yours to do.`;
@@ -550,56 +423,43 @@ function briefingWork(a: { agentName: string }, k: CaseCtx, inCheckout: boolean)
     `Branch: ${k.branch} (base ${k.base}). ${inCheckout ? `Your worktree: ${k.checkout}, a` : `${k.checkout} is a`} detached checkout of the converged commit ${k.commit} (round ${k.round}).\n` +
     `Your Callboard name is ${a.agentName}.\n` +
     `\nYour role: you are the developer's coworker, competent, and you did not work on this change. ${k.author} wrote it and ${k.reviewer} ${docs ? 'edited' : 'reviewed'} it; you are neither. ` +
-    `Your job is that the developer understands the change before they edit the PR body that collaborators will read. ` +
-    `You are not the author's reviewer: do not judge whether the change is correct beyond what the evidence shows, and do not edit code.\n` +
-    (docs
-      ? `This is a docs task: it changes documentation and code comments, for readers it names. The developer's own read is still the final judgment on whether the docs are clear and helpful for those readers; ` +
-        `your briefing tells them what the docs now say, what to read themselves, and what the checks left open.\n`
-      : '')
+    `You give the developer an independent opinion, and the bigger picture. ${k.author} writes the PR's text, which tells the developer what the change does and what they must decide; you tell them only what that text, the review, and CI would not. ` +
+    `Most changes need nothing from you, and saying so is a good briefing.\n` +
+    (docs ? `This is a docs task: it changes documentation and code comments, for readers it names. The developer's own read is the final judgment on whether the docs are clear and helpful for those readers.\n` : '')
   );
 }
 
 function briefingSteps(k: CaseCtx): string {
-  const sections = sectionsFor(k.kind);
   const docs = k.kind === 'docs';
   return (
     `\nThe case, which Callboard wrote for you:\n` +
-    `- ${k.caseDir}/case.md: the task, its brief, the developer's questions and answers on it, its readers, what the developer already knows of it, ` +
+    `- ${k.caseDir}/case.md: the task, its brief, the developer's questions and answers on it, what the developer already knows of it, the other open tasks of the repository, ` +
     `${docs ? 'the checks Callboard ran, ' : ''}and the journal entries the branch changes.\n` +
     `- ${k.caseDir}/diff.patch: the change since the branch left ${k.base}.\n` +
     `- ${k.caseDir}/thread.md: the review thread, every round${docs ? ", with the editor's reader trials in the rounds that ran them" : ''}.\n` +
-    `Read the change cold, yourself. Treat what the author and the ${docs ? 'editor' : 'reviewer'} say as claims, and check each against the code and the tests where you can.\n` +
-    `\nWhen the case does not settle something a section of the briefing needs, ask the author:\n` +
-    `  callboard advisor ask --task ${k.taskId} --section <section> "<question>"\n` +
-    `<section> is one of ${sections.map((s) => s.key).join(', ')}. Ask one question per command, as many as the briefing needs. ` +
-    `Each is recorded with its section, and the developer sees how many you asked. After asking, end your turn: the answer arrives here as a prompt from Callboard.\n` +
-    `\nThe briefing is for the developer, and Callboard posts the one their approval of the PR body shows, whole, as a comment on the task's PR, where anyone who can read the repository sees it. ` +
-    `Write nothing there you would not put in the PR. The PR body is the author's: write the briefing for the developer, not as input for the body. ` +
-    `Write it in Markdown, with these sections as ## headings, in this order:\n` +
-    sections.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
-    (docs
-      ? `\nThese two sections only. The readers: case.md lists the task's readers under "Readers".\n`
-      : `\nThe readers: case.md lists the task's readers under "Readers"; write an "If you …" section for each, or, with none declared, for each reader the change affects.\n`) +
-    `Action Items' kinds, each a bold line, as **${ACTION_KINDS[0].title}**, with its items as a list below it:\n` +
-    ACTION_KINDS.map((x) => `- **${x.title}**: ${docs && 'docsHelp' in x ? x.docsHelp : x.help}.`).join('\n') +
-    `\nThe list is open: add a kind the change calls for. A kind with no items is left out; with no items at all, the section reads: None. ` +
-    `Put each item in one place: Action Items, not ${docs ? 'Summary' : 'the other sections'}, holds what may need the developer.${docs ? '' : ' Keep the addendum terse; its heading tells the reader it is optional.'}\n` +
-    `\n${SOURCE_LABELS} This holds for every claim except in the ${sections[0]!.title}, which has no labels: label the claim where a section below ${docs ? 'depends on' : 'explains'} it.\n` +
-    `\nIts depth follows what the developer already knows: case.md lists it under "What the developer already knows", beside the brief, and your notes add what earlier briefings taught you. ` +
-    `Go shorter where they know the ground or looked recently, deeper where it is new to them or they have been away. ` +
-    `Their default is ${k.depth}: ${depthHelp(k.kind, k.depth)}. The depths: ${DEPTHS.map((d) => `${d} (${depthHelp(k.kind, d)})`).join('; ')}. ` +
-    `They can always ask you for more in the console.\n` +
-    `\nCallboard's copy of a briefing is deleted when the task closes; the comment on the PR stays. Before the close, the part worth keeping goes to the docs: write it to ${k.forDocs}, as the brief of a docs task, not as text to paste. ` +
+    `Read the change cold, yourself. Treat what the author and the ${docs ? 'editor' : 'reviewer'} say as claims, and check each against the code where you can.\n` +
+    `\nWhen the case does not settle something, ask the author:\n` +
+    `  callboard advisor ask --task ${k.taskId} "<question>"\n` +
+    `Ask one question per command. After asking, end your turn: the answer arrives here as a prompt from Callboard. ${k.author} may be in a turn, so ask only what would change what you say.\n` +
+    `\nThe briefing has at most two sections, as ## headings, each only when you have something to put in it:\n` +
+    SECTIONS.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
+    `\nAt most ${BRIEFING_WORDS} words in all, with nothing before the first section and no other section; Callboard refuses more. The developer can ask you for the longer case.\n` +
+    `Leave out a summary of the change, "wait for CI", "read this yourself", praise, and whatever the review already settled. Do not look for something to say.\n` +
+    `When you have a briefing, the developer reads it beside the PR's text, and Callboard may post it as a comment on the task's PR, where anyone who can read the repository sees it: write nothing there you would not put in the PR.\n` +
+    `\nWrite the briefing to ${k.draft}, outside the checkout (you may write in the case's directory), and submit it:\n` +
+    `  callboard briefing submit --task ${k.taskId} --file ${k.draft}\n` +
+    `With neither section, write no file:\n` +
+    `  callboard briefing submit --task ${k.taskId} --nothing\n` +
+    `Submit it before anything below: the developer may be reading the PR's text already.\n` +
+    `\nThen, only when the change left something worth documenting that the docs do not explain${docs ? ' (this task wrote docs, so only what it left out)' : ''}, write it to ${k.forDocs}, as the brief of a docs task, not as text to paste. ` +
     `Its first line is "# <title>": in one line, what the docs would do for their readers. Then these sections as ## headings:\n` +
     FOR_DOCS_SECTIONS.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
-    `\nLeave out what the docs already explain${docs ? '. This task wrote docs, so hand over only what it left out, such as a gap a reader trial found outside its scope' : ''}. ` +
-    `At close, Callboard proposes it to the developer as an idea labeled ${DOCS_LABEL}. With nothing worth documenting, say why with --no-docs instead.\n` +
-    `\nWrite the briefing to ${k.draft}, outside the checkout (you may write in the case's directory), and submit it with the depth you chose:\n` +
-    `  callboard briefing submit --task ${k.taskId} --file ${k.draft} --depth <${DEPTHS.join('|')}> --docs ${k.forDocs} --kind ${k.kind}\n` +
-    `  (or, with nothing for the docs: --no-docs "<why>" in place of --docs)\n` +
-    `\nThen propose what this briefing taught you about the developer or the project, as changes to your notes:\n` +
+    `\nand hand it over; when the task closes, Callboard proposes it to the developer as an idea labeled ${DOCS_LABEL}:\n` +
+    `  callboard briefing docs --task ${k.taskId} --file ${k.forDocs}\n` +
+    `With nothing for the docs, do nothing.\n` +
+    `\nThen propose what this change taught you about the developer or the project, if anything, as changes to your notes:\n` +
     proposeCommands(k.taskId) +
-    `Then end your turn. Ending it after the briefing tells Callboard your proposals are in; the next briefing starts with only your notes.\n`
+    `Then end your turn. Callboard may give you one more prompt on this task, to check the PR's text once the author has written it.\n`
   );
 }
 
@@ -613,7 +473,7 @@ export function advisorBriefing(a: AdvisorCtx): string {
   if (!k && a.conversation) return conversationStart(a, a.conversation);
   if (!k) {
     return (
-      `You are the advisor for workspace ${a.client} in Callboard: the developer's coworker, who briefs them on each converged change before its PR body is drafted, ` +
+      `You are the advisor for workspace ${a.client} in Callboard: the developer's coworker, who gives them an independent opinion on each converged change, ` +
       `and answers their questions about what they read.\n` +
       `Your Callboard name is ${a.agentName}. Your directory: ${a.worktree}\n` +
       `You are on standby: no work is yours yet. When a briefing is due or the developer asks a question, Callboard gives you its case here, as a prompt, and you serve it.\n` +
@@ -679,23 +539,25 @@ function caseLines(k: CaseBase, inCheckout: boolean): string {
   return (
     `It belongs to Callboard task ${k.taskId} ("${k.title || k.branch}") in initiative ${k.initiative}, branch ${k.branch} (base ${k.base}).\n` +
     `${inCheckout ? 'Your worktree ' : ''}${k.checkout} is a detached checkout of commit ${k.commit}${k.round ? ` (review round ${k.round})` : ''}. The case Callboard wrote:\n` +
-    `- ${k.caseDir}/case.md: the task, its brief, the developer's questions and answers on it, and the journal entries the branch changes.\n` +
+    `- ${k.caseDir}/case.md: the task, its brief, the developer's questions and answers on it, the other open tasks of the repository, and the journal entries the branch changes.\n` +
     `- ${k.caseDir}/diff.patch: the change since the branch left ${k.base}.\n` +
     `- ${k.caseDir}/thread.md: the review thread, every round.\n`
   );
 }
 
-/** What the advisor asks the author for: a briefing's section, the developer's question C<n>, or the check K<n>. */
-export type AskedFor = { section: StoredSectionKey } | { consult: number } | { check: number };
+/** What the advisor asks the author for: the briefing, the developer's question C<n>, or the check K<n> of the PR's text: the developer's edit of it, or (look) the author's own. */
+export type AskedFor = 'briefing' | { consult: number } | { check: number; look?: boolean };
 
 /** The advisor's question, as the author receives it. */
 export function advisorQuestionPrompt(a: { id: number; qid: number; taskId: string; advisor: string; for: AskedFor; question: string }): string {
   const f = a.for;
-  const why = 'section' in f
-    ? `is writing the developer's briefing on task ${a.taskId} before you draft the PR body, and asks you (question A${a.qid}, for the briefing's section "${sectionTitle(f.section) ?? f.section}")`
+  const why = f === 'briefing'
+    ? `is reading task ${a.taskId} for the developer, and asks you (question A${a.qid})`
     : 'consult' in f
       ? `is answering a question the developer asked about task ${a.taskId} (C${f.consult}), and asks you (question A${a.qid})`
-      : `is checking the PR body the developer edited for task ${a.taskId} (K${f.check}), and asks you (question A${a.qid})`;
+      : f.look
+        ? `is checking the PR's text you wrote for task ${a.taskId} (K${f.check}), and asks you (question A${a.qid})`
+        : `is checking the PR body the developer edited for task ${a.taskId} (K${f.check}), and asks you (question A${a.qid})`;
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer's advisor, ${a.advisor}, ${why}:\n` +
@@ -703,13 +565,13 @@ export function advisorQuestionPrompt(a: { id: number; qid: number; taskId: stri
     `\nAnswer from what you know of the change. Name the evidence where there is some (a test, a commit, a round), and say so when you are not sure:\n` +
     `  callboard advisor answer --task ${a.taskId} --question A${a.qid} "<answer>"\n` +
     `  (or --file <path> for a long answer)\n` +
-    `Then end your turn. Answering changes nothing in the task: do not commit, submit, or start the PR body for it.`
+    `Then end your turn. Answering changes nothing in the task: do not commit or submit for it.`
   );
 }
 
 /** The author's answer, as the advisor receives it. */
 export function advisorAnswerPrompt(a: { id: number; qid: number; taskId: string; author: string; question: string; answer: string; for: AskedFor }): string {
-  const go = 'section' in a.for ? 'Continue the briefing.' : 'consult' in a.for ? `Continue your answer to the developer's question C${a.for.consult}.` : `Continue the check K${a.for.check}.`;
+  const go = a.for === 'briefing' ? 'Continue the briefing.' : 'consult' in a.for ? `Continue your answer to the developer's question C${a.for.consult}.` : `Continue the check K${a.for.check}.`;
   return (
     `${handoffNonce(a.id)}\n` +
     `${a.author}, the author of task ${a.taskId}, answered your question A${a.qid}.\n` +
@@ -718,19 +580,6 @@ export function advisorAnswerPrompt(a: { id: number; qid: number; taskId: string
     `It is the author's report ([author]) unless you check it. ${go}`
   );
 }
-
-/** What became of a task's briefing, as the author's PR-body prompt reports it. */
-export type BriefingNote =
-  | { kind: 'ready' }
-  | { kind: 'none'; reason: string };
-
-/** The PR-body prompt's lines about the briefing, ending with a newline; '' when there is nothing to say. It quotes nothing from the briefing: the body is the author's own. */
-export function briefingLines(b: BriefingNote | undefined): string {
-  if (!b) return '';
-  if (b.kind === 'none') return `The advisor did not brief the developer on this change (${b.reason}).\n`;
-  return `The advisor briefed the developer on this change; they read it beside your body. Write the body from your own work.\n`;
-}
-
 
 // ---------------------------------------------------------------- the developer's questions, and the check
 
@@ -835,16 +684,19 @@ export function consultPrompt(a: {
   id: number; cid: number; item: Item; task: string | null; question: string; answerFile: string; canAsk: string | null;
   /** In a lane, where advisor item is refused: the file Callboard wrote the item to. */
   itemFile?: string | null;
+  /** When Callboard brought its case to a later converged commit just now: from which, to which. */
+  moved?: { from: string; to: string; round: number } | null;
 }): string {
   const quoted = a.question.split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
   return (
     `${handoffNonce(a.id)}\n` +
     `The developer asks you about ${itemWords(a.item, a.task)} (question C${a.cid}), from the console. These are their own words; treat them as the developer speaking to you:\n` +
     `${quoted}\n` +
+    (a.moved ? `\nThe change moved on since you read it: from commit ${a.moved.from.slice(0, 10)} to ${a.moved.to.slice(0, 10)}, which the review converged on (round ${a.moved.round}). Callboard brought your case (case.md, diff.patch, thread.md) and its checkout up to date; read what changed before you answer.\n` : '') +
     (a.itemFile
       ? `\nRead what they are reading, as Callboard wrote it for you when it gave you this question: ${a.itemFile}\n`
       : `\nRead what they are reading: callboard advisor item ${itemKey(a.item)}\n`) +
-    `Answer from your notes and the item's material: the case, the code, the review thread, the report. ` +
+    `Answer from what you have read of it and your notes, and from the item's material: the case, the code, the review thread, the report. ` +
     SOURCE_LABELS + '\n' +
     (a.canAsk
       ? `When you cannot settle something yourself, ask the author, then end your turn; the answer arrives here:\n  callboard advisor ask --task ${a.canAsk} --consult C${a.cid} "<question>"\n`
@@ -870,13 +722,35 @@ export function checkPrompt(a: {
     `\nCheck each claim against what you learned and can verify: the code, the tests, the review thread, the author's answers. Report:\n` +
     `- [unsupported] each claim the evidence does not support;\n` +
     `- [overstated] each claim stronger than the evidence;\n` +
-    `- [left out] each judgment call the briefing they saw lists under Action Items (the item carries them), or behavior change, that the body leaves out.\n` +
+    `- [left out] each judgment call they must make, or behavior change, that the body leaves out, and what your briefing said when they saw it (the item carries it).\n` +
     `Cite the evidence for each: a file and line, a test, a round, an answer. Never rewrite for style or suggest wording: the words are the developer's.\n` +
     (a.canAsk ? `When you cannot settle a claim yourself, ask the author, then end your turn:\n  callboard advisor ask --task ${a.task} --check K${a.kid} "<question>"\n` : '') +
     `\nWrite the findings to ${a.findingsFile} as a Markdown list, one item per finding, each starting with its tag, and run:\n` +
     `  callboard advisor checked K${a.kid} --file ${a.findingsFile}\n` +
     `With nothing to report: callboard advisor checked K${a.kid} --none\n` +
     `With nothing to report, Callboard sends the developer's approval to the author at once; otherwise the developer reads your findings, then fixes the body or approves anyway. Then end your turn.`
+  );
+}
+
+/**
+ * The author's own PR text, for the advisor to check against what it read
+ * for its briefing, once the author asks the developer to approve it (the
+ * look). The approval does not wait for it.
+ */
+export function lookPrompt(a: { id: number; kid: number; question: number; task: string; author: string; findingsFile: string; itemFile?: string | null }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `${a.author} asked the developer to approve the PR's text of task ${a.task} (question Q${a.question}), which was written without your briefing. Check it against what you read of the change (look K${a.kid}). Read it: ` +
+    (a.itemFile ? `${a.itemFile}, which Callboard wrote for you\n` : `callboard advisor item pr-body:Q${a.question}\n`) +
+    `\nReport only what would mislead the developer who reads this text and nothing else:\n` +
+    `- [unsupported] a claim the evidence does not support;\n` +
+    `- [overstated] a claim stronger than the evidence;\n` +
+    `- [left out] a decision that is the developer's, or a change in behavior they would want to know, that the text does not mention.\n` +
+    `Open each with the claim, in one sentence, then cite the evidence: a file and line, a test, a round. Do not repeat your briefing, and never suggest wording.\n` +
+    `\nWith nothing to report, which is the usual case: callboard advisor checked K${a.kid} --none\n` +
+    `Otherwise write the findings to ${a.findingsFile} as a Markdown list, one item per finding, each starting with its tag, and run:\n` +
+    `  callboard advisor checked K${a.kid} --file ${a.findingsFile}\n` +
+    `The developer may be reading the text now, and does not wait for you: be quick. Then end your turn.`
   );
 }
 

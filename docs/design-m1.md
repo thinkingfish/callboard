@@ -232,7 +232,7 @@ entry `2026-12-30-ci-first.md` has the measurements and the decisions.
 - **One verdict.** `ciVerdict` (`src/core/ci.ts`) says of a commit that CI
   has no run on it, is running, passed, failed, or is unclear, and why. The
   gate, the author's prompt, the `[ci]` item, and automatic merges read it.
-- **The gate** (`ciHold`, `src/cigate.ts`). The briefing, the PR-body prompt,
+- **The gate** (`ciHold`, `src/cigate.ts`). The advisor, the PR-body prompt,
   and the question wait until CI passes on the converged commit, merged with
   whichever base, or a full check of it is recorded here. Then the order of
   steps is as before. An approval ends the gate for later revisions.
@@ -1638,11 +1638,9 @@ carries what they would read instead:
 
   For a PR-body check, the file is `item-K<n>.md` beside the findings
   file `check-K<n>.md`. It includes the developer's edited body, the
-  author's draft, the Action Items of the briefing the developer saw
-  when they approved, and the questions about the item so far. That
-  briefing is the task's latest when the developer asked for the check,
-  and only if it was written by then; `advisor item pr-body:Q<n>` reads
-  the same while the check waits, and the briefing shown now otherwise.
+  author's draft, the briefing the approval named (`--briefing B<n>`, kept
+  with the check), and the questions about the item so far. A look at the
+  author's own text (purpose `look`) gets the same file without an edit.
 
   To check a delayed consult, the developer finds its `advisor-consult`
   handoff in `callboard handoff list`. Running `callboard handoff show H<n>`
@@ -1653,41 +1651,49 @@ carries what they would read instead:
   command, a successful read returns the item as it stands when the
   advisor runs the command after delivery. Callboard records no time for
   that read, so the developer knows only that it happened after `sent`.
-- **Which sections a briefing needs.** A code change's briefing has these
-  sections, in this order: TL;DR, Why it exists, The key insight, one "If you …" section per audience (the
-  task's declared readers, which case.md lists, or the readers the
-  change affects), Action Items (everything that may call for the
-  developer's action, grouped under kinds such as Review judgment calls
-  and Double-check risks, each item ending with a suggested action), and
-  Addendum: validation (optional). A docs task's has two: Summary (what
-  the docs now tell their readers) and Action Items, which also carry what
-  the checks left open; what passed stays in `callboard docs show` and the
-  review thread. `briefing submit` checks the `##` headings before it spools, and
-  ingest checks them again: any heading starting "If you" counts as the
-  audience section. The briefing prompt, a fresh session's or a standby
-  session's taking the case, still passes `--kind code` or `--kind docs`,
-  and with the database readable a `--kind` that disagrees with the task
-  is refused. `advisor ask --section` takes the keys of the task's own
-  sections (`tldr`, `why`, `insight`, `audience`, `actions`, `validation`;
-  for a docs task `summary`, `actions`).
-- **How long the opening is.** A TL;DR has at most two sentences and 50
-  words, a Summary at most 150 words. Neither has a list or a source
-  label. Move paths and line references out of a code TL;DR into later
-  sections. If `briefing submit` refuses the opening, nothing was queued.
-  Correct the file and repeat the `callboard briefing submit` command from
-  your prompt. The watcher checks the opening again on ingest. If it
-  refuses the briefing, the developer gets `[signal-rejected]` and must
-  relay the reason to the advisor (see `callboard@b1e70c9:src/cli.ts:2452`,
-  `src/advisor.ts:1622` and `src/rejected.ts:24`).
+- **What a briefing holds.** At most two sections, `## Where I disagree`
+  and `## The bigger picture`, each only when there is something to put in
+  it, and at most 250 words in all; or nothing (`briefing submit
+  --nothing`). `briefing submit` checks this before it spools, and ingest
+  checks it again (`briefingProblems` in `src/core/advisor.ts`). If it
+  refuses the briefing, nothing was queued: correct the file and repeat
+  the command. If the watcher refuses it, the developer gets
+  `[signal-rejected]` and must relay the reason to the advisor.
+
+  What a PR changes is in the PR's own text, which opens with a TL;DR of
+  at most three sentences and 75 words, then what the developer must
+  decide or check, if anything. The author writes both. `ask --kind
+  pr-body` checks that the TL;DR is there and within its limit
+  (`src/core/prtext.ts`), and does not check a body the developer edited.
 
   The check misses ambiguous bare paths like
   `bin/callboard` (compare `client/server`) but catches `./bin/callboard`
   and `bin/callboard#L12` without extensions. Code spans protect internal
-  punctuation. In a code TL;DR, “etc. and” can continue the sentence
-  while “etc. Then” counts a boundary. The docs Summary has its own
-  word limit. See `callboard@b1e70c9:src/core/advisor.ts:266` and
-  `src/core/prose.ts:42,91`. Each section except “If you …” occurs
-  once because readers use its first occurrence.
+  punctuation. “etc. and” can continue the sentence
+  while “etc. Then” counts a boundary (`src/core/prose.ts`).
+- **The note for the docs** follows the briefing in a signal of its own
+  (`briefing docs`), so the briefing does not wait for it.
+- **Side by side.** The PR-body prompt and the briefing start in the same
+  pass, at convergence, or once CI passed where it runs the full check.
+  Nothing waits for the briefing: not the prompt, the question, or the
+  approval. Once the author asked for approval and the briefing is
+  written, the session that read the change looks at the text
+  (`advisor_checks`, purpose `look`). If that session is gone, a fresh one
+  does, from the same case. A look holds nothing.
+- **One briefing for a PR.** After an approval, a convergence starts none;
+  the developer asks for one (`briefing ask`, `asked_by`).
+- **Which one goes on the PR.** Only the briefing the approval named
+  (`answer --approve --briefing B<n>`, `questions.briefing_id`). The
+  console sends the ID of the one its form shows, so posting never rests on
+  comparing times. Approvals from before `approvals_name_briefings_since`
+  keep the rule they were made under (`keptHere` in `src/briefingpost.ts`).
+- **What came too late.** A disagreement, or a look's findings, that the
+  developer had not read when they approved is an `[advisor]` item until
+  they read it, by its own number (`briefing show <task> B<n>`, or `K<n>`).
+  After the first approval a later briefing never takes its place
+  (`unreadDisagreements` in `src/advisor.ts`). The automatic close waits at most 30 minutes for a
+  briefing on its way (`adviceToCome`). A close keeps an unread
+  disagreement's text until a day after it is read.
 - **Briefings stored in the old structure.** A briefing written before
   these structures (its sections were what changed, judgment calls,
   correctness assurance, risks, open questions, and what collaborators
@@ -1695,15 +1701,11 @@ carries what they would read instead:
   it still shows, its questions under old section keys still count by
   section, and it still posts without "What collaborators need to know".
   The digest quotes its behavior (or "says") section and its open
-  questions, where a new briefing's gives its TL;DR (a docs task's, its
-  Summary) and Action Items. A docs task's briefing stored with a code
-  change's sections shows and posts whole, and the digest quotes its TL;DR.
-- **Short depth.** For a code change at `short` depth the advisor writes
-  TL;DR and Action Items in full and the rest in a few lines, and still
-  writes the addendum. The developer's copy (`briefing show`, the console's
-  briefing pane and PR-body dialog) replaces the addendum's body with a
-  line pointing at `briefing show <task> --full`; the comment on the PR
-  keeps it.
+  questions. One of six sections (TL;DR to a validation addendum), or a
+  docs task's Summary and Action Items, shows and posts whole, and the
+  digest quotes its TL;DR or Summary and its Action Items. One stored at
+  `short` depth still shows without its addendum here, and
+  `briefing show <task> --full` shows it.
 - **The PR body is the author's.** The PR-body request quotes nothing
   from the briefing: what collaborators need to know is the body's job,
   and the author writes it from its own work.

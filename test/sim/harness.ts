@@ -106,12 +106,14 @@ type Step =
   | { a: 'checkout'; rev: string }
   | { a: 'ask'; text: string; file?: string }
   | { a: 'say'; text: string }
-  /** The advisor writes its briefing, every section, and submits it. */
+  /** The advisor writes its briefing, or has nothing to add, and submits it. */
   | { a: 'brief'; task: string; file: string }
   /** Then proposes what it learned: a note to add (now and then twice), change, or forget, now and then in the developer's words. */
   | { a: 'propose'; task: string | null; developer?: boolean }
   /** The advisor answers the developer's question about what they read. */
   | { a: 'reply'; c: string; file: string }
+  /** The advisor's check of a PR's text: with a finding, or none. */
+  | { a: 'check'; k: string; file: string }
   /** The memory-maker settles the proposals its prompt lists, in order. */
   | { a: 'settle'; text: string }
   /** Answers a park's request with a handoff note. */
@@ -423,15 +425,17 @@ export class Actor {
       case 'ask': {
         if (s.file) {
           mkdirSync(dirname(s.file), { recursive: true });
-          writeFileSync(s.file, `## Summary\n\nThe change on ${this.branch}.\n`);
+          writeFileSync(s.file, `## TL;DR\n\nThe change on ${this.branch}.\n`);
         }
         const r = this.cli(['ask', '--task', this.task, ...(s.file ? ['--kind', 'pr-body', '--title', `Change ${this.branch}`, '--file', s.file] : []), s.text]);
         this.log.push(`● callboard ask: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
         return;
       }
       case 'brief': {
-        writeFileSync(s.file, SECTIONS.map((x) => `## ${x.title}\n${x.key} of ${s.task}.${x.key === 'tldr' ? '' : ' [unverified]'}`).join('\n\n'));
-        const r = this.cli(['briefing', 'submit', '--task', s.task, '--file', s.file, '--depth', 'normal', '--no-docs', 'the simulated briefing has nothing for the docs']);
+        // Something to say most times, so what follows a disagreement is reached; nothing the rest.
+        const say = SECTIONS.filter(() => this.rng.chance(0.6));
+        if (say.length) writeFileSync(s.file, say.map((x) => `## ${x.title}\n- ${x.key} of ${s.task}. [unverified]`).join('\n\n'));
+        const r = this.cli(['briefing', 'submit', '--task', s.task, ...(say.length ? ['--file', s.file] : ['--nothing'])]);
         this.log.push(`● callboard briefing submit: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
         return;
       }
@@ -442,6 +446,12 @@ export class Actor {
         writeFileSync(s.file, 'Yes: per operation, not per request. [checked]');
         this.run(['advisor', 'reply', s.c, '--file', s.file]);
         return;
+      case 'check': {
+        const finds = this.rng.chance(0.3);
+        if (finds) writeFileSync(s.file, '- [left out] A failed cold start now reports success. Round 2.');
+        this.run(['advisor', 'checked', s.k, ...(finds ? ['--file', s.file] : ['--none'])]);
+        return;
+      }
       case 'settle':
         this.settle(s.text);
         return;
@@ -610,6 +620,9 @@ export class Actor {
     if (/^\[callboard handoff H\d+\]\nProposals for the memory of workspace /.test(text)) return [{ a: 'settle', text }];
     // The developer's question to the advisor: answered, and now and then it corrects a note, in their own words.
     const consult = /^\[callboard handoff H\d+\]\nThe developer asks you about [^\n]*\(question (C\d+)\)[\s\S]*Write it to (\S+) and run:/.exec(text);
+    // Its look at the author's text, or its check of the developer's edit.
+    const check = /With nothing to report[^\n]*callboard advisor checked (K\d+) --none/.exec(text);
+    if (check) return [{ a: 'check', k: check[1]!, file: / --file (\S+)/.exec(text)![1]! }];
     if (consult) return [{ a: 'reply', c: consult[1]!, file: consult[2]! }, ...(this.rng.chance(0.6) ? [{ a: 'propose', task: null, developer: true } as const] : [])];
     // A workspace's advisor: each session briefs on one converged task (started for it, or handed it on standby), and proposes what it learned.
     const adv = /You are briefing the developer on Callboard task (\S+) [\s\S]*Write the briefing to (\S+), outside the checkout/.exec(text);

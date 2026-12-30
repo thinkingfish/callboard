@@ -53,7 +53,7 @@ export function noteCiTasks(db: DB): void {
 export interface CiHold {
   verdict: Exclude<CiVerdict, { kind: 'passed' }>;
   pr: PrRow | null;
-  /** The developer has approved no PR body, so the briefing, the body, and its question wait; else only the merge does. */
+  /** The developer has approved no PR body, so the advisor, the body, and its question wait; else only the merge does. */
   beforeBody: boolean;
 }
 
@@ -152,7 +152,7 @@ export function ciTrouble(db: DB, task: TaskRow, on: Convergence): { key: string
   const for_ = (at: string) => nowMs() - Date.parse(at);
   const commit = on.commit.slice(0, 10);
   const what = `${commit}, the converged commit of ${task.id}${pr ? `, on PR #${pr.number}` : ''}`;
-  const waits = hold.beforeBody ? 'the briefing and the PR body wait for it' : 'the merge waits for it';
+  const waits = hold.beforeBody ? 'the PR body and the advisor wait for it' : 'the merge waits for it';
   const auto = !hold.beforeBody && mergesItself(db, task) && !(pr?.base_oid && isAncestor(task.repo, pr.base_oid, on.commit));
   const here = auto ? `or have ${task.id}'s author merge ${pr!.base_ref} into ${task.branch} and submit it, which CI then runs on`
     : `or check the commit here instead: callboard check --task ${task.id}, with ${commit} checked out and nothing uncommitted`;

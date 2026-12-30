@@ -684,7 +684,7 @@ test("the approval dialog's diff: the change at the commit the body was asked fo
   e.cb('assign', 'demo.2', '--role', 'author', '--agent', 'claude-author', '--harness', 'claude', '--profile', e.dir);
   e.git('review-note', '--as', 'rev-demo', '--role', 'reviewer', '--verdict', 'converged', '--branch', 'feat/a', '-m', 'Nothing actionable.');
   const file = join(e.dir, 'pr-body.md');
-  writeFileSync(file, '## Summary\n\nRevises the spec.\n');
+  writeFileSync(file, '## TL;DR\n\nRevises the spec.\n');
   e.cb('ask', '--task', 'demo.2', '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', file, '--as', 'claude-author', 'PR body ready for feat/a');
   // Another workspace's question, and one on a task whose review has not converged.
   e.cb('task', 'add', 'hush', '--repo', e.repo, '--branch', 'feat/h', '--title', 'Hush task');
@@ -973,22 +973,22 @@ test("the advisor beside what you read: your question about an item, the memory 
     [{ item: 'idea:I1', question: 'Would this need a new table?\nOr two?', status: 'waiting' }]);
   const board = JSON.parse((await http(c, 'GET', '/api/board')).body) as { advice: { consults: Record<string, { question: string; status: string }[]> } };
   assert.deepEqual(board.advice.consults['idea:I1']!.map((x) => x.status), ['waiting']);
-  // Another workspace's item is refused as one that does not exist; an item with nothing to read says why.
+  // Another workspace's item is refused as one that does not exist.
   const hush = await action(c, 'advisor', ['consult', 'idea:I2', '--question=leak?']);
   assert.deepEqual([hush.status, hush.error], [404, 'no idea I2 for workspace acme']);
   assert.equal((await action(c, 'advisor', ['consult', 'brief:hush.1', '--question=leak?'])).status, 404);
   assert.equal((await action(c, 'briefing', ['read', 'hush.1'])).status, 404);
   assert.equal((await action(c, 'briefing', ['read', 'hush.1', 'B1'])).status, 404);
   assert.equal((await action(c, 'briefing', ['read', 'demo.1', '1'])).status, 400, 'the briefing is named B<n>');
+  assert.equal((await action(c, 'briefing', ['ask', 'hush.1'])).status, 404);
   const none = await action(c, 'advisor', ['consult', 'briefing:demo.1', '--question=Why?']);
-  assert.equal(none.ok, false);
-  assert.match(none.output!, /demo\.1 has no briefing to read/);
+  assert.equal(none.ok, true, 'a task can be asked about with no briefing');
   assert.equal((await action(c, 'advisor', ['consult', 'idea:I1'])).status, 400, 'a question is needed');
   assert.equal((await action(c, 'advisor', ['restart', '--workspace', 'acme'])).status, 400, 'only consult and free run from the console');
   // Freeing an advisor session: another workspace's is refused as one that does not exist.
   assert.deepEqual(await action(c, 'advisor', ['free', 'advisor-hush.advisor']).then((r) => [r.status, r.error]), [404, 'no participant advisor-hush.advisor for workspace acme']);
   assert.equal((await action(c, 'advisor', ['free', 'a b'])).status, 400);
-  assert.equal(rows(e, 'SELECT 1 FROM advisor_consults').length, 1);
+  assert.equal(rows(e, 'SELECT 1 FROM advisor_consults').length, 2);
 });
 
 test("the day's digest reaches the page on its [digest] item; the console records your read and your docs answers, only within --workspace", async (t) => {

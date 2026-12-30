@@ -137,11 +137,11 @@
       "name": "advisor",
       "about": "the advisor",
       "source": [
-        "src/advisor.ts", "src/core/advisor.ts", "src/core/prose.ts", "test/briefing-fixtures.ts"
+        "src/advisor.ts", "src/core/advisor.ts", "src/core/prose.ts", "src/core/prtext.ts", "src/core/sections.ts", "test/briefing-fixtures.ts"
       ],
       "tests": [
         "test/advisor-depth.test.ts", "test/advisor-hold.test.ts", "test/advisor-memory.test.ts", "test/advisor.test.ts",
-        "test/cli-briefing-submit.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts"
+        "test/cli-briefing-submit.test.ts", "test/cli-briefing.test.ts", "test/cli-pr-text.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts"
       ]
     },
     {

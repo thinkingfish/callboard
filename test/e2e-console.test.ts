@@ -184,7 +184,7 @@ test('live: a question arrives after a tick, is answered from the console, and t
 
 test('a PR body asked with --kind pr-body is read, edited, and approved from the console, and the author gets the path of your version', async (t) => {
   const e = setup(t);
-  const body = '## Summary\n\nAdds the answer dialog.\n';
+  const body = '## TL;DR\n\nAdds the answer dialog.\n';
   const file = join(e.dir, 'pr-body.md');
   const prof = e.profile('acme', {
     author: [

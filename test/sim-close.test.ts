@@ -21,17 +21,32 @@ const worktree = (d: Drive, who: Role) => d.w.actorOf(who)!.cwd;
 const idle = (d: Drive) => (['author', 'reviewer'] as const).every((who) => d.status(who).state === 'idle' && !d.w.actorOf(who)!.busy);
 const waitsOnAuthor = /Callboard closes demo\.1 once nothing waits on its close: it waits on demo\.1\.author \(claude-author\) to be ready for \/exit: [^.;]+\. → nothing: Callboard closes it once that ends \(callboard close demo\.1 says what closing it now would take\)/;
 
+/** The sessions finish their turns, over as many passes as Callboard has prompts for them (the PR body's goes at once), and Callboard has seen both idle. */
+function settled(d: Drive): Drive {
+  for (let i = 0; i < 8 && !idle(d); i++) {
+    for (const who of ['author', 'reviewer'] as const) d.finishTurn(who);
+    d.tick();
+  }
+  assert.ok(idle(d), 'both sessions idle');
+  return d;
+}
+
 /** The review converged, and both sessions are idle at their prompts. */
 function converged(t: TestContext, closing: Partial<ClosingConfig> = {}): Drive {
   const d = new Drive(t, { closing });
-  d.until('the review to converge', () => d.w.snapshot()?.prediction.next === 'converged' && idle(d));
-  return d;
+  d.until('the review to converge', () => d.w.snapshot()?.prediction.next === 'converged');
+  return settled(d);
 }
 
 /** The task's PR opened and merged; the watcher has seen it, and the author, told of it, works on its turn. */
 function merged(t: TestContext): Drive {
   const d = new Drive(t, { prFlow: true });
-  d.until('the PR to open', () => !!one(d.w.db, "SELECT 1 FROM prs WHERE state = 'OPEN'") && idle(d));
+  d.until('the PR to open', () => !!one(d.w.db, 'SELECT 1 FROM prs'));
+  // The author takes the prompt on it, and a poll sees it open, before the developer merges it.
+  settled(d);
+  d.do({ k: 'jump', ms: 61_000 });
+  d.tick();
+  settled(d);
   d.dev({ act: 'merge' });
   const state = () => one<{ state: string }>(d.w.db, 'SELECT state FROM prs')!.state;
   for (let i = 0; i < 6 && !(state() === 'MERGED' && d.w.actorOf('author')!.busy); i++) {

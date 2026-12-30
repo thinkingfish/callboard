@@ -159,7 +159,7 @@ test('a docs briefing carries the charter, readers, read-only tracked worktrees,
   assert.doesNotMatch(author, /The PR body of this docs task/);
   assert.doesNotMatch(editor, /The PR body of this docs task/);
   const body = convergedPrompt({ ...taskCtx, docs: docsCtx }, { id: 7, round: 2, commit: 'c0ffee', reviewer: 'claude-editor', stage: 'pr-body', journal: 'none', bodyFile: '/w/pr-bodies/docs.md' });
-  assert.match(body, /1\. Draft the PR body with the [\w:.-]+ skill, and write it to \/w\/pr-bodies\/docs\.md\. Keep it outside the repository, so it is not committed\. The PR body of this docs task states what the docs were checked against, in one line: Checked against callboard@e6732e2\.\n2\. /);
+  assert.match(body, /1\. Draft the PR body with the [\w:.-]+ skill, and write it to \/w\/pr-bodies\/docs\.md\. Keep it outside the repository, so it is not committed\. Whatever else the skill says, the body opens with "## TL;DR"[^\n]* The PR body of this docs task states what the docs were checked against, in one line: Checked against callboard@e6732e2\.\n2\. /);
   assert.doesNotMatch(convergedPrompt(taskCtx, { id: 7, round: 2, commit: 'c0ffee', reviewer: 'r', stage: 'pr-body', journal: 'none' }), /checked against/);
   // A converged round whose notes give exact text: the author may take them first, with no review.
   const noted = convergedPrompt({ ...taskCtx, docs: docsCtx }, { id: 7, round: 2, commit: 'c0ffee', reviewer: 'claude-editor', stage: 'pr-body', journal: 'none', bodyFile: '/w/pr.md', notes: true });

@@ -15,7 +15,7 @@ import { prefsFor } from './prefs.ts';
 import { valueOf } from './core/prefs.ts';
 import { dueAfter, dueDate } from './core/schedule.ts';
 import {
-  WRITER_WAIT_MS, briefOf, cadenceOf, digestMarkdown, digestSummary, flagOf, parseDigestAt, quiet, renderDigest,
+  WRITER_WAIT_MS, briefOf, changeInBrief, cadenceOf, digestMarkdown, digestSummary, flagOf, parseDigestAt, quiet, renderDigest,
   type DigestAt, type DigestBody, type DigestDrift, type DigestTask,
 } from './core/digest.ts';
 import { DOCS_LABEL } from './core/advisor.ts';
@@ -77,11 +77,13 @@ function collect(db: DB, client: string, since: string, until: string, open: Inp
     const comment = one<{ url: string }>(db, 'SELECT posted_url AS url FROM briefings WHERE task_id = ? AND posted_url IS NOT NULL ORDER BY round DESC, id DESC LIMIT 1', t.id);
     const text = b?.text ?? null;
     const kind = briefingKind(db, t);
+    const approved = one<{ text: string }>(db, "SELECT d.text FROM questions x JOIN documents d ON d.id = x.approved_doc WHERE x.task_id = ? AND x.kind = 'pr-body' ORDER BY x.id DESC LIMIT 1", t.id);
     return {
       id: t.id, title: t.title || t.branch, outcome: t.outcome, merged: t.state === 'MERGED', closed: !!t.closed_at,
       pr: t.number !== null && t.url ? { number: t.number, url: t.url } : null,
       docs: isDocsTask(db, t) ? { readers: readersOf(db, t.id) } : null,
-      briefing: b ? { id: b.id, brief: b.brief ?? (text ? briefOf(text, kind) : null), flagged: b.flagged ?? (text ? flagOf(text) : null), url: comment?.url ?? null } : null,
+      brief: approved ? changeInBrief(approved.text) : null,
+      briefing: b ? { id: b.id, brief: b.brief ?? (text && b.disagrees === null ? briefOf(text, kind) : null), flagged: b.flagged ?? (text ? flagOf(text) : null), url: comment?.url ?? null } : null,
     };
   });
   // New by the cut, or changed since the digest last reported it. One the developer dismissed is no news to them.

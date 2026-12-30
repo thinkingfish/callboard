@@ -60,7 +60,7 @@ export const NEVER_DELEGATED: { cmd: string; sub?: string; what: string }[] = [
   { cmd: 'delegate', sub: 'add', what: 'setting delegations' },
   { cmd: 'delegate', sub: 'rm', what: 'setting delegations' },
   { cmd: 'delegated', sub: 'take', what: 'taking a delegated item back' },
-  { cmd: 'briefing', what: "reading the advisor's briefing, or going on without it: the briefing is yours" },
+  { cmd: 'briefing', what: "reading the advisor's briefing, asking for one, or calling it off: the briefing is yours" },
   { cmd: 'advisor', sub: 'restart', what: 'restarting the advisor' },
   { cmd: 'writer', sub: 'track', what: 'what the writer tracks for drift' },
   { cmd: 'writer', sub: 'untrack', what: 'what the writer tracks for drift' },

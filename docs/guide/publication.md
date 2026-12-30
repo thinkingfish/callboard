@@ -10,7 +10,7 @@ for: ["operator"]
 
 ## Steps
 
-1. **If a PR body awaits approval**, open its Q item under **PR bodies to approve** in the [console](attention.md). Focus starts on the briefing, which scrolls separately from the body. Without a briefing, the preview receives focus and the advisor pane gives the reason. A later briefing can appear on refresh. For a short briefing, see [advisor step 2](advisor.md) to find the validation evidence before approval.
+1. **If a PR body awaits approval**, open its Q item under **PR bodies to approve** in the [console](attention.md). The body opens with a **TL;DR** and, when something needs you, **To decide or check**. One line says where the advisor stands. If it has something to say, that comes first, in a box that scrolls separately, and takes the focus. Otherwise the preview does. What the advisor says while the dialog is open appears on refresh. Your approval doesn’t wait for it. Ask the advisor anything in the box beside the body.
 
    **Choose when GitHub should show ready for review.** Approval supplies the title and body. It can take time for them to reach GitHub. A draft can already carry approved text, and an existing placeholder doesn’t tell you whether [early publication](workspace.md#steps) is still on. In the dialog check the selected option, or use `callboard answer Q2 --approve` with an optional `--ready` or `--draft`.
 
@@ -28,20 +28,18 @@ for: ["operator"]
    Don’t merge before the approved text lands. If someone merges the placeholder, Callboard withdraws the open PR-body question because it can no longer apply the text to an open PR. Look for the explanation in **[merged]** under **Finished work to read**. Closing the task leaves GitHub PRs open. The close warning supplies a close command for Callboard’s outstanding placeholders only. If creation is still in flight, look in `callboard log harvest.1` for the URL.
 2. **If the briefing comment is missing from the PR**, delegates can check **On PR** in `callboard advisor briefings --workspace orchard`. If it says `not posted`, ask the developer. While the task is open, the developer can run `callboard briefing show harvest.1` to see the latest briefing’s status and reason. [Figure 1](#which-briefing-reaches-the-pr) traces the [approval rules](advisor.md) and posting checks. After close, use [Attention](attention.md) step 9 to check the posting record.
 
-   Briefing posting and the journal close prompt wait for the approved text to reach the PR. A placeholder alone doesn’t count as publication of that text. Posting also requires that the head include the briefing’s commit. A PR merged before the next poll can still get its comment. The comment carries the whole briefing, a code change’s validation addendum included; a briefing written in the old structure leaves out the advisor’s input for the PR body. Later rounds add no comment unless you approve a newer body that shows their briefing.
+   Briefing posting and the journal close prompt wait for the approved text to reach the PR. A placeholder alone doesn’t count as publication of that text. Posting also requires that the head include the briefing’s commit. A PR merged before the next poll can still get its comment. The comment carries the whole briefing. One written in the first structure leaves out the advisor’s input for the PR body. Later rounds add no comment unless you approve a newer body and name their briefing.
 
-   **If a private name holds the comment**, `briefing show` gives its location in the header (including advisor name and depth) or briefing text. The hold uses no attempt and never expires. If the name must stay private, leave it listed. **On PR** shows `not posted` while the hold lasts. While the task is open, Callboard can post on the next pass after the name leaves both the global and workspace `privacy.names` lists.
+   **If a private name holds the comment**, `briefing show` gives its location in the header (including the advisor’s name) or briefing text. The hold uses no attempt and never expires. If the name must stay private, leave it listed. **On PR** shows `not posted` while the hold lasts. While the task is open, Callboard can post on the next pass after the name leaves both the global and workspace `privacy.names` lists.
 
    **If the task is open and the post failed**, `briefing show` gives the error and retry time. Callboard retries 5 minutes after the first failure, 30 minutes after the second and 2 hours after the third. After a fourth failure, only the developer can request another attempt with `callboard pr retry harvest.1`.
 3. **If the draft returns after more review**, press `d` to inspect the diff. Check that the draft describes the latest reviewed change. Press `i` to edit or comment for a replacement.
 
    **If the author asks again (Q9 replaces Q7)**, the open Q7 dialog names Q9 even while Q9 awaits review. Copy needed body edits before leaving Q7. They don’t move to Q9. Choose **Open Q9** once available. If Q9 has no comment of its own, your draft comment from Q7 moves to Q9, marked as from Q7 and still unsent. Review Q9’s diff and reapply only relevant edits. If you tried to answer Q7 and the send failed or was superseded, the edits can also appear in a **[not recorded]** pane in [Attention](attention.md).
 
-   **If you approve an edit**, the advisor may check its claims first. The advisor checks for unsupported or overstated claims and omitted behavior changes. To flag omitted judgment calls, the advisor gets **Action Items** (**Judgment calls** in older briefings).
+   **If you approve an edit**, the advisor may check its claims first. The advisor checks for unsupported or overstated claims and omitted behavior changes. The advisor reads the briefing your approval named beside your body.
 
-   **Which briefing supplies those items?** Callboard records a briefing when it processes a round’s convergence, before the advisor starts writing. It selects the latest round recorded by the time the server received your check request, even if your browser still showed an older round. A round recorded while you wait doesn’t count. If the selected briefing was unfinished, failed or skipped at request time, or its text is unavailable, the check gets no briefing context. Callboard won’t substitute an earlier round. The other checks still apply.
-
-   When a clean check sends the approval, Callboard uses the same request time to select the round for posting. No earlier briefing posts in its place. If the selected briefing was unfinished, it can still post once written, subject to [the posting rules](#which-briefing-reaches-the-pr).
+   **Which briefing goes with an edited body?** The one the dialog showed when you chose **Approve**, or the one you gave `--briefing`. Callboard keeps it with the check. When a clean check sends the approval, that briefing posts, even if another arrived while you waited. If you named none, none posts.
 
    **If the check reports findings**, Callboard holds your approval, keeps your edited body and shows the findings in the dialog. Fix the body and choose **Approve** for another check, or choose **Approve anyway** to send it without another check. If the advisor couldn’t read the body, you can run `callboard advisor restart --workspace orchard`, then choose **Approve** again. Restarting ends every advisor session in the workspace, including the memory-maker.
 
@@ -130,12 +128,8 @@ for: ["operator"]
 
 ```mermaid
 flowchart TD
-  A{"Written under the upgraded instructions for PR comments?"} -->|No| K[kept here]
-  A -->|Yes| B{"Latest round’s briefing at your last body approval?"}
-  B -->|No| K
-  B -->|Yes| C{"Was the PR’s first body approval after that upgrade?"}
-  C -->|No| K
-  C -->|Yes| D{"PR head contains the commit?"}
+  A{"Named by your last body approval?"} -->|No| K[kept here]
+  A -->|Yes| D{"PR head contains the commit?"}
   D -->|No| W["not posted · waiting for commit"]
   D -->|Yes| E{"Private name in header or text?"}
   E -->|Yes| H["not posted · privacy hold"]
@@ -146,7 +140,9 @@ flowchart TD
 
 **Figure 1. Which briefing reaches the PR.** Follow a written briefing for a PR Callboard opened. Each end label starts with the **On PR** value. Text after “·” summarizes the reason. As developer, use `briefing show` for details.
 
-The upgrade that added PR comments changed the advisor’s instructions. Briefings written under the old instructions and PRs first approved before that upgrade are ineligible. Only the latest round’s briefing at approval can go on the PR. If the advisor failed to write it or you skipped it, no earlier round takes its place. The selected briefing waits for its commit and a clear privacy check. Callboard looks for an existing comment before posting. After three automatic retries, the developer controls the next attempt.
+The console names the briefing its dialog shows beside **Approve**. In a terminal, `callboard answer Q2 --approve --briefing B12` names one, and leaving it out names none. Callboard refuses a briefing of another task, one not written yet, one with nothing to add and one an advisor wrote for you alone under older instructions. The named briefing waits for its commit and a clear privacy check. Callboard looks for an existing comment before posting. After three automatic retries, the developer controls the next attempt.
+
+**Approvals from before you upgraded to this version** named no briefing. Callboard posts the latest round’s briefing at that approval, unless the advisor wrote it under the old instructions or the PR’s first approval came before Callboard posted briefings.
 
 ## Is the task still open?
 
