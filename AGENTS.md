@@ -212,9 +212,13 @@ text. Change it here, not in a harness-specific copy.
   `test/sim/known.ts` is shrunk to a regression in `test/sim/regressions/`.
   `--closing` also closes, abandons, parks, and reopens the task at any
   moment and judges what each close did (`test/sim/closing.ts`).
+  `--drafts` turns draft PRs on (`withDrafts` in `test/sim/scheduler.ts`).
+  A new option goes in a function like these, never in `configFor`, so the
+  seeds in use keep their runs.
   `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),
   `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`,
-  `test/sim-publish.test.ts`, and `test/sim-close*.test.ts` (closing, whose
+  `test/sim-publish.test.ts`, `test/sim-draft-seeds.test.ts` (a seed
+  with draft PRs on), and `test/sim-close*.test.ts` (closing, whose
   scenarios drive a run by hand through `test/sim/drive.ts`) run it in
   `npm test`. `npm run sim:core` checks the pure core exhaustively.
 - `src/spawn.ts` holds the synchronous spawns (`execFileSync`,
