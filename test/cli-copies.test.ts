@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -356,9 +357,12 @@ test('under npm test, a test file\'s own process runs copies from the run\'s dir
   assert.ok(process.execArgv.includes(join(ROOT, 'src', 'copies-preload.cjs')), process.execArgv.join(' '));
   const dir = process.env['CALLBOARD_CODE_DIR'];
   assert.ok(dir, 'the run names a directory for copies');
-  // A run started with copies off, to compare, writes none.
-  if (process.env['CALLBOARD_CODE_COPIES'] === 'off') assert.deepEqual(filesUnder(dir), []);
-  else assert.ok(filesUnder(join(dir, 'own')).length > 100, 'a copy of every source');
+  // This file's own copy: other files' processes share the directory, and only this one loads this file.
+  const mine = join(dir, 'own', process.version, `${createHash('sha256').update(readFileSync(import.meta.filename)).digest('hex')}.js`);
+  // A run may be started with copies off, to compare.
+  const on = process.env['CALLBOARD_CODE_COPIES'] !== 'off';
+  assert.equal(existsSync(mine), on, mine);
+  if (on) assert.ok(filesUnder(join(dir, 'own')).length > 100, 'and one of every source');
 });
 
 test('a program Callboard starts is given the preload only while it is there', async (t) => {

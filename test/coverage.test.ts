@@ -345,9 +345,11 @@ function readLines(p: ChildProcess): (line: string) => Promise<void> {
 
 test('a module run from its stripped copy is covered as the same spans as one Node strips', (t) => {
   const maps = ['on', 'off'].map((copies) => {
-    const dir = join(tempDir(t), 'coverage');
+    const tmp = tempDir(t);
+    const dir = join(tmp, 'coverage');
     mkdirSync(dir);
-    const env = withStdio({ ...process.env, CALLBOARD_CODE_COPIES: copies, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}`, CALLBOARD_TEST_COVERAGE_FILE: 'test/e2e-a.test.ts' });
+    // Its copies go in a directory of its own: the run's may be one with copies off.
+    const env = withStdio({ ...process.env, CALLBOARD_CODE_COPIES: copies, CALLBOARD_CODE_DIR: join(tmp, 'code'), CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}`, CALLBOARD_TEST_COVERAGE_FILE: 'test/e2e-a.test.ts' });
     delete env['NODE_TEST_CONTEXT'];
     assert.equal(spawnSync(join(ROOT, 'bin', 'callboard'), ['help'], { env, stdio: 'ignore' }).status, 0);
     const [dump] = readdirSync(dir).filter((n) => n.endsWith('.json'));
