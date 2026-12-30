@@ -1984,7 +1984,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
         const files = told && !superseded(told) ? [] : onFreshBase(task, base, k, () => {
           const tip = baseTip(task.repo, base);
           // The prompt names origin's branch: a local one, where origin's was never fetched, may differ.
-          const m = tip && tip.name !== base && tryMerge(task.repo, pr.head_oid!, tip.commit);
+          const m = tip && tip.name !== base ? tryMerge(task.repo, pr.head_oid!, tip.commit) : null;
           return m?.kind === 'conflict' ? m.files : [];
         });
         // Kind rebase, as before merging the base in became the fix: the key and the kind stay, so a conflict already told is not told again.
