@@ -20,15 +20,18 @@ style slow/fast split when tasks are admitted."
 
 Written before the work.
 
-1. No run starts outside the queue, and no two quick checks of the unit and
-   CLI tier run at once.
+1. No run starts outside the queue, and no two quick checks that cost more
+   than 2 core-minutes run at once, whatever room there is, whichever lanes
+   they are in, and whether or not one runs in a sandbox. Older runners'
+   quick checks, which nothing can hold, are the exception.
 2. A quick check, once started, takes about the time it takes alone. Refuted
    if, in the measured mix below, its median running time is more than 1.25
    times that.
 3. Full runs do no worse. Refuted if, in the same mix, their median time
    from asking to ending grows by more than 10%.
-4. A slow run that may start is passed by at most 60 core-minutes of fast
-   runs, as a unit test of the order shows for a steady stream of them.
+4. A slow run that may start is passed by at most twice the line's cost of
+   fast runs, 60 core-minutes now, as a unit test of the order shows for a
+   steady stream of them.
 
 ## Evidence
 
@@ -84,9 +87,9 @@ Minutes, with 7 cores of other load:
 | --- | --- | --- | --- | --- |
 | Quick check, running, median / p90 | 7.7 / 12.0 | 4.8 / 4.8 | 4.8 / 4.8 | 4.8 / 4.8 |
 | Quick check, asking to ending, median / p90 | 7.8 / 12.0 | 8.0 / 14.6 | 8.0 / 13.4 | 8.0 / 13.4 |
-| Few files, waiting, median / p90 | 1.8 / 12.7 | 1.8 / 10.3 | 0.9 / 8.1 | 0.9 / 8.1 |
-| Full run, waiting, median / p90 | 1.5 / 15.1 | 4.1 / 15.1 | 4.1 / 15.1 | 4.1 / 15.1 |
-| Full run, asking to ending, median / p90 | 13.0 / 24.6 | 13.6 / 24.6 | 13.6 / 24.6 | 13.6 / 24.6 |
+| Few files, waiting, median / p90 | 1.8 / 12.7 | 1.8 / 10.9 | 1.2 / 8.1 | 1.2 / 8.1 |
+| Full run, waiting, median / p90 | 1.5 / 15.1 | 4.1 / 15.8 | 4.1 / 15.8 | 4.1 / 15.8 |
+| Full run, asking to ending, median / p90 | 13.0 / 24.6 | 13.6 / 25.3 | 13.6 / 25.3 | 13.6 / 25.3 |
 
 **This does not make a quick check's answer come sooner on this mix.** It
 moves the time from running slowly to waiting in line. Runs then take a
@@ -116,26 +119,39 @@ quick checks' cost: since #202 one of docs costs 0.4 core-minutes, not 26.
 - The recorded runs split as: 44 quick checks and 56 runs of a few files
   fast, 80 full runs slow. A quick check of the whole tier turns slow at
   about 14 end-to-end files of average cost.
-- **The fast lane holds one line's worth of cost at once.** Two quick checks
-  of 22 or more never fit together; a run of one file or of docs fits
-  beside either. This is the brief's "one at a time", and lets very cheap
-  runs go together, with no second number.
+- **One substantial quick run at a time.** A run is substantial when it costs
+  more than 2 core-minutes. At most one run that is substantial, and is in
+  the fast lane or is a quick check in either lane, goes at once: it holds
+  the *quick place*. The line decides only who goes first, so a line that
+  missing records put too high, or a quick check that its end-to-end files
+  send to the slow lane, lets no second one in.
+- **Cheap runs**, of 2 core-minutes or less, need only room. A quick check
+  of docs costs 0.4, and 48 of the 56 runs of a few files cost 2 or less. So
+  a run of one file goes beside a quick check, or beside others like it.
 - **The slow lane keeps its limit**: at most `CALLBOARD_TEST_E2E_RUNS` slow
   runs with end-to-end files at once. A fast run's end-to-end files do not
   count, as a quick check's do not today.
+
+The quick place is a lock, `callboard-test-quick-place.lock`, taken under the
+admission lock and held while the run goes, so the kernel frees it when the
+run dies. Every new runner makes the file if it is missing, and none removes
+it: a lock is on the file, not on its name.
 
 ### Who goes next
 
 There is still one line, by arrival, with moves by `callboard tests first`
 (`inOrder`). Each lane is that line, less the other lane's runs.
 
-1. A lane's first run is held while its lane is full. It does not hold the
-   other lane.
+1. A lane's first run is held while its lane's limit, or the quick place,
+   holds it. It then does not hold the other lane.
 2. The first fast run goes next, unless rule 3 applies.
 3. **The bound: fast runs may pass a slow run that its lane would let go
-   until they add up to twice the line, 60 core-minutes.** Then no fast run
-   starts until the slow one has. The count starts again when a slow run
-   starts, or when none waits.
+   until they add up to twice the line, 60 core-minutes.** What counts is the
+   sum with the next one: after two passes of 22, a third would make it 66, so
+   the slow run goes first. Then no fast run starts until the slow one has.
+   The count starts again when a slow run starts, or when none waits. While
+   it is zero one fast run may always pass, so one that costs more than a
+   smaller checkout's bound is not held for good.
 
 The bound counts cost, not runs. Counting runs, a file of 20 seconds uses as
 much of it as a quick check; in the replay under heavier load a bound of two
@@ -187,7 +203,7 @@ an agent's build, a full run leaving its lighter tier, a wrong estimate.
 ### Beside an older runner
 
 - **An older quick check** starts at once and takes no place. A new run
-  counts it as in progress and as filling the fast lane.
+  counts it as in progress and as holding the quick place.
 - **An older waiter** has no lane: it counts as slow. It counts as ahead of
   it every run before it in the one line. So a fast run never yields, by
   rule 3, to an older waiter that is behind it in that line: each would wait
@@ -200,11 +216,31 @@ an agent's build, a full run leaving its lighter tier, a wrong estimate.
 
 `npm test` hangs there without a word: with `$XDG_RUNTIME_DIR` read-only
 under `bwrap`, `pidLock` spins on a file it can never make. A quick check
-escapes it today only because it skips admission, and Codex's sandbox does
-not let a session write there. Such a run will read the queue (locks can be
-tried read-only), wait for its turn by its arrival and for room, and say that
-it is not listed and that others cannot see it. This is the one case where a
-run holds no place.
+escapes it today only because it skips admission.
+
+Codex's sandbox is such a place. Tried there (0.179.0, `workspace-write`), a
+process could make no file in a directory beside the queue's, but could take
+the lock of a file already there. A process outside saw that lock held, and
+it was free once the sandboxed one ended; one held outside was refused to the
+sandboxed one. So both kinds of run share the admission lock and the quick
+place:
+
+- An **unlisted run**, one that cannot write there, takes the admission lock,
+  reads the queue, and waits for its turn by its arrival and for room as any
+  other. **Whatever it costs, it takes the quick place**, under the admission
+  lock. So two of them never go together, nor one beside a listed run that
+  needs the place, whichever comes first.
+- It fails at once, saying why and what to do, where it cannot take part: when
+  either lock's file is missing (any test run outside the sandbox makes
+  them), or when it is a slow run (run it outside).
+- It leaves no ticket. It says so, and that later runs may go before it.
+  Nothing bounds that; the deferred item below would.
+- It cannot write the bound's count. A listed slow run that could go and
+  finds the place held by a process that is no listed run adds one line's
+  cost, once for each holder. One that comes and goes between two checks,
+  10 s apart, goes uncounted.
+- `callboard tests` and the other runs show the held place as a run in
+  progress, "in a sandbox, not listed".
 
 ### What people see
 
@@ -228,10 +264,17 @@ Failing first, with fake times, loads, and clocks:
 - Core: a run's cost and cores from records; the default; the line; the
   order, the bound, a full lane that does not hold the other; the seeded
   check that no mixed queue is stuck.
+- Core, from review round 1: two whole-tier quick checks with spare CPU, once
+  with no end-to-end file on record (a line of 54.6, which both would fit
+  under) and once with one of them in the slow lane by 14 end-to-end files:
+  the second waits. After passes of 22 and 22, a third yields to the slow run.
 - Runner, on the fixture project and fake machine: two quick checks do not
   overlap; one waits for CPU; a cheap run starts beside one; a slow run goes
-  once the bound is spent; `kill -9` frees a fast place; a read-only
-  directory.
+  once the bound is spent; `kill -9` frees the quick place.
+- Runner, with a read-only directory (under `bwrap`, as other tests here):
+  two unlisted quick checks started together, and an unlisted and a listed
+  one in either order, never overlap; a missing lock file fails at once and
+  says what to do.
 - `callboard tests`, the console's pane, and the waiting session.
 
 `test/runner.test.ts` has a test that a quick check starts at once and leaves
@@ -255,9 +298,18 @@ touches the runner, so it needs the full check.
 
 ## Deferred
 
-- Letting a sandboxed session write the queue's directory, so its runs hold a
-  place.
+- Letting a sandboxed session write the queue's directory, so its runs are
+  listed and hold a place in line. It changes what a sandbox may write, which
+  is the developer's to decide.
+
+## Review
+
+Round 1 found that the lanes' limits, being estimates, let two whole-tier
+quick checks go at once, and that sandboxed runs excluded nobody. The first
+plan gave the fast lane a capacity of one line, and let a sandboxed run only
+read the queue. The quick place replaces both.
 
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
+- `superpowers:receiving-code-review`, `review-exchange`: the review rounds.
