@@ -139,7 +139,8 @@ was not timed alone.
 | "the approved text set by hand after a failed edit…" | lost edit |
 | "a ready whose answer was lost…" and "a ready that never arrived…" | lost ready |
 
-The first two are real throughout. In the others only the calls that are lost,
+The first two are real throughout. The dialog test shares its home with others,
+so it turns the hook off for itself and back on when it ends, passed or failed. In the others only the calls that are lost,
 held, or not waited for are real.
 
 ### What happens to each test
@@ -183,14 +184,21 @@ none should be read when an earlier one decides. The order of the questions is
 today's. So nothing asks GitHub about a task with no approval and no setting,
 and a test can check that too.
 
-About 21 facts: a write under way; approved, or approved before Callboard
-published; the setting; the PR's state; whether it has the approved text;
+About 24 facts: a write under way; approved, or approved before Callboard
+published; the four that allow a draft before approval, below; the PR's state; whether it has the approved text;
 converged; commits beyond the base; a private name in the commits or the text;
 pushed; where origin pushes; whether the push would need force; how the last
 push, open, edit, and ready ended; ready asked for; read since; at the converged
-commit; edited by someone. Delivery and parked are already part of "the setting"
-when the engine passes it in; that line moves into the function too, as facts of
-their own.
+commit; edited by someone.
+
+**What allows a draft before approval is four facts, not one.** The engine now
+passes them in as one (`early`): delivery is on; the task is not parked; the
+setting was on when Callboard first saw the round that converged
+(`rounds.draft_ok`); and it is on now. The last two can differ either way. A
+round that converged with drafts off must not be published because someone later
+removed the repository's override, nor one that converged with them on after they
+were turned off. The function asks for each by itself, and only once a round has
+converged.
 
 The refusals just before a write stay where they are, in the child: they
 compare with what GitHub has at that moment. The rule for a lost open, now
@@ -199,14 +207,27 @@ inside `settleOpen`, becomes a function beside `ownPr` and `editOutcome` in
 
 ### The test of every case
 
-Given each fact its values when first asked for, the test follows every branch.
-A fact nobody asked for cannot change the answer, so this covers every
-combination. In a sketch, 283 cases cover all 95 million combinations, and ten
-rules over them take 28 ms. The rules, each written without looking at how the
+The test gives a fact each of its values the first time anything asks for it,
+the decision **or a rule**, and follows every branch.
+
+- A fact the decision did not ask for cannot change the decision, but it can
+  change whether the decision is allowed. Take out the private-name check, and
+  the same push stands for a clean commit and for one with a private name. So a
+  rule's own questions branch too, and each rule is checked on every completion
+  that matters to it.
+- What the decision read is recorded apart, before any rule asks. So a rule's
+  question never hides that the decision asked for too much or too little.
+
+In a sketch, the decision has 283 paths, which cover all 764 million
+combinations. Fifteen rules, with the facts they ask for besides, make 4247
+cases and take 31 ms. The rules, each written without looking at how the
 function does it:
 
-- before an approval, only a push and the placeholder draft, and only with the
-  setting on, delivery on, and the task not parked
+- before an approval, only a push and the placeholder draft, and only with
+  delivery on, the task not parked, and the setting on both at convergence and
+  now
+- every push, approved or not, is of a converged commit with changes beyond the
+  base
 - one write at a time; nothing on a merged or closed PR
 - a PR is opened only when none is on record, on a converged commit already
   pushed, and not after a failed attempt until the developer asks
@@ -218,12 +239,24 @@ function does it:
 - an approved, converged, pushed change with nothing in its way is opened: a
   function that always waits would pass the others
 
-**Do the rules catch anything?** The sketch's rules caught 23 of its 27
-conditions when each was taken out in turn. The four they missed need rules too:
-a noted text is not set again, a body approved before Callboard published opens
-no PR, and an open waits for, or is refused by, its destination. The test
-itself takes out each condition, so one that no rule needs fails it. This is
-also what stands in for a failing-first test here.
+- a text GitHub already has is noted, not set again
+- a body approved before Callboard published opens no PR
+- an open goes only where its destination was checked
+
+And over what the decision read: nothing about GitHub for a task with no
+approval that no setting allows, and the setting at convergence only for a round
+that converged.
+
+**Do the rules catch anything?** In the sketch each of 31 conditions was taken
+out in turn, and the fifteen rules caught 30. The last, that nothing has
+converged, changes only what is read, so the rules over the reads are what must
+catch it; they are not in the sketch. Four broken versions (without the
+private-name check, either half of the setting, or the check for changes beyond
+the base) were also tried with the rules given one default for each fact the
+decision had not read: none was caught. With rules that branch, all four were.
+
+The test itself takes out each condition, so one that no rule needs fails it.
+This is also what stands in for a failing-first test here.
 
 ### "No second PR after a lost answer" needs sequences
 
@@ -275,7 +308,13 @@ PR 1's entry will give the file's time before and after, run side by side.
 PR 2 changes only `src/` files the coverage map knows, plus new ones, so its
 scope will also ask for the full check.
 
-## Questions for the reviewer
+## Review
+
+Round 1 agreed with the split, and with two tests that are real throughout. Its
+two findings changed step 3: rules branch on the facts they ask for, and the
+setting is two facts, with a rule for every push.
+
+## Questions asked in round 1
 
 1. Is the split right: PR 1 for time, PR 2 for the decision?
 2. Are two tests that are real throughout enough in this file, given
