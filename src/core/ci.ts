@@ -14,8 +14,8 @@
 // the lead's check before merging.
 //
 // The CI check is a repository's workflow named check, whatever its jobs
-// are called: Callboard's runs two (unit and CLI, end-to-end), another
-// repository's may run one. The head's checks show the jobs of its latest
+// are called: Callboard's runs six, each a part of the tests its name ends
+// in (partsProblem), another repository's may run one. The head's checks show the jobs of its latest
 // run as far as they have got: a job that waits on another (needs:) may not
 // be among them until it is queued, and two jobs may share a name. So the
 // run stands in only once it ended in success, and on the jobs gh lists for
@@ -209,6 +209,39 @@ export function readCheckedNotice(annotations: unknown): Checked | null {
   return null;
 }
 
+/** The part of the check a job's name ends in: "end-to-end (part 6 of 6)". */
+const PART = /\(part (\d{1,3}) of (\d{1,3})\)$/;
+
+/** 1, 2 or 6 */
+const either = (list: number[]) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} or ${list.at(-1)}` : String(list[0]));
+
+/**
+ * Why a run's jobs are not each part of the check once, for a check that is
+ * divided into parts: a part dropped from the workflow would otherwise leave
+ * a run that ended in success on every job it had. Null when they are, and
+ * when no job's name ends in a part: a check that is not divided. The names
+ * say it, not a notice: gh lists each job with its name, so none is missing
+ * or still to be read. A job beside the parts that names none is no part.
+ */
+export function partsProblem(jobs: Pick<CiJob, 'name'>[]): string | null {
+  const parts = jobs.flatMap((j) => {
+    const m = PART.exec(j.name);
+    return m ? [{ n: Number(m[1]), of: Number(m[2]) }] : [];
+  });
+  if (!parts.length) return null;
+  const totals = [...new Set(parts.map((p) => p.of))].sort((a, b) => a - b);
+  if (totals.length > 1) return `its jobs name parts of ${totals.join(' and of ')}`;
+  const of = totals[0]!;
+  const beyond = parts.find((p) => p.n < 1 || p.n > of);
+  if (beyond) return `a job of it is part ${beyond.n} of ${of}`;
+  const count = (n: number) => parts.filter((p) => p.n === n).length;
+  const all = Array.from({ length: of }, (_, i) => i + 1);
+  const missing = all.filter((n) => !count(n));
+  if (missing.length) return `no job of it is part ${either(missing)} of ${of}`;
+  const twice = all.find((n) => count(n) > 1);
+  return twice === undefined ? null : `${count(twice)} jobs of it are part ${twice} of ${of}`;
+}
+
 /** The PR the line is about, as last polled. */
 export interface CiTarget {
   number: number;
@@ -225,7 +258,7 @@ export interface CiTarget {
  * polled head, how each of its jobs ended and how long each took, and
  * whether its pass stands in for the check before merging: only when the
  * run ended in success and every job that counts for it as gh listed them
- * passed, and each names the polled head merged into the polled base, and
+ * passed, the parts it is divided into are all there (partsProblem), and each names the polled head merged into the polled base, and
  * only if both still hold when the lead merges.
  * Null when no job on the head is the CI check's (a repository without the
  * check, or a head CI has not reached).
@@ -261,6 +294,8 @@ export function ciSentence(jobs: CiJob[], t: CiTarget): string | null {
     return `CI passed on ${on} (${what}), not on its base as polled, ${t.baseRef} at ${t.base.slice(0, 12)}, so it does not stand in for the check before merging; ` +
       'CI runs again on the PR\'s next push, merged with its base then.';
   }
+  const parts = partsProblem(inRun);
+  if (parts) return `CI passed on ${on} (${what}), but ${parts}, so it does not stand in for the check before merging.`;
   return `CI passed on ${on} (${what}), so it stands in for the check before merging if both still hold when you merge: ` +
     `${confirmPr(t.number, t.head, t.baseRef)}, and ${tipCommand(t.repo, t.baseRef)} must show ${t.base}.`;
 }
