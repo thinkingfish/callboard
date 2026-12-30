@@ -106,10 +106,10 @@ test('the gate holds a launch below each threshold, names the preference, and ne
   assert.equal(launchGate(db, task, mem(8 * GiB, 1)).ok, true);
   const low = launchGate(db, task, mem(3 * GiB, 1));
   assert.equal(low.ok, false);
-  assert.deepEqual(low.reasons, ['3 GiB of memory is available, below the 4 GiB threshold (resources.min-available)']);
+  assert.deepEqual(low.reasons, [{ kind: 'shortage', cause: 'memory', key: 'resources.min-available', text: '3 GiB of memory is available, below the 4 GiB threshold (resources.min-available)' }]);
   const hot = launchGate(db, task, mem(8 * GiB, 35));
-  assert.deepEqual(hot.keys, ['resources.max-pressure']);
-  assert.match(hot.reasons[0]!, /memory pressure is 35% \(some avg10\), above the 20% threshold/);
+  assert.deepEqual(hot.reasons.map((r) => [r.kind, r.cause, r.key]), [['shortage', 'pressure', 'resources.max-pressure']]);
+  assert.match(hot.reasons[0]!.text, /memory pressure is 35% \(some avg10\), above the 20% threshold/);
   assert.equal(launchGate(db, task, mem(null, null)).ok, true, 'unknown memory never holds a launch');
 
   // A preference on the task's repository applies to it; max-sessions counts Callboard's live sessions.
@@ -124,8 +124,9 @@ test('the gate holds a launch below each threshold, names the preference, and ne
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref) VALUES ('o.1.author', 'o.1', 'author', 'fake', '/w2', 'a', 'running', 'ref2')");
   assert.equal(launchGate(db, task, mem(8 * GiB, 1)).ok, true);
   run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status, adapter_ref) VALUES ('i.1.author', 'i.1', 'author', 'fake', '/w', 'a', 'running', 'ref')");
+  const limit = { kind: 'policy', cause: 'session limit', key: 'resources.max-sessions', text: 'session limit: 1 of 1 sessions (resources.max-sessions)' };
   const full = launchGate(db, task, mem(8 * GiB, 1));
-  assert.deepEqual(full.reasons, ['1 session of workspace acme is running, the limit set by resources.max-sessions']);
+  assert.deepEqual(full.reasons, [limit]);
   // The workspace's advisor sessions are counted apart: they do not fill the limit, and the limit does not hold their launch; memory still does.
   run(db, "INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', ?)", now());
   run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('advisor-acme', 'advisor-acme', '/h', 'advisor', ?)", now());
@@ -133,17 +134,17 @@ test('the gate holds a launch below each threshold, names the preference, and ne
   assert.equal(sessionCount(db, 'acme'), 1);
   assert.equal(sessionCount(db, 'acme', { advisors: 'only' }), 1);
   assert.equal(sessionCount(db, 'acme', { advisors: 'too' }), 2);
-  assert.deepEqual(launchGate(db, task, mem(8 * GiB, 1)).reasons, ['1 session of workspace acme is running, the limit set by resources.max-sessions']);
+  assert.deepEqual(launchGate(db, task, mem(8 * GiB, 1)).reasons, [limit]);
   const advisorTask = q.task(db, 'advisor-acme')!;
   assert.equal(launchGate(db, advisorTask, mem(8 * GiB, 1)).ok, true, "resources.max-sessions does not hold an advisor's launch");
-  assert.deepEqual(launchGate(db, advisorTask, mem(1 * GiB, 1)).keys, ['resources.min-available'], 'memory still does');
+  assert.deepEqual(launchGate(db, advisorTask, mem(1 * GiB, 1)).reasons.map((r) => r.key), ['resources.min-available'], 'memory still does');
 
   // Memory another workspace reserved is left free; the reason names no workspace.
   setPref(db, { layer: 'global', scope: '' }, 'resources.max-sessions', '9');
   setPref(db, { layer: 'client', scope: 'other' }, 'resources.reserve', '6GiB');
   const reserved = launchGate(db, task, mem(7 * GiB, 1));
-  assert.deepEqual(reserved.keys, ['resources.reserve']);
-  assert.equal(reserved.reasons[0], '7 GiB of memory is available, and a launch here must leave 8 GiB free: the 2 GiB threshold (resources.min-available) and memory reserved for other work');
+  assert.deepEqual(reserved.reasons.map((r) => [r.kind, r.cause, r.key]), [['shortage', 'memory', 'resources.reserve']]);
+  assert.equal(reserved.reasons[0]!.text, '7 GiB of memory is available, and a launch here must leave 8 GiB free: the 2 GiB threshold (resources.min-available) and memory reserved for other work');
   assert.equal(launchGate(db, q.task(db, 'o.1')!, mem(7 * GiB, 1)).ok, true, "a workspace's own reserve never holds its own launch");
   assert.throws(() => setPref(db, { layer: 'global', scope: '' }, 'resources.reserve', '1GiB'), /set only on a workspace layer/);
 });

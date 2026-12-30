@@ -359,7 +359,11 @@ text. Change it here, not in a harness-specific copy.
   from a stuck one.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
-  has not answered (`[tmux]`).
+  has not answered (`[tmux]`). Each reason a launch waits is a shortage
+  (memory, pressure) or a policy the developer set (the session limit), and
+  `heldLaunches` there gives every waiting launch as it stands, with its
+  place in line. `src/launchwaits.ts` decides which of them ask something
+  of anyone, and of whom (the `[waiting: ...]` items).
 - `src/core/publish.ts` holds what Callboard does next with a task's PR as one
   pure function (`nextPublish`), which asks for each fact only when nothing
   before it decides. `test/publish-decision.test.ts` checks it in every case
@@ -410,6 +414,11 @@ text. Change it here, not in a harness-specific copy.
   a change's scope from git (its paths against its merge base, the
   declaration there, and the map recorded for that code), and
   `src/core/scope.ts` holds the rule.
+- `src/conflicts.ts` reads which files a merge would conflict on, with
+  `git merge-tree`: a branch against its base, for the findings and conflict
+  prompts, and a PR against the workspace's other open PRs, for the `Check`
+  line. It never fetches; `onFreshBase` in `src/engine.ts` does, before a
+  prompt is made. `src/core/conflicts.ts` holds how the files are named.
 - `src/cigate.ts` holds what waits on CI where it runs the full check
   (`check.full`): the briefing, the PR body, and a merge Callboard makes
   itself; the failures its author is told of; attention's `[ci]` item; and the
