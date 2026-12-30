@@ -13,6 +13,8 @@ import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { buildBoard } from '../src/board.ts';
 import { attention, statusText } from '../src/view.ts';
+import { launchGate } from '../src/gate.ts';
+import { setPref } from '../src/prefs.ts';
 import { addAfter, mergedInto, moveTask } from '../src/queue.ts';
 import { setHeld } from '../src/tasks.ts';
 import { ROOT, fileTempDir, meminfo } from './helpers.ts';
@@ -207,6 +209,18 @@ test('a launch the memory gate holds has started the task: the console shows the
   assert.equal(t.start, null, 'a started task has no Start line');
   assert.doesNotMatch(t.stage, /planned|queued/);
   assert.equal(t.sessions.find((s) => s.id === 'cb.30.author')!.waiting, 'waiting to start: 1 GiB of memory is available, below the 4 GiB threshold (resources.min-available)');
+});
+
+test('a launch that waits is not in the queue, and a direct start does not look at who waits', () => {
+  assert.equal(boardTask('cb.30').queue.place, null);
+  assert.throws(() => moveTask(c, 'cb.30', { at: 'last' }), /cb\.30 has started/);
+  // cb.30's launch waits still. With room for one more session, the gate lets any task's start have it.
+  task('cb.32', 'started-directly');
+  const running = launchGate(db, q.task(db, 'cb.32')!).sessions;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'resources.max-sessions', String(running + 1));
+  writeFileSync(join(dir, 'meminfo'), meminfo({ available: 30 }));
+  assert.equal(launchGate(db, q.task(db, 'cb.32')!).ok, true);
+  run(db, "DELETE FROM prefs WHERE key = 'resources.max-sessions'");
 });
 
 test('status and the board give the same order, the same stacks, the same places, and the same next task', () => {

@@ -195,7 +195,6 @@ function limitText(sessions: number, max: number, places: readonly number[] = []
   return `session limit: ${places.length ? `${places.map(ordinal).join(' and ')} in line, ` : ''}${sessions} of ${max} sessions (${SESSION_LIMIT})`;
 }
 
-
 /**
  * The command that sets a resources preference for a task: on the layer its
  * value came from, so that it takes effect. The session limit set globally, or

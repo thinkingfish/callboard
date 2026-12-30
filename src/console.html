@@ -684,7 +684,7 @@ function streamTaskRow(id) {
   const word = h('span', { class: `state ${STATE_TONE[t.state] || ''}` }, stateWord(t));
   const at = t.queue || {};
   return row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [
-    h('div', null, word, prOf(id) ? [' ', prLink(prOf(id))] : '', t.name ? h('span', { class: 'tname' }, ` ${t.name}`) : ''),
+    h('div', null, word, prOf(id) || t.name ? ' ·' : '', prOf(id) ? [' ', prLink(prOf(id))] : '', t.name ? h('span', { class: 'tname' }, ` ${t.name}`) : ''),
     waiting(t) ? t.stage : h('span', { class: whoTone(t.who) }, t.next),
     at.needs ? h('div', { class: 'dim' }, `needs ${at.needs}`) : ''], waiting(t) ? 'dim' : '', STATE_TONE[t.state]);
 }

@@ -812,7 +812,9 @@ showed "the author is working" with no session running.
   thread counts as started, whatever the participants say.
 - **No turn to predict.** Queued and planned tasks get no recorded
   prediction.
-- **Waiting for another task.** `callboard task add … --after <task>`
+- **Waiting for another task.** A link means that a task needs the other's
+  work; "later" alone is a place in the queue (next section).
+  `callboard task add … --after <task>`
   (repeatable) and `callboard task after <task> <other>` make a task wait;
   `callboard task after <task> --clear [<other>]` stops it waiting for one
   task or all. A loop (each waiting for the other) is refused. Status
@@ -857,6 +859,54 @@ showed "the author is working" with no session running.
   the task is closed.
 - **`start`** does not refuse a task whose dependencies are open; it notes
   which ones are.
+
+## An initiative's queue, and its stacks (callboard.237, agreed with Yao on 2026-12-29)
+
+An initiative is a named, standing queue. `src/core/stacks.ts` holds the
+rules, `src/queue.ts` reads the rows for them, and status and the console
+draw what those give, so both show the same order and the same next task.
+
+- **The order.** A task is in the queue while it is queued or planned.
+  Tasks sort by `tasks.queue_place`, those with none after the rest, then
+  by when they were added. A move writes every place in the initiative's
+  queue, so a task added later, by whatever adds it, goes to the end. A
+  held or waiting task keeps its place.
+- **Moving.** `callboard task move <task> first|last` or `before|behind
+  <other>`, or `:move` in the console. It is refused for a started or
+  closed task, another initiative's task, and a task of the same stack.
+  Moving is the developer's alone, as holding is.
+- **The next task** is the first that is not held and waits for nothing.
+  `[ready]` items of an initiative are listed in this order. Neither the
+  developer nor a delegate has to follow it: `callboard start` on another
+  task works, and names the next one. A task that must not start yet is
+  held.
+- **The session limit.** Starting a task takes it out of the queue. If no
+  session may run yet, its launches join another line, `launch_waits`,
+  which the watcher serves oldest first; moving tasks does not reach it.
+  `callboard start` asks only whether a session may run now, not whether
+  others wait. So a task started just after a place frees can take it
+  before the watcher gives it to the oldest waiting launch. Callboard
+  starts no task by itself.
+- **Waits that meant "later".** The upgrade keeps every wait and guesses
+  nothing. `callboard task later` lists the open ones, each with its
+  command. `callboard task later <task>... [--for <other>]` removes those
+  waits, and puts each task behind the ones it waited for. The tasks named
+  are settled together, so their order in the command does not matter.
+- **A stack** is a chain of open tasks of one initiative, each depending on
+  the one below. It is worked out from the links and not stored. Links are
+  taken oldest first; one joins two tasks when the upper has none below it
+  yet and the lower has none above it. So of two tasks that depend on one,
+  the one linked first stands on it, and a later link never changes a
+  stack. A link not drawn is said in words ("needs callboard.237, in
+  another stack"). A closed task leaves its stack.
+- **What is shown.** Work under way first, oldest first, then the queue. A
+  stack takes one place and moves as one. It is drawn top task first, with
+  a line down its left; the bottom one merges first. Each row in the
+  console leads with its state as a word, so color is never the only sign.
+- **The initiative's name and goal** change with `callboard initiative edit
+  <id> [--name N] [--goal G]`, or `:initiative` in the console. An empty
+  goal clears it, and then none is shown. The ID stays, and the event log
+  keeps the old text.
 
 ## Adding tasks, from the CLI and the console (callboard.21, requested by Yao on 2026-11-29 and 2026-11-30)
 
@@ -5714,7 +5764,8 @@ SQLite holds:
   approved, and the versions of a document a question carries: the asker's
   copy and your edit, each also a read-only file under `<home>/documents/`
 - predictions and your marks, and timestamped events
-- which tasks each task waits for (`task_after`); a task's earlier briefs
+- which tasks each task waits for (`task_after`), and its place in its
+  initiative's queue (`tasks.queue_place`); a task's earlier briefs
   and titles, in its `brief` and `title` events
 - acknowledged convergences (task and round), solo workers' reports and
   whether you acknowledged them, and the keys of attention items already

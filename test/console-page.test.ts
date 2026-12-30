@@ -3247,8 +3247,8 @@ test('every pane that names a task shows its name after the ID, set apart; the I
   // The workstream's rows, the task pane and its thread pane, the crumbs, and the status line.
   p.run("runCommand(':streams'); render();");
   const stream = p.panes()[0]!;
-  assert.match(stream.text, /● 1running advisor console/);
-  assert.match(stream.text, /● 2running lanes/);
+  assert.match(stream.text, /● 1running · advisor console/);
+  assert.match(stream.text, /● 2running · lanes/);
   p.run("S.stream = 'demo'; S.level = 1; render();");
   const taskHead = p.panes().map(titleRow).find((h) => h[1]!.text === 'demo.1')!;
   assert.deepEqual(taskHead.slice(1).map((x) => x.text), ['demo.1', 'advisor console', 'pair · b-demo.1']);
@@ -3323,8 +3323,8 @@ test("a heading shows a task's ID, its question's or item's number, and its PR's
 
   // The workstream's list, the task's pane, its thread, and the crumbs.
   p.run("runCommand(':streams'); render();");
-  assert.match(p.panes()[0]!.text, /● 1running #198 draft advisor console/);
-  assert.match(p.panes()[0]!.text, /● 2running #7 merged lanes/);
+  assert.match(p.panes()[0]!.text, /● 1running · #198 draft advisor console/);
+  assert.match(p.panes()[0]!.text, /● 2running · #7 merged lanes/);
   p.run("S.stream = 'demo'; S.level = 1; render();");
   assert.equal(headOf(p, 'task:demo.1').text, 'demo.1 · #198 draft');
   p.run("openTask('demo.1', 'streams'); render();");

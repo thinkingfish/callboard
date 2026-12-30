@@ -7,8 +7,8 @@ updated: 2026-12-30
 # A queue for each initiative, and linked tasks drawn as a stack
 
 Callboard task `callboard.237`. Single-PR lifecycle: the branch
-`stack-queue` merges it. This entry holds the plan, for review before any
-code.
+`stack-queue` merges it. The plan below was reviewed before any code; what
+was built differently is under Outcome.
 
 ## Goal
 
@@ -276,10 +276,39 @@ developer says otherwise.
 
 ## Outcome
 
-Open: the plan is in review. Round 1 found that the first version promised
-waiting launches a priority the code does not give them, and that converting
-several waits one by one could leave a task ahead of the one it was meant to
-follow. Both sections are corrected above.
+Built as planned. The criteria held:
+
+1. `test/migration.test.ts` upgrades every schema fixture. A wait between two
+   tasks is still there after it, and no task has a place.
+2. `test/queue.test.ts` builds status and the board from one database and
+   compares the order, the stacks, each task's place, and the next task.
+3. `test/stacks.test.ts` goes over all 543 sets of links among four tasks that
+   form no loop.
+4. Each row of the console leads with its state as a word. Checked in a browser
+   at 1200 and 380 pixels, in a light and a dark theme, and in grayscale. That
+   look found one fault no test would have: the word ran into the task's name
+   ("queued stack briefings"), so a dot now parts them.
+5. `test/cli-initiative-queue.test.ts` clears a goal, and status shows no line
+   for it.
+
+What differs from the plan:
+
+- **`task later` never has a conflict to refuse.** The plan had it refuse when
+  a stack would have to be both before and behind another task. The test over
+  every set of links, with any tasks named and with `--for`, finds no such
+  case: the waits it drops are always all those of the tasks named, or all of
+  theirs on one task. The rule in `src/core/stacks.ts` still throws there, for
+  a caller that would drop other sets, and nothing is written then.
+- **A move is refused only within a stack as drawn.** The links not drawn do
+  not limit it, since they are said in words.
+- **The direct start** is pinned at the gate (`launchGate`), in
+  `test/queue.test.ts`, and not by a CLI test: the start that takes the free
+  place would begin a session, which a CLI test may not.
+- **The queue line** says "2nd in the queue; next to start", so that it cannot
+  be read as "2nd in line", which is the line for sessions.
+
+Proposed as an idea, not built: a start that joins the line behind the launches
+already waiting for a session.
 
 ## Appendix: Skills Invoked
 
