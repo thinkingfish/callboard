@@ -122,7 +122,7 @@ test('a review request and submit read the check command at the submitted commit
   assert.match(said, new RegExp(`no recorded check of ${checked.slice(0, 12)}\\. The reviewer runs no tests`));
   e.cb('tick');
   const [h] = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'first-review'");
-  assert.match(h!.prompt, new RegExp(`No check of ${checked.slice(0, 12)} is recorded\\. Run the specific tests that bear on a finding\\. If the repository's agent instructions keep a full check for converging on this revision, run it on this commit with callboard check --task demo\\.1, which runs \`npm run check\``));
+  assert.match(h!.prompt, new RegExp(`No check of ${checked.slice(0, 12)} is recorded\\. The author's evidence is then in the submission's note or their round\\.`));
 });
 
 test('a makefile is read as make reads it: the first of GNUmakefile, makefile, and Makefile, with check in a list of targets', (t) => {

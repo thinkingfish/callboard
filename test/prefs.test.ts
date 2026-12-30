@@ -13,7 +13,7 @@ import { all, q, run } from '../src/store.ts';
 test('the keys are one list; unknown keys and bad values are refused with the reason', () => {
   assert.deepEqual(PREF_KEYS.map((k) => k.key), [
     'skills.pr-body', 'skills.prose', 'skills.journal', 'skills.review', 'skills.diagram', 'skills.comments', 'skills.page',
-    'commit.trailer', 'pr.footer', 'pr.draft-at-convergence', 'push.policy', 'notes', 'privacy.names', 'review.max-rounds',
+    'commit.trailer', 'pr.footer', 'pr.draft-at-convergence', 'check.full', 'push.policy', 'notes', 'privacy.names', 'review.max-rounds',
     'resources.min-available', 'resources.max-sessions', 'resources.max-pressure', 'resources.reserve', 'resources.cleanup-size',
     'advisor', 'advisor.harness', 'advisor.model', 'advisor.max-sessions', 'advisor.standby', 'writer', 'writer.harness', 'writer.model', 'briefing.depth', 'sessions.keep-days', 'digest.at', 'delivery.default', 'repos.roots', 'workspace.color', 'lanes.enabled', 'lanes.shared', 'lanes.paths', 'lanes.env', 'lanes.scratch',
   ]);
