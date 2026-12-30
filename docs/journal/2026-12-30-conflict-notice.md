@@ -122,6 +122,11 @@ The review's round 1 had three findings, all fixed: manual relay did not fetch o
 rule for a linear history, the `Check` line promised a conflict that may not come, and a closed task's
 PR was still compared.
 
+CI's first run on the draft PR failed one new test, the slow fetch's, and only there. The test
+moved origin's main with a push to its URL. From git 2.56, which the runner has, such a push also
+moves `origin/main`, so the test's base was not behind. Origin now takes the commit
+itself. The code did not change.
+
 Not shown: a conflict on a real PR. Two costs are not measured: a findings
 prompt now makes one fetch, and `callboard status` tries one merge for each pair
 of open PRs into one base. `git merge-tree` also writes objects, which git's own cleanup

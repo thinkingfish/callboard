@@ -37,7 +37,11 @@ function withOrigin(t: TestContext): { e: Env; s: Seeded; moveMain: (files: Reco
   // Only origin's main moves: neither the local main nor origin/main here does until something fetches.
   return { e, s, origin, moveMain: (files) => {
     const c = onMain(e, files);
-    e.git('push', '-q', origin, `${c}:refs/heads/main`);
+    const before = e.git('rev-parse', 'refs/remotes/origin/main');
+    // Origin takes it from here: from git 2.56 a push to origin's URL moves origin/main as a push to origin does.
+    e.git('update-ref', 'refs/moved/main', c);
+    e.git('--git-dir', origin, 'fetch', '-q', e.repo, '+refs/moved/main:refs/heads/main');
+    assert.equal(e.git('rev-parse', 'refs/remotes/origin/main'), before, 'only a fetch moves origin/main here');
     return c;
   } };
 }
