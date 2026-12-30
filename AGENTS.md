@@ -102,10 +102,13 @@ text. Change it here, not in a harness-specific copy.
   ends. A file whose tests all start from one long preparation makes it
   once and puts it back before each (`savedHome`, as in
   `test/cli-draft-pr.test.ts`). Save a home without running sessions
-  and restore before each sequential subtest. That file's `onDraft` cases
-  run under “with a draft open”. A child title alone can miss the case.
-  Run `npm test -- --test-name-pattern='with a draft open' test/cli-draft-pr.test.ts`
-  and verify your case appears. This selects the group, not the whole file.
+  and restore before each sequential subtest. In that file, cases
+  registered with `onDraft(...)` are subtests of “with a draft open”.
+  Select the group by its parent title with
+  `npm test -- --test-name-pattern='with a draft open' test/cli-draft-pr.test.ts`.
+  A pattern matching only a child title never enters the parent. The file
+  can pass without running any case. Check that your case appears in the
+  output. Other top-level tests in that file aren’t part of the group.
   Quick checks accept file paths only. `setup(t)` turns the daily digest off, so no run that crosses
   its default time gets one; a test about the digest sets `digest.at` on
   its workspace. Each home takes no real home's tag, and its sessions run on a
@@ -257,11 +260,19 @@ text. Change it here, not in a harness-specific copy.
 - `test/sim/` holds the deterministic simulator: the real engine and CLI,
   in process, against a simulated runtime, harnesses, developer, clock, and
   `gh`, under a seeded scheduler, with invariants checked after every
-  event. `npm run sim -- --seeds N` explores seeds; a failure not listed in
-  `test/sim/known.ts` is shrunk to a regression in `test/sim/regressions/`.
+  event. `npm run sim -- --seeds N` explores N seeds starting at
+  `--from S` (default 1).
   `--closing` also closes, abandons, parks, and reopens the task at any
   moment and judges what each close did (`test/sim/closing.ts`).
   `--drafts` turns draft PRs on (`withDrafts` in `test/sim/scheduler.ts`).
+
+  To reproduce a failure, use `--seed` with the options that found it.
+  For example, `npm run sim -- --closing --seed 42 --no-shrink` prints
+  seed 42’s event log. Without `--no-shrink`, the simulator also shrinks
+  a new invariant failure absent from `test/sim/known.ts` and saves it
+  under `test/sim/regressions/`. Run `npm test -- test/sim-scenarios.test.ts`
+  to replay all saved regressions.
+
   A new option goes in a function like these, never in `configFor`, so the
   seeds in use keep their runs.
   `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),

@@ -4549,6 +4549,7 @@ process. With `--closing`, a watcher pass can run while a developer’s
 close waits with the tick lock free. The scheduler bars another pass
 inside that pass. Live commands and the watcher run in separate processes
 (`callboard@b1e70c9:test/sim/scheduler.ts:518`, `test/sim/closing.ts:162`).
+To replay a race, see `test/sim/` under [Layout](../AGENTS.md#layout).
 
 **Tests clean up after themselves.** `setup(t)` and `tempDir(t)` in
 `test/helpers.ts` register a `t.after` that kills the test's tmux
@@ -5358,9 +5359,10 @@ turn it on: `callboard pref set --workspace W writer on`.
   and 2 hours. The input waits meanwhile, saying why and until when, and
   the queue waits behind it, since the next start would fail the same way.
   `writer retry W<n>` resets its count and queues it by number for
-  the next pass. `writer restart` ends the workspace session, clears
-  paused delays and counts and tries the queue immediately. Both remain
-  subject to launch conditions. The fourth
+  the next pass. `writer restart` ends the workspace session, requeues
+  the input in progress, clears paused delays and counts and tries the
+  queue immediately. Failed inputs stay failed until retried or dismissed.
+  Launch conditions still apply. The fourth
   failure in a row fails the input. So does, at once, a launch that was
   blocked by a setting, or a session that ran and then failed or exited
   before deciding. A failed input is `[writer-failed]` in attention:
@@ -5368,8 +5370,8 @@ turn it on: `callboard pref set --workspace W writer on`.
   for good, recorded as `dismissed`. A turn that ended with no decision and no question
   leaves the input in progress with that reason, shown as
   `[writer-waiting]`, as is an input worked on for over 30 minutes;
-  `writer restart` ends the session, and the input starts again in a
-  fresh one. The writer's questions are decisions in attention.
+  restart can give that work to a fresh session. The writer's questions
+  are decisions in attention.
 - **In the console.** In Agents, click the writer's row
   (`<harness>-writer`), or pick it and press Enter. Focus moves to
   `writer · <workspace>`, after the profile panes. You can reach that pane

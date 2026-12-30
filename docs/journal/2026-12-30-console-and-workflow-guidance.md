@@ -31,6 +31,20 @@ The examples use the evidence available at each decision.
   `callboard@b1e70c9:test/run.ts:475` supersedes earlier instructions
   that quick always selects every unit file.
 
+## Reader trials
+
+The editor’s first trials found two recovery decisions the guides left
+unclear. A board warning can persist as younger boards arrive, and only
+retry returns a failed input to the writer queue. The revised guides
+distinguish those cases from a first warning and a live writer restart.
+
+A contributor could not replay a simulator failure from the seed count.
+I ran `npm run sim -- --closing --seed 42 --no-shrink` and verified that
+it printed one event log. Seed 42 closed without failure. A separate
+nested test under Node 22.23.2 passed without entering its parent when
+filtered by child title alone, so Commands now asks contributors to check
+the case name in the output.
+
 ## Skill feedback
 
 ### sharable-artifact
@@ -45,3 +59,4 @@ Narrowing the two preceding boxes made room without changing the font.
 - architecture-diagram for the review and delivery paths
 - sharable-artifact for the design page
 - engineering-journal for this entry
+- review-exchange for the response to reader trials

@@ -22,13 +22,13 @@ for: ["operator"]
 
    **For Codex**, run `callboard probe writer-orchard.writer`. The ID after **session** is the thread ID. Run `callboard agents --task writer-orchard` and read the profile directory at the end of the writer’s **type** line. That directory is the writer’s `CODEX_HOME`. Under it, find the rollout file `sessions/YYYY/MM/DD/rollout-<ts>-<thread>.jsonl` whose name ends in that thread ID followed by `.jsonl`. Look for a rejected call and check its output for the command and [approval reason](../agent-harnesses.md#9-sandbox-and-protected-paths).
 
-   Prompt the attached writer to decide W7, then [release it](attention.md) with `callboard release writer-orchard.writer` once it is idle. Or run `callboard writer restart --workspace orchard` to end the session and start the input over in a fresh one. The new session doesn’t inherit the old hold. Reserve `callboard writer retry W7` for **[writer-failed]** and for a W7 that waits after a failed start.
+   Prompt the attached writer to decide W7, then [release it](attention.md) with `callboard release writer-orchard.writer` once it is idle. If the live session is stuck, run `callboard writer restart --workspace orchard`. This ends the session, queues the input in progress again, clears delays and retry counts on paused inputs and tries the queue immediately. A fresh session doesn’t inherit the hold. Restart leaves failed inputs failed.
 
    **If a launch fails before work starts**, even during tmux creation, Callboard tries again by itself after 5 minutes, 30 minutes and 2 hours. Writer status shows W7 waiting, with the cause and the time of the next try. Later inputs wait behind it. Run `callboard writer retry W7` to try on the next pass instead.
 
    An ordinary launch wait doesn’t use a retry. Automatic retry requires no evidence of work. A hook other than SessionStart or SessionEnd, a matching Codex rollout with the launch nonce even from an unknown source, or a writer question or memory change from this attempt rules it out. A settings block, refusal because the previous session still runs, failure after starting without deciding or a fourth consecutive failed start goes to **[writer-failed]**. For a live undecided turn follow **[writer-waiting]** above.
 
-   **For [writer-failed]**, correct the cause. `callboard writer retry W7` resets the count and queues W7 by number for the next pass. Restart ends the workspace session, clears paused delays and counts and tries the queue immediately. Launch conditions still apply to both.
+   **For [writer-failed]**, correct the cause shown in the item. Then run `callboard writer retry W7`. It resets the count and queues W7 by number. The watcher can start it on the next pass if no input is in progress and no earlier input waits. Launch conditions still apply to both retry and restart.
 
    Only the developer can permanently dismiss a failed input with `callboard writer dismiss W7`. A paused input is still waiting. Retry cannot undo dismissal. Recent decisions keep the failure reason. Handle the open idea separately because it won’t return automatically. Dismissed drift disappears from future digests (step 6).
 

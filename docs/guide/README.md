@@ -18,6 +18,7 @@ Callboard runs local coding agents and keeps track of whose turn it is. Start wi
 | Reopen a closed task | [Find the participant who can act](attention.md#steps), step 8 |
 | Diagnose a wait | [Diagnose a waiting session or watcher](waiting.md), [Decide whether a passing check covers this PR](checks.md), [Resolve a PR alert or a task left after merge](publication.md), [Advisor startup](advisor.md#advisor-startup), [Run a report on a schedule](schedules.md#steps) (step 3) |
 | Recover after tmux stops answering | [Check the session list](attention.md#check-the-tmux-session-list), [delayed launches](waiting.md#steps) (step 4), [sends](attention.md#steps), [parks](waiting.md#steps) (step 5), [closes](publication.md#steps) (step 12), [`say`](delegation.md#release-your-own-prompt), [advisors](advisor.md#restart-or-recover-an-advisor), [schedules](schedules.md#steps) (step 3) |
+| Choose, run or stop Callboard’s tests, or reproduce a simulator failure | [Commands](../../AGENTS.md#commands) and [simulator options](../../AGENTS.md#layout), [Waiting, step 5](waiting.md#steps) to stop a run and [step 11](waiting.md#only-for-tasks-on-callboard-itself) to read a failure |
 | Interpret a cleanup warning, a leaked child, a Callboard test run that won’t end or what a failed one left behind | [Diagnose a waiting session or watcher](waiting.md#only-for-tasks-on-callboard-itself), step 11 |
 | Trace a refused connection or a midnight failure in Callboard’s tests | [Diagnose a waiting session or watcher](waiting.md#only-for-tasks-on-callboard-itself), steps 12–13 |
 
