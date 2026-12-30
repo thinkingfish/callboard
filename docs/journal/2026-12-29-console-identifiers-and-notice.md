@@ -1,8 +1,8 @@
 ---
 status: shipped
 opened: 2026-12-29
-updated: 2026-12-29
-prs: [205]
+updated: 2026-12-30
+prs: [205, 210]
 beta_skills: [pr-guide]
 ---
 
@@ -44,10 +44,19 @@ Three changes to the console the developer asked for on 2026-12-29:
 
 ### Numbers
 
-- **One rule for both views.** `itemRef` (`src/core/attention.ts`) gives an
-  item's own number when its key carries one and its command makes the
-  developer type it: Q306, S12, X3, D4, H5, W6. A launch's L number is left
-  out, since its command names the session.
+- **One rule for both views.** `itemRef` (`src/core/attention.ts`) shows an
+  item's own number when the same letter and number, such as Q306, X3, D4,
+  H5, W6 or L12, appears in both its key (Callboard's internal ID for the
+  item, such as `decision:Q306`) and its action (the command it suggests).
+- **Correction, 2026-12-30.** This entry said that launch numbers were always
+  left out and listed S12 among the numbers shown. The code has not changed.
+  For launch L12, all three alerts include L12 in the key and text.
+  The `launch-failed` action uses `retry` with the participant's ID, so its
+  heading omits L12. The `launch-unconfirmed` and `launch-ambiguous` actions
+  include `launch abandon L12`, so their headings show it. A `signal-rejected`
+  key and action have a number without a letter, so its heading omits it.
+  A `submission-warning` key can contain S12, but its action omits it.
+  [callboard@b1e70c9:src/core/attention.ts:59](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/core/attention.ts#L59) · [callboard@b1e70c9:src/view.ts:971](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/view.ts#L971) · [callboard@b1e70c9:src/view.ts:973](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/view.ts#L973) · [callboard@b1e70c9:src/view.ts:975](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/view.ts#L975) · [callboard@b1e70c9:src/view.ts:1129](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/view.ts#L1129) · [callboard@b1e70c9:src/view.ts:950](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/view.ts#L950) · [callboard@b1e70c9:src/writer.ts:1472](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/writer.ts#L1472)
 - **The order is task, item, PR**: `[decision] callboard.229 · Q306 · #198
   draft`. An item of no task shows its number in place of the old `-`.
 - **A PR's state is a word** (`draft`, `merged`, `closed`; nothing while it is

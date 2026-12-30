@@ -24,15 +24,13 @@
 //
 // How a lock is seen to be held differs. The runner tries the lock
 // (flockHeld), under its admission lock, which is also held while a run
-// registers its ticket. A view must never take a lock: a try that takes a
-// new ticket's free lock before its runner does would make that runner's
-// registration fail, unless the runner waits a moment for it, as this
-// runner does. So queuePlace, which the watcher runs for every waiting
-// session, reads /proc/locks, which lists the files whose flock is held
-// and takes no lock (heldInProcLocks). callboard tests, which a session in
-// a lane runs too (where /proc/locks hides the locks of processes outside
-// its pid namespace), tries them, under the admission lock when it can
-// get it (see below).
+// registers its ticket. queuePlace must never probe a lock. Taking a new
+// ticket's free lock before its runner does can make registration fail.
+// The watcher runs queuePlace for every waiting session, so it reads
+// /proc/locks without taking locks (heldInProcLocks).
+// A sandbox's PID namespace can hide other processes' locks there, so
+// callboard tests probes them under the admission lock when available.
+// With CALLBOARD_LANE set, the CLI refuses even the session's own listing.
 //
 // A session in a lane runs in a pid namespace and a /tmp of its own, so the
 // ticket's path is the lane's: the queue is read through the flock

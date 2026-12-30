@@ -15,6 +15,9 @@
 // publishes nothing else meanwhile. An open or an edit that did not end well
 // may still have reached GitHub, so it is compared with what GitHub has
 // before anything is recorded, and never made again by itself.
+//
+// What to do next is one pure function's to say (nextPublish,
+// src/core/publish.ts): publishPass reads the facts it asks for and does it.
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from './spawn.ts';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
@@ -23,7 +26,8 @@ import { hasCommits, isAncestor } from './followup.ts';
 import { blocks, checkCommit, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
 import { placesOf, redact, scanText } from './core/privacy.ts';
 import { githubRefPath } from './core/check.ts';
-import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, ownPr, sameBody, sameTitle, textAmong, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
+import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, newestBefore, openedSince, sameBody, sameTitle, textAmong, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
+import { nextPublish, type Act, type Ask, type Attempt } from './core/publish.ts';
 import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
 import { dropOthersDrafts, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
@@ -122,6 +126,8 @@ function lastAttempt(db: DB, taskId: string, step: PublishRow['step'], key: { co
 /** A failed attempt the developer has not asked Callboard to try again. */
 const waiting = (r: PublishRow | undefined) => !!r && r.status === 'failed' && !r.retry_at;
 
+const attemptOf = (r: PublishRow | undefined): Attempt => (r?.status !== 'failed' ? 'none' : waiting(r) ? 'failed' : 'retry');
+
 /**
  * Whether the converged commit is published already: Callboard pushed it, or
  * the developer did. With a PR recorded, only the PR counts: its head as the
@@ -211,27 +217,22 @@ export const withoutCredentials = (text: string) => text.replace(/\b([a-z][a-z0-
 /** A remote that is a path on this machine: pushing there publishes nothing. */
 const localPath = (url: string) => /^(\/|\.\.?\/|~\/|file:\/\/)/.test(url.trim());
 
-/** Pushes the converged commit, never forced; true when it is on origin. */
-function push(c: Out, task: TaskRow, commit: string): boolean {
-  if (pushed(c.db, task, commit)) return true;
-  if (waiting(lastAttempt(c.db, task.id, 'push', { commit }))) return false;
-  const to = destination(c.db, task);
-  if ('wait' in to) return false;
-  if ('problem' in to) {
-    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error: to.problem, command: null });
+/** Why Callboard does not push the converged commit, which waits for the developer: origin is no repository it can publish to, or only a force push would do. */
+function refusePush(c: Out, task: TaskRow, commit: string, why: { problem: string } | { head: string }): void {
+  if ('problem' in why) {
+    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error: why.problem, command: null });
     logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: origin is not a repository Callboard can publish to`, { task: task.id });
     c.out(`${task.id}: not pushed: origin is not a repository Callboard can publish to`);
-    return false;
+    return;
   }
-  const head = remoteHead(task.repo, task.branch);
-  if (head && !isAncestor(task.repo, head, commit)) {
-    // A rebased branch: only a force push would take it, and Callboard never makes one.
-    const error = `the converged commit ${commit.slice(0, 10)} does not descend from ${head.slice(0, 10)}, the head of ${task.branch} on origin (the branch was rebased, or someone else pushed to it); Callboard never force-pushes`;
-    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error, command: pushCommand(task, commit, head) });
-    logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: ${error}`, { task: task.id });
-    c.out(`${task.id}: not pushed: ${error}`);
-    return false;
-  }
+  const error = `the converged commit ${commit.slice(0, 10)} does not descend from ${why.head.slice(0, 10)}, the head of ${task.branch} on origin (the branch was rebased, or someone else pushed to it); Callboard never force-pushes`;
+  record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error, command: pushCommand(task, commit, why.head) });
+  logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: ${error}`, { task: task.id });
+  c.out(`${task.id}: not pushed: ${error}`);
+}
+
+/** Pushes the converged commit, never forced; true when that ended well within the pass's wait. */
+function push(c: Out, task: TaskRow, commit: string, to: { slug: string; local: boolean }): boolean {
   const ctx: PushCtx = { commit, slug: to.slug, local: to.local };
   startWrite(c.db, {
     task: task.id, step: 'push', what: `pushing ${commit.slice(0, 10)} to ${task.branch} for ${task.id}`, ctx,
@@ -318,42 +319,29 @@ function privateFailure(c: Out, task: TaskRow, step: 'open' | 'body', a: { qn: Q
   c.out(`${task.id}: Q${a.qn.id} holds a private name; not published`);
 }
 
-/**
- * Opens the PR on the converged commit with the approved title and body,
- * and records it as callboard pr would. The commit is pushed again first,
- * never forced: it is a no-op when origin's branch is that commit, and git
- * refuses when someone moved it since. Then GitHub itself is asked for the
- * branch's head, which the PR will take: it must be the converged commit,
- * so a PR never opens on commits whose review did not converge, whatever
- * git's configuration sent the push to.
- */
-function open(c: Out, task: TaskRow, a: { qn: QuestionRow; doc: DocumentRow }, commit: string): void {
-  const last = lastAttempt(c.db, task.id, 'open', { question: a.qn.id });
-  if (waiting(last)) return;
-  const title = prTitle(task, a.qn);
-  const places = privateInBody(c.db, task, title, a.doc.text, a.doc.path);
-  if (places.length) return privateFailure(c, task, 'open', a, places);
-  const drafted = draftNewest(c.db, task.id);
-  create(c, task, commit, {
-    step: 'open', question: a.qn.id, title, body: a.doc.text, drafted: drafted !== null, after: beforeOf(last)?.newest ?? drafted,
-    args: ['--body-file', a.doc.path, ...(a.qn.pr_ready === 0 ? ['--draft'] : [])], asDraft: a.qn.pr_ready === 0,
-  });
-}
+/** An approved PR body. */
+type Approval = { qn: QuestionRow; doc: DocumentRow };
 
-/** Opens the PR on the converged commit as a draft with a placeholder text, before the developer approved any: the same checks, and one attempt until the developer asks for another. */
-function openDraft(c: Out, task: TaskRow, commit: string): void {
-  if (waiting(lastAttempt(c.db, task.id, 'draft', 'any'))) return;
-  const { title, body } = draftText(task.branch);
-  const places = privateInBody(c.db, task, title, body, 'the PR body');
-  if (places.length) {
-    const error = `the branch name, which the draft's title gives, holds a name marked private (not shown here)`;
-    record(c, task, { step: 'draft', commit_sha: commit, question_id: null, status: 'failed', error, command: null });
-    logEvent(c.db, 'publish-failed', `did not open a draft PR: ${error}`, { task: task.id });
-    c.out(`${task.id}: draft PR not opened: ${error}`);
-    return;
+/** What opening the PR takes: gh's arguments, and what the attempt is for. */
+type Opening = Pick<OpenCtx, 'step' | 'question' | 'title' | 'body' | 'after' | 'drafted' | 'asDraft' | 'byHand'> & { argv: string[] };
+
+/** The PR to open with the approved title and body, or, with none approved, as a draft with the placeholder text; in the repository given, the one checked (null: origin names none on GitHub). */
+function openingOf(db: DB, task: TaskRow, a: Approval | undefined, slug: string | null): Opening {
+  const argv = (title: string, args: string[]) =>
+    ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', title, ...args];
+  const drafted = draftNewest(db, task.id);
+  if (!a) {
+    const { title, body } = draftText(task.branch);
+    // A draft opened by hand would not wait for the approval, so no command to open one is given.
+    return { step: 'draft', question: null, title, body, drafted: drafted !== null, after: drafted, argv: argv(title, ['--body', body, '--draft']), byHand: null };
   }
-  const after = draftNewest(c.db, task.id);
-  create(c, task, commit, { step: 'draft', question: null, title, body, drafted: after !== null, after, args: ['--body', body, '--draft'] });
+  const title = prTitle(task, a.qn);
+  const asDraft = a.qn.pr_ready === 0;
+  const create = argv(title, ['--body-file', a.doc.path, ...(asDraft ? ['--draft'] : [])]);
+  return {
+    step: 'open', question: a.qn.id, title, body: a.doc.text, drafted: drafted !== null, after: beforeOf(lastAttempt(db, task.id, 'open', { question: a.qn.id }))?.newest ?? drafted, asDraft,
+    argv: create, byHand: `${command(['gh', ...create])}, then record it: callboard pr --task ${task.id} --url <the URL gh printed>`,
+  };
 }
 
 /** The newest PR number a failed attempt to open a draft found before it: a PR any such attempt opened is above it. Null when none came that far. */
@@ -365,35 +353,49 @@ function draftNewest(db: DB, taskId: string): number | null {
 /** What an attempt to open the PR is called in what Callboard says of it. */
 const noun = (step: 'draft' | 'open', branch: string) => (step === 'draft' ? `a draft PR for ${branch}` : `the PR for ${branch}`);
 
-/** Starts opening the PR, by gh pr create with these arguments besides, once nothing says that it should not. */
-function create(c: Out, task: TaskRow, commit: string, a: Pick<OpenCtx, 'step' | 'question' | 'title' | 'body' | 'after' | 'drafted' | 'asDraft'> & { args: string[] }): void {
+/** The branch's name is private, and the placeholder title gives it. */
+function privateDraft(c: Out, task: TaskRow, commit: string): void {
+  const error = `the branch name, which the draft's title gives, holds a name marked private (not shown here)`;
+  record(c, task, { step: 'draft', commit_sha: commit, question_id: null, status: 'failed', error, command: null });
+  logEvent(c.db, 'publish-failed', `did not open a draft PR: ${error}`, { task: task.id });
+  c.out(`${task.id}: draft PR not opened: ${error}`);
+}
+
+/** Origin is no repository Callboard can open the PR in. */
+function refuseOpen(c: Out, task: TaskRow, commit: string, problem: string, a: Approval | undefined): void {
   const slug = githubSlug(remoteOf(task.repo));
-  const what = noun(a.step, task.branch);
-  const argv = ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', a.title, ...a.args];
-  // A draft opened by hand would not wait for the approval, so no command to open one is given.
-  const byHand = a.step === 'draft' ? null : `${command(['gh', ...argv])}, then record it: callboard pr --task ${task.id} --url <the URL gh printed>`;
-  const fail = (error: string) => {
-    record(c, task, { step: a.step, commit_sha: null, question_id: a.question, status: 'failed', error, command: byHand });
+  const o = openingOf(c.db, task, a, slug);
+  const what = noun(o.step, task.branch);
+  if (!slug) {
+    const error = `origin of ${task.repo} is not a GitHub repository, so gh cannot open a PR there`;
+    record(c, task, { step: o.step, commit_sha: null, question_id: o.question, status: 'failed', error, command: o.byHand });
     logEvent(c.db, 'publish-failed', `could not open ${what}: ${error}`, { task: task.id });
     c.out(`${task.id}: PR not opened: ${error}`);
-  };
-  if (!slug) return fail(`origin of ${task.repo} is not a GitHub repository, so gh cannot open a PR there`);
-  // The push before creating is a push like any other: origin's push URLs may have changed since the commit was pushed.
-  const to = destination(c.db, task);
-  if ('wait' in to) return;
-  if ('problem' in to) {
-    record(c, task, { step: a.step, commit_sha: commit, question_id: a.question, status: 'failed', error: to.problem, command: null });
-    logEvent(c.db, 'publish-failed', `did not open ${what}: origin is not a repository Callboard can publish to`, { task: task.id });
-    c.out(`${task.id}: PR not opened: origin is not a repository Callboard can publish to`);
     return;
   }
-  const { args: _args, ...rest } = a;
-  const ctx: OpenCtx = { ...rest, commit, slug, byHand };
+  record(c, task, { step: o.step, commit_sha: commit, question_id: o.question, status: 'failed', error: problem, command: null });
+  logEvent(c.db, 'publish-failed', `did not open ${what}: origin is not a repository Callboard can publish to`, { task: task.id });
+  c.out(`${task.id}: PR not opened: origin is not a repository Callboard can publish to`);
+}
+
+/**
+ * Opens the PR on the converged commit and records it as callboard pr would.
+ * The commit is pushed again first, never forced: it is a no-op when
+ * origin's branch is that commit, and git refuses when someone moved it
+ * since. That push is one like any other: origin's push URLs may have changed
+ * since the commit was pushed, so the destination was checked again. Then
+ * GitHub itself is asked for the branch's head, which the PR will take: it
+ * must be the converged commit, so a PR never opens on commits whose review
+ * did not converge, whatever git's configuration sent the push to.
+ */
+function open(c: Out, task: TaskRow, commit: string, slug: string, o: Opening): void {
+  const { argv, ...rest } = o;
+  const ctx: OpenCtx = { ...rest, commit, slug };
   startWrite(c.db, {
-    task: task.id, step: a.step, what: `opening ${what} of ${task.id}`, ctx,
+    task: task.id, step: o.step, what: `opening ${noun(o.step, task.branch)} of ${task.id}`, ctx,
     ...guarded(task, {
       kind: 'open', push: pushArgs(commit, task.branch), head: ['api', githubRefPath(slug, task.branch), '--jq', '.object.sha'],
-      list: listArgs(slug, task.branch, task.base, 'number'), commit, after: a.after, create: argv,
+      list: listArgs(slug, task.branch, task.base, 'number'), commit, after: o.after, create: argv,
     }),
   });
   settlePublishes(c, task.id);
@@ -426,9 +428,8 @@ function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   x.step ??= 'open';
   const what = noun(x.step, task.branch);
   const read = readOf(r);
-  // The first attempt's number stands: a PR any attempt opened is above it.
-  const newest = x.after ?? read?.newest;
-  const before: WriteRead | null = newest === undefined ? null : { newest };
+  const newest = newestBefore(x.after, read);
+  const before: WriteRead | null = newest === null ? null : { newest };
   const fail = (error: string, command: string | null = x.byHand, commit: string | null = null, event = `could not open ${what}: ${error}`, said = `PR not opened: ${error}`) => finish(() => {
     record(c, task, { step: x.step, commit_sha: commit, question_id: x.question, status: 'failed', error, command, before });
     logEvent(c.db, 'publish-failed', event, { task: task.id });
@@ -480,21 +481,21 @@ function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   if (stop?.at === 'list') return fail(`gh could not list the pull requests from ${task.branch} on ${x.slug}: ${firstLine(stop.error) ?? 'gh failed'}`);
   const said = end.code === 0 ? `gh pr create printed no PR URL: ${end.out.trim().split('\n')[0] ?? ''}` : stop ? 'an earlier attempt may have opened one' : writeError('gh pr create', end);
   // It never came to the write: the child ended first.
-  if (!before) return fail(said);
+  if (newest === null) return fail(said);
   // GitHub may have the PR all the same: look for one opened since, in any state.
   let since: ListedPr[];
   let login: string | null;
   try {
-    since = (JSON.parse(gh(listArgs(x.slug, task.branch, task.base, LISTED_FIELDS), task.repo)) as ListedPr[]).filter((p) => p.number > before.newest!);
+    since = openedSince(JSON.parse(gh(listArgs(x.slug, task.branch, task.base, LISTED_FIELDS), task.repo)) as ListedPr[], newest);
     login = since.length ? viewerLogin(c.db) : null;
   } catch (e) {
     letPending(e);
     return fail(`${said}. Whether GitHub opened it is not known: gh could not list the pull requests (${(e as Error).message})`);
   }
   if (!since.length) return fail(said);
-  if (since.length === 1 && ownPr(since[0]!, { slug: x.slug, commit: x.commit, login, title: x.title, body: x.body })) return opened(since[0]!.url, 'found the answer it lost: it opened');
   // An attempt before the approval may have opened a draft: that one is the task's PR, and the approved text goes on it next.
-  if (since.length === 1 && x.drafted && ownPr(since[0]!, { slug: x.slug, commit: x.commit, login, ...draftText(task.branch) })) return opened(since[0]!.url, 'found the answer it lost: it opened', true);
+  const own = lostOpen(since, { slug: x.slug, branch: task.branch, commit: x.commit, login, step: x.step, drafted: x.drafted, title: x.title, body: x.body });
+  if (own) return opened(own.pr.url, 'found the answer it lost: it opened', own.draft);
   // A PR that may be a draft of Callboard's own counts as one if the developer records it.
   if (x.step === 'draft' || x.drafted) for (const p of since) recordDraft(c, task, { ...parsePrUrl(p.url)!, url: p.url }, false);
   const listed = since.map((p) => `#${p.number}`).join(', ');
@@ -510,11 +511,7 @@ function recordDraft(c: Out, task: TaskRow, pr: { repo: string; number: number; 
 }
 
 /** Sets a newly approved title and body on the open PR. */
-function setBody(c: Out, task: TaskRow, pr: PrRow, a: { qn: QuestionRow; doc: DocumentRow }): void {
-  if (waiting(lastAttempt(c.db, task.id, 'body', { question: a.qn.id }))) return;
-  // The repository the body goes to is the PR's, wherever origin points now.
-  const places = privateInBody(c.db, task, prTitle(task, a.qn), a.doc.text, a.doc.path, prRemote(pr));
-  if (places.length) return privateFailure(c, task, 'body', a, places);
+function setBody(c: Out, task: TaskRow, pr: PrRow, a: Approval): void {
   const approved: PrText = { title: prTitle(task, a.qn), body: a.doc.text };
   const earlier = beforeOf(lastAttempt(c.db, task.id, 'body', { question: a.qn.id }))?.text ?? null;
   const expected = !earlier && unapproved(c.db, pr) ? [draftText(task.branch), ...approvedBefore(c.db, task, a.qn)] : null;
@@ -650,18 +647,11 @@ const viewReady = (url: string) => ['pr', 'view', url, '--json', 'state,isDraft,
  * again just before it writes. A poll since the request that finds the PR
  * ready already settles it too (prwatch).
  */
-function markReady(c: Out, task: TaskRow, pr: PrRow, a: { qn: QuestionRow; doc: DocumentRow }, commit: string | null): void {
-  const want = readyWanted(c.db, task.id);
-  if (!want) return;
-  // Read since anything of Callboard's changed it, and on the commit whose review converged.
-  if (!commit || pr.state !== 'OPEN' || pr.draft === 0 || !pr.due_at || pr.head_oid !== commit) return;
-  const last = lastAttempt(c.db, task.id, 'ready', { question: want.question });
-  if (waiting(last) && last!.at >= want.at) return;
-  if (bodyDrift(c.db, pr)) return;
+function markReady(c: Out, task: TaskRow, pr: PrRow, a: Approval, commit: string, question: number): void {
   const text: PrText = { title: prTitle(task, a.qn), body: a.doc.text };
   startWrite(c.db, {
     task: task.id, step: 'ready', what: `marking PR #${pr.number} of ${task.id} ready`,
-    ctx: { question: want.question, url: pr.url, number: pr.number, commit } satisfies ReadyCtx,
+    ctx: { question, url: pr.url, number: pr.number, commit } satisfies ReadyCtx,
     ...guarded(task, { kind: 'ready', view: viewReady(pr.url), commit, text, ready: ['pr', 'ready', pr.url] }),
   });
   settlePublishes(c, task.id);
@@ -800,52 +790,158 @@ export function settlePublishes(c: Out, taskId: string | null = null): void {
   });
 }
 
+/** Whether pr.draft-at-convergence was on when Callboard first saw the round. */
+const draftAllowedThen = (db: DB, task: TaskRow, round: number) => one(db, 'SELECT 1 FROM rounds WHERE task_id = ? AND n = ? AND draft_ok = 1', task.id, round) !== undefined;
+const draftAllowedNow = (db: DB, task: TaskRow) => draftAtConvergence(db, task, { fresh: true }) !== null;
+
 /** Whether the setting lets the task's converged round be published before the developer approves a PR body: on when Callboard first saw the round, and on now. */
 export function mayDraft(db: DB, task: TaskRow, round: number): boolean {
-  return one(db, 'SELECT 1 FROM rounds WHERE task_id = ? AND n = ? AND draft_ok = 1', task.id, round) !== undefined && draftAtConvergence(db, task, { fresh: true }) !== null;
+  return draftAllowedThen(db, task, round) && draftAllowedNow(db, task);
+}
+
+/** What a pass brings to a task's publishing: the commit the latest submission's review converged on, and its round (null while a review is under way), whether the task's delivery is on, and whether it is parked. */
+export interface PublishInput {
+  converged: { commit: string; round: { n: number } } | null;
+  delivery: boolean;
+  parked: boolean;
+}
+
+const PR_STATES: Record<string, 'closed' | 'merged'> = { CLOSED: 'closed', MERGED: 'merged' };
+
+/** What a fact was read from, kept for what the decision then says to do: the same reading, not a second one. */
+interface Found {
+  carried?: number;
+  to?: ReturnType<typeof destination>;
+  /** origin/<branch>, as read for whether the commit descends from it. */
+  head?: string | null;
+  places?: string[];
+}
+
+/** Reads once, when first asked. */
+function once<T>(read: () => T): () => T {
+  let got: { value: T } | undefined;
+  return () => (got ??= { value: read() }).value;
+}
+
+/** The facts, and the rows some were read from: what is done uses the same ones. */
+interface PassFacts {
+  ask: Ask;
+  found: Found;
+  approved: () => Approval | undefined;
+  pr: () => PrRow | undefined;
+}
+
+/** The facts the decision may ask for, each read when it is asked for, and nothing before. done: what this pass did already, which is not asked again. */
+function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean; pushed: boolean }): PassFacts {
+  const approved = once(() => approvedBody(c.db, task.id));
+  const pr = once(() => q.pr(c.db, task.id));
+  const commit = x.converged?.commit;
+  const found: Found = {};
+  const last = (step: PublishRow['step'], key: Parameters<typeof lastAttempt>[3]) => lastAttempt(c.db, task.id, step, key);
+  const ask: Ask = {
+    writeUnderWay: () => writeOf(c.db, task.id) !== undefined,
+    approval: () => {
+      const a = approved();
+      return !a ? 'none' : (a.qn.answered_at ?? '') >= getSetting(c.db, 'publishes_since', '') ? 'yes' : 'before-publishing';
+    },
+    delivery: () => x.delivery,
+    converged: () => x.converged !== null,
+    parked: () => x.parked,
+    draftAllowedThen: () => draftAllowedThen(c.db, task, x.converged!.round.n),
+    draftAllowedNow: () => draftAllowedNow(c.db, task),
+    pr: () => {
+      const p = pr();
+      return !p ? 'none' : PR_STATES[p.state ?? ''] ?? (p.state !== 'OPEN' ? 'unread' : p.draft === 0 ? 'ready' : 'draft');
+    },
+    hasApprovedText: () => {
+      const has = done.noted ? null : carriesApproved(c.db, task, pr()!, approved());
+      if (has !== null) found.carried = has;
+      return has !== null;
+    },
+    hasCommits: () => hasCommits(task.repo, task.base, commit!),
+    privateCommit: () => blocks(checkCommit(c.db, task, commit!)),
+    pushed: () => done.pushed || pushed(c.db, task, commit!),
+    pushAttempt: () => attemptOf(last('push', { commit: commit! })),
+    destination: () => {
+      const to = (found.to = destination(c.db, task));
+      return 'wait' in to ? 'wait' : 'problem' in to ? 'problem' : 'ok';
+    },
+    descends: () => {
+      const head = (found.head = remoteHead(task.repo, task.branch));
+      return !head || isAncestor(task.repo, head, commit!);
+    },
+    draftAttempt: () => attemptOf(last('draft', 'any')),
+    openAttempt: () => attemptOf(last('open', { question: approved()!.qn.id })),
+    privateText: () => {
+      const a = approved();
+      const p = pr();
+      const { title, body } = a ? { title: prTitle(task, a.qn), body: a.doc.text } : draftText(task.branch);
+      // The repository an edit goes to is the PR's, wherever origin points now.
+      found.places = privateInBody(c.db, task, title, body, a ? a.doc.path : 'the PR body', p && prRemote(p));
+      return found.places.length > 0;
+    },
+    textSet: () => pr()!.body_question === approved()!.qn.id,
+    bodyAttempt: () => attemptOf(last('body', { question: approved()!.qn.id })),
+    readyWanted: () => readyWanted(c.db, task.id) !== null,
+    // Whatever Callboard changes on the PR makes it due for a read at once.
+    readSince: () => pr()!.due_at !== null,
+    headConverged: () => pr()!.head_oid === commit,
+    readyAttempt: () => {
+      const want = readyWanted(c.db, task.id)!;
+      const r = last('ready', { question: want.question });
+      return r && r.at >= want.at ? attemptOf(r) : 'none';
+    },
+    textEdited: () => bodyDrift(c.db, pr()) !== null,
+  };
+  return { ask, found, approved, pr };
 }
 
 /**
- * One pass for a task: with a PR body approved, push the converged commit
- * (`converged`, the commit the latest submission's review converged on, or
- * null while a review is under way), open the PR once that is on origin,
- * and set a newly approved body on an open PR. With none approved, and
- * `early` (mayDraft), push it and open a draft. A private name in the commit
- * holds the push: the author is told to remove it.
+ * One pass for a task: does what nextPublish says comes next, and asks it
+ * again only after it noted a text GitHub has, or after a push that ended
+ * well. Each happens once a pass, so a pass pushes at most once.
  */
-export function publishPass(c: Out, task: TaskRow, converged: string | null, early = false): void {
-  // One write at a time: until its outcome is known, nothing else goes.
-  if (writeOf(c.db, task.id)) return;
-  const a = approvedBody(c.db, task.id);
-  if (!a && !early) return;
-  let pr = q.pr(c.db, task.id);
-  // GitHub has the approved text, though no answer to Callboard said so.
-  const has = pr ? carriesApproved(c.db, task, pr, a) : null;
-  if (pr && has !== null) {
-    tx(c.db, () => {
-      setBodyQuestion(c.db, task, pr!, has);
-      textApproved(c.db, task, pr!.url);
-    });
-    pr = q.pr(c.db, task.id);
+export function publishPass(c: Out, task: TaskRow, x: PublishInput): void {
+  const done = { noted: false, pushed: false };
+  for (;;) {
+    const facts = factsOf(c, task, x, done);
+    const act = nextPublish(facts.ask);
+    if (act.do === 'nothing' || act.do === 'wait') return;
+    if (act.do === 'note-text') {
+      const pr = facts.pr()!;
+      tx(c.db, () => {
+        setBodyQuestion(c.db, task, pr, facts.found.carried!);
+        textApproved(c.db, task, pr.url);
+      });
+      done.noted = true;
+    } else if (act.do === 'push') {
+      if (!push(c, task, x.converged!.commit, facts.found.to as Checked)) return;
+      done.pushed = true;
+    } else return perform(c, task, act, x.converged?.commit ?? null, facts);
   }
-  if (pr && (pr.state === 'MERGED' || pr.state === 'CLOSED')) return;
-  if (converged) {
-    // Nothing beyond the base: nothing to push and no PR (the developer decides the task's close instead).
-    if (!hasCommits(task.repo, task.base, converged)) return;
-    if (blocks(checkCommit(c.db, task, converged))) return;
-    if (!push(c, task, converged)) return;
+}
+
+/** The repository destination() found no problem with. */
+type Checked = { slug: string; local: boolean };
+
+/** Does what ends a pass: an open, an edit, a ready, or the record of why there is none. */
+function perform(c: Out, task: TaskRow, act: Exclude<Act, { do: 'nothing' | 'wait' | 'note-text' | 'push' }>, commit: string | null, { found, approved, pr }: PassFacts): void {
+  switch (act.do) {
+    case 'draft':
+    case 'open': {
+      const { slug } = found.to as Checked;
+      return open(c, task, commit!, slug, openingOf(c.db, task, approved(), slug));
+    }
+    case 'set-text':
+      return setBody(c, task, pr()!, approved()!);
+    case 'ready':
+      return markReady(c, task, pr()!, approved()!, commit!, readyWanted(c.db, task.id)!.question);
+    case 'refuse':
+      if (act.why === 'private text') return act.step === 'draft' ? privateDraft(c, task, commit!) : privateFailure(c, task, act.step, approved()!, found.places!);
+      if (act.why === 'force') return refusePush(c, task, commit!, { head: found.head! });
+      const { problem } = found.to as { problem: string };
+      return act.step === 'push' ? refusePush(c, task, commit!, { problem }) : refuseOpen(c, task, commit!, problem, approved());
   }
-  if (!a) {
-    if (!pr && converged) openDraft(c, task, converged);
-    return;
-  }
-  if (!pr) {
-    // Bodies approved before Callboard published were pushed and opened by their authors.
-    if (converged && (a.qn.answered_at ?? '') >= getSetting(c.db, 'publishes_since', '')) open(c, task, a, converged);
-    return;
-  }
-  if (pr.body_question !== a.qn.id) return setBody(c, task, pr, a);
-  markReady(c, task, pr, a, converged);
 }
 
 /**
