@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-30
+prs: [213]
 ---
 
 # Admit test runs by estimated cost, in a fast and a slow lane
