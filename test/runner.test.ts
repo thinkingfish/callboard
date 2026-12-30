@@ -1,8 +1,9 @@
 // test/run.ts, the runner behind npm test: a signal sent to its pid alone
 // must stop its test processes before it removes the run's directory and
 // releases its place; and a quick check runs what it names, says how each
-// tier ended, and never enters admission. When runs start is in
-// test/runner-admission.test.ts and test/runner-queue.test.ts.
+// tier ended. When runs start is in
+// test/runner-admission.test.ts, test/runner-queue.test.ts, and
+// test/runner-lanes.test.ts.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -11,7 +12,7 @@ import { withStdio } from '../src/stdio.ts';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gateListening } from './cpugate.ts';
-import { TIMES_FILE } from './file-times.ts';
+import { CPU_FILE, TIMES_FILE } from './file-times.ts';
 import { ROOT } from './base.ts';
 import { fileTimesIn } from './parts.ts';
 import { alive, inherited, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
@@ -87,7 +88,7 @@ test('a quick check with no files named runs the typecheck and every unit and CL
   const q = await quick(t, dir, []);
   assert.equal(q.code, 0, q.out);
   assert.deepEqual(q.ran, ['cli', 'unit']);
-  assert.match(summary(q.out), /^Quick check passed \(npm run check:quick, outside the test queue, \d+s\):\n  typecheck \(tsc --noEmit\): passed in \d+s\n  unit files: passed in \d+s, every one in test\/ \(1\)\n  CLI files: passed in \d+s, every one in test\/ \(1\)\n  end-to-end files: none named\n  left behind: nothing$/);
+  assert.match(summary(q.out), /^Quick check passed \(npm run check:quick, \d+s\):\n  typecheck \(tsc --noEmit\): passed in \d+s\n  unit files: passed in \d+s, every one in test\/ \(1\)\n  CLI files: passed in \d+s, every one in test\/ \(1\)\n  end-to-end files: none named\n  left behind: nothing$/);
 });
 
 test('a quick check runs the end-to-end files named, two at once, and says which', async (t) => {
@@ -302,25 +303,22 @@ test('npm test passes its arguments on to node --test in their order: a glob, ea
   assert.ok(!existsSync(two), 'no report file was written');
 });
 
-test('a quick check starts at once while a full run holds the only place and another waits, and leaves no trace in admission', async (t) => {
+test('a quick check goes through the queue as a full run does: it is admitted and logged, records what its files cost, and leaves no file of its own', async (t) => {
   if (noSockets(t)) return;
   const dir = testDir(t);
-  const env = { ...machine(t, dir).env, CALLBOARD_TEST_SLOTS: '1' };
-  const a = runner(t, dir, 'a', env, 'e2e-still-running.ts');
-  await until('the full run runs', () => a.testPid() !== null);
-  const b = runner(t, dir, 'b', env);
-  await until('the next full run waits', () => /waiting for the machine/.test(b.stderr()));
-  const before = logLines(dir);
-
-  const q = await quick(t, dir, ['test/e2e-pass.test.ts'], env);
+  const q = await quick(t, dir, ['test/e2e-pass.test.ts'], machine(t, dir).env);
   assert.equal(q.code, 0, q.out);
   assert.deepEqual(q.ran, ['cli', 'e2e-pass', 'unit']);
-  assert.doesNotMatch(q.out, /waiting|admitted|starting ahead/);
-  assert.equal(b.testPid(), null, 'the waiting run still waits');
-  assert.deepEqual(logLines(dir), before, 'no admission log line');
+  assert.doesNotMatch(q.out, /waiting|admitted/, 'with no other run it starts at once');
+  assert.deepEqual(logLines(dir).map((l) => l.split(' ')[1]), ['admitted', 'finished']);
   assert.deepEqual(readdirSync(dir).filter((n) => n.includes(String(q.pid))), [], 'no ticket or lock of its own');
-  a.release();
-  await until('the waiting run starts once the full run ends', () => b.testPid() !== null);
+  // Nothing was on record: three files at one core-minute each, and the typecheck. The next run has all three, end-to-end files too.
+  assert.match(logLines(dir)[0]!, / core-min=3\.25 /);
+  for (const f of [TIMES_FILE, CPU_FILE]) {
+    const store = Object.values(JSON.parse(readFileSync(join(dir, f), 'utf8')) as Record<string, Record<string, number>>)[0]!;
+    assert.deepEqual(Object.keys(store).sort(), ['test/cli-pass.test.ts', 'test/e2e-pass.test.ts', 'test/unit.test.ts'], f);
+    assert.ok(Object.values(store).every((ms) => ms > 0 && ms < 60_000), JSON.stringify(store));
+  }
 });
 
 // The CPU gate (test/cpugate.ts), on a fake machine of 16 cores: the quick fixture's unit and CLI files run in one
@@ -331,7 +329,7 @@ const busy = (t: TestContext, dir: string, cpu: number) => {
   return { ...m.env, CALLBOARD_TEST_CPU_GATE: 'on', RUNNER_OVERLAP_MS: '3000' };
 };
 
-test('on a busy CPU a quick check runs its files one at a time, finishes, says it held one back, and leaves no trace in admission', async (t) => {
+test('on a busy CPU a quick check runs its files one at a time, finishes, says it held one back, and leaves no file of its own', async (t) => {
   if (noSockets(t)) return;
   const dir = testDir(t);
   const q = await quick(t, dir, [], { ...busy(t, dir, 15), RUNNER_OVERLAP_MS: '1500' });
@@ -339,7 +337,6 @@ test('on a busy CPU a quick check runs its files one at a time, finishes, says i
   assert.deepEqual(q.ran, ['cli', 'unit']);
   assert.deepEqual(q.overlap, [], 'neither file ran beside the other');
   assert.match(summary(q.out), /\n  end-to-end files: none named\n  CPU gate: held back 1 file for CPU, \d+ s in all; ran 1 file at once at the busiest\n  left behind: nothing$/);
-  assert.deepEqual(logLines(dir), [], 'no admission log line');
   assert.deepEqual(readdirSync(dir).filter((n) => n.includes(String(q.pid))), [], 'no ticket, lock, or note of its own left');
 });
 
@@ -398,7 +395,7 @@ test('a quick check sent SIGTERM while its gate measures its first window remove
   const roots = () => readdirSync(dir).filter((n) => n.startsWith('cb-run-'));
   // Its socket is a file in its root, or, where that path is too long (a long CALLBOARD_TEST_TMP), an abstract name.
   await until('the gate listens', () => gateListening(`@callboard-test-gate-${child.pid}`) || roots().some((r) => gateListening(join(dir, r, 'gate.sock'))));
-  assert.ok(existsSync(join(dir, `callboard-test-quick-${child.pid}.lock`)), 'callboard tests lists it');
+  assert.ok(existsSync(join(dir, `callboard-test-run-${child.pid}.lock`)), 'callboard tests lists it');
   child.kill('SIGTERM');
   assert.equal(await exited, 130);
   assert.deepEqual(roots(), [], 'its directory is gone');

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { NEEDS_REASON } from '../src/core/prefs.ts';
 import { openDb } from '../src/db.ts';
-import { draftAtConvergence } from '../src/prefs.ts';
+import { ciChoice, ciDecides, draftAtConvergence } from '../src/prefs.ts';
 import { q } from '../src/store.ts';
 import { advance, basicInitiative, fakeGh, rows, seededPair, setup, type Env } from './helpers.ts';
 
@@ -21,7 +21,7 @@ function shown(text: string, key: string): string {
   return new RegExp(`^  ${key.replaceAll('.', '\\.')} +(.*)$`, 'm').exec(text)?.[1] ?? '(no line)';
 }
 
-/** For one test, a key that needs a reason: none ships as one here. */
+/** For one test, a key that needs a reason, on any layer but global: the one that ships as one, check.full, is a repository's only. */
 function policy(t: TestContext, key: string): string {
   NEEDS_REASON.add(key);
   t.after(() => NEEDS_REASON.delete(key));
@@ -370,4 +370,63 @@ test("a policy's commands go by what ssh's settings make of origin's host now", 
   const after = e.cb('attention');
   assert.match(after, /<a clone of one\.example\/acme\/a>/);
   assert.ok(!after.includes(`--repo ${a} `), after);
+});
+
+const FULL = 'check.full';
+const GUIDE = /docs\/guide\/checks\.md, "Choose where the full check runs"/;
+
+/** What decides the task's full check, read as its callers read it. */
+function choice(e: Env, task = 'demo.1') {
+  const db = openDb(join(e.home, 'callboard.db'));
+  try {
+    const row = q.task(db, task)!;
+    return { decides: ciDecides(db, row), choice: ciChoice(db, row) };
+  } finally {
+    db.close();
+  }
+}
+
+test('check.full is one repository\'s choice, with a reason, and only where a draft PR opens at convergence', (t) => {
+  const e = setup(t);
+  fakeGh(e);
+  basicInitiative(e, { profileDir: e.profile('acme'), delivery: 'on' });
+  e.cb('tick');
+  assert.match(shown(e.cb('pref', 'show', '--for', 'demo.1'), FULL), /^local +\(default\)$/);
+  for (const layer of [[], ['--workspace', 'acme'], ['--initiative', 'demo']]) {
+    const r = e.cbRaw({}, 'pref', 'set', ...layer, FULL, 'ci', '--because', 'x');
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /check\.full is set only on a repo layer: /);
+  }
+  assert.match(e.cbRaw({}, 'pref', 'set', '--repo', e.repo, FULL, 'github', '--because', 'x').out, /check\.full is local or ci, not "github"/);
+  assert.match(e.cbRaw({}, 'pref', 'set', '--repo', e.repo, FULL, 'local').out, /check\.full needs a reason/);
+  const off = e.cbRaw({}, 'pref', 'set', '--repo', e.repo, FULL, 'ci', '--because', 'free runners');
+  assert.notEqual(off.status, 0);
+  assert.match(off.out, /CI would first run after you approve a PR body: turn on drafts at convergence first, callboard pref set --workspace acme --repo \S+ pr\.draft-at-convergence on/);
+  assert.equal(choice(e).decides, false);
+  e.cb('pref', 'set', '--repo', e.repo, DRAFTS, 'on');
+  assert.match(e.cb('pref', 'set', '--repo', e.repo, FULL, 'ci', '--because', 'free runners'), GUIDE);
+  assert.equal(choice(e).decides, true);
+  assert.match(e.cb('pref', 'show', '--for', 'demo.1'), GUIDE);
+});
+
+test('turning drafts off, or an origin that changed, brings back the local full check, and says why; the reason stays the developer\'s', (t) => {
+  const e = setup(t);
+  fakeGh(e);
+  basicInitiative(e, { profileDir: e.profile('acme'), delivery: 'on' });
+  e.cb('tick');
+  assert.deepEqual(choice(e), { decides: false, choice: { kind: 'local' } });
+  e.cb('pref', 'set', '--workspace', 'acme', DRAFTS, 'on');
+  e.cb('pref', 'set', '--repo', e.repo, FULL, 'ci', '--because', 'the runners cost nothing');
+  const on = choice(e);
+  assert.equal(on.decides, true);
+  assert.deepEqual({ ...on.choice, since: '' }, { kind: 'ci', from: 'repo github.com/acme/demo', since: '' });
+  assert.doesNotMatch(JSON.stringify(on), /cost nothing/);
+  e.cb('pref', 'set', '--repo', e.repo, DRAFTS, 'off');
+  const off = choice(e);
+  assert.equal(off.decides, false);
+  assert.match((off.choice as { why: string }).why, /pr\.draft-at-convergence is off/);
+  e.cb('pref', 'set', '--repo', e.repo, DRAFTS, 'on');
+  assert.equal(choice(e).decides, true);
+  e.git('remote', 'set-url', 'origin', 'https://github.com/someone/else.git');
+  assert.equal(choice(e).decides, false, 'another repository was not asked about');
 });

@@ -28,7 +28,7 @@ export const KIND_HELP: Record<DelegationKind, string> = {
   'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's workspace (callboard cleanup temp). Covers those [cleanup] items",
   park: "parking a task while its work waits (callboard park: each session writes a handoff note, then ends), and resuming it (callboard resume, never --force), subject to the memory gate. Covers [parked]",
-  tests: "moving a task's test run, waiting or next, to the head of the test queue, and putting it back (callboard tests first <task>|<pid> [--undo]). A run that belongs to no task stays yours to move",
+  tests: "moving a task's test run, waiting or next, to the head of its lane of the test queue, and putting it back (callboard tests first <task>|<pid> [--undo]). A run that belongs to no task stays yours to move",
 };
 
 /**

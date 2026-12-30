@@ -202,19 +202,18 @@ test('submit says what the commit\'s change needs and whether a recorded run cov
   assert.equal(needCommand('demo.1', { ...nvQuick, at: 'd'.repeat(40) }), `callboard check --task demo.1 --quick --base ${'d'.repeat(40)}`, 'measured from a PR\'s polled base: that commit');
   assert.equal(needCommand('demo.1', nvFull), 'callboard check --task demo.1');
   const covered = submitCheckLine(C, standingFor([quickRun(['test/e2e-say.test.ts'])], nvQuick.need), 'npm run check', nvQuick, 'demo.1');
-  assert.match(covered, /^a{12}: its change against main needs the quick check with 1 end-to-end file \(code \(changed code run by 1 end-to-end file\): src\/say\.ts\)\. A recorded check covers it: `npm run check:quick -- test\/e2e-say\.test\.ts` passed on a clean tree \(exit 0, 1m 01s, finished .*, quick check with 1 end-to-end file, run by demo\.1\.reviewer\).*The reviewer is told not to run it again\.$/);
+  assert.match(covered, /^a{12}: its change against main needs the quick check with 1 end-to-end file \(code \(changed code run by 1 end-to-end file\): src\/say\.ts\)\. A recorded check covers it: `npm run check:quick -- test\/e2e-say\.test\.ts` passed on a clean tree \(exit 0, 1m 01s, finished .*, quick check with 1 end-to-end file, run by demo\.1\.reviewer\).*The review request shows it\.$/);
   const short = submitCheckLine(C, standingFor([quickRun([])], nvFull.need), 'npm run check', nvFull, 'demo.1');
-  assert.match(short, /needs the full check \(test runner .*\)\. No recorded check covers it; the reviewer runs callboard check --task demo\.1 before it converges\.$/);
+  assert.match(short, /needs the full check \(test runner .*\)\. No recorded check covers it\. The reviewer runs no tests, .*record a check of this commit \(callboard check --task demo\.1\)/);
 });
 
 const t: TaskCtx = { taskId: 'demo.1', title: 'Demo', initiative: 'Demo', goal: 'g', branch: 'feat/demo', base: 'main', brief: 'b', prefs: [], journal: false, check: 'npm run check' };
 
-test('the review request asks for what the change needs before converging, and spares a covered commit', () => {
+test('the review request says what the change needs and which recorded run covers it, and asks for none', () => {
   const covered = reviewCheckLine({ ...t, need: nvQuick }, C, standingFor([quickRun(['test/e2e-say.test.ts'])], nvQuick.need));
-  assert.match(covered, /^a{12}: its change against main needs the quick check with 1 end-to-end file .*A recorded check covers it: .*Do not run it again: run the specific tests that bear on a finding\./);
+  assert.match(covered, /^a{12}: its change against main needs the quick check with 1 end-to-end file .*A recorded check covers it: [^\n]*\n$/);
   const open = reviewCheckLine({ ...t, need: nvFull }, C, standingFor([quickRun([])], nvFull.need));
-  assert.match(open, /No recorded check covers it\. Run the specific tests that bear on a finding\. Before you sign --verdict converged, run callboard check --task demo\.1 on this commit, .*converge only if it passes; a failure is a finding\. If you think the change needs more tests than that, say so as a finding\.\n$/);
-  assert.doesNotMatch(open, /If the repository's agent instructions keep a full check/, 'the need replaces the deferral to the instructions');
+  assert.match(open, /needs the full check .*No recorded check covers it\. The author's evidence is then in the submission's note or their round\.\n$/);
 });
 
 test('status\'s Check line says what the PR\'s change needs, and reuses only a run that covers it', () => {

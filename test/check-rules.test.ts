@@ -14,20 +14,20 @@ const t: TaskCtx = { taskId: 'demo.1', title: 'T', initiative: 'I', goal: '', br
 const part = (role: PartCtx['role']): PartCtx => ({ role, agentName: `claude-${role}`, worktree: '/w', context: [] });
 
 test("the author's briefing and findings prompt ask for the repository's author-round check", () => {
-  assert.match(briefing(t, part('author')), /Before you submit a revision or sign a round, run the check the repository's agent instructions \(AGENTS\.md or CLAUDE\.md\) ask of an author round, and say which tests ran\.\n/);
+  assert.match(briefing(t, part('author')), /Before you submit a revision or sign a round, run the check the repository's agent instructions \(AGENTS\.md or CLAUDE\.md\) ask of an author round, and say which tests ran\. The reviewer runs no tests: /);
   assert.match(findingsPrompt(t, part('author'), { id: 1, round: 2, commit: 'c0ffee', reviewer: 'r' }), /3\. Commit your fixes, run the check your repository asks of an author round, then sign one round:\n/);
 });
 
-test('every review request says the full check comes before a converged verdict, and a failure is a finding', () => {
+test('every review request says the reviewer runs no tests and judges the evidence, whatever the repository\'s instructions say', () => {
   const p = part('reviewer');
-  const line = /Check the commit as the repository's agent instructions \(AGENTS\.md or CLAUDE\.md\) say\. Where they keep a full check for convergence, run it on this exact commit before --verdict converged, unless this request shows a passing recorded check of it; a failure there is a finding\.\nWrite exactly one round:/;
+  const line = /Run no test suite, no quick check, and none of the author's tests again, whatever the repository's agent instructions \(AGENTS\.md or CLAUDE\.md\) ask of a reviewer\. [^\n]*\nWrite exactly one round:/;
   const prompts = {
     first: firstReviewPrompt(t, p, { id: 1, revision: 'c0ffee', commit: 'c0ffee', inputs: [], note: '' }),
     again: reReviewPrompt(t, p, { id: 2, round: 3, repliesTo: 2, commit: 'c0ffee', priorRounds: [2], author: 'a' }),
     'catch-up': catchUpPrompt(t, p, { id: 3, round: 4, reviewed: 'c0ffee', tip: 'decade' }),
   };
   for (const [name, text] of Object.entries(prompts)) assert.match(text, line, name);
-  for (const [name, text] of Object.entries(prompts)) assert.doesNotMatch(text, /npm run/, `${name}: no repository's command`);
+  for (const [name, text] of Object.entries(prompts)) assert.doesNotMatch(text, /npm run|before --verdict converged/, name);
 });
 
 test("AGENTS.md: every round runs what the change's scope gives, the docs and console-page rules are cases of it, and check:quick is a script", () => {
@@ -35,7 +35,9 @@ test("AGENTS.md: every round runs what the change's scope gives, the docs and co
   assert.match(agents, /Which check a round needs: what the change's scope gives\./);
   assert.match(agents, /docs \(`docs\/`, `\*\.md` outside `src\/` and `test\/`, and the license files at the top\), the console page \(`src\/console\.html` and `src\/board\.ts`, the board only it reads\), and unit and CLI tests need the quick check with no end-to-end file/);
   assert.match(agents, /An author round needs `npm run check:quick` to pass; with no files named it runs the files the scope gives\./);
-  assert.match(agents, /nobody runs less than the scope gives\. Before signing `--verdict converged`, it runs what the review request names on that exact commit/);
+  assert.match(agents, /The reviewer runs no test suite, no quick check, and none of the author's tests again/);
+  assert.match(agents, /Where `check\.full` is `ci`/);
+  assert.doesNotMatch(agents, /The reviewer runs it before converging|Before signing `--verdict converged`, it runs/);
   assert.match(agents, /Before merging, the lead runs what the `Check` line says the PR's change needs, measured from the PR's base as last polled, on the PR merged with current main/);
   assert.match(agents, /against its merge base with the task's base branch, main unless the task names another/);
   assert.doesNotMatch(agents, /A docs-only commit .* needs only `npm run check:quick`/, 'the docs rule is a case of the scope, not prose of its own');

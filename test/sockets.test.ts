@@ -28,7 +28,7 @@ test('where sockets are refused, a quick check passes in part: it leaves out the
   assert.equal(q.code, 0, q.out);
   assert.deepEqual(q.ran, ['beside', 'unit'], 'the rest of the marked test\'s file still runs');
   const said = summary(q.out);
-  assert.match(said, /^Quick check passed in part \(npm run check:quick, outside the test queue, \d+s\): it does not cover what it left out\n/);
+  assert.match(said, /^Quick check passed in part \(npm run check:quick, \d+s\): it does not cover what it left out\n/);
   assert.match(said, /\n  end-to-end files: none run, 1 left out\n/);
   assert.ok(said.includes(`\n  left out, as this process may not open a socket (listen EPERM: refused by the test), for a run outside the agent's sandbox:\n    ${LISTENS}\n    ${E2E}\n`), said);
   assert.deepEqual(partial(dir), { why: 'this process may not open a socket (listen EPERM: refused by the test)', tests: [LISTENS], files: [E2E] });

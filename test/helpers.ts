@@ -1017,11 +1017,15 @@ export interface FakeCiJob {
   notice?: false;
   /** The run's attempt the job ran in (left out, the first): a later one ran its name again. */
   attempt?: number;
+  /** When it started, in ISO form; left out, a time long past. */
+  startedAt?: string;
+  /** The error annotations its run wrote: each one's title and message. */
+  errors?: { title: string; message: string }[];
 }
 
 /** When a fake CI job started and ended (gh's placeholder while it runs), as the head's checks and the run's job list both give it. */
 function ciTimes(j: FakeCiJob): { started: string; ended: string } {
-  const started = '2026-12-05T10:00:00Z';
+  const started = j.startedAt ?? '2026-12-05T10:00:00Z';
   return { started, ended: j.result === 'running' ? '0001-01-01T00:00:00Z' : new Date(Date.parse(started) + (j.minutes ?? 1) * 60_000).toISOString().replace('.000Z', 'Z') };
 }
 
@@ -1148,7 +1152,8 @@ export function fakeGh(e: Env, o: { origin?: string; here?: boolean } = {}): Fak
       const all = [...(s.ci?.jobs ?? []), ...(s.ci?.unlisted ?? [])];
       for (const j of all) {
         const notice = s.ci!.checked && j.notice !== false ? [{ annotation_level: 'notice', title: 'callboard check', message: `head ${s.ci!.checked.head} merged with base ${s.ci!.checked.base}`, path: '.github', start_line: 1, end_line: 1 }] : [];
-        writeFileSync(join(dir, `annotations-${j.id}.json`), JSON.stringify(notice));
+        const errors = (j.errors ?? []).map((x) => ({ annotation_level: 'failure', ...x, path: '.github', start_line: 1, end_line: 1 }));
+        writeFileSync(join(dir, `annotations-${j.id}.json`), JSON.stringify([...notice, ...errors]));
       }
       if (s.ci) {
         // The run as gh api answers it, and its jobs as its job list does (test/fake-gh.ts).

@@ -27,37 +27,51 @@ text. Change it here, not in a harness-specific copy.
   unit files are the rest: the pure core, the engine against a temp
   database, the simulator, and the runner. A new test that needs no
   session goes in a CLI or unit file.
-  A run starts when the machine has room for it: it waits, and says why,
-  while CPU, disk, or memory use, with what earlier runs added, would not
-  take one more run, starts in the order runs arrived (unless one was
-  moved to the head), and starts at once
-  when no other run is in progress or waiting. At most two runs with
+  Every run, a quick check too, waits in one of two lanes, by its cost:
+  the CPU time its files used when they last passed, in core-minutes (one
+  for a file with no record). The fast lane takes a run that costs at most
+  four fifths of the whole suite, the slow lane the rest. A run starts when
+  the machine has room for it: it waits, and says why, while CPU, disk, or
+  memory use, with what earlier runs added, would not take one more run,
+  and starts at once when no other run is in progress or waiting. Within a
+  lane runs start in the order they arrived (unless one was moved to the
+  head). The fast lane goes first, until fast runs that cost twice the line
+  between the lanes have passed a slow run that could go; then that one
+  goes. A quick check or a fast run that costs more than 2 core-minutes
+  starts only when no other such run is in progress; a cheaper one, as of
+  docs or of one file, needs only room. At most two slow runs with
   end-to-end files go at once (`CALLBOARD_TEST_E2E_RUNS`; 1 runs them one
-  at a time); runs with no end-to-end file start beside anything, and ahead
-  of earlier runs that wait on that limit (`test/admission.ts`;
+  at a time) (`turnOf` in `src/core/testqueue.ts`, `test/admission.ts`;
   `CALLBOARD_TEST_SLOTS`, when set, is the most runs at once; admissions
   and what each run added are logged to
-  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). `callboard tests` lists the
-  runs in progress and waiting, with each one's task and why it waits, and
-  `callboard tests first <task>|<pid>` moves one to the head of the queue.
+  `$XDG_RUNTIME_DIR/callboard-test-runs.log`). So start a check in the
+  background: it may wait longer than your harness lets a command run. A
+  run that cannot write `$XDG_RUNTIME_DIR`, as in Codex's sandbox, waits
+  its turn too, but later runs may go before it; a slow one fails at once
+  and says to run it outside. `callboard tests` lists the
+  runs in progress and each lane's waiting runs, with each one's task, cost,
+  and why it waits, and
+  `callboard tests first <task>|<pid>` moves one to the head of its lane.
   To stop `npm test` or `npm run check:quick`, press Ctrl-C once. Without
   a terminal, find the runner PID with `callboard tests` outside a lane.
   In a lane that command is unavailable. For a run you started there,
   use `pgrep -af 'test/run.ts'` in the same session to find the Node
   runner. For any other run in a lane, ask the developer. Confirm the run
   is yours (`docs/guide/waiting.md`, step 5) before issuing `kill <pid>` once.
-  Allow about 25 seconds for the tests to stop, then time for cleanup.
+  Allow about 31 seconds of possible waits with a confirmed pause
+  (1 + 5 + 25), about 25 without /proc, plus cleanup. These are estimates, not exit
+  deadlines.
   During shutdown the runner ignores further SIGINT and SIGTERM while it
   waits for tests to stop. It then sweeps its directory, releases any
-  admission and removes its listing (quick checks appear outside the queue).
+  admission and removes its listing.
   Killing the runner outright (SIGKILL) frees its queue place but skips
   cleanup. Tests can keep running and the directory can remain for a
   later run to sweep. Step 5 also explains how to identify surviving
   tests with `pgrep -af 'node.*test'` before signaling them. While it stops
   tests, the runner keeps the process that reads their output paused
   (state `T` in `ps`), so they can finish reporting and cleaning up; a
-  runner killed outright just then leaves it so, and `kill -CONT <pid>`
-  lets it end.
+  runner killed outright just then leaves it stopped. Follow step 5 to verify the reader before
+  using `kill -CONT <pid>`.
   The runner executes unit and CLI files
   together, eight at once (`CALLBOARD_TEST_UNIT_CONCURRENCY`), the
   longest first by the times they took when they last passed (a file
@@ -83,17 +97,33 @@ text. Change it here, not in a harness-specific copy.
   (`test/place.ts`), as do a test file run on its own and `npm run sim`;
   `CALLBOARD_TEST_TMP` names another directory. Where `/dev/shm` is missing,
   is no tmpfs, runs no scripts, or has less free than a run may keep there,
-  or where less memory is available than that above
-  `resources.min-available`, the files go under the system temp directory,
+  or where known available memory is below
+  `resources.min-available` plus the limit, the files go under the system temp directory,
   and one line says so and why; systems other than Linux always use that. GitHub's runners
   have a `/dev/shm`, so CI follows the same rule. A run that keeps more than
   512 MiB in memory (`CALLBOARD_TEST_MEMORY_LIMIT`) is stopped and fails,
-  naming the largest directory and the test files it was running. A
+  naming the largest directory and, for the runner, any known open files.
+  For example, `CALLBOARD_TEST_MEMORY_LIMIT=256MiB npm test` also changes
+  both placement checks (default memory threshold 4 GiB + 512 MiB).
+  The runner creates a child root even under `CALLBOARD_TEST_TMP`.
+  Standalone helpers and simulation use an override directly, without a
+  new root, sweep or watcher. Otherwise they create a root on demand and
+  watch it on tmpfs. Only the runner adds “Running then”. A
   test that makes a temp directory or a Callboard home uses `tempDir(t)`
   or `setup(t)` from `test/helpers.ts`, which remove it when the test
   ends. A file whose tests all start from one long preparation makes it
   once and puts it back before each (`savedHome`, as in
-  `test/cli-draft-pr.test.ts`). `setup(t)` turns the daily digest off, so no run that crosses
+  `test/cli-draft-pr.test.ts`). Save a home without running sessions
+  and restore before each sequential subtest. In that file, cases
+  registered with `onDraft(...)` are subtests of “with a draft open”.
+  Select the group by its parent title with
+  `npm test -- --test-name-pattern='with a draft open' test/cli-draft-pr.test.ts`.
+  A pattern matching only a child title never enters the parent. The file
+  can pass without running any case. Check that your case appears in the
+  output. Matching both parent and child still runs the whole group.
+  To narrow it, keep the parent filter and add
+  `--test-skip-pattern='other case title'` to exclude matching children.
+  Quick checks accept file paths only. `setup(t)` turns the daily digest off, so no run that crosses
   its default time gets one; a test about the digest sets `digest.at` on
   its workspace. Each home takes no real home's tag, and its sessions run on a
   tmux server of its own (`e.server`, `e.tmux(...)`), never the developer's.
@@ -144,22 +174,26 @@ text. Change it here, not in a harness-specific copy.
   fake-agent marker (`agentDid`) or a database row where one exists;
   a fake agent that must stay busy waits at a gate the test opens
   (`openGate`), never a scripted sleep.
-- `npm run check`: runs both, the full check. The reviewer runs it before
-  converging, and the lead before merging, when the change's scope needs
-  it (see Review exchange).
-- `npm run check:quick -- [test/e2e-<name>.test.ts ...]`: runs
-  `tsc --noEmit`, the unit and CLI files, and the end-to-end files the
-  change's scope gives (see Which check a round needs), with any named
+- `npm run check`: runs both, the full check. Who runs it is the
+  developer's choice for the repository (see Review exchange): CI, or the
+  author and the lead here. A reviewer never runs it.
+- `npm run check:quick -- [test/<name>.test.ts ...]`: runs
+  `tsc --noEmit`, the unit and CLI files, and existing end-to-end files the
+  quick scope gives (see Which check a round needs), with any named
   besides, two at once (`CALLBOARD_TEST_CONCURRENCY`). It leaves out the
   unit and CLI files `check-scope.json` says the change cannot break: for
   docs alone, all but the tests that read docs; for a change that touches
   nothing they cover, the test tools' own tests. It names what it left out
-  and why, and runs every file when it cannot tell what changed. It never
-  enters the test queue: it starts at once, takes no place, and writes no
-  admission log line, whatever else runs (`callboard tests` lists it,
-  outside the queue). Everything else is as in
+  and why, and explains the scope in the summary.
+  Named paths add files, even an otherwise omitted unit or CLI file.
+  With unknown scope it selects all unit and CLI files and only named
+  end-to-end files. Full or unknown scope still needs the full check.
+  Socket omissions apply after selection. See “The unit and CLI files it
+  leaves out” in `docs/design-m1.md`. It
+  waits in the test queue like any other run, most often in the fast lane.
+  Everything else is as in
   `npm test`: its own temp root, a tmux server per test home, the CPU gate
-  (while it holds files back, `callboard tests` says how many the check
+  (while it holds a run's files back, `callboard tests` says how many it
   runs at once), and the leftovers check. It ends with a summary of what it ran, and how each
   part ended and how long it took, and the change's scope and why; quote it
   in your round.
@@ -233,7 +267,9 @@ text. Change it here, not in a harness-specific copy.
   `test/base.ts` the helpers that need nothing of Callboard's own;
   `test/place.ts` where the tests' files go, and the limit on what a run
   keeps in memory;
-  `test/offline.ts` the environment that keeps tests off the network;
+  `test/offline.ts` the environment that limits Git to file and sets
+  a refusing proxy at 127.0.0.1:9 with localhost exempt. Programs that
+  ignore proxy variables can still connect;
   `test/sockets.ts` the probe for whether sockets are refused, and the mark
   of a test that needs one;
   `test/tmux-server.ts` names, kills, and checks
@@ -242,12 +278,20 @@ text. Change it here, not in a harness-specific copy.
 - `test/sim/` holds the deterministic simulator: the real engine and CLI,
   in process, against a simulated runtime, harnesses, developer, clock, and
   `gh`, under a seeded scheduler, with invariants checked after every
-  event. `npm run sim -- --seeds N` explores seeds; a failure not listed in
-  `test/sim/known.ts` is shrunk to a regression in `test/sim/regressions/`.
+  event. `npm run sim -- --seeds N` explores N seeds starting at
+  `--from S` (default 1).
   `--closing` also closes, abandons, parks, and reopens the task at any
   moment and judges what each close did (`test/sim/closing.ts`).
   `--drafts` turns draft PRs on, and `--journal` an engineering journal the
   author closes (`withDrafts`, `withJournal` in `test/sim/scheduler.ts`).
+
+  To reproduce a failure, use `--seed` with the options that found it.
+  For example, `npm run sim -- --closing --seed 42 --no-shrink` prints
+  seed 42’s event log. Without `--no-shrink`, the simulator also shrinks
+  a new invariant failure absent from `test/sim/known.ts` and saves it
+  under `test/sim/regressions/`. Run `npm test -- test/sim-scenarios.test.ts`
+  to replay all saved regressions.
+
   A new option goes in a function like these, never in `configFor`, so the
   seeds in use keep their runs.
   `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),
@@ -277,10 +321,11 @@ text. Change it here, not in a harness-specific copy.
   `nowMs()` or `nowIso()`, never `Date.now()` or `new Date()`, so tests
   can advance it, or freeze it (`CALLBOARD_TEST_CLOCK`).
 - `src/testqueue.ts` is `callboard tests`: the test runs as they announce
-  themselves, and moving one to the head of the queue. It also reads the
+  themselves, by lane, and moving one to the head of its lane. It also reads the
   runner's files for the runner (tickets, run locks, requests) and finds
   the queue place of a session's command that waits for a test run;
-  `src/core/testqueue.ts` holds the order, which `test/admission.ts` reads
+  `src/core/testqueue.ts` holds the order, the lanes' rules, and what a
+  run is expected to cost, which `test/admission.ts` reads
   too, and the estimates. `src/testqueuefiles.ts` holds the runner's files
   themselves, which the runner reads through it without loading the
   database.
@@ -342,6 +387,12 @@ text. Change it here, not in a harness-specific copy.
   a change's scope from git (its paths against its merge base, the
   declaration there, and the map recorded for that code), and
   `src/core/scope.ts` holds the rule.
+- `src/cigate.ts` holds what waits on CI where it runs the full check
+  (`check.full`): the briefing, the PR body, and a merge Callboard makes
+  itself; the failures its author is told of; attention's `[ci]` item; and the
+  list of such tasks (`ci-tasks.json` beside the recorded checks) that
+  `callboard check` and `submit` read in a sandbox. `ciVerdict` in
+  `src/core/ci.ts` is the one reading of what CI says of a commit.
 - `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it, and
   the narrower lane an advisor on agy always starts in (`agyLaneFor`): agy's
@@ -541,18 +592,30 @@ stands. CI runs everything either way.
 
 - An author round needs `npm run check:quick` to pass; with no files named
   it runs the files the scope gives. The round quotes the summary, which
-  says which files ran and why. When the scope needs the full check, the
-  summary says so, and the author runs `callboard check --task <task>`
-  before submitting a revision it considers ready to converge.
-- The reviewer reviews with the quick check, and may ask for more tests as
-  a finding; nobody runs less than the scope gives. Before signing
-  `--verdict converged`, it runs what the review request names on that
-  exact commit: `callboard check --task <task> --quick` for a quick scope,
-  `callboard check --task <task>` for the full check, either of which
-  records the result for the commit. A failure there is a finding, not a
-  convergence. It skips the run when the request shows a passing recorded
-  run on a clean tree of that commit that covers the scope (a full run
-  covers any).
+  says which files ran and why.
+- Each submission or round states, for its exact commit, the command, the
+  test files, and the result, in `--note`, the round, or a recorded check.
+- The preference `check.full` says who runs the full check. It is not in
+  the repository, so your briefing says which holds.
+  - Where `check.full` is `ci`, CI runs it on the draft PR Callboard opens
+    once the review converges, and nobody runs it here. Between commits, the
+    author runs the type check and the tests of what changed since the last
+    commit whose tests passed. For each submission or round they make one
+    recorded run, `callboard check --task <task> --quick
+    [test/e2e-<name>.test.ts ...]`, naming the end-to-end files the change
+    affects and saying why those. The briefing, the PR body, and the
+    question to the developer wait until CI passes on the converged commit,
+    or a full check of it is recorded; CI's failure goes to the author.
+  - Where it is `local`, the default, and the scope needs the full check,
+    the quick check's summary says so, and the author runs `callboard check
+    --task <task>` before submitting a revision it considers ready to
+    converge.
+- The reviewer runs no test suite, no quick check, and none of the author's
+  tests again. They judge the author's evidence. Missing evidence, a
+  failure, or a risk the tests do not cover is a finding. They may run an
+  experiment of their own to show a suspected bug, with only the files it
+  needs; they undo it before signing, and the round says what they ran and
+  what it showed.
 - Before merging, the lead runs what the `Check` line says the PR's change
   needs, measured from the PR's base as last polled, on the PR merged
   with current main, unless the line says the PR's head, as last polled,
@@ -567,7 +630,7 @@ stands. CI runs everything either way.
   lead confirms both still hold with the command the line gives, and
   runs nothing. A pass on an older base does not count; CI runs again on
   the PR's next push. CI starts only once the PR is open, when Callboard
-  first pushes a pair task's branch, so the author's and reviewer's
+  first pushes a pair task's branch, so a round's
   checks above are unchanged.
 - The merge need not wait for CI on a head that only closes the journal.
   CI still runs on it. The `Check` line says so when CI passed in full on an
@@ -579,10 +642,10 @@ stands. CI runs everything either way.
   auto-merge always waits for CI on the head.
 - A run that passed in part, as in an agent's sandbox, covers nothing for
   any of these: it is recorded with what it left out, and the commit still
-  needs a run outside the sandbox. An author or reviewer who cannot make
-  one says so in the round and does not count the partial one.
-- Anyone may run the full check (`callboard check --task <task>`) at any
-  time.
+  needs a run outside the sandbox. An author who cannot make one says
+  so in the round and does not count the partial one.
+- Where `check.full` is `local`, the author and the lead may run the full
+  check (`callboard check --task <task>`) at any time.
 
 ## Tests first
 
@@ -619,8 +682,8 @@ convention.
 - Finish the entry's text before the revision you expect to converge: its
   results, its decisions, and the branch that merges it. Leave `status: open`
   and `prs:` as they are. The reviewer treats unfinished text as a finding.
-- Close the entry once the PR is open: Callboard opens it after the
-  developer approves its body, and then asks for the close. That commit sets
+- Close the entry when Callboard asks, once the open PR carries the
+  approved title and body. That commit sets
   `status` (`shipped` or `no-go`), `updated`, and `prs` (the PR's number
   added, on one line), and changes nothing else, so it needs no review. A
   result learned later goes in the same commit only if the record needs it,
@@ -633,7 +696,8 @@ convention.
 
 - `callboard check --task <task>`: runs the repository's check command
   (here `npm run check`) in your checkout and records the result for the
-  commit, with who ran it. The author or the reviewer runs it; `submit`
+  commit, with who ran it. With `--quick [test/e2e-<name>.test.ts ...]` it
+  runs and records the quick check instead. The author runs it; `submit`
   and the review request show what is recorded for the commit.
 - `callboard submit --task <task> --revision <rev> [--input <path>]... [--note <text>]`:
   the author submits a revision for review with the named inputs and a
@@ -650,7 +714,7 @@ convention.
   approval Callboard pushes the branch and opens the PR with them, and
   pushes each later converged revision. Where `pr.draft-at-convergence` is
   on, a draft is open before the approval, which then sets its text and
-  marks it ready: add commits, and do not rewrite pushed ones. Authors never push a pair task's
+  normally marks it ready. Add commits, and do not rewrite pushed ones. Authors never push a pair task's
   branch or open its PR.
 - `callboard derive --task <task> --repo <path> --branch <name> --note-file <file> [--input <path>]...`:
   hand work that has to continue in another repo or branch to a new task.
