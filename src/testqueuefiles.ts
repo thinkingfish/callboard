@@ -294,7 +294,8 @@ export function runsIn(dir: string, held: (file: string) => boolean, free?: (fil
   }
   if (names.includes(PLACE_LOCK) && !listed && held(join(dir, PLACE_LOCK))) {
     const unlisted = placeHolder(join(dir, PLACE_LOCK));
-    out.push({ pid: 0, started: 0, e2e: false, lane: 'fast', place: true, ...(unlisted ? { unlisted } : {}) });
+    // Asked again when nothing names the holder: freed since, it has none.
+    if (unlisted !== UNKNOWN_HOLDER || held(join(dir, PLACE_LOCK))) out.push({ pid: 0, started: 0, e2e: false, lane: 'fast', place: true, ...(unlisted ? { unlisted } : {}) });
   }
   return out;
 }

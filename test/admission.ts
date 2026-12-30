@@ -491,10 +491,12 @@ const BRIEFLY_S = 2;
  * goes with it. With wait false, resolves null when the lock is taken;
  * with BRIEFLY, when it stays taken that long.
  */
-function hold(file: string, wait: boolean | typeof BRIEFLY): Promise<Holder | null> {
+export function hold(file: string, wait: boolean | typeof BRIEFLY): Promise<Holder | null> {
   return new Promise((ok) => {
-    const args = wait === true ? [file, '-c', 'echo held; exec cat']
-      : [...(wait === BRIEFLY ? ['-w', String(BRIEFLY_S)] : ['-n']), '-E', '75', file, '-c', 'echo held; exec cat'];
+    // -o: only flock holds the lock, not the command it runs. The lock then goes at once with the process /proc/locks names;
+    // held a moment longer by the command, it would be a lock nobody seems to hold, as a sandboxed run's is (placeHolder).
+    const args = wait === true ? ['-o', file, '-c', 'echo held; exec cat']
+      : [...(wait === BRIEFLY ? ['-w', String(BRIEFLY_S)] : ['-n']), '-o', '-E', '75', file, '-c', 'echo held; exec cat'];
     const child: ChildProcess = spawn('flock', args, { stdio: ['pipe', 'pipe', 'ignore'] });
     let done = false;
     child.stdout!.on('data', (d: Buffer) => {

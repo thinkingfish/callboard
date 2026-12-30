@@ -417,6 +417,14 @@ between: a slow run that joins a line with no other now starts the count
 again. Each has a test that failed first, in
 `test/runner-lanes.test.ts` or `test/runner-sandbox.test.ts`.
 
+CI then failed one test on `7955295`, and it was a fault of the queue. A quick
+check that was ending could be charged as a sandboxed one, a whole line, so
+the slow lane's first run went a pass early. For a moment the place was held
+with nobody seen to hold it: `flock`'s command kept the lock after `flock`
+itself had gone, or the lock was freed between two looks. Now only `flock`
+holds a lock (`flock -o`), and the second look is repeated. On two cores the
+test failed 1 time in 6 before, and 0 in 18 after.
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.

@@ -4,10 +4,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { spawnSync } from '../src/spawn.ts';
-import { chmodSync, existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './base.ts';
-import { added, admittedLine, before, DEFAULT, e2eLimit, FREE, gone, high, holdRoot, IN_MEMORY, inProgress, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, sweepOrphans, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
+import { added, admittedLine, before, DEFAULT, e2eLimit, FREE, gone, high, holdRoot, IN_MEMORY, inProgress, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, sweepOrphans, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter, hold } from './admission.ts';
+import { flockHeld, runsIn } from '../src/testqueuefiles.ts';
 
 const GiB = 1024 ** 3;
 const NOW = 1_000_000_000;
@@ -359,4 +360,25 @@ test('a locked ticket without a pid holds nobody; an unlocked one is a dead wait
   assert.deepEqual(waiters(dir, true).sort((a, b) => a.pid - b.pid), [{ pid: 11, arrived: 5 }, { pid: 14, arrived: 6, e2e: true, e2eRuns: 2 }, { pid: 15, arrived: 7, e2e: false, e2eRuns: 2, lane: 'fast', coreMin: 22, line: 30, quick: true }]);
   assert.ok(!existsSync(join(dir, 'callboard-test-wait-13.ticket')), 'the dead waiter\'s ticket was swept');
   assert.ok(existsSync(join(dir, 'callboard-test-wait-12.ticket')), 'a locked ticket is never swept');
+});
+
+test('a lock goes with the process that holds it, so no lock is seen without its holder: a run that ends is not taken for a sandboxed one', { skip: process.platform !== 'linux' && 'needs /proc' }, async (t) => {
+  const file = join(tempDir(t), 'place.lock');
+  const h = await hold(file, true);
+  t.after(() => h!.release());
+  assert.equal(flockHeld(file), true);
+  // Looked at without a pause for Node to notice the exit, when it closes the pipe that the holder's command waits on.
+  process.kill(h!.pid, 'SIGKILL');
+  const ended = () => !existsSync(`/proc/${h!.pid}/stat`) || / Z /.test(readFileSync(`/proc/${h!.pid}/stat`, 'utf8'));
+  const by = Date.now() + 10_000;
+  while (!ended() && Date.now() < by);
+  assert.ok(ended());
+  assert.equal(flockHeld(file), false);
+});
+
+test('a quick place freed while it is looked at is held by nobody', (t) => {
+  const dir = tempDir(t);
+  writeFileSync(join(dir, 'callboard-test-quick-place.lock'), '');
+  let looks = 0;
+  assert.deepEqual(runsIn(dir, () => looks++ === 0), [], 'held at the first look, and free since');
 });
