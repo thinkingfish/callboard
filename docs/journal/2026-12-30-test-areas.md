@@ -7,7 +7,8 @@ updated: 2026-12-30
 # Group the tests by the area of the code they cover
 
 Callboard task `callboard.234`. Single-PR lifecycle for the branch `test-areas`,
-which merges this entry. It holds the plan, for review before any code.
+which merges this entry. The plan was reviewed before any code; what was built and measured
+is under [Results](#results).
 
 ## Goal
 
@@ -323,7 +324,7 @@ Each fails before its change.
 - `test/pick.test.ts`, for the pure rule: each reason to pick; a shared file's
   block; a block no test ran; a test with no record; a record of an older blob whose
   lines moved; an insertion within a block and one at the top level; docs alone.
-- `test/cli-pick.test.ts`, on a small repository: from the last pass and not the
+- `test/runner-changed.test.ts` (planned as `cli-pick`), on a small repository: from the last pass and not the
   merge base; a failed file runs again; uncommitted and untracked files count; a dirty,
   partial, or stopped run is no start; a merge of main starts over; the chain in the
   record; `--list` runs nothing; the area command.
@@ -336,8 +337,8 @@ Each fails before its change.
   covers no full scope. `test/cli-check-scope.test.ts` stays unchanged, which
   shows criterion 5.
 
-The rule goes in `src/core/pick.ts`, and what reads git and the records in
-`src/pick.ts`, since `callboard check` needs both. `AGENTS.md` and
+The rule was to go in `src/core/pick.ts` and `src/pick.ts`; it went in `test/` instead (see
+[Decisions](#decisions-while-building)). `AGENTS.md` and
 `docs/guide/checks.md` change with it. The change to `test/run.ts` needs the full
 check, which CI runs on the draft PR.
 
@@ -349,6 +350,108 @@ check, which CI runs on the draft PR.
 - **Records from many worktrees overwrite one another.** The last pass wins.
   The blob's name keeps a record from being read against the wrong text.
 
+## Results
+
+Built on 2026-12-30, and measured with the recorder as built.
+
+| Criterion | Limit | Measured |
+| --- | --- | --- |
+| 1. A whole `src/` PR, median | 4 | 3.3 (90th percentile 8.0, largest 9.4) |
+| 2. One `src/` commit, median | 2.5 | 2.2 (90th percentile 4.0, largest 8.3) |
+| 3. The core's test time | 15 s | 8 s with the CPU gate off on a quiet machine; 18 s on a busy one, held back by the gate |
+| 4. An unclaimed file | fails a test | `test/areas.test.ts` names the file and the line to add |
+| 5. No pick counts as a full check | none | `test/cli-check-scope.test.ts` passes unchanged, and `test/cli-check-ci.test.ts` holds the new record |
+| 6. Recording's CPU | 15% | 3.1%: unit 1.0%, CLI 4.9%, end-to-end 2.7%, on 29 files run twice each way. For its effect on results, see below |
+| 7. Broad runs per task | 1 | counted later |
+
+The replay covers the same 40 PRs and 86 `src/` commits, with the records one whole run left. The
+costs in core-minutes are higher than the plan's by about 0.2, since the real recorder also
+covers `test/`. 37 of the commits cost at most 2.
+
+"Unknown" is how many changed blocks no test of theirs is known to run: mostly code added at the
+top level of a file, and new files.
+
+| PR | `src/` files | Tests | E2e | Core-minutes | Unknown |
+| --- | --- | --- | --- | --- | --- |
+| #215 | 15 | 52 | 2 | 6.7 | 29 |
+| #213 | 7 | 60 | 1 | 6.5 | 48 |
+| #212 | 1 | 19 | 0 | 1.2 | 0 |
+| #211 | 4 | 21 | 1 | 3.4 | 9 |
+| #210 | 0 | 3 | 0 | 0.3 | 0 |
+| #209 | 25 | 64 | 3 | 7.8 | 30 |
+| #208 | 15 | 36 | 1 | 3.0 | 19 |
+| #207 | 4 | 32 | 1 | 3.9 | 11 |
+| #206 | 1 | 31 | 0 | 3.3 | 6 |
+| #205 | 8 | 42 | 2 | 3.6 | 22 |
+| #204 | 0 | 19 | 0 | 1.5 | 1 |
+| #203 | 7 | 35 | 0 | 2.5 | 11 |
+| #202 | 7 | 56 | 1 | 8.0 | 34 |
+| #201 | 7 | 25 | 1 | 1.6 | 6 |
+| #200 | 3 | 45 | 2 | 2.8 | 23 |
+| #199 | 11 | 41 | 3 | 4.5 | 13 |
+| #197 | 1 | 36 | 3 | 4.4 | 17 |
+| #196 | 7 | 49 | 5 | 3.1 | 8 |
+| #195 | 5 | 40 | 5 | 4.1 | 9 |
+| #194 | 0 | 33 | 0 | 3.9 | 7 |
+| #193 | 0 | 15 | 0 | 1.1 | 7 |
+| #192 | 0 | 3 | 0 | 0.3 | 0 |
+| #191 | 3 | 36 | 0 | 2.4 | 24 |
+| #190 | 4 | 69 | 0 | 8.3 | 15 |
+| #189 | 0 | 3 | 0 | 0.3 | 0 |
+| #188 | 24 | 63 | 6 | 9.4 | 41 |
+| #187 | 0 | 42 | 2 | 2.0 | 17 |
+| #186 | 0 | 3 | 0 | 0.3 | 0 |
+| #185 | 0 | 3 | 0 | 0.3 | 0 |
+| #184 | 0 | 3 | 0 | 0.3 | 0 |
+| #183 | 17 | 73 | 6 | 4.8 | 27 |
+| #182 | 0 | 3 | 0 | 0.3 | 0 |
+| #181 | 20 | 57 | 3 | 6.3 | 44 |
+| #180 | 4 | 25 | 1 | 1.5 | 1 |
+| #179 | 0 | 31 | 0 | 1.7 | 10 |
+| #178 | 4 | 20 | 1 | 1.3 | 5 |
+| #177 | 3 | 28 | 2 | 2.5 | 8 |
+| #176 | 7 | 38 | 3 | 3.3 | 8 |
+| #175 | 1 | 29 | 2 | 2.0 | 0 |
+| #174 | 1 | 21 | 0 | 1.2 | 0 |
+
+### Decisions while building
+
+- **The pick is in `test/`, not `src/`**: `test/pick.ts` (the rule), `test/changed.ts` (git and
+  the records), `test/blocks.ts` and `test/blocks-preload.ts` (the recorder). Areas and
+  V8's records are this repository's, and Callboard checks many others. So
+  `callboard check` asks the quick command for what it picked, as it asks what a run left out.
+- **`check-scope.json` says so with `"picks": true`.** It is read at the merge base like the
+  rest of the declaration, so this branch's own `--quick` still follows the old rule.
+- **A pick that ran all a change needs covers it.** The record lists the unit and CLI files left
+  out, so the existing rule judges it: a journal's close still gets its docs check. Any other pick
+  leaves the rest to CI.
+- **A check of a commit that already passed picks what it did the first time**, and not nothing.
+- **`console-page.test.ts` is never recorded.** One of its tests limits the time a draw takes, and
+  V8's block coverage makes that draw 2.4 s. A change to `console.html` runs it, and a block that
+  only it runs shows as unknown.
+- **A lane's processes are not recorded.** Their environment is their own. What a test of a lane
+  runs outside it is.
+- **The end-to-end tier is not recorded in a run that writes the end-to-end map.** Two recorders
+  in one process would each reset what the other reads.
+
+### What the first whole run found
+
+It filled the records. It failed for three reasons:
+
+- **A runner that a test starts on this repository looked at git for its own records**, which the
+  check on what tests read caught. Such a runner now records nothing.
+- **The recorder ran in `tsc` too**, which took `cli-check-scope.test.ts` and
+  `runner-lanes.test.ts` past their CPU limits. It now skips programs from `node_modules`, and
+  both are back within them.
+- **`e2e-park.test.ts` failed once**, since a tmux server "could not be reached". The file passed
+  when run again with the recorder on.
+
+**That tmux failure is not settled.** It came back in `e2e-launch.test.ts`, in one of the two recorded
+runs of the overhead sample, and in neither unrecorded one. Two other tasks had seen it
+the same day without the recorder (ideas I432 and I458). The test that failed then passed 120 times out
+of 120 with the recorder and 120 out of 120 without, six loops at once. So I take it for the known flake,
+but the recorder making it likelier under load is not ruled out.
+
 ## Outcome
 
 Open. The runs a task makes are counted again, the brief's way, once some tasks
@@ -359,3 +462,7 @@ first convergence.
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
+- `review-exchange`: the rounds of the plan's review.
+- `superpowers:test-driven-development`: the build. The pure rule's tests and code were written
+  together, so I took out each of 13 conditions in turn. One survived, and its test now
+  catches it.
