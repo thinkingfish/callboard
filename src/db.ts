@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { nowIso } from './clock.ts';
 import { assignColors } from './colors.ts';
 import { approvedBefore } from './core/document.ts';
+import { WITHHELD } from './core/prefs.ts';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -523,15 +524,33 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 
 -- The developer's preferences (callboard pref). One value per key per layer:
--- global (scope ''), workspace (layer client), initiative, or repo (scope is the repo root).
+-- global (scope ''), workspace (layer client), initiative, or repo, which is one
+-- workspace's own: scope is the repository's address (github.com/owner/name),
+-- or its folder's path while it has no origin (src/repository.ts).
 -- Only the developer's CLI writes here; agent signals never touch it.
 CREATE TABLE IF NOT EXISTS prefs (
-  layer  TEXT NOT NULL,             -- global | client (a workspace) | initiative | repo
-  scope  TEXT NOT NULL,
-  key    TEXT NOT NULL,
-  value  TEXT NOT NULL,
-  set_at TEXT NOT NULL,
-  PRIMARY KEY (layer, scope, key)
+  layer      TEXT NOT NULL,         -- global | client (a workspace) | initiative | repo
+  client     TEXT NOT NULL DEFAULT '', -- repo: the workspace whose it is; '' on a row from before that, which only an earlier version reads
+  scope      TEXT NOT NULL,
+  key        TEXT NOT NULL,
+  value      TEXT NOT NULL,
+  set_at     TEXT NOT NULL,
+  because    TEXT,                  -- why the developer chose it: theirs to read alone, never in a prompt, an event, or a push
+  kept_at    TEXT,                  -- a policy (NEEDS_REASON): when they last looked at it and kept it
+  revisit_at TEXT,                  -- a policy: when attention asks to look at it again; NULL: never
+  basis_json TEXT,                  -- a policy: what Callboard knew when it was set or kept (src/policy.ts)
+  PRIMARY KEY (layer, client, scope, key)
+);
+
+-- The address each folder's repository had when Callboard first saw it in a
+-- workspace, or when the developer last confirmed it (src/repository.ts).
+-- A folder with no origin has no row.
+CREATE TABLE IF NOT EXISTS repo_folders (
+  client  TEXT NOT NULL,
+  path    TEXT NOT NULL,
+  address TEXT NOT NULL,
+  at      TEXT NOT NULL,
+  PRIMARY KEY (client, path)
 );
 
 -- A launch held because the machine is short of memory (or at the session
@@ -1500,6 +1519,7 @@ export function setUp(db: DB): void {
   // The briefing in brief and what it left for the developer, taken when it is written, kept past the close for the digest.
   for (const col of ['brief', 'flagged']) addColumn(db, 'briefings', col, 'TEXT');
   digestInputs(db);
+  repoPrefs(db);
   // Whose a refused signal is, and the handoff that tells its sender. Earlier rows stay the full view's alone.
   for (const col of ['client', 'task_id', 'participant_id', 'told']) addColumn(db, 'rejected_signals', col, 'TEXT');
   addColumn(db, 'rejected_signals', 'handoff_id', 'INTEGER');
@@ -1544,6 +1564,53 @@ export function setUp(db: DB): void {
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('digests_since', ?)").run(now());
   // Handoffs sent before Callboard recorded receipts are not checked for one.
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipts_since', ?)").run(now());
+}
+
+/**
+ * Preferences from before a repository's belonged to one workspace and
+ * followed its address: they were stored under its folder's path, for every
+ * workspace. SQLite cannot change a primary key in place, so the table is
+ * rebuilt, once, in one write transaction that another process may have run
+ * first. Each repository row is copied to every workspace that works in the
+ * folder (to every workspace, when none does), so it keeps its effect. It
+ * goes under the address Callboard recorded for the folder's tasks, where
+ * there is one, since the folder may have moved already; else under the
+ * path, until the folder's address is first seen. Where two folders of one
+ * address set a key, a value that allows nothing goes before one that does,
+ * and then the later. The old row stays for a watcher of the earlier version
+ * that still runs: without it, a repository's off would stop holding there.
+ */
+function repoPrefs(db: DB): void {
+  const old = () => !(db.prepare('PRAGMA table_info(prefs)').all() as { name: string }[]).some((c) => c.name === 'client');
+  if (!old()) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (old()) {
+      db.exec('ALTER TABLE prefs RENAME TO prefs_old');
+      db.exec(SCHEMA);
+      db.exec('INSERT INTO prefs (layer, scope, key, value, set_at) SELECT layer, scope, key, value, set_at FROM prefs_old');
+      db.exec('DROP TABLE prefs_old');
+      const everyone = (db.prepare('SELECT name FROM clients').all() as { name: string }[]).map((c) => c.name);
+      const users = db.prepare(`SELECT i.client AS name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.repo = ?1
+        UNION SELECT i.client FROM repos r JOIN initiatives i ON i.id = r.initiative_id WHERE r.path = ?1`);
+      const address = db.prepare("SELECT p.remote FROM private_checks p JOIN tasks t ON t.id = p.task_id WHERE t.repo = ? AND p.remote LIKE 'github.com/%' ORDER BY p.checked_at DESC LIMIT 1");
+      const copy = db.prepare("INSERT OR IGNORE INTO prefs (layer, client, scope, key, value, set_at) VALUES ('repo', ?, ?, ?, ?, ?)");
+      const folder = db.prepare('INSERT OR IGNORE INTO repo_folders (client, path, address, at) VALUES (?, ?, ?, ?)');
+      const rows = db.prepare("SELECT scope, key, value, set_at FROM prefs WHERE layer = 'repo' AND client = '' ORDER BY set_at DESC").all() as { scope: string; key: string; value: string; set_at: string }[];
+      for (const r of [...rows.filter((x) => WITHHELD[x.key] === x.value), ...rows]) {
+        const at = (address.get(r.scope) as { remote: string } | undefined)?.remote ?? null;
+        const own = (users.all(r.scope) as { name: string }[]).map((c) => c.name);
+        for (const c of own.length ? own : everyone) {
+          copy.run(c, at ?? r.scope, r.key, r.value, r.set_at);
+          if (at) folder.run(c, r.scope, at, now());
+        }
+      }
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
 }
 
 /**

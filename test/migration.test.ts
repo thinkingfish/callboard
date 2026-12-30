@@ -63,6 +63,47 @@ test('addColumn still adds a missing column', () => {
   }
 });
 
+test("openDb gives each workspace that uses a folder its repository's preferences, under the address recorded for it, and leaves the old rows for an earlier watcher", (t) => {
+  const path = join(tempDir(t), 'callboard.db');
+  const db = openDb(path);
+  db.exec("INSERT INTO clients (name) VALUES ('acme'), ('globex'), ('idle')");
+  for (const c of ['acme', 'globex']) db.prepare("INSERT INTO initiatives (id, name, client, created_at) VALUES (?, 'I', ?, '')").run(c, c);
+  const task = db.prepare("INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES (?, ?, ?, ?, '')");
+  task.run('acme.1', 'acme', '/shared', 'a');
+  task.run('globex.1', 'globex', '/shared', 'b');
+  task.run('acme.2', 'acme', '/gone', 'c');
+  task.run('acme.3', 'acme', '/copy', 'd');
+  const seen = db.prepare("INSERT INTO private_checks (task_id, commit_sha, names_key, remote, visibility, hits_json, checked_at) VALUES (?, 'c', 'k', ?, 'public', '[]', 't1')");
+  seen.run('acme.2', 'github.com/acme/demo');
+  seen.run('acme.3', 'github.com/acme/demo');
+  // The table as it was, with its key.
+  db.exec('DROP TABLE prefs; DROP TABLE repo_folders');
+  db.exec('CREATE TABLE prefs (layer TEXT NOT NULL, scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, set_at TEXT NOT NULL, PRIMARY KEY (layer, scope, key))');
+  const pref = db.prepare('INSERT INTO prefs VALUES (?, ?, ?, ?, ?)');
+  pref.run('global', '', 'pr.footer', 'All', 't1');
+  pref.run('client', 'acme', 'pr.footer', 'Ours', 't1');
+  pref.run('repo', '/shared', 'pr.footer', 'Shared', 't1');
+  pref.run('repo', '/gone', 'pr.footer', 'Gone', 't1');
+  pref.run('repo', '/copy', 'pr.footer', 'Copy', 't2');
+  pref.run('repo', '/gone', 'pr.draft-at-convergence', 'off', 't1');
+  pref.run('repo', '/copy', 'pr.draft-at-convergence', 'on', 't2');
+  pref.run('repo', '/unused', 'pr.footer', 'Unused', 't1');
+  db.close();
+  for (let pass = 0; pass < 2; pass++) {
+    const again = openDb(path);
+    const got = again.prepare('SELECT layer, client, scope, key, value FROM prefs ORDER BY layer, client, scope, key').all().map((r) => Object.values(r).join(' | '));
+    assert.deepEqual(got.filter((r) => !r.startsWith('repo |  |')), [
+      'client |  | acme | pr.footer | Ours', 'global |  |  | pr.footer | All',
+      'repo | acme | /shared | pr.footer | Shared', 'repo | acme | /unused | pr.footer | Unused',
+      'repo | acme | github.com/acme/demo | pr.draft-at-convergence | off', 'repo | acme | github.com/acme/demo | pr.footer | Copy',
+      'repo | globex | /shared | pr.footer | Shared', 'repo | globex | /unused | pr.footer | Unused', 'repo | idle | /unused | pr.footer | Unused',
+    ], `open ${pass + 1}`);
+    assert.equal(got.filter((r) => r.startsWith('repo |  |')).length, 6, 'what an earlier watcher reads');
+    assert.deepEqual(again.prepare('SELECT client, path, address FROM repo_folders ORDER BY path').all().map((r) => Object.values(r).join(' ')), ['acme /copy github.com/acme/demo', 'acme /gone github.com/acme/demo']);
+    again.close();
+  }
+});
+
 test('openDb fills in the template of a task planned before it was stored', () => {
   const dir = mkdtempSync(join(testRoot(), 'cb-test-'));
   try {

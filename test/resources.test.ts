@@ -113,7 +113,7 @@ test('the gate holds a launch below each threshold, names the preference, and ne
   assert.equal(launchGate(db, task, mem(null, null)).ok, true, 'unknown memory never holds a launch');
 
   // A preference on the task's repository applies to it; max-sessions counts Callboard's live sessions.
-  setPref(db, { layer: 'repo', scope: '/r' }, 'resources.min-available', '2GiB');
+  setPref(db, { layer: 'repo', scope: '/r', client: q.initiative(db, task.initiative_id)!.client }, 'resources.min-available', '2GiB');
   assert.equal(launchGate(db, task, mem(3 * GiB, 1)).ok, true);
   setPref(db, { layer: 'global', scope: '' }, 'resources.max-sessions', '1');
   assert.equal(launchGate(db, task, mem(8 * GiB, 1)).ok, true, 'no session runs yet');

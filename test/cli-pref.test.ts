@@ -1,0 +1,228 @@
+// Preferences through the CLI: a repository's follow its origin's address
+// into a moved folder or a second clone, belong to one workspace, and stop
+// when a folder's origin changes; a policy's reason, its date to look at it
+// again, and what Callboard knows of the repository, which no session reads.
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { execFileSync } from '../src/spawn.ts';
+import { NEEDS_REASON } from '../src/core/prefs.ts';
+import { advance, basicInitiative, fakeGh, rows, seededPair, setup, type Env } from './helpers.ts';
+
+const DAY = 24 * 3600 * 1000;
+const DRAFTS = 'pr.draft-at-convergence';
+
+/** The value and source pref show gives a key. */
+function shown(text: string, key: string): string {
+  return new RegExp(`^  ${key.replaceAll('.', '\\.')} +(.*)$`, 'm').exec(text)?.[1] ?? '(no line)';
+}
+
+/** For one test, a key that needs a reason: none ships as one here. */
+function policy(t: TestContext, key: string): string {
+  NEEDS_REASON.add(key);
+  t.after(() => NEEDS_REASON.delete(key));
+  return key;
+}
+
+const clone = (e: Env, name: string, origin: string) => {
+  const dir = join(e.dir, name);
+  execFileSync('git', ['clone', '-q', e.repo, dir], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'remote', 'set-url', 'origin', origin]);
+  return dir;
+};
+
+test("a repository's preferences follow it into a moved folder and a second clone, whatever form its URL takes", (t) => {
+  const e = setup(t);
+  fakeGh(e);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.footer', 'From the repository');
+  const second = clone(e, 'second', 'git@github.com:Acme/Demo.git');
+  assert.equal(shown(e.cb('pref', 'show', '--repo', second), 'pr.footer'), 'From the repository  (repo github.com/acme/demo)');
+  const fork = clone(e, 'fork', 'https://github.com/someone/demo');
+  assert.equal(shown(e.cb('pref', 'show', '--repo', fork), 'pr.footer'), '-');
+  const moved = join(e.dir, 'moved');
+  renameSync(second, moved);
+  assert.equal(shown(e.cb('pref', 'show', '--repo', moved), 'pr.footer'), 'From the repository  (repo github.com/acme/demo)');
+});
+
+test('a folder with no origin is its own repository, and keeps its preferences when it gains one', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.footer', 'Local');
+  assert.equal(shown(e.cb('pref', 'show', '--repo', e.repo), 'pr.footer'), `Local  (repo ${e.repo})`);
+  e.git('remote', 'add', 'origin', 'https://github.com/acme/demo.git');
+  assert.match(shown(e.cb('pref', 'show', '--for', 'demo.1'), 'pr.footer'), /^Local /, 'before anything records the address');
+  e.cb('tick');
+  assert.equal(shown(e.cb('pref', 'show', '--for', 'demo.1'), 'pr.footer'), 'Local  (repo github.com/acme/demo)');
+  const second = clone(e, 'second', 'https://github.com/acme/demo');
+  assert.match(shown(e.cb('pref', 'show', '--repo', second), 'pr.footer'), /^Local /);
+});
+
+test('two workspaces that use one repository each have their own preferences there', (t) => {
+  const e = setup(t);
+  fakeGh(e);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.footer', 'Of acme');
+  basicInitiative(e, { id: 'other', client: 'globex', profileDir: e.profile('globex') });
+  const which = e.cbRaw({}, 'pref', 'set', '--repo', e.repo, 'pr.footer', 'Of nobody');
+  assert.notEqual(which.status, 0);
+  assert.match(which.out, /acme and globex both use .*: say whose preference this is with --workspace/);
+  assert.equal(shown(e.cb('pref', 'show', '--for', 'other.1'), 'pr.footer'), '-');
+  e.cb('pref', 'set', '--workspace', 'globex', '--repo', e.repo, 'pr.footer', 'Of globex');
+  assert.match(shown(e.cb('pref', 'show', '--for', 'demo.1'), 'pr.footer'), /^Of acme /);
+  assert.match(shown(e.cb('pref', 'show', '--for', 'other.1'), 'pr.footer'), /^Of globex /);
+  e.cb('pref', 'unset', '--workspace', 'globex', '--repo', e.repo, 'pr.footer');
+  assert.match(shown(e.cb('pref', 'show', '--for', 'demo.1'), 'pr.footer'), /^Of acme /);
+  assert.equal(shown(e.cb('pref', 'show', '--for', 'other.1'), 'pr.footer'), '-');
+});
+
+test("a folder whose origin changed leaves the old repository's preferences, and is allowed nothing until you confirm it or set one", (t) => {
+  const e = setup(t);
+  fakeGh(e);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--workspace', 'acme', DRAFTS, 'on');
+  e.cb('pref', 'set', '--workspace', 'acme', 'push.policy', 'allowed');
+  e.cb('pref', 'set', '--repo', e.repo, DRAFTS, 'off');
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.footer', 'Old');
+  e.git('remote', 'set-url', 'origin', 'https://github.com/acme/other.git');
+  const held = e.cb('pref', 'show', '--for', 'demo.1');
+  assert.equal(shown(held, 'pr.footer'), '-', "the old repository's stop applying");
+  assert.match(shown(held, DRAFTS), /^off +\(held: /, 'the old off does not become the workspace\'s on');
+  assert.match(shown(held, 'push.policy'), /^ask +\(held: /);
+  assert.match(held, /origin was github\.com\/acme\/demo and is now github\.com\/acme\/other.*callboard pref confirm --workspace acme --repo /);
+  e.cb('tick');
+  assert.match(shown(e.cb('pref', 'show', '--for', 'demo.1'), DRAFTS), /^off +\(held: /, 'a pass does not confirm it');
+  e.cb('pref', 'confirm', '--repo', e.repo);
+  assert.equal(shown(e.cb('pref', 'show', '--for', 'demo.1'), DRAFTS), 'on  (workspace acme)');
+  // Back at the old address, that is the change now; setting a preference says it is meant.
+  e.git('remote', 'set-url', 'origin', 'https://github.com/acme/demo.git');
+  assert.match(shown(e.cb('pref', 'show', '--for', 'demo.1'), 'push.policy'), /^ask +\(held: /);
+  e.cb('pref', 'set', '--repo', e.repo, 'skills.prose', 'technical-prose');
+  const back = e.cb('pref', 'show', '--for', 'demo.1');
+  assert.match(shown(back, 'pr.footer'), /^Old /);
+  assert.match(shown(back, 'push.policy'), /^allowed /);
+});
+
+test('--because keeps why a value was chosen; another value drops it, and a session does not read it', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  seededPair(e, task);
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.footer', 'One', '--because', 'WHY-ONE');
+  assert.match(e.cb('pref', 'show', '--for', task), /because: WHY-ONE \(set \d{4}-\d\d-\d\d\)/);
+  const session = { CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task };
+  const seen = e.cbRaw(session, 'pref', 'show', '--for', task);
+  assert.equal(seen.status, 0, seen.out);
+  assert.match(seen.out, /a reason is recorded; only the developer sees it/);
+  assert.doesNotMatch(seen.out, /WHY-ONE/);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE detail LIKE '%WHY-ONE%'").length, 0);
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.footer', 'One');
+  assert.match(e.cb('pref', 'show', '--for', task), /WHY-ONE/, 'the same value keeps its reason');
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.footer', 'Two');
+  assert.doesNotMatch(e.cb('pref', 'show', '--for', task), /because:/);
+});
+
+test('a key that needs a reason is refused without one, or globally, and no other key takes a date', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  const other = e.cbRaw({}, 'pref', 'set', '--repo', e.repo, 'pr.footer', 'x', '--revisit', '30d');
+  assert.match(other.out, /pr\.footer is no policy to look at again/);
+  policy(t, 'review.max-rounds');
+  assert.match(e.cbRaw({}, 'pref', 'set', 'review.max-rounds', '5', '--because', 'x').out, /cannot be set globally/);
+  assert.match(e.cbRaw({}, 'pref', 'set', '--repo', e.repo, 'review.max-rounds', '5').out, /needs a reason: .*--because/);
+  assert.match(e.cbRaw({}, 'pref', 'set', '--repo', e.repo, 'review.max-rounds', '5', '--because', 'x', '--revisit', 'soon').out, /--revisit is a date/);
+  assert.equal(rows(e, 'SELECT 1 FROM prefs').filter(Boolean).length, rows(e, "SELECT 1 FROM prefs WHERE key != 'review.max-rounds'").length);
+});
+
+test('a policy comes up once in attention after three months, quietly, and keep, never, and unset clear it', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  seededPair(e, task);
+  const key = policy(t, 'review.max-rounds');
+  const item = () => /\[policy\][^]*?\n   →.*/.exec(e.cb('attention'))?.[0] ?? null;
+  e.cb('pref', 'set', '--repo', e.repo, key, '5', '--because', 'WHY-FIVE');
+  assert.equal(item(), null);
+  advance(e, 85 * DAY);
+  assert.equal(item(), null);
+  advance(e, 8 * DAY);
+  const due = item()!;
+  assert.match(due, /review\.max-rounds is 5 .*WHY-FIVE/);
+  assert.match(due, /callboard pref keep --workspace acme --repo \S+ review\.max-rounds/);
+  const session = e.cbRaw({ CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task }, 'attention');
+  assert.doesNotMatch(session.out, /WHY-FIVE/);
+  e.cb('pref', 'keep', '--repo', e.repo, key);
+  assert.equal(item(), null);
+  assert.match(e.cb('pref', 'show', '--for', task), /because: WHY-FIVE/);
+  advance(e, 93 * DAY);
+  assert.ok(item(), 'due again three months after it was kept');
+  e.cb('pref', 'keep', '--repo', e.repo, key, '--revisit', 'none');
+  advance(e, 400 * DAY);
+  assert.equal(item(), null, 'never again');
+  e.cb('pref', 'set', '--repo', e.repo, key, '6', '--because', 'WHY-SIX', '--revisit', '2w');
+  advance(e, 15 * DAY);
+  assert.match(item()!, /WHY-SIX/);
+  e.cb('pref', 'unset', '--repo', e.repo, key);
+  assert.equal(item(), null);
+});
+
+test('a clear change brings a policy up early: twice the memory, or a repository made private; none that asks never', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  const key = policy(t, 'review.max-rounds');
+  const mem = (gib: number) => {
+    writeFileSync(join(e.dir, 'meminfo'), `MemTotal: ${gib * 1024 * 1024} kB\nMemAvailable: ${gib * 1024 * 1024} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n`);
+    e.env['CALLBOARD_MEMINFO'] = join(e.dir, 'meminfo');
+  };
+  mem(32);
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.footer', 'x');
+  e.cb('tick');
+  e.cb('pref', 'set', '--repo', e.repo, key, '5', '--because', 'cheap CI');
+  assert.doesNotMatch(e.cb('attention'), /\[policy\]/);
+  mem(48);
+  assert.doesNotMatch(e.cb('attention'), /\[policy\]/);
+  mem(64);
+  assert.match(e.cb('attention'), /\[policy\][^]*32 GiB of memory then, 64 GiB now/);
+  e.cb('pref', 'keep', '--repo', e.repo, key);
+  assert.doesNotMatch(e.cb('attention'), /\[policy\]/);
+  gh.visibility('PRIVATE');
+  e.cb('tick');
+  assert.doesNotMatch(e.cb('attention'), /\[policy\]/, 'read at most once a day');
+  assert.equal(gh.calls().filter((c) => c.startsWith('repo view')).length, 1);
+  advance(e, DAY + 60_000);
+  e.cb('tick');
+  e.cb('tick');
+  assert.equal(gh.calls().filter((c) => c.startsWith('repo view')).length, 2);
+  assert.match(e.cb('attention'), /\[policy\][^]*public then, private now/);
+  e.cb('pref', 'keep', '--repo', e.repo, key, '--revisit', 'none');
+  gh.visibility('PUBLIC');
+  advance(e, 2 * DAY);
+  e.cb('tick');
+  assert.doesNotMatch(e.cb('attention'), /\[policy\]/);
+});
+
+test('pref show --repo says what Callboard knows of the repository, and how old each fact is', (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'pr-poll', '0');
+  const none = e.cb('pref', 'show', '--repo', e.repo);
+  assert.match(none, /Visibility +not read yet/);
+  assert.match(none, /CI +no passing run of its check recorded/);
+  assert.match(none, /Local full check +no passing run recorded/);
+  writeFileSync(join(e.repo, 'package.json'), JSON.stringify({ name: 'demo', scripts: { check: 'true' } }));
+  e.git('add', 'package.json');
+  e.git('commit', '-qm', 'Add a check');
+  const s = seededPair(e, task);
+  const head = s.commit('a.md', 'a\n');
+  execFileSync('git', ['-C', s.worktree, 'push', '-q', 'origin', 'HEAD:refs/heads/feat/demo'], { env: { ...process.env, ...e.env } });
+  gh.pr(5, { head, checks: 'passing', headRef: 'feat/demo', ci: { run: 90, jobs: [{ id: 901, name: 'check', result: 'passed' }] } });
+  e.cb('pr', '--task', task, '--url', 'https://github.com/acme/demo/pull/5');
+  e.cb('check', '--task', task);
+  e.cb('pref', 'set', '--repo', e.repo, 'pr.footer', 'x');
+  e.cb('tick');
+  const known = e.cb('pref', 'show', '--repo', e.repo);
+  assert.match(known, /Visibility +public \(read .* ago\)/);
+  assert.match(known, /CI +about \S+.* \(1 passing run, .*ago\)/);
+  assert.match(known, /Local full check +about \S+.*, with any wait for room \(1 passing run, .*ago\)/);
+});
