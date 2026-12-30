@@ -155,8 +155,7 @@ function closingChoices(w: World, closed: boolean, essentialOnly: boolean): { w:
     // A session that took its /exit and stayed, as attention lists it.
     for (const { who, actor } of c.sessions()) if (actor.alive && !actor.busy && !actor.input && c.exited(actor)) out.push({ w: 0.5, x: { act: 'exit', who } });
     if (essentialOnly) return out;
-    // I366: a reopened task whose PR merged closes again. Not drawn until it is fixed; test/sim-close.test.ts holds it.
-    if (!c.isMerged && c.reopens < c.cfg.reopens) out.push({ w: 0.7, x: { act: 'reopen' } });
+    if (c.reopens < c.cfg.reopens) out.push({ w: 0.7, x: { act: 'reopen' } });
     if (c.sessions().length) out.push({ w: 0.2, x: { act: 'close' } });
     return out;
   }

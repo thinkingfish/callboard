@@ -7,6 +7,7 @@
 // passes later (src/github.ts) is stored with the time it began. A poll runs at most once
 // per interval per PR, plus once right after the task's own push; a failing
 // gh is reported once and backs off.
+import { toldOf, workspaceOfTask } from './rejected.ts';
 import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
@@ -469,10 +470,10 @@ export function unapproved(db: DB, pr: Pick<PrRow, 'repo' | 'number'>): boolean 
  * opened it as a draft for another task, whose approval was not on it then.
  * Recorded after that, the PR is handed over.
  */
-export function othersDraft(db: DB, taskId: string, pr: Pick<PrRow, 'repo' | 'number'>, at: string): string | null {
+export function othersDraft(db: DB, taskId: string, pr: Pick<PrRow, 'repo' | 'number'>, at: string): { task: string; why: string } | null {
   const d = one<{ task_id: string }>(db,
     'SELECT task_id FROM draft_prs WHERE repo = ? AND number = ? AND own = 1 AND task_id != ? AND (approved_at IS NULL OR approved_at >= ?)', pr.repo.toLowerCase(), pr.number, taskId, at);
-  return d ? `PR #${pr.number} is the draft Callboard opened for ${d.task_id}, whose title and body you have not approved` : null;
+  return d ? { task: d.task_id, why: `PR #${pr.number} is the draft Callboard opened for ${d.task_id}, whose title and body you have not approved` } : null;
 }
 
 /**
@@ -488,11 +489,13 @@ export function dropOthersDrafts(c: { db: DB; out: (s: string) => void }): void 
      WHERE d.own = 1 AND d.task_id != p.task_id AND (d.approved_at IS NULL OR d.approved_at >= p.recorded_at)`)) {
     const why = `PR #${p.number} is not ${p.task_id}'s: Callboard opened it as a draft for ${p.owner}, so ${p.task_id} has it on record no longer`;
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', p.task_id);
-    run(c.db, `INSERT INTO rejected_signals (at, spool_name, reason, payload) VALUES (?, ?, ?, ?)
-               ON CONFLICT(spool_name) DO UPDATE SET at = excluded.at, reason = excluded.reason, payload = excluded.payload, dismissed = 0`,
+    const reason = `${why}. If it is to be ${p.task_id}'s: once PR #${p.number} carries the title and body you approve for ${p.owner}, callboard pr --task ${p.task_id} --url ${p.url} hands it over`;
+    const client = workspaceOfTask(c.db, p.task_id) ?? null;
+    run(c.db, `INSERT INTO rejected_signals (at, spool_name, reason, payload, client, task_id, told) VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(spool_name) DO UPDATE SET at = excluded.at, reason = excluded.reason, payload = excluded.payload, dismissed = 0, client = excluded.client, task_id = excluded.task_id, told = excluded.told`,
       now(), `others-draft:${p.task_id}:${p.repo}#${p.number}`,
-      `${why}. If it is to be ${p.task_id}'s: once PR #${p.number} carries the title and body you approve for ${p.owner}, callboard pr --task ${p.task_id} --url ${p.url} hands it over`,
-      JSON.stringify({ kind: 'pr', task: p.task_id, url: p.url }));
+      reason,
+      JSON.stringify({ kind: 'pr', task: p.task_id, url: p.url }), client, p.task_id, toldOf(c.db, client, p.owner));
     logEvent(c.db, 'pr', why, { task: p.task_id });
     c.out(why);
   }

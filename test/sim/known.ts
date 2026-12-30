@@ -15,10 +15,6 @@ export interface Known {
 
 export const KNOWN: Known[] = [
   {
-    id: 'I366', inv: 'close', match: /A close has a cause: the watcher closed \S+, but its merge and its acknowledgment both came before its last reopen/,
-    what: 'the watcher closes a reopened task whose PR merged again on its next pass (random runs reopen no such task: closingChoices in developer.ts)',
-  },
-  {
     id: 'I399', inv: 'publish', match: /which brings commits of the local main that origin did not have, and they hold a name marked private/,
     what: 'the scan for private names leaves out commits the local base holds and origin does not, which the push publishes',
   },

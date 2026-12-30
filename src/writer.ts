@@ -37,7 +37,8 @@ import { parseTrack } from './core/docs.ts';
 import { getIdea, insertProposal, labelsOf, localTime } from './ideas.ts';
 import { blockerText, ideaId } from './core/ideas.ts';
 import { DOCS_LABEL } from './core/advisor.ts';
-import { branchFor, branchTaken, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
+import { conflictWith } from './rejected.ts';
+import { branchFor, branchTaken, branchTask, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
 import { isTaskHeld, notReadyReason } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
@@ -979,9 +980,16 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, 
     branch = a.branch.trim();
     if (!branch || gitOr(repo, ['check-ref-format', '--branch', branch]) === null) throw new Error(`writer task: --branch ${a.branch} is not a branch name`);
     const taken = branchTaken(db, repo, branch, branchUse(repo, branch));
-    if (taken) throw new Error(`writer task: --branch ${branch} exists already (${taken}); a docs task needs a new branch: leave out --branch, and Callboard picks a free one`);
+    if (taken) {
+      const why = `writer task: --branch ${branch} exists already (${taken}); a docs task needs a new branch: leave out --branch, and Callboard picks a free one`;
+      const task = branchTask(db, repo, branch);
+      throw task ? conflictWith(db, client, task, why) : new Error(why);
+    }
     const checkout = checkoutTaken(db, repo, branch);
-    if (checkout) throw new Error(`writer task: --branch ${branch} would share a checkout: ${checkout}. Leave out --branch, and Callboard picks a free one`);
+    if (checkout) {
+      const why = `writer task: --branch ${branch} would share a checkout: ${checkout.why}. Leave out --branch, and Callboard picks a free one`;
+      throw checkout.task ? conflictWith(db, client, checkout.task, why) : new Error(why);
+    }
   }
   return { i, client, repo, tracks, readers, initiative, title, name, brief, branch };
 }
@@ -1051,11 +1059,11 @@ export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
  * docs/x and docs-x share one; and a directory already there is used as it
  * is. The docs template's author and reviewer each need theirs.
  */
-function checkoutTaken(db: DB, repo: string, branch: string): string | null {
+function checkoutTaken(db: DB, repo: string, branch: string): { task: string | null; why: string } | null {
   const slug = branch.replaceAll('/', '-');
   const other = all<{ id: string; branch: string }>(db, 'SELECT id, branch FROM tasks WHERE repo = ?', repo)
     .find((t) => t.branch !== branch && t.branch.replaceAll('/', '-') === slug);
-  if (other) return `${other.id}'s branch ${other.branch} has the same worktree directories`;
+  if (other) return { task: other.id, why: `${other.id}'s branch ${other.branch} has the same worktree directories` };
   let root: string;
   try {
     root = repoRoot(repo);
@@ -1064,7 +1072,7 @@ function checkoutTaken(db: DB, repo: string, branch: string): string | null {
   }
   for (const role of ['author', 'reviewer']) {
     const path = join(root, '.callboard-worktrees', `${slug}-${role}`);
-    if (existsSync(path)) return `${path} exists already`;
+    if (existsSync(path)) return { task: null, why: `${path} exists already` };
   }
   return null;
 }

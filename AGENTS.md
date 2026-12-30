@@ -304,6 +304,10 @@ text. Change it here, not in a harness-specific copy.
   (`callboard message`): an agent's request, the `[message]` item, the
   developer's deliver and decline, and the handoffs that carry the message
   to its target and tell the sender the outcome.
+- `src/rejected.ts` holds the signals ingest refused: whose each is, the
+  `signal-rejected` handoff that tells the session that sent it, what its
+  workspace may read of the reason, and which ones the developer sees
+  (attention's `[signal-rejected]` item).
 - `src/speakers.ts` holds who talks to a session: who gave its last
   prompt (Callboard, a delegate, or the developer), `callboard say`, and
   whether a session stopped on its turn without a signal (attention's

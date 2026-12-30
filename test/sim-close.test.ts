@@ -261,13 +261,12 @@ test('"close it" waits for a busy author without reaching it as work, and closes
   assert.equal(one(d.w.db, "SELECT 1 FROM handoffs WHERE prompt LIKE '%close it%' AND kind = 'answer'"), undefined);
 });
 
-test('a reopened task whose PR merged stays open', { todo: 'I366: the next pass closes it again' }, (t) => {
+test('a reopened task whose PR merged stays open', (t) => {
   const d = merged(t);
   d.dev({ act: 'ack' });
   d.finishTurn('author');
   d.until('the task closed', () => !!d.task().closed_at);
-  // Not one of the developer's choices in a random run, until I366 is fixed (test/sim/developer.ts).
-  d.w.dev(['reopen', 'demo.1']);
+  d.dev({ act: 'reopen' });
   assert.equal(d.task().closed_at, null);
   d.tick();
   assert.equal(d.task().closed_at, null);

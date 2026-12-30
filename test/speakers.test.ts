@@ -391,9 +391,44 @@ test('no stopped item for a resumed author idle while the reviewer holds the tur
   assert.match(describePrediction(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction), /^me-reviewer/, 'the reviewer holds the turn');
   minutes(w, 5);
   assert.deepEqual(stopped(w), [], 'waiting on the reviewer, not stopped');
-  // Were the turn the author's, the same stop would be listed.
+  // The turn becomes the author's: not stopped on it before a pass has seen it begin, nor dated earlier than that.
   run(w.db, 'DELETE FROM submissions');
+  assert.deepEqual(stopped(w), [], 'its turn began just now');
+  tick(w.c);
+  assert.deepEqual(stopped(w), [], 'its turn began just now');
+  minutes(w, 3);
   assert.match(stopped(w)[0]?.text ?? '', /^codex-author stopped on its turn .* after Callboard's briefing/);
+});
+
+test('no stopped item for a resumed author whose question from before the resume still waits on the developer; one once its answer is delivered (I360)', (t) => {
+  const w = world(t);
+  // The author is done and waits: a solo-like task with nobody on turn, as after a convergence. Its question is open.
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (3, 'demo.1', 'demo.1.author', 'Which base?', 'open', ?)", new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  run(w.db, "UPDATE launches SET status = 'ended' WHERE id = 1");
+  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at, started_at) VALUES (2, 'demo.1.author', 'confirmed', 'ref', 'thread-2', ?, ?)", new Date(nowMs()).toISOString(), new Date(nowMs()).toISOString());
+  run(w.db, "UPDATE participants SET harness_session = 'thread-2' WHERE id = 'demo.1.author'");
+  // The fake pane carries the new launch.
+  const info: SessionInfo = { tag: 'tag', launchId: 2, alive: true, exitStatus: null, screen: '› ', rawScreen: '› ' };
+  Object.assign(w.c.adapter, { inspect: () => info, settledIdle: () => ({ idle: true, why: 'empty input prompt with no dialog', info }) });
+  turnEnds(['[callboard launch L2]\nYou are the author on Callboard task demo.1 ... resumed'], 2);
+  tick(w.c);
+  assert.equal(author(w.db).state, 'idle');
+  minutes(w, 10);
+  assert.deepEqual(stopped(w), [], 'it waits on the developer');
+
+  // Answered, the answer is on its way: still not stopped.
+  run(w.db, "UPDATE questions SET status = 'answered', answer = 'main', answered_via = 'callboard', answered_at = ? WHERE id = 3", new Date(nowMs()).toISOString());
+  assert.deepEqual(stopped(w), [], 'the answer is not delivered yet');
+  tick(w.c);
+  const h = one<{ id: number }>(w.db, "SELECT id FROM handoffs WHERE trigger_key = 'answer:Q3' AND status = 'sent'")!;
+  assert.ok(h, 'delivered');
+  turnEnds([`[callboard handoff H${h.id}]\nThe developer answered your question Q3 ...`], 2);
+  tick(w.c);
+  minutes(w, 5);
+  assert.match(stopped(w)[0]?.text ?? '', new RegExp(`after Callboard's prompt H${h.id} \\(answer\\)`), 'the usual rule applies again');
 });
 
 test('no stopped item after an answer to a question whose work a later round already did (I169)', (t) => {

@@ -454,7 +454,10 @@ the applicable Callboard prompt, Attention lists `[stopped]` after
 `stopped-after` minutes (default 2, `callboard config set stopped-after <minutes>`).
 Count from the later of the first idle event after the last prompt and
 the watcher’s last observation of live background work (`background_live_at`),
-which can differ from the process exit time. A progressing command,
+which can differ from the process exit time, or, on the session’s own
+turn, from when that turn began. While nobody holds the turn, a question
+of the session’s own that waits on the developer, or whose answer has not
+reached it yet, suppresses the item, whenever it was asked. A progressing command,
 subagent or harness task suppresses the item even past `waiting-after`
 (default 120 minutes), when a long wait moves to the idle list. Other
 idle turns use `idle-after` (default 30 minutes). Work with no progress
@@ -2213,7 +2216,8 @@ task, to an author, reviewer, or worker of another open task in its own
 workspace. A session of another workspace reads as no session at all.
 Outside a lane the CLI checks the target at once; in a lane, which cannot
 read the database, ingest makes the same checks, and a lane's message
-naming another workspace's session is rejected like any of its signals.
+naming another workspace's session is rejected like any of its signals,
+and its sender is told (Refused signals).
 
 Each message is `X<n>` in its own table, `messages`, not a question: an
 open question pauses its task's exchange, and a message must not pause
@@ -2254,6 +2258,35 @@ Callboard prompt before them. Approval by a delegate, or messages let
 through without approval, are left for later; `decided_by` already
 records who approved each one.
 
+## Refused signals (callboard.221)
+
+A session's signal goes through the spool, so the command that sent it can
+only say it was queued; most checks come when a pass reads it. A refusal is
+kept in `rejected_signals` with its workspace, its task, and its sender.
+`src/rejected.ts` holds the rules.
+
+- **The sender is told.** For a submission, question, report, derived task,
+  message, PR, idea, or answer to the advisor from an author, reviewer, or
+  worker of an open task, with delivery on, the refusal makes a handoff of
+  kind `signal-rejected`: what was refused, why, and the command that sends
+  it again. No turn of the review supersedes it, and it asks for no signal,
+  so a submission still owed is still owed.
+- **The developer sees only what no session will act on.** `[signal-rejected]`
+  is listed when the sender is unknown, external, or ended, when its task is
+  closed, when delivery is off, and when a session that had been told sent
+  the same again. So are a handoff note's refusal, since the park that asked
+  for the note ends its session, and an advisor's or the writer's.
+- **It is listed under its task,** and in a view narrowed to its workspace.
+  A signal from a lane is that lane's workspace's, whatever it names.
+- **A workspace never reads what another holds.** A lane's signal that names
+  another workspace's task or session is refused in the same place, and in
+  the same words, as one that names nobody's. Where Callboard finds that a
+  branch or a PR is another workspace's task's, the sender and the narrowed
+  view read only that the signal conflicts with work outside the workspace.
+  The code that looks up the other task says so (`conflictWith`): the reason
+  is never searched for names, since it also holds the sender's own words.
+  The developer's full view keeps the whole reason.
+
 ## Shadow review, removed on 2026-11-30
 
 Until 2026-11-30 you could judge each recorded prediction right or wrong
@@ -2281,7 +2314,10 @@ is listed only if Callboard launched it and it is idle. Callboard never
 prompts an idle session again; the list is for you. A session that
 stopped without a signal after Callboard's or a delegate's prompt is
 listed sooner, as `[stopped]`, and not here (see "Who is talking to a
-session").
+session"). A turn counts from the pass that saw it begin. The thread, or
+an answer, can move it before that pass, and the time on record is then
+the turn's before it, so until a pass has recorded a turn nobody is idle,
+or stopped, on it (callboard.221).
 
 **Waiting, not idle.** A launched session that finished its turn while
 work it started still runs and makes progress (for example `npm run check`
@@ -2947,8 +2983,8 @@ tmux refused to type does not count. The rejection leaves no entry in
 the task log (`callboard@9a268e0:src/engine.ts:634`, `src/engine.ts:199`).
 
 To check for a rejected note, the developer runs `callboard attention`
-without `--workspace` in their own shell and looks for `[signal-rejected]`.
-A view limited to one workspace omits rejected notes. Outside a lane,
+in their own shell and looks for `[signal-rejected]`, which names the
+note's task. A view limited to the task's workspace lists it too. Outside a lane,
 Callboard limits an agent’s view to its own workspace even without the
 flag. Inside a lane, Callboard refuses the command. In either case,
 the agent asks the developer to check (`callboard@9a268e0:src/cli.ts:1321`,
@@ -2974,7 +3010,9 @@ goes back to the delegate who covers it once the question is answered.
 its ended participants again. It also ends a park that was under way, or
 done, when the task closed. `callboard start` then launches fresh
 sessions and recreates a removed worktree. `start` and `retry` refuse a
-closed task.
+closed task. A task reopened after its PR merged stays open until the
+developer closes it: the watcher's own close of merged tasks leaves it, and
+`[merged]` says so.
 
 `callboard close <task>...` closes several tasks, each on its own. A task
 that is refused, for example one that has not converged, gets its own
@@ -4412,10 +4450,8 @@ its input box.
 
 `submit`, `ask`, `done`, and the other agent signals take no lock: they
 write to the spool, and the next pass takes them in. They were never
-blocked by the watcher. A signal the pass refuses is listed in the
-developer's full attention as `[signal-rejected]`, but not in a view
-narrowed to a workspace, so a lead working in one does not see it; that is
-left for another change.
+blocked by the watcher. What becomes of a signal the pass refuses is under
+Refused signals.
 
 The simulator needed no change: it runs whole passes and whole commands
 in one process, one at a time, which is the order the per-pass lock

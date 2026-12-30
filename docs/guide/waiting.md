@@ -13,13 +13,13 @@ If a message still says **delivering**, [check what holds it up and whether you 
 ## Steps
 
 1. **If a session looks idle on its turn**, check **Waiting on work they started** in `callboard attention`. While its work makes progress, it can stay there for up to 120 minutes by default (`waiting-after`), measured from when the session went quiet. After that it moves to the idle list. If it went quiet ten minutes into a run, only 115 minutes count at minute 125.
-2. **If you see [stopped]** under **Something looks wrong**, the session went idle while it still owed Callboard a signal, such as a submission. The developer handles this. Use the displayed `tmux capture-pane` command to read the last reply without taking over.
+2. **If you see [stopped]** under **Something looks wrong**, the session went idle while it still owed Callboard a signal, such as a submission. A session whose own question still waits for your answer isn’t listed, even after a resume. The developer handles this. Use the displayed `tmux capture-pane` command to read the last reply without taking over.
 
    A question asked only in chat reaches nobody through Callboard. Use the displayed attach command to answer it. If the item quotes a Codex provider error, inspect the unfinished request and type into the session to have Codex try again. If you see `Reconnecting... waiting for network`, wait. Codex is still retrying the turn. A signal or your typing clears the item. [Release the typing hold](attention.md) when done (step 4).
 
    **If [tmux] appears**, follow the [list-sessions check in Attention](attention.md). Callboard can’t tell what’s running in the background, so it suspends **[stopped]** and idle-turn warnings. A handoff waiting specifically because tmux isn’t answering gets no duplicate **[handoff-blocked]** alert. Other blockers and **[handoff-uncertain]** can still need your attention (see [Attention, step 6](attention.md#steps)).
 
-   **Which clock applies?** The default grace for **[stopped]** is two minutes (`callboard config set stopped-after <minutes>`). Other idle turns use `idle-after` (default 30 minutes). Progressing background work suppresses **[stopped]** even after `waiting-after` moves a long wait to the idle list. Work with no progress for more than `idle-after` minutes counts as stale and loses that protection.
+   **Which clock applies?** The default grace for **[stopped]** is two minutes (`callboard config set stopped-after <minutes>`). Other idle turns use `idle-after` (default 30 minutes), counted from no earlier than the watcher pass that saw the turn begin. Progressing background work suppresses **[stopped]** even after `waiting-after` moves a long wait to the idle list. Work with no progress for more than `idle-after` minutes counts as stale and loses that protection.
 
    A silent test can still make progress. The watcher looks for increasing CPU time between samples or activity the harness reports for the work. A polling loop’s CPU time doesn’t count.
 

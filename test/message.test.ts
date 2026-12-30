@@ -260,3 +260,86 @@ test('an answer recorded before the pass that makes its handoff still goes befor
   assert.ok(w.sent.some((s) => s.ref === 'ref2' && /A message from codex-author1/.test(s.text)));
   assert.equal(message(w.db).status, 'delivered');
 });
+
+// ---------------------------------------------------------------- signals Callboard refused
+
+const refusals = (db: DB) => all<{ id: number; status: string; prompt: string; to_participant: string }>(db, "SELECT * FROM handoffs WHERE kind = 'signal-rejected' ORDER BY id");
+const listedRefusals = (w: World, client?: string) => attention(w.c, client).filter((i) => i.kind === 'signal-rejected');
+/** demo.1's author sends a message that fails at ingest, as one from a lane can: demo.1.reviewer is its own task's. */
+const sendBad = () => writeSpool('message', { task: 'demo.1', participant: 'demo.1.author', launch: '1', to: 'demo.1.reviewer', text: 'Please rebase.' });
+const idleAuthors = () => {
+  turnEnds(1, ['[callboard launch L1]\nYou are the author on Callboard task demo.1 ...']);
+  turnEnds(2, ['[callboard launch L2]\nYou are the author on Callboard task demo.2 ...']);
+};
+
+test('a session is told its signal was refused, and why, once it is idle; then only it can act, so the developer\'s list leaves it out (I303)', (t) => {
+  const w = world(t);
+  idleAuthors();
+  sendBad();
+  tick(w.c);
+  const mine = w.sent.filter((s) => s.ref === 'ref1');
+  assert.equal(mine.length, 1, JSON.stringify(w.sent));
+  assert.match(mine[0]!.text, /^\[callboard handoff H\d+\]\nCallboard refused the message to demo\.1\.reviewer you sent for task demo\.1, and recorded nothing of it\.\nWhy: demo\.1\.reviewer is a session of your own task, demo\.1/);
+  assert.match(mine[0]!.text, /send it again with callboard message send/);
+  assert.equal(refusals(w.db)[0]!.status, 'sent');
+  assert.deepEqual(listedRefusals(w), []);
+  assert.deepEqual(listedRefusals(w, 'acme'), []);
+  tick(w.c);
+  assert.equal(w.sent.filter((s) => s.ref === 'ref1').length, 1, 'told once');
+});
+
+test('a refusal waits for a busy session, and is not superseded by the review\'s turn', (t) => {
+  const w = world(t);
+  idleAuthors();
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('x-delivered', ?, 1, 'demo.1.author', 'callboard', 'delivered', '{\"nonces\":[]}')", new Date(nowMs() + 500).toISOString());
+  sendBad();
+  for (let i = 0; i < 2; i++) tick(w.c);
+  assert.equal(refusals(w.db)[0]!.status, 'pending');
+  assert.deepEqual(listedRefusals(w), [], 'on its way to a running session');
+  turnEnds(1, ['[callboard launch L1]\nYou are the author on Callboard task demo.1 ...']);
+  tick(w.c);
+  assert.equal(refusals(w.db)[0]!.status, 'sent');
+});
+
+test('a refusal nobody else hears of is the developer\'s: delivery off, a session that ended, or the same refusal again after the session was told', (t) => {
+  let w = world(t);
+  idleAuthors();
+  run(w.db, "UPDATE initiatives SET delivery = 0 WHERE id = 'demo'");
+  sendBad();
+  tick(w.c);
+  assert.equal(w.sent.length, 0, 'nothing is typed with delivery off');
+  assert.deepEqual(listedRefusals(w, 'acme').map((i) => i.task), ['demo.1']);
+
+  w = world(t);
+  idleAuthors();
+  run(w.db, "UPDATE participants SET status = 'ended', state = 'exited' WHERE id = 'demo.1.author'");
+  sendBad();
+  tick(w.c);
+  assert.deepEqual(listedRefusals(w).map((i) => i.task), ['demo.1']);
+
+  w = world(t);
+  idleAuthors();
+  sendBad();
+  tick(w.c);
+  assert.deepEqual(listedRefusals(w), []);
+  sleepSync(1000);
+  sendBad();
+  tick(w.c);
+  assert.equal(listedRefusals(w).length, 1, 'it was told, and sent the same again: it is stuck');
+});
+
+test('a refused signal asks nothing by itself: the prompt before it still owes what it owed', (t) => {
+  const w = world(t);
+  idleAuthors();
+  run(w.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, by_participant, created_at) VALUES ('demo.1', 'HEAD', ?, '[]', 0, 'demo.1.author', ?)", 'a'.repeat(40), new Date(nowMs()).toISOString());
+  sendBad();
+  tick(w.c);
+  turnEnds(1, [refusals(w.db)[0]!.prompt]);
+  tick(w.c);
+  sleepSync(5 * 60_000);
+  assert.deepEqual(attention(w.c).filter((i) => i.kind === 'stopped' && i.task === 'demo.1'), [], 'it submitted since its briefing');
+  run(w.db, 'DELETE FROM submissions');
+  tick(w.c);
+  sleepSync(5 * 60_000);
+  assert.equal(attention(w.c).filter((i) => i.kind === 'stopped' && i.task === 'demo.1').length, 1, 'its briefing still owes one');
+});
