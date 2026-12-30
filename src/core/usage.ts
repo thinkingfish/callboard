@@ -208,10 +208,12 @@ export const FOLLOW_UP = 'follow-up';
 export const reviewPhase = (k: number): string => `review ${k}`;
 
 export interface PhaseInputs {
-  /** When each revision was submitted, in ms. */
-  submissions: number[];
-  /** Each reviewer round, in ms, with its verdict. */
-  reviews: { at: number; verdict: string | null }[];
+  /** Each revision submitted: when (ms), its commit, and whether it was a plan (submit --plan). */
+  submissions: { at: number; commit: string; plan: boolean }[];
+  /** Each reviewer round: when (ms), its verdict, its commit, and whether it is known to be on a plan (planVerdicts). */
+  reviews: { at: number; verdict: string | null; commit: string; plan?: boolean }[];
+  /** Each author round: when (ms), and its commit. */
+  replies?: { at: number; commit: string }[];
 }
 
 /** One phase, from a time on (ms; -Infinity for the first). */
@@ -225,16 +227,38 @@ export interface PhaseMark {
  * submission. Each submission starts the next review round, in which the
  * reviewer reviews and the author answers its findings, until the review
  * converges: the first reviewer round with verdict converged after the last
- * one with findings. From then on is the follow-up (journal, PR body, PR),
- * and a later submission (a catch-up, or a journal close with no review) is part of it.
+ * that left work to review, by its findings or by converging on a plan. From
+ * then on is the follow-up (journal, PR body, PR), and a later submission (a
+ * catch-up, or a journal close with no review) is part of it. Once the review of a plan has converged, the
+ * author implements it: that is implementation again, until the next
+ * submission.
  */
 export function phaseTimeline(i: PhaseInputs): PhaseMark[] {
   const reviews = [...i.reviews].sort((a, b) => a.at - b.at);
-  const lastFindings = reviews.map((r) => r.verdict).lastIndexOf('findings');
-  const converged = reviews.slice(lastFindings + 1).find((r) => r.verdict === 'converged')?.at ?? Infinity;
+  const submissions = [...i.submissions].sort((a, b) => a.at - b.at);
+  /**
+   * What the author put up for review, in order, and whether it was a plan:
+   * each submission, and each round, whose commit is what the submission
+   * before it was (an answer to findings on a plan is still the plan).
+   */
+  const put = [...submissions, ...(i.replies ?? []).map((r) => ({ ...r, plan: submissions.findLast((s) => s.at <= r.at)?.plan ?? false }))].sort((a, b) => a.at - b.at);
+  /** Whether a round reviewed a plan: by the commit it is on, since an implementation may be waiting for review already; else by the latest put up before it. */
+  const onPlan = (r: PhaseInputs['reviews'][number]): boolean => {
+    if (r.plan) return true;
+    const before = put.filter((x) => x.at <= r.at);
+    return (before.findLast((x) => x.commit === r.commit) ?? before.at(-1))?.plan ?? false;
+  };
+  const lastOpen = reviews.findLastIndex((r) => r.verdict === 'findings' || (r.verdict === 'converged' && onPlan(r)));
+  const converged = reviews.slice(lastOpen + 1).find((r) => r.verdict === 'converged')?.at ?? Infinity;
   const out: PhaseMark[] = [{ from: -Infinity, phase: IMPLEMENTATION }];
   let k = 0;
-  for (const s of [...i.submissions].sort((a, b) => a - b)) if (s < converged) out.push({ from: s, phase: reviewPhase(++k) });
+  submissions.forEach((s, n) => {
+    if (s.at >= converged) return;
+    out.push({ from: s.at, phase: reviewPhase(++k) });
+    if (!s.plan) return;
+    const last = reviews.filter((r) => r.at >= s.at && r.at < (submissions[n + 1]?.at ?? Infinity)).at(-1);
+    if (last?.verdict === 'converged') out.push({ from: last.at, phase: IMPLEMENTATION });
+  });
   if (converged < Infinity) out.push({ from: converged, phase: FOLLOW_UP });
   return out;
 }

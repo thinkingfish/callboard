@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { type CpuTimes } from '../src/resources.ts';
 import { controller, gateAddress, gateLine, gateWhy, GATE_MS, mayStart, openGate } from './cpugate.ts';
-import { tempDir } from './helpers.ts';
+import { tempDir } from './base.ts';
 import { noSockets } from './sockets.ts';
 
 /** A machine of 16 cores whose busy cores the test sets, and a clock the test moves; the counters advance with it. */

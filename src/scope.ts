@@ -16,15 +16,14 @@
 // map, and its mapped paths need the full check.
 import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkCommandAt, commonGitDir, readChecks, readCoverageMap, standingOf } from './check.ts';
-import { type CheckStanding, describeRun, mergeCheckLine, type NeedView, standingFor } from './core/check.ts';
+import { type BuiltOn, type CheckStanding, describeRun, mergeCheckLine, needCommand, type NeedView, standingFor } from './core/check.ts';
 import { type CiJob, type CiPass, ciSentence, type Spared } from './core/ci.ts';
 import {
-  type Change, classOf, hunkSpans, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, type ScopeDecl,
+  type Change, classOf, docsAlone, hunkSpans, isUnit, JOURNAL, type MapState, parseHunks, parseScopeDecl, reasonLines, SCOPE_FILE, type Scope, scopeOf, scopeSince, type ScopeDecl,
 } from './core/scope.ts';
-import { JOURNAL } from './followup.ts';
 
 function git(cwd: string, args: string[]): string | null {
   try {
@@ -105,6 +104,13 @@ function endToEndFilesAt(repo: string, rev: string, decl: ScopeDecl): string[] {
   return out.split('\0').filter((p) => p && classOf(p, decl)?.check === 'self');
 }
 
+/** The unit and CLI files at a commit, or in the working tree when head is null, as the declaration names them. */
+function unitFilesAt(repo: string, head: string | null, decl: ScopeDecl): string[] {
+  const out = git(repo, head ? ['ls-tree', '-r', '-z', '--name-only', '--full-tree', head] : ['ls-files', '--cached', '--others', '--exclude-standard', '-z']) ?? '';
+  const files = [...new Set(out.split('\0'))].filter((p) => p && isUnit(p, decl) && (head || existsSync(join(repo, p))));
+  return files.sort();
+}
+
 /**
  * The paths a change touches against base: a commit's (head), or the
  * working tree's, untracked files included, when head is null. A mapped
@@ -139,7 +145,7 @@ export function changesOf(repo: string, base: string, head: string | null, decl:
 
 /** A change's scope, or why it has none: the repository declares no scope, or the change cannot be read. */
 export type ScopeResult =
-  | { kind: 'scoped'; base: string; baseRef: string; decl: ScopeDecl; scope: Scope }
+  | { kind: 'scoped'; base: string; baseRef: string; decl: ScopeDecl; scope: Scope; on?: BuiltOn }
   | { kind: 'undeclared' }
   | { kind: 'unknown'; why: string };
 
@@ -149,8 +155,12 @@ export type ScopeResult =
  * as the base too, so a branch that started from origin's base (a task's
  * does, src/launch.ts branchStart), or merged it, ahead of a stale local
  * base, is measured from there: what origin merged since is not its change.
+ *
+ * Where the full check passed on a commit of the change and only docs changed
+ * since, the scope is that of what changed since, and on names that run
+ * (checkedSince); with whole, it is the whole change's all the same.
  */
-export function scopeFor(repo: string, head: string | null, baseRef: string): ScopeResult {
+export function scopeFor(repo: string, head: string | null, baseRef: string, whole = false): ScopeResult {
   const tip = head ?? 'HEAD';
   const has = (ref: string) => git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) !== null;
   const onOrigin = `refs/remotes/origin/${baseRef}`;
@@ -167,21 +177,50 @@ export function scopeFor(repo: string, head: string | null, baseRef: string): Sc
   if ('error' in decl) return { kind: 'unknown', why: decl.error };
   const changes = changesOf(repo, base, head, decl);
   if (!changes) return { kind: 'unknown', why: `cannot diff against ${baseRef}` };
-  return { kind: 'scoped', base, baseRef, decl, scope: scopeOf(changes, decl, mapStateFor(repo, base, decl)) };
+  const unit = unitFilesAt(repo, head, decl);
+  const since = whole || docsAlone(changes, decl) ? null : checkedSince(repo, head, base, decl, unit);
+  return { kind: 'scoped', base, baseRef, decl, ...(since ?? { scope: scopeOf(changes, decl, mapStateFor(repo, base, decl), unit) }) };
+}
+
+/**
+ * What a change needs once the full check passed on an earlier commit of it
+ * and only docs changed since, with that run; null when that is not so. The
+ * nearest commit whose full check has a result decides: one that failed is
+ * not built on, nor is one before it; nor is a commit's own full check, which
+ * covers it as it is. The commit must contain the change's merge base, or
+ * what the base brought since was never checked with it.
+ */
+function checkedSince(repo: string, head: string | null, base: string, decl: ScopeDecl, unit: string[]): { scope: Scope; on: BuiltOn } | null {
+  const common = commonGitDir(repo);
+  if (!common) return null;
+  for (const at of (git(repo, ['rev-list', '--topo-order', `${base}..${head ?? 'HEAD'}`]) ?? '').split('\n').filter(Boolean)) {
+    // The runs that cover the full check: whole, on a clean tree.
+    const s = standingFor(readChecks(common, at), { kind: 'full' });
+    if (s.kind === 'failed' || (s.kind === 'passed' && at === head)) return null;
+    if (s.kind !== 'passed') continue;
+    if (git(repo, ['merge-base', '--is-ancestor', base, at]) === null) return null;
+    const then = scopeDeclAt(repo, at);
+    if (!then || 'error' in then) return null;
+    const changes = changesOf(repo, at, head, decl);
+    const scope = changes && scopeSince(changes, decl, then, unit);
+    return scope && { scope, on: { record: s.record, changed: [...new Set(changes.map((c) => classOf(c.path, decl)!.name))] } };
+  }
+  return null;
 }
 
 /**
  * What a commit's change needs, for the lines about its check, measured
  * against its merge base with against (the base branch, or a commit of it,
  * named branch): null where the repository declares no scope; the full check
- * when it cannot be told.
+ * when it cannot be told. With whole, an earlier commit's full check is not
+ * built on.
  */
-export function needView(repo: string, head: string, against: string, branch = against): NeedView | null {
-  const r = scopeFor(repo, head, against);
+export function needView(repo: string, head: string, against: string, branch = against, whole = false): NeedView | null {
+  const r = scopeFor(repo, head, against, whole);
   const baseRef = branch;
   if (r.kind === 'undeclared') return null;
   if (r.kind === 'unknown') return { need: { kind: 'full' }, baseRef, base: null, why: [`cannot tell what it needs: ${r.why}`] };
-  return { need: r.scope.need, baseRef, base: r.base, why: reasonLines(r.scope.reasons) };
+  return { need: r.scope.need, baseRef, base: r.base, why: reasonLines(r.scope.reasons), ...(r.on ? { on: r.on } : {}) };
 }
 
 /** A commit's standing for its need: only runs whose scope covers it count. Without a need (no scope is declared), only full runs. */
@@ -212,7 +251,7 @@ export interface PolledPr {
  * what changed between the two commits, and the head's latest recorded
  * check. Git failing to say counts as more than the journal changing.
  */
-function sparedBy(repo: string, passed: CiPass, head: string): Spared {
+function sparedBy(repo: string, passed: CiPass, head: string, at: string, base: string): Spared {
   const names = git(repo, ['merge-base', '--is-ancestor', passed.head, head]) === null ? null
     : git(repo, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--ignore-submodules=none', passed.head, head]);
   const files = names?.split('\0').filter(Boolean) ?? [];
@@ -223,7 +262,9 @@ function sparedBy(repo: string, passed: CiPass, head: string): Spared {
     : latest.result !== 'pass' ? { ok: false, words: `its latest check failed: ${describeRun(latest)}` }
     : latest.partial ? { ok: false, words: `its latest check left tests out: ${describeRun(latest)}` }
     : { ok: true, words: describeRun(latest) };
-  return { ...passed, journalOnly: files.length > 0 && files.every((f) => f.startsWith(`${JOURNAL}/`)), check };
+  // The check that would do: a quick one where it builds on the full check of the commit before (scopeFor), else what the whole change needs.
+  const nv = check.ok ? null : polledNeed(needView(repo, head, at, base), at);
+  return { ...passed, command: nv ? needCommand('<task>', nv) : 'callboard check --task <task>', journalOnly: files.length > 0 && files.every((f) => f.startsWith(`${JOURNAL}/`)), check };
 }
 
 const COMMIT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -245,12 +286,13 @@ export function mergeCheck(repo: string, branch: string, taskBase: string, pr: P
     const known = at !== null && ok(['cat-file', '-e', `${at}^{commit}`]);
     // What the change needs is measured from the base as polled, the commit the PR's change is shown against, not from the
     // local branch, which may be ahead of it or behind; without that commit here, it cannot be told, so it is the full check.
-    const nv = !head ? null : known ? polledNeed(needView(repo, head, at!, base), at!) : unknownNeed(repo, head, base, at);
+    // An earlier full check is built on only for a head that contains that base: else what merges was never checked whole.
+    const contained = head && at && known ? ok(['merge-base', '--is-ancestor', at, head]) : null;
+    const nv = !head ? null : known ? polledNeed(needView(repo, head, at!, base, !contained), at!) : unknownNeed(repo, head, base, at);
     const standing = head ? standingWith(repo, head, nv) : { kind: 'none' as const };
     if (head && standing.kind === 'none' && !nv && !checkCommandAt(repo, head)) return null;
-    const contained = head && at && known ? ok(['merge-base', '--is-ancestor', at, head]) : null;
     const line = mergeCheckLine({ kind: 'pr', number: pr.number, repo: pr.repo, head, base: at, baseRef: base, polledAt: pr.polledAt, contained }, standing, nv);
-    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }, pr.passed ? sparedBy(repo, pr.passed, head) : null) : null;
+    const ci = head && at ? ciSentence(pr.ci ?? [], { number: pr.number, repo: pr.repo, head, base: at, baseRef: base }, pr.passed ? sparedBy(repo, pr.passed, head, at, base) : null) : null;
     return ci ? `${line} ${ci}` : line;
   }
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();

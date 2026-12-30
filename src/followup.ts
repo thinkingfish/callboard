@@ -3,6 +3,7 @@
 // compares a rebased branch with its old head, and where a PR body goes.
 import { execFileSync } from './spawn.ts';
 import { dirname, join } from 'node:path';
+import { JOURNAL } from './core/scope.ts';
 import { forkPoint } from './privacy.ts';
 
 function git(repo: string, args: string[]): string | null {
@@ -13,7 +14,7 @@ function git(repo: string, args: string[]): string | null {
   }
 }
 
-export const JOURNAL = 'docs/journal';
+export { JOURNAL };
 /** Statuses that close an entry (engineering-journal). */
 const CLOSED = new Set(['shipped', 'no-go', 'abandoned', 'superseded']);
 

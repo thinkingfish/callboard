@@ -3,7 +3,6 @@
 // the hold must be recorded before delivery in the same tick.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from '../src/spawn.ts';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
@@ -14,10 +13,12 @@ import type { SessionInfo } from '../src/adapters/types.ts';
 import { promptsOf } from '../src/speakers.ts';
 import { readSpool } from '../src/spool.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
+import { runInProcess } from './inprocess.ts';
 
 /** The environment before any test here changed it: each test puts it back when it ends. */
 const ENV_BEFORE = { home: process.env['CALLBOARD_HOME'], tmp: process.env['TMPDIR'] };
-const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
+/** Runs a Callboard command as a session's hook or the developer's shell does, in this process (test/inprocess.ts), which spares starting Node. */
+const callboard = (args: string[], stdin?: string) => runInProcess(args, { cwd: process.cwd(), env: { ...process.env }, ...(stdin === undefined ? {} : { stdin }) });
 
 /** A delivery-on task whose reviewer (Codex unless named) is confirmed, with no turn ended yet. */
 function world(tc: Cleanup, harness: 'codex' | 'claude' = 'codex'): { c: Ctx; sent: string[] } {
@@ -63,14 +64,14 @@ function world(tc: Cleanup, harness: 'codex' | 'claude' = 'codex'): { c: Ctx; se
 
 /** Codex's notify for a turn that ended, through the real hook command. */
 function notify(inputMessages: string[], thread = 'thread-1'): void {
-  const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': thread, 'input-messages': inputMessages })], { env: process.env });
+  const r = callboard(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': thread, 'input-messages': inputMessages })]);
   assert.equal(r.status, 0);
 }
 
 /** Claude Code's hooks for a turn on one prompt, UserPromptSubmit then Stop, through the real hook command. */
 function claudeSubmits(prompt: string): void {
   for (const ev of [{ hook_event_name: 'UserPromptSubmit', prompt }, { hook_event_name: 'Stop' }]) {
-    const r = spawnSync(BIN, ['hook', 'claude', '--launch', '1'], { env: process.env, input: JSON.stringify({ ...ev, session_id: 'thread-1' }) });
+    const r = callboard(['hook', 'claude', '--launch', '1'], JSON.stringify({ ...ev, session_id: 'thread-1' }));
     assert.equal(r.status, 0);
   }
 }

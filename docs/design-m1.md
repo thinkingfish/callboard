@@ -244,6 +244,32 @@ decisions.
   every end-to-end file; otherwise the quick check with the union of
   their end-to-end files. Each path's class and what it asked is the
   reason shown.
+- **The unit and CLI files it leaves out** (callboard.226). The quick check
+  runs every unit and CLI file but those the declaration says the change
+  cannot break. A `quick` class may name the only tests that read its paths
+  (`tests`, on docs); a change to such paths alone runs those. A set of
+  tests may stand `apart` with all it `covers` (the test tools' own); it
+  runs when the change touches a covered path or one of its tests. A path
+  in no class, or no change at all, leaves nothing out. Every run records
+  the files each test opens, lists, or loads, in its own process and those
+  it starts, and fails when a test reads what the declaration does not say
+  it reads, so neither list goes stale silently. An end-to-end test may not
+  read a class that names its `tests`, even named there, since the quick
+  check runs none for such a path. A need and a record name
+  the files left out (`left`), and a run covers a need only when the need
+  leaves out all the run did. The record holds what the runner says it left
+  out (`CALLBOARD_CHECK_LEFT`), and an older Callboard passes over it.
+- **Docs added after a full check** (callboard.226, asked for by the
+  developer on 2026-12-29). `scopeFor` walks back from the tip to the merge
+  base for the nearest commit whose full check has a result on a clean
+  tree. Where it passed, contains the merge base, and every path changed
+  since is of a class that names its readers (docs), the scope is that of
+  what changed since (`scopeSince`), and the lines name the run (`on`). A
+  path must be docs, and a test left out, both by the merge base's
+  declaration and by that commit's: a branch can neither widen the class
+  for its own later change nor leave out a test it taught to read docs.
+  `mergeCheck` takes the whole change's scope for a PR head that does not
+  contain its polled base.
 - **The coverage map.** A full `callboard check` of a commit whose code has
   no map records one: `test/coverage-preload.ts` in every process of the
   end-to-end tier writes the functions that ran (V8's binary function
@@ -2181,7 +2207,8 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   pure: `taskSnapshot` resolves the cap (`roundCapFor` in `src/prefs.ts`)
   and passes it to `predict` as `cap`.
 - **Submissions after an author round.** A submission of a new commit
-  replaces the pending review handoff with one for that commit. A
+  replaces the pending review handoff with one for that commit, and so does
+  one of the same commit that says it is no longer a plan (or now is). A
   submission of the same commit completes the held handoff in place.
 - **Signatures.** Callboard checks the latest round's `agent` and `role`
   against the assignment. A mismatch is held and shown, including when
@@ -2197,9 +2224,26 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   implementation is submitted without the flag, and its first review is a
   `first-review`, with the submission's note. The flag is the only signal:
   Callboard does not guess from the diff.
-- **A submission during a review.** A catch-up names the submission the
-  author made while the reviewer worked, and its request carries that
-  submission's note and inputs; the commit to review stays the branch's tip.
+- **What a review request carries** (callboard.224). Every request (first
+  review, re-review, catch-up) lists the submissions no reviewer round has
+  covered, oldest first, each with its commit, note, and inputs (`covers` in
+  `src/core/predict.ts`). A round covers the submissions made up to the
+  commit it names; one that names no commit covers them up to the earliest
+  it could have been handed, so a request may repeat a submission but does
+  not lose one. An accepted convergence covers every submission before it. A
+  submission of the commit already waiting for review is added to the
+  request not sent yet, or, when it turns the plan under review into its
+  implementation, makes a request of its own. If the reviewer
+  had already been sent the request for the plan, its convergence at that
+  commit is the plan's: the implementation then counts as submitted after
+  that round (`planVerdicts`, from the requests Callboard sent), so its own
+  request still goes and the task has not converged. That request, not sent
+  yet, is made anew as of the verdict, so the verdict is no evidence that it
+  arrived. With delivery off,
+  Callboard cannot tell which request a round answers, and takes the round
+  as a review of the latest submission. When the reviewer's last round was on a plan and the
+  latest submission implements it, the request says so. The commit a
+  catch-up reviews stays the branch's tip.
 
 ## Relays in shadow mode
 
@@ -4081,7 +4125,12 @@ the queries in `src/usage.ts`.
   next review round (the reviewer reviewing, the author answering its
   findings) until the review converges (the first converged reviewer round
   after the last with findings); after that, the follow-up (journal, PR
-  body, PR), which a later catch-up submission does not end.
+  body, PR), which a later catch-up submission does not end. A plan's
+  convergence (`submit --plan`) is not the task's: from it until the next
+  submission is implementation. A reviewer round's commit says whether it
+  was on the plan, one the author signed a round at included, since the
+  implementation may be waiting for review already. The phases are worked out on each read, so
+  this holds for tasks recorded before the rule.
 
 - *Turns.* A turn is one participant's work from the prompt that
   started it (its launch, or a handoff: first-review, findings,
@@ -4321,7 +4370,10 @@ a pass sweeps for what Callboard does not track and lists it as
   directory (and `CALLBOARD_TEST_TMP`), looking inside `claude-<uid>` at
   each session's directory; never the directory of a running Callboard
   session. `callboard cleanup temp <path>`.
-- test temp directories (`cb-e2e-*`, `cb-test-*`, `cb-run-*`), in total.
+- test temp directories (`cb-e2e-*`, `cb-test-*`, `cb-run-*`), in total,
+  in those two and in `/dev/shm`, where test runs keep their files by
+  default and where Callboard looks at nothing else. The report says how
+  much of it is in memory.
   `callboard cleanup tests` removes those untouched for an hour, so a run
   in progress keeps its own, and kills their homes' tmux sessions.
 - a converged or finished task whose sessions have all been idle for
@@ -4529,7 +4581,8 @@ unit files. It runs unit and CLI files together, `CALLBOARD_TEST_UNIT_CONCURRENC
 (default 4; at Node's default of 15 the load reached 50 on 16 cores and
 seven timing-dependent tests failed). It
 puts the run's files in a new `cb-run-*` directory under
-`CALLBOARD_TEST_TMP` (or the system temp directory), runs the suite, then
+`CALLBOARD_TEST_TMP` (or `/dev/shm`, or the system temp directory where that
+cannot hold it: `test/place.ts`), runs the suite, then
 `test/leftovers.check.ts`, which fails if any `cb-e2e-*` or `cb-test-*`
 directory, or any tmux session or server of a home the run made, is
 left, and finally removes the run's directory.

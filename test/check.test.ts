@@ -49,7 +49,7 @@ test('a review request for a commit with a passing check on a clean tree tells t
   assert.match(first, /so do not run the full suite again: run the specific tests that bear on a finding\. Run the full suite only if you doubt the recorded result, and say why in your round\.\n\nSteps:/);
   assert.doesNotMatch(first, /If the repository's agent instructions keep a full check for converging on this revision/);
   for (const p of [
-    reReviewPrompt(t, reviewer, { id: 8, round: 2, repliesTo: 1, commit: C, priorRounds: [1], author: 'claude-author', inputs: [], check: passed }),
+    reReviewPrompt(t, reviewer, { id: 8, round: 2, repliesTo: 1, commit: C, priorRounds: [1], author: 'claude-author', check: passed }),
     catchUpPrompt(t, reviewer, { id: 9, round: 3, reviewed: 'b'.repeat(40), tip: C, check: passed }),
   ]) assert.match(p, /do not run the full suite again/);
 });

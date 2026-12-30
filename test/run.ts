@@ -13,7 +13,7 @@
 //   database, the simulator, and the runner's own tests.
 //
 // npm run check:quick (--quick first): tsc --noEmit, every unit and CLI
-// file, and only the end-to-end files named after it. It never enters admission: no
+// file but those check-scope.json says the change cannot break, and only the end-to-end files named after it. It never enters admission: no
 // ticket, no lock, no log line, whatever else runs. End-to-end files run two
 // at once unless CALLBOARD_TEST_CONCURRENCY says otherwise. The rest is the
 // same: the temp root, a tmux server per test home, the leftovers check. It
@@ -68,6 +68,12 @@
 //   once the file has ended (test/left-output.ts) is ended too: node:test
 //   would wait for it, and the run and its place with it. The run names it
 //   and its file, whose result stays what its tests gave.
+// - No test reads a file of the project that check-scope.json says it does not
+//   (test/reads.ts): the quick check leaves tests out by what it says, so the
+//   run fails until it is true.
+// - A unit or CLI file that uses more CPU time than its limit
+//   (test/cpu-limits.json, test/cpu-limit.ts) fails the run, which names it;
+//   in CI it is only named.
 // - No test reaches the network (test/offline.ts).
 // - Where sockets are refused, as in an agent's sandbox, the run leaves out
 //   the tests marked as needing one and the end-to-end files, names them,
@@ -84,28 +90,34 @@
 // test/tmux-server.ts), and touches the default server only for homes that
 // shared it.
 //
-// The root goes under CALLBOARD_TEST_TMP when that is set, and under the
-// system temp directory otherwise. Tests see the run's root as
-// CALLBOARD_TEST_TMP; test/helpers.ts puts everything under it.
+// The root goes under CALLBOARD_TEST_TMP when that is set, and otherwise in
+// memory, under /dev/shm, or on the disk where it cannot (test/place.ts). A
+// run that keeps more in memory than its limit is stopped, and fails. Tests
+// see the run's root as CALLBOARD_TEST_TMP; test/helpers.ts puts everything
+// under it.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { spawnSync } from '../src/spawn.ts';
 import { withStdio } from '../src/stdio.ts';
 import { createRequire } from 'node:module';
-import { existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { needWords, reasonLines } from '../src/core/scope.ts';
+import { type Left as LeftOut, needWords, parseScopeDecl, reasonLines, SCOPE_FILE, type ScopeDecl } from '../src/core/scope.ts';
 import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
-import { admit, announce, E2E_RUNS, holdRoot, openFiles, quickWhy, sweepOrphans, runCost, runSession } from './admission.ts';
+import { admit, announce, E2E_RUNS, openFiles, quickWhy, runCost, runSession } from './admission.ts';
 import { commonGitDir } from '../src/check.ts';
+import { builtOnSentence } from '../src/core/check.ts';
 import { writeCoverageMap } from './coverage.ts';
+import { asCpuLimits, CPU_LIMITS_FILE, type CpuLimits, cpuTimes, pastLimit, pastLimitLine } from './cpu-limit.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
 import { budgetFor, commandLine, FILE_BUDGET_MS, fileRunBy, fileWatch, type Over, type Proc, processes, quarterNotices, runs, under } from './file-budget.ts';
 import { inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
 import { type Left, outputWatch } from './left-output.ts';
 import { offline } from './offline.ts';
+import { readsOf, undeclaredReads } from './reads.ts';
 import type { FileTime } from './tier-times.ts';
+import { makeRoot, memoryLimit, placeEnv, placeFiles, watchMemory } from './place.ts';
 import { NO_SOCKETS_VAR, socketProblem } from './sockets.ts';
 import { sweepRun } from './tmux-server.ts';
 
@@ -116,7 +128,6 @@ const args = process.argv.slice(2);
 const QUICK = args[0] === '--quick';
 /** What callboard tests lists this run as. */
 const KIND = QUICK ? 'quick' : 'run';
-const base = process.env['CALLBOARD_TEST_TMP'] || tmpdir();
 const lockDir = process.env['XDG_RUNTIME_DIR'] || tmpdir();
 
 function count(name: string, fallback: number): number;
@@ -137,6 +148,12 @@ const UNIT = count('CALLBOARD_TEST_UNIT_CONCURRENCY', 8);
 const E2E = count('CALLBOARD_TEST_CONCURRENCY', QUICK ? 2 : 4);
 /** The least time a test file may run before the runner ends it (test/file-budget.ts). */
 const FILE_BUDGET = count('CALLBOARD_TEST_FILE_BUDGET_MS', FILE_BUDGET_MS);
+try {
+  memoryLimit();
+} catch (e) {
+  process.stderr.write(`${(e as Error).message}\n`);
+  process.exit(2);
+}
 const gateSetting = process.env['CALLBOARD_TEST_CPU_GATE'] || 'on';
 if (gateSetting !== 'on' && gateSetting !== 'off') {
   process.stderr.write(`CALLBOARD_TEST_CPU_GATE is on or off, not "${gateSetting}"\n`);
@@ -351,12 +368,16 @@ function watchBudgets(phase: number, list: string[], times: Map<string, number>)
     if (!procs) return;
     const open = w.open();
     openFiles(lockDir, KIND, open);
+    openNow = open.map((f) => f.file);
     for (const f of due(open)) process.stderr.write(`${f.file} is still running: ${lasting(f.ms)} of its ${lasting(f.budgetMs)} budget used\n`);
   };
   look();
+  lookNow = look;
   const timer = setInterval(look, everyMs);
   return async () => {
     clearInterval(timer);
+    lookNow = () => {};
+    openNow = [];
     openFiles(lockDir, KIND, []);
     await Promise.all(endings);
     return over;
@@ -427,8 +448,16 @@ if (unmatched.length) {
 // the full check; only a project at the top of its repository has one.
 const scoped: ScopeResult | null = QUICK && repoTop(PROJECT) ? scopeFor(PROJECT, null, defaultBase(PROJECT)) : null;
 const ruled = scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? scoped.scope.need.e2e.filter((f) => existsSync(resolve(PROJECT, f))) : [];
-// A quick check runs every unit and CLI file, and the files the scope gives and those named besides.
-const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f)), ...ruled, ...named])] : paths.length ? paths : suite;
+// A quick check runs every unit and CLI file but those the scope leaves out, and the files the scope gives and those
+// named besides. Run by a callboard check that does not ask what a run leaves out (one from before runs did), it leaves
+// none out: its record would say they ran.
+const tellsLeft = !process.env['CALLBOARD_CHECK_PARTIAL'] || !!process.env['CALLBOARD_CHECK_LEFT'];
+const spared: LeftOut[] = scoped?.kind === 'scoped' && tellsLeft
+  ? scoped.scope.left.map((l) => ({ ...l, files: l.files.filter((f) => !named.includes(f) && suite.includes(f)) })).filter((l) => l.files.length)
+  : [];
+/** The unit and CLI files a quick check leaves out, as the change cannot break them. */
+const sparedFiles = spared.flatMap((l) => l.files);
+const all = QUICK ? [...new Set([...suite.filter((f) => !isE2e(f) && !sparedFiles.includes(f)), ...ruled, ...named])] : paths.length ? paths : suite;
 const unitFiles = all.filter((f) => tierOf(f) === 'unit');
 const cliFiles = all.filter((f) => tierOf(f) === 'cli');
 // Whether this run may open a socket (test/sockets.ts). Only a refusal, outside CI, leaves tests out.
@@ -544,22 +573,21 @@ const shown = (() => {
   }
   return { cwd, session: runSession(), commit: commit.status === 0 ? commit.stdout.trim() : null, named: new Set((QUICK ? named : paths).map((f) => resolve(PROJECT, f))).size };
 })();
-const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown });
+const admission = QUICK ? null : await admit({ lockDir, cost: runCost(unitFiles.length + cliFiles.length, e2eFiles.length, UNIT, E2E), inMemory: placeFiles().memory, slots: SLOTS, e2e: e2eFiles.length > 0, e2eRuns: E2E_LIMIT, say: (l) => process.stderr.write(`${l}\n`), ...shown });
 // A quick check never waits, but says it runs, so callboard tests lists it outside the queue.
 const unannounce = QUICK ? await announce(lockDir, { ...shown, e2e: e2eFiles.length > 0 }) : () => {};
-// The roots of earlier runs that were killed: their tests' sessions and files go now.
-sweepOrphans(base, (l) => process.stderr.write(`${l}\n`));
-const root = mkdtempSync(join(base, 'cb-run-'));
-// Held until this process exits, so no other runner, in any pid namespace, takes the root for an orphan.
-const rootLock = holdRoot(root);
+// The roots of earlier runs that were killed go now, with their tests' sessions, and the run gets its own.
+const { root, lock: rootLock, memory } = makeRoot((l) => process.stderr.write(`${l}\n`));
 const stopBusy = reportBusy(root);
 /** The run's CPU gate, once it has measured its first window; opened below, after the cleanup is in place. */
 let gate: Gate | null = null;
 let finished = false;
+let stopWatch = () => {};
 const finish = () => {
   if (finished) return;
   finished = true;
   stopBusy();
+  stopWatch();
   gate?.close();
   sweepRun(root);
   rootLock.close();
@@ -578,21 +606,34 @@ const endings: Promise<void>[] = [];
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   // Kept installed: a signal that comes while the run stops changes nothing, and must neither end the runner before
   // its tests nor start a second stop, which would find node --test gone and wait for nothing.
-  process.on(sig, () => {
+  process.on(sig, () => stopRun(sig, 130));
+}
+/** Stops the run before its end. Only this process may have been signalled (kill <pid>), and the tests run in their own process group: stop them, wait, then sweep and release. */
+function stopRun(sig: NodeJS.Signals, code: number): void {
+  if (stopping) return;
+  stopping = true;
+  void Promise.all([stopTests(sig), ...endings]).then(() => {
+    finish();
+    process.exit(code);
+  });
+}
+/** The test files running now, as last seen. */
+let openNow: string[] = [];
+/** Brings that up to date. */
+let lookNow = () => {};
+// Files on a disk have no limit.
+if (memory) {
+  stopWatch = watchMemory(root, (line) => {
     if (stopping) return;
-    stopping = true;
-    // Only this process may have been signalled (kill <pid>), and the tests
-    // run in their own process group: stop them, wait, then sweep and release.
-    void Promise.all([stopTests(sig), ...endings]).then(() => {
-      finish();
-      process.exit(130);
-    });
+    lookNow();
+    process.stderr.write(`${line}${openNow.length ? ` Running then: ${openNow.join(', ')}` : ''}\n`);
+    stopRun('SIGTERM', 1);
   });
 }
 
 // Every Node process of the run loads src/stdio.ts first, so what one prints reaches the pipe that reads it inside an
 // agent's sandbox: the test files' reports to node --test, and the output of the children a test reads.
-const env: NodeJS.ProcessEnv = offline(withStdio({ ...process.env, CALLBOARD_TEST_TMP: root }));
+const env: NodeJS.ProcessEnv = offline(withStdio({ ...process.env, ...placeEnv(root) }));
 delete env['CALLBOARD_TEST_GATE'];
 /** Where each test file's process records its output (test/output-preload.ts), for watchBudgets. */
 const outputsDir = join(root, 'outputs');
@@ -605,6 +646,22 @@ if (noSocketsWhy) env[NO_SOCKETS_VAR] = socketTests;
 // Where callboard check reads what the run left out. No test sees it.
 const partialOut = process.env['CALLBOARD_CHECK_PARTIAL'] ? resolve(process.env['CALLBOARD_CHECK_PARTIAL']) : null;
 delete env['CALLBOARD_CHECK_PARTIAL'];
+const leftFile = process.env['CALLBOARD_CHECK_LEFT'] ? resolve(process.env['CALLBOARD_CHECK_LEFT']) : null;
+delete env['CALLBOARD_CHECK_LEFT'];
+// What the tests read of the project, where its declaration says what some of them do not (test/reads.ts). A runner under
+// test whose project declares nothing leaves the outer run's record as it is.
+const decl = declaration();
+/** This runner runs under a test that is itself recorded, of the same project: what it and its files read counts for that test. */
+const recorded = !!env['CALLBOARD_TEST_READS_FILE'] && env['CALLBOARD_TEST_READS_ROOT'] === PROJECT;
+const readsDir = decl && !recorded ? join(root, 'reads') : null;
+const readsPreload = `--import=${pathToFileURL(join(import.meta.dirname, 'reads-preload.ts')).href}`;
+if (readsDir) {
+  mkdirSync(readsDir);
+  delete env['CALLBOARD_TEST_READS_FILE'];
+  Object.assign(env, { CALLBOARD_TEST_READS: readsDir, CALLBOARD_TEST_READS_ROOT: PROJECT });
+}
+// Every process of a unit or CLI file; an end-to-end file's own alone, as its sessions run in lanes that hold no such module.
+const readsEnv: NodeJS.ProcessEnv = readsDir ? { NODE_OPTIONS: `${env['NODE_OPTIONS'] ? `${env['NODE_OPTIONS']} ` : ''}${readsPreload}` } : {};
 // The base a session's change is measured against was read above (scoped); a test reads its own repositories' bases.
 delete env['CALLBOARD_CHECK_BASE'];
 // A full run of the whole suite that callboard check asks for a coverage map records one of its end-to-end tier
@@ -648,7 +705,7 @@ const store = timesAt ? { dir: timesAt, project: timesKey() } : null;
 /** Each file's last time, for its budget. */
 const lastTimes = store ? readTimes(store.dir, store.project) : new Map<string, number>();
 const kept = ordered ? store : null;
-const first = await files([...unitFiles, ...cliFiles], UNIT, {}, kept);
+const first = await files([...unitFiles, ...cliFiles], UNIT, readsEnv, kept);
 const unit = first.tier('unit', unitFiles);
 const cli = first.tier('cli', cliFiles);
 if (stopping) await halt();
@@ -656,6 +713,10 @@ if (stopping) await halt();
 const testsLeft = leftOut();
 // What the phase teaches of its files' times, for the next run's order: each file that passed whole and left nothing holding its output, less what the gate held it.
 if (kept && first.times) recordTimes(kept.dir, kept.project, PROJECT, ownTimes(first.times.filter((x) => !leftHolding.some((l) => l.file === relative(PROJECT, x.file)) && !testsLeft.some((l) => l.file === relative(PROJECT, x.file))), gate?.held() ?? new Map(), (f) => relative(PROJECT, f)));
+/** The CPU time each unit and CLI file used, and those past their limits. */
+const cpuUsed = cpuTimes(outputsDir, (f) => relative(PROJECT, f));
+const limits = cpuLimits();
+const slow = limits ? pastLimit(cpuUsed, limits) : [];
 const last = await files(e2eFiles, E2E, coverageEnv);
 const e2e = last.tier('e2e', e2eFiles);
 /** The coverage map written for callboard check: how many files it maps, and which test files' coverage is incomplete. */
@@ -673,15 +734,18 @@ if (stopping) await halt();
 const partial = testsLeft.length + e2eLeft.length > 0;
 /** Every file given was left out: such a run checked nothing. */
 const ranNothing = e2eLeft.length > 0 && !unitFiles.length && !cliFiles.length;
-const reported = !partial || reportPartial();
-const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code || (ranNothing || !reported ? 1 : 0);
+const reported = (!partial || reportPartial()) && reportSpared();
+/** What tests read that the declaration does not say they do, a line each. */
+const undeclared = readsDir && decl ? undeclaredReads(readsOf(readsDir), decl) : [];
+for (const l of undeclared) process.stderr.write(`${l}\n`);
+const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code || (ranNothing || !reported || undeclared.length || (slow.length && !inCi) ? 1 : 0);
 const took = seconds(Date.now() - started);
 const held = gate ? gateLine(gate.stats()) : null;
 // A quick check says the same in its summary, at the end.
 process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `${suiteHead()}\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
 const check = await node(['--test', join(ROOT, 'test', 'leftovers.check.ts')], env);
 if (stopping) await halt();
-admission?.finished();
+admission?.finished(memory);
 if (QUICK) process.stdout.write(`\n${quickSummary()}\n`);
 finish();
 process.exit(failed || check);
@@ -710,7 +774,7 @@ async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, k
     ? [join(ROOT, 'test', 'ordered.ts'), `--concurrency=${n}`, `--reporter=${shown}`, `--times=${out}`, '--', ...longestFirst(list, readTimes(kept.dir, kept.project))]
     : ['--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)];
   const begin = Date.now();
-  const running = node([...outputArgs, ...(gate?.args ?? []), ...how], { ...env, CALLBOARD_TEST_OUTPUTS: outputsDir, ...gate?.env, ...extra });
+  const running = node([...outputArgs, ...(readsDir ? [readsPreload] : []), ...(gate?.args ?? []), ...how], { ...env, CALLBOARD_TEST_OUTPUTS: outputsDir, ...gate?.env, ...extra });
   const endWatch = watchBudgets(active!.child.pid!, list, lastTimes);
   const exit = await running;
   const over = await endWatch();
@@ -759,6 +823,46 @@ function reportPartial(): boolean {
   }
 }
 
+/** Tells callboard check which unit and CLI files the change's scope left out, when it runs this; false when it cannot, as its record would say they ran. */
+function reportSpared(): boolean {
+  if (!leftFile || !sparedFiles.length) return true;
+  try {
+    writeFileSync(leftFile, JSON.stringify(sparedFiles));
+    return true;
+  } catch (e) {
+    process.stderr.write(`cannot write what this run left out to ${leftFile}: ${(e as Error).message}\n`);
+    return false;
+  }
+}
+
+/** The project's declaration, when it says what some tests read (a class's "tests", a set apart); null otherwise. */
+function declaration(): ScopeDecl | null {
+  let text: string;
+  try {
+    text = readFileSync(join(PROJECT, SCOPE_FILE), 'utf8');
+  } catch {
+    return null;
+  }
+  const d = parseScopeDecl(text);
+  return 'error' in d || !(d.apart?.length || d.classes.some((c) => c.tests)) ? null : d;
+}
+
+/** The project's limits on its files' CPU time, or null when it sets none. */
+function cpuLimits(): CpuLimits | null {
+  const at = join(PROJECT, CPU_LIMITS_FILE);
+  return existsSync(at) ? asCpuLimits(readFileSync(at, 'utf8')) : null;
+}
+
+/** The unit and CLI files the change's scope left out, by name, and why: most of them as all but those that ran. */
+function sparedLines(): string[] {
+  const total = suite.filter((f) => !isE2e(f)).length;
+  return spared.flatMap((l) => {
+    const ran = suite.filter((f) => !isE2e(f) && !sparedFiles.includes(f));
+    const most = l.files.length > 20 && spared.length === 1 && ran.length <= 20;
+    return [`  left out ${l.files.length} of ${total} unit and CLI files${most ? ', every one but those named here' : ''}: ${l.why}:`, ...(most ? ran : l.files).map((f) => `    ${f}`)];
+  });
+}
+
 /** Everything the run left out, by name, for its summary: no line when it left nothing out. */
 function leftOutLines(): string[] {
   if (!partial) return [];
@@ -775,7 +879,9 @@ function suiteHead(): string {
 /** The files and leftover processes the run ended, for its summary: no line when there are none. */
 function endedLines(): string[] {
   const left = leftHolding.map((l) => `  ended, left holding the output of a file that had ended: ${l.file} (${l.commands.join('; ')})`);
-  return [...left, ...(overran.length ? [`  ended past ${overran.length === 1 ? 'its budget' : 'their budgets'}: ${overran.join(', ')}`] : [])];
+  const reads = undeclared.length ? [`  failed, as ${undeclared.length === 1 ? 'a test reads' : 'tests read'} what ${SCOPE_FILE} does not say:`, ...undeclared.map((l) => `    ${l}`)] : [];
+  const cpu = slow.length ? [`  ${inCi ? '' : 'failed, '}past the limit on a file's CPU time (${CPU_LIMITS_FILE})${inCi ? ', which a slower machine is not held to' : ''}:`, ...slow.map((x) => `    ${pastLimitLine(x)}`)] : [];
+  return [...reads, ...cpu, ...left, ...(overran.length ? [`  ended past ${overran.length === 1 ? 'its budget' : 'their budgets'}: ${overran.join(', ')}`] : [])];
 }
 
 /** Each tier the run ran: how many files, how many at once, how it ended, and how long it took. */
@@ -804,7 +910,8 @@ function scopeLines(): string[] {
   const head = need.kind === 'full'
     ? `  scope: this change needs the full check (${at}), which a quick check does not cover: run callboard check --task ${process.env['CALLBOARD_TASK'] ?? '<task>'}. Why:`
     : `  scope: this change needs ${needWords(need)} (${at}). Why:`;
-  return [head, ...(scoped.scope.reasons.length ? reasonLines(scoped.scope.reasons) : ['no change']).map((l) => `    ${l}`)];
+  const on = scoped.on ? [`  ${builtOnSentence(scoped.on)}`] : [];
+  return [head, ...(scoped.scope.reasons.length ? reasonLines(scoped.scope.reasons) : ['no change']).map((l) => `    ${l}`), ...on];
 }
 
 /** What a quick check ran and how each part ended, for a review round to quote. */
@@ -812,13 +919,20 @@ function quickSummary(): string {
   const result = (p: Part) => `${p.code ? 'failed' : 'passed'} in ${seconds(p.ms)}`;
   const every = (files: string[], kind: Tier) => {
     const extra = files.filter((f) => !suite.includes(f));
-    return `every one in test/ (${suite.filter((f) => tierOf(f) === kind).length})${extra.length ? `, and ${extra.join(', ')}` : ''}`;
+    const there = suite.filter((f) => tierOf(f) === kind);
+    const ran = there.filter((f) => files.includes(f)).length;
+    return `${ran === there.length ? `every one in test/ (${there.length})` : `${ran} of ${there.length}`}${extra.length ? `, and ${extra.join(', ')}` : ''}`;
+  };
+  const none = (kind: Tier) => {
+    const n = sparedFiles.filter((f) => tierOf(f) === kind).length;
+    return n ? `none run, ${n} left out` : 'none';
   };
   return [
     `Quick check ${failed || check ? 'failed' : partial ? 'passed in part' : 'passed'} (npm run check:quick, outside the test queue, ${took}):${partial ? ' it does not cover what it left out' : ''}`,
     `  typecheck (tsc --noEmit): ${result(types)}`,
-    `  unit files: ${unitFiles.length ? `${result(unit)}, ${every(unitFiles, 'unit')}` : 'none'}`,
-    `  CLI files: ${cliFiles.length ? `${result(cli)}, ${every(cliFiles, 'cli')}` : 'none'}`,
+    `  unit files: ${unitFiles.length ? `${result(unit)}, ${every(unitFiles, 'unit')}` : none('unit')}`,
+    `  CLI files: ${cliFiles.length ? `${result(cli)}, ${every(cliFiles, 'cli')}` : none('cli')}`,
+    ...sparedLines(),
     e2eLeft.length ? `  end-to-end files: none run, ${e2eLeft.length} left out` : e2eFiles.length ? `  end-to-end files: ${result(e2e)}, ${e2eFiles.length} (${E2E} at once):` : scoped?.kind === 'scoped' && scoped.scope.need.kind === 'quick' ? '  end-to-end files: none: the change needs none, and none were named' : '  end-to-end files: none named',
     ...e2eFiles.map((f) => `    ${f}${ruled.includes(f) ? (named.includes(f) ? ' (the scope gives it, and named)' : ' (the scope gives it)') : ''}`),
     ...leftOutLines(),

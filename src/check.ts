@@ -170,14 +170,22 @@ function uncommitted(cwd: string): string | null {
 /** A partial pass's result in its record. A Callboard from before partial runs reads only pass and fail, so it passes over the record, never taking it for a whole pass. */
 const PARTIAL_PASS = 'partial';
 
+/** The same for the pass of a run that left out unit and CLI files its change cannot break: a Callboard from before such runs would count it for a change that needs them. */
+const NARROW_PASS = 'narrow';
+const leftOf = (r: { scope?: Need }) => (r.scope?.kind === 'quick' ? r.scope.left : undefined);
+
 /** A run as its record file holds it. */
 function encoded(r: CheckRecord): object {
-  return r.partial && r.result === 'pass' ? { ...r, result: PARTIAL_PASS } : r;
+  if (r.result !== 'pass') return r;
+  return r.partial ? { ...r, result: PARTIAL_PASS } : leftOf(r) ? { ...r, result: NARROW_PASS } : r;
 }
 
 /** A record file's run, its fields still unchecked. One that says anything of being partial is: never read as a whole run. */
 function decoded(j: unknown): CheckRecord {
   const r = j as Omit<CheckRecord, 'result'> & { result: string };
+  // What it left out decides what it covers: a record that does not say it in a list is no record (its result stays unread).
+  if (leftOf(r) !== undefined && !isPaths(leftOf(r))) return { ...r, result: 'unreadable' } as unknown as CheckRecord;
+  if (r.result === NARROW_PASS && r.partial === undefined && leftOf(r)) return { ...r, result: 'pass' } as CheckRecord;
   if (r.result !== PARTIAL_PASS && r.partial === undefined) return r as CheckRecord;
   return { ...r, result: r.result === PARTIAL_PASS ? 'pass' : r.result, partial: asPartial(r.partial) } as CheckRecord;
 }
@@ -339,8 +347,11 @@ export interface CheckRun {
    * full check: the command check-scope.json declares at the merge base.
    * base is that merge base; baseRef what it was planned against, which
    * the runner gets as CALLBOARD_CHECK_BASE so it measures the same scope.
+   * left is the unit and CLI files the scope leaves out; the record holds
+   * those the runner says it left out (CALLBOARD_CHECK_LEFT), as one that
+   * says nothing ran them all.
    */
-  quick?: { command: string; e2e: string[]; base: string; baseRef: string };
+  quick?: { command: string; e2e: string[]; left?: string[]; base: string; baseRef: string };
   /** For a full run: the fingerprint of the commit's code, under which a coverage map the run writes is kept. */
   map?: { fingerprint: string };
 }
@@ -374,7 +385,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
   const declared = o.quick ? entry : checkEntryAt(top, commit);
   const differs = declared?.file === entry.file && declared.command === entry.command ? null
     : `the command came from ${entry.file} in the checkout, ${declared ? `but commit ${commit.slice(0, 12)} declares \`${declared.command}\` in ${declared.file}` : `which commit ${commit.slice(0, 12)} does not declare`} (a file git ignores or does not track decides it)`;
-  const scope: Need = o.quick ? { kind: 'quick', e2e: [...o.quick.e2e] } : { kind: 'full' };
+  const scope: Need = o.quick ? { kind: 'quick', e2e: [...o.quick.e2e], ...(o.quick.left?.length ? { left: [...o.quick.left] } : {}) } : { kind: 'full' };
   const root = join(common, CHECKS_DIR);
   const dir = commitDir(common, commit);
   const notDir = (d: string) => new Error(`${d} is not a directory (a link or a file is in its place); remove it and run callboard check again`);
@@ -435,6 +446,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
     throw e;
   }
   const partialOut = join(reports, 'partial.json');
+  const leftOut = join(reports, 'left.json');
   const mapOut = o.map ? join(reports, 'map.json') : null;
   started({ commit, command: entry.command, log, scope });
   return new Promise((done, fail) => {
@@ -449,7 +461,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
     };
     // A quick run's runner measures the scope again, for its summary and its files: against the base this run was planned from.
     // Its Node processes load src/stdio.ts first, so what they print reaches this pipe inside an agent's sandbox too.
-    const env = withStdio({ ...process.env, CALLBOARD_CHECK_PARTIAL: partialOut, ...(mapOut ? { CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { CALLBOARD_CHECK_BASE: o.quick.baseRef } : {}) });
+    const env = withStdio({ ...process.env, CALLBOARD_CHECK_PARTIAL: partialOut, CALLBOARD_CHECK_LEFT: leftOut, ...(mapOut ? { CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { CALLBOARD_CHECK_BASE: o.quick.baseRef } : {}) });
     const child = spawn('sh', ['-c', entry.command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'], env });
     const take = (chunk: Buffer) => {
       out.write(chunk);
@@ -467,7 +479,10 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
         const after = uncommitted(top);
         const unclean = before ? `before the run, ${before}` : head !== commit ? `HEAD moved to ${head?.slice(0, 12) ?? 'nothing'} during the run` : after ? `after the run, ${after}` : differs;
         let map: string | null = null;
-        const partial = partialAt(partialOut);
+        const left = leftAt(leftOut);
+        // A report of what it left out that cannot be read: something was, so the run is partial.
+        const partial = partialAt(partialOut) ?? (left === 'unreadable' ? asPartial(null) : null);
+        const ran: Need = o.quick ? { kind: 'quick', e2e: [...o.quick.e2e], ...(Array.isArray(left) && left.length ? { left } : {}) } : scope;
         if (mapOut) {
           const text = readRegular(mapOut, MAP_MAX);
           if (text !== null && code === 0 && unclean === null && !partial && o.map) {
@@ -486,7 +501,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
         }
         const record: CheckRecord = {
           commit, clean: unclean === null, unclean, result: code === 0 ? 'pass' : 'fail', exit: code, signal: signal ?? null, command: entry.command,
-          started_at: startedAt, finished_at: nowIso(), duration_ms: nowMs() - startMs, log, task: o.task, by: o.by, scope, ...(partial ? { partial } : {}),
+          started_at: startedAt, finished_at: nowIso(), duration_ms: nowMs() - startMs, log, task: o.task, by: o.by, scope: ran, ...(partial ? { partial } : {}),
           ...(o.quick ? { base: o.quick.base } : {}), ...(o.map ? { map } : {}),
         };
         try {
@@ -512,6 +527,19 @@ function partialAt(p: string): PartialRun | null {
     return asPartial(null);
   }
 }
+
+/** The unit and CLI files a quick run says it left out, as its change cannot break them: none when it says nothing. */
+function leftAt(p: string): string[] | 'unreadable' {
+  if (!lstatSync(p, { throwIfNoEntry: false })) return [];
+  try {
+    const j = JSON.parse(readRegular(p, RECORD_MAX / 2) ?? 'null') as unknown;
+    return isPaths(j) ? j : 'unreadable';
+  } catch {
+    return 'unreadable';
+  }
+}
+
+const isPaths = (j: unknown): j is string[] => Array.isArray(j) && j.every((f) => typeof f === 'string');
 
 /** The top of the checkout at cwd. */
 function toplevel(cwd: string): string {

@@ -504,6 +504,12 @@ Differences from the plan:
   `Check` line says which. When more than the journal changed since, it says
   nothing of the earlier pass, as before.
 
+- Main gained a rule while this was built (#202): docs added after a passing
+  full check need only the quick check of a docs change. A journal close is
+  such a commit, so its own check takes under a minute. When that check is
+  what the merge waits for, the `Check` line names the quick command if an
+  earlier full check allows it, and the full one if not.
+
 Not known yet: whether docs tasks take fewer rounds.
 
 ### Commands

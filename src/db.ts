@@ -329,7 +329,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   to_participant TEXT NOT NULL REFERENCES participants(id),
   branch         TEXT NOT NULL,
   round          INTEGER,           -- round this handoff concerns, if any
-  base_round     INTEGER NOT NULL,  -- highest round number signed when the handoff was created; a later round has a higher one
+  base_round     INTEGER NOT NULL,  -- highest round number signed when the handoff was created, or made anew before it was sent; a later round has a higher one
   commit_sha     TEXT,
   round_hash     TEXT,
   prompt         TEXT NOT NULL,

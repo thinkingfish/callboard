@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT } from './helpers.ts';
+import { ROOT } from './base.ts';
 import { quick, summary, testDir } from './runner-helpers.ts';
 
 const LISTENS = 'test/listens.test.ts: a test that needs a socket';

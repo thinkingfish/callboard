@@ -6,8 +6,8 @@ import { spawn } from 'node:child_process';
 import { spawnSync } from '../src/spawn.ts';
 import { chmodSync, existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tempDir } from './helpers.ts';
-import { added, admittedLine, before, capFor, DEFAULT, e2eLimit, gone, high, holdRoot, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, sweepOrphans, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
+import { tempDir } from './base.ts';
+import { added, admittedLine, before, capFor, DEFAULT, e2eLimit, gone, high, holdRoot, IN_MEMORY, lockHeld, OLD_ROOT_IDLE_MS, orphaned, ROOT_LOCK, sweepOrphans, judge, queue, waiters, project, runCost, SETTLE_MS, usage, waitingLine, type Footprint, type Rules, type Run, type Sample, type Usage, type Waiter } from './admission.ts';
 
 const GiB = 1024 ** 3;
 const NOW = 1_000_000_000;
@@ -55,6 +55,19 @@ test('the projection is the median of the last five runs that measured it, per u
   assert.equal(p.footprint.disk, 8);
   assert.equal(project(h, 0.5).footprint.cpu, 5 / 16, 'scaled to a one-file run');
   assert.equal(project([{ cost: 8, cpu: null, memory: null, disk: null }], 8).footprint.cpu, DEFAULT.cpu * 8);
+});
+
+test('files kept in memory count as memory and not as disk: a run learns those two only from runs that kept theirs in the same place', () => {
+  const h = [
+    { cost: 8, cpu: 4, memory: 1 * GiB, disk: 40, inMemory: false },
+    { cost: 8, cpu: 6, memory: 3 * GiB, disk: 1, inMemory: true },
+  ];
+  assert.deepEqual(project(h, 8, true).footprint, { cpu: 5, memory: 3 * GiB, disk: 1 });
+  assert.deepEqual(project(h, 8, false).footprint, { cpu: 5, memory: 1 * GiB, disk: 40 });
+  // Before any run kept its files in memory, whatever runs on the disk added.
+  const first = project(h.slice(0, 1), 8, true).footprint;
+  assert.equal(first.disk, IN_MEMORY.disk * 8);
+  assert.ok(first.disk < DEFAULT.disk * 8 && first.memory > DEFAULT.memory * 8, JSON.stringify(first));
 });
 
 test('an idle machine admits a run at once', () => {

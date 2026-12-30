@@ -5,7 +5,6 @@
 // listed for the developer within minutes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from '../src/spawn.ts';
 import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
@@ -24,8 +23,10 @@ import { awaitSay, promptsOf, say, sayRefusal, sayText, unsignalledStop } from '
 import { type Procs, backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
 import { claudeWorkLine, newWorkState } from '../src/inharness.ts';
 import { frozenClock, tempDir, type Cleanup } from './helpers.ts';
+import { runInProcess } from './inprocess.ts';
 
-const BIN = join(import.meta.dirname, '..', 'bin', 'callboard');
+/** Runs a Callboard command as a session's hook or the developer's shell does, in this process (test/inprocess.ts), which spares starting Node. */
+const callboard = (args: string[], stdin?: string) => runInProcess(args, { cwd: process.cwd(), env: { ...process.env }, ...(stdin === undefined ? {} : { stdin }) });
 
 // ---------------------------------------------------------------- briefings
 
@@ -117,7 +118,7 @@ function world(tc: Cleanup): World {
  */
 function turnEnds(inputMessages: string[], launch = 1): void {
   sleepSync(1000);
-  const r = spawnSync(BIN, ['hook', 'codex', '--launch', String(launch), JSON.stringify({ type: 'agent-turn-complete', 'thread-id': `thread-${launch}`, 'input-messages': inputMessages })], { env: process.env });
+  const r = callboard(['hook', 'codex', '--launch', String(launch), JSON.stringify({ type: 'agent-turn-complete', 'thread-id': `thread-${launch}`, 'input-messages': inputMessages })]);
   assert.equal(r.status, 0);
 }
 
@@ -561,7 +562,7 @@ test('a Codex subagent\'s turn end is not the session\'s; [stopped] waits while 
   assert.equal(author(w.db).state, 'working');
   // Codex runs notify when the subagent's turn ends, with the subagent's thread: not the session's turn.
   minutes(w, 1);
-  const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })], { env: process.env });
+  const r = callboard(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })]);
   assert.equal(r.status, 0);
   tick(w.c);
   assert.equal(one<{ n: number }>(w.db, "SELECT COUNT(*) AS n FROM hook_events WHERE session_id = 'sub-1'")!.n, 1, 'recorded');
@@ -596,7 +597,7 @@ test('before a Codex launch is confirmed, a subagent\'s turn end holds as typing
     writeFileSync(join(profile, 'sessions', '2026', '01', '01', 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1', source: 'cli' } })}\n`);
     run(w.db, "UPDATE launches SET status = 'started', harness_session = NULL, started_at = ? WHERE id = 1", new Date(nowMs()).toISOString());
     run(w.db, "UPDATE participants SET status = 'launching', verified = 0, harness_session = NULL, profile = ? WHERE id = 'demo.1.author'", profile);
-    const sub = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })], { env: process.env });
+    const sub = callboard(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': ['Read the draft as a new reader.'] })]);
     assert.equal(sub.status, 0);
     tick(w.c);
     assert.ok(typedHold(w.db, author(w.db)), 'held: Callboard cannot yet tell it from the session\'s own thread');
@@ -635,7 +636,7 @@ test('a subagent that reports the launch nonce is never taken for the session: n
     mkdirSync(day, { recursive: true });
     writeFileSync(join(day, 'rollout-2026-01-01T00-00-00-thread-1.jsonl'), `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1', source: 'cli' } })}\n`);
     copyFileSync(SUB, join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'));
-    const sub = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': [BRIEFING, 'Read the draft as a new reader.'] })], { env: process.env });
+    const sub = callboard(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': [BRIEFING, 'Read the draft as a new reader.'] })]);
     assert.equal(sub.status, 0);
     tick(w.c);
     assert.equal(author(w.db).harness_session, null, 'not confirmed as the subagent');
@@ -658,7 +659,7 @@ test('a subagent that reports the launch nonce is never taken for the session: n
     const day = join(profile, 'sessions', '2026', '01', '01');
     mkdirSync(day, { recursive: true });
     writeFileSync(join(day, 'rollout-2026-01-01T00-00-01-sub-1.jsonl'), readFileSync(SUB, 'utf8').split('\n')[0]!.slice(0, 80));
-    const sub = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': [BRIEFING, 'Read the draft as a new reader.'] })], { env: process.env });
+    const sub = callboard(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'sub-1', 'input-messages': [BRIEFING, 'Read the draft as a new reader.'] })]);
     assert.equal(sub.status, 0);
     tick(w.c);
     assert.equal(author(w.db).harness_session, null, 'not confirmed on a rollout that cannot say whose it is');
@@ -718,7 +719,7 @@ test('a subagent that reports the launch nonce is never taken for the session: n
     symlinkSync(theirs, join(day, `rollout-a-${parent}.jsonl`));
     tick(w.c);
     assert.equal(author(w.db).harness_session, null, 'the scan does not follow the link');
-    const r = spawnSync(BIN, ['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': parent, 'input-messages': [BRIEFING] })], { env: process.env });
+    const r = callboard(['hook', 'codex', '--launch', '1', JSON.stringify({ type: 'agent-turn-complete', 'thread-id': parent, 'input-messages': [BRIEFING] })]);
     assert.equal(r.status, 0);
     tick(w.c);
     assert.equal(author(w.db).harness_session, null, 'nor does confirmation by the hook');

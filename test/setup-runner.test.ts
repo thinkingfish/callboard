@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
-import { tempDir } from './helpers.ts';
+import { tempDir } from './base.ts';
 
 const ROOT = join(import.meta.dirname, '..');
 

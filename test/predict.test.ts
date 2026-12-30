@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { currentExchangeStart, exchangeRounds, predict, settleCarries, predictionKey, submitted, type Assigned } from '../src/core/predict.ts';
+import { currentExchangeStart, exchangeRounds, planVerdicts, predict, settleCarries, predictionKey, submitted, type Assigned } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
 import { DEFAULT_MAX_ROUNDS } from '../src/core/prefs.ts';
 
@@ -293,11 +293,61 @@ test('a catch-up names the submission made during the review, and none when only
   const built = { id: 2, revision: 'B', commit: 'B', roundsBefore: 0 };
   const r1 = round(1, 'reviewer', { verdict: 'converged', commit: 'A', tip: 'B' });
   const p = predict({ ...base, rounds: [r1], submission: built, submissions: [planned, built] });
-  assert.ok(p.next === 'reviewer' && p.kind === 'catch-up' && p.reviewed === 'A' && p.submission === built, JSON.stringify(p));
+  assert.ok(p.next === 'reviewer' && p.kind === 'catch-up' && p.reviewed === 'A', JSON.stringify(p));
+  assert.deepEqual(p.covers, [built]);
   const done = predict({ ...base, rounds: [r1, round(2, 'reviewer', { verdict: 'converged', commit: 'B', tip: 'B' })], submission: built, submissions: [planned, built] });
   assert.equal(done.next, 'converged', 'the implementation was submitted before the plan converged, so there is nothing left to implement');
   const commits = predict({ ...base, rounds: [r1], submission: planned });
-  assert.ok(commits.next === 'reviewer' && commits.kind === 'catch-up' && commits.submission === null, JSON.stringify(commits));
+  assert.ok(commits.next === 'reviewer' && commits.kind === 'catch-up', JSON.stringify(commits));
+  assert.deepEqual(commits.covers, []);
+});
+
+test('a submission that says the author round\'s commit is no longer only a plan gets its own trigger, and keeps it', () => {
+  const rounds = [round(1, 'reviewer', { verdict: 'findings', commit: 'A' }), round(2, 'author', { commit: 'B', repliesTo: 1 })];
+  const same = (id: number, plan: boolean) => ({ id, revision: 'B', commit: 'B', roundsBefore: 2, plan });
+  const triggers = (...later: ReturnType<typeof same>[]) => {
+    const p = predict({ ...base, rounds, submission: later.at(-1)!, submissions: [planned, ...later] });
+    return p.next === 'reviewer' ? p.trigger : p.next;
+  };
+  assert.equal(triggers(same(2, true)), 'round:2', 'still the plan');
+  assert.equal(triggers(same(2, false)), 'submission:2');
+  assert.equal(triggers(same(2, false), same(3, false)), 'submission:3');
+  assert.equal(triggers(same(2, false), same(3, true)), 'submission:3', 'never back to the round\'s');
+});
+
+test('planVerdicts: a convergence at the implementation\'s commit is the plan\'s only when the last request sent before it was', () => {
+  const built = { id: 2, revision: 'A', commit: 'A', roundsBefore: 0 };
+  const converged = { ...round(1, 'reviewer', { verdict: 'converged', commit: 'A' }), seenAt: '2026-01-01T00:10:00.000Z' };
+  const asked = (trigger: string, minute: string, commit = 'A') => ({ trigger, commit, at: `2026-01-01T00:${minute}:00.000Z` });
+  const moved = (r: typeof converged, ...sent: ReturnType<typeof asked>[]) => [...planVerdicts([r], [planned, built], sent)];
+  assert.deepEqual(moved(converged, asked('submission:1', '01')), [[2, 0]]);
+  assert.deepEqual(moved(converged, asked('submission:1', '01'), asked('submission:2', '12')), [[2, 0]], 'the second went after the verdict');
+  assert.deepEqual(moved(converged, asked('submission:1', '01'), asked('submission:2', '05')), [], 'the reviewer was told');
+  assert.deepEqual(moved(converged), [], 'nothing sent: delivery is off');
+  assert.deepEqual(moved(converged, asked('submission:1', '01', 'Z')), [], 'the request was of another commit');
+  assert.deepEqual(moved({ ...converged, verdict: 'findings' }, asked('submission:1', '01')), [], 'the author answers findings first');
+  // A verdict after that one is the implementation's: the task is not reviewed for ever.
+  assert.deepEqual([...planVerdicts([converged, { ...converged, n: 2 }], [planned, built], [asked('submission:1', '01')])], [[2, 0]]);
+});
+
+test('a review request covers every submission no reviewer round has covered, oldest first', () => {
+  const sub = (id: number, commit: string, roundsBefore: number) => ({ id, revision: commit, commit, roundsBefore });
+  const covers = (submissions: ReturnType<typeof sub>[], rounds: Round[]) => {
+    const p = predict({ ...base, rounds, submission: submissions.at(-1)!, submissions });
+    assert.ok(p.next === 'reviewer', JSON.stringify(p));
+    return p.covers?.map((s) => s.id);
+  };
+  const found = (n: number, commit: string, tip?: string) => round(n, 'reviewer', { verdict: 'findings', commit, tip });
+  const [a, b, late] = [sub(1, 'A', 0), sub(2, 'B', 0), sub(2, 'B', 1)];
+  assert.deepEqual(covers([a, b], []), [1, 2], 'both before any review');
+  assert.deepEqual(covers([a, b], [found(1, 'A', 'B'), round(2, 'author', { commit: 'C' })]), [2], 'the second came during the review of the first');
+  assert.deepEqual(covers([a, b], [found(1, 'B', 'B'), round(2, 'author', { commit: 'C' })]), [], 'the round names the second');
+  assert.deepEqual(covers([a, late], [found(1, 'A'), round(2, 'author', { commit: 'B' })]), [2], 'made before the author\'s round');
+  assert.deepEqual(covers([a, late], [found(1, 'A'), round(2, 'author', { commit: 'B' }), found(3, 'B', 'B'), round(4, 'author', { commit: 'C' })]), [], 'and covered by the round after it');
+  // A round that names no commit covers for certain only the earliest it could have been handed.
+  assert.deepEqual(covers([a, b], [found(1, 'B'), round(2, 'author', { commit: 'C' })]), [2]);
+  // After an accepted convergence, only what is submitted later.
+  assert.deepEqual(covers([a, sub(2, 'B', 1)], [round(1, 'reviewer', { verdict: 'converged', commit: 'A' })]), [2]);
 });
 
 test('an open question holds the turn to implement a plan', () => {

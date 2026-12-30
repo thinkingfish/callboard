@@ -5,10 +5,12 @@
 import { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import type { FakeMachine } from './admission.ts';
-import { meminfo, pressureFile, ROOT, tempDir } from './helpers.ts';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { DEFAULT, IN_MEMORY, type FakeMachine } from './admission.ts';
+import { meminfo, pressureFile, ROOT, tempDir } from './base.ts';
+import { TMPFS_MAGIC } from './place.ts';
 
 /** Whether a process runs: it exists and is not a zombie, which has ended and waits for init to reap it. */
 export const alive = (pid: number) => {
@@ -108,7 +110,7 @@ export function machine(t: TestContext, dir: string) {
 export function inherited(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   // A session's own task (CALLBOARD_TASK and the rest) is not the runners': a test names theirs.
-  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_TEST_CPU_GATE', 'CALLBOARD_TEST_GATE', 'CALLBOARD_TEST_GATE_FIRST_MS', 'CALLBOARD_TEST_FILE_BUDGET_MS', 'CALLBOARD_TEST_MACHINE', 'CALLBOARD_TEST_MIDNIGHT', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO', 'CALLBOARD_TASK', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID']) delete env[k];
+  for (const k of ['CALLBOARD_TEST_SLOTS', 'CALLBOARD_TEST_E2E_RUNS', 'CALLBOARD_TEST_CONCURRENCY', 'CALLBOARD_TEST_UNIT_CONCURRENCY', 'CALLBOARD_TEST_CPU_GATE', 'CALLBOARD_TEST_GATE', 'CALLBOARD_TEST_GATE_FIRST_MS', 'CALLBOARD_TEST_FILE_BUDGET_MS', 'CALLBOARD_TEST_MEMORY_LIMIT', 'CALLBOARD_TEST_MACHINE', 'CALLBOARD_TEST_MIDNIGHT', 'CALLBOARD_STAT', 'CALLBOARD_DISKSTATS', 'CALLBOARD_PRESSURE', 'CALLBOARD_MEMINFO', 'CALLBOARD_TASK', 'CALLBOARD_PARTICIPANT', 'CALLBOARD_LAUNCH', 'CALLBOARD_HOME_ID']) delete env[k];
   return env;
 }
 
@@ -156,6 +158,13 @@ export function runner(t: TestContext, dir: string, name: string, env: NodeJS.Pr
   return { child, exited, stderr: () => err, testPid, release: () => writeFileSync(join(probe, 'release'), '') };
 }
 
+/** What a runner here projects for a run of this cost before any history, and what its log says of its files: they are where this suite's are, in memory or on the disk (test/place.ts). */
+export function expected(dir: string, cost: number): { memory: string; disk: string; files: 'memory' | 'disk' } {
+  const files = process.platform === 'linux' && statfsSync(dir).type === TMPFS_MAGIC ? 'memory' : 'disk';
+  const f = files === 'memory' ? IN_MEMORY : DEFAULT;
+  return { memory: `${((f.memory * cost) / 1024 ** 3).toFixed(2)}GiB`, disk: `${(f.disk * cost).toFixed(0)}%`, files };
+}
+
 export const logLines = (dir: string) => {
   try {
     return readFileSync(join(dir, 'callboard-test-runs.log'), 'utf8').split('\n').filter(Boolean);
@@ -175,7 +184,7 @@ export async function quick(t: TestContext, dir: string, files: string[], env: N
   const probe = join(dir, `probe-quick-${readdirSync(dir).length}`);
   mkdirSync(probe);
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), ...(mode === 'full' ? [] : [mode]), ...files], {
-    env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick'), RUNNER_PROBE: probe, CALLBOARD_TEST_CPU_GATE: 'off', ...env },
+    env: { ...inherited(), CALLBOARD_TEST_TMP: dir, XDG_RUNTIME_DIR: dir, CALLBOARD_HOME: join(dir, 'home'), CALLBOARD_TEST_CHECK_MS: '200', CALLBOARD_TEST_PROJECT: join(ROOT, 'test', 'fixtures', 'quick'), RUNNER_PROBE: probe, CALLBOARD_TEST_CPU_GATE: 'off', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
@@ -194,6 +203,15 @@ export async function quick(t: TestContext, dir: string, files: string[], env: N
   // With RUNNER_OVERLAP_MS, the files that saw another of the run's files running (test/fixtures/quick/test/ran.ts).
   const order = existsSync(join(probe, 'order')) ? readFileSync(join(probe, 'order'), 'utf8').split('\n').filter(Boolean) : [];
   return { code, out, ran: marked('ran-'), overlap: marked('overlap-'), order, pid: child.pid! };
+}
+
+/** Makes dir a copy of the fixture project (test/fixtures/quick), for a test that changes it. */
+export function copyProject(dir: string): string {
+  cpSync(join(ROOT, 'test', 'fixtures', 'quick'), dir, { recursive: true });
+  // tsc finds @types/node here.
+  symlinkSync(dirname(dirname(dirname(createRequire(import.meta.url).resolve('@types/node/package.json')))), join(dir, 'node_modules'));
+  writeFileSync(join(dir, 'package.json'), '{"type": "module", "private": true}\n');
+  return dir;
 }
 
 /** The summary a quick check ends with, from its first line to the end. */

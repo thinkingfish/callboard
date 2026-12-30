@@ -54,7 +54,7 @@ import { askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, req
 import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
-import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, TEST_DIR, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
+import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, testDirsIn, testRoots, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { githubBudget, sayGone } from './github.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, progress, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
@@ -890,21 +890,14 @@ function cleanupCommand(c: Ctx, rest: string[], say: (s: string) => void): void 
     return;
   }
   if (sub === 'tests') {
-    const roots = [...new Set([tmpdir(), testTmpRoot()].map((r) => resolve(r)))];
+    const roots = testRoots();
     const sessions = c.adapter.sessions();
     let removed = 0;
     let kept = 0;
     let bytes = 0;
     let killed = 0;
     for (const root of roots) {
-      let names: string[] = [];
-      try {
-        names = readdirSync(root).filter((n) => TEST_DIR.test(n));
-      } catch {
-        continue;
-      }
-      for (const n of names) {
-        const dir = join(root, n);
+      for (const dir of testDirsIn(root)) {
         // A run still going touches its home's database every tick.
         const homes = [dir, join(dir, 'home'), ...safeDirs(dir).map((d) => join(dir, d, 'home'))];
         const touched = Math.max(...[dir, ...homes, ...homes.map((h) => join(h, 'callboard.db'))].map(mtimeMs));
@@ -4964,7 +4957,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
  * check, which also records a coverage map when the commit's code maps
  * coverage and has none recorded yet.
  */
-function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string): { quick?: { command: string; e2e: string[]; base: string; baseRef: string }; map?: { fingerprint: string } } {
+function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string): { quick?: { command: string; e2e: string[]; left?: string[]; base: string; baseRef: string }; map?: { fingerprint: string } } {
   if (quick) {
     const sc = scopeFor(cwd, 'HEAD', baseRef);
     if (sc.kind === 'undeclared') die(`this repository declares no quick check (check-scope.json at its merge base); run callboard check --task ${task}, the full check`);
@@ -4972,7 +4965,7 @@ function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string): 
     if (sc.scope.need.kind === 'full') {
       die(`this commit's change against ${sc.baseRef} needs the full check, which --quick does not cover: run callboard check --task ${task}. Why:\n${reasonLines(sc.scope.reasons).map((l) => `  ${l}`).join('\n')}`);
     }
-    return { quick: { command: sc.decl.quick, e2e: sc.scope.need.e2e, base: sc.base, baseRef } };
+    return { quick: { command: sc.decl.quick, e2e: sc.scope.need.e2e, left: sc.scope.need.left, base: sc.base, baseRef } };
   }
   const decl = scopeDeclAt(cwd, 'HEAD');
   if (!decl || 'error' in decl || !decl.classes.some((c) => c.check === 'map')) return {};

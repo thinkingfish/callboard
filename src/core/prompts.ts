@@ -371,12 +371,45 @@ const planLine = (plan: boolean | undefined): string =>
     ? `This revision is a plan: the author has not implemented it yet. Review the design, and do not report the code and tests it only describes as missing. --verdict converged sends the author on to implement it, and the implementation then comes to you for a review of its own.\n`
     : '';
 
+/** A submission a review request covers: its commit, and what the author sent with it. */
+export interface Submitted {
+  commit: string;
+  note: string;
+  inputs: string[];
+  /** Submitted as a plan (submit --plan). */
+  plan?: boolean;
+}
+
+const inputLine = (i: string): string => `- ${i}\n`;
+const noteLine = (note: string): string => (note ? `Author's note: ${note}\n` : '');
+
+/** Each submission a request covers, oldest first, with its inputs and note. */
+const submittedPart = (covers: Submitted[] | undefined): string =>
+  (covers ?? [])
+    .map((s) =>
+      `The author submitted commit ${s.commit}${s.plan ? ' as a plan' : ''}.\n` +
+      (s.inputs.length ? `Inputs the author named with it:\n${s.inputs.map(inputLine).join('')}` : '') +
+      noteLine(s.note))
+    .join('');
+
+/** Whether a review request already carries a submission's note and every input. */
+export function carriesSubmission(prompt: string, s: Submitted): boolean {
+  return prompt.includes(noteLine(s.note)) && s.inputs.every((i) => prompt.includes(inputLine(i)));
+}
+
+/** What a request says when the reviewer's last round was on a plan and this revision implements it. */
+const implementationLine = (implementsPlan: boolean | undefined): string =>
+  implementsPlan ? `The implementation of the plan is now under review, not only the plan: review its code and tests too. --verdict converged converges the change.\n` : '';
+
 export interface FirstReviewArgs {
   id: number;
   revision: string;
   commit: string;
   inputs: string[];
   note: string;
+  /** Earlier submissions the request covers too, which no review has. */
+  earlier?: Submitted[];
+  implementsPlan?: boolean;
   verdictRule?: boolean;
   rebase?: RebaseOf;
   /** The revision was submitted as a plan (submit --plan). */
@@ -419,10 +452,12 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
     `${handoffNonce(a.id)}\n` +
     `Review request for task ${t.taskId}: branch ${t.branch} at ${a.revision === a.commit ? `commit ${a.commit}` : `revision ${a.revision} (commit ${a.commit})`}, base ${t.base}.\n` +
     planLine(a.plan) +
+    implementationLine(a.implementsPlan) +
     (a.inputs.length
-      ? `The author supplied these inputs for review. They are the only context from the author:\n${a.inputs.map((i) => `- ${i}`).join('\n')}\n`
+      ? `The author supplied these inputs for review${a.earlier?.length ? '' : '. They are the only context from the author'}:\n${a.inputs.map(inputLine).join('')}`
       : `The author supplied no inputs beyond the diff.\n`) +
-    (a.note ? `Author's note: ${a.note}\n` : '') +
+    noteLine(a.note) +
+    (a.earlier?.length ? `No review has covered these earlier submissions, so this request covers them too:\n${submittedPart(a.earlier)}` : '') +
     rebaseLine(t, a.rebase) +
     reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +
@@ -435,13 +470,14 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
 export function reReviewPrompt(
   t: TaskCtx,
   p: PartCtx,
-  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; inputs: string[]; rebase?: RebaseOf; plan?: boolean; check?: CheckStanding },
+  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; covers?: Submitted[]; implementsPlan?: boolean; rebase?: RebaseOf; plan?: boolean; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `${a.author} answered in round ${a.round}${a.repliesTo ? ` (replying to round ${a.repliesTo})` : ''} on ${t.branch}, now at commit ${a.commit}.\n` +
     planLine(a.plan) +
-    (a.inputs.length ? `Inputs the author named with this revision:\n${a.inputs.map((i) => `- ${i}`).join('\n')}\n` : '') +
+    implementationLine(a.implementsPlan) +
+    submittedPart(a.covers) +
     rebaseLine(t, a.rebase) +
     reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +
@@ -458,9 +494,9 @@ export function catchUpPrompt(
   p: PartCtx,
   /**
    * named: the round named the commit it reviewed (reviewed), and recorded the tip beside it; else the bridge stamped it with the tip.
-   * submitted: the submission the author made during that review, whose note and inputs no other request carries.
+   * covers: the submissions the author made during that review, whose notes and inputs no other request carries.
    */
-  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; plan?: boolean; submitted?: { commit: string; note: string; inputs: string[] }; check?: CheckStanding },
+  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; plan?: boolean; covers?: Submitted[]; implementsPlan?: boolean; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
@@ -469,11 +505,8 @@ export function catchUpPrompt(
       : `Your round ${a.round} on ${t.branch} has verdict converged for commit ${a.reviewed}, but the branch was at ${a.tip} when you signed it, so the bridge recorded ${a.tip}. `) +
     `The commits in between have not been reviewed.\n` +
     planLine(a.plan) +
-    (a.submitted
-      ? `The author submitted commit ${a.submitted.commit} while you reviewed.\n` +
-        (a.submitted.inputs.length ? `Inputs the author named with it:\n${a.submitted.inputs.map((i) => `- ${i}`).join('\n')}\n` : '') +
-        (a.submitted.note ? `Author's note: ${a.submitted.note}\n` : '')
-      : '') +
+    implementationLine(a.implementsPlan) +
+    submittedPart(a.covers) +
     reviewCheckLine(t, a.tip, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.tip}\n` +
@@ -669,10 +702,17 @@ export interface RebaseOf {
   range: string | null;
 }
 
+/** Whether a review request already says that the branch was rebased from this commit. */
+export function carriesRebase(prompt: string, old: string): boolean {
+  return prompt.includes(rebasedFrom(old));
+}
+
+const rebasedFrom = (old: string): string => `This revision is a rebase: the author rebased the branch, which was at ${old},`;
+
 function rebaseLine(t: TaskCtx, r: RebaseOf | undefined): string {
   if (!r) return '';
   return (
-    `This revision is a rebase: the author rebased the branch, which was at ${r.old}, onto ${t.base} to resolve conflicts with changes merged there since. ` +
+    `${rebasedFrom(r.old)} onto ${t.base} to resolve conflicts with changes merged there since. ` +
     `Compare the rebased commits with the old ones${r.range ? `: ${r.range}` : ` (git range-diff, from ${r.old})`}. ` +
     `Check the conflict resolutions closely; the rest was reviewed before.\n`
   );

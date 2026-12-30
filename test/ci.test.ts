@@ -227,7 +227,7 @@ test('a run run again in part whose jobs share a name cannot say which earlier j
 // ---- merging before CI ends on a commit that only changes the journal
 
 const EARLIER = { head: C, base: B, run: '9' };
-const spared = (jobs: CiJob[], o: Partial<Spared> = {}, at = t) => ciSentence(jobs, at, { ...EARLIER, journalOnly: true, check: { ok: true, words: '`npm run check:quick` passed on a clean tree' }, ...o });
+const spared = (jobs: CiJob[], o: Partial<Spared> = {}, at = t) => ciSentence(jobs, at, { ...EARLIER, journalOnly: true, command: 'callboard check --task <task> --quick', check: { ok: true, words: '`npm run check:quick` passed on a clean tree' }, ...o });
 
 test('a merge need not wait for CI on a commit that only changes the journal after one CI passed on, with the target where it was and the commit\'s own check passed', () => {
   const running = both({ result: 'running', runConclusion: undefined }, { result: 'running', runConclusion: undefined });

@@ -245,6 +245,8 @@ export function fullPass(jobs: CiJob[]): CiPass | null {
 export interface Spared extends CiPass {
   journalOnly: boolean;
   check: { ok: boolean; words: string };
+  /** The command whose passing run on the head would make its check pass. */
+  command: string;
 }
 
 /**
@@ -259,7 +261,7 @@ function spareSentence(p: Spared, t: CiTarget): string | null {
   const since = `only the journal changed since`;
   const head = p.head.slice(0, 12);
   if (p.base !== t.base) return `The merge waits for CI: ${since} ${head}, which run ${p.run} passed on, but merged with ${t.baseRef} at ${p.base.slice(0, 12)}, not at ${t.base.slice(0, 12)} as polled.`;
-  if (!p.check.ok) return `The merge waits for CI: ${since} ${head}, which run ${p.run} passed on, but ${p.check.words}. Once callboard check --task <task> --quick passes on it, the merge need not wait.`;
+  if (!p.check.ok) return `The merge waits for CI: ${since} ${head}, which run ${p.run} passed on, but ${p.check.words}. Once ${p.command} passes on it, the merge need not wait.`;
   return `The merge need not wait for CI on it: run ${p.run} passed on ${head} merged with ${t.baseRef} at ${p.base.slice(0, 12)}, ${since}, and ${p.check.words}. ` +
     `It may go ahead if both still hold when you merge: ${confirmPr(t.number, t.head, t.baseRef)}, and ${tipCommand(t.repo, t.baseRef)} must show ${t.base}.`;
 }
