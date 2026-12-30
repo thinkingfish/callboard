@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-30
+prs: [216]
 ---
 
 # Tell an author which files conflict when main moves
