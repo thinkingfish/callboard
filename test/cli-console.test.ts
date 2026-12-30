@@ -562,6 +562,37 @@ test('delegated items reach the page with their notes, and take takes one back, 
   assert.equal(rows(e, 'SELECT 1 FROM take_backs').length, 1);
 });
 
+test("the console moves a task in its initiative's queue and edits the initiative, only within --workspace", async (t) => {
+  if (noSockets(t)) return;
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'b2', '--title', 'Two');
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--workspace', 'globex', '--name', 'Hush', '--repo', e.repo);
+  e.cb('task', 'add', 'hush', '--branch', 'h1', '--title', 'Hush');
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
+
+  const moved = await action(c, 'task', ['move', 'demo.2', 'before', 'demo.1']);
+  assert.ok(moved.ok, moved.output ?? moved.error);
+  assert.match(moved.output!, /demo\.2 is 1st in the queue of demo/);
+  assert.match(e.cb('status', '--workspace', 'acme'), /▸ demo\.2[\s\S]*▸ demo\.1/);
+  for (const bad of [['first', 'demo.1'], ['behind'], ['sideways'], ['before', 'demo.1', 'x']]) {
+    assert.equal((await action(c, 'task', ['move', 'demo.2', ...bad])).status, 400, bad.join(' '));
+  }
+  // Another workspace's task or initiative is refused as one that does not exist, wherever it is named.
+  assert.equal((await action(c, 'task', ['move', 'demo.2', 'behind', 'hush.1'])).error, 'no task hush.1 for workspace acme');
+  assert.equal((await action(c, 'task', ['move', 'demo.2', 'behind', '--force'])).error, 'no task --force for workspace acme');
+  assert.equal((await action(c, 'task', ['move', 'hush.1', 'first'])).error, 'no task hush.1 for workspace acme');
+  assert.equal((await action(c, 'initiative', ['edit', 'hush', '--name=Loud'])).error, 'no workstream hush for workspace acme');
+
+  const edited = await action(c, 'initiative', ['edit', 'demo', '--name=-- Queue', '--goal=']);
+  assert.ok(edited.ok, edited.output ?? edited.error);
+  assert.deepEqual(rows<{ id: string; name: string; goal: string }>(e, 'SELECT id, name, goal FROM initiatives ORDER BY id').map((r) => ({ ...r })),
+    [{ id: 'demo', name: '-- Queue', goal: '' }, { id: 'hush', name: 'Hush', goal: '' }]);
+  assert.equal((await action(c, 'initiative', ['edit', 'demo'])).status, 400);
+  assert.equal((await action(c, 'initiative', ['edit', 'demo', '--delivery=on'])).status, 400);
+});
+
 test("a delegate's question that names no task is answered from its workspace's console, and its standing instructions show beside its items, only within --workspace", async (t) => {
   if (noSockets(t)) return;
   const e = setup(t);
