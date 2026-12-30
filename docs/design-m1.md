@@ -2698,7 +2698,9 @@ asked on 2026-12-02 that the GitHub steps not depend on the author's
 session: an author in a lane has no credential, and a parked or ended one
 cannot push. Each pass, for each open pair task with an approved PR body,
 with delivery on or off and whether or not its sessions run (before an
-approval it publishes only [a draft at convergence](#a-draft-at-convergence)):
+approval it publishes only [a draft at convergence](#a-draft-at-convergence)). What a pass does next is one pure function's
+to say (`nextPublish`, `src/core/publish.ts`), which a test checks in every
+case:
 
 - **Where origin pushes.** Callboard pushes only to a GitHub repository it
   can name from origin's fetch URL: the one it checks for private names

@@ -296,7 +296,15 @@ text. Change it here, not in a harness-specific copy.
   `heldLaunches` there gives every waiting launch as it stands, with its
   place in line. `src/launchwaits.ts` decides which of them ask something
   of anyone, and of whom (the `[waiting: ...]` items).
-- `src/publish.ts` is what Callboard publishes once the developer approves
+- `src/core/publish.ts` holds what Callboard does next with a task's PR as one
+  pure function (`nextPublish`), which asks for each fact only when nothing
+  before it decides. `test/publish-decision.test.ts` checks it in every case
+  against rules, and takes out each of its conditions: write one condition to
+  an `if`, and add a rule with a new one. `test/publish-sequences.test.ts`
+  follows every sequence of lost answers to an open, and
+  `test/publish-pass.test.ts` checks when a pass reads each thing, and that an
+  open goes where its check looked.
+- `src/publish.ts` reads those facts and does what it says: what Callboard publishes once the developer approves
   a PR body: each converged commit pushed (never forced), the PR opened, a
   newly approved body set on it, the PR marked ready, failures and an edited
   body raised to the developer; and, where `pr.draft-at-convergence` is on, a
