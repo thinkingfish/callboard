@@ -45,6 +45,12 @@ nested test under Node 22.23.2 passed without entering its parent when
 filtered by child title alone, so Commands now asks contributors to check
 the case name in the output.
 
+The next trials exposed a second use of `[signal-rejected]`. A session
+can be refused at the CLI before it queues a signal. Attention now
+separates commands a session cannot run from queued signals it can fix.
+The advisor instructions distinguish an opening rejected immediately
+from one the watcher rejects and reports to the developer.
+
 ## Skill feedback
 
 ### sharable-artifact

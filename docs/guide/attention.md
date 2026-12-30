@@ -53,17 +53,24 @@ On the open task, look for **[session-ended]** if another session still runs, or
 
 ## Other alerts
 
-**[signal-rejected]** under **Something looks wrong** means the watcher refused a queued command and Callboard needs you to check who will correct it.
+**[signal-rejected]** under **Something looks wrong** means Callboard refused a command. Check who can correct it.
 
-Usually there’s no item. Callboard tells the sending author, reviewer or worker why it refused `submit`, `ask`, `done`, `derive`, `message send`, `pr`, `idea propose` or `advisor answer` in a `signal-rejected` handoff. The sender should correct the command and retry it. This needs an open task in an active initiative with delivery on. Launching, running and offline sessions qualify. Delivery can wait for resume. Repeated refusals for the same reason from one participant share a pending notice.
+For a queued signal there’s usually no item. Callboard tells the sending author, reviewer or worker why it refused `submit`, `ask`, `done`, `derive`, `message send`, `pr`, `idea propose` or `advisor answer` in a `signal-rejected` handoff. The sender should correct the command and retry it. This needs an open task in an active initiative with delivery on. Launching, running and offline sessions qualify. Delivery can wait for resume. Repeated refusals for the same reason from one participant share a pending notice.
 
 Look for an item when any of the following applies.
 
 - **The sender was told and the same reason came up again.** The repeat appears even if another notice goes out.
 - **No session can be told.** The sender is unknown, external or ended, the task is closed or delivery is off. Ending the session or disabling delivery exposes pending notices. Sent notices stay hidden.
 - **The refusal always comes to you.** This includes a refused `handoff-note` or any signal from an advisor or writer.
+- **A session tried commands it can’t run**, such as a developer command. The item names the commands after two refusals from the same session, or after one if Callboard doesn’t know the session.
 
-Check the reason with the sender before intervening. If the problem remains, have the sender correct it and retry the command. Then clear the item with the displayed `callboard signal dismiss N`. Dismissal doesn’t retry it.
+Read the reason before asking anyone to retry.
+
+- **The command needs permission.** Check what the session is trying to do. Answer the session or run the command yourself if appropriate.
+- **The sender is still running.** Check whether it has already corrected the problem. If it hasn’t, ask it to fix the cause and retry. For a queued signal from an advisor or writer, tell that session the reason yourself. Callboard sends it no refusal notice.
+- **The sender has ended, is unknown or its task is closed.** Nothing retries the command automatically. If the work still matters, have a current session authorized for that task take it up.
+
+Then clear the item with the displayed `callboard signal dismiss N`. Dismissal doesn’t retry the command.
 
 **[cleanup] for test files** appears when aggregate size reaches the threshold. Check for active runs before using `callboard cleanup tests`. The hour rule applies at cleanup. See [Waiting, step 11](waiting.md#only-for-tasks-on-callboard-itself) for the shared memory count and what gets removed.
 
@@ -89,9 +96,9 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
    - **connection lost** dims the display. Wait for reconnection. If the token changed or reconnection fails, open the URL printed by `callboard console`.
    - **page outdated** means you need to reload.
    - **board 45s old** means the board shown is out of date. It first appears when the board is more than 30 seconds old, counted from when its build began reading. While builds stay slow the notice stays, so a newer board can show a smaller age, such as `board 22s old`. A slow build alone doesn’t trigger the notice. Your actions still go through and the page shows each new board by itself. If the age keeps growing, open **Health**.
-   - **no new board** means the last build failed, and **worker stopped** means the board worker was restarted. Either can appear on a recent board. Callboard retries by itself.
+   - **no new board** means the last build failed, and **worker stopped** means the board worker was restarted. Either can appear on a recent board. Callboard retries by itself. You can still send actions. Check the command result before repeating one.
 
-   A heading shows every number you use for the work, such as **harvest.1 · Q306 · #198 draft**: the task, its question, and its PR, which links to GitHub. `callboard status` and `callboard attention` show the same. Clicking the PR opens only GitHub. To open the task, type `:e #198`. It searches open tasks here. If repositories share that number, use the suggested task ID, for example `:e harvest.1` as shown at the bottom. For an open question, `:e Q306` opens its task or, without an open task, selects its Attention or Delegated item. An exact workstream or repository name wins over either shortcut.
+   A heading shows every number you use for the work, such as **harvest.1 · Q306 · #198 draft**: the task, its question, and its PR, which links to GitHub. `callboard status` and `callboard attention` show the same. Clicking the PR opens only GitHub. To open the task, type `:e #198`. It searches open tasks here. If repositories share that number, use the suggested task ID, for example `:e harvest.1` as shown at the bottom. The suggestions omit repository names. Check the **repo** row in each task. For an open question, `:e Q306` opens its task or, without an open task, selects its Attention or Delegated item. An exact workstream or repository name wins over either shortcut.
 
    In Workstreams the breakdown adds up to **open**. A running task can be waiting on you. Parked, converged, finished and no-go tasks count separately while open. Closed tasks are outside the total.
 
@@ -292,3 +299,5 @@ Source evidence · [callboard@b1e70c9:src/console.html:5778](https://github.com/
 Source evidence · [callboard@b1e70c9:src/core/prompts.ts:577](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/core/prompts.ts#L577) · [callboard@b1e70c9:src/launch.ts:678](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/launch.ts#L678) · [callboard@b1e70c9:src/launch.ts:706](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/launch.ts#L706) · [callboard@b1e70c9:src/view.ts:1129](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/view.ts#L1129)
 
 Source evidence · [callboard@b1e70c9:src/core/boardage.ts:46](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/core/boardage.ts#L46) · [callboard@b1e70c9:src/core/boardage.ts:58](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/core/boardage.ts#L58)
+
+Source evidence · [callboard@b1e70c9:src/engine.ts:207](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/engine.ts#L207) · [callboard@b1e70c9:src/engine.ts:219](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/engine.ts#L219) · [callboard@b1e70c9:src/console.html:583](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L583) · [callboard@b1e70c9:src/console.html:2642](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L2642) · [callboard@b1e70c9:src/console.html:3147](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L3147)

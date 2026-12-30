@@ -13,7 +13,15 @@ If a message still says **delivering**, [check what holds it up and whether you 
 ## Steps
 
 1. **If a session looks idle on its turn**, check **Waiting on work they started** in `callboard attention`. While its work makes progress, it can stay there for up to 120 minutes by default (`waiting-after`), measured from when the session went quiet. After that it moves to the idle list. If it went quiet ten minutes into a run, only 115 minutes count at minute 125.
-2. **If you see [stopped]** under **Something looks wrong**, the session went idle while it still owed Callboard a signal, such as a submission. Check **Next** first. While another session holds the turn, an idle session isn’t listed, for example a resumed author during review. When nobody holds the turn, a session isn’t listed while its own question is unanswered or the answer awaits delivery, even across resume. Once findings give the author the turn, an open PR-body question alone no longer prevents **[stopped]**. The author still owes a reply. The developer handles this. Use the displayed `tmux capture-pane` command to read the last reply without taking over.
+2. **If you see [stopped]** under **Something looks wrong**, the session went idle while it still owed Callboard a signal, such as a submission. Check **Next** first.
+
+   - **Another session holds the turn.** The idle session isn’t listed. For example, a resumed author waits during review.
+   - **Nobody holds the turn.** An ordinary open question pauses the exchange. A session isn’t listed while its own question is unanswered or the answer awaits delivery, even across resume.
+   - **The author has the turn after findings.** An open PR-body question alone no longer prevents **[stopped]**. The author still owes a reply.
+
+   In any case, a session isn’t listed if the developer gave it its last prompt or has a typing hold on it.
+
+   The developer handles a **[stopped]** item. Use the displayed `tmux capture-pane` command to read the last reply without taking over.
 
    A question asked only in chat reaches nobody through Callboard. Use the displayed attach command to answer it. If the item quotes a Codex provider error, inspect the unfinished request and type into the session to have Codex try again. If you see `Reconnecting... waiting for network`, wait. Codex is still retrying the turn. A signal or your typing clears the item. [Release the typing hold](attention.md) when done (step 4).
 
@@ -78,7 +86,9 @@ If a message still says **delivering**, [check what holds it up and whether you 
 
    For Callboard’s runner, allow about 31 seconds plus cleanup, then check with `ps` in the same session. Outside a lane, also check that the listing disappears from `callboard tests`. The 31 seconds allow for possible waits with a confirmed reader pause (1 + 5 + 25). Without `/proc` they total about 25 seconds. Neither is a deadline.
 
-   If the runner is still there, check what it’s stopping. It ignores repeat signals and escalates internally. It deliberately pauses the report reader (`test/ordered.ts` or `node --test`) during shutdown. Leave that reader alone. Don’t use SIGKILL on the runner, which skips cleanup.
+   If the runner is still there, run `pgrep -af 'node.*test'` in the same session. Match the remaining tests to your run as above and look again a minute later. If the same tests remain, tell the developer the runner’s PID and which tests remain. Leave them running.
+
+   The runner ignores repeat signals and escalates internally. It deliberately pauses the report reader (`test/ordered.ts` or `node --test`) during shutdown. Leave that reader alone. Don’t use SIGKILL on the runner, which skips cleanup.
 
    If someone killed the runner outright, tests can keep running unlisted. A later sweep removes the run directory and the run’s tmux servers. It sends no signal to surviving Node tests. Use `pgrep -af 'node.*test'` to find candidates. Check each PID’s start time, arguments and working directory as described above. Other runs can share the worktree. Run `kill PID` only if you can tie that process to the stopped run.
 
@@ -210,3 +220,5 @@ Source evidence · [callboard@b1e70c9:src/speakers.ts:222](https://github.com/th
 Source evidence · [callboard@b1e70c9:src/speakers.ts:262](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/speakers.ts#L262) · [callboard@b1e70c9:src/speakers.ts:274](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/speakers.ts#L274) · [callboard@b1e70c9:test/admission.ts:287](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/test/admission.ts#L287) · [callboard@b1e70c9:test/helpers.ts:798](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/test/helpers.ts#L798)
 
 Source evidence · [callboard@b1e70c9:test/run.ts:187](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/test/run.ts#L187)
+
+Source evidence · [callboard@b1e70c9:src/engine.ts:1429](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/engine.ts#L1429) · [callboard@b1e70c9:src/core/predict.ts:405](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/core/predict.ts#L405) · [callboard@b1e70c9:src/speakers.ts:228](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/speakers.ts#L228)

@@ -1619,8 +1619,14 @@ carries what they would read instead:
 - **How long the opening is.** A TL;DR has at most two sentences and 50
   words, a Summary at most 150 words. Neither has a list or a source
   label. Move paths and line references out of a code TL;DR into later
-  sections. If `briefing submit` refuses it, shorten it and resubmit.
-  Ingest checks again. The check misses ambiguous bare paths like
+  sections. If `briefing submit` refuses the opening, nothing was queued.
+  Correct the file and repeat the `callboard briefing submit` command from
+  your prompt. The watcher checks the opening again on ingest. If it
+  refuses the briefing, the developer gets `[signal-rejected]` and must
+  relay the reason to the advisor (see `callboard@b1e70c9:src/cli.ts:2452`,
+  `src/advisor.ts:1622` and `src/rejected.ts:24`).
+
+  The check misses ambiguous bare paths like
   `bin/callboard` (compare `client/server`) but catches `./bin/callboard`
   and `bin/callboard#L12` without extensions. Code spans protect internal
   punctuation. In a code TL;DR, “etc. and” can continue the sentence

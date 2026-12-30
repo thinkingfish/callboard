@@ -24,7 +24,7 @@ for: ["operator"]
 
    **If the log or thread shows the submission without the plan marker**, the author omitted `--plan`. For example, the thread says `submitted f4ac05e194` for commit `f4ac05e194`. Ask the author to resubmit the same commit with `--plan`. As developer, type the request in the author’s session, then release the hold as in [First pair](first-pair.md) step 3. As a delegate with `own-holds`, [send it with `callboard say` and release the hold](delegation.md#release-your-own-prompt). Without that grant, ask the developer. The author can resubmit even after the reviewer signs. The reviewer then reviews the commit again as a plan, and Callboard withdraws any `[converged]` item and pending PR-body prompt.
 
-   **If the submission doesn’t appear at all**, Callboard may have refused it. Follow [refused signals in Attention](attention.md#other-alerts). For example, `submit inputs not found: missing.md (not in commit c5219c1412b4)` identifies both the path and the commit. Have the author correct the problem and submit again. Then clear the item with the `callboard signal dismiss` command it shows.
+   **If the submission doesn’t appear at all**, Callboard may have refused it. Follow [refused signals in Attention](attention.md#other-alerts). For example, `submit inputs not found: missing.md (not in commit c5219c1412b4)` identifies both the path and the commit. Have the author correct the problem and submit again. If an item appears, clear it with the `callboard signal dismiss` command it shows.
 2. As reviewer, check the submitted change in your detached checkout. Every review request for a plan says `This revision is a plan`. **Review the design** when you see that line. Code and tests the plan proposes are still to come. Without that line, review the implementation. If the line is missing and the submission contains only a plan, sign findings asking the author to resubmit it with `--plan`. Use `git review-feedback --as NAME --branch BRANCH --peek` to inspect the thread without advancing a participant’s read position.
 
    Sign with the request’s exact `git review-note` command, including `--branch` and, on format 4, `--commit`. Use `--verdict findings` for any open question or finding.
@@ -48,7 +48,9 @@ for: ["operator"]
 
    **Review the commit in step 1 of the request.** The `git checkout --detach` line names the target in all three requests. `first-review` gives the target’s note and inputs first, then lists earlier uncovered submissions oldest first. `re-review` and catch-up give one list, oldest first.
 
-   **Why a note or input may recur.** Accepted convergence covers all submissions counted before it. Otherwise Callboard counts only through the earliest handoff matching the signed commit. If the signature omits the commit or names one that doesn’t match, it uses the earliest possible handoff. Check repeated inputs against the current target.
+   **Why a note or input may recur.** Suppose the author submits a commit twice, adding a note the second time. You sign findings on that commit. The signature can’t distinguish the two submissions, so Callboard counts only through the first match. The next request includes the added note even if you’ve already read it.
+
+   If your signature omits the commit or names an unmatched one, Callboard counts only through the earliest request you could have been answering. More inputs can recur. Accepted convergence covers every submission counted before it. Check repeated inputs against the current target.
 
    If the last covered submission was a plan and the newest uncovered one is code, look for `The implementation of the plan is now under review`. Review the code and tests too. Convergence then signs off on the change.
 

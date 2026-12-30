@@ -108,7 +108,9 @@ text. Change it here, not in a harness-specific copy.
   `npm test -- --test-name-pattern='with a draft open' test/cli-draft-pr.test.ts`.
   A pattern matching only a child title never enters the parent. The file
   can pass without running any case. Check that your case appears in the
-  output. Other top-level tests in that file aren’t part of the group.
+  output. Matching both parent and child still runs the whole group.
+  To narrow it, keep the parent filter and add
+  `--test-skip-pattern='other case title'` to exclude matching children.
   Quick checks accept file paths only. `setup(t)` turns the daily digest off, so no run that crosses
   its default time gets one; a test about the digest sets `digest.at` on
   its workspace. Each home takes no real home's tag, and its sessions run on a
