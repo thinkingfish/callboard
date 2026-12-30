@@ -75,12 +75,24 @@ belongs to one workspace, so criterion 2 follows from the key itself, and
 there is none, never the ID.
 
 **The address** is origin's, for any host, not only GitHub: a GitLab
-repository moves folders too. A new `repoAddress` in `src/core/` extends
-`normalizeRemote` with the forms above, and asks `ssh -G <host>` (offline)
-what an alias stands for when the host has no dot. `normalizeRemote` itself
+repository moves folders too. A new parser in `src/core/` reads it.
+`normalizeRemote` is not reused, since it folds case and drops ports: it maps
+`ssh://git@forge.example:2222/team/X` and `…:2223/team/x` to one name. It
 stays as it is, because publishing and an initiative's scope decide by it.
-The answer is kept in memory per folder until `.git/config` changes or ten
-minutes pass, so a view does not start git for every task.
+
+- On github.com, every URL form above gives one address, whatever its case.
+  `ssh.github.com` and `www.github.com` are github.com.
+- On any other host, two URLs are one address only where that is certain.
+  The path keeps its case, a port other than the scheme's own is kept, and so
+  is an SSH user other than `git`, whose paths may be relative to a home.
+  Credentials in an http URL are dropped, and never stored.
+- An SSH host's real name, port, and user come from `ssh -G <host>`
+  (offline). `src/repository.ts` runs it and passes the answer to the
+  parser, which does no I/O.
+
+The address is kept in memory per folder until `.git/config` changes or ten
+minutes pass, so a view does not start git for every task. A decision to
+publish reads it afresh.
 
 **Lookup** (`src/repository.ts`) has one function that decides and never
 writes, for the read-only console worker, and one that records its answer.
@@ -93,11 +105,45 @@ initiative repositories record.
 | No origin | The folder is the identity. |
 | A folder without an address gains one | The repository keeps its values and gets the address. If the workspace already has a repository there, the two merge. |
 | Renamed on GitHub, origin unchanged | Nothing changes: the old address still names it. |
-| Renamed, and origin updated, or cloned from the new name | One read of the new address gives its GitHub ID. The same ID adds the address to the known repository. |
-| A fork | Its own address and ID, so its own identity, with no values. |
-| A folder's origin now names another address, and GitHub has not answered | The folder's old values keep applying until it does. Dropping them could turn off a repository's `pr.draft-at-convergence off` and publish work. |
-| The same, on another host, or GitHub says it is another repository | A new identity with no values. `pref show --repo` says that values set for the old address do not apply here. |
-| Another repository is later created under the same address | The same identity, since the address is what the developer named. |
+| A new address whose GitHub ID is a known repository's | That repository, renamed. The address is added to it. |
+| A known address whose GitHub ID is now another | The ID wins over the address: the name was reused. The address leaves the old repository, which keeps its values under its other addresses and its ID, and becomes a repository of its own with no values. |
+| A new address with an ID of its own, such as a fork | A new repository with no values. |
+| A folder's origin changed, or a new address appeared where the workspace has repository preferences, and no ID settles it | **Unresolved**, as below. |
+
+IDs settle a changed origin only against an ID recorded before the change:
+read afterwards, the old name could already be someone else's. That is why
+the daily read of part 4 records it.
+
+**While a folder is unresolved**, it may be the old repository or another,
+so Callboard keeps every restriction and gives no permission:
+
+- The old repository's values keep applying there, so its
+  `pr.draft-at-convergence off` still holds against a workspace's `on`.
+- Nothing publishes early, whichever layer allows it, and `push.policy`
+  reads `ask`. `prefsFor` applies both, so no caller can miss them. A PR body
+  the developer approves is published as today.
+- Setting a preference there is refused, since it could change the wrong
+  repository's.
+- `callboard pref repo <path> --same|--new` settles it by hand, for a host
+  other than GitHub or one `gh` cannot read. Only the developer runs it.
+
+Attention shows one quiet item, `[repository]`, when a day passes with no
+answer, when no answer can come (another host), or when values stopped
+applying to a folder because it turned out to be another repository.
+
+**A draft at convergence** needs permission twice today: when Callboard first
+sees the round (`rounds.draft_ok`), and when it publishes (`mayDraft`).
+Neither says for which repository. So:
+
+- `rounds` gains `draft_repo`, the repository the permission was for.
+  `mayDraft` requires the folder to be that same repository now, by an
+  origin read afresh, resolved both times.
+- In a workspace with repository preferences, `mayDraft` also needs a GitHub
+  ID read within the hour, so a name reused since the daily read is caught.
+  No answer means no early publishing on that pass.
+- A round seen while unresolved, or before the upgrade, never opens a draft
+  early, even once settled. Its PR waits for the approval of its body, or for
+  the next converged round.
 
 When two merge and both set a key, the value set last wins, and an event
 names the key and the value dropped, but no reason.
@@ -105,10 +151,11 @@ names the key and the value dropped, but no reason.
 **Existing rows.** Upgrading copies each repository row to every workspace
 that has a task or an initiative in that folder. That keeps today's effect,
 and later changes are separate. The address comes from the latest
-`private_checks.remote` of a task in that folder, so a folder that has already
-moved is found again where Callboard recorded one. The original row stays,
-marked `moved_at`, because a watcher of the earlier version still reads it
-until it is restarted. A row no workspace uses is left unmarked, and goes to
+`private_checks.remote` of a task in that folder, where that is on
+github.com (elsewhere that text has lost the port and case). So a folder
+that has already moved is found again where Callboard recorded its address.
+The original row stays, marked `moved_at`, because a watcher of the earlier
+version still reads it until it is restarted. A row no workspace uses is left unmarked, and goes to
 the first workspace that records the folder.
 
 **Commands.** `pref set|unset|show --repo PATH` also takes `--workspace W`.
@@ -174,9 +221,11 @@ is recorded.
 
 **Calls to GitHub.** The watcher re-reads visibility at most once a day per
 repository that has preferences, and once for an address it has not met in a
-workspace that has repository preferences. Without the daily read, nothing
-would notice a repository turned private. A failed read waits a day too.
-`pref` commands wait for no call.
+workspace that has repository preferences. Publishing a draft early reads it
+again if the last answer is over an hour old. Without the daily read, nothing
+would notice a repository turned private, or have an ID to know a renamed one
+by. A failed daily read waits a day. One an unresolved folder needs is tried
+again each hour. `pref` commands wait for no call.
 
 ### 5. Moved folders
 
@@ -191,8 +240,17 @@ and `lanes.paths` and `repos.roots`.
 
 Unit and CLI files, no session. Each fails before its change:
 
-- `test/repository.test.ts`: each row of the table above, every URL form, and
-  that the deciding function and the recording one agree.
+- `test/repository.test.ts`: each row of the table above, and that the
+  deciding function and the recording one agree. GitHub's URL forms as one
+  address. On another host, port alone, path case alone, and SSH user alone
+  each keep two repositories apart.
+- The same file, for a rename and reuse: A becomes B, then a new repository
+  takes A. With both active, a value set at A leaves B's as it was, and the
+  reverse.
+- `test/cli-draft-pr.test.ts`, with origin changed from A to B before the first PR: A's `on` with the read pending,
+  failed, and late; A's `off` under a workspace's `on`; `draft_ok` recorded
+  at A before the change; a round first seen while unresolved and settled
+  later; and a rename, which still opens its draft on the next round.
 - `test/prefs.test.ts`: two workspaces with one repository, reasons, dates,
   early changes, and that no prompt, event, or push holds a reason.
 - `test/migration.test.ts`: rows used by one, two, and no workspaces, and a
@@ -214,8 +272,18 @@ layout change with the code.
 4. Revisiting.
 5. Docs, and this entry.
 
+## Review
+
+Round 1 of the plan changed three things. A changed origin that nothing has
+settled now keeps restrictions and grants nothing, where the first plan kept
+the old values whole, an `on` included. A GitHub ID now wins over an address,
+so a reused name is split off. Addresses on other hosts keep their port and
+case.
+
 ## Risks
 
+- A folder whose changed origin cannot be settled opens no draft at
+  convergence until it is. That delays CI, and publishes nothing by mistake.
 - I390 (renaming a workspace) is in progress and must rename the `client`
   column of the new tables too. Whichever merges second adds that.
 - Until the watcher restarts, the earlier version reads the old rows and
