@@ -59,6 +59,16 @@ export function titleBeyond(t: Nameable): string {
   return title && title !== taskName(t) ? title : '';
 }
 
+/**
+ * A task's or an item's numbers as its heading shows them, one after
+ * another: "callboard.229 · Q306 · #198 draft". A piece of work with a
+ * second number the developer uses elsewhere (in a command, on GitHub) has
+ * both here. '' for an item of no task and no number.
+ */
+export function numbersText(task: string, ...more: (string | null | undefined)[]): string {
+  return [task === '-' ? null : task, ...more].filter(Boolean).join(' · ');
+}
+
 /** "callboard.48 lanes": the task's ID with its name, as the CLI's headers and a push show it. */
 export function taskLabel(t: Nameable & { id: string }): string {
   const name = taskName(t);

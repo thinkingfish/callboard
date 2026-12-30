@@ -39,7 +39,7 @@ test('with four items delegated to lead, attention keeps your items and one line
   for (const [k, id] of four.entries()) e.cb('note', id, `writing the PR body for ${String.fromCharCode(97 + k)}`, '--as', 'lead');
 
   let att = e.cb('attention');
-  assert.match(yours(att), /^Questions for you \(1\)\n1\. \[decision\] Initiative demo · demo\.6 [^·\n]+ · /, 'the question is yours');
+  assert.match(yours(att), /^Questions for you \(1\)\n1\. \[decision\] Initiative demo · demo\.6 · Q1 · [^·\n]+ · /, 'the question is yours');
   assert.doesNotMatch(att, /\[converged\]/, 'no delegated item is listed in attention');
   assert.match(att, /\n\n4 delegated to lead: see callboard delegated\n?$/);
 

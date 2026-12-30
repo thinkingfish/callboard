@@ -13,7 +13,7 @@ import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold } from './engine.ts';
 import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow, all, one, q, submissionRefs } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
-import { type AttentionSection, attentionSection } from './core/attention.ts';
+import { type AttentionSection, attentionSection, itemRef } from './core/attention.ts';
 import { unlessStuck } from './adapters/tmux.ts';
 import { type AttentionItem, type WaitingTurn, ago, attention, clock, draftComing, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { parkLine, parkNotes } from './park.ts';
@@ -23,7 +23,7 @@ import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, watchCom
 import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, settleCarries, type Prediction } from './core/predict.ts';
 import { notStartedLines } from './queue.ts';
-import { prSummary } from './prwatch.ts';
+import { prRef, prSummary } from './prwatch.ts';
 import { questionPr } from './publish.ts';
 import { delegatedSummary, holdCausedBy, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { type StandingPane, questionFiles, standingPanes } from './standing.ts';
@@ -57,6 +57,8 @@ export interface StreamView {
   scope: string[];
   /** Open task IDs, oldest first. */
   tasks: string[];
+  /** What its open tasks are doing: how many of each (countWord), in COUNT_WORDS' order, none of them zero. They add up to tasks. */
+  counts: [string, number][];
   /** How many of its tasks are closed. */
   closed: number;
   /** Its last activity: the latest time it or one of its tasks was created, or a task closed. */
@@ -188,8 +190,8 @@ export interface TaskView {
   docs: [string, string][];
   /** The read-only command that prints the whole review thread. */
   peek: string;
-  /** The task's PR on one line, as status prints it ("PR #98 merged"), and its URL; with none, that a draft opens at convergence (its URL ''), or null. */
-  pr: { summary: string; url: string } | null;
+  /** The task's PR on one line, as status prints it ("PR #98 merged"), and its URL; with none, that a draft opens at convergence (its URL '', and no ref), or null. ref is its number for a heading (prRef). */
+  pr: { summary: string; url: string; ref: string | null } | null;
   /** The advisor's briefing on the task's latest convergence, once one is due; null before. */
   briefing: BriefingView | null;
   /** Which advisor has taken in the task, what it read, and the item to ask it about; null when none has (the dialogs then say nothing of it). */
@@ -340,6 +342,8 @@ export interface AttentionView extends AttentionItem {
   /** The heading the attention view lists it under (src/core/attention.ts). */
   section: AttentionSection;
   act: ConsoleAct;
+  /** The item's own number, shown in its heading beside the task's ID (itemRef); null when its command needs none. */
+  ref: string | null;
   question: QuestionView | null;
   /** For a [finished] or [no-go] item, the report it is news of. */
   report: ReportView | null;
@@ -656,9 +660,31 @@ function taskState(p: Prediction | null, error: boolean, items: AttentionView[],
 
 function prOf(c: Ctx, t: TaskRow): TaskView['pr'] {
   const pr = q.pr(c.db, t.id);
-  if (pr) return { summary: prSummary(c.db, pr)!, url: pr.url };
+  if (pr) return { summary: prSummary(c.db, pr)!, ...prRef(pr)! };
   const coming = draftComing(c.db, t);
-  return coming === null ? null : { summary: coming, url: '' };
+  return coming === null ? null : { summary: coming, url: '', ref: null };
+}
+
+/** What an initiative's title line counts its open tasks as, in the order it lists them. */
+const COUNT_WORDS = ['running', 'queued', 'planned', 'ready', 'held', 'parked', 'converged', 'finished', 'no-go', 'unreadable'];
+
+/**
+ * The word an open task counts under, that of its stage where it has one:
+ * queued and planned while it waits for another task, ready once it waits for
+ * none, held while the developer holds it back; parked, converged, finished,
+ * and no-go as its state says; and running for every other task that has
+ * started, whoever has the turn, the developer included.
+ */
+export function countWord(t: Pick<TaskView, 'state' | 'stage' | 'start'>): string {
+  if (t.state === 'parked') return 'parked';
+  if (t.start !== null) return /, (held|ready)\b/.exec(t.stage)?.[1] ?? (t.stage.startsWith('planned') ? 'planned' : 'queued');
+  if (t.state === 'error') return 'unreadable';
+  return COUNT_WORDS.includes(t.state) ? t.state : 'running';
+}
+
+function countsOf(tasks: TaskView[]): StreamView['counts'] {
+  const words = tasks.map(countWord);
+  return COUNT_WORDS.map((w): [string, number] => [w, words.filter((x) => x === w).length]).filter(([, n]) => n > 0);
 }
 
 function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[] = []): TaskView {
@@ -881,7 +907,7 @@ function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs, 
     const question = questionView(c, i);
     const report = itemReport(c, i);
     return {
-      ...i, workspace: workspaceOf(i, digest), ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i), question, report,
+      ...i, workspace: workspaceOf(i, digest), ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i), ref: itemRef(i), question, report,
       digest,
       attach: itemAttach(c, i, question, report, seen), delegatedLabel: yoursLabel(i),
       notes: isHeld(i) && i.task !== '-'
@@ -1230,7 +1256,7 @@ function build(c: Ctx, o: BoardOpts): Board {
       const last = [i.created_at, ...all.flatMap((t) => [t.created_at, t.closed_at ?? ''])].reduce((a, b) => (b > a ? b : a), '');
       return {
         id: i.id, name: i.name, client: i.client, goal: i.goal, progress: i.progress, delivery: i.delivery === 1, scope: scopeOf(c.db, i.id),
-        tasks: open, closed: all.length - open.length, last, lastAgo: last ? ago(last) : '',
+        tasks: open, counts: countsOf(tasks.filter((t) => t.initiative === i.id)), closed: all.length - open.length, last, lastAgo: last ? ago(last) : '',
         quiet: !open.length && !items.some((x) => ids.has(x.task)),
       };
     }),

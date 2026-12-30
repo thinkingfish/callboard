@@ -26,7 +26,7 @@ import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBack
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
-import { ciJobs, ciPassed, parsePrUrl, prHold, prSummary, readyCommand, readyWanted, unapproved } from './prwatch.ts';
+import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
@@ -43,8 +43,8 @@ import { priceItems } from './usage.ts';
 import { scheduleItems, taskScheduleLines } from './schedule.ts';
 import { MAX_ADVISOR_SESSIONS } from './core/prefs.ts';
 import { DEFERRED, deferring, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
-import { taskName, titleBeyond } from './core/names.ts';
-import { ATTENTION_SECTIONS, attentionSection, bySection, type AttentionSection } from './core/attention.ts';
+import { numbersText, taskName, titleBeyond } from './core/names.ts';
+import { ATTENTION_SECTIONS, attentionSection, bySection, itemRef, type AttentionSection } from './core/attention.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -207,7 +207,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       if (t.closed_at) {
         // Hidden unless --all or named, where it shows how it ended.
         if (!opts.all && !only) continue;
-        out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
+        out.push(`  ▸ ${numbersText(t.id, prRef(q.pr(c.db, t.id))?.ref)}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
         if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
         if (switchesText(parseSwitches(t))) out.push(`    Off     ${switchesText(parseSwitches(t))} (this task's sessions only)`);
         out.push(`    Closed  ${t.outcome} ${ago(t.closed_at)} (${t.closed_at})${t.close_reason ? `: ${t.close_reason}` : ''}${closeInProgress(c.db, t) ? '; its sessions are being ended' : ''}`);
@@ -224,7 +224,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       try {
         snap = taskSnapshot(c, t);
       } catch (e) {
-        out.push(`  ▸ ${t.id}  ${taskName(t)}: cannot read thread: ${(e as Error).message.split('\n')[0]}`);
+        out.push(`  ▸ ${numbersText(t.id, prRef(q.pr(c.db, t.id))?.ref)}  ${taskName(t)}: cannot read thread: ${(e as Error).message.split('\n')[0]}`);
         continue;
       }
       const pending = openHandoffs(c.db, t.id);
@@ -232,7 +232,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       const from = t.derived_from ? `, derived from ${t.derived_from}` : '';
       // A template without a reviewer reads no bridge, so none is shown.
       const shape = `${t.template ? `, template ${t.template}` : snap.solo ? ', solo' : ''}${snap.solo ? '' : snap.bridge ? `, bridge v${snap.bridge}` : ', no bridge'}`;
-      out.push(`  ▸ ${t.id}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
+      const pr = q.pr(c.db, t.id);
+      out.push(`  ▸ ${numbersText(t.id, prRef(pr)?.ref)}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${shape}${from})`);
       if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
       // What an A/B arm runs without: the skills and plugins its sessions start with turned off.
       const off = switchesText(parseSwitches(t));
@@ -242,7 +243,6 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
-      const pr = q.pr(c.db, t.id);
       const coming = pr ? null : draftComing(c.db, t);
       if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})`);
       else if (coming) out.push(`    PR      ${coming}`);
@@ -362,6 +362,8 @@ export interface AttentionItem {
   takenBack?: { agent: string; at: string };
   /** The task's name as it is shown beside its ID (taskName); unset for an item of no task. */
   name?: string;
+  /** The task's PR, for the heading; null when it has none, unset for an item of no task. */
+  pr?: PrRef | null;
   /**
    * The session the item is about, when its producer knows it: the one to
    * attach to from a dialog opened on the item. null: work no session has
@@ -372,11 +374,15 @@ export interface AttentionItem {
   section?: AttentionSection;
 }
 
-/** Each item with its task's name, read once per task. */
+/** Each item with its task's name and PR, read once per task. */
 export function withNames<T extends AttentionItem>(db: DB, items: T[]): T[] {
   const names = new Map<string, string>();
+  const prs = new Map<string, PrRef | null>();
   for (const i of items) {
-    if (i.task === '-' || i.name !== undefined) continue;
+    if (i.task === '-') continue;
+    if (!prs.has(i.task)) prs.set(i.task, prRef(q.pr(db, i.task)));
+    i.pr = prs.get(i.task)!;
+    if (i.name !== undefined) continue;
     if (!names.has(i.task)) {
       const t = q.task(db, i.task);
       names.set(i.task, t ? taskName(t) : '');
@@ -387,7 +393,14 @@ export function withNames<T extends AttentionItem>(db: DB, items: T[]): T[] {
   return items;
 }
 
-/** "callboard.48 lanes": an item's task with its name, as attention's headers show it; "-" for an item of no task. */
+/** "callboard.229 · Q306 · #198 draft · lanes": what an item's heading in attention names, its task, its own number, and the task's PR; "-" for none of them. */
+export function itemHead(i: AttentionItem): string {
+  const numbers = numbersText(i.task, itemRef(i), i.pr?.ref);
+  if (!i.name) return numbers || '-';
+  return numbers === i.task ? itemTask(i) : `${numbers} · ${i.name}`;
+}
+
+/** "callboard.48 lanes": an item's task with its name, as a push shows it; "-" for an item of no task. */
 export function itemTask(i: AttentionItem): string {
   return i.name ? `${i.task} ${i.name}` : i.task;
 }
@@ -1310,7 +1323,7 @@ export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean 
     const d = i.delegated;
     const tag = yoursLabel(i);
     const status = d ? `\n   ${statusOf(d)}` : '';
-    return `${label} [${i.kind}] ${i.initiative} · ${itemTask(i)}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
+    return `${label} [${i.kind}] ${i.initiative} · ${itemHead(i)}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
   };
   // Under a heading per section, numbered across sections; idle turns go under what looks wrong, after its items.
   const shown = bySection([...items, ...idle].map((i) => ({ ...i, section: i.section ?? attentionSection(i.kind) })));
@@ -1368,7 +1381,7 @@ export function delegatedText(c: Ctx, listed: AttentionItem[], waiting: WaitingT
     out.push(`Delegated to ${agent} (${plural(group.length, 'item')}${waits ? `; ${plural(waits, 'session')} waiting on work ${waits === 1 ? 'it' : 'they'} started` : ''}):`);
     for (const i of group) {
       const d = i.delegated!;
-      out.push(`- [${i.kind}] ${i.initiative} · ${itemTask(i)}${i.at ? ` · ${ago(i.at)}` : ''}`);
+      out.push(`- [${i.kind}] ${i.initiative} · ${itemHead(i)}${i.at ? ` · ${ago(i.at)}` : ''}`);
       out.push(`   ${statusOf(d)}`);
       out.push(d.waits ? `   waits on ${d.waits}, so it stays with ${agent} without a status`
         : `   comes back to you in ${d.leftMin} min unless ${agent} posts a status${d.near ? ' (soon)' : ''}`);
