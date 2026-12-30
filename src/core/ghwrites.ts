@@ -66,6 +66,32 @@ export function ownPr(p: ListedPr, o: { slug: string; commit: string; login: str
   return repo === o.slug.toLowerCase() && p.headRefOid === o.commit && !!o.login && p.author?.login === o.login && textAmong(p, [o]);
 }
 
+/**
+ * The newest PR number found before the first attempt to open the PR: a PR
+ * any attempt opened is above it. after is what an earlier attempt kept, and
+ * stands; else what this one read. Null when none came that far, so none
+ * wrote anything.
+ */
+export const newestBefore = (after: number | null, read: WriteRead | null): number | null => after ?? read?.newest ?? null;
+
+/** The PRs opened since the first attempt, of those from the branch into the base. */
+export const openedSince = (listed: readonly ListedPr[], newest: number): ListedPr[] => listed.filter((p) => p.number > newest);
+
+/**
+ * The PR that an open whose answer was lost, or an attempt before it, made,
+ * among those opened since; null when none is, or when more than one was
+ * opened, since Callboard cannot tell then. draft: it carries the placeholder
+ * text, from an attempt before the approval (drafted: there was one), so the
+ * approved text is still to go on it.
+ */
+export function lostOpen(since: readonly ListedPr[], o: { slug: string; branch: string; commit: string; login: string | null; step: 'draft' | 'open'; drafted: boolean } & PrText): { pr: ListedPr; draft: boolean } | null {
+  const [pr, ...others] = since;
+  if (!pr || others.length) return null;
+  const { slug, commit, login, title, body } = o;
+  if (ownPr(pr, { slug, commit, login, title, body })) return { pr, draft: o.step === 'draft' };
+  return o.drafted && ownPr(pr, { slug, commit, login, ...draftText(o.branch) }) ? { pr, draft: true } : null;
+}
+
 /** The arguments that list the PRs from a branch into a base, in every state, the newest first. */
 export function listArgs(slug: string, branch: string, base: string, fields: string): string[] {
   return ['pr', 'list', '--repo', slug, '--head', branch, '--base', base, '--state', 'all', '--limit', '100', '--json', fields];

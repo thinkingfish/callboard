@@ -2261,11 +2261,10 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   if (!snap.solo) {
     settleQuestions(c, task, snap);
     // The developer's approval of a PR body is what publishes, with delivery on or off and whatever its sessions are doing.
-    // Neither waits for GitHub beyond the pass's budget, and what follows waits for neither.
     // Before an approval, the setting publishes a converged round as a draft, but only as part of automatic delivery, and not for a parked task.
-    const early = delivery && !!snap.converged && !deferring(task) && mayDraft(c.db, task, snap.converged.round.n);
+    // Neither waits for GitHub beyond the pass's budget, and what follows waits for neither.
     checkOwed(c, task);
-    whenAnswered(() => githubStep(`publish:${task.id}`, { what: `publishing ${task.id}`, task: task.id }, () => publishPass(c, task, snap.converged?.commit ?? null, early)));
+    whenAnswered(() => githubStep(`publish:${task.id}`, { what: `publishing ${task.id}`, task: task.id }, () => publishPass(c, task, { converged: snap.converged, delivery, parked: deferring(task) })));
     // The advisor's briefing goes on the PR Callboard opened, as a comment.
     whenAnswered(() => githubStep(`post:${task.id}`, { what: `posting the briefing of ${task.id}`, task: task.id }, () => postBriefings(c, task)));
   }
