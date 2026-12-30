@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
+prs: [203]
+beta_skills: [pr-guide]
 ---
 
 # Tell the reviewer everything the author sent, and count a plan's implementation
@@ -90,13 +91,43 @@ again, as when the developer gives the plan's round its verdict later.
   leaves out a submission no review has covered, or repeats one that an accepted
   convergence covers.
 
+## Outcome
+
+[PR #203](https://github.com/thinkingfish/callboard/pull/203) carries the
+change on `reviewer-context`, the branch that merges it:
+
+- Every review request lists the submissions no review has covered, with their
+  notes and inputs, and says when a plan's implementation is under review.
+- A plan's verdict no longer settles an implementation submitted at the same
+  commit, when Callboard has a record of the request the verdict answered.
+- `callboard usage` counts the work after a plan converges as implementation,
+  for recorded tasks too.
+
+`callboard check` ran the full check on `291f70d` with a clean tree, and it
+passed: 1,526 unit and CLI tests and 176 end-to-end tests. The review converged
+on that commit in round 7. The tests set delivery states in the database; no
+live session received one of these requests.
+
 ## Deferred or Reopen Items
 
 - A submission of a commit whose request was already sent reaches the reviewer
   only with the next request, if there is one. Proposed as an idea.
 - A re-review made by a submission alone still opens "answered in round 0".
   Proposed as an idea.
+- A pending request that a rebase was added to loses that line when an author's
+  round or a catch-up follows. Proposed as an idea.
+
+## Skill Feedback
+
+### pr-guide (beta)
+
+- **Confirmation**: pointing the reader at the places where a missed defect
+  costs most put `planVerdicts` and `remake` first, the two that review had
+  found wrong. The developer approved the body as written.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: the failing tests first.
+- `superpowers:receiving-code-review`: the findings of rounds 1, 3, and 5.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: this entry.
