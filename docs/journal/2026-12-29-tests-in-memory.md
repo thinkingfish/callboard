@@ -1,8 +1,9 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-29
 updated: 2026-12-29
-prs: []
+prs: [200]
+beta_skills: [pr-guide]
 ---
 
 # Keep the tests' files in memory
@@ -119,10 +120,43 @@ Written first, and failing on the behavior before the change:
 CI follows the same rule: a GitHub runner has a `/dev/shm`. A run there that
 fell back would say so in its log.
 
+On 19175db, the last commit before this entry closed:
+
+- The full check passed on a clean tree: 100 unit, 41 CLI, and 42 end-to-end
+  files. A run before it on the same commit failed one test,
+  `test/e2e-restart.test.ts`, whose test home drew the name of a tmux server
+  that another run had left; `test/e2e-tmux-stuck.test.ts`, unchanged here,
+  leaves one per run.
+- CI passed both of its jobs, and neither log says that the files fell back
+  to the disk.
+
+## Outcome
+
+Shipped in PR #200, which merges the branch `tests-in-memory`. A full run
+hands a disk 7.4 MB in place of 4,356 MB, and flushes none in place of
+170,010 times (measured, in the table above).
+
+Not measured or tested:
+
+- The figures are from b1cc9da. The later commits change cleanup, test
+  isolation, and the assertions of two tests, and were not measured again.
+- The fallback on a `noexec` mount was tried by hand, on `/run/lock`, and has
+  no test of its own.
+
 ## Skill Feedback
 
-None yet.
+### pr-guide (beta)
+
+- **Confirmation**: ranking by the consequence of a missed defect put the
+  code that could delete other programs' shared memory first.
+- **Friction**: the body named the commit its check passed on, as the skill
+  asks, and CI then failed on that commit. The body waiting for approval was
+  out of date and had to be submitted again.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:test-driven-development`: the tests above.
+- `superpowers:receiving-code-review`: the findings of review rounds 1 and 4.
+- `review-exchange`: the author's rounds.
+- `pr-guide` (beta): the PR body.
+- `engineering-journal`: this entry.
