@@ -662,8 +662,9 @@ if (memory) {
 // agent's sandbox: the test files' reports to node --test, and the output of the children a test reads.
 const env: NodeJS.ProcessEnv = offline(withStdio({ ...process.env, ...placeEnv(root) }));
 // They start from stripped copies of the sources, as a user's commands do. A copy that cannot be made leaves its file to the process that loads it.
+// A run that a test starts shares the outer run's, which that one filled.
 try {
-  fillStore(ROOT, env);
+  if (env['CALLBOARD_CODE_DIR'] === join(root, 'code')) fillStore(ROOT, env);
 } catch (e) {
   process.stderr.write(`cannot keep stripped copies of the sources in ${env['CALLBOARD_CODE_DIR']}: ${(e as Error).message}\n`);
 }

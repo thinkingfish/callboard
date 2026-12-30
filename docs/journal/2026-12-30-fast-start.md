@@ -13,7 +13,44 @@ figures come from a prototype outside the repository.
 
 ## Results
 
-@@RESULTS@@
+- `bin/callboard` loads `src/copies-preload.cjs`, whose load hook
+  (`src/copies.cjs`) runs a stripped copy of each source, named by the SHA-256
+  of the source. `src/copies.ts` gives each lane its own directory of copies
+  and removes old ones.
+- The change is as planned, with these differences:
+  - Node ends what it strips with a `sourceURL` line. The hook adds the same
+    line. Without it, a module's whole-file span in the coverage map was about
+    108 characters shorter.
+  - Test files under `test/` get copies too, as their processes load the same
+    helpers. Files under `test/fixtures/` do not.
+  - A lane whose copies cannot be brought up to date starts with none, and the
+    fill skips links. The reviewer asked for both in round 3.
+  - The runner writes the copies of `src/` before its first test, unless a test
+    started it. Such a run shares the outer run's directory. Reading all of
+    `src/` there made the runner's own tests read what `check-scope.json` does
+    not declare.
+
+Times on the same machine, side by side, load average about 20, 15 runs each,
+median wall and mean CPU:
+
+| | Before (`bde7fcd`) | After | CPU |
+|---|---|---|---|
+| `callboard help` | 646 ms, CPU 860 ms | 298 ms, CPU 298 ms | 65% less |
+| `callboard hook` | 622 ms, CPU 870 ms | 302 ms, CPU 299 ms | 66% less |
+| `callboard status` | 656 ms, CPU 883 ms | 302 ms, CPU 310 ms | 65% less |
+| First start, no copies (12 runs of `help`) | 517 ms, CPU 778 ms | 541 ms, CPU 831 ms | 7% more |
+
+Wall time is 51% to 54% less. The 203 unit and CLI files with a new time used
+1739 s of CPU, against 2027 s when they last passed before (14% less). The
+runner's records give these, from different runs. The whole suite was not run
+again on the implementation: CI does that. The prototype's 27% stands for it.
+
+All criteria below are met, the whole test run's on the prototype's figure.
+
+The tests that an edited, switched, or deleted source never runs old code pass
+without copies too. Against a loader that names a copy by its path, all three
+fail: `'one 1'` where `'two 1'` is expected, twice, and the deleted module
+still runs.
 
 ## Goal
 
@@ -253,3 +290,6 @@ Splitting `src/cli.ts` (I422), and a light path for `callboard hook` (I138).
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
+- `review-exchange`: the plan's review.
+- `superpowers:receiving-code-review`: round 1 of the plan.
+- `superpowers:test-driven-development`: the implementation.
