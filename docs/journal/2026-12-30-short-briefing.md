@@ -44,10 +44,14 @@ Two things follow:
 
 ## Decision criteria
 
-Written before the work. Over the first ten PRs after the merge:
+Written before the work. Over the first ten tasks whose implementation
+converges after the merge:
 
 - From the briefing being due to the PR-text question: median under 2.5 min.
   A median over 4 min means that something else holds the question.
+- From the convergence to that question, which the brief asks for: reported
+  beside it, with no target, since it includes CI's run and any fix CI asks
+  for. Before the change, over 57 tasks: median 6.7 min, mean 31.6.
 - No PR has a briefing Callboard started after its text was approved.
 - No briefing is over 250 words.
 - Every disagreement was read, or is still in attention.
@@ -107,16 +111,40 @@ would teach the advisor to find something.
   approval. A new question gets a new look. With no briefing (off, failed,
   called off) there is none. An edited body gets today's check, which
   replaces a look still waiting.
+  A look that finds nothing is only recorded: the question stays open. The
+  check of an edited body still sends the approval by itself when it finds
+  nothing, so the two take different paths in `ingestChecked`.
 - **The approval shows one advisor line**, in the console, `attention`, and
   `status`: on its way, nothing to add, what it says, or why there is none;
   then the same for the look. The briefing's box appears only when it says
   something.
+
+**What the approval offers to post.** The approval names the briefing, so
+posting never rests on comparing times: a form opened while the briefing was
+on its way would otherwise post a disagreement it never showed.
+
+- The console sends the ID of the briefing its form shows, as `--briefing B12`,
+  and nothing when it shows none. The form names that comment beside Approve.
+- In a terminal, the command that `attention` prints carries `--briefing B12`
+  when there is one to post. An approval without it posts none, and says so.
+- The ID is kept with the approval (`questions.briefing_id`). For an edited
+  body it is kept with the check, when the developer asks for it
+  (`advisor_checks.briefing_id`), and goes with the approval that check sends:
+  what arrives while the check runs is not posted. This is today's cutoff,
+  by ID.
+- A briefing that arrives unseen stays here and never delays or refuses the
+  approval. If it disagrees, it becomes the item below.
+- Approvals from before the upgrade, whose date the database records, have no
+  ID and keep today's rule (`keptHere`). A later one with no ID posts nothing.
 
 **After the approval.** A disagreement, or a finding of the look, that the
 developer has not read once the text is approved becomes an attention item,
 `[advisor]`. It quotes the first claim and names the command that reads it.
 Reading it, in the console or with `briefing show`, clears it.
 
+- Each is read on its own: the briefing and each look keep their own read time,
+  and a read records only what was on the screen (`briefing read T B12 K7`).
+  So reading the briefing never clears a finding that comes later.
 - It stays after the task closes: close keeps the text of an unread
   disagreement until it is read.
 - Callboard's own close of a merged task waits for a briefing or look in
@@ -166,7 +194,7 @@ fault is allowed, with only the files it needs.
 |---|---|
 | How does it judge a text it did not wait for? | The look, above. |
 | The daily digest | "In brief" is the approved PR text's TL;DR. "Left for your judgment" is what the briefing says, if anything. |
-| The PR comment | Only a briefing that says something and was written before the approval, so nothing the developer could not see goes public. Nothing to add: no comment. A later one stays here. Findings of the look are never posted. |
+| The PR comment | Only the briefing the approval names, so nothing the developer was not shown goes public. Nothing to add: no comment. Any other stays here. Findings of the look are never posted. |
 | The advisor's memory | Unchanged: it proposes after the briefing, only what it learned. |
 | Docs ideas | Kept, but after the briefing and only when there is one: `callboard briefing docs --task T --file F`. Silence means none. Today the note must be written before the briefing can be submitted. |
 | `briefing.depth` | Removed, with the stored values. The `depth` column stays for old rows. |
@@ -178,7 +206,8 @@ fault is allowed, with only the files it needs.
 ## Schema
 
 `briefings` gains `disagrees`, `bigger`, `words`, and `asked_by`, and
-`advisor_checks` gains `purpose`. They outlive the text, which close deletes,
+`advisor_checks` gains `purpose`, `briefing_id`, and `read_at`, and `questions`
+gains `briefing_id`. The first four outlive the text, which close deletes,
 so the measurement can read them. One new schema fixture.
 
 ## Tests first
@@ -188,7 +217,10 @@ implementation.
 
 - CLI and unit: the text's TL;DR check; the briefing's form, limit, and
   `--nothing`; the prompts; `briefing ask`; no briefing after an approval; the
-  comment's rule; the digest; `consult` with no briefing and at the latest
+  comment's rule, with a form opened before the briefing came and approved after
+  it, and an edited body whose briefing comes during its check; a clean look
+  that leaves the question open; a look's finding after the briefing was read;
+  the digest; `consult` with no briefing and at the latest
   commit; the `[advisor]` item before and after a read and a close.
 - End to end: the text is asked for while the briefing is still being written;
   the look reaches the same session; a disagreement after the approval reaches
@@ -212,18 +244,50 @@ whether it disagreed, gave a bigger picture, or had nothing to add, and in its
 summary the briefings for each PR. The time to the question, per task:
 
 ```sql
-SELECT b.task_id, b.round,
-       (julianday(q.created_at) - julianday(b.created_at)) * 1440 AS minutes
-FROM briefings b JOIN questions q ON q.id = (
-  SELECT MIN(id) FROM questions
-  WHERE task_id = b.task_id AND kind = 'pr-body' AND created_at >= b.created_at)
-WHERE b.client = :workspace AND b.created_at >= :merged
-  AND b.id = (SELECT MIN(id) FROM briefings WHERE task_id = b.task_id)
-ORDER BY b.created_at LIMIT 10;
+WITH conv AS (          -- each task's first converged round that is no plan's
+  SELECT r.task_id, MIN(r.n) AS n
+  FROM rounds r JOIN tasks t ON t.id = r.task_id
+  JOIN initiatives i ON i.id = t.initiative_id
+  LEFT JOIN verdict_overrides o ON o.task_id = r.task_id AND o.n = r.n
+  WHERE i.client = :workspace AND COALESCE(o.verdict, r.verdict) = 'converged'
+    AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.task_id = r.task_id
+      AND s.commit_sha = r.commit_sha AND s.plan = 1 AND s.id = (
+        SELECT MAX(id) FROM submissions
+        WHERE task_id = r.task_id AND rounds_before < r.n))
+    AND NOT EXISTS (SELECT 1 FROM questions x      -- no commits, so no PR text
+      WHERE x.task_id = r.task_id AND x.kind = 'no-pr' AND x.round = r.n)
+  GROUP BY r.task_id
+), firsts AS (          -- the first ten since the merge, finished or not
+  SELECT c.task_id, r.seen_at AS converged
+  FROM conv c JOIN rounds r ON r.task_id = c.task_id AND r.n = c.n
+  WHERE r.seen_at >= :merged ORDER BY r.seen_at LIMIT 10
+), times AS (
+  SELECT f.*,
+    (SELECT MIN(created_at) FROM briefings
+      WHERE task_id = f.task_id AND created_at >= f.converged) AS due,
+    (SELECT MIN(created_at) FROM questions WHERE task_id = f.task_id
+      AND kind = 'pr-body' AND created_at >= f.converged) AS asked
+  FROM firsts f
+)
+SELECT task_id, converged,
+  ROUND((julianday(asked) - julianday(converged)) * 1440, 1) AS from_convergence,
+  ROUND((julianday(asked) - julianday(due)) * 1440, 1) AS from_due,
+  CASE WHEN asked IS NULL THEN 'pending' ELSE '' END AS state
+FROM times ORDER BY converged;
 ```
 
-It starts when the briefing is due, which is after CI's pass where CI runs the
-full check, so CI's time is not counted.
+- It takes the first ten implementation convergences first, then looks for
+  their questions, so a task with no question yet shows as `pending` instead
+  of giving its place to a later one.
+- `from_convergence` starts when Callboard saw the converged round
+  (`rounds.seen_at`). `from_due` starts when the briefing was due, after CI's
+  pass where CI runs the full check, and isolates this change.
+- A convergence on a plan does not count, nor does one with no commits.
+
+Run on the same workspace from 2026-12-22, with no limit of ten: 57 tasks, none
+pending; `from_convergence` median 6.7 min and mean 31.6, `from_due` median 6.3
+and mean 10.4. One task shows the difference: 213.2 min from its convergence
+and 5.0 from its briefing.
 
 ## Risks
 
@@ -241,3 +305,4 @@ Open: this is the plan.
 ## Appendix: Skills Invoked
 
 - `engineering-journal` — opened this entry.
+- `review-exchange` — answered the review's rounds.
