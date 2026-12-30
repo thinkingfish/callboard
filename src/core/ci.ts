@@ -273,9 +273,11 @@ export function ciVerdict(jobs: CiJob[], head: string): CiVerdict {
   if (!r) return { kind: 'none' };
   const { run, inRun, ended } = r;
   const unclear = (why: string): CiVerdict => ({ kind: 'unclear', run, why: `run ${run} ${why}` });
-  const starts = inRun.flatMap((j) => (j.startedAt ? [j.startedAt] : [])).sort();
-  const running: CiVerdict = { kind: 'running', run, startedAt: starts[0] ?? null };
-  if (inRun.some((j) => j.result === 'running')) return running;
+  // Of the jobs still running, where one is: those an earlier attempt ran may have ended long ago.
+  const going = inRun.filter((j) => j.result === 'running');
+  const starts = (going.length ? going : inRun).flatMap((j) => (j.startedAt ? [j.startedAt] : [])).sort();
+  const running: CiVerdict = { kind: 'running', run, startedAt: (going.length ? starts[0] : starts.at(-1)) ?? null };
+  if (going.length) return running;
   if (r.ambiguous !== undefined) return unclear(`was run again in part, and which of its jobs named ${r.ambiguous} count is unclear`);
   const failed = inRun.filter((j) => j.result === 'failed');
   if (failed.length) return { kind: 'failed', run, failed: failed.map((j) => ({ name: j.name, run: j.run, errors: j.errors ?? [] })) };

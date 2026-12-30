@@ -28,7 +28,7 @@ const FINISHED = new Set(['converged', 'finished', 'no-go', 'merged', 'digest'])
 /** Something that did not go as it should: a session, a launch, a prompt, a signal, the watcher, the tick lock, tmux. */
 const WRONG = new Set([
   'watcher', 'lock', 'tmux', 'stopped', 'idle', 'signal-rejected', 'profile', 'session-ended', 'submission-warning', 'round-changed',
-  'close-left', 'close-waits', 'memory', 'advisor-waiting', 'advisor-full', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish',
+  'close-left', 'close-waits', 'memory', 'advisor-waiting', 'advisor-full', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish', 'ci',
   'schedule-error', 'schedule-skipped', 'schedule-merge', 'price',
 ]);
 

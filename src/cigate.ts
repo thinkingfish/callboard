@@ -1,12 +1,19 @@
 // What waits on CI where a repository has it run the full check
 // (check.full, ciDecides in src/prefs.ts), and what a session is told of it.
 // The pure rules, such as what CI says of a head, are in src/core/ci.ts.
-import { type CiTasks, commonGitDir, readCiTasks, writeCiTasks } from './check.ts';
+import { type CiTasks, commonGitDir, readCiTasks, standingOf, writeCiTasks } from './check.ts';
+import { nowMs } from './clock.ts';
 import { getSetting, setSetting, type DB } from './db.ts';
-import { ciDecides } from './prefs.ts';
-import type { CiPass } from './core/ci.ts';
-import { ciPassed } from './prwatch.ts';
-import { all, one, q, type TaskRow } from './store.ts';
+import { chainForTask, ciDecides } from './prefs.ts';
+import { type CiPass, type CiVerdict, ciVerdict } from './core/ci.ts';
+import { duration } from './core/check.ts';
+import type { Convergence } from './core/predict.ts';
+import { factsOf } from './policy.ts';
+import { ciJobs, ciPassed, failingChecks } from './prwatch.ts';
+import { approvedBody, mayDraft, publishProblem } from './publish.ts';
+import { placeOf } from './repository.ts';
+import { needView, standingWith } from './scope.ts';
+import { all, one, q, type PrRow, type TaskRow } from './store.ts';
 
 /** The git directories a pass last listed tasks in, so a list no task needs any more is taken away. */
 const LISTED = 'ci_tasks_listed';
@@ -38,4 +45,110 @@ export function noteCiTasks(db: DB): void {
   for (const [dir, tasks] of lists) if (JSON.stringify(readCiTasks(dir)) !== JSON.stringify(tasks)) writeCiTasks(dir, tasks);
   const now = JSON.stringify([...lists].filter(([, tasks]) => Object.keys(tasks).length).map(([dir]) => dir));
   if (now !== JSON.stringify(before)) setSetting(db, LISTED, now);
+}
+
+/** What a converged commit waits on CI for, and what CI says of it so far. */
+export interface CiHold {
+  verdict: Exclude<CiVerdict, { kind: 'passed' }>;
+  pr: PrRow | null;
+  /** The developer has approved no PR body, so the briefing, the body, and its question wait; else only the merge does. */
+  beforeBody: boolean;
+}
+
+/**
+ * Why the converged commit waits on CI, or null when it does not: this
+ * machine runs the full check, CI passed on the commit (whatever the base:
+ * only the merge asks for the current one), or a full check of it is
+ * recorded here. A round no draft PR opens for (mayDraft) is not held before
+ * its body. Once a body is approved, a commit whose own need a recorded run
+ * covers, as a journal's close after CI's pass, waits no more either.
+ */
+export function ciHold(db: DB, task: TaskRow, on: Convergence): CiHold | null {
+  if (!ciDecides(db, task) || q.initiative(db, task.initiative_id)?.delivery !== 1) return null;
+  const pr = q.pr(db, task.id) ?? null;
+  const onIt = pr?.head_oid === on.commit;
+  const approved = approvedBody(db, task.id) !== undefined;
+  if (approved ? !onIt : !mayDraft(db, task, on.round.n)) return null;
+  const verdict: CiVerdict = pr && onIt ? ciVerdict(ciJobs(pr), on.commit) : { kind: 'none' };
+  if (verdict.kind === 'passed' || standingOf(task.repo, on.commit).kind === 'passed') return null;
+  if (approved && standingWith(task.repo, on.commit, needView(task.repo, on.commit, task.base, task.base, false, ciPassFor(db, task))).kind === 'passed') return null;
+  return { verdict, pr, beforeBody: !approved };
+}
+
+/** A check that failed on a PR's head, with what its annotations say failed when it is CI's. */
+export interface FailedCheck {
+  name: string;
+  run: string | null;
+  errors?: string[];
+}
+
+/**
+ * The failed checks of a PR's head its author is to be told of, and the key
+ * they are told under, once each: null when there are none. Where CI runs
+ * the full check its verdict decides, not the PR's own list, which can lack
+ * a failed job; its failure is told once its run is over, and again when it
+ * is run again and fails again. Another workflow's failure is told as it is
+ * anywhere else.
+ */
+export function failedChecks(db: DB, task: TaskRow, pr: PrRow): { key: string; failing: FailedCheck[] } | null {
+  const listed = pr.checks === 'failing' ? failingChecks(pr) : [];
+  const key = `checks:${pr.head_oid}`;
+  if (!ciDecides(db, task)) return listed.length ? { key, failing: listed } : null;
+  const jobs = ciJobs(pr);
+  const runs = new Set(jobs.map((j) => j.run));
+  const others = listed.filter((f) => !f.run || !runs.has(f.run));
+  const v = ciVerdict(jobs, pr.head_oid!);
+  if (v.kind === 'failed') return { key: `${key}:${Math.max(...jobs.filter((j) => j.result === 'failed').map((j) => Number(j.id)))}`, failing: [...v.failed, ...others] };
+  return others.length ? { key, failing: others } : null;
+}
+
+/** How long after the push CI may take to start, and GitHub may fail to be read, before attention says so. */
+const START_MS = 10 * 60_000;
+/** The least time CI's run may take before attention says so; beyond it, three times what it usually takes. */
+const RUN_MS = 30 * 60_000;
+
+/** When the commit reached GitHub in the PR, as Callboard recorded it; for one it did not push, when it saw the round. */
+function onGithubSince(db: DB, task: TaskRow, on: Convergence): string {
+  const at = one<{ at: string | null }>(db,
+    "SELECT MAX(at) AS at FROM publishes WHERE task_id = ? AND status = 'done' AND (step IN ('draft', 'open') OR (step = 'push' AND commit_sha = ?))", task.id, on.commit)?.at;
+  return at ?? one<{ seen_at: string }>(db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', task.id, on.round.n)?.seen_at ?? on.round.written;
+}
+
+/**
+ * What the developer must see to while a converged commit waits on CI, for
+ * attention's [ci] item: CI did not start, runs far longer than usual, ended
+ * with neither a pass nor a failure to act on, or cannot be read. Null while
+ * CI is on its way, and for what is told elsewhere: a failure or a conflict
+ * goes to the author, and a push or draft that failed is a [publish] item.
+ */
+export function ciTrouble(db: DB, task: TaskRow, on: Convergence): { key: string; at: string; text: string; action: string } | null {
+  const hold = ciHold(db, task, on);
+  if (!hold || hold.verdict.kind === 'failed' || publishProblem(db, task)) return null;
+  const { verdict: v, pr } = hold;
+  if (pr && (pr.state === 'CLOSED' || pr.state === 'MERGED' || pr.mergeable === 'CONFLICTING')) return null;
+  const since = onGithubSince(db, task, on);
+  const for_ = (at: string) => nowMs() - Date.parse(at);
+  const commit = on.commit.slice(0, 10);
+  const what = `${commit}, the converged commit of ${task.id}${pr ? `, on PR #${pr.number}` : ''}`;
+  const waits = hold.beforeBody ? 'the briefing and the PR body wait for it' : 'the merge waits for it';
+  const here = `or check the commit here instead: callboard check --task ${task.id}, with ${commit} checked out and nothing uncommitted`;
+  const item = (state: string, at: string, text: string, action: string) => ({ key: `ci:${task.id}:${commit}:${state}`, at, text: `${text}; ${waits}.`, action: `${action}; ${here}` });
+  if (pr?.error) {
+    const last = pr.polled_at ?? pr.error_at ?? since;
+    return for_(last) < START_MS ? null
+      : item('unread', last, `Callboard has not been able to read what CI says of ${what} since ${last}: ${pr.error}`, `check that gh works and is logged in: gh pr view ${pr.url}`);
+  }
+  if (v.kind === 'none') {
+    if (for_(since) < START_MS) return null;
+    return pr ? item('none', since, `CI has not started on ${what}, ${duration(for_(since))} after it was pushed`, `see why the check workflow did not run on it: gh run list --repo ${pr.repo} --commit ${on.commit}`)
+      : item('no-pr', since, `No draft PR is open yet for ${what}, ${duration(for_(since))} after its review converged, so CI has not started`, `see what holds it: callboard status`);
+  }
+  const look = `look at it: gh run view ${v.run} --repo ${pr!.repo}, then run it again (gh run rerun ${v.run} --repo ${pr!.repo}) or fix what stopped it`;
+  if (v.kind === 'unclear') return item(`unclear:${v.run}`, since, `CI's ${v.why}, on ${what}`, look);
+  const began = v.startedAt ?? since;
+  if (for_(began) < RUN_MS) return null;
+  const client = chainForTask(db, task).client!;
+  const usual = factsOf(db, client, placeOf(db, client, task.repo).scope).ci?.ms ?? null;
+  if (for_(began) < 3 * (usual ?? 0)) return null;
+  return item(`running:${v.run}`, began, `CI's run ${v.run} on ${what}, has run for ${duration(for_(began))}${usual === null ? '' : `, where it usually takes ${duration(usual)}`}`, look);
 }

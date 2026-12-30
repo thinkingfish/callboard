@@ -34,7 +34,7 @@ import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObser
 import { docsReturnText } from './core/docs.ts';
 import { baseRefFor, blocks, checkCommit, forkPoint, githubSlug, hitsOf } from './privacy.ts';
 import { placesOf, redact } from './core/privacy.ts';
-import { dropOthersDrafts, failingChecks, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
+import { dropOthersDrafts, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
@@ -49,7 +49,7 @@ import { settleDigests } from './digest.ts';
 import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
 import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
-import { ciPassFor, noteCiTasks } from './cigate.ts';
+import { ciHold, ciPassFor, failedChecks, noteCiTasks } from './cigate.ts';
 import { collectUsage } from './agents.ts';
 import { sessionLogsStep } from './sessionlogs.ts';
 import { trackBackground } from './background.ts';
@@ -856,11 +856,11 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
     if (kind) storeVersion(c.db, r.lastId, 'agent', doc!.text as string, doc!.path as string);
     if (by?.role === 'writer') noteWriterQuestion(c.db, by, r.lastId, launchOf(d));
     logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}${kind ? ` (${kind}, ${doc!.path})` : ''}: ${text}`, { task: task.id, participant: by?.id });
-    if (status === 'waiting') logEvent(c.db, 'question-waiting', `Q${r.lastId} waits: the latest revision's review has not converged; it is raised to you once it does`, { task: task.id, participant: by?.id });
+    if (status === 'waiting') logEvent(c.db, 'question-waiting', `Q${r.lastId} waits: ${asked?.ci ? CI_WAIT(asked.commit!) : "the latest revision's review has not converged; it is raised to you once it does"}`, { task: task.id, participant: by?.id });
     if (status === 'withdrawn') logEvent(c.db, 'question-withdrawn', `Q${r.lastId} withdrawn: ${EMPTY_BODY(task)}`, { task: task.id, participant: by?.id });
     return r;
   });
-  c.out(`question Q${r.lastId} ${status === 'waiting' ? 'waits for convergence' : status === 'withdrawn' ? 'withdrawn (no commits)' : 'opened'} on ${task.id}`);
+  c.out(`question Q${r.lastId} ${status === 'waiting' ? `waits for ${asked?.ci ? 'CI' : 'convergence'}` : status === 'withdrawn' ? 'withdrawn (no commits)' : 'opened'} on ${task.id}`);
 }
 
 type BodySnap = { parts: ParticipantRow[]; converged: Convergence | null };
@@ -873,12 +873,14 @@ type BodySnap = { parts: ParticipantRow[]; converged: Convergence | null };
  * - waiting: a pair task whose latest review has not converged, before the
  *   first submission too, so it never holds that review and is never
  *   approved before one converges;
+ *   Or CI has not passed on the converged commit yet, where it runs the
+ *   full check (ciHold);
  * - empty: the review converged on a branch with no commits beyond its
  *   base, which gets no PR (the no-pr decision instead): the question is
  *   withdrawn.
  */
-function bodyState(task: TaskRow, snap: BodySnap): 'open' | 'waiting' | 'empty' {
-  if (snap.converged) return hasCommits(task.repo, task.base, snap.converged.commit) ? 'open' : 'empty';
+function bodyState(c: Ctx, task: TaskRow, snap: BodySnap): 'open' | 'waiting' | 'empty' {
+  if (snap.converged) return !hasCommits(task.repo, task.base, snap.converged.commit) ? 'empty' : ciHold(c.db, task, snap.converged)?.beforeBody ? 'waiting' : 'open';
   return reviewed(snap.parts) ? 'waiting' : 'open';
 }
 
@@ -894,13 +896,24 @@ const EMPTY_BODY = (task: TaskRow) => `${task.branch} has no commits beyond ${ta
  * cannot be read records none; a pair task's question then waits, for the
  * pass that reads the thread to raise it, and another's is open.
  */
-function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'open' | 'waiting' | 'empty' } {
+function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'open' | 'waiting' | 'empty'; ci?: boolean } {
   try {
     const snap = taskSnapshot(c, task);
-    return { commit: snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null, state: bodyState(task, snap) };
+    return { commit: snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null, state: bodyState(c, task, snap), ci: snap.converged !== null };
   } catch {
     return { commit: null, state: reviewed(q.participantsOf(c.db, task.id)) ? 'waiting' : 'open' };
   }
+}
+
+/** What a PR-body question whose review converged waits for, where CI runs the full check. */
+const CI_WAIT = (commit: string) => `CI has not passed on ${commit.slice(0, 10)}, the converged commit; it is raised to you once it does`;
+
+/** Why a waiting PR-body question is not before the developer yet, and when it comes back. */
+export function bodyWait(c: Ctx, task: TaskRow): string {
+  const { converged } = taskSnapshot(c, task);
+  return converged && ciHold(c.db, task, converged)
+    ? `CI has not passed on ${converged.commit.slice(0, 10)}, the converged commit, so its PR body is not before you yet. It comes back once CI passes, or once a full check of that commit is recorded here`
+    : `the review of ${task.id}'s latest revision has not converged, so its PR body is not before you yet. It comes back once that review converges`;
 }
 
 /**
@@ -912,7 +925,7 @@ function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'op
  * newer submission, a later convergence, commits, or a PR) is withdrawn too.
  */
 function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
-  const state = bodyState(task, snap);
+  const state = bodyState(c, task, snap);
   const converged = snap.converged;
   const pr = q.pr(c.db, task.id);
   const merged = pr?.state === 'MERGED' && unapproved(c.db, pr) ? pr : null;
@@ -928,12 +941,12 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
     } else if (state === 'open' && qn.status === 'waiting') {
       run(c.db, "UPDATE questions SET status = 'open', commit_sha = COALESCE(?, commit_sha) WHERE id = ? AND status = 'waiting'", converged?.commit ?? null, qn.id);
       logEvent(c.db, 'question-raised', converged
-        ? `Q${qn.id} raised: the review converged at round ${converged.round.n} (commit ${converged.commit.slice(0, 10)})`
+        ? `Q${qn.id} raised: the review converged at round ${converged.round.n} (commit ${converged.commit.slice(0, 10)})${ciDecides(c.db, task) ? ', and nothing waits on CI' : ''}`
         : `Q${qn.id} raised: the task has no review to wait for`, { task: task.id });
       c.out(`question Q${qn.id} raised on ${task.id}`);
     } else if (state === 'waiting' && qn.status === 'open') {
       run(c.db, "UPDATE questions SET status = 'waiting' WHERE id = ? AND status = 'open'", qn.id);
-      logEvent(c.db, 'question-waiting', `Q${qn.id} waits: a newer revision is under review; it is raised to you again once that review converges`, { task: task.id });
+      logEvent(c.db, 'question-waiting', `Q${qn.id} waits: ${converged ? CI_WAIT(converged.commit) : 'a newer revision is under review; it is raised to you again once that review converges'}`, { task: task.id });
       c.out(`question Q${qn.id} waits on ${task.id}`);
     }
   }
@@ -1914,11 +1927,10 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
       createFollowUp(c, task, ctx, k, 'journal', author, n, commit, (t, id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries, quick: ciDecides(c.db, task) ? t.ci?.quick : quickAfter(task.repo, commit, task.base, journal.entries), pr: { number: pr.number, url: pr.url } }));
     }
     if (pr.state === 'OPEN' && pr.head_oid === commit) {
-      const failing = failingChecks(pr);
-      if (pr.checks === 'failing' && failing.length) {
-        const k = `checks:${pr.head_oid}`;
-        current.add(k);
-        createFollowUp(c, task, ctx, k, 'checks', author, n, pr.head_oid, (t, id) => P.checksPrompt(t, { id, number: pr.number, url: pr.url, repo: pr.repo, head: pr.head_oid!, failing }));
+      const failed = failedChecks(c.db, task, pr);
+      if (failed) {
+        current.add(failed.key);
+        createFollowUp(c, task, ctx, failed.key, 'checks', author, n, pr.head_oid, (t, id) => P.checksPrompt(t, { id, number: pr.number, url: pr.url, repo: pr.repo, head: pr.head_oid!, failing: failed.failing }));
       }
       if (pr.mergeable === 'CONFLICTING') {
         // The PR's base as polled: it may have been retargeted from the task's. A retarget is told again, at the same head.
@@ -1938,6 +1950,8 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     if (!pr) raiseNoPr(c, task, author, round, commit);
     return current;
   }
+  // Where CI runs the full check, the briefing and the body wait for its pass; attention's [ci] item says when that wait needs the developer.
+  if (ciHold(c.db, task, p)?.beforeBody) return current;
   // A body the developer approved (Callboard opens the PR), or one before them or waiting to be: nothing to draft.
   if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND (status IN ('open', 'waiting') OR approved_doc IS NOT NULL)", task.id)) return current;
   const journal = journalState(task.repo, task.base, commit);
