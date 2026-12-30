@@ -86,8 +86,10 @@ test('a docs task tracking another repository converges on a comment-only change
     assert.equal(execFileSync('git', ['-C', w.path, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), lib.head);
     assert.throws(() => execFileSync('git', ['-C', w.path, 'symbolic-ref', '-q', 'HEAD'], { stdio: 'ignore' }), 'detached');
   }
-  // The briefings carried the charter, the readers, the tracked worktree, and each role's skills.
-  const said = transcripts(e);
+  // The briefings, which a docs task's charter makes long enough to go by file, carried the charter, the readers, the
+  // tracked worktree, and each role's skills.
+  const briefings = join(e.home, 'briefings');
+  const said = transcripts(e) + readdirSync(briefings).map((f) => JSON.stringify(readFileSync(join(briefings, f), 'utf8'))).join('\n');
   assert.match(said, /Scope\. Nothing here changes what software does\./);
   assert.match(said, /Skills for you, the editor:\\n- technical-prose \(prose\): always/);
   assert.match(said, /Skills for you, the author:\\n- technical-prose \(prose\): always\\n- sweep-comments \(code comments\): always, for a round that changes code comments/);
