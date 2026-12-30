@@ -100,8 +100,15 @@ nobody has started. `callboard start` takes a task out of it, and if no
 session may run yet, its launches join the line for sessions, where they
 start by themselves, oldest start first. So:
 
-- A launch that waits always goes before anything in the queue, and moving
-  tasks in the queue does not change the line.
+- The order of the line does not change: the watcher takes the oldest waiting
+  launch first, and moving tasks in the queue does not reach it.
+- The line orders only the launches in it, as today. `callboard start`
+  asks at once whether a session may run now (`launchGate`) and does not
+  look at the line. If a place frees and someone starts a task before the
+  watcher's next pass, that task takes the place, and the waiting launch
+  waits for another. This task leaves that as it is, and the design note
+  says it; whether a start should join the line behind the launches that
+  wait is proposed as an idea.
 - Callboard still starts no task by itself. A free place does not start the
   next task.
 - `callboard start` on a task other than the next still works, and prints a
@@ -123,7 +130,18 @@ To clear those that did:
 `task later <task>` replaces the task's open waits, or only the one for
 `--for`, with a place in the queue. Where tasks it waited for have not
 started and are behind it in the queue, it moves to just behind the last of
-them, so it stays later. The command takes several tasks at once. Its reply
+them, so it stays later.
+
+The command takes several tasks at once and settles them together. It
+removes the waits, then places the tasks, each after those of them it
+waited for, so the order of the arguments does not matter. In a queue B, C, A
+where C waited for B and B for A, both `task later C B` and
+`task later B C` give A, B, C. A task still in a stack through another link
+moves with its stack. If a stack would then have to be both before and
+behind another task, the command changes nothing, and names the wait to keep
+or the link to clear.
+
+Its reply
 says which of them can start now, and that a delegate with `ready` may start
 them, with `task hold` to keep one back. The event log records each wait removed.
 `task after <task> --clear` stays, for a link made by mistake.
@@ -219,8 +237,14 @@ running keeps the goal its briefing gave it.
 - `test/queue.test.ts`: the next task past held and waiting ones, a launch
   that waits not being in the queue, and one database giving status and the
   board the same order and next task.
+- The same file, for `task later`: every set of waits among four tasks, each
+  subset of them converted, in every order of the arguments. The result is
+  the same for each order, and no converted task is ahead of one it waited
+  for, or the command is refused. B, C, A above is a case of its own.
 - A CLI file: `task move`, `task later`, and `initiative edit`, with their
-  refusals, and a new task from each kind of insert going last.
+  refusals, and a new task from each kind of insert going last. Also a
+  direct start while another task's launch waits, which pins what the design
+  note says of it.
 - `test/console-page.test.ts`: the block, its words, `:move`, and the
   dialog.
 - `test/migration.test.ts`: the column, and an old fixture's readiness
@@ -252,7 +276,10 @@ developer says otherwise.
 
 ## Outcome
 
-Open: the plan is in review.
+Open: the plan is in review. Round 1 found that the first version promised
+waiting launches a priority the code does not give them, and that converting
+several waits one by one could leave a task ahead of the one it was meant to
+follow. Both sections are corrected above.
 
 ## Appendix: Skills Invoked
 
@@ -261,3 +288,5 @@ Open: the plan is in review.
   the plan goes to the reviewer.
 - `engineering-journal`: this entry.
 - `technical-prose`: the wording of this entry.
+- `review-exchange` and `superpowers:receiving-code-review`: each finding was
+  checked against the code before the plan changed.
