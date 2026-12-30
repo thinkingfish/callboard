@@ -175,6 +175,9 @@ export const logLines = (dir: string) => {
   }
 };
 
+/** What the runner is told to run: a quick check, what changed, an area, or the files it is given. */
+type Mode = '--quick' | '--changed' | '--area' | 'full';
+
 /**
  * Runs npm run check:quick's runner on the fixture project
  * (test/fixtures/quick), naming the files given, and resolves with its exit
@@ -182,7 +185,7 @@ export const logLines = (dir: string) => {
  * on (CALLBOARD_TEST_CPU_GATE: 'on', with a machine): on this machine's real
  * CPU, it would hold files back as the load comes and goes.
  */
-export async function quick(t: TestContext, dir: string, files: string[], env: NodeJS.ProcessEnv = {}, mode: '--quick' | 'full' = '--quick') {
+export async function quick(t: TestContext, dir: string, files: string[], env: NodeJS.ProcessEnv = {}, mode: Mode = '--quick') {
   const q = startQuick(t, dir, files, env, mode);
   let timer: NodeJS.Timeout | undefined;
   const code = await Promise.race([q.exited, new Promise<'late'>((r) => (timer = setTimeout(() => r('late'), 60_000)))]);
@@ -207,7 +210,7 @@ export interface Started {
 }
 
 /** Starts what quick() runs, and leaves it running. `wrap` is a command that runs it, as bwrap and its arguments; `queueDir` its lock directory, dir unless given. */
-export function startQuick(t: TestContext, dir: string, files: string[], env: NodeJS.ProcessEnv = {}, mode: '--quick' | 'full' = '--quick', o: { wrap?: string[]; queueDir?: string } = {}): Started {
+export function startQuick(t: TestContext, dir: string, files: string[], env: NodeJS.ProcessEnv = {}, mode: Mode = '--quick', o: { wrap?: string[]; queueDir?: string } = {}): Started {
   const probe = mkdtempSync(join(dir, 'probe-quick-'));
   const [command, ...argv] = [...(o.wrap ?? []), process.execPath, '--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'run.ts'), ...(mode === 'full' ? [] : [mode]), ...files];
   const child = spawn(command!, argv, {

@@ -69,6 +69,14 @@ callboard pref set --repo PATH check.full ci --because "WHY"
 
 Look again when you get a new machine, the repository changes between public and private, or the suite grows. Callboard asks you after three months. `callboard pref show --repo PATH` shows how long CI and your machine have taken.
 
+## Let the quick check pick its tests
+
+Where CI runs the full check, your quick command can choose its own test files, such as those that bear on what changed since the last pass. Add `"picks": true` to `check-scope.json`. It takes effect for changes whose merge base has it. `callboard check --task harvest.1 --quick` then runs the command without the files the scope would give, and takes the names of any test files you want added.
+
+The command reports what it did in two files, before it returns. In `CALLBOARD_CHECK_PICK` it writes the commit it measured from and the end-to-end files it ran, such as `{"from":"<full commit ID>","e2e":["test/e2e-one.test.ts"]}`. In `CALLBOARD_CHECK_LEFT` it lists the unit and CLI files it left out. The record then reads “picked for what changed since” that commit. Follow those commits back to see what each run covered.
+
+A pick is a guess, so it counts only as far as it ran what the change needs. The rest waits for CI. Where your machine runs the full check, `picks` changes nothing.
+
 ## Report local omissions
 
 If you maintain a repository check, leave the per-run `CALLBOARD_CHECK_PARTIAL` path absent for a whole run. For omissions, even on failure, write JSON such as `{"why":"no sockets","tests":["a.test.ts: listens"],"files":["e2e.test.ts"]}` there before returning. Fail if you can’t write it. Even an unreadable or malformed report marks the run partial. Callboard retains no coverage map for it.

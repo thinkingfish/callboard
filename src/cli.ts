@@ -13,9 +13,9 @@ import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, rem
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
-import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, runCheck } from './check.ts';
+import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, type CheckRun, runCheck } from './check.ts';
 import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
-import { classOf, needWords, reasonLines } from './core/scope.ts';
+import { classOf, isUnit, needWords, reasonLines } from './core/scope.ts';
 import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
@@ -5030,20 +5030,25 @@ function ciTask(cwd: string, task: string): CiTasks[string] | undefined {
  * What callboard check runs in cwd: with --quick, the quick command and the
  * end-to-end files the change's scope against baseRef gives, refused when the scope needs
  * the full check, since nobody runs less than it gives, unless CI runs the
- * task's full check (readCiTasks), and then only the end-to-end files named;
+ * task's full check (readCiTasks), and then only the end-to-end files named,
+ * or, where the declaration says so (picks), what the command picks itself;
  * without, the full
  * check, which also records a coverage map when the commit's code maps
  * coverage and has none recorded yet.
  */
-function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string, named: string[] = []): { quick?: { command: string; e2e: string[]; left?: string[]; ci?: true; base: string; baseRef: string }; map?: { fingerprint: string } } {
+function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string, named: string[] = []): { quick?: CheckRun['quick']; map?: { fingerprint: string } } {
   if (quick) {
     const ci = ciTask(cwd, task);
     const sc = scopeFor(cwd, 'HEAD', baseRef, false, ci?.passed);
     if (ci && sc.kind !== 'scoped') die(`${sc.kind === 'unknown' ? `cannot tell what this commit's change needs (${sc.why})` : 'this repository declares no quick check (check-scope.json at its merge base)'}, so there is no quick check to record: run the tests your change affects, and give the command, the test files, and the result in --note or your round. CI runs the full check once the review converges`);
     if (sc.kind === 'undeclared') die(`this repository declares no quick check (check-scope.json at its merge base); run callboard check --task ${task}, the full check`);
     if (sc.kind === 'unknown') die(`cannot tell what this commit's change needs (${sc.why}), so it needs the full check: run callboard check --task ${task}`);
-    const notE2e = named.find((f) => classOf(f, sc.decl)?.check !== 'self' || !existsSync(join(cwd, f)));
+    const picks = ci && sc.decl.picks;
+    const isE2e = (f: string) => classOf(f, sc.decl)?.check === 'self';
+    const notE2e = named.find((f) => !(isE2e(f) || (picks && isUnit(f, sc.decl))) || !existsSync(join(cwd, f)));
+    if (notE2e !== undefined && picks) die(`${notE2e} is not a test file here: --quick picks the files itself, and takes more by their paths from the top of the repository`);
     if (notE2e !== undefined) die(`${notE2e} is not an end-to-end file here: --quick takes those by their paths from the top of the repository, and runs the unit and CLI files by itself`);
+    if (picks) return { quick: { command: sc.decl.quick, e2e: [...new Set(named.filter(isE2e))], named: [...new Set(named)], ci: true, picks: sc.scope.need, base: sc.base, baseRef } };
     if (sc.scope.need.kind === 'full' && ci) {
       return { quick: { command: sc.decl.quick, e2e: [...new Set(named)], left: sc.scope.left.flatMap((l) => l.files).sort(), ci: true, base: sc.base, baseRef } };
     }
