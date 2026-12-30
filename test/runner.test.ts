@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { gateListening } from './cpugate.ts';
 import { TIMES_FILE } from './file-times.ts';
 import { ROOT } from './base.ts';
+import { fileTimesIn } from './parts.ts';
 import { alive, inherited, logLines, machine, quick, runner, summary, testDir, until } from './runner-helpers.ts';
 import { noSockets } from './sockets.ts';
 
@@ -183,6 +184,31 @@ test('the unit and CLI files start longest first, by the times they took when th
   assert.equal(optioned.code, 0, optioned.out);
   assert.deepEqual(optioned.order, ['cli', 'unit']);
   assert.deepEqual(recorded(dir), { 'test/unit.test.ts': 5000, 'test/cli-pass.test.ts': 1 });
+});
+
+test('with CALLBOARD_TEST_TIMES, every tier starts its files longest first by that file, and the run prints the time each took', async (t) => {
+  if (noSockets(t)) return;
+  const dir = testDir(t);
+  const times = join(dir, 'times.json');
+  const env = { ...machine(t, dir).env, CALLBOARD_TEST_UNIT_CONCURRENCY: '1', CALLBOARD_TEST_CONCURRENCY: '1', CALLBOARD_TEST_TIMES: times };
+  const files = ['test/unit.test.ts', 'test/cli-pass.test.ts', 'test/e2e-fail.test.ts', 'test/e2e-pass.test.ts'];
+  // Path order starts cli-pass and e2e-fail first.
+  writeFileSync(times, JSON.stringify({ 'test/unit.test.ts': 9000, 'test/cli-pass.test.ts': 1, 'test/e2e-pass.test.ts': 9000, 'test/e2e-fail.test.ts': 1 }));
+  const run = await quick(t, dir, files, env, 'full');
+  assert.deepEqual(run.order, ['unit', 'cli', 'e2e-pass', 'e2e-fail'], run.out);
+  const printed = fileTimesIn(run.out);
+  assert.deepEqual([...printed.keys()].sort(), ['test/cli-pass.test.ts', 'test/e2e-pass.test.ts', 'test/unit.test.ts'], 'a file that failed teaches nothing');
+  assert.ok([...printed.values()].every((ms) => ms > 0));
+
+  const without = await quick(t, dir, files, { ...env, CALLBOARD_TEST_TIMES: '' }, 'full');
+  assert.deepEqual(without.order.slice(2), ['e2e-fail', 'e2e-pass'], 'end-to-end files keep path order');
+  assert.equal(fileTimesIn(without.out).size, 0);
+
+  writeFileSync(times, 'not times');
+  const bad = await quick(t, dir, files, env, 'full');
+  assert.equal(bad.code, 2);
+  assert.match(bad.out, /CALLBOARD_TEST_TIMES/);
+  assert.deepEqual(bad.ran, []);
 });
 
 test('a file named twice, however spelled, runs once, and an absolute path finds the time recorded for it', async (t) => {

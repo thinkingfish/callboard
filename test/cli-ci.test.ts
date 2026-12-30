@@ -313,3 +313,15 @@ test('a push that only changes the journal keeps CI\'s pass on the commit before
   e.cb('tick');
   assert.doesNotMatch(checkLine(e), /The merge/);
 });
+
+test('a check in parts that ended in success without one of them does not stand in, and with all of them does', (t) => {
+  const e = setup(t);
+  const { gh, head, main } = prTask(e);
+  const parts = (run: number, n: number) => ({ run, checked: { head, base: main }, jobs: Array.from({ length: n }, (_, i) => ({ id: run * 10 + i, name: `tests (part ${i + 1} of 3)`, result: 'passed' as const, minutes: 4 })) });
+  gh.pr(4, { head, base: main, ci: parts(9101, 2) });
+  e.cb('tick');
+  assert.match(checkLine(e), /CI passed on it merged with main at [0-9a-f]{12} \(run 9101: .*\), but no job of it is part 3 of 3, so it does not stand in for the check before merging\.$/);
+  gh.pr(4, { head, base: main, ci: parts(9102, 3) });
+  e.cb('tick');
+  assert.match(checkLine(e), /\(run 9102: .*\), so it stands in/);
+});

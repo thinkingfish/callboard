@@ -519,6 +519,9 @@ Differences from the plan:
   push sends, without replacement refs or grafts (`exactGit` in
   `src/spawn.ts`).
 
+- Main divided CI into six parts (#206). A run missing one is no full pass
+  either (`fullPass` in `src/core/ci.ts`), so no journal close rests on it.
+
 Not known yet: whether docs tasks take fewer rounds.
 
 ### Commands

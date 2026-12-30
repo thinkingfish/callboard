@@ -51,7 +51,10 @@
 //   reach test/ordered.ts's own process, where run() would apply a test name
 //   filter to the files themselves, skipping each whose path it does not
 //   match (review rounds 1 and 3).
-//   End-to-end files keep node --test.
+//   End-to-end files keep node --test, but where the run is given the times
+//   to go by (CALLBOARD_TEST_TIMES=<file>, as each CI job is, where nothing
+//   is kept between runs; test/parts.ts): every tier then starts longest
+//   first by those, and the run prints the time each file that passed took.
 // - Within those limits, each file starts while the CPU has room for it
 //   (test/cpugate.ts): a run, quick or full, runs fewer files at once, down
 //   to one, while the machine is busy, and says in its summary when it held
@@ -118,6 +121,7 @@ import { offline } from './offline.ts';
 import { readsOf, undeclaredReads } from './reads.ts';
 import type { FileTime } from './tier-times.ts';
 import { makeRoot, memoryLimit, placeEnv, placeFiles, watchMemory } from './place.ts';
+import { asTimes, fileTimeLine } from './parts.ts';
 import { NO_SOCKETS_VAR, socketProblem } from './sockets.ts';
 import { sweepRun } from './tmux-server.ts';
 
@@ -148,6 +152,17 @@ const UNIT = count('CALLBOARD_TEST_UNIT_CONCURRENCY', 8);
 const E2E = count('CALLBOARD_TEST_CONCURRENCY', QUICK ? 2 : 4);
 /** The least time a test file may run before the runner ends it (test/file-budget.ts). */
 const FILE_BUDGET = count('CALLBOARD_TEST_FILE_BUDGET_MS', FILE_BUDGET_MS);
+/** The times the run is given to order its files by (test/parts.ts), in place of the machine's own; null when given none. */
+const givenTimes = (() => {
+  const at = process.env['CALLBOARD_TEST_TIMES'];
+  if (!at) return null;
+  try {
+    return asTimes(readFileSync(resolve(PROJECT, at), 'utf8'));
+  } catch (e) {
+    process.stderr.write(`CALLBOARD_TEST_TIMES names no file of times, ${at}: ${(e as Error).message}\n`);
+    process.exit(2);
+  }
+})();
 try {
   memoryLimit();
 } catch (e) {
@@ -635,6 +650,7 @@ if (memory) {
 // agent's sandbox: the test files' reports to node --test, and the output of the children a test reads.
 const env: NodeJS.ProcessEnv = offline(withStdio({ ...process.env, ...placeEnv(root) }));
 delete env['CALLBOARD_TEST_GATE'];
+delete env['CALLBOARD_TEST_TIMES'];
 /** Where each test file's process records its output (test/output-preload.ts), for watchBudgets. */
 const outputsDir = join(root, 'outputs');
 mkdirSync(outputsDir);
@@ -705,19 +721,23 @@ const store = timesAt ? { dir: timesAt, project: timesKey() } : null;
 /** Each file's last time, for its budget. */
 const lastTimes = store ? readTimes(store.dir, store.project) : new Map<string, number>();
 const kept = ordered ? store : null;
-const first = await files([...unitFiles, ...cliFiles], UNIT, readsEnv, kept);
+/** The times each phase starts its files by, longest first; null for node --test's path order. End-to-end files start by given times only. */
+const order = ordered ? (givenTimes ?? (store ? lastTimes : null)) : null;
+const first = await files([...unitFiles, ...cliFiles], UNIT, readsEnv, order);
 const unit = first.tier('unit', unitFiles);
 const cli = first.tier('cli', cliFiles);
 if (stopping) await halt();
 /** The tests that left themselves out: each one's file and name. */
 const testsLeft = leftOut();
-// What the phase teaches of its files' times, for the next run's order: each file that passed whole and left nothing holding its output, less what the gate held it.
-if (kept && first.times) recordTimes(kept.dir, kept.project, PROJECT, ownTimes(first.times.filter((x) => !leftHolding.some((l) => l.file === relative(PROJECT, x.file)) && !testsLeft.some((l) => l.file === relative(PROJECT, x.file))), gate?.held() ?? new Map(), (f) => relative(PROJECT, f)));
+/** What a phase teaches of its files' times: each file that passed whole and left nothing holding its output, less what the gate held it. */
+const taught = (p: { times: FileTime[] | null }) => ownTimes((p.times ?? []).filter((x) => !leftHolding.some((l) => l.file === relative(PROJECT, x.file)) && !testsLeft.some((l) => l.file === relative(PROJECT, x.file))), gate?.held() ?? new Map(), (f) => relative(PROJECT, f));
+// For the next run's order.
+if (kept && first.times) recordTimes(kept.dir, kept.project, PROJECT, taught(first));
 /** The CPU time each unit and CLI file used, and those past their limits. */
 const cpuUsed = cpuTimes(outputsDir, (f) => relative(PROJECT, f));
 const limits = cpuLimits();
 const slow = limits ? pastLimit(cpuUsed, limits) : [];
-const last = await files(e2eFiles, E2E, coverageEnv);
+const last = await files(e2eFiles, E2E, coverageEnv, givenTimes && order);
 const e2e = last.tier('e2e', e2eFiles);
 /** The coverage map written for callboard check: how many files it maps, and which test files' coverage is incomplete. */
 let mapped: { files: number; incomplete: string[]; cut: string[] } | { error: string } | null = null;
@@ -740,6 +760,7 @@ const undeclared = readsDir && decl ? undeclaredReads(readsOf(readsDir), decl) :
 for (const l of undeclared) process.stderr.write(`${l}\n`);
 const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code || (ranNothing || !reported || undeclared.length || (slow.length && !inCi) ? 1 : 0);
 const took = seconds(Date.now() - started);
+if (givenTimes) process.stdout.write(`\n${[...taught(first), ...taught(last)].map(([f, ms]) => fileTimeLine(f, ms)).join('\n')}\n`);
 const held = gate ? gateLine(gate.stats()) : null;
 // A quick check says the same in its summary, at the end.
 process.stdout.write(`\n${QUICK ? `Quick check took ${took}.` : `${suiteHead()}\n${tierLines().join('\n')}`}\nChecking that the run left nothing behind:\n`);
@@ -758,20 +779,20 @@ process.exit(failed || check);
  * file to blame; it took until its last file ended. A run that names a
  * reporter of its own (npm test -- --test-reporter=...) keeps it alone, and
  * each tier gets the process's status and time. node --test starts files in
- * the order of their paths, whatever order they are given in; given where
- * the times of a run that passes no options of its own are kept, the files
+ * the order of their paths, whatever order they are given in; given times to
+ * order them by, as a run that passes no options of its own is, the files
  * run under test/ordered.ts instead, longest first by those times
  * (test/file-times.ts).
  */
-async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, kept: { dir: string; project: string } | null = null): Promise<{ code: number; tier: (t: Tier, given: string[]) => Part; times: FileTime[] | null }> {
+async function files(list: string[], n: number, extra: NodeJS.ProcessEnv = {}, order: Map<string, number> | null = null): Promise<{ code: number; tier: (t: Tier, given: string[]) => Part; times: FileTime[] | null }> {
   if (!list.length) return { code: 0, tier: () => ({ code: 0, ms: 0 }), times: null };
   const out = join(root, `tier-times-${list.length}.json`);
   const own = given.some((a) => !a.files && a.text.startsWith('--test-reporter'));
   // node --test's own reporter: spec on a terminal, tap otherwise, as when none is named.
   const shown = process.stdout.isTTY ? 'spec' : 'tap';
   const reporters = own ? [] : [`--test-reporter=${shown}`, '--test-reporter-destination=stdout', `--test-reporter=${join(ROOT, 'test', 'tier-times.ts')}`, `--test-reporter-destination=${out}`];
-  const how = kept
-    ? [join(ROOT, 'test', 'ordered.ts'), `--concurrency=${n}`, `--reporter=${shown}`, `--times=${out}`, '--', ...longestFirst(list, readTimes(kept.dir, kept.project))]
+  const how = order
+    ? [join(ROOT, 'test', 'ordered.ts'), `--concurrency=${n}`, `--reporter=${shown}`, `--times=${out}`, '--', ...longestFirst(list, order)]
     : ['--test', `--test-concurrency=${n}`, ...reporters, ...argsFor(list)];
   const begin = Date.now();
   const running = node([...outputArgs, ...(readsDir ? [readsPreload] : []), ...(gate?.args ?? []), ...how], { ...env, CALLBOARD_TEST_OUTPUTS: outputsDir, ...gate?.env, ...extra });

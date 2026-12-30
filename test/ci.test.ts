@@ -4,8 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { githubRefPath, tipCommand } from '../src/core/check.ts';
-import { CI_WORKFLOW, type CiJob, ciSentence, fullPass, readCheckedNotice, readEndedRun, runToRead, type Spared, withEndedRun } from '../src/core/ci.ts';
+import { CI_WORKFLOW, type CiJob, ciSentence, fullPass, partsProblem, readCheckedNotice, readEndedRun, runToRead, type Spared, withEndedRun } from '../src/core/ci.ts';
 import { readPoll } from '../src/prwatch.ts';
+import { PARTS } from './parts.ts';
 
 const H = 'a'.repeat(40);
 const B = 'b'.repeat(40);
@@ -42,13 +43,19 @@ test('the poll keeps the head\'s jobs of the CI check, whatever their names, wit
   assert.equal(p.checks, 'failing', 'what the checks say as a whole is as before');
 });
 
-test('every job of .github/workflows/check.yml names what it checked, so a run of Callboard\'s own check can stand in', () => {
+test('.github/workflows/check.yml runs each part of the tests once, and every job names its part and what it checked, so a run of Callboard\'s own check can stand in', () => {
   const yml = readFileSync(new URL('../.github/workflows/check.yml', import.meta.url), 'utf8');
   assert.equal(/^name: (.+)$/m.exec(yml)?.[1], CI_WORKFLOW);
   // Each job is a key two spaces in under jobs:, and its steps follow until the next.
   const jobs = yml.slice(yml.indexOf('\njobs:') + 6).split(/^ {2}(?=[\w-]+:)/m).filter((b) => b.trim());
-  assert.deepEqual(jobs.map((b) => / {4}name: (.+)/.exec(b)?.[1]), ['unit and CLI', 'end-to-end']);
-  for (const b of jobs) assert.match(b, /run: \.github\/name-checked\.sh$/m, b.split('\n')[0]);
+  assert.equal(jobs.length, 1, 'one matrix job');
+  const matrix = [...jobs[0]!.matchAll(/^ +- \{ part: (\d+), tests: (.+) \}$/gm)].map((m) => ({ part: Number(m[1]), tests: m[2]! }));
+  assert.deepEqual(matrix, PARTS.map((tests, i) => ({ part: i + 1, tests })));
+  // The total is written out: GitHub's own count of the jobs shrinks with the matrix, and would hide a part dropped from it.
+  assert.equal(/ {4}name: (.+)/.exec(jobs[0]!)?.[1], `\${{ matrix.tests }} (part \${{ matrix.part }} of ${PARTS.length})`);
+  assert.ok(jobs[0]!.includes(`node test/parts.ts \${{ matrix.part }} ${PARTS.length}`), 'the part named is the part run');
+  assert.match(jobs[0]!, /^ {6}fail-fast: false$/m);
+  assert.match(jobs[0]!, /run: \.github\/name-checked\.sh$/m);
 });
 
 const t = { number: 4, repo: 'acme/demo', head: H, base: B, baseRef: 'main' };
@@ -263,4 +270,44 @@ test('a full pass is a run that ended in success with every job passed, each nam
   for (const jobs of [[], both({ result: 'skipped' }, {}), both({ runConclusion: undefined }, { runConclusion: undefined }), both({ runConclusion: 'failure' }, { runConclusion: 'failure' }), both({ checked: null }, {}), both({ checked: { head: H, base: C } }, {}), both({ runAmbiguous: 'build' }, { runAmbiguous: 'build' })]) {
     assert.equal(fullPass(jobs), null, JSON.stringify(jobs));
   }
+});
+
+/** The jobs of a run in six parts, each passed on the polled head and base; `change` alters or drops them. */
+const six = (change: (jobs: CiJob[]) => CiJob[] = (j) => j): CiJob[] =>
+  change(PARTS.map((tests, i) => job({ id: String(i + 1), name: `${tests} (part ${i + 1} of 6)` })));
+const swap = (n: number, o: Partial<CiJob>) => (jobs: CiJob[]) => jobs.map((j, i) => (i === n - 1 ? { ...j, ...o } : j));
+
+test('a check in parts stands in only when each part passed once', () => {
+  assert.match(ciSentence(six(), t)!, /^CI passed on it merged with main at b{12} \(run 10: unit and CLI \(part 1 of 6\) passed, .*end-to-end \(part 6 of 6\) passed\), so it stands in/);
+  // The last part dropped: the five left all passed on the right commits, and the run ended in success.
+  assert.match(ciSentence(six((j) => j.slice(0, 5)), t)!, /^CI passed on it .*, but no job of it is part 6 of 6, so it does not stand in for the check before merging\.$/);
+  assert.match(ciSentence(six((j) => j.slice(2, 5)), t)!, /but no job of it is part 1, 2 or 6 of 6, so it does not stand in/);
+  assert.match(ciSentence(six(swap(6, { name: 'end-to-end (part 5 of 6)' })), t)!, /does not stand in/);
+  assert.match(ciSentence(six((j) => [...j, job({ id: '7', name: 'end-to-end, again (part 5 of 6)' })]), t)!, /but 2 jobs of it are part 5 of 6, so it does not stand in/);
+  assert.match(ciSentence(six(swap(6, { name: 'end-to-end (part 6 of 7)' })), t)!, /but its jobs name parts of 6 and of 7, so it does not stand in/);
+  assert.match(ciSentence(six((j) => [...j, job({ id: '7', name: 'more (part 7 of 6)' })]), t)!, /but a job of it is part 7 of 6, so it does not stand in/);
+  assert.match(ciSentence(six(swap(3, { name: 'unit and CLI' })), t)!, /but no job of it is part 3 of 6, so it does not stand in/, 'a job that names no part is none');
+  assert.match(ciSentence(six(swap(3, { result: 'failed' })), t)!, /^CI failed on it/);
+  assert.match(ciSentence(six(swap(3, { result: 'skipped' })), t)!, /^CI did not pass on it/);
+});
+
+test('a part run again takes the place of the one that failed', () => {
+  const list = PARTS.map((tests, i) => ghJob({ id: i + 1, name: `${tests} (part ${i + 1} of 6)`, conclusion: i === 4 ? 'failure' : 'success' }));
+  const ended = readEndedRun(runJson({ run_attempt: 2 }), page([...list, ghJob({ id: 9, name: 'end-to-end (part 5 of 6)', run_attempt: 2 })]))!;
+  const merged = withEndedRun([], '10', ended).map((j) => ({ ...j, checked: { head: H, base: B } }));
+  assert.equal(merged.length, 6);
+  assert.match(ciSentence(merged, t)!, /so it stands in/);
+});
+
+test('partsProblem asks nothing of jobs that name no part, and lets one stand beside the parts', () => {
+  assert.equal(partsProblem([]), null);
+  assert.equal(partsProblem(both({}, {})), null, 'the two jobs Callboard ran before');
+  assert.equal(partsProblem([job({ name: 'build (part 1 of 6) on linux' })]), null, 'a part is the end of the name');
+  assert.equal(partsProblem(six((j) => [...j, job({ id: '7', name: 'lint' })])), null);
+});
+
+test('a run missing a part of the check is no full pass, so no later commit rests on it', () => {
+  assert.deepEqual(fullPass(six()), { head: H, base: B, run: '10' });
+  assert.equal(fullPass(six((j) => j.slice(0, 5))), null);
+  assert.equal(fullPass(six((j) => [...j, job({ id: '7', name: 'end-to-end, again (part 5 of 6)' })])), null);
 });
