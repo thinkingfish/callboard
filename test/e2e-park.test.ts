@@ -106,7 +106,7 @@ test('park asks each session for a handoff note, ends the sessions, and keeps th
   att = e.cb('attention');
   assert.deepEqual(kindsFor(att, task), ['parked']);
   // The header names the task; the line keeps its tagline, as every item's text does.
-  assert.match(att, /\[parked\] Initiative demo · demo\.1 drafting · /);
+  assert.match(att, /\[parked\] Initiative demo · demo\.1 · #54 · drafting · /);
   assert.match(att, /demo\.1 "Task of demo" is parked \(PR #54 awaits review\), with handoff notes from fake-author, fake-reviewer\. Parked since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; it waits on PR #54 open/);
   assert.match(att, /PR #54: changes are requested \(https:\/\/github\.com\/acme\/demo\/pull\/54\); the author has not been told\.\n {3}→ read it on GitHub; to have the author address it: callboard resume demo\.1 when it can go on: fresh sessions start from the notes; then callboard pr seen demo\.1/);
   // Whatever Callboard would tell a session meanwhile waits for the resume.
