@@ -62,7 +62,7 @@ callboard pref set --repo PATH check.full ci --because "WHY"
 ```
 
 - **While CI runs**, `callboard status` shows how it stands on the task’s **Check** line. The briefing and the PR body wait. If CI fails, the author gets the failed jobs and tests.
-- **If attention shows `[ci]`**, CI didn’t start, is taking far too long, ended without a usable result or can’t be read. Follow the item to rerun or repair it. Or check out the converged commit and run `callboard check --task harvest.1`. A full pass there also lets the task go on.
+- **If attention shows `[ci]`**, CI didn’t start, is taking far too long, ended without a usable result or can’t be read. With delivery off, the item also shows a failure, a conflict or a commit Callboard hasn’t pushed, because no prompt reaches the author. Turn delivery on and Callboard carries on. For the others, follow the item to rerun or repair the run. Or check out the converged commit and run `callboard check --task harvest.1`. A full pass there also lets the task go on.
 - **If CI passed on an older target tip**, the task goes on, but the PR can’t merge on that run. See step 6.
 - **To go back**, run `callboard pref unset --repo PATH check.full`. Turning drafts off has the same effect. So does turning delivery off for a task with no PR open yet, since no draft would open. The **Check** line says so.
 

@@ -244,6 +244,9 @@ entry `2026-12-30-ci-first.md` has the measurements and the decisions.
   minutes, a run ended with neither a pass nor a named failure, or GitHub
   could not be read for 10 minutes. A PR that conflicts gets no run, and its
   author is told of the conflict instead.
+  With delivery off no prompt goes out and no commit is pushed before a body
+  is approved, so `[ci]` shows a failure, a conflict, or the unpushed commit
+  at once.
 - **The author's record.** `callboard check --quick` runs for a change that
   needs the full check too, with the end-to-end files named, and its record
   says the rest is left to CI. It covers no full scope, opens no gate, and

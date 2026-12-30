@@ -135,13 +135,18 @@ function onGithubSince(db: DB, task: TaskRow, on: Convergence): string {
  * attention's [ci] item: CI did not start, runs far longer than usual, ended
  * with neither a pass nor a failure to act on, or cannot be read. Null while
  * CI is on its way, and for what is told elsewhere: a failure or a conflict
- * goes to the author, and a push or draft that failed is a [publish] item.
+ * goes to the author (with delivery off no prompt does, so it is told here),
+ * and a push or draft that failed is a [publish] item.
  */
 export function ciTrouble(db: DB, task: TaskRow, on: Convergence): { key: string; at: string; text: string; action: string } | null {
   const hold = ciHold(db, task, on);
-  if (!hold || hold.verdict.kind === 'failed' || publishProblem(db, task)) return null;
+  if (!hold || publishProblem(db, task)) return null;
   const { verdict: v, pr } = hold;
-  if (pr && (pr.state === 'CLOSED' || pr.state === 'MERGED' || pr.mergeable === 'CONFLICTING')) return null;
+  if (pr && (pr.state === 'CLOSED' || pr.state === 'MERGED')) return null;
+  const conflicts = pr?.mergeable === 'CONFLICTING';
+  // With delivery off nothing is pushed before a body is approved, and no prompt takes a failure or a conflict to the author.
+  const off = q.initiative(db, task.initiative_id)?.delivery !== 1;
+  if (!off && (v.kind === 'failed' || conflicts)) return null;
   const since = onGithubSince(db, task, on);
   const for_ = (at: string) => nowMs() - Date.parse(at);
   const commit = on.commit.slice(0, 10);
@@ -151,14 +156,17 @@ export function ciTrouble(db: DB, task: TaskRow, on: Convergence): { key: string
   const here = auto ? `or have ${task.id}'s author merge ${pr!.base_ref} into ${task.branch} and submit it, which CI then runs on`
     : `or check the commit here instead: callboard check --task ${task.id}, with ${commit} checked out and nothing uncommitted`;
   const item = (state: string, at: string, text: string, action: string) => ({ key: `ci:${task.id}:${commit}:${state}`, at, text: `${text}; ${waits}.`, action: `${action}; ${here}` });
+  const turnOn = `turn it on: callboard delivery on ${task.initiative_id}`;
+  if (off && pr && pr.head_oid !== on.commit) {
+    return item('undelivered', since, `Delivery is off for ${task.initiative_id}, so Callboard does not push ${commit}, the converged commit of ${task.id}, to PR #${pr.number}, and CI cannot run on it`, turnOn);
+  }
+  const untold = `Delivery is off for ${task.initiative_id}, so Callboard does not prompt the author to fix it`;
+  if (conflicts) return item('conflict', since, `PR #${pr!.number} conflicts with ${pr!.base_ref}, so CI cannot run on it. ${untold}`, turnOn);
+  if (v.kind === 'failed') return item(`failed:${v.run}`, since, `CI's run ${v.run} failed on ${what} (${v.failed.map((f) => f.name).join(', ')}). ${untold}`, turnOn);
   if (pr?.error) {
     const last = pr.polled_at ?? pr.error_at ?? since;
     return for_(last) < START_MS ? null
       : item('unread', last, `Callboard has not been able to read what CI says of ${what} since ${last}: ${pr.error}`, `check that gh works and is logged in: gh pr view ${pr.url}`);
-  }
-  // Nothing pushes a commit no body is approved for with delivery off.
-  if (pr && pr.head_oid !== on.commit && q.initiative(db, task.initiative_id)?.delivery !== 1) {
-    return item('undelivered', since, `Delivery is off for ${task.initiative_id}, so Callboard does not push ${commit}, the converged commit of ${task.id}, to PR #${pr.number}, and CI cannot run on it`, `turn it on: callboard delivery on ${task.initiative_id}`);
   }
   if (v.kind === 'none') {
     if (for_(since) < START_MS) return null;

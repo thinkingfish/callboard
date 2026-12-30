@@ -229,6 +229,46 @@ onDraft('turning delivery off while a question waits for CI keeps it waiting; a 
   assert.equal(ciItem(e), '');
 });
 
+onDraft('with delivery off a failure or a conflict on the draft, which no prompt takes to the author, shows as [ci] with how to go on; with it on again the author is told instead', async (h) => {
+  const { e, task, s } = h;
+  onGithub(h, {});
+  await e.tickUntil('the PR-body prompt', () => handoffs(e, 'pr-body').length === 1);
+  const at = () => new Date(clockNow(e)).toISOString();
+  onGithub(h, { run: 9002, jobs: [{ id: 51, name: 'build', result: 'running', startedAt: at() }] });
+  ticks(e);
+  const { id } = s.askPrBody();
+  e.cb('delivery', 'off', 'demo');
+  onGithub(h, { run: 9002, jobs: [{ id: 51, name: 'build', result: 'failed' }] });
+  ticks(e);
+  assert.equal(statusOf(e, id), 'waiting');
+  assert.equal(handoffs(e, 'checks').length, 0);
+  assert.match(ciItem(e), new RegExp(`CI's run 9002 failed on ${h.head.slice(0, 10)}, the converged commit of ${task}, on PR #7 \\(build\\)`));
+  assert.match(ciItem(e), /Delivery is off for demo, so Callboard does not prompt the author to fix it; the briefing and the PR body wait for it/);
+  assert.match(ciItem(e), /callboard delivery on demo/);
+
+  // GitHub starts no run on a PR that conflicts.
+  onGithub(h, undefined, { mergeable: 'CONFLICTING' });
+  ticks(e);
+  assert.equal(statusOf(e, id), 'waiting');
+  assert.match(ciItem(e), /PR #7 conflicts with main, so CI cannot run on it\. Delivery is off for demo, so Callboard does not prompt the author to fix it/);
+  assert.match(ciItem(e), /callboard delivery on demo/);
+
+  // The way on works: the author is prompted, and the developer has nothing more to do.
+  e.cb('delivery', 'on', 'demo');
+  ticks(e);
+  assert.equal(handoffs(e, 'rebase').length, 1);
+  assert.equal(ciItem(e), '');
+
+  // The old head's conflict does not hide that the commit which may settle it is not pushed.
+  e.cb('delivery', 'off', 'demo');
+  const next = s.commit('more.md', 'v2\n');
+  s.submit();
+  s.review('converged');
+  ticks(e);
+  assert.equal(statusOf(e, id), 'waiting');
+  assert.match(ciItem(e), new RegExp(`does not push ${next.slice(0, 10)}`));
+});
+
 onDraft('a convergence with nothing beyond the base waits for no CI: the no-PR decision stays the only thing asked', (h) => {
   const { e, s } = h;
   e.git('update-ref', 'refs/heads/main', h.head);
