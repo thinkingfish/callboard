@@ -64,19 +64,24 @@ test('a launch waits below the memory threshold, starts by itself once memory is
   assert.equal(rows(e, 'SELECT 1 FROM launch_waits').length, 0);
 });
 
+/** A path as /proc/mounts writes it: white space and backslashes in octal. */
+const mountField = (path: string) => path.replace(/[ \t\n\\]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, '0')}`);
+
 test('callboard resources reports memory, swap, pressure, tmpfs, and Callboard\'s sessions by task from injected files; [memory] and [cleanup] name ended tasks first', async (t) => {
   const e = setup(t);
   e.memory({ available: 5.5, total: 32, swapTotal: 4, swapFree: 0.25, pressure: 12.5 });
   // The checkout's file system stands in for a tmpfs: attention names one only when it holds 64 MiB or more, which the one the tests' files are on may not.
   const fakeTmpfs = ROOT;
-  writeFileSync(join(e.dir, 'proc-mounts'), `tmpfs ${fakeTmpfs} tmpfs rw 0 0\n/dev/sda1 / ext4 rw 0 0\n`);
+  writeFileSync(join(e.dir, 'proc-mounts'), `tmpfs ${mountField(fakeTmpfs)} tmpfs rw 0 0\n/dev/sda1 / ext4 rw 0 0\n`);
 
   let r = e.cb('resources');
   assert.match(r, /^Memory {5}5\.5 GiB available of 32 GiB; a launch waits below 4 GiB \(resources\.min-available\)$/m);
   assert.match(r, /^Swap {7}3\.8 GiB used of 4 GiB$/m);
   assert.match(r, /^Pressure {3}12\.5% \(some avg10\); a launch waits above 20% \(resources\.max-pressure\)$/m);
   assert.match(r, /^Sessions {3}0 Callboard sessions running; no limit \(resources\.max-sessions\)$/m);
-  assert.match(r, new RegExp(`^tmpfs {6}${fakeTmpfs} \\S+ \\S+ of `, 'm'));
+  const shown = r.split('\n').find((l) => l.startsWith('tmpfs '))!;
+  assert.ok(shown.startsWith(`tmpfs      ${fakeTmpfs} `), shown);
+  assert.match(shown.slice(`tmpfs      ${fakeTmpfs} `.length), /^\S+ \S+ of /);
   assert.match(r, /^Callboard {2}sessions 0 B$/m);
   assert.match(r, /^ {11}everything else on this machine: 26\.5 GiB$/m, 'total less available, less the sessions shown');
   assert.match(r, /test temp space not measured yet/);
