@@ -62,6 +62,17 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a workspace, or an initiative: callboard pref set [--workspace <workspace> | --initiative <id>] briefing.depth short' },
 };
 
+/**
+ * Policies: keys whose choice has a cost that differs between repositories
+ * (what CI charges, how fast this machine is). Setting one needs a reason
+ * (--because) and a layer other than global, and Callboard asks you to look
+ * at the choice again (src/policy.ts). None ships yet; a test adds one.
+ */
+export const NEEDS_REASON: Set<string> = new Set();
+
+/** Keys that let something leave this machine without the developer's say, and the value that does not: what applies in a folder whose origin changed until they confirm it (src/repository.ts). */
+export const WITHHELD: Record<string, string> = { 'pr.draft-at-convergence': 'off', 'push.policy': 'ask' };
+
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
 /** delivery.default's values: an initiative added without --delivery starts delivered, or in shadow (Callboard predicts, you relay). */
 export const DELIVERY_DEFAULTS = ['on', 'shadow'] as const;
@@ -88,6 +99,9 @@ export const NOTES_LIMIT = 1000;
 /** review.max-rounds when no layer sets it: reviewer rounds without convergence before Callboard holds a task. */
 export const DEFAULT_MAX_ROUNDS = 10;
 const VALUE_LIMIT = 500;
+
+/** The longest reason, and its check: one line, for the developer to read later. */
+export const reasonText = (v: string): string => plainText('--because', v, { multiline: false, limit: VALUE_LIMIT });
 
 export interface PrefKey {
   key: string;
@@ -424,12 +438,21 @@ export function prefKey(key: string): PrefKey {
   return k;
 }
 
-/** One stored value on one layer. scope is '' for global, else the workspace, initiative, or repo path. */
+/** One stored value on one layer. scope is '' for global, else the workspace, the initiative, or the repository's address (its folder, when it has no origin). */
 export interface PrefRow {
   layer: Layer;
   scope: string;
   key: string;
   value: string;
+}
+
+/** What is stored with a value besides: when it was set, the developer's reason, and a policy's dates and facts (src/policy.ts). */
+export interface PrefNote {
+  set_at: string;
+  because: string | null;
+  kept_at: string | null;
+  revisit_at: string | null;
+  basis_json: string | null;
 }
 
 export interface Effective {
@@ -456,8 +479,8 @@ export function resolvePrefs(rows: readonly PrefRow[]): Effective[] {
 }
 
 /** The row that sets a key on the most specific layer among those given, or none. */
-export function winningRow(rows: readonly PrefRow[], key: string): PrefRow | undefined {
-  let best: PrefRow | undefined;
+export function winningRow<R extends PrefRow>(rows: readonly R[], key: string): R | undefined {
+  let best: R | undefined;
   for (const r of rows) {
     if (r.key !== key) continue;
     if (!best || LAYERS.indexOf(r.layer) >= LAYERS.indexOf(best.layer)) best = r;

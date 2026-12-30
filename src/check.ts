@@ -217,6 +217,12 @@ export function readChecks(common: string, commit: string): CheckRecord[] {
   }) ?? []) ?? [];
 }
 
+/** Every recorded run in the repository whose common git directory is given, of any commit. */
+export function allChecks(common: string): CheckRecord[] {
+  const commits = inDir(join(common, CHECKS_DIR), (root) => readdirSync(root).filter((c) => COMMIT_NAME.test(c))) ?? [];
+  return commits.flatMap((c) => readChecks(common, c));
+}
+
 /** A commit's standing for the full check in a repository, read where any of its checkouts is (repo); none outside a repository. */
 export function standingOf(repo: string, commit: string): CheckStanding {
   const common = commonGitDir(repo);

@@ -132,6 +132,11 @@ text. Change it here, not in a harness-specific copy.
   crash (`CALLBOARD_CRASH_AT`) are spawned (`spawned` in
   `test/helpers.ts`), and a test that checks the binary
   itself spawns it (`cbAsync`, `spawn(BIN)`).
+  In a home whose fake `gh` is `fakeGh(e, { here: true })`, those commands'
+  calls to GitHub are answered in that process too (`test/gh-here.ts`), but
+  for a call that is to be lost, held, slowed, or not waited for;
+  `gh.real()` starts `gh` for every call from there on, and
+  `CALLBOARD_TEST_GH=spawn` in every test.
   `CALLBOARD_TEST_SPAWN=1` spawns every command, and
   `CALLBOARD_TEST_PROFILE=<file>` writes where each test's time went. A test that
   waits for a real process waits for what happened, with `waitFor` or
@@ -299,7 +304,8 @@ text. Change it here, not in a harness-specific copy.
   branches for private names; `src/followup.ts` reads the git state the
   engine's post-convergence prompts depend on, and whether a repository
   keeps an engineering journal, which decides whether any prompt names
-  one. `test/fake-gh.ts` stands in for `gh` in tests.
+  one. `test/fake-gh.ts` stands in for `gh` in tests, as a program or a
+  function (`test/cli-gh-here.test.ts` holds both to the same answers).
 - `src/carry.ts` is the check that keeps a review's convergence on one more
   commit in place of a reviewer: the journal's close or, on a docs task, the
   editor's notes from the converged round, word for word. It reads git, and
@@ -315,7 +321,8 @@ text. Change it here, not in a harness-specific copy.
   flight at a time, settled by what its row says it was for.
   `src/ghwrite.ts` is the child that opens a PR, edits one's text, or marks
   one ready: it reads,
-  checks, and writes in one process. `src/core/ghwrites.ts` holds the rules
+  checks, and writes in one process (`src/guardedwrite.ts`, which a test can
+  also run in its own). `src/core/ghwrites.ts` holds the rules
   for a write whose answer was lost.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
 - `src/check.ts` is `callboard check`: it runs the repository's check
@@ -418,6 +425,14 @@ text. Change it here, not in a harness-specific copy.
   the docs tasks it starts and follows to their PRs, its memory, and
   `callboard writer`; `src/core/writer.ts` holds its prompt text, the
   memory's kinds, and what counts as a doc and as a citation of a file.
+- `src/prefs.ts` stores the developer's preferences and gives those in
+  effect; `src/core/prefs.ts` holds the keys, their checks, and which need a
+  reason (`NEEDS_REASON`). `src/repository.ts` says which repository a folder
+  is, by its origin's address (`src/core/repository.ts` reads the URL), and
+  holds early publishing in a folder whose origin changed. `src/policy.ts`
+  holds what Callboard knows of a repository beside its preferences, and
+  attention's `[policy]` items; `src/core/policy.ts` their dates and what
+  counts as a clear change.
 - `src/schedule.ts` is `callboard schedule`: a workspace's recurring tasks,
   which the watcher queues from a saved brief at each due time (skipping
   while the last run's task is open), each run's window (`{{since}}`,
