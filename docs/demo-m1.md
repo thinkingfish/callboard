@@ -195,7 +195,7 @@ If no evidence settles delivery, the handoff shows as uncertain in
 
 When the reviewer signs `--verdict converged`, the review exchange ends.
 For an advisor-enabled pair such as `demo-a.1`, the watcher assigns a
-briefing before the author drafts the PR body. Keep demo-a.1 open through Demo 5 so you can
+briefing while the author drafts the PR body. Keep demo-a.1 open through Demo 5 so you can
 still ask about its briefing. Closing the task removes that briefing.
 
 Each workspace has an advisor *pool*. A *standby* is an advisor that started
