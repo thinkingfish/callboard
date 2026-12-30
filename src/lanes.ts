@@ -17,6 +17,7 @@ import { prefsFor } from './prefs.ts';
 import { CHECKS_DIR } from './check.ts';
 import { valueOf } from './core/prefs.ts';
 import { callboardBin, callboardHome, expandHome } from './paths.ts';
+import { copiesOn, fillLaneCopies, laneCopiesDir, ownDir as copiesDir, testCodeDir } from './copies.ts';
 import { insideTestRoot, testClock } from './clock.ts';
 import {
   type Bind, type BindMode, type BindSource, busAddresses, bwrapArgs, bwrapOptions, credentialsNote, KEYRING_SOCKET, type KeyringProxy, LANE_ARGS_FILE, LANE_ENV, laneArgsText, laneArgv, laneDirName, laneRefusal,
@@ -463,6 +464,29 @@ function callboardBinds(fake: boolean): Bind[] {
   return files.map((f) => ({ path: join(root, f), mode: 'ro' as BindMode, source: 'callboard' as BindSource, optional: true }));
 }
 
+/** The checkout whose callboard a lane runs. */
+const laneCheckout = () => resolve(callboardBin(), '..', '..');
+
+/**
+ * The stripped copies of that checkout's sources (src/copies.ts), where the
+ * lane's callboard looks for them: its own directory of them, never the store,
+ * which holds the text of checkouts the lane does not see.
+ */
+function copiesBind(): Bind {
+  return { path: laneCopiesDir(laneCheckout()), at: copiesDir(process.env), mode: 'ro', source: 'copies', optional: true };
+}
+
+/** Brings the lane's copies up to date. False when that fails: the lane must then see none, as one may be of a source as it no longer is. */
+function copiesReady(): boolean {
+  if (!copiesOn()) return false;
+  try {
+    fillLaneCopies(laneCheckout());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // ---------------------------------------------------------------- git metadata
 
 /**
@@ -610,7 +634,7 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   for (const p of [...HOME_BINS, '.gitconfig', '.config/git']) add(join(home, p), 'ro', 'tool');
   const harnesses = profiles.map((p) => p.harness).filter((h) => h !== 'fake');
   for (const name of ['node', 'git', ...harnesses]) for (const d of toolDirs(name)) add(d, 'ro', 'tool');
-  binds.push(...callboardBinds(mine.profiles.some((p) => p.harness === 'fake')));
+  binds.push(...callboardBinds(mine.profiles.some((p) => p.harness === 'fake')), copiesBind());
 
   // A repository is read-only: its sessions write in their worktrees, and git writes where gitCommonBinds allows.
   const warnings: string[] = [];
@@ -700,6 +724,8 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
     workspaceEnv.push(k);
   }
   if (clock) env['CALLBOARD_TEST_CLOCK'] = clock;
+  const testCode = testCodeDir(process.env);
+  if (testCode) env['CALLBOARD_CODE_DIR'] = testCode;
 
   for (const c of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
     const other = workspacePaths(db, c.name);
@@ -767,7 +793,8 @@ export function inLane(lane: Lane, cmd: LaunchCommand, bwrap: string, keyring?: 
   const env: Record<string, string> = { ...lane.env, ...needs.env };
   for (const [k, v] of Object.entries(cmd.env)) if (k !== 'TMPDIR' && k !== TMUX_SERVER_ENV && k !== 'PATH') env[k] = v;
   const coverage = testCoverage(env['CALLBOARD_HOME'] ?? '');
-  const binds = [...lane.binds, ...needs.binds,
+  const ready = copiesReady();
+  const binds = [...lane.binds.filter((b) => b.source !== 'copies' || ready), ...needs.binds,
     ...(coverage ? [{ path: coverage.dir, mode: 'rw' as BindMode, source: 'coverage' as BindSource }, { path: coverage.preload, mode: 'ro' as BindMode, source: 'coverage' as BindSource }] : [])];
   if (coverage) Object.assign(env, coverage.env);
   const argsFile = join(lane.scratch, LANE_ARGS_FILE);
@@ -802,7 +829,7 @@ function shq(s: string): string {
 const SOURCE_WORDS: Record<BindSource, string> = {
   system: 'system', tool: 'tool', callboard: 'Callboard', repository: 'repository', worktree: 'worktree', tracked: 'tracked repository',
   profile: 'profile', shared: 'shared', client: 'workspace path', spool: 'spool', status: 'status line', cache: 'toolchain cache',
-  briefing: 'briefing', clock: 'test clock', coverage: 'test coverage', git: 'git metadata', hooks: "agy's hooks for the session",
+  briefing: 'briefing', clock: 'test clock', coverage: 'test coverage', git: 'git metadata', copies: "Callboard's stripped sources", hooks: "agy's hooks for the session",
 };
 
 /** The paths a lane binds that are its workspace's own or shared, as counted in status. */

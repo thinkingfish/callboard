@@ -7,7 +7,9 @@ text. Change it here, not in a harness-specific copy.
 ## Stack
 
 - TypeScript run directly by Node ≥ 22.18 through type stripping. There is
-  no build step: `bin/callboard` executes `src/cli.ts`.
+  no build step: `bin/callboard` executes `src/cli.ts`. It keeps a stripped
+  copy of each source file, named by the file's content, so an edit always
+  runs (`src/copies.cjs`; `CALLBOARD_CODE_COPIES=off` strips on each start).
 - Use only erasable TypeScript syntax (no `enum`, no parameter properties,
   no namespaces). `tsconfig.json` enforces this with `erasableSyntaxOnly`.
 - Relative imports name the `.ts` file, for example `./db.ts`.
@@ -308,6 +310,15 @@ text. Change it here, not in a harness-specific copy.
   Node cannot give it on a pipe; the CLI loads it first (`src/stdio.ts`),
   and where a Node child would drop its output, a test run and
   `callboard check` add it to `NODE_OPTIONS` for every process they start.
+- `src/copies.cjs` is the load hook that starts Callboard from stripped copies
+  of its sources, and the store it keeps them in, under `<home>/code/`;
+  `src/copies-preload.cjs` registers it. A Node child that runs a file of
+  `src/` is given `copiesArgs()`. `src/copies.ts` gives each lane a directory
+  of its own, with copies of the installed checkout's current sources alone,
+  before it starts and in each pass after a source changed, and removes old
+  copies. No lane may see the store (`own/`), which holds the text of every
+  checkout that uses the home. `npm test` gives a run one directory in its root
+  (`CALLBOARD_CODE_DIR`), which its test files' processes use too.
 - `src/db.ts` holds the schema. A change to it that is more than comments
   adds a fixture: run `node test/fixtures/schemas/generate.ts` and commit
   the file it writes. `test/migration.test.ts` fails while the current

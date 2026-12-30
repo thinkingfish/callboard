@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { meminfo, ROOT, tempDir } from './base.ts';
-import { largest, limitWatch, MEMORY_LIMIT, memoryLimit, placeFiles, TMPFS_MAGIC } from './place.ts';
+import { largest, limitWatch, MEMORY_LIMIT, memoryLimit, placeEnv, placeFiles, TMPFS_MAGIC } from './place.ts';
 
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
@@ -122,4 +122,11 @@ test('a test file run on its own keeps its files in memory too, in a root the ne
   assert.match(d!, new RegExp(`^${shm}/cb-run-\\w+/cb-test-\\w+$`));
   assert.equal(owned, 'true');
   assert.equal(existsSync(join(d!, '..')), false, 'its root went with it');
+});
+
+test('a run\'s processes share one directory of stripped sources: in its root, or the outer run\'s when a test starts the run', () => {
+  assert.equal(placeEnv('/x/cb-run-inner', {}).CALLBOARD_CODE_DIR, '/x/cb-run-inner/code');
+  assert.equal(placeEnv('/x/cb-run-inner', { CALLBOARD_CODE_DIR: '/x/cb-run-outer/code' }).CALLBOARD_CODE_DIR, '/x/cb-run-outer/code');
+  // One outside any run's directory is not used (src/copies.cjs), so it is not passed on.
+  assert.equal(placeEnv('/x/cb-run-inner', { CALLBOARD_CODE_DIR: '/home/x/code' }).CALLBOARD_CODE_DIR, '/x/cb-run-inner/code');
 });

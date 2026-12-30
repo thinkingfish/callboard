@@ -4,6 +4,7 @@
 // creates lives in one temp directory, which its cleanup removes with the
 // tmux sessions the test started, whether the test passed or failed.
 import { type ChildProcess, spawn } from 'node:child_process';
+import { copiesArgs } from '../src/copies.ts';
 import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
@@ -1050,7 +1051,7 @@ function ciCheck(run: number, j: FakeCiJob): Record<string, unknown> {
 export async function fakeAgy(t: Cleanup, e: Env, profile: string): Promise<void> {
   const bin = join(e.dir, 'agy-bin');
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, 'agy'), `#!/bin/sh\nexec node --disable-warning=ExperimentalWarning ${JSON.stringify(join(ROOT, 'test', 'fake-agent.ts'))} --harness agy "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'agy'), `#!/bin/sh\nexec node --disable-warning=ExperimentalWarning ${copiesArgs().map((x) => JSON.stringify(x)).join(' ')} ${JSON.stringify(join(ROOT, 'test', 'fake-agent.ts'))} --harness agy "$@"\n`, { mode: 0o755 });
   e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
   e.env['CALLBOARD_AGY_PROFILE'] = profile;
   // A session bus of the test's own that the keyring proxy may reach: a socket that listens and answers nothing, as the fake agy never asks.

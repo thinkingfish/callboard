@@ -7,9 +7,13 @@ prs: []
 
 # Start every callboard command from sources stripped once
 
-Callboard task `callboard.247`, branch `fast-start`. This is the plan,
-submitted before the code; nothing below is implemented yet. The figures come
-from a prototype outside the repository.
+Callboard task `callboard.247`, branch `fast-start`. The plan converged in
+review round 3 and is kept below as it was. Results come first. The plan's
+figures come from a prototype outside the repository.
+
+## Results
+
+@@RESULTS@@
 
 ## Goal
 

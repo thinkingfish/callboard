@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, tempDir, WAIT_BUDGET_MS, waitUntil } from './base.ts';
 import { markTeardown, mergeCoverage, teardownName } from './coverage.ts';
+import { spawnSync } from '../src/spawn.ts';
 import { withStdio } from '../src/stdio.ts';
 import { bwrapStatus } from '../src/lanes.ts';
 
@@ -341,3 +342,18 @@ function readLines(p: ChildProcess): (line: string) => Promise<void> {
     look();
   });
 }
+
+test('a module run from its stripped copy is covered as the same spans as one Node strips', (t) => {
+  const maps = ['on', 'off'].map((copies) => {
+    const dir = join(tempDir(t), 'coverage');
+    mkdirSync(dir);
+    const env = withStdio({ ...process.env, CALLBOARD_CODE_COPIES: copies, CALLBOARD_TEST_COVERAGE: dir, NODE_OPTIONS: `--import=${PRELOAD}`, CALLBOARD_TEST_COVERAGE_FILE: 'test/e2e-a.test.ts' });
+    delete env['NODE_TEST_CONTEXT'];
+    assert.equal(spawnSync(join(ROOT, 'bin', 'callboard'), ['help'], { env, stdio: 'ignore' }).status, 0);
+    const [dump] = readdirSync(dir).filter((n) => n.endsWith('.json'));
+    const { scripts } = JSON.parse(readFileSync(join(dir, dump!), 'utf8')) as { scripts: Record<string, [number, number, number][]> };
+    return Object.fromEntries(Object.entries(scripts).filter(([f]) => f.endsWith('.ts')).map(([f, spans]) => [f, spans.map(String).sort()]));
+  });
+  assert.ok(Object.keys(maps[0]!).length > 100);
+  assert.deepEqual(maps[0], maps[1]);
+});

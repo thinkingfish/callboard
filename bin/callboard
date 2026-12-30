@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Callboard CLI entry point. Runs the TypeScript sources directly with Node's
-# type stripping (Node >= 22.18), so there is no build step.
+# type stripping (Node >= 22.18), so there is no build step. The preload keeps
+# a stripped copy of each source file, named by its content, so a start strips
+# only what changed (src/copies.cjs).
 here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)
-exec node --disable-warning=ExperimentalWarning "$here/../src/cli.ts" "$@"
+exec node --disable-warning=ExperimentalWarning --require "$here/../src/copies-preload.cjs" "$here/../src/cli.ts" "$@"
