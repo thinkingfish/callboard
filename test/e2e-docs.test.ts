@@ -65,7 +65,7 @@ test('a docs task tracking another repository converges on a comment-only change
       { commit: { file: 'GUIDE.md', text: '# Guide\n\nThe answer is 42 (lib@pinned:lib.ts:2).\n', message: 'Add the guide' } },
       { submit: { inputs: [], note: 'first draft' } },
     ] }],
-    reviewer: [{ match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Read cold as a new user; the reader trial reached the goal.\nSkills invoked: technical-prose' } }] }],
+    reviewer: [{ match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Read cold as a new user, against the source.\nSkills invoked: technical-prose' } }] }],
   }, []);
 
   // A docs task names its readers before it starts.

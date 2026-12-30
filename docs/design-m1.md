@@ -4923,10 +4923,24 @@ read is the final judgment.
   verify it; diagrams are drawn liberally, each with a caption and a text
   alternative, and each round names the diagram skill that made it. The
   editor reads every changed passage cold as each named reader, gives exact
-  replacement text where a rewrite is the fix, does not commit, and before a
-  converged round runs a reader trial per stated goal (at most three per
-  round): a fresh subagent with only the docs and that goal, whose every
-  stuck or guessed point is a finding. Trials show helpfulness to an agent
+  replacement text where a rewrite is the fix, and does not commit.
+- **What blocks a docs review** (callboard.240). The editor used to raise
+  every point where a fresh reader guessed, and a new reader guesses at a new
+  place each time, so docs tasks took twice the rounds of code. Now a finding
+  is a goal a reader did not reach, something wrong or risky a reader did or
+  would have done, a false or contradictory claim, or a failed check or
+  skill. Where a wrong guess can lose work (recovery, deletion, ending a
+  process, a forced push), every guess is a finding, as is a guess the editor
+  cannot show to be right. A right guess, or wording that could be better, is
+  a note: it goes under `## Notes`, does not block, and is the author's to
+  take or leave. A note changes no step, condition, or claim, and edits that
+  depend on each other go in one note.
+- **Reader trials.** A trial is a fresh subagent with only the docs and one
+  goal. The first round runs one per stated goal, at most three per round. A
+  later round runs one only for a goal not covered yet, one whose last trial
+  failed, or one whose section changed in substance. The editor checks other
+  fixes by reading them against the source. Callboard reads no trial, and a
+  converged round needs none in its text. Trials show helpfulness to an agent
   reader directly and are only a proxy for people.
 - **Skills.** Author: `technical-prose` always; `sweep-comments` always
   for a round that changes code comments; `architecture-diagram`,

@@ -402,6 +402,7 @@ function reviewerSteps(t: TaskCtx, p: PartCtx, commit: string): string {
     `Write exactly one round:\n` +
     `  git review-note --as ${p.agentName} --role reviewer --branch ${t.branch}${named} --verdict converged|findings${bridgeBase(t)} -F <file>\n` +
     `Use --verdict converged only when the round has no findings and no open questions; otherwise use --verdict findings.\n` +
+    (t.docs?.textOnly ? `List what blocks under "## Findings" and what does not under "## Notes", as the charter in your briefing says: a round with notes and no findings is converged.\n` : '') +
     `If the branch moves while you review, sign your round as usual: Callboard then sends you the newer commits to review, so there is nothing to ask the developer.\n` +
     `Questions for the author go in the round under Open questions. ` +
     SIGNALS(t)
@@ -486,7 +487,7 @@ export function findingsPrompt(
     `${a.reviewer} signed review round ${a.round} on ${t.branch} (commit ${a.commit}) with verdict findings.\n` +
     `\nSteps:\n` +
     `1. Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` +
-    `2. Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.\n` +
+    `2. Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.${t.docs?.textOnly ? ' A note is yours to take or leave: say in one line which you took.' : ''}\n` +
     `3. Commit your fixes, run the check your repository asks of an author round, then sign one round:\n` +
     `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round}${bridgeBase(t)} -F <file>\n` +
     `Signing the round returns the work to the same reviewer.\n` +

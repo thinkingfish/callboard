@@ -11,7 +11,7 @@ import { classify, sameCode, stripComments, syntaxFor } from '../src/core/texton
 import { DOCS_SKILLS, checkSkills, codexSkillCall, docsSection, parseDeclared, parseTrack, resolveSkills, skillOfTool } from '../src/core/docs.ts';
 import { predict, type Assigned, type DocsBlock } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
-import { briefing, convergedPrompt } from '../src/core/prompts.ts';
+import { briefing, convergedPrompt, findingsPrompt, firstReviewPrompt } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 import { openDb, setSetting, type DB } from '../src/db.ts';
 import { BUILTIN_TEMPLATES, describeTemplate, getTemplate, roleLabel, saveTemplate } from '../src/launch.ts';
@@ -103,6 +103,35 @@ test('templates: a saved one without the new fields keeps working; docs is Codex
   assert.throws(() => checkSkills({ editor: [] }), /names role editor/);
 });
 
+const FIRST = { id: 3, revision: 'c0ffee', commit: 'c0ffee', inputs: [], note: '' };
+
+test('the charter says what blocks a docs review and what is a note, and runs reader trials in the first round, then only where one is due', () => {
+  const c = BUILTIN_TEMPLATES['docs']!.charter!;
+  assert.doesNotMatch(c, /Every point where the reader got stuck, guessed/, 'a right guess is no longer a finding by itself');
+  assert.doesNotMatch(c, /Before a converged round, run a reader trial/);
+  assert.match(c, /Findings block; notes do not\./);
+  assert.match(c, /a reader did not reach a goal; a reader did something wrong or risky, or would have; the docs say something false, or contradict themselves/);
+  assert.match(c, /Where a wrong guess can lose work, as in recovery, deletion, ending a process, or a forced push, every guess is a finding, right or not\./);
+  assert.match(c, /A guess you cannot show to be right against the source is a finding too\./);
+  assert.match(c, /A round with notes and no findings converges\./);
+  assert.match(c, /A note must be safe to take or leave by itself\./);
+  assert.match(c, /Put edits that depend on each other, such as a heading and the links to it, in one note/);
+  assert.match(c, /In your first round, run one for each stated reader goal, at most three per round/);
+  assert.match(c, /In a later round, run a trial only for a goal no trial has covered yet, one whose last trial failed, or one whose section changed in substance since/);
+  assert.match(c, /Before you converge, every goal needs a trial it passed on text that has not changed in substance since\./);
+  assert.match(c, /Author\. Answer each finding\. A note is yours to take or leave/);
+});
+
+test('a docs task\'s review request says notes do not block, and its findings prompt that a note may be left; a pair task\'s say neither', () => {
+  const part = { role: 'reviewer' as const, agentName: 'claude-reviewer', worktree: '/w', context: [] };
+  const ask = firstReviewPrompt({ ...taskCtx, docs: docsCtx }, part, FIRST);
+  assert.match(ask, /List what blocks under "## Findings" and what does not under "## Notes", as the charter in your briefing says: a round with notes and no findings is converged\./);
+  assert.doesNotMatch(firstReviewPrompt(taskCtx, part, FIRST), /## Notes/);
+  const back = { id: 4, round: 1, commit: 'c0ffee', reviewer: 'claude-reviewer' };
+  assert.match(findingsPrompt({ ...taskCtx, docs: docsCtx }, { ...part, role: 'author' }, back), /A note is yours to take or leave: say in one line which you took\./);
+  assert.doesNotMatch(findingsPrompt(taskCtx, { ...part, role: 'author' }, back), /note is yours/);
+});
+
 const prefs = resolvePrefs([{ layer: 'global', scope: '', key: 'skills.prose', value: 'house-prose' }]);
 const docsCtx = {
   labels: { reviewer: 'editor' }, charter: BUILTIN_TEMPLATES['docs']!.charter!, readers: ['a new user who wants to run a first review exchange'],
@@ -116,7 +145,7 @@ test('a docs briefing carries the charter, readers, read-only tracked worktrees,
   assert.match(editor, /^You are the reviewer on Callboard task docs\.1/);
   assert.match(editor, /On this task the reviewer is called the editor\. The review exchange still uses the role names: pass --role reviewer/);
   assert.match(editor, /User-facing text in code, such as CLI output, help text, and error messages, is software authorship/);
-  assert.match(editor, /reader trial/);
+  assert.match(editor, /Reader trials\. In your first round/);
   assert.match(editor, /- a new user who wants to run a first review exchange/);
   assert.match(editor, /- callboard@e6732e2 \(e6732e20+\) at \/w\/callboard\/\.callboard-worktrees\/track-docs-1-reviewer; the docs describe src/);
   assert.match(editor, /Skills for you, the editor:\n- house-prose \(prose; the developer's preference, in place of technical-prose\): always\n- sweep-comments \(code comments\): when code comments changed/);
