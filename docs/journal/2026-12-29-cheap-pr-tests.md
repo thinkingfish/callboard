@@ -7,9 +7,10 @@ prs: []
 
 # Make the PR tests cheap, and check the PR decision over every case
 
-Callboard task `callboard.231`, branch `cheap-pr-tests`. This is the plan. No
-code has been written yet. The changes measured below were made in a scratch
-copy, to get times and not guesses.
+Callboard task `callboard.231`, branch `cheap-pr-tests`. The plan
+converged in review round 3. Steps 1 and 2 are built here, as PR 1; step 3 is a
+task of its own. The times in the plan are from a scratch copy; what was built
+is under "What PR 1 did".
 
 ## Goal
 
@@ -17,6 +18,39 @@ copy, to get times and not guesses.
   now.
 - What Callboard does next with a task's PR is one function, and a test checks
   its rules in every case.
+
+## What PR 1 did
+
+Before is `e756e50`, after is `41e6b21`. All four processes ran at the same
+moment, one run, load about 25 on 16 cores; the file ran as two processes, as
+under "What was measured".
+
+| | Shared home | The rest | Sum |
+| --- | --- | --- | --- |
+| Before | 149.8 s | 53.1 s | 203 s |
+| After | 69.1 s | 39.2 s | 108 s |
+
+44 of 44 results passed each time (43 tests and the one that holds the shared
+home). The plan expected 103 s plus a few for the tests kept on real programs.
+
+**Step 1.** As planned. The context is read before the transaction that records
+the prompt, so git does not run while the database is held for writing. The new
+test in `test/cli-followup.test.ts` failed before the change: a settled pass
+asked git twice whether the repository keeps a journal, for no prompt.
+
+**Step 2.** As planned, with these choices:
+
+- The guarded write is in `src/guardedwrite.ts`, and `src/ghwrite.ts` stays a
+  program that always runs. One file for both would have to tell whether it was
+  started or imported, and telling wrongly would end a write with status 0 and
+  nothing written.
+- `test/gh-here.ts` decides which calls are answered in the process.
+- `gh.real(t)` puts every call back on the real path, until `t` ends.
+- `test/cli-gh-here.test.ts` compares both forms on 30 `gh` calls and 11
+  guarded writes, and checks which calls start `gh`. With the hook made to do
+  nothing, that last test fails: 9 started where 0 should.
+- In the call's row, directory, and files nothing differs but `pid`, which is
+  not written: no process has it.
 
 ## Proposal in short
 
@@ -72,7 +106,7 @@ pass no prompt is written, and the answers are thrown away.
 between passes, so no answer can be stale.
 
 **Test first:** a pass over a converged task with nothing new to tell starts no
-`git show` and no `git cat-file` for a prompt's context. It fails today. A
+`git cat-file` for a prompt's context. It fails today. A
 prompt that is written still carries the same context, which the existing prompt
 tests check.
 
@@ -140,8 +174,8 @@ was not timed alone.
 | "a ready whose answer was lost…" and "a ready that never arrived…" | lost ready |
 
 The first two are real throughout. The dialog test shares its home with others,
-so it turns the hook off for itself and back on when it ends, passed or failed. In the others only the calls that are lost,
-held, or not waited for are real.
+so it turns the hook off for itself and back on when it ends, passed or failed.
+In the others only the calls that are lost, held, or not waited for are real.
 
 ### What happens to each test
 
@@ -185,8 +219,8 @@ today's. So nothing asks GitHub about a task with no approval and no setting,
 and a test can check that too.
 
 About 24 facts: a write under way; approved, or approved before Callboard
-published; the four that allow a draft before approval, below; the PR's state; whether it has the approved text;
-converged; commits beyond the base; a private name in the commits or the text;
+published; the four that allow a draft before approval, below; the PR's state;
+whether it has the approved text; converged; commits beyond the base; a private name in the commits or the text;
 pushed; where origin pushes; whether the push would need force; how the last
 push, open, edit, and ready ended; ready asked for; read since; at the converged
 commit; edited by someone.
@@ -238,7 +272,6 @@ function does it:
   unedited
 - an approved, converged, pushed change with nothing in its way is opened: a
   function that always waits would pass the others
-
 - a text GitHub already has is noted, not set again
 - a body approved before Callboard published opens no PR
 - an open goes only where its destination was checked
