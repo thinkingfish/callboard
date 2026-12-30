@@ -544,7 +544,8 @@ CREATE TABLE IF NOT EXISTS prefs (
 
 -- The address each folder's repository had when Callboard first saw it in a
 -- workspace, or when the developer last confirmed it (src/repository.ts).
--- A folder with no origin has no row.
+-- A folder with no origin has no row. One whose first address had preferences
+-- already has its own path here, until the developer confirms that address.
 CREATE TABLE IF NOT EXISTS repo_folders (
   client  TEXT NOT NULL,
   path    TEXT NOT NULL,

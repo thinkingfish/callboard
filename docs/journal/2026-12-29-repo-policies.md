@@ -100,7 +100,8 @@ minutes pass. A decision to publish reads it afresh.
 
 A folder that had no origin and gains one keeps its values, unless the
 workspace already has preferences for that address. Then the folder is held,
-with its own values, until confirmed.
+with its own values, until confirmed, even if either side then loses its
+preferences.
 
 **Existing rows.** Upgrading copies each repository row to every workspace
 that has a task or an initiative in that folder, or to every workspace when
@@ -229,6 +230,11 @@ took an older GitHub address over a newer check of another origin. A
 instead of the PR's repository, as did past check runs. A folder that gained
 an address in use lost its own values before being confirmed. Dates were
 shown in UTC.
+
+Round 8 had two. That last hold ended by itself when either side lost its last
+preference, so a permission could spread between clones; the conflict is now
+recorded. And a `[policy]` item went by an origin read up to ten minutes
+before; it now reads it again.
 
 ## Risks
 

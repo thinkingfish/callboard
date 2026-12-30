@@ -8,6 +8,9 @@ import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { NEEDS_REASON } from '../src/core/prefs.ts';
+import { openDb } from '../src/db.ts';
+import { draftAtConvergence } from '../src/prefs.ts';
+import { q } from '../src/store.ts';
 import { advance, basicInitiative, fakeGh, rows, seededPair, setup, type Env } from './helpers.ts';
 
 const DAY = 24 * 3600 * 1000;
@@ -290,4 +293,61 @@ test('dates are the days of your own time zone, as you gave them', (t) => {
     assert.match(e.cb('pref', 'keep', '--repo', e.repo, key, '--revisit', '2031-02-15'), /again on 2031-02-15/, zone);
     assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'pref-kept' AND detail LIKE '%on 2031-02-15%'").length, zone === 'Asia/Tokyo' ? 1 : 2, zone);
   }
+});
+
+test('a folder whose first origin has preferences already stays held until you confirm it, though either side loses its last one', (t) => {
+  for (const [side, tickFirst] of [['repository', true], ['repository', false], ['folder', true], ['folder', false]] as const) {
+    const e = setup(t);
+    const task = basicInitiative(e, { profileDir: e.profile('acme') });
+    const allowed = () => {
+      const db = openDb(join(e.home, 'callboard.db'));
+      try {
+        return draftAtConvergence(db, q.task(db, task)!, { fresh: true }) !== null;
+      } finally {
+        db.close();
+      }
+    };
+    const known = clone(e, 'known', 'https://github.com/acme/demo');
+    // The permission is on the side that keeps its preferences.
+    const [local, remote] = side === 'repository' ? [DRAFTS, 'pr.footer'] : ['pr.footer', DRAFTS];
+    e.cb('pref', 'set', '--workspace', 'acme', '--repo', known, remote, remote === DRAFTS ? 'on' : 'x');
+    e.cb('pref', 'set', '--repo', e.repo, local, local === DRAFTS ? 'on' : 'x');
+    e.git('remote', 'add', 'origin', 'git@github.com:acme/demo.git');
+    if (tickFirst) e.cb('tick');
+    if (side === 'repository') e.cb('pref', 'unset', '--workspace', 'acme', '--repo', known, remote);
+    else e.cb('pref', 'unset', '--repo', e.repo, local);
+    const what = `${side}, ${tickFirst ? 'after' : 'before'} a pass`;
+    for (let i = 0; i < 2; i++) {
+      assert.equal(allowed(), false, what);
+      e.cb('tick');
+    }
+    assert.equal(allowed(), false, what);
+    assert.match(e.cb('pref', 'show', '--repo', e.repo), /callboard pref confirm/, what);
+    assert.equal(shown(e.cb('pref', 'show', '--workspace', 'acme', '--repo', known), DRAFTS).startsWith('on'), side === 'folder', what);
+    e.cb('pref', 'confirm', '--repo', e.repo);
+    assert.equal(allowed(), side === 'folder', what);
+  }
+});
+
+test("a policy's commands go by origin as it is, not as it was last read", (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  const key = policy(t, 'review.max-rounds');
+  const a = clone(e, 'a', 'https://github.com/acme/demo');
+  e.cb('pref', 'set', '--workspace', 'acme', '--repo', a, key, '5', '--because', 'cheap CI');
+  // A path on this machine is no address, so this one is its folder.
+  e.git('remote', 'add', 'origin', '/nowhere/demo');
+  e.cb('pref', 'set', '--repo', e.repo, key, '6', '--because', 'cheap CI');
+  e.cb('pref', 'set', '--workspace', 'acme', '--repo', clone(e, 'c', 'https://github.com/acme/other'), 'pr.footer', 'x');
+  advance(e, 93 * DAY);
+  const before = e.cb('attention');
+  assert.ok(before.includes(`--repo ${a} `) && before.includes(`--repo ${e.repo} `), before);
+  // For every repository of this user, so neither folder's own config file changes: another address for one, a first one for the other.
+  Object.assign(e.env, {
+    GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'url.https://github.com/acme/other.insteadOf', GIT_CONFIG_VALUE_0: 'https://github.com/acme/demo',
+    GIT_CONFIG_KEY_1: 'url.https://github.com/acme/other.insteadOf', GIT_CONFIG_VALUE_1: '/nowhere/demo',
+  });
+  const after = e.cb('attention');
+  assert.match(after, /<a clone of github\.com\/acme\/demo>/);
+  assert.ok(!after.includes(`--repo ${a} `) && !after.includes(`--repo ${e.repo} `), after);
 });

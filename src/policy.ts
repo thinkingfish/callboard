@@ -108,11 +108,11 @@ export function readVisibilities(db: DB): void {
   }
 }
 
-/** The flags that name a layer to pref set, keep, and unset: a repository's by a folder that is it now, or, with none, by words the shell refuses, never by a folder that has become another. */
+/** The flags that name a layer to pref set, keep, and unset: a repository's by a folder that is it now, or, with none, by words the shell refuses, never by a folder that has become another. Origin is read again: a kept answer misses a change to git's settings for every repository, and pref set confirms the folder it names. */
 function flags(db: DB, at: At): string {
   if (at.layer === 'client') return `--workspace ${shellWord(at.scope)}`;
   if (at.layer === 'initiative') return `--initiative ${shellWord(at.scope)}`;
-  return `--workspace ${shellWord(at.client)} --repo ${at.scope.startsWith('/') ? shellWord(at.scope) : (([f]) => (f ? shellWord(f.path) : `<a clone of ${at.scope}>`))(foldersOf(db, at.client, at.scope))}`;
+  return `--workspace ${shellWord(at.client)} --repo ${at.scope.startsWith('/') ? shellWord(at.scope) : (([f]) => (f ? shellWord(f.path) : `<a clone of ${at.scope}>`))(foldersOf(db, at.client, at.scope, { fresh: true }))}`;
 }
 
 /**
@@ -128,8 +128,6 @@ export function policyItems(db: DB, client?: string): { key: string; kind: strin
   return rows.flatMap((r) => {
     const workspace = r.layer === 'repo' ? r.client : r.layer === 'client' ? r.scope : all<{ client: string }>(db, 'SELECT client FROM initiatives WHERE id = ?', r.scope)[0]?.client;
     if (client && workspace !== client) return [];
-    // Set on a folder with no origin, which is gone or has become a repository with preferences of its own: they apply nowhere.
-    if (r.layer === 'repo' && r.scope.startsWith('/') && !foldersOf(db, r.client, r.scope).length) return [];
     const due = nowMs() >= Date.parse(r.revisit_at!);
     const was = JSON.parse(r.basis_json ?? '{}') as Basis;
     // Until it is due, only what is cheap to read is compared: not every recorded check run, on every view.
@@ -137,6 +135,8 @@ export function policyItems(db: DB, client?: string): { key: string; kind: strin
     const seen = slug ? getSetting(db, `visibility:${slug}`, '').split(' ')[0] : '';
     const early = due ? [] : clearChanges(was, { ...machine(), ...(seen ? { visibility: seen } : {}) });
     if (!due && !early.length) return [];
+    // Set on a folder with no origin, which is gone, so it applies nowhere, or is held at its first address, so the developer first says whose preferences apply (pref show).
+    if (r.layer === 'repo' && r.scope.startsWith('/') && !foldersOf(db, r.client, r.scope, { fresh: true }).length) return [];
     const diff = due ? changes(was, basisOf(db, r)) : early;
     const since = r.kept_at ?? r.set_at;
     const at = flags(db, r);

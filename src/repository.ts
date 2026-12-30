@@ -73,16 +73,25 @@ export function placeOf(db: DB, client: string, path: string, o: { fresh?: boole
   const was = recorded(db, client, path);
   // A folder that is gone (its tasks remain) is what it was.
   const is = existsSync(path) ? addressAt(path, o) : was;
+  // Recorded as itself (recordFolder): its own preferences apply until the developer confirms the address.
+  if (was === path) return { scope: path, held: is === null || is === path ? null : { was, is } };
   if (was !== null) return { scope: is ?? path, held: is === was ? null : { was, is } };
   // Not recorded: what was set while the folder had no origin goes with it to its first address, unless that has preferences already: then its own apply, held, until the developer confirms the address.
   if (is === null || !hasPrefs(db, client, path)) return { scope: is ?? path, held: null };
   return { scope: path, held: hasPrefs(db, client, is) ? { was: path, is } : null };
 }
 
-/** Records the address of a folder seen for the first time, and moves to it what was set while the folder had none. A held folder stays held. */
+/**
+ * Records the address of a folder seen for the first time, and moves to it
+ * what was set while the folder had none. Where the address has preferences
+ * already, the folder is recorded as itself (its path for its address): it
+ * is held from then on, whatever preferences either loses later, until the
+ * developer confirms it.
+ */
 export function recordFolder(db: DB, client: string, path: string): void {
-  if (recorded(db, client, path) !== null || !existsSync(path) || placeOf(db, client, path).held) return;
-  const address = addressAt(path);
+  if (recorded(db, client, path) !== null || !existsSync(path)) return;
+  const { held } = placeOf(db, client, path);
+  const address = held ? path : addressAt(path);
   if (address === null) return;
   tx(db, () => {
     run(db, "UPDATE prefs SET scope = ? WHERE layer = 'repo' AND client = ? AND scope = ?", address, client, path);
@@ -115,19 +124,20 @@ export function workspacesOf(db: DB, path: string): string[] {
     UNION SELECT client FROM repo_folders WHERE path = ?1 OR address = ?2 ORDER BY client`, path, address ?? '').map((r) => r.client);
 }
 
-/** The folders where a workspace has a repository now, by what its preferences are stored under: those that are gone, or whose origin changed, are left out. since: when a folder became it, null if it was no other before. */
-export function foldersOf(db: DB, client: string, scope: string): { path: string; since: string | null }[] {
+/** The folders where a workspace has a repository now, by what its preferences are stored under: those that are gone, or whose origin changed, are left out. fresh: read each origin again. since: when a folder became it, null if it was no other before. */
+export function foldersOf(db: DB, client: string, scope: string, o: { fresh?: boolean } = {}): { path: string; since: string | null }[] {
   const found = scope.startsWith('/') ? [{ path: scope, since: null }]
     : all<{ path: string; since: string | null }>(db, 'SELECT path, confirmed_at AS since FROM repo_folders WHERE client = ? AND address = ? ORDER BY path', client, scope);
   return found.filter((f) => {
     if (!existsSync(f.path)) return false;
-    const at = placeOf(db, client, f.path);
+    const at = placeOf(db, client, f.path, o);
     return at.scope === scope && !at.held;
   });
 }
 
-/** Records the folders where each workspace works: its open tasks' and its initiatives'. */
+/** Records the folders where each workspace works, its open tasks' and its initiatives', and those with preferences set while they had no origin. */
 export function recordFolders(db: DB): void {
   for (const r of all<{ client: string; path: string }>(db, `SELECT i.client, t.repo AS path FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.closed_at IS NULL
-    UNION SELECT i.client, r.path FROM repos r JOIN initiatives i ON i.id = r.initiative_id`)) recordFolder(db, r.client, r.path);
+    UNION SELECT i.client, r.path FROM repos r JOIN initiatives i ON i.id = r.initiative_id
+    UNION SELECT client, scope FROM prefs WHERE layer = 'repo' AND client != '' AND scope LIKE '/%'`)) recordFolder(db, r.client, r.path);
 }

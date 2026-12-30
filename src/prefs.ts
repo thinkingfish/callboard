@@ -3,7 +3,7 @@
 // them; no agent signal reads or changes this table.
 import { logEvent, now, tx, type DB } from './db.ts';
 import { DEFAULT_MAX_ROUNDS, draftsAtConvergence, layerLabel, layerName, maskedValue, NEEDS_REASON, ONLY_ON, prefKey, reasonText, resolvePrefs, winningRow, WITHHELD, type Effective, type Layer, type PrefNote, type PrefRow } from './core/prefs.ts';
-import { confirmFolder, foldersOf, placeOf } from './repository.ts';
+import { confirmFolder, placeOf, recordFolders } from './repository.ts';
 import { basisOf } from './policy.ts';
 import { localDay, revisitDate } from './core/policy.ts';
 import { nowMs } from './clock.ts';
@@ -102,6 +102,8 @@ export function keepPref(db: DB, s: Scope, key: string, o: { because?: string; r
 /** False when the layer had no value for the key. */
 export function unsetPref(db: DB, s: Scope, key: string): boolean {
   prefKey(key);
+  // A folder is held while its first address has preferences of its own: see that before the last of them goes.
+  if (s.layer === 'repo') recordFolders(db);
   const at = storedAt(db, s);
   return tx(db, () => {
     const r = run(db, 'DELETE FROM prefs WHERE layer = ? AND client = ? AND scope = ? AND key = ?', at.layer, at.client, at.scope, key);
@@ -134,7 +136,7 @@ export function prefsFor(db: DB, c: Chain, o: { fresh?: boolean } = {}): Effecti
 /** What a folder's changed origin holds back, and the command that confirms it. */
 export function heldText(client: string, path: string, held: { was: string; is: string | null }): string {
   const what = held.was === path
-    ? `${path} had no origin and now has ${held.is}, which has preferences of its own. Those set on the folder apply until you say, and nothing is pushed or opened early from it. To use the repository's instead`
+    ? `${path} had no origin and now has ${held.is ?? 'one'}, whose preferences were set apart from the folder's. Those set on the folder apply until you say, and nothing is pushed or opened early from it. To use the repository's instead`
     : `${path}'s origin was ${held.was} and is now ${held.is ?? 'none'}, so preferences set for ${held.was} do not apply there, and nothing is pushed or opened early from it. If that is meant`;
   return `${what}: callboard pref confirm --workspace ${shellWord(client)} --repo ${shellWord(path)}, or set a preference there`;
 }
