@@ -2190,14 +2190,16 @@ const AGENTS = {
 };
 
 const testRun = (o: Record<string, unknown>) => ({
-  pid: 100, state: 'waiting', workspace: 'acme', position: null, ahead: null, passing: 0, held: false, movable: false, place: '', task: null, taskName: null, role: null, dir: null, commit: null, kind: 'full suite',
+  pid: 100, state: 'waiting', workspace: 'acme', position: null, ahead: null, passing: 0, held: null, lane: null, coreMin: null, unlisted: false, movable: false, place: '', task: null, taskName: null, role: null, dir: null, commit: null, kind: 'full suite',
   forMs: 120_000, waitedMs: null, why: null, leftMs: null, usualMs: null, first: null, ...o,
 });
 const TESTS = {
   runs: [
+    testRun({ pid: 0, state: 'running', unlisted: true, kind: 'it holds the quick place' }),
     testRun({ pid: 101, state: 'running', task: 'demo.1', taskName: 'demo.1', role: 'reviewer', commit: 'abcdef1234567', forMs: 300_000, leftMs: 600_000, usualMs: 900_000 }),
-    testRun({ pid: 102, position: 1, ahead: 0, place: 'next, once the machine has room', task: 'demo.2', taskName: 'demo.2', role: 'author', why: 'at most 1 at once (CALLBOARD_TEST_SLOTS)', first: { by: 'claude-lead', at: 1 } }),
-    testRun({ pid: 103, position: 2, ahead: 1, movable: true, place: 'after 1 run', task: 'demo.1', taskName: 'demo.1', role: 'author', kind: '2 files named', why: '1 earlier run waiting first' }),
+    testRun({ pid: 105, position: 1, ahead: 0, lane: 'fast', coreMin: 22.04, usualMs: 300_000, place: 'next, once the quick run in progress ends', task: 'demo.1', taskName: 'demo.1', role: 'author', kind: 'quick check' }),
+    testRun({ pid: 102, lane: 'slow', coreMin: 37.6, position: 1, ahead: 0, place: 'next, once the machine has room', task: 'demo.2', taskName: 'demo.2', role: 'author', why: 'at most 1 at once (CALLBOARD_TEST_SLOTS)', first: { by: 'claude-lead', at: 1 } }),
+    testRun({ pid: 103, lane: 'slow', position: 2, ahead: 1, movable: true, place: 'after 1 run', task: 'demo.1', taskName: 'demo.1', role: 'author', kind: '2 files named', why: '1 earlier run waiting first' }),
     testRun({ pid: 104, state: 'quick', task: 'demo.1', taskName: 'demo.1', role: 'author', kind: 'quick check' }),
   ],
   others: { running: 1, waiting: 2, quick: 0 }, load: '', newWaitMs: 1_800_000, pending: [],
@@ -2209,12 +2211,13 @@ test('the agents view lists the test queue, and a waiting run\'s first button, o
   p.run("runCommand(':agents'); render();");
   const pane = p.panes().find((e) => e.dataset['key'] === 'agents:tests')!;
   assert.ok(pane, 'a test queue pane');
-  assert.match(pane.text, /test queue1 running · 2 waiting · 1 quick/);
-  assert.match(pane.text, /running \(1\)demo\.1 reviewer: full suite at abcdef12, running 5m, about 10m left/);
-  assert.match(pane.text, /1\. demo\.2 author: full suite, waiting 2m · next, once the machine has room · moved first by claude-lead/);
+  assert.match(pane.text, /test queue2 running · 3 waiting · 1 outside/);
+  assert.match(pane.text, /running \(2\)a run in a sandbox, not listed: it holds the quick place.*demo\.1 reviewer: full suite at abcdef12, running 5m, about 10m left/);
+  assert.match(pane.text, /waiting in the fast lane, in order \(1\)1\. demo\.1 author: quick check, waiting 2m, about 22 core-minutes, usually 5m · next, once the quick run in progress ends/);
+  assert.match(pane.text, /waiting in the slow lane, in order \(2\)1\. demo\.2 author: full suite, waiting 2m, about 37\.6 core-minutes · next, once the machine has room · moved first by claude-lead/);
   assert.match(pane.text, /pid 102 · why: at most 1 at once/);
   assert.match(pane.text, /2\. demo\.1 author: 2 files named, waiting 2m · after 1 run first/);
-  assert.match(pane.text, /outside the queue \(1\)demo\.1 author: quick check/);
+  assert.match(pane.text, /outside the queue, by an older test runner \(1\)demo\.1 author: quick check/);
   assert.match(pane.text, /Other workspaces' runs, or runs of no task: 1 running, 2 waiting\./);
   assert.match(pane.text, /A new full run's wait: about 30m\./);
   const buttons = pane.all().filter((e) => e.tagName === 'BUTTON' && e.text === 'first');

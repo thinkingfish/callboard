@@ -13,7 +13,7 @@ import { openDb } from '../src/db.ts';
 import { moveFirst, testQueueView } from '../src/testqueue.ts';
 import { taskKey } from '../src/core/testqueue.ts';
 import { ROOT } from './base.ts';
-import { atEnd, logLines, machine, quick, runner, testDir, until } from './runner-helpers.ts';
+import { atEnd, logLines, machine, quick, recordCosts, runner, testDir, until } from './runner-helpers.ts';
 import { noSockets } from './sockets.ts';
 
 test('the cap holds, and a run killed with kill -9 frees its place', async (t) => {
@@ -73,6 +73,12 @@ test("a waiter killed with kill -9 loses its place, and the next waiter's ticket
   assert.ok(!existsSync(join(dir, `callboard-test-wait-${b.child.pid}.ticket`)), "the dead waiter's ticket was removed");
 });
 
+/** A run of the slow lane: its end-to-end file, on record, costs more than the rest of the suite. Recorded anew each time, as a run that passed records what it really cost. */
+function slowRun(t: TestContext, dir: string, name: string, env: NodeJS.ProcessEnv) {
+  recordCosts(dir, ROOT, { 'test/fixtures/runner/e2e-still-running.ts': { cpu: 10_000, took: 10_000 } });
+  return runner(t, dir, name, env, 'e2e-still-running.ts');
+}
+
 /** The test queue as callboard tests shows it, read from the test's lock directory. */
 function queueOf(t: TestContext, dir: string) {
   const db = openDb(join(dir, 'queue.db'));
@@ -126,7 +132,8 @@ test('a waiting run is listed by the files it runs: each path once, a glob as th
     runs.push(quick(t, dir, args, env, 'full'));
     await until(`the run of ${args.join(' ')} waits`, () => q.runs().filter((r) => r.state === 'waiting').length === runs.length);
   }
-  assert.deepEqual(q.runs().filter((r) => r.state === 'waiting').map((r) => r.kind), asked.map(([, kind]) => kind));
+  // The fast lane is listed first: of these, the run of two files.
+  assert.deepEqual(q.runs().filter((r) => r.state === 'waiting').map((r) => r.kind), [asked[2]![1], asked[0]![1], asked[1]![1]]);
   a.release();
   for (const r of runs) await r;
 });
@@ -141,7 +148,7 @@ test('a run moved to the head of the queue is admitted before earlier waiters, a
   await until('the second waits', () => /waiting for the machine/.test(b.stderr()));
   const c = runner(t, dir, 'c', env);
   await until('the third waits behind it', () => /1 earlier run waiting first/.test(c.stderr()));
-  assert.match(moveFirst(q.db, String(c.child.pid), 'developer', { dir }), /moved to the head of the test queue/);
+  assert.match(moveFirst(q.db, String(c.child.pid), 'developer', { dir }), /moved to the head of the fast lane/);
   assert.deepEqual(q.runs().filter((r) => r.state === 'waiting').map((r) => r.pid), [c.child.pid, b.child.pid], 'listed first at once');
   await until('the third says it was moved', () => /moved to the head of the queue by the developer/.test(c.stderr()));
   await until('the second counts it ahead', () => /1 earlier run waiting first/.test(b.stderr()));
@@ -185,36 +192,36 @@ test('a task\'s request moves only the earliest of its runs waiting, started fro
   c.release();
   await until('the run started by hand goes next, not the reviewer\'s', () => b.testPid() !== null);
   assert.equal(d.testPid(), null);
-  assert.match(logLines(dir).filter((l) => / admitted /.test(l)).at(-1)!, new RegExp(` admitted pid=${b.child.pid} .* passed=0$`));
+  assert.match(logLines(dir).filter((l) => / admitted /.test(l)).at(-1)!, new RegExp(` admitted pid=${b.child.pid} .* passed-core-min=0\\.0$`));
 });
 
-test('two runs with end-to-end files start side by side, and a third waits; a unit-only run starts beside them, and ahead of the third', async (t) => {
+test('two slow runs with end-to-end files start side by side, and a third waits; a fast run starts beside them, and ahead of the third', async (t) => {
   if (noSockets(t)) return;
   const dir = testDir(t);
   const m = machine(t, dir);
   const slot = join(dir, 'callboard-test-slot-1.lock');
-  const a = runner(t, dir, 'a', m.env, 'e2e-still-running.ts');
+  const a = slowRun(t, dir, 'a', m.env);
   await until('the first test runs', () => a.testPid() !== null);
   assert.match(logLines(dir)[0]!, / cost=1 e2e=yes /);
   // It holds the older runner's slot, so that runner waits too, under its own pid, so it is not counted twice.
   assert.equal(spawnSync('flock', ['-n', slot, 'true']).status, 1);
   assert.equal(readFileSync(slot, 'utf8'), String(a.child.pid));
 
-  const b = runner(t, dir, 'b', m.env, 'e2e-still-running.ts');
+  const b = slowRun(t, dir, 'b', m.env);
   await until('a second run with end-to-end files starts beside it', () => b.testPid() !== null);
   assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${b.child.pid} .* in-progress=1 cost=1 e2e=yes `));
   assert.equal(readFileSync(slot, 'utf8'), String(a.child.pid), 'the slot stays with the first');
   const c = runner(t, dir, 'c', m.env); // unit files only
-  await until('a unit-only run starts beside them', () => c.testPid() !== null);
-  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${c.child.pid} .* in-progress=2 cost=0\\.5 e2e=no `));
+  await until('a fast run starts beside them', () => c.testPid() !== null);
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${c.child.pid} .* in-progress=2 cost=0\\.5 e2e=no lane=fast `));
 
-  const d = runner(t, dir, 'd', m.env, 'e2e-still-running.ts');
+  const d = slowRun(t, dir, 'd', m.env);
   await until('the third says why it waits', () => /waiting for the machine/.test(d.stderr()));
   assert.match(d.stderr(), /3 runs in progress, 2 runs are in their end-to-end tests \(at most 2 runs with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it\); next check/);
-  const e = runner(t, dir, 'e', m.env); // unit files only, behind the third in line
-  await until('a unit-only run goes ahead of the third', () => e.testPid() !== null);
-  assert.match(e.stderr(), /^starting ahead of 1 earlier run that waits on the end-to-end limit \(this run has no end-to-end files\): CPU /m);
-  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${e.child.pid} .* e2e=no .* passed=1$`));
+  const e = runner(t, dir, 'e', m.env); // behind the third in line
+  await until('a fast run goes ahead of the third', () => e.testPid() !== null);
+  assert.equal(e.stderr().includes('waiting'), false);
+  assert.match(logLines(dir).at(-1)!, new RegExp(` admitted pid=${e.child.pid} .* lane=fast .* passed-core-min=0\\.0$`));
   e.release();
   c.release();
   a.release();
@@ -223,13 +230,13 @@ test('two runs with end-to-end files start side by side, and a third waits; a un
   assert.equal(readFileSync(slot, 'utf8'), String(d.child.pid), 'the free slot went to the third');
 });
 
-test('CALLBOARD_TEST_E2E_RUNS=1 runs one run with end-to-end files at a time, however idle the machine', async (t) => {
+test('CALLBOARD_TEST_E2E_RUNS=1 runs one slow run with end-to-end files at a time, however idle the machine', async (t) => {
   if (noSockets(t)) return;
   const dir = testDir(t);
   const env = { ...machine(t, dir).env, CALLBOARD_TEST_E2E_RUNS: '1' };
-  const a = runner(t, dir, 'a', env, 'e2e-still-running.ts');
+  const a = slowRun(t, dir, 'a', env);
   await until('the first test runs', () => a.testPid() !== null);
-  const b = runner(t, dir, 'b', env, 'e2e-still-running.ts');
+  const b = slowRun(t, dir, 'b', env);
   await until('the second says why it waits', () => /waiting for the machine/.test(b.stderr()));
   assert.match(b.stderr(), /1 run in progress, 1 run is in its end-to-end tests \(at most 1 run with end-to-end tests at once; set CALLBOARD_TEST_E2E_RUNS to change it\); next check/);
   a.release();
@@ -237,7 +244,7 @@ test('CALLBOARD_TEST_E2E_RUNS=1 runs one run with end-to-end files at a time, ho
   await until('the second runs', () => b.testPid() !== null);
 });
 
-test("a run with end-to-end files waits while an older runner holds its slot", async (t) => {
+test("a slow run with end-to-end files waits while an older runner holds its slot", async (t) => {
   if (noSockets(t)) return;
   const dir = testDir(t);
   const m = machine(t, dir);
@@ -245,7 +252,7 @@ test("a run with end-to-end files waits while an older runner holds its slot", a
   const old = spawn('flock', [join(dir, 'callboard-test-slot-1.lock'), '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'ignore'] });
   atEnd(t, () => old.kill());
   await new Promise<void>((ok) => old.stdout!.once('data', () => ok()));
-  const a = runner(t, dir, 'a', m.env, 'e2e-still-running.ts');
+  const a = slowRun(t, dir, 'a', m.env);
   await until('it says why it waits', () => /a run of an older test runner is in progress, and that runner runs alone/.test(a.stderr()));
   assert.match(a.stderr(), /1 run in progress/);
   assert.equal(a.testPid(), null);

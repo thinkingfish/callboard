@@ -11,6 +11,10 @@
 // a temp file it alone creates, then renames it over the old one (review
 // round 1). Two runs that end at once may each write it; the last one's times
 // stand, and the other's files keep their earlier times.
+//
+// Beside them, in callboard-test-cpu.json, it keeps the CPU time each file
+// used, which with the times says what a run costs (estimate in
+// src/core/testqueue.ts), and so which lane of the test queue it waits in.
 // Its name does not end in .test.ts, so the suite does not run it.
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,6 +23,8 @@ import { join, resolve } from 'node:path';
 import type { FileTime } from './tier-times.ts';
 
 export const TIMES_FILE = 'callboard-test-times.json';
+/** What each file's process and those it waited for used of the CPU when it last passed, in ms (test/cpu-limit.ts), kept as the times are. */
+export const CPU_FILE = 'callboard-test-cpu.json';
 
 /** Each project's times: for each test file, by its path in the project, its last time in ms. */
 type Store = Record<string, Record<string, number>>;
@@ -48,9 +54,9 @@ export function timesDir(runtime: string | undefined, base = tmpdir()): string |
   }
 }
 
-function readStore(dir: string): Store {
+function readStore(dir: string, name: string): Store {
   try {
-    const s = JSON.parse(readFileSync(join(dir, TIMES_FILE), 'utf8')) as unknown;
+    const s = JSON.parse(readFileSync(join(dir, name), 'utf8')) as unknown;
     return s && typeof s === 'object' && !Array.isArray(s) ? (s as Store) : {};
   } catch {
     return {};
@@ -58,8 +64,8 @@ function readStore(dir: string): Store {
 }
 
 /** A project's recorded times, by each file's path in the project: none when nothing is recorded or the file cannot be read. */
-export function readTimes(dir: string, project: string): Map<string, number> {
-  const mine = readStore(dir)[project];
+export function readTimes(dir: string, project: string, name = TIMES_FILE): Map<string, number> {
+  const mine = readStore(dir, name)[project];
   const out = new Map<string, number>();
   if (mine && typeof mine === 'object') for (const [f, ms] of Object.entries(mine)) if (typeof ms === 'number' && Number.isFinite(ms)) out.set(f, ms);
   return out;
@@ -121,18 +127,18 @@ export function ownTimes(ran: FileTime[], held: Map<string, number>, rel: (file:
  * Records a run's times for a project, over what was recorded before, and
  * drops the project's files that no longer exist in it (`root`).
  */
-export function recordTimes(dir: string, project: string, root: string, times: Map<string, number>): void {
+export function recordTimes(dir: string, project: string, root: string, times: Map<string, number>, name = TIMES_FILE): void {
   if (!times.size) return;
-  const store = readStore(dir);
-  const mine: Record<string, number> = Object.fromEntries(readTimes(dir, project));
+  const store = readStore(dir, name);
+  const mine: Record<string, number> = Object.fromEntries(readTimes(dir, project, name));
   for (const [f, ms] of times) mine[f] = ms;
   for (const f of Object.keys(mine)) if (!existsSync(resolve(root, f))) delete mine[f];
   store[project] = mine;
   // A name no other run takes, created only if absent ('wx'), so the write never follows a link or opens another run's file.
-  const tmp = join(dir, `${TIMES_FILE}.${process.pid}.${randomUUID()}.tmp`);
+  const tmp = join(dir, `${name}.${process.pid}.${randomUUID()}.tmp`);
   try {
     writeFileSync(tmp, `${JSON.stringify(store)}\n`, { flag: 'wx', mode: 0o600 });
-    renameSync(tmp, join(dir, TIMES_FILE));
+    renameSync(tmp, join(dir, name));
   } catch (e) {
     // The times are a hint: a run that cannot record them still ran. The temp file goes, unless it was there before: not this run's.
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') rmSync(tmp, { force: true });

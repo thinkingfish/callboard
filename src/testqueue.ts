@@ -8,12 +8,13 @@
 // the runner starts, `flock -n -E 75 <ticket> -c 'echo held; exec cat'`,
 // which lives in the runner's process tree for as long as the run waits:
 // its arguments name the ticket. The runner removes the ticket once the run
-// is admitted. Runs that arrived earlier, or were moved to the head of the
-// queue (callboard tests first, below), and still wait go first, except
-// that a run with no end-to-end files passes a run that the end-to-end limit
-// holds (queue, which the runner uses too); an admitted run holds
-// callboard-test-run-<pid>.lock, which says whether it has end-to-end
-// files.
+// is admitted. Each run waits in the fast lane or the slow one, by what it
+// costs: within its lane, runs that arrived earlier, or were moved to its
+// head (callboard tests first, below), go first, and turnOf in
+// src/core/testqueue.ts says which lane's first run goes next (queue, which
+// the runner uses too). An admitted run holds
+// callboard-test-run-<pid>.lock, which says its lane and whether it has
+// end-to-end files.
 //
 // Who waits and who runs is read as the runner reads it, for both, in
 // src/testqueuefiles.ts:
@@ -43,10 +44,10 @@ import { nowMs } from './clock.ts';
 import { all } from './store.ts';
 import { taskName } from './core/names.ts';
 import {
-  DEFAULT_E2E_RUNS, ORDER_FORMAT, type FirstRequest, type Placed, type RunSession, type Took, credits, inOrder, live, older, placeOf, requestsFor, spanText, taskKey, usualTook, waitForNew,
+  BOUND_LINES, DEFAULT_E2E_RUNS, ORDER_FORMAT, type FirstRequest, type Lane, type Placed, type RunSession, type Took, type Turn, credits, inOrder, live, older, requestsFor, spanText, taskKey, turnOf, usualTook, waitForNew,
 } from './core/testqueue.ts';
 import { type ProcTable, cmdline, treeOf } from './resources.ts';
-import { type OpenFile, TICKET, before, parseTicket, procLocks, queue, read, requestsIn, runsIn, sessionOf, strOr, waitersIn } from './testqueuefiles.ts';
+import { type OpenFile, PLACE_LOCK, TICKET, before, laneOn, laneState, parseTicket, procLocks, queue, read, readCount, requestsIn, runsIn, sessionOf, strOr, waitersIn } from './testqueuefiles.ts';
 export {
   LOCK_READINGS, type OpenFile, RUN, type RunLock, SLOT, TICKET, type Waiter, before, flockHeld, heldInProcLocks, lockKey, parseTicket, procLocks, queue, requestsIn, runsIn, ticketName, waitersIn,
 } from './testqueuefiles.ts';
@@ -85,7 +86,7 @@ export function queuePlace(t: ProcTable, pid: number, locks?: string): QueuePlac
     const dir = join(root, dirname(ticket));
     const ws = waitersIn(dir, held);
     const now = nowMs();
-    const { ahead } = queue(me, ws, runsIn(dir, held), requestsIn(dir, new Set([...ws.map((w) => w.pid), me.pid]), now), now);
+    const { ahead } = queue(me, ws, runsIn(dir, held), requestsIn(dir, new Set([...ws.map((w) => w.pid), me.pid]), now), now, readCount(dir).passed);
     return { ahead, arrived: me.arrived };
   }
   return null;
@@ -95,13 +96,15 @@ export function queuePlace(t: ProcTable, pid: number, locks?: string): QueuePlac
 //
 // callboard tests: the test queue behind `npm test` (test/admission.ts), as
 // the runs announce themselves under $XDG_RUNTIME_DIR: each run in progress
-// (callboard-test-run-<pid>.lock), each waiting run in the order it will be
-// admitted (callboard-test-wait-<pid>.ticket, with why it waits in
-// callboard-test-wait-<pid>.why), and each quick check, which runs outside
-// the queue (callboard-test-quick-<pid>.lock, with how many files it runs at
-// once in callboard-test-quick-<pid>.why while its CPU gate holds files
-// back). A run in progress and a quick check name the test files they are
-// running now in callboard-test-<run|quick>-<pid>.files. A run maps to the task of
+// (callboard-test-run-<pid>.lock, with how many files it runs at once in
+// callboard-test-run-<pid>.why while its CPU gate holds files back), and each
+// waiting run, by lane, in the order it will be admitted
+// (callboard-test-wait-<pid>.ticket, with why it waits in
+// callboard-test-wait-<pid>.why). A quick check of a runner from before the
+// lanes runs outside the queue (callboard-test-quick-<pid>.lock, .why). A
+// run in progress names the test files it is
+// running now in callboard-test-run-<pid>.files. A run that could not write
+// the directory shows only by the quick place it holds. A run maps to the task of
 // the Callboard session it was started from, which its ticket records, else
 // to the task that owns the worktree it tests. Reading changes nothing, and
 // opens every file read-only: a sandboxed session may read the queue's
@@ -117,7 +120,7 @@ export function queuePlace(t: ProcTable, pid: number, locks?: string): QueuePlac
 // moment can be missed. Only without flock does the pid stand in.
 //
 // callboard tests first moves a waiting run, or a task's next run, to the
-// head of the queue by writing a request the waiters read
+// head of its lane by writing a request the waiters read
 // (src/core/testqueue.ts). It reads the queue and writes the request under
 // the admission lock, so no admission check runs between the two.
 
@@ -172,7 +175,7 @@ function lockHeld(file: string): boolean | null {
     return false;
   }
   try {
-    const r = spawnSync('flock', ['-n', '-E', '75', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
+    const r = spawnSync('flock', ['-s', '-n', '-E', '75', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
     return r.error ? null : r.status === 75;
   } finally {
     closeSync(fd);
@@ -202,8 +205,9 @@ export interface Moved {
 /** A run as its files say. */
 export interface QueueRun {
   pid: number;
+  /** quick: an older runner's quick check, which starts at once, outside the queue. */
   state: 'running' | 'waiting' | 'quick';
-  /** ms since the epoch: when it asked to start (not known for a quick check or an older runner's run). */
+  /** ms since the epoch: when it asked to start (not known for an older runner's quick check or run). */
   arrived: number | null;
   /** ms since the epoch: when it started running; null while it waits. */
   started: number | null;
@@ -212,14 +216,27 @@ export interface QueueRun {
   /** The Callboard session it was started from; null when started by hand, or by an older runner. */
   session: RunSession | null;
   commit: string | null;
+  /** Its size (runCost in test/admission.ts). */
   cost: number | null;
+  /** Its lane, its cost in core-minutes, and its checkout's line between the lanes; null for an older runner's. */
+  lane: Lane | null;
+  coreMin: number | null;
+  line: number | null;
+  /** Whether it is a quick check. */
+  quick: boolean;
+  /** Whether it holds the quick place. */
+  place: boolean;
+  /** How long its files should take on a machine with room, in ms. */
+  expectMs: number | null;
+  /** A run that could not list itself, as in an agent's sandbox: known only by the quick place it holds. */
+  unlisted: boolean;
   /** How many files it names: 0 for the whole suite. */
   named: number;
   e2e: boolean | null;
   e2eRuns: number | null;
   /** ORDER_FORMAT when its runner reads requests to move a run first. */
   format: number;
-  /** Why it waits, as it said at its last check, and when; a quick check's, how many files it runs at once while its CPU gate holds files back. */
+  /** Why it waits, as it said at its last check, and when; once it runs, how many files it runs at once while its CPU gate holds files back. */
   why: string | null;
   whyAt: number | null;
   /** The test files it is running now, as it said within the last seconds: none before its files start, or from an older runner. */
@@ -237,6 +254,8 @@ export interface QueueFiles {
   runs: QueueRun[];
   requests: FirstRequest[];
   history: Took[];
+  /** The core-minutes of the fast runs that have passed the slow lane's first run (LaneState). */
+  passed: number;
 }
 
 function readJson(file: string): Record<string, unknown> | null {
@@ -271,6 +290,7 @@ export function placed(r: QueueRun): Placed {
   return {
     pid: r.pid, arrived: r.arrived ?? 0, format: r.format, cwd: r.cwd, session: r.session,
     ...(r.e2e !== null ? { e2e: r.e2e } : {}), ...(r.e2e !== null && r.e2eRuns !== null ? { e2eRuns: r.e2eRuns } : {}),
+    ...(r.lane !== null ? { lane: r.lane, coreMin: r.coreMin ?? 0, line: r.line ?? 0, quick: r.quick } : {}),
   };
 }
 
@@ -284,10 +304,16 @@ export function tookHistory(dir: string): Took[] {
   }
   const out: Took[] = [];
   for (const line of text.split('\n')) {
-    const m = /^\S+ finished .* took=(\d+)s cost=([\d.]+)/.exec(line);
-    if (m) out.push({ took: Number(m[1]) * 1000, cost: Number(m[2]) });
+    const m = /^\S+ finished .* took=(\d+)s cost=([\d.]+)(?: lane=\w+ core-min=([\d.]+))?/.exec(line);
+    if (m) out.push({ took: Number(m[1]) * 1000, cost: Number(m[2]), coreMin: m[3] ? Number(m[3]) : null });
   }
   return out;
+}
+
+/** What a run's file says of its lane; nothing known for an older runner's. */
+function laneRow(f: Record<string, unknown>): Pick<QueueRun, 'lane' | 'coreMin' | 'line' | 'quick' | 'place' | 'expectMs' | 'unlisted'> {
+  const l = laneOn(f);
+  return { lane: l.lane ?? null, coreMin: l.coreMin ?? null, line: l.line ?? null, quick: !!l.quick, place: f['place'] === true, expectMs: numOr(f['expectMs'], null), unlisted: false };
 }
 
 /** The queue's files, with `alive` judging each run's file. A pid request counts only while its run waits. */
@@ -296,13 +322,13 @@ function scan(dir: string, now: number, alive: (file: string, pid: number) => bo
   try {
     names = readdirSync(dir);
   } catch {
-    return { runs: [], requests: [], history: [] };
+    return { runs: [], requests: [], history: [], passed: 0 };
   }
   const runs: QueueRun[] = [];
   const base = (pid: number, state: QueueRun['state'], f: Record<string, unknown>): QueueRun => ({
     pid, state, arrived: numOr(f['arrived'], null), started: null, cwd: strOr(f['cwd']), session: sessionOf(f['session']), commit: strOr(f['commit']), cost: numOr(f['cost'], null),
     named: numOr(f['named'], 0) ?? 0, e2e: typeof f['e2e'] === 'boolean' ? f['e2e'] : null, e2eRuns: numOr(f['e2eRuns'], null),
-    format: numOr(f['format'], 0) ?? 0, why: null, whyAt: null, files: [], first: movedOf(f['first']), slot: null,
+    format: numOr(f['format'], 0) ?? 0, why: null, whyAt: null, files: [], first: movedOf(f['first']), slot: null, ...laneRow(f),
   });
   for (const name of names) {
     const m = /^callboard-test-(run|wait|quick)-(\d+)\.(lock|ticket)$/.exec(name);
@@ -313,17 +339,22 @@ function scan(dir: string, now: number, alive: (file: string, pid: number) => bo
     const f = readJson(join(dir, name));
     if (!f || !alive(join(dir, name), pid)) continue; // being written, not one of ours, or its run is gone
     const files = kind === 'wait' ? [] : openIn(join(dir, `callboard-test-${kind}-${pid}.files`));
-    if (kind === 'run') runs.push({ ...base(pid, 'running', f), started: numOr(f['started'], null), files });
-    else {
-      // A waiter says why it waits; a quick check, while its CPU gate holds files back, how many it runs at once.
-      const why = readJson(join(dir, `callboard-test-${kind}-${pid}.why`));
-      const said = { why: strOr(why?.['why']), whyAt: numOr(why?.['at'], null) };
-      if (kind === 'quick') runs.push({ ...base(pid, 'quick', f), started: numOr(f['started'], null), ...said, files });
-      else runs.push({ ...base(pid, 'waiting', f), ...said });
-    }
+    // A waiter says why it waits; a run in progress, while its CPU gate holds files back, how many it runs at once.
+    const why = readJson(join(dir, `callboard-test-${kind}-${pid}.why`));
+    const said = { why: strOr(why?.['why']), whyAt: numOr(why?.['at'], null) };
+    if (kind === 'wait') runs.push({ ...base(pid, 'waiting', f), ...said });
+    else runs.push({ ...base(pid, kind === 'quick' ? 'quick' : 'running', f), started: numOr(f['started'], null), ...said, files, ...(kind === 'quick' ? { quick: true, place: true, lane: 'fast' as const } : {}) });
   }
   // An admitted run holds its run lock before it gives up its ticket.
   const running = new Set(runs.filter((x) => x.state === 'running').map((x) => x.pid));
+  const bare = (o: Partial<QueueRun>): QueueRun => ({ ...base(0, 'running', {}), ...o });
+  // A run that holds the quick place though none of those read does could not list itself. A run lets go of its lock
+  // file and the place one after the other, so the place is looked at again.
+  const place = join(dir, PLACE_LOCK);
+  if (!runs.some((r) => r.state === 'running' && r.place) && names.includes(PLACE_LOCK)) {
+    const found = runsIn(dir, (f) => alive(f, 0)).find((r) => r.unlisted);
+    if (found && alive(place, 0)) runs.push(bare({ e2e: false, lane: 'fast', place: true, unlisted: true }));
+  }
   // A held slot lock is an older runner's run with end-to-end files, unless it names a run of this runner, which holds
   // the older runners' slots so they wait for it: counted as admission counts it (runsIn).
   for (const name of names) {
@@ -331,14 +362,11 @@ function scan(dir: string, now: number, alive: (file: string, pid: number) => bo
     if (!m) continue;
     const file = join(dir, name);
     if (running.has(Number((read(file) ?? '').trim()) || 0) || !alive(file, 0)) continue;
-    runs.push({
-      pid: 0, state: 'running', arrived: null, started: null, cwd: null, session: null, commit: null, cost: null, named: 0, e2e: true, e2eRuns: null,
-      format: 0, why: null, whyAt: null, files: [], first: null, slot: Number(m[1]),
-    });
+    runs.push(bare({ e2e: true, slot: Number(m[1]) }));
   }
   const kept = runs.filter((x) => x.state !== 'waiting' || !running.has(x.pid));
   const waiting = new Set(kept.filter((x) => x.state === 'waiting').map((x) => x.pid));
-  return { runs: kept, requests: requestsIn(dir, waiting, now), history: tookHistory(dir) };
+  return { runs: kept, requests: requestsIn(dir, waiting, now), history: tookHistory(dir), passed: readCount(dir).passed };
 }
 
 const lockAlive = (file: string, pid: number) => lockHeld(file) ?? !processGone(pid);
@@ -424,14 +452,20 @@ export interface TestRunView {
   state: QueueRun['state'];
   /** The workspace of the task it maps to (the client column of its initiative). */
   workspace: string | null;
-  /** Its place among the waiting runs, from 1; null for the others. */
+  /** The lane it waits or runs in; an older runner's waiting run is in the slow one, and its run in progress in neither (null). */
+  lane: Lane | null;
+  /** What it is expected to cost, in core-minutes; null for an older runner's. */
+  coreMin: number | null;
+  /** A run in progress that could not list itself, known only by the quick place it holds. */
+  unlisted: boolean;
+  /** Its place in its lane, from 1; null for a run that does not wait. */
   position: number | null;
-  /** A waiting run: how many runs go before it, and how many earlier runs it goes ahead of (a unit-only run passing runs the end-to-end limit holds), as admission counts them. */
+  /** A waiting run: how many runs go before it, and how many earlier runs an older runner's unit-only run goes ahead of (those the end-to-end limit holds), as admission counts them. */
   ahead: number | null;
   passing: number;
-  /** A waiting run with end-to-end files that the end-to-end limit holds now. */
-  held: boolean;
-  /** Whether tests first can move it: a waiting run of a runner that reads the order, with a run before it. */
+  /** What of the lanes' rules holds a waiting run: the end-to-end limit, or the quick place. */
+  held: Turn['held'];
+  /** Whether tests first can move it: a waiting run of a runner that reads the order, with a run of its lane before it. */
   movable: boolean;
   /** Where a waiting run stands (placeText); '' for the others. */
   place: string;
@@ -450,14 +484,15 @@ export interface TestRunView {
   why: string | null;
   /** The test files a run in progress or a quick check is running now, the longest running first; none in the console's board. */
   files: OpenFile[];
-  /** A run in progress: about how long it has left, from the usual time of recent runs of its size; negative past it. */
+  /** A run in progress: about how long it has left; negative past its usual time. */
   leftMs: number | null;
+  /** About how long it takes once it starts: the usual time of recent runs that cost about as much, or else what its files should take. */
   usualMs: number | null;
   first: Moved | null;
 }
 
 export interface TestQueueView {
-  /** Running, then waiting in the order they go, then quick checks. */
+  /** Running, then the fast lane and the slow lane, each in the order it goes, then older runners' quick checks. */
   runs: TestRunView[];
   /** For a workspace's view: the runs of other workspaces' tasks, or of no task, as counts. */
   others: { running: number; waiting: number; quick: number } | null;
@@ -478,7 +513,8 @@ const tilde = (p: string) => {
 
 function kindText(r: QueueRun): string {
   if (r.slot !== null) return `end-to-end files, by an older test runner holding slot ${r.slot}`;
-  const what = r.state === 'quick' ? 'quick check' : r.named ? `${r.named} file${r.named === 1 ? '' : 's'} named` : 'full suite';
+  if (r.unlisted) return 'it holds the quick place';
+  const what = r.state === 'quick' || r.quick ? 'quick check' : r.named ? `${r.named} file${r.named === 1 ? '' : 's'} named` : 'full suite';
   return r.e2e === false ? `${what}, no end-to-end files` : r.state === 'quick' && r.e2e ? `${what}, with end-to-end files` : what;
 }
 
@@ -494,13 +530,22 @@ function e2eLimitFor(runs: readonly QueueRun[]): number {
   return latest?.e2eRuns ?? DEFAULT_E2E_RUNS;
 }
 
-/** The waiting runs in the order they go, each with its place as admission counts it. */
-function waitingInOrder(files: QueueFiles, now: number): { run: QueueRun; ahead: number; passing: number }[] {
+interface Waiting {
+  run: QueueRun;
+  /** Its place in its lane, from 1. */
+  position: number;
+  turn: Turn;
+}
+
+/** The waiting runs, the fast lane's and then the slow lane's, each in the order it goes, with their turns as admission counts them. */
+function waitingInOrder(files: QueueFiles, now: number): Waiting[] {
   const waiting = files.runs.filter((r) => r.state === 'waiting');
-  const inE2e = files.runs.filter((r) => r.state === 'running' && r.e2e !== false).length;
+  const state = laneState(files.runs.filter((r) => r.state !== 'waiting').map((r) => ({ e2e: r.state === 'running' && r.e2e !== false, place: r.place, ...(r.lane ? { lane: r.lane } : {}) })), files.passed);
   const ps = waiting.map(placed);
   const byPid = new Map(waiting.map((r) => [r.pid, r]));
-  return inOrder(ps, files.requests, now).map((p) => ({ run: byPid.get(p.pid)!, ...placeOf(p, ps, inE2e, files.requests, now) }));
+  const order = inOrder(ps, files.requests, now);
+  return [order.filter((p) => p.lane === 'fast'), order.filter((p) => p.lane !== 'fast')]
+    .flatMap((lane) => lane.map((p, i) => ({ run: byPid.get(p.pid)!, position: i + 1, turn: turnOf(p, ps, state, files.requests, now) })));
 }
 
 /**
@@ -516,8 +561,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
   const owners = worktreeTasks(db);
   const taskOf = (r: QueueRun) => runTask(db, r, owners, home);
   const fullCost = files.history.filter((h) => h.cost >= 8).at(-1)?.cost ?? 8;
-  const usual = (r: QueueRun) => usualTook(files.history, r.cost ?? fullCost);
-  const inE2e = files.runs.filter((r) => r.state === 'running' && r.e2e !== false).length;
+  const usual = (r: QueueRun) => (r.unlisted ? null : (r.coreMin === null ? null : usualTook(files.history, r.cost ?? fullCost, r.coreMin) ?? r.expectMs) ?? usualTook(files.history, r.cost ?? fullCost));
   const limit = e2eLimitFor(files.runs);
 
   const running = files.runs.filter((r) => r.state === 'running').sort((a, b) => (a.started ?? 0) - (b.started ?? 0));
@@ -525,38 +569,38 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
   const moves = credits(waiting.map((w) => placed(w.run)), files.requests, now);
   const quick = files.runs.filter((r) => r.state === 'quick').sort((a, b) => (a.started ?? 0) - (b.started ?? 0));
 
-  const view = (r: QueueRun, place: { position: number; ahead: number; passing: number } | null): TestRunView => {
+  const view = (r: QueueRun, place: Waiting | null): TestRunView => {
     const v = draft(r, place);
-    return { ...v, place: placeText(v) };
+    return { ...v, place: place ? placeText(v, place.turn.yields) : '' };
   };
-  const draft = (r: QueueRun, place: { position: number; ahead: number; passing: number } | null): TestRunView => {
+  const draft = (r: QueueRun, place: Waiting | null): TestRunView => {
     const t = taskOf(r);
-    const u = r.state === 'running' ? usual(r) : null;
+    const u = r.state === 'quick' ? null : usual(r);
     const since = r.state === 'waiting' ? r.arrived : r.started;
     const moved = r.state === 'waiting' ? moves.get(r.pid)?.[0] ?? null : null;
     return {
-      pid: r.pid, slot: r.slot, state: r.state, workspace: t?.client ?? null, position: place?.position ?? null, ahead: place?.ahead ?? null, passing: place?.passing ?? 0,
-      held: !!place && r.e2e !== false && inE2e >= (r.e2eRuns ?? limit),
-      movable: !!place && place.ahead > 0 && !older(placed(r)), place: '',
+      pid: r.pid, slot: r.slot, state: r.state, workspace: t?.client ?? null, lane: r.lane ?? (place ? 'slow' : null), coreMin: r.coreMin, unlisted: r.unlisted,
+      position: place?.position ?? null, ahead: place?.turn.ahead ?? null, passing: place?.turn.passing ?? 0, held: place?.turn.held ?? null,
+      movable: !!place && place.turn.ahead > 0 && place.position > 1 && !older(placed(r)), place: '',
       task: t?.task ?? null, taskName: t?.name ?? null, role: t?.role ?? null, dir: r.cwd ? tilde(r.cwd) : null, commit: r.commit,
       kind: kindText(r), forMs: since ? now - since : null, waitedMs: r.state === 'running' && r.arrived && r.started ? r.started - r.arrived : null,
-      why: r.why, files: r.files, leftMs: u !== null && r.started ? u - (now - r.started) : null, usualMs: u,
+      why: r.why, files: r.files, leftMs: u !== null && r.state === 'running' && r.started ? u - (now - r.started) : null, usualMs: u,
       first: moved ? { by: moved.by, at: moved.at, ...(moved.task ? { task: moved.task } : {}) } : r.first,
     };
   };
   const every = [
     ...running.map((r) => view(r, null)),
-    ...waiting.map((w, i) => view(w.run, { position: i + 1, ahead: w.ahead, passing: w.passing })),
+    ...waiting.map((w) => view(w.run, w)),
     ...quick.map((r) => view(r, null)),
   ];
 
-  // A new full run waits on the end-to-end limit for the runs in progress with end-to-end files, and for each such waiter ahead of it.
-  const left = running.filter((r) => r.e2e !== false).map((r) => {
+  // A new full run waits on the slow lane's end-to-end limit for the slow runs in progress with end-to-end files, and for each such waiter ahead of it.
+  const left = running.filter((r) => r.e2e !== false && r.lane !== 'fast').map((r) => {
     const u = usual(r);
     return u === null || !r.started ? null : Math.max(0, u - (now - r.started));
   });
   // A waiter of a size no finished run had yet counts as a full run.
-  const ahead = waiting.filter((w) => w.run.e2e !== false).map((w) => usual(w.run) ?? usualTook(files.history, fullCost));
+  const ahead = waiting.filter((w) => w.run.e2e !== false && w.run.lane !== 'fast').map((w) => usual(w.run) ?? usualTook(files.history, fullCost));
   const newWaitMs = waitForNew(left, ahead, limit);
   const newWaitUnknown = newWaitMs !== null ? null : running.some((r) => r.slot !== null) ? 'older-runner' : 'history';
 
@@ -591,7 +635,7 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 /** "callboard.102 test-queue-view (author)", or the directory. */
 export function runWho(v: TestRunView): string {
-  return v.task ? `${v.task} ${v.taskName} (${v.role})` : v.dir ?? 'an older runner (directory not recorded)';
+  return v.unlisted ? 'a run in a sandbox, not listed' : v.task ? `${v.task} ${v.taskName} (${v.role})` : v.dir ?? 'an older runner (directory not recorded)';
 }
 
 /** One run's "for how long" and estimate: "running 12m, about 8m left (usually 20m); waited 30m". */
@@ -602,15 +646,23 @@ export function runTime(v: TestRunView): string {
   return `${run}${left}${v.waitedMs !== null && v.waitedMs >= 1000 ? `; waited ${spanText(v.waitedMs)}` : ''}`;
 }
 
+/** "about 22 core-minutes", and for a run that waits, "usually 5m" once it starts; '' when not known. */
+export function costText(v: TestRunView): string {
+  const cost = v.coreMin === null ? [] : [`about ${Number(v.coreMin.toFixed(1))} core-minutes`];
+  return [...cost, ...(v.state === 'waiting' && v.usualMs !== null ? [`usually ${spanText(v.usualMs)}`] : [])].join(', ');
+}
+
 /**
- * Where a waiting run stands, as admission counts it: "next, once an
- * end-to-end place frees", "next, once the machine has room", or "after 2
- * runs"; and, for a run with no end-to-end files, the runs held by the
- * end-to-end limit it goes ahead of.
+ * Where a waiting run stands, as admission counts it: "after 2 runs", or
+ * "next" and what it still waits for. `yields` says that the slow lane's
+ * first run is one of those before it. An older runner's unit-only run says
+ * which runs, held by the end-to-end limit, it goes ahead of.
  */
-export function placeText(v: TestRunView): string {
+function placeText(v: TestRunView, yields: boolean): string {
   if (v.ahead === null) return '';
-  const when = v.ahead > 0 ? `after ${plural(v.ahead, 'run')}` : v.held ? 'next, once an end-to-end place frees' : 'next, once the machine has room';
+  const when = v.ahead > 0 ? `after ${plural(v.ahead, 'run')}${yields ? `, ${v.ahead > 1 ? 'one of them ' : ''}the slow lane's first: quick runs have passed it enough` : ''}`
+    : v.held === 'limit' ? 'next, once an end-to-end place frees'
+      : v.held === 'place' ? 'next, once the quick run in progress ends' : 'next, once the machine has room';
   return v.passing ? `${when}; ahead of ${plural(v.passing, 'earlier run')} the end-to-end limit holds (no end-to-end files)` : when;
 }
 
@@ -629,7 +681,10 @@ export function queueSummary(q: TestQueueView): string {
     : q.newWaitMs < 60_000 ? 'a new full run would start once the machine has room'
       : `a new full run would wait about ${spanText(q.newWaitMs)} for the end-to-end limit (CPU, disk, or memory can hold it longer)`;
   const load = q.load ? `${q.load[0]!.toUpperCase()}${q.load.slice(1)}; ` : '';
-  return `${count('running')} running, ${count('waiting')} waiting, ${plural(count('quick'), 'quick check')} outside the queue${others}. ${load}${wait}.`;
+  const inLane = (l: Lane) => q.runs.filter((r) => r.state === 'waiting' && r.lane === l).length;
+  const lanes = inLane('fast') ? ` (${inLane('fast')} in the fast lane, ${inLane('slow')} in the slow lane)` : '';
+  const quick = count('quick') ? `, ${plural(count('quick'), 'quick check')} of an older test runner outside the queue` : '';
+  return `${count('running')} running, ${count('waiting')} waiting${lanes}${quick}${others}. ${load}${wait}.`;
 }
 
 /** How many open test files callboard tests names for each run; --json has them all. */
@@ -646,22 +701,27 @@ function openText(v: TestRunView): string[] {
 export function testsText(q: TestQueueView): string {
   const out = [`Test queue: ${queueSummary(q)}`];
   const at = (v: TestRunView) => (v.commit ? ` at ${v.commit.slice(0, 10)}` : '');
+  const also = (text: string) => (text ? `; ${text}` : '');
   const running = q.runs.filter((r) => r.state === 'running');
-  const waiting = q.runs.filter((r) => r.state === 'waiting');
   const quick = q.runs.filter((r) => r.state === 'quick');
   if (running.length) {
     out.push('', 'Running:');
-    for (const v of running) out.push(`  ${v.slot !== null ? `slot ${v.slot}` : `pid ${v.pid}`}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${v.first ? `; ${movedText(v.first)}` : ''}`, ...openText(v));
+    for (const v of running) {
+      if (v.unlisted) out.push(`  ${runWho(v)}: ${v.kind}`);
+      else out.push(`  ${v.slot !== null ? `slot ${v.slot}` : `pid ${v.pid}`}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${also(costText(v))}${v.first ? `; ${movedText(v.first)}` : ''}${also(v.why ?? '')}`, ...openText(v));
+    }
   }
-  if (waiting.length) {
-    out.push('', 'Waiting, in queue order (each says when it can start):');
+  for (const lane of ['fast', 'slow'] as const) {
+    const waiting = q.runs.filter((r) => r.state === 'waiting' && r.lane === lane);
+    if (!waiting.length) continue;
+    out.push('', `Waiting in the ${lane} lane, in order:`);
     for (const v of waiting) {
-      out.push(`  ${v.position}. pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}; ${placeText(v)}${v.first ? `; ${movedText(v.first)}` : ''}`);
+      out.push(`  ${v.position}. pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${also(costText(v))}; ${v.place}${v.first ? `; ${movedText(v.first)}` : ''}`);
       out.push(`       ${v.why ? `why: ${v.why}` : 'why: not said yet (its first check comes within seconds)'}`);
     }
   }
   if (quick.length) {
-    out.push('', 'Outside the queue (quick checks start at once):');
+    out.push('', 'Outside the queue (quick checks of an older test runner, which start at once):');
     for (const v of quick) out.push(`  pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${v.why ? `; ${v.why}` : ''}`, ...openText(v));
   }
   if (q.pending.length) {
@@ -669,7 +729,7 @@ export function testsText(q: TestQueueView): string {
     for (const p of q.pending) out.push(`  ${p.task} ${p.taskName}: by ${byText(p.by)} ${agoText(p.at)}`);
   }
   if (!q.runs.length) out.push('', 'No test run is in progress or waiting.');
-  out.push('', 'To move a waiting run, or a task\'s next run, to the head of the queue: callboard tests first <task>|<pid>. It still waits for room on the machine.');
+  out.push('', 'To move a waiting run, or a task\'s next run, to the head of its lane: callboard tests first <task>|<pid>. It still waits for room on the machine.');
   return out.join('\n');
 }
 
@@ -721,10 +781,13 @@ function move(db: DB, dir: string, home: string | null, ref: string, by: string,
     const req: FirstRequest = { key: `pid-${r.pid}`, at: now, by, pid: r.pid };
     writeRequest(dir, req.key, { at: now, by });
     const order = waitingInOrder({ ...files, requests: [...files.requests.filter((x) => x.key !== req.key), req] }, now).map((w) => w.run);
-    const at = order.indexOf(r);
-    if (at === 0) return `${what} moved to the head of the test queue; it starts once the machine has room`;
-    const blocker = order.slice(0, at).reverse().find((x) => x.format < ORDER_FORMAT);
-    return `${what} moved up to place ${at + 1} of the test queue: ${blocker ? `pid ${blocker.pid}, an older test runner's run that arrived before it, keeps its place ahead of it` : 'runs moved first later go ahead of it'}`;
+    const lane = r.lane ?? 'slow';
+    const at = order.filter((x) => (x.lane ?? 'slow') === lane).indexOf(r);
+    const pass = lane === 'slow' && r.line !== null ? `, and quick runs may still go before it, by at most ${Number((BOUND_LINES * r.line).toFixed(1))} core-minutes in all` : '';
+    if (at === 0) return `${what} moved to the head of the ${lane} lane; it starts once the machine has room${pass}`;
+    // An older runner's waiter counts every run that arrived before it, of either lane.
+    const blocker = files.runs.filter((x) => x.state === 'waiting' && x.format < ORDER_FORMAT && (x.arrived ?? 0) <= (r.arrived ?? 0)).at(-1);
+    return `${what} moved up to place ${at + 1} of the ${lane} lane: ${blocker ? `pid ${blocker.pid}, an older test runner's run that arrived before it, keeps its place ahead of it` : 'runs moved first later go ahead of it'}`;
   };
   if (/^\d+$/.test(ref)) {
     const pid = Number(ref);
@@ -739,7 +802,7 @@ function move(db: DB, dir: string, home: string | null, ref: string, by: string,
     }
     if (!r) {
       const run = files.runs.find((x) => x.pid === pid);
-      throw new Error(run ? `pid ${pid} is ${run.state === 'quick' ? 'a quick check, which never waits in the queue' : 'already running'}` : `no test run with pid ${pid} is waiting; callboard tests lists those that are`);
+      throw new Error(run ? `pid ${pid} is ${run.state === 'quick' ? 'an older test runner\'s quick check, which never waits in the queue' : 'already running'}` : `no test run with pid ${pid} is waiting; callboard tests lists those that are`);
     }
     if (r.format < ORDER_FORMAT) throw new Error(oldRunner(r));
     return moveRun(r, `pid ${pid}`);
@@ -757,7 +820,7 @@ function move(db: DB, dir: string, home: string | null, ref: string, by: string,
   if (ofTask[0]) throw new Error(oldRunner(ofTask[0]));
   if (!home) throw new Error('this Callboard home has no identity in its database, so no run can be told apart as its task\'s');
   writeRequest(dir, taskKey(home, task), { at: now, by, task, home });
-  return `${task}'s next test run goes to the head of the queue when it starts waiting (within ${spanText(24 * 3600_000)}), if one of its sessions starts it; it still waits for room on the machine`;
+  return `${task}'s next test run goes to the head of its lane when it starts waiting (within ${spanText(24 * 3600_000)}), if one of its sessions starts it; it still waits for room on the machine`;
 }
 
 function one(db: DB, ref: string): string {

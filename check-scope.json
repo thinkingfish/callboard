@@ -6,7 +6,7 @@
       "name": "tests of the test tools",
       "tests": [
         "test/admission.test.ts", "test/cpu-limit.test.ts", "test/cpugate.test.ts", "test/file-budget.test.ts", "test/file-times.test.ts", "test/leftovers.test.ts",
-        "test/place.test.ts", "test/runner.test.ts", "test/runner-admission.test.ts", "test/runner-left-output.test.ts", "test/runner-place.test.ts", "test/sockets.test.ts"
+        "test/place.test.ts", "test/runner.test.ts", "test/runner-admission.test.ts", "test/runner-lanes.test.ts", "test/runner-left-output.test.ts", "test/runner-place.test.ts", "test/runner-sandbox.test.ts", "test/sockets.test.ts", "test/testlanes.test.ts"
       ],
       "covers": [
         "test/*.ts", "!test/*.test.ts", "!test/helpers.ts", "!test/inprocess.ts", "!test/fake-*.ts", "test/", "test/fixtures/quick/**", "test/fixtures/runner/**",
