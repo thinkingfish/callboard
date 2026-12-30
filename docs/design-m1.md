@@ -160,8 +160,10 @@ and records it, so the reviewer of that commit does not run it again.
   the same file: an ignored `GNUmakefile` beside a committed `Makefile`
   decides what `make check` runs while `git status` stays clean, so such a
   run is recorded as not clean.
-- **Which run counts.** The latest run on a clean tree. A run with
-  uncommitted changes never counts, since it did not test the commit.
+- **Which run counts.** For the same commit and required scope, take
+  the latest by start time among clean runs covering that scope, excluding
+  partial passes. A later qualifying failure wins even with omissions.
+  Dirty runs never count. See [Checks](guide/checks.md#steps).
 - **A run that left tests out (callboard.213).** A check command that
   cannot run some tests where it is, such as those that need a socket in
   Codex's sandbox, writes what it left out to the file
@@ -170,10 +172,10 @@ and records it, so the reviewer of that commit does not run it again.
   a Callboard from before this, which reads only `pass` and `fail`, passes
   over the record. A report Callboard cannot read still
   marks the run partial. A partial pass covers no need, keeps no coverage
-  map, and takes the place of no earlier run: `submit`, the review request,
-  and `status` say what it left out and ask for a run outside the sandbox.
-  A partial failure counts as a failure. A command that writes nothing left
-  nothing out.
+  map, and displaces neither a pass nor a failure. Only when no counted
+  run covers the need do `submit`, the review request and status warn of
+  the partial pass. Read the runner's list in the log. The standing can
+  give counts and the record can truncate names (`src/core/check.ts`).
 - **What each side is told.** `submit` prints the submitted commit's
   standing, and the submission's event records it. Each run says who ran
   it. A review request (first review, re-review, or catch-up) for a commit
@@ -1195,8 +1197,8 @@ checks them:
   subcommand gets its own entry when its lane differs from the command's.
   A command without an entry never runs from a session, and
   `test/cli-lanes.test.ts` fails until the command has one.
-- **Reads** are `status`, `agents`, `attention`,
-  `derive list`, `pref show`, `template list`, `resources`, `docs show`,
+- **Reads** include `status`, `agents`, `attention`,
+  `derive list`, `pref show`, `template list`, `resources`, `tests`, `docs show`,
   and `help`.
   From a session, a read runs as if `--workspace <its workspace>` were given. A
   `--workspace` that names any other workspace is refused with the same
@@ -1218,6 +1220,13 @@ checks them:
   which a sandbox may refuse. Some commands only read but are not
   on this list: `log`, `probe`, `report show`, `plan show`, `handoff`,
   `workspace list`, and `config show`. They count as the developer's.
+
+  Outside a namespaced lane, a launched agent needs no grant for
+  `callboard tests`. It sees details for its workspace and counts for
+  others and unassigned runs. Naming another workspace is refused.
+  With `CALLBOARD_LANE` set even its own listing is unavailable.
+  `tests first`, including `--undo`, is a developer action (see the
+  `tests` grant row for covered tasks).
 - **Links to another workspace's work.** A task can wait for a task of
   another workspace (`task after`). A view scoped to one workspace, whether
   from a session or with `--workspace`, calls that task "a task of another
@@ -1536,9 +1545,12 @@ same. `CALLBOARD_BWRAP` names another bwrap (the tests use it).
 
 The database is absent inside a lane, so a read cannot open it. This
 build ships without a read socket: `CALLBOARD_LANE` marks a process in a
-lane, and `laneGate` then lets through only the signals (`submit`, `ask`,
-`done`, `derive`, `pr`, `idea propose`, `hook`, `statusline`) and the
-commands that open no database (`help`, `journal`). A read says:
+lane. Examples of signals that `laneGate` admits include `submit`, `ask`,
+`done`, `derive`, `pr --task`, `idea propose`, `hook`, `statusline`,
+`handoff-note`, `check` and `message send`. Caller and task restrictions
+still apply. A park note goes through the spool. Subcommands can have
+different rules. Commands needing no database such as `help` and `journal`
+also work. A read that needs the database says:
 `status: Callboard's views are not available in this session: it runs in
 workspace C's lane, which cannot reach Callboard's database. Your prompts
 carry what you need; callboard submit, ask, done, and derive work as
@@ -1619,15 +1631,22 @@ carries what they would read instead:
   for a docs task `summary`, `actions`).
 - **How long the opening is.** A TL;DR has at most two sentences and 50
   words, a Summary at most 150 words. Neither has a list or a source
-  label, and a TL;DR names no file path or line number: the evidence goes
-  in the sections below. `briefing submit` refuses one that breaks this,
-  saying what to cut, and ingest checks again (`openingProblems` in
-  `src/core/advisor.ts`). A sentence ends at `.`, `!`, `?`, or `…` before
-  a space, and at a blank line, but not inside a code span or after an
-  abbreviation (`src/core/prose.ts`); the word limit holds one very long
-  sentence. Each section but "If you …" comes once, since whatever reads
-  a section reads the first. A path with no extension, such as
-  `bin/callboard`, passes: it reads like "and/or".
+  label. Move paths and line references out of a code TL;DR into later
+  sections. If `briefing submit` refuses the opening, nothing was queued.
+  Correct the file and repeat the `callboard briefing submit` command from
+  your prompt. The watcher checks the opening again on ingest. If it
+  refuses the briefing, the developer gets `[signal-rejected]` and must
+  relay the reason to the advisor (see `callboard@b1e70c9:src/cli.ts:2452`,
+  `src/advisor.ts:1622` and `src/rejected.ts:24`).
+
+  The check misses ambiguous bare paths like
+  `bin/callboard` (compare `client/server`) but catches `./bin/callboard`
+  and `bin/callboard#L12` without extensions. Code spans protect internal
+  punctuation. In a code TL;DR, “etc. and” can continue the sentence
+  while “etc. Then” counts a boundary. The docs Summary has its own
+  word limit. See `callboard@b1e70c9:src/core/advisor.ts:266` and
+  `src/core/prose.ts:42,91`. Each section except “If you …” occurs
+  once because readers use its first occurrence.
 - **Briefings stored in the old structure.** A briefing written before
   these structures (its sections were what changed, judgment calls,
   correctness assurance, risks, open questions, and what collaborators
@@ -1858,7 +1877,7 @@ Each kind names the items it covers and the actions it allows:
 
 | Kind | Covers | The delegate may run |
 | --- | --- | --- |
-| `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The author drafts the PR body. The developer approves it, Callboard pushes and opens the PR, and the delegate follows the developer’s merge policy. |
+| `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The author drafts the PR body. The developer approves it and chooses readiness, Callboard publishes (see [A draft at convergence](#a-draft-at-convergence)), and the delegate follows the developer’s merge policy. |
 | `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
 | `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose workspace is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--workspace` delegation |
@@ -2011,7 +2030,7 @@ delegated. Take-backs are kept by item key (`take_backs`), so a new item
 on the same task, such as a later convergence, is delegated as usual.
 
 **When the delegate needs the developer.** Decided on 2026-11-29: the
-author, who opens the PR, also asks for approval of its body, with
+author asks for approval of the PR body, with
 `callboard ask --task <its task> --kind pr-body --file <body>` (the
 decision dialog, #17). That question is a `[decision]`, never delegated
 and never answered under a delegation, and the developer's answer goes
@@ -2020,6 +2039,9 @@ built: the request it described is the author's question. While the
 question is open, the task is held on it, so its `[converged]` item
 steps aside until the answer; the delegation stays in force, and `status`
 still shows the delegate and its status.
+
+Today the developer approves the text and chooses readiness. Callboard
+publishes the PR (see [A draft at convergence](#a-draft-at-convergence)).
 
 **Typed holds the delegate caused.** A delegate types into a session
 (to ask the author to close its journal entry, say) with
@@ -2224,41 +2246,38 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
 - **Submissions after an author round.** A submission of a new commit
   replaces the pending review handoff with one for that commit, and so does
   one of the same commit that says it is no longer a plan (or now is). A
-  submission of the same commit completes the held handoff in place.
+  submission at the same commit with unchanged type updates a pending
+  request in place. Extra context alone triggers no resend.
 - **Signatures.** Callboard checks the latest round's `agent` and `role`
   against the assignment. A mismatch is held and shown, including when
   the name belongs to the other role.
 - **After convergence.** An author round that follows a converged review
   is held. A new `callboard submit` reopens the review.
 - **Plans** (callboard.189). `callboard submit --plan` marks a revision as
-  a plan (`submissions.plan`). The latest submission made before a reviewer
-  round says what the round reviewed, so an answer to findings on a plan is
-  still the plan. An accepted convergence on a plan is the author's turn
-  (`implement`, trigger `round:<n>:implement`), not the task's convergence:
-  no PR-body request, `[converged]` item, briefing, or push. The
+  a plan (`submissions.plan`). An answer to findings on a plan stays
+  a plan until a submission changes that. Normally plan convergence
+  gives the author the `implement` turn. If code already awaits review,
+  skip that turn. Neither path treats the plan verdict as code approval.
+  Plan approval triggers no PR-body request, `[converged]` item, briefing, or push. The
   implementation is submitted without the flag, and its first review is a
   `first-review`, with the submission's note. The flag is the only signal:
   Callboard does not guess from the diff.
 - **What a review request carries** (callboard.224). Every request (first
-  review, re-review, catch-up) lists the submissions no reviewer round has
-  covered, oldest first, each with its commit, note, and inputs (`covers` in
-  `src/core/predict.ts`). A round covers the submissions made up to the
-  commit it names; one that names no commit covers them up to the earliest
-  it could have been handed, so a request may repeat a submission but does
-  not lose one. An accepted convergence covers every submission before it. A
-  submission of the commit already waiting for review is added to the
-  request not sent yet, or, when it turns the plan under review into its
-  implementation, makes a request of its own. If the reviewer
-  had already been sent the request for the plan, its convergence at that
-  commit is the plan's: the implementation then counts as submitted after
-  that round (`planVerdicts`, from the requests Callboard sent), so its own
-  request still goes and the task has not converged. That request, not sent
-  yet, is made anew as of the verdict, so the verdict is no evidence that it
-  arrived. With delivery off,
-  Callboard cannot tell which request a round answers, and takes the round
-  as a review of the latest submission. When the reviewer's last round was on a plan and the
-  latest submission implements it, the request says so. The commit a
-  catch-up reviews stays the branch's tip.
+  review, re-review, catch-up) carries uncovered submissions with their
+  commits, notes and inputs. First review presents its target separately
+  before the earlier list. Lists run oldest first. Coverage uses the
+  earliest matching handoff or the earliest possible one if the commit
+  is absent or unmatched. Context can recur. Accepted convergence covers
+  all submissions counted before it.
+
+  Suppose the last recorded send before convergence asked for the plan at
+  the signing tip and missed code submitted at that same commit before
+  signing. Callboard counts that code as submitted after the verdict and
+  refreshes its pending first review against that round. The code still
+  needs a verdict. Switching delivery off preserves evidence of the send.
+  Without a recorded send, manual relay can let the same signature settle
+  the latest implementation. See [Review](guide/review.md#steps) and
+  `callboard@b1e70c9:src/core/predict.ts:242`.
 
 ## Relays in shadow mode
 
@@ -2787,14 +2806,14 @@ case:
 Requested by the developer on 2026-12-28, and off unless
 `pr.draft-at-convergence` is on for the workspace or the repository. When a
 pair task's review converges, Callboard pushes the commit and opens a draft
-PR without waiting for the PR body, so CI runs while the developer reads.
-The approval then sets the approved title and body and marks the PR ready.
+PR without waiting for the PR body, so CI can run while the developer reads.
+The first approval normally sets the approved title and body and marks the PR ready.
 
 - **When.** Only with automatic delivery on, for a task that is not parked
   or closed, for an implementation (never a plan), and for a round that
-  converged while the setting was on (`rounds.draft_ok`, kept when the round
-  is first seen): turning the setting on publishes nothing that had
-  converged before. The checks on where origin pushes, on private names, and
+  Callboard first saw with the setting on (`rounds.draft_ok`). It must
+  still be on at publication (`mayDraft`). Enabling it skips rounds first
+  seen off. The checks on where origin pushes, on private names, and
   on empty branches are those of any other push. A later converged commit
   goes to the same branch; an unconverged one is never pushed.
 - **What it says.** A fixed placeholder title and body
@@ -3514,9 +3533,15 @@ leaves `o` or a conversation as `-` does, but where there is neither it
 stays quiet instead of saying so.
 Command mode (`:`): `:1` to `:7`, `:health`, `:streams` (`:ws`), `:attention`
 (`:att`), `:delegated` (`:del`), `:repos` (`:r`), `:ideas` (`:ideas all`), `:queue`, `:agents`
-(`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository>` with Tab completion, `:only`,
+(`:ag`; `:agents all`), `:sort` and `:usage` (in agents) and `:filter` (in agents and ideas), `:e <workstream|task|repository|#198|Q306>` with Tab completion, `:only`,
 `:layout auto|columns|rows|grid`, `:fold` and `:unfold` (a name, `all`,
 or the focused workstream), `:theme`, `:help`, and the developer actions below.
+
+For PR and open question lookup, including name collisions, see
+[Attention, step 1](guide/attention.md#steps).
+In Workstreams the breakdown sums to open tasks. Running includes those
+waiting on you. Parked, converged, finished and no-go have separate
+counts while open. Closed is separate.
 An unknown command gets a vim-style `E492`. The statusline shows NORMAL,
 INSERT, or COMMAND, the level, the focused pane, the layout in use (for
 example `grid 3×2` or `columns 3`), and counts of decisions,
@@ -4140,17 +4165,15 @@ the queries in `src/usage.ts`.
   clears it. There is one item per model; a workspace's view has only the
   models its own sessions used. `callboard price dismiss <model>` quiets
   one in every workspace (`price_dismissals`).
-- *Phases.* From the task's submissions and reviewer rounds:
-  implementation until the first submission; each submission starts the
-  next review round (the reviewer reviewing, the author answering its
-  findings) until the review converges (the first converged reviewer round
-  after the last with findings); after that, the follow-up (journal, PR
-  body, PR), which a later catch-up submission does not end. A plan's
-  convergence (`submit --plan`) is not the task's: from it until the next
-  submission is implementation. A reviewer round's commit says whether it
-  was on the plan, one the author signed a round at included, since the
-  implementation may be waiting for review already. The phases are worked out on each read, so
-  this holds for tasks recorded before the rule.
+- *Phases.* Each submission before follow-up starts a numbered review,
+  including time answering findings. Signed rounds alone don’t advance
+  the number. Follow-up starts at the first convergence after the last
+  findings or converged plan. Catch-up submission alone doesn’t end it.
+  Plan convergence returns to implementation unless code review has
+  already started. Even at an author reply commit, the recorded plan
+  request can distinguish that verdict from a code verdict at the same
+  commit. See [Usage](guide/usage.md#steps) and
+  `callboard@b1e70c9:src/usage.ts:215`.
 
 - *Turns.* A turn is one participant's work from the prompt that
   started it (its launch, or a handoff: first-review, findings,
@@ -4324,7 +4347,10 @@ that workspace's (the temp files of one of its ended sessions). Scoping
 commands for agent sessions is a separate task.
 
 **The gate.** Every launch goes through `launchParticipant`: `start`,
-`retry`, a derived task's start, and a launch that was waiting. When a
+`retry`, a derived task's start, and a launch that was waiting. A tmux check can
+defer even a forced start before resource checks, and a pending base
+fetch can defer it afterward. Only resource waits offer force and
+`[waiting: memory]`. When a resource
 threshold is not met, the launch is not made. Callboard records it in
 `launch_waits` (since when, what asked for it, and why), and the
 participant keeps its status. `start` prints `waiting:` with the reason
@@ -4342,7 +4368,7 @@ items never appear together. The session limit counts participants
 that are launching, running, unconfirmed, or ambiguous.
 
 **Starting by itself.** Each pass calls `startWaiting`, which judges the
-oldest waiting launch first and starts it once its thresholds are met. It
+oldest waiting launch first and starts it once eligible, rechecking tmux, resources and fetch. It
 starts one per pass, and none while another launch is still requested or
 started, so the memory a new session takes shows in the next judgement.
 The developer's own `start` is judged on its own, not queued behind
@@ -4394,8 +4420,9 @@ a pass sweeps for what Callboard does not track and lists it as
   in those two and in `/dev/shm`, where test runs keep their files by
   default and where Callboard looks at nothing else. The report says how
   much of it is in memory.
-  `callboard cleanup tests` removes those untouched for an hour, so a run
-  in progress keeps its own, and kills their homes' tmux sessions.
+  `callboard cleanup tests` kills matching home sessions and removes
+  directories whose selected timestamps show no touch for an hour.
+  An active run can look old. [Check first](guide/waiting.md#only-for-tasks-on-callboard-itself).
 - a converged or finished task whose sessions have all been idle for
   longer than `idle-after`. `callboard close <task>`.
 
@@ -4557,7 +4584,7 @@ while an earlier one still listens on the same path. The pass
 leaves out each step that starts, ends, or judges a session, does the
 rest, and records since when, which attention lists as `[tmux]`, first
 under "Something looks wrong". A prompt cut off while it was typed is
-`uncertain`, a launch stays `requested`, and `/exit` is typed once per
+`uncertain`, only an already requested launch stays `requested` through unanswered creation, and `/exit` is typed once per
 launch by the watcher: a close leaves that session running, and a park
 ends it after `close-grace` when it is idle or holds only that `/exit` in
 its input box.
@@ -4567,11 +4594,12 @@ write to the spool, and the next pass takes them in. They were never
 blocked by the watcher. What becomes of a signal the pass refuses is under
 Refused signals.
 
-The simulator needed no change: it runs whole passes and whole commands
-in one process, one at a time, which is the order the per-pass lock
-gives. Its passes call `tick` without the lock, and its commands take
-the lock in its own process, where a take of a lock the process already
-holds counts.
+The simulator normally runs passes and commands one at a time in one
+process. With `--closing`, a watcher pass can run while a developer’s
+close waits with the tick lock free. The scheduler bars another pass
+inside that pass. Live commands and the watcher run in separate processes
+(`callboard@b1e70c9:test/sim/scheduler.ts:518`, `test/sim/closing.ts:162`).
+To replay a race, see `test/sim/` under [Layout](../AGENTS.md#layout).
 
 **Tests clean up after themselves.** `setup(t)` and `tempDir(t)` in
 `test/helpers.ts` register a `t.after` that kills the test's tmux
@@ -4697,18 +4725,34 @@ Before the limit, the runner writes the files it is running, each with the
 time used and its budget, to `callboard-test-run-<pid>.files` (or
 `callboard-test-quick-<pid>.files`) at each sample, for `callboard tests`.
 Files the CPU gate holds are left out. The run's output names a file only
-at a quarter, half, and three quarters of its budget: five minutes in at
-the least, longer than nearly every file takes, so a passing run stays short.
+at a quarter, half and three quarters of its budget. Five minutes is the
+earliest first notice with the default minimum. Change the minimum with
+`CALLBOARD_TEST_FILE_BUDGET_MS`.
 
-**Stopping the whole run.** On SIGINT or SIGTERM the runner forwards
-the signal to the active test process group and ignores repeats.
+**Stopping the whole run.** On SIGINT or SIGTERM the runner ignores
+repeats. With process data it sends SIGSTOP to the active group leader
+alone and checks for state T for up to one second. On timeout it sends
+SIGCONT and falls back. Only after confirmation does it forward the
+signal to the group during the pause, wait up to five seconds for other
+members and send SIGKILL to the whole group if they persist. It then
+tries SIGCONT on the leader.
+
+Keeping the reader alive but paused prevents it starting files, closing
+the pipe early (EPIPE before cleanup) or, for `node --test`, interrupting
+cleanup with a second SIGTERM. A full pipe can stall a file until
+escalation. If SIGKILL leaves an orphaned reader in state T, follow
+[Waiting, step 5](guide/waiting.md#steps).
+
+Either path enters `shutDown`, which signals the group again on the
+confirmed path and for the first time otherwise.
 It waits up to 15 seconds for the group leader. Only if the leader
 exits in time does the runner allow
 the remaining members up to 5 more seconds. If the leader times out or
 the group persists, the runner sends SIGKILL to the group and waits up
 to 5 more seconds. It warns if processes still run and proceeds with
-cleanup. Linux excludes zombies from the group check. The combined wait
-budget is about 25 seconds. It sets no deadline for the runner to exit.
+cleanup. Linux excludes zombies. Allow roughly 31 seconds of possible
+waits with a confirmed pause, about 25 without `/proc`, plus cleanup.
+Neither sets an exit deadline (`callboard@b1e70c9:test/run.ts:245`).
 
 If shutdown starts while the runner is ending a file, it waits for
 that cleanup too, even if the group leader has already exited
@@ -4751,6 +4795,12 @@ day). `test/admission.ts` decides:
   concurrency, as far as it has files for them: 8 for the full suite with
   the defaults, 0.5 for one unit file. Before any history a unit of cost
   is 1 core, 192 MiB, and 2.5% of the disk's time.
+
+  CPU uses shared history. Memory and disk use only matching placement
+  (unmarked older records count as disk). Without matching measurements,
+  memory placement adds 0.1 GiB / 8 per unit to memory and projects zero
+  disk. Admission estimates placement in advance. The finished log gives
+  actual `files=memory` or `files=disk` (`test/admission.ts:287`).
 - **The rule.** A run starts when, with its projection and that of every
   run admitted in the last 20 s (still starting, so not yet measured)
   added, busy CPU stays within 80% of the cores, the busiest disk within
@@ -4835,29 +4885,26 @@ Without flock, runs go one at a time with a pid lock file.
 to pass `npm run check`, and the reviewer reran it each round: a
 three-round task cost about seven full runs of 16 to 21 minutes, each
 through admission, and on 2026-12-03 full runs waited 30 to 80 minutes.
-Only the converged commit's full run matters for the merge. So
-`npm run check:quick` (`test/run.ts --quick`) runs `tsc --noEmit`, every
-unit file, and only the end-to-end files named after `--`, two at once
-(`CALLBOARD_TEST_CONCURRENCY` overrides). It never enters admission: no
-ticket, no lock, no log line, whatever else runs ("quick check doesnt
-enter the test queue and is allowed to run freely", the developer's
-words). It keeps the rest: its own `cb-run-*` root, a tmux server per test
-home, and the leftovers check. It ends with a summary of what ran and how
-each part ended, for a round to quote. An author round passes it, naming
-the end-to-end files that cover the change; the reviewer reviews with it
-and runs the full `npm run check` on the exact commit before
-`--verdict converged`; a docs-only commit needs only the quick check; the
-lead's full check before a merge is unchanged (`AGENTS.md`, Review
-exchange). Callboard's prompts point at the repository's rule rather
-than name a command, since they serve every repository. Admission does
-not see quick runs, so a full run's `finished` line may count a quick
-run's use as its own.
+Today `npm run check:quick -- [test/<name>.test.ts ...]` selects
+typechecking, unit and CLI files except those scope safely omits, and
+existing end-to-end files required by quick scope even with no paths.
+Paths add files, including otherwise omitted unit and CLI files. Unknown
+scope selects all unit and CLI files and only named end-to-end files.
+Socket omissions apply afterward. See “The unit and CLI files it leaves
+out” under [Check scope](#check-scope-callboard109-requested-by-yao-on-2026-12-04)
+and quote the scope summary in the round.
+
+Full or unknown scope still requires full. Follow [Review exchange](../AGENTS.md#review-exchange).
+Before convergence run the requested recorded check on that commit unless
+a passing record covers it. The merge lead follows the PR’s Check line.
+A quick run has no admission ticket, admission lock or admission log
+entry. Its use can still affect another run’s measurements.
 
 **Test queue view (callboard.102, 2026-12-03).** The developer asked
 "how do you check the state of the test queue?": the lead pieced it
 together from the log (no waiting runs in it), `pgrep` (no task), and
 `uptime`, while a waiting run said why only in its own output. Each run
-now announces itself under `$XDG_RUNTIME_DIR`. A waiting run's ticket
+can announce itself under `$XDG_RUNTIME_DIR`. A waiting run's ticket
 also carries the directory it tests (a real path), the Callboard session
 it was started from (`CALLBOARD_TASK`, `CALLBOARD_PARTICIPANT`, and
 `CALLBOARD_HOME_ID`, which every session Callboard launches carries;
@@ -4865,10 +4912,16 @@ none for a run started by hand), its commit, its cost, how many files it
 names, and `format: 2`; at every check the waiter
 writes why it waits to `callboard-test-wait-<pid>.why`, which goes with
 its ticket. A run's lock file carries the same, its arrival, and who
-moved it first. A quick check holds `callboard-test-quick-<pid>.lock`
-while it runs: it still takes no place and waits for nothing.
+moved it first. A quick check tries to hold `callboard-test-quick-<pid>.lock`
+for listing alone. It takes no slot and can run unlisted if flock is
+unavailable or announcement fails.
 
-`callboard tests [--workspace W] [--json]` (`src/testqueue.ts`) reads these
+With `CALLBOARD_LANE` set even your own runs can’t be listed. Find and
+verify your runner from its originating session ([Waiting, step 5](guide/waiting.md#steps)).
+For lane tickets the watcher’s `queuePlace` reads `/proc/locks` and uses
+the flock process’s `/proc/<pid>/root` to reach the ticket.
+
+Outside a lane, `callboard tests [--workspace W] [--json]` (`src/testqueue.ts`) reads these
 files and changes nothing. A run is alive while its file's flock is held,
 as admission judges it, not by its pid: a session in a sandbox with a pid
 namespace of its own cannot see the runner's pid, but it can test the
@@ -4916,8 +4969,13 @@ files ahead takes the next place for its usual time), under the
 end-to-end limit the caller set (`CALLBOARD_TEST_E2E_RUNS`), else the one
 the latest run recorded in its ticket or run lock, else the default. From a session
 Callboard launched, and in a workspace's console, runs of other
-workspaces' tasks and runs of no task are counts only. The console shows the same
-in a test queue pane in the agents view.
+workspaces' tasks and runs of no task are counts only. The Agents pane
+keeps those counts, rounds run times to minutes and omits load and open
+files. Outside a lane the CLI shows up to four longest-running reported
+files per run or quick check, with elapsed time and budget. Use `--json`
+for all reported files. An older runner can leave that list empty. A
+whole-run estimate is separate from each file’s limit. For the lane
+alternative see [Waiting, step 11](guide/waiting.md#only-for-tasks-on-callboard-itself).
 
 `callboard tests first <task>|<pid> [--undo]` moves a waiting run, or a
 task's next run, to the head of the queue ("having the ability to get to
@@ -5167,7 +5225,8 @@ read is the final judgment.
   against: "Checked against callboard@e6732e2". A docs task is a pair
   task, its writer the author and its editor the reviewer, so it is
   published like any other: its body question waits for a converged
-  review, Callboard pushes and opens the PR on approval, and a branch with
+  review, the developer approves text and chooses readiness, Callboard
+  publishes (see [A draft at convergence](#a-draft-at-convergence)), and a branch with
   no commits gets the no-PR decision instead (After convergence, above).
   The workspace's writer session, which queues docs tasks, never pushes or
   opens a PR.
@@ -5374,7 +5433,11 @@ turn it on: `callboard pref set --workspace W writer on`.
   Callboard starts the input again by itself after 5 minutes, 30 minutes,
   and 2 hours. The input waits meanwhile, saying why and until when, and
   the queue waits behind it, since the next start would fail the same way.
-  `writer retry W<n>` or `writer restart` starts it at once. The fourth
+  `writer retry W<n>` resets its count and queues it by number for
+  the next pass. `writer restart` ends the workspace session, requeues
+  the input in progress, clears paused delays and counts and tries the
+  queue immediately. Failed inputs stay failed until retried or dismissed.
+  Launch conditions still apply. The fourth
   failure in a row fails the input. So does, at once, a launch that was
   blocked by a setting, or a session that ran and then failed or exited
   before deciding. A failed input is `[writer-failed]` in attention:
@@ -5382,8 +5445,8 @@ turn it on: `callboard pref set --workspace W writer on`.
   for good, recorded as `dismissed`. A turn that ended with no decision and no question
   leaves the input in progress with that reason, shown as
   `[writer-waiting]`, as is an input worked on for over 30 minutes;
-  `writer restart` ends the session, and the input starts again in a
-  fresh one. The writer's questions are decisions in attention.
+  restart can give that work to a fresh session. The writer's questions
+  are decisions in attention.
 - **In the console.** In Agents, click the writer's row
   (`<harness>-writer`), or pick it and press Enter. Focus moves to
   `writer · <workspace>`, after the profile panes. You can reach that pane

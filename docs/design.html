@@ -281,7 +281,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </div>
   <figure>
     <div class="diagram">
-      <svg viewBox="0 0 960 402" style="min-width: 840px" role="img" aria-label="Holds take priority. The author submits for review. The signing tip is the branch tip when the reviewer signs. Findings return to the author for a reply round or new submission. On convergence behind the signing tip, the reviewer first reviews up to that tip, including any intervening implementation. At the tip, the latest submission before the verdict decides the turn. With --plan the author implements and submits without --plan for first review. Only implementation convergence leads to [converged], a briefing if enabled and the PR body.">
+      <svg viewBox="0 0 960 402" style="min-width: 840px" role="img" aria-label="Holds take priority. The author submits for review. The signing tip is the branch tip when the reviewer signs. Findings return to the author for a reply round or new submission. On convergence behind the signing tip, the reviewer first reviews up to that tip, including any intervening implementation. At the tip, ask what the verdict covered. After plan approval the author implements unless code was already submitted. If the last request sent covered only the plan at that commit, the reviewer gets first review of the waiting code. Only implementation convergence leads to [converged], a briefing if enabled and the PR body.">
         <defs>
           <marker id="t-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
           <marker id="t-arrow-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-hold"/></marker>
@@ -313,16 +313,19 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
           <path class="edge" d="M510 132 V226" marker-end="url(#t-arrow)"/>
           <text class="t" x="578" y="178">Converged at tip</text>
           <rect class="box" x="360" y="228" width="240" height="66" rx="8"/>
-          <text class="tb" x="480" y="256">Latest submission</text>
-          <text class="tm" x="480" y="276">before the reviewer signed</text>
+          <text class="tb" x="480" y="256">What did the verdict</text>
+          <text class="tm" x="480" y="276">cover at the signing tip?</text>
           <path class="edge" d="M600 261 H835 V134" marker-end="url(#t-arrow)"/>
-          <text class="mono" x="718" y="250">--plan</text>
+          <text class="t" x="718" y="250">Plan, no code yet</text>
           <rect class="box" x="726" y="68" width="218" height="64" rx="16"/>
           <text class="tb" x="835" y="96">Author implements</text>
           <text class="tm" x="835" y="115">submit without --plan</text>
           <path class="edge" d="M726 100 H602" marker-end="url(#t-arrow)"/>
           <text class="t" x="663" y="90">First review</text>
-
+          <path class="edge-accent" d="M600 235 H664 V156 H570 V134" marker-end="url(#t-arrow-a)"/>
+          <text class="ta" x="746" y="183">Plan, code</text>
+          <text class="ta" x="746" y="201">submitted</text>
+          <text class="tm" x="746" y="219">First review</text>
           <path class="edge-accent" d="M480 294 V332" marker-end="url(#t-arrow-a)"/>
           <text class="ta" x="586" y="317">Implementation</text>
           <rect class="box-accent" x="285" y="334" width="390" height="60" rx="16"/>
@@ -334,11 +337,11 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
         </g>
       </svg>
     </div>
-    <figcaption>Holds come first. Once convergence covers the branch tip at signing, the latest submission before that verdict decides the next turn. An author round answering findings leaves the submission type unchanged, so a revised plan is still a plan. Once a plan converges, the author implements it and submits without <code>--plan</code> for first review. Only implementation convergence triggers <code>[converged]</code>, a briefing if enabled and the PR-body request.</figcaption>
+    <figcaption>After holds clear, a verdict behind the signing tip leads to catch-up. At the tip, plan approval sends the author to implement or the reviewer to check code already submitted. Only a code verdict can start publication.</figcaption>
   </figure>
   <div class="col">
     <h3>What releases each hold</h3>
-    <p>Once no hold remains, Callboard predicts the next turn from the current history. For example, if a question is open when a plan converges, the author implements the plan after you answer.</p>
+    <p>Once no hold remains, Callboard predicts the next turn from the current history. For example, if a question is open when a plan converges without code waiting, the author implements the plan after you answer.</p>
     <div class="table-wrap">
       <table>
         <thead><tr><th>Hold</th><th>You release it with</th></tr></thead>
@@ -354,15 +357,16 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     </div>
     <h3>Which commit a verdict covers</h3>
     <p>The signing tip is the branch’s tip when the reviewer signs. When the round records a separate tip, Callboard uses the reviewer’s explicit <code>--commit</code> as the commit reviewed. Otherwise the round records only the signing tip. In that case Callboard assumes the reviewer saw the earliest commit it could have received since its previous review. Candidates include an outstanding catch-up tip, an author round answering that review and any submission. With no candidate it uses the preceding round’s tip, if any.</p>
-    <p>If the reviewed commit differs from the signing tip, the reviewer gets the diff up to that tip, even if the author never submitted the newer commits. Catch-up counts toward the round cap. If the latest submission since the previous review (or since the start for a first review) names a different commit from the one reviewed, its note and inputs travel with the request. An implementation submitted during plan review can therefore converge directly on catch-up, without a turn asking the author to implement it again. See <code>callboard@9a268e0:src/core/predict.ts:166</code> and <code>src/engine.ts:1428</code>.</p>
-    <p>A submission of a new commit after an author round gets its own handoff for that commit. A submission of the same commit completes the handoff already waiting for it, so the reviewer gets one prompt, not two.</p>
+    <p>If the reviewed commit differs from the signing tip, the reviewer gets the diff up to that tip, even if the author never submitted the newer commits. Catch-up counts toward the round cap. It carries every uncovered submission with its note and inputs, oldest first. That can include an implementation submitted during plan review.</p>
+    <p><b>Plan and code at one commit.</b> Suppose the last request Callboard sent before convergence asked for the plan at that commit and missed the code submitted there before signing. The verdict settles the plan. Callboard counts the implementation as submitted just after the verdict, skips the author’s implement turn and sends the reviewer <code>first-review</code> for the code. Publication waits for a separate code verdict.</p>
+    <p>After an author round, a new commit or a switch between plan and code can require another request. At the same commit with unchanged type, a submission updates a pending request in place, so the reviewer gets one prompt. See <code>callboard@b1e70c9:src/core/predict.ts:242</code>, <code>src/core/predict.ts:301</code> and <code>src/core/prompts.ts:503</code>.</p>
   </div>
 </section>
 
 <section id="delivery">
   <div class="col">
     <h2>Shadow mode and delivery</h2>
-    <p>A new initiative starts with delivery on, unless you add it with <code>callboard initiative add --delivery off</code> or set <code>callboard pref set [--workspace W] delivery.default shadow</code>. In shadow mode, Callboard predicts, records the prediction, and sends nothing; you relay each prompt by hand. <code>callboard delivery on|off &lt;initiative&gt;</code> switches an initiative later. Delivery replaces exactly one step: the paste.</p>
+    <p>A new initiative starts with delivery on, unless you add it with <code>callboard initiative add --delivery off</code> or set <code>callboard pref set [--workspace W] delivery.default shadow</code>. An explicit <code>--delivery</code> wins over workspace and global defaults. In shadow mode, Callboard predicts, records the prediction, and sends nothing; you relay each prompt by hand. <code>callboard delivery on|off &lt;initiative&gt;</code> switches an initiative later. Delivery replaces exactly one step: the paste.</p>
   </div>
   <figure>
     <div class="diagram">
@@ -373,9 +377,9 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
           <marker id="d-arrow-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-hold"/></marker>
         </defs>
         <text class="tb" x="20" y="48">Shadow</text>
-        <text class="tm" x="20" y="66">the default</text>
+        <text class="tm" x="20" y="66">you paste</text>
         <text class="tb" x="20" y="168">Delivery</text>
-        <text class="tm" x="20" y="186">per initiative</text>
+        <text class="tm" x="20" y="186">Callboard pastes</text>
 
         <rect class="box" x="120" y="30" width="170" height="56" rx="5"/>
         <text class="t" x="205" y="55" text-anchor="middle">round signed or</text>
@@ -383,16 +387,16 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
         <rect class="box" x="330" y="30" width="170" height="56" rx="5"/>
         <text class="t" x="415" y="55" text-anchor="middle">prediction</text>
         <text class="t" x="415" y="72" text-anchor="middle">recorded</text>
-        <rect class="box-hold" x="540" y="30" width="170" height="56" rx="5"/>
-        <text class="t" x="625" y="55" text-anchor="middle">you copy</text>
-        <text class="mono" x="625" y="72" text-anchor="middle">relay show</text>
+        <rect class="box-hold" x="540" y="30" width="146" height="56" rx="5"/>
+        <text class="t" x="613" y="55" text-anchor="middle">you copy</text>
+        <text class="mono" x="613" y="72" text-anchor="middle">relay show</text>
         <rect class="box" x="770" y="30" width="170" height="56" rx="5"/>
         <text class="t" x="855" y="63" text-anchor="middle">agent session</text>
 
         <line class="edge" x1="290" y1="58" x2="328" y2="58" marker-end="url(#d-arrow)"/>
         <line class="edge" x1="500" y1="58" x2="538" y2="58" marker-end="url(#d-arrow)"/>
-        <line class="edge-hold" x1="710" y1="58" x2="768" y2="58" marker-end="url(#d-arrow-h)"/>
-        <text class="th" x="739" y="48" text-anchor="middle">you paste</text>
+        <line class="edge-hold" x1="686" y1="58" x2="768" y2="58" marker-end="url(#d-arrow-h)"/>
+        <text class="th" x="727" y="48" text-anchor="middle">you paste</text>
 
         <rect class="box" x="120" y="150" width="170" height="56" rx="5"/>
         <text class="t" x="205" y="175" text-anchor="middle">round signed or</text>
@@ -400,16 +404,16 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
         <rect class="box" x="330" y="150" width="170" height="56" rx="5"/>
         <text class="t" x="415" y="175" text-anchor="middle">prediction and</text>
         <text class="t" x="415" y="192" text-anchor="middle">handoff recorded</text>
-        <rect class="box-accent" x="540" y="150" width="170" height="56" rx="5"/>
-        <text class="t" x="625" y="175" text-anchor="middle">five checks</text>
-        <text class="t" x="625" y="192" text-anchor="middle">pass</text>
+        <rect class="box-accent" x="540" y="150" width="146" height="56" rx="5"/>
+        <text class="t" x="613" y="175" text-anchor="middle">five checks</text>
+        <text class="t" x="613" y="192" text-anchor="middle">pass</text>
         <rect class="box" x="770" y="150" width="170" height="56" rx="5"/>
         <text class="t" x="855" y="183" text-anchor="middle">agent session</text>
 
         <line class="edge" x1="290" y1="178" x2="328" y2="178" marker-end="url(#d-arrow)"/>
         <line class="edge" x1="500" y1="178" x2="538" y2="178" marker-end="url(#d-arrow)"/>
-        <line class="edge-accent" x1="710" y1="178" x2="768" y2="178" marker-end="url(#d-arrow-a)"/>
-        <text class="ta" x="739" y="168" text-anchor="middle">tmux paste</text>
+        <line class="edge-accent" x1="686" y1="178" x2="768" y2="178" marker-end="url(#d-arrow-a)"/>
+        <text class="ta" x="727" y="168" text-anchor="middle">tmux paste</text>
         <text class="tm" x="625" y="232" text-anchor="middle">any check fails: the handoff waits, and attention says why</text>
       </svg>
     </div>
@@ -447,18 +451,19 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <p>If the converged branch has no commits beyond its base, Callboard asks how to finish the task. Press <code>a</code> on the question in Attention and answer <code>close it</code> alone, or run <code>callboard answer Q&lt;id&gt; "close it"</code>, to close the task without a PR. To send the task back to the author, answer with what you expected.</p>
     <ol>
       <li><b>The author proposes a title and body.</b> When the repository on origin is public or its visibility is unknown, Callboard checks the converged commits for names you marked private (<code>privacy.names</code>). A match holds the push. Once the branch clears that check, the author drafts the title and body, runs <code>callboard private-check</code> on the body, diff, and commit messages, and fixes any findings before asking for approval.</li>
-      <li><b>You decide what to publish.</b> In Attention, press <code>a</code> on the PR-body question to <a href="#pr-body-dialog">review or edit the proposed copy</a>. Choose <b>Send comment</b> to request a revision. Choose <b>Approve</b> to authorize Callboard to push the converged commit, open the PR with the exact title and body you approved, and push later commits as their reviews converge. Merging is a separate decision.</li>
-      <li><b>Callboard opens and records the PR.</b> It pushes the converged commit to the task branch and checks that the head of that branch on GitHub matches the commit. Once they match, Callboard opens the PR and records its URL and number on the task.</li>
-      <li><b>The author closes the journal entry.</b> If the task has an open engineering journal entry, the author records the PR number in it and submits the close as one docs-only commit. The reviewer checks only the journal commit. When the review converges, Callboard pushes it to the open PR.</li>
+      <li><b>Optional early draft.</b> With <code>pr.draft-at-convergence</code> enabled for an eligible pair, Callboard can already push the reviewed commits and open a placeholder draft. Private-name checks still apply. The branch name and commits can be public before you approve a word.</li>
+      <li><b>You decide what to publish.</b> In Attention, press <code>a</code> on the PR-body question to <a href="#pr-body-dialog">review or edit the proposed copy</a>. Choose <b>Send comment</b> to request a revision. Withhold approval to prevent publication of the proposed text and, by default, the first push and PR. Choose readiness separately. Merging is a separate decision.</li>
+      <li><b>Callboard publishes.</b> By default, after approval Callboard pushes the converged commit, verifies the remote head and opens and records the PR. With an existing placeholder it applies the approved title and body there. Callboard pushes later revisions as their reviews converge.</li>
+      <li><b>The author closes the journal entry.</b> Once the PR carries approved text, the author records the PR number and closes the entry in one commit. Callboard checks a <a href="guide/review.md#steps">journal-only close</a> itself. If the author also changes the entry’s text, the reviewer checks the commit before Callboard pushes it.</li>
     </ol>
     <p>For the detailed rules, open <a href="design-m1.md#after-convergence-to-an-open-pr-and-watching-it-callboard27"><code>docs/design-m1.md</code></a> and find “Callboard publishes” in the section “After convergence: to an open PR, and watching it”.</p>
     <h4>When publication needs you in Attention</h4>
     <ul>
       <li><b><code>[private-name]</code></b> shows where Callboard found a private name. If it should be removed, you can leave the item alone. Callboard tells the author to rewrite the affected commits and submit them for review. If the name is fine to publish in this commit, run <code>callboard private-name dismiss &lt;task&gt;</code>.</li>
       <li><b><code>[publish]</code></b> means Callboard couldn’t publish a change or can’t tell whether a write finished. Read the action shown before you retry. If Callboard can’t tell whether a write still runs, inspect the listed processes and confirm the write has ended first. If two PRs exist, compare them and choose which to follow. Clearing the alert leaves the extra PR open. After a lost reply, Callboard looks for a matching new PR or compares the live title and body with the approved edit. Inspect any collaborator’s changes before retrying a newer approval, which can overwrite the edit named in the alert. See <a href="guide/publication.md">publication steps 4–5</a>.
-        <p><b>For an ordinary push, open or edit failure,</b> fix the cause, then run <code>callboard pr retry &lt;task&gt;</code>. If you use the manual command shown in Attention, the next step depends on what failed. Once Callboard recognizes your manual push, it clears the push failure and opens the approved PR if none is recorded. If you open the PR yourself, record its URL with the command shown to clear the failure. Neither action requires a retry. If you set the body with the displayed <code>gh pr edit</code> command, also run <code>callboard pr retry &lt;task&gt;</code> so Callboard applies the approved copy and records it.</p>
+        <p><b>For an ordinary push, open, edit or mark-ready failure,</b> fix the cause, then run <code>callboard pr retry &lt;task&gt;</code>. If you use the manual command shown in Attention, the next step depends on what failed. Once Callboard recognizes your manual push, it clears the push failure and opens the approved PR if none is recorded. If you open the PR yourself, record its URL with the command shown to clear the failure. Neither action requires a retry. If you set the body with the displayed <code>gh pr edit</code> command, also run <code>callboard pr retry &lt;task&gt;</code> so Callboard applies the approved copy and records it.</p>
         <p>Callboard never force-pushes. If a rebase or another push leaves the remote branch with history the converged commit would replace, inspect those changes. To keep that history, open the task in the <a href="#console">web console</a> with <code>Enter</code>, focus the author’s pane, and press <code>i</code>. Ask the author to rebase onto the remote branch and submit the new commit for review. Press <code>Enter</code> to send the request. Typing pauses delivery to that session. Attention then shows a <code>[typed]</code> item with the session’s <code>tmux attach</code> command and a <code>callboard release</code> command that includes the author’s participant ID. After the turn ends, run that release command so Callboard can deliver to the author again. Once the review converges, Callboard pushes the new commit and the item clears. To replace the remote history, run the displayed <code>git push --force-with-lease</code> command.</p></li>
-      <li><b><code>[pr-body-edited]</code></b> shows how the body on GitHub differs from the one you approved. Compare the changes before deciding. Run <code>callboard pr restore &lt;task&gt;</code> to put your approved copy back on GitHub, or <code>callboard pr keep &lt;task&gt;</code> to accept GitHub’s edit as the new approved body.</li>
+      <li><b><code>[pr-body-edited]</code></b> shows how the body on GitHub differs from the one you approved. During first application of an approval or while a draft awaits a requested ready change, a title change also counts. If flagged, keep or restore decides both together. Compare the changes before deciding. Run <code>callboard pr restore &lt;task&gt;</code> to put your approved copy back on GitHub, or <code>callboard pr keep &lt;task&gt;</code> to accept GitHub’s edit as the new approved body.</li>
     </ul>
     <h4>Watching the open PR</h4>
     <ul>
@@ -510,16 +515,16 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <table>
       <thead><tr><th>Lane</th><th>Commands</th><th>From a session</th></tr></thead>
       <tbody>
-        <tr><td>Read</td><td><code>status</code>, <code>agents</code>, <code>attention</code>, <code>delegated</code>, <code>derive list</code>, <code>pref show</code>, <code>template list</code>, <code>resources</code>, <code>help</code></td><td>Runs as <code>--workspace &lt;its workspace&gt;</code> (<code>resources</code> scopes itself the same way). Another workspace is refused, whether it exists or not.</td></tr>
-        <tr><td>Signal</td><td><code>submit</code>, <code>ask</code>, <code>done</code>, <code>derive</code>, <code>hook</code></td><td>Must name its own task (a hook, its own launch). The CLI checks this, and ingest checks it again.</td></tr>
-        <tr><td>Developer</td><td>everything else, including <code>console</code>, <code>delivery</code>, <code>close</code>, <code>cleanup</code>, and <code>pref set</code></td><td>Refused: "this is the developer's action; raise it with callboard ask --task &lt;task&gt; instead", unless you delegated it to the session's agent name, within its own workspace.</td></tr>
+        <tr><td>Read</td><td><code>status</code>, <code>agents</code>, <code>attention</code>, <code>delegated</code>, <code>derive list</code>, <code>pref show</code>, <code>template list</code>, <code>resources</code>, <code>tests</code>, <code>help</code></td><td>Runs as <code>--workspace &lt;its workspace&gt;</code> (<code>resources</code> scopes itself the same way). Inside a filesystem lane even your own test listing is unavailable. Another workspace is refused, whether it exists or not.</td></tr>
+        <tr><td>Signal</td><td><code>submit</code>, <code>ask</code>, <code>done</code>, <code>derive</code>, <code>handoff-note</code>, <code>check</code>, <code>message send</code>, <code>hook</code></td><td>Must name its own task (a hook, its own launch). The CLI checks this, and ingest checks it again.</td></tr>
+        <tr><td>Developer</td><td>for example, <code>tests first</code>, <code>console</code>, <code>delivery</code>, <code>close</code>, <code>cleanup</code>, and <code>pref set</code></td><td>Refused: "this is the developer's action; raise it with callboard ask --task &lt;task&gt; instead", unless you delegated it to the session's agent name, within its own workspace.</td></tr>
       </tbody>
     </table>
   </div>
   <ul>
     <li><b>Scoped by default.</b> A new read runs with its session's workspace unless its entry says it prints no workspace's data. A command with no lane never runs from a session, and a test fails until it has one.</li>
     <li><b>Refusals are logged.</b> Each refusal becomes a <code>lane-refused</code> event. A second refusal from one session puts an item in attention under that session's task.</li>
-    <li><b>Not isolation.</b> Every session runs as the same Unix user, so an agent that unsets the variables or reads the database or another workspace's files directly gets past the check. A proposal in <code>docs/design-m1.md</code> runs each workspace's sessions in a bubblewrap mount namespace that binds only that workspace's repositories and profiles, read-only tools, and a shared layer of open-source tools the developer lists.</li>
+    <li><b>The CLI check alone provides no isolation.</b> Sessions share a Unix user. An agent can unset variables or access visible files directly. Separately, <code>lanes.enabled</code> (off by default) uses bubblewrap at launch to limit filesystem visibility in a Linux mount namespace. Inspect workspace and shared binds with <code>callboard lanes show</code>. See <a href="design-m1.md#what-a-lane-sees">What a lane sees</a>.</li>
   </ul>
 </section>
 
@@ -674,10 +679,11 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
   </figure>
   <div class="col">
     <ul>
-      <li><b>Seven views, numbered on the tabs: workstreams, attention, agents, repositories, ideas, delegated, console health.</b> <code>:1</code> to <code>:7</code> open one; bare digits still move between panes. Workstreams (initiatives) zoom to their tasks and then to one task's sessions and thread. A queued or planned task is listed dimmed, with what it waits for. Attention lists everything that needs you, a queued task only once it is <code>[ready]</code>. Delegated lists the items your delegates hold, grouped by delegate, with each one's latest status and when it comes back to you; attention shows them in one banner below its panes, which opens it. Repositories show, per repository (quiet ones folded into one pane), its tasks across initiatives, the worktrees under <code>.callboard-worktrees/</code> and why a left-over one is still there, its running sessions, its bridge version, a warning when your primary checkout has uncommitted work, and its open pull requests with their CI state when <code>gh</code> is available. The console never writes to GitHub. Ideas lists the work you have discussed but not scheduled, to choose the next task from. Agents (also <code>callboard agents</code>) lists each session Callboard launched, one row each: harness, model, effort, and profile; its state and for how long, including <em>idle · waiting on background work</em> when a command it started still runs; tokens in context against the model's window, with a bar; tokens used; when it was launched and last active; and its memory. <code>:sort</code> and <code>:filter</code> order and narrow the rows; ended sessions show with <code>:agents all</code>. In the sessions pane, click a row, or move to it with <code>j</code> and <code>k</code> and press <code>Enter</code>, to open its task, open an advisor's or the memory-maker's pane, or focus the workspace's writer pane. Below them, one pane per profile shows the quota windows its provider reports (Codex in its session logs, Claude Code to the status line Callboard gives each session), each with the tokens Callboard's sessions used in it, by task. Where the provider reports none, the pane says it shows Callboard's own count, not the provider's quota. A usage pane (also <code>callboard usage</code>) is a pivot of what the sessions used, subagents included: estimated cost from list prices per token class, tokens, calls, or skill coverage (of the turns in a group, the share that invoked a skill), with rows nested by any of task, initiative, workspace, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and token class, one of them across, and filters on any; <code>:usage</code> chooses, and Enter zooms in to drill into a cell and Esc backs out. <code>callboard usage export</code> gives the rows under it. Console health shows the console itself: the actions you sent and what each waited on, the requests it serves, and the watcher's last pass.</li>
+      <li><b>Seven views, numbered on the tabs: workstreams, attention, agents, repositories, ideas, delegated, console health.</b> <code>:1</code> to <code>:7</code> open one; bare digits still move between panes. Workstreams (initiatives) zoom to their tasks and then to one task's sessions and thread. For the open count and number shortcuts, see <a href="guide/attention.md#steps">Attention, step 1</a>. A queued or planned task is listed dimmed, with what it waits for. Attention lists everything that needs you, a queued task only once it is <code>[ready]</code>. Delegated lists the items your delegates hold, grouped by delegate, with each one's latest status and when it comes back to you; attention shows them in one banner below its panes, which opens it. Repositories show, per repository (quiet ones folded into one pane), its tasks across initiatives, the worktrees under <code>.callboard-worktrees/</code> and why a left-over one is still there, its running sessions, its bridge version, a warning when your primary checkout has uncommitted work, and its open pull requests with their CI state when <code>gh</code> is available. The console never writes to GitHub. Ideas lists the work you have discussed but not scheduled, to choose the next task from. Agents (also <code>callboard agents</code>) lists each session Callboard launched, one row each: harness, model, effort, and profile; its state and for how long, including <em>idle · waiting on background work</em> when a command it started still runs; tokens in context against the model's window, with a bar; tokens used; when it was launched and last active; and its memory. <code>:sort</code> and <code>:filter</code> order and narrow the rows; ended sessions show with <code>:agents all</code>. In the sessions pane, click a row, or move to it with <code>j</code> and <code>k</code> and press <code>Enter</code>, to open its task, open an advisor's or the memory-maker's pane, or focus the workspace's writer pane. Below them, one pane per profile shows the quota windows its provider reports (Codex in its session logs, Claude Code to the status line Callboard gives each session), each with the tokens Callboard's sessions used in it, by task. Where the provider reports none, the pane says it shows Callboard's own count, not the provider's quota. A usage pane (also <code>callboard usage</code>) is a pivot of what the sessions used, subagents included: estimated cost from list prices per token class, tokens, calls, or skill coverage (of the turns in a group, the share that invoked a skill), with rows nested by any of task, initiative, workspace, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and token class, one of them across, and filters on any; <code>:usage</code> chooses, and Enter zooms in to drill into a cell and Esc backs out. <code>callboard usage export</code> gives the rows under it. Console health shows the console itself: the actions you sent and what each waited on, the requests it serves, and the watcher's last pass.</li>
       <li><b>One view model.</b> <code>src/board.ts</code> holds the view data and no HTML. Its lines come from the code behind <code>status</code> and <code>attention</code>, so the views agree, and a later tmux-pane board will render the same data as text.</li>
       <li><b>Your actions are the CLI's.</b> <code>:answer</code>, <code>:answered</code>, <code>:verdict</code>, <code>:cap</code>, <code>:ack</code>, <code>:take</code> (<code>delegated take</code>), <code>:release</code>, <code>:delivery on|off</code>, <code>:close</code>, <code>:start</code>, <code>:brief</code>, <code>:title</code>, and the new-task form's steps run the <code>callboard</code> command of the same name; <code>:delivery</code> and <code>:close</code> ask first. <code>a</code> on an attention item puts its command on the command line, except on a question, where it opens the answer dialog. Agents' signals are not available.</li>
       <li id="pr-body-dialog"><b>Questions answered in a dialog.</b> In Attention, press <code>a</code> on a question asking you to approve a PR body. The dialog shows the proposed body rendered as Markdown. If the advisor has written a briefing explaining the change, the dialog opens at the start of that briefing, above the body. The briefing has keyboard focus. Use the up and down arrow keys or Page Up and Page Down to scroll it independently. The dialog's shortcuts work from the briefing. Press <code>i</code> to put the cursor in the PR body and edit it.
+        <p>Before opening, choose <b>Open it ready for review</b> or <b>Open it as a draft</b>. For a draft, choose <b>Mark it ready for review</b> or <b>Keep it a draft</b>. An already ready PR offers neither choice. See <a href="guide/publication.md#steps">publication defaults and recovery</a>.</p>
         <p>If you open the dialog before the briefing is ready, keyboard focus starts on the rendered body. Press <code>i</code> to edit it. Beside the body, a status line above the box for asking the advisor explains why there is no briefing. It tells you if the advisor is writing the briefing or if you skipped it. If there is no status yet, it explains that the advisor briefs a pair task once its review converges.</p>
         <p>If the briefing arrives while the question is open, the next live update shows it above the body and clears the status line. If you are editing, your text, cursor position, and focus stay in the body so you can keep typing. To read the new briefing, press Esc once to leave the text box and keep the dialog open. Press Tab once, or twice if the <b>copy</b> button for the author's session appears above the question. An outline shows that the briefing has focus. Press <code>i</code> to resume editing where you left off. Outside a text box, Esc closes the dialog and keeps your drafts.</p>
         <p>The author asks for approval with <code>callboard ask --kind pr-body --file &lt;path&gt;</code>. Callboard keeps a copy of the file as it was when the author asked. The Attention pane renders the copy's Markdown and treats embedded markup as text.</p>
@@ -696,7 +702,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
       <li><b>New tasks from the repositories view.</b> <code>n</code> on a repository opens a form: the initiative (only one is chosen for you, and only when one uses the repository; across workspaces, each choice shows the profiles its workspace binds), the title, the branch (named from the title and checked free here and on origin), the base, the template, what it waits for, and the brief, whose draft survives a reload. <b>Add and plan</b> runs <code>task add</code> and <code>plan</code> and shows the plan; then <b>Start now</b>, <b>Queue</b>, or <b>Discard</b>. <code>:brief</code> edits a queued task's brief and <code>:title</code> a title. Nothing in the form names a profile: the workspace's binding decides it, as on the CLI.</li>
       <li><b>Search.</b> <code>/</code> in the repositories view matches the names and paths of every repository Callboard knows and the git repositories under your roots (<code>callboard pref set repos.roots ~/src</code>), with each one's initiatives, workspaces, and open pull requests. <code>space</code> marks results, and <code>n</code> starts a task in them: a docs task writes to the first and tracks the rest. With <code>--workspace</code>, a repository another workspace uses is left out.</li>
       <li><b>Locked to you.</b> It binds to <code>127.0.0.1</code>, prints a random token with the URL and requires it on every request, refuses a foreign <code>Host</code> or <code>Origin</code>, and shows agent text as text, never as markup. With <code>--workspace</code>, nothing about another workspace reaches the page.</li>
-      <li><b>One URL across restarts.</b> The token and port persist in Callboard's home (mode 0600), so a page left open reconnects when the console restarts; <code>--new-token</code> replaces the token. While the page is cut off, a banner across the top says what it shows may be out of date, and the board is dimmed.</li>
+      <li><b>One URL across restarts.</b> The token and port persist in Callboard's home (mode 0600), so a page left open reconnects when the console restarts; <code>--new-token</code> replaces the token. While the page is cut off, the workspace bar shows <b>connection lost</b>, and the board is dimmed.</li>
     </ul>
   </div>
 </section>
@@ -832,7 +838,6 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <li>Enrolling sessions started elsewhere. <code>callboard assign</code> records them for predictions in shadow mode only.</li>
     <li>A terminal board. <code>status</code>, <code>attention</code>, and the web console are the views; a tmux-pane fallback for the console comes later.</li>
     <li>Artifacts, knowledge capture, repo norms, TODOs, and a view of cold projects. A task's own PR is watched, but its review threads are not yet rounds.</li>
-    <li>Separating workspaces at the operating-system level. Agent lanes are a check inside Callboard; namespaced lanes are proposed for a follow-up task.</li>
   </ul>
 </section>
 
