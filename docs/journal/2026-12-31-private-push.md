@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-31
 updated: 2026-12-31
-prs: []
+prs: [243]
 ---
 
 # Check every commit a push would publish for private names
