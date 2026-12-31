@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-31
 updated: 2026-12-31
+prs: [241]
 ---
 
 # Recover a failed reviewer while the author works
