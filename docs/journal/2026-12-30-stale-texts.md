@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-31
-prs: []
+prs: [236]
 ---
 
 # Tell an author, a reviewer, and the developer what changed since they were last asked
