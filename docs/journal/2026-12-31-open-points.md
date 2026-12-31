@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-31
 updated: 2026-12-31
-prs: []
+prs: [246]
 ---
 
 # Show what is still open of the advisor's points, and no unseen wait for it
