@@ -68,6 +68,16 @@ must not change.
 - **A failure behind another waits its turn.** With a refused push and a refused
   edit, `[publish]` names the push, then the edit.
 
+## What review round 1 found
+
+**A run after a PR that merged was neither sent nor dropped.** If both PRs were
+read as open and the first merged before main's tip was read, the second was
+wanted after the first, on the main that already held it. The new check before
+sending held that request back, and nothing retired it, so it kept one of the
+repository's two places. It is now dropped once the first PR is read as merged.
+One already sent goes on, since its result may count. A fourth case in
+`test/cli-ci-retest-merged.test.ts` failed first: the request had no outcome.
+
 ## Outcome
 
 It merges from the branch `after-merge`. The full check is CI's.

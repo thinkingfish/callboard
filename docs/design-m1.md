@@ -283,7 +283,7 @@ by itself (`src/retest.ts`). Elsewhere nothing changes. The journal entry
   conflict, its own run has ended, its journal entry, if any, is closed, and
   no newer read of it is under way. A request
   that waits to be sent waits for such a read too, and is dropped when a PR it
-  names is no longer read, or, if stacked, when the base moves. A PR into another PR's branch is not
+  names is no longer read, or, if stacked, when the base moves or the first PR has merged. A PR into another PR's branch is not
   ready, nor is one of a stack that moved to the base and is still to be
   rebased (`stackHold`).
 - **Which runs.** For each base branch, with the ready PRs in the order of
