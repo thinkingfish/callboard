@@ -318,6 +318,29 @@ test('two overviews that a link joins go on as the older one, and an answer for 
   assert.equal(w.versions().length, 2);
 });
 
+test('a read of an overview that another replaced is no read of the one in its place, though the version is the same', (t) => {
+  const w = overviewWorld(t, 2);
+  w.written(TWO);
+  w.e.cb('task', 'add', 'demo', '--repo', w.e.repo, '--branch', 'feat/x', '--title', 'X', '--brief', 'x');
+  w.e.cb('task', 'add', 'demo', '--repo', w.e.repo, '--branch', 'feat/y', '--title', 'Y', '--brief', 'y', '--after', 'demo.3');
+  w.sql("UPDATE overviews SET own_at = NULL");
+  w.tick();
+  w.later(11);
+  const o2 = w.overviews()[1]!;
+  assert.equal(o2.work, 'given');
+  assert.equal(w.submit(page(['demo.3', 'demo.4']), { seat: o2.advisor! }).status, 0);
+  linkOf(w.e, 'demo.3', 'demo.2');
+  w.tick();
+  assert.equal(w.overviews()[1]!.status, 'replaced');
+  // The console showed O2 before the link, and its read arrives after.
+  const late = w.e.cbRaw({}, 'stack', 'read', 'demo.4', 'O2', '1');
+  assert.notEqual(late.status, 0);
+  assert.match(late.out, /O2 is not the overview of demo\.4's stack now: that is O1/);
+  assert.equal(w.overview()!.read_version, null);
+  assert.equal(w.e.cbRaw({}, 'stack', 'read', 'demo.4', 'O1', '1').status, 0);
+  assert.equal(w.overview()!.read_version, 1);
+});
+
 test('it ends with its last open member: the texts and the readings go, and the rows stay', (t) => {
   const w = overviewWorld(t, 2);
   w.written(TWO);

@@ -6737,7 +6737,7 @@ test('the PR text\'s question says its place in the stack, and s opens the overv
   assert.match(stackEl(p).text, /← this PR/);
   assert.match(stackEl(p).text, /Work starts early\./);
   assert.match(stackEl(p).text, /queue \(demo\.1\) -> branch \(demo\.2\)/);
-  assert.deepEqual(p.sent.at(-1), { cmd: 'stack', args: ['read', 'demo.1', '2'] }, 'opening it is your read of that version');
+  assert.deepEqual(p.sent.at(-1), { cmd: 'stack', args: ['read', 'demo.1', 'O1', '2'] }, 'opening it is your read of that version');
   keydown(p, 's', dialog(p).children[0]!);
   assert.equal(body!.value, 'my edits');
   assert.equal(stackEl(p).hidden, true);
@@ -6861,9 +6861,50 @@ test('another overview that took the place of the one shown is read, and asked a
   await settle();
   assert.match(stackEl(p).text, /Both stacks are one\./);
   assert.doesNotMatch(stackEl(p).text, /Work starts early/);
-  assert.deepEqual(p.sent.filter((x) => x.cmd === 'stack').map((x) => x.args), [['read', 'demo.1', '2'], ['read', 'demo.1', '2']]);
+  assert.deepEqual(p.sent.filter((x) => x.cmd === 'stack').map((x) => x.args), [['read', 'demo.1', 'O1', '2'], ['read', 'demo.1', 'O2', '2']]);
   assert.equal(areas(p)[0]!.attrs['data-ask'], 'overview:O2');
   assert.equal(areas(p)[0]!.value, 'why two?', 'what you were writing is kept');
+});
+
+/** A page whose next answer of the overview comes when the test lets it. */
+const slowStack = (answer: unknown) => {
+  const waiting: (() => void)[] = [];
+  const p = stacked({ changed: true, answer: () => new Promise((ok) => { waiting.push(() => ok(answer)); }) });
+  return { p, come: async () => { for (const go of waiting.splice(0)) go(); await settle(); }, reads: () => p.sent.filter((x) => x.cmd === 'stack').length };
+};
+const CHANGED = stackAnswer({ changed: { since: 1, whys: ['demo.2 dropped its own queue.'], changes: [], svg: null, drawn: false } });
+
+test('an overview that comes when its dialog is closed is not read', async () => {
+  const { p, come, reads } = slowStack(CHANGED);
+  p.run("runCommand(':stack demo.1');");
+  await settle();
+  p.run('closeDialog(); render();');
+  await come();
+  assert.equal(reads(), 0);
+  p.run("runCommand(':stack demo.1');");
+  await settle();
+  await come();
+  assert.equal(reads(), 1);
+});
+
+test('an overview that comes when you are back at the PR text is read once you show it', async () => {
+  const { p, come, reads } = slowStack(CHANGED);
+  p.run("key('a');");
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  keydown(p, 's', dialog(p).children[0]!);
+  await come();
+  assert.equal(stackEl(p).hidden, true);
+  assert.equal(reads(), 0);
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.match(stackEl(p).text, /demo\.2 dropped its own queue\./);
+  assert.equal(reads(), 1);
+  assert.equal(p.fetched.filter((u) => u.startsWith('/api/stack')).length, 1);
+  keydown(p, 's', dialog(p).children[0]!);
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.equal(reads(), 1, 'once');
 });
 
 test('a task in no stack has no line, no button, and no key for one in its question', () => {

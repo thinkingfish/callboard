@@ -63,9 +63,33 @@ test('the console serves the overview of a task of its workspace, and a version 
   assert.deepEqual([stack.version, stack.svg], [1, SVG]);
   assert.match(stack.order.join('\n'), /demo\.2 .*← this PR/);
   assert.equal(w.overview()!.read_version, null, 'fetching it is no read');
-  const acted = await http(c, 'POST', '/api/action', { cmd: 'stack', args: ['read', 'demo.2', '1'] });
+  const acted = await http(c, 'POST', '/api/action', { cmd: 'stack', args: ['read', 'demo.2', 'O1', '1'] });
   assert.equal(acted.json['ok'], true, JSON.stringify(acted.json));
   assert.equal(w.overview()!.read_version, 1);
+
+  assert.equal((await http(c, 'POST', '/api/action', { cmd: 'stack', args: ['read', 'demo.2', '1'] })).status, 400, 'a read names its overview');
+
+  // The PR of demo.1 gets a revision that converges: nothing in the order, the version, or the work moves, and its entry is no longer checked.
+  const s = w.converge(1, 'one.txt', 'one\n');
+  w.e.cb('stack', 'ask', 'demo.1');
+  w.tick();
+  assert.equal(w.overview()!.work, 'given');
+  assert.equal(w.same().status, 0);
+  const now = async () => {
+    const tasks = ((await http(c, 'GET', '/api/board')).json as typeof board).tasks;
+    const shown = (await http(c, 'GET', '/api/stack?task=demo.2')).json['stack'] as { version: number; text: string; order: string[]; work: string | null };
+    return { state: tasks.find((x) => x.id === 'demo.2')!.stack!.state, planned: /- demo\.1 \(.*as planned/.test(shown.text), rest: [shown.version, shown.order, shown.work] };
+  };
+  const before = await now();
+  assert.equal(before.planned, false);
+  s.commit('one.txt', 'one, again\n');
+  s.submit();
+  s.review('converged');
+  w.tick();
+  const after = await now();
+  assert.deepEqual(after.rest, before.rest);
+  assert.equal(after.planned, true);
+  assert.notEqual(after.state, before.state, 'so a page that shows it reads it again');
 
   assert.equal((await http(c, 'GET', '/api/stack?task=demo.3')).status, 404);
   assert.equal((await http(c, 'GET', '/api/stack?task=../x')).status, 400);

@@ -573,8 +573,8 @@ export function stackLine(db: DB, taskId: string, open: string): string | null {
 /** The same for the console, whose key s opens the overview beside the question; with the version and whether it changed since the developer read it. */
 export function stackNote(db: DB, taskId: string): { id: string; place: string; version: number | null; changed: boolean; state: string } | null {
   const o = overviewOf(db, taskId);
-  // state: the order as it stands and how an update stands, as a hash, so a page that shows them knows when to read them again.
-  return o ? { state: hash(JSON.stringify([orderTree(stackMembers(db, o), taskId), o.work, o.reason])), id: `O${o.id}`, place: stackLine(db, taskId, 's')!, version: latest(db, o.id)?.n ?? null, changed: unreadChange(db, o) } : null;
+  // state: every member as it stands, whether its entry is as planned too, and how an update stands, as a hash, so a page that shows them knows when to read them again.
+  return o ? { state: hash(JSON.stringify([stackMembers(db, o), o.work, o.reason])), id: `O${o.id}`, place: stackLine(db, taskId, 's')!, version: latest(db, o.id)?.n ?? null, changed: unreadChange(db, o) } : null;
 }
 
 /** How an update of the overview stands; null when none is under way. */
@@ -624,9 +624,10 @@ export function stackView(db: DB, taskId: string, since?: number): StackView {
   };
 }
 
-/** Records the developer's read of a version: the console's, which names the one it showed, and stack show's. */
-export function readStack(db: DB, taskId: string, version: number): string {
+/** Records the developer's read of a version: the console's, which names the overview and version it showed, and stack show's. Another overview may have taken its place since, with the same version number. */
+export function readStack(db: DB, taskId: string, ref: string, version: number): string {
   const o = overviewOf(db, taskId);
+  if (o && ref.toUpperCase() !== `O${o.id}`) throw new Error(`${ref} is not the overview of ${taskId}'s stack now: that is O${o.id}. No read is recorded`);
   if (!o || !one(db, 'SELECT 1 FROM overview_versions WHERE overview_id = ? AND n = ?', o.id, version)) throw new Error(`${taskId}'s stack has no overview version ${version}`);
   if (version > (o.read_version ?? 0)) {
     set(db, o.id, { read_version: version, read_at: now() });
@@ -661,7 +662,7 @@ export function showStack(db: DB, taskId: string, o: { developer: boolean; since
   }
   if (v.text) o.say(`\n${v.text}`);
   if (v.svg) draw(v.svg, `v${v.version}.svg`, 'The drawing');
-  if (o.developer && v.version !== null) readStack(db, taskId, v.version);
+  if (o.developer && v.version !== null) readStack(db, taskId, v.id, v.version);
 }
 
 /** Where the workspace's console was served last, to follow the words that name it. */

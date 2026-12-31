@@ -3840,8 +3840,9 @@ function codeDiffView(qn) {
  * since you read it, the order of the PRs as they stand, and the page the
  * advisor keeps. Asked for when it first shows, and again once the board has
  * another version, another overview in its place, or another order or state of
- * the PRs; showing a version is your read of it. The advisor's drawing
- * is an image, in which nothing runs or loads: it is never part of the page.
+ * the PRs. A version before you is your read of it; one that comes when its
+ * dialog is closed, or another view shows, is none. The advisor's drawing is
+ * an image, in which nothing runs or loads: it is never part of the page.
  */
 function stackOverview(id) {
   const el = h('div', { class: 'stack-view', hidden: true, tabindex: '0', 'aria-label': `The overview of ${id}'s stack` });
@@ -3850,7 +3851,16 @@ function stackOverview(id) {
   // What changed in the version shown, which the console says only until your read of it is recorded.
   let changed = null;
   let asking = false;
+  // The overview and version drawn, and those your read was recorded of.
+  let drawn = null;
   let read = null;
+  const record = () => {
+    if (!drawn || drawn.version === null || el.hidden || !DLG || !DLG.el.contains(el)) return;
+    const which = `${drawn.id} ${drawn.version}`;
+    if (which === read) return;
+    read = which;
+    runAction('stack', ['read', id, drawn.id, String(drawn.version)]);
+  };
   const now = () => { const s = (task(id) || {}).stack; return s ? [s.id, s.version, s.state].join(' ') : undefined; };
   const drawing = (svg, alt) => {
     const img = h('img', { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, alt });
@@ -3869,7 +3879,7 @@ function stackOverview(id) {
     ...(s.svg ? [drawing(s.svg, 'The finished design')] : []),
   ];
   const draw = async (again) => {
-    if (asking || (!again && shown !== undefined && (now() === undefined || shown === now()))) return;
+    if (asking || (!again && shown !== undefined && (now() === undefined || shown === now()))) return record();
     asking = true;
     const asked = now();
     if (shown === undefined) el.replaceChildren(h('div', { class: 'dim' }, 'Reading the overview…'));
@@ -3877,16 +3887,16 @@ function stackOverview(id) {
     asking = false;
     if (!r || !r.ok) {
       shown = undefined;
+      drawn = null;
       el.replaceChildren(h('div', { class: 'bad' }, `The overview could not be read: ${(r && r.error) || 'no answer from the console'}. Show it again to try again.`));
       return;
     }
     const s = r.stack;
-    const which = `${s.id} ${s.version}`;
-    if (s.changed || which !== read) changed = s.changed;
+    if (s.changed || `${s.id} ${s.version}` !== read) changed = s.changed;
     shown = asked || '';
     el.replaceChildren(...body({ ...s, changed }));
-    if (s.version !== null && which !== read) runAction('stack', ['read', id, String(s.version)]);
-    read = which;
+    drawn = { id: s.id, version: s.version };
+    record();
     // The board moved on while this was read.
     if (now() !== undefined && now() !== asked) draw();
   };

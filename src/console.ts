@@ -520,11 +520,11 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   },
   // The overview of a task's stack: showing a version is your read of it.
   stack: (a) => {
-    const [sub, task, n, ...rest] = a;
-    if (!task || !ID.test(task) || rest.length || !(sub === 'read' ? /^\d{1,9}$/.test(n ?? '') : (sub === 'ask' || sub === 'skip') && n === undefined)) {
-      throw new HttpError(400, 'usage: stack read <task> <version>, stack ask <task>, or stack skip <task>');
+    const [sub, task, ...rest] = a;
+    if (!task || !ID.test(task) || !(sub === 'read' ? /^O\d{1,9} \d{1,9}$/.test(rest.join(' ')) && rest.length === 2 : (sub === 'ask' || sub === 'skip') && !rest.length)) {
+      throw new HttpError(400, 'usage: stack read <task> O<n> <version>, stack ask <task>, or stack skip <task>');
     }
-    return { argv: ['stack', sub!, task, ...(n === undefined ? [] : [n])], target: { kind: 'task', id: task } };
+    return { argv: ['stack', sub!, task, ...rest], target: { kind: 'task', id: task } };
   },
   // The digest dialog: opening it is your read; Record gives your docs answers in one step; :digest skip leaves it unread.
   digest: (a) => {

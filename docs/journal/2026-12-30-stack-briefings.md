@@ -521,7 +521,10 @@ below. The full check has not run on it: CI runs that once the review converges.
   always fits, and every reading takes something in. A session that works on the
   overview reads what is new before what is near. A stack too large for one
   reading is so read in several, at most one an hour, and then no more (round 5).
-- **`callboard stack read`** exists as well, for the console to record a read.
+- **`callboard stack read`** exists as well, for the console to record a read. It
+  names the overview and the version (round 7): two overviews that a link joins can
+  have the same version number. The console records one only of a version that is
+  before the developer, and not of one that came after they closed its dialog.
 - **The end-to-end test** covers a session started for the overview, one taken
   from standby, and a second look on request. The check after a briefing is
   tested in the CLI file, where the session's steps are set by hand.
@@ -543,7 +546,7 @@ below. The full check has not run on it: CI runs that once the review converges.
 | Tests | Before the code | After |
 | --- | --- | --- |
 | `test/overview.test.ts` | 2 passed, 21 failed | 27 pass, with those of round 5 |
-| `test/cli-overview.test.ts` | 2 passed, 18 failed ("no such table: overviews") | 25 pass, with those of round 5 |
+| `test/cli-overview.test.ts` | 2 passed, 18 failed ("no such table: overviews") | 26 pass, with those of rounds 5 and 7 |
 | `test/cli-overview-briefing.test.ts` | 0 passed, 7 failed | 9 pass, with that of round 5 |
 | The first eight page tests, and the place line | 7 failed. The one that passed says that a task in no stack has nothing | pass |
 | `s` on a task; the place in the briefing pane | each failed | pass |
@@ -577,10 +580,14 @@ the code was right. The new plan test found a bug that the review had not: a
 member's plan never reached the advisor's files, because Callboard keeps an input
 as "plan.md at <commit> (git show ...)" and the whole of that was taken for a path.
 
+**Round 7.** Tests of a read that comes after its overview was replaced, of an
+overview that comes when its dialog is closed or the PR's text shows, and of the
+board's key when an entry goes back to "as planned" each failed before their fix.
+
 ### The hostile SVG, in the console itself
 
 `node test/layout.chromium.ts` puts the SVG of Evidence in the console's own
-page, stored without the check of `stack submit`. Repeated on the console as of round 5,
+page, stored without the check of `stack submit`. Repeated on the console as of round 7,
 it was drawn, ran nothing, and
 requested nothing. Opened by itself, the same file made nine requests, so the
 trial could have seen one.

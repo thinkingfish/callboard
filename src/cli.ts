@@ -372,7 +372,7 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
                                         stand; after a change, what changed since you read it, or since a version. A drawing
                                         is a file; with timg installed it shows in the terminal too
   stack ask <task>                      ask for an update of it now
-  stack read <task> <version>           record that you read a version, without printing it (the console's)
+  stack read <task> O<n> <version>      record that you read a version, without printing it (the console's)
   stack skip <task>                     call off the update under way
   advisor consult <kind:id> "<question>" | --file F|-
                                         ask the advisor about what you read: briefing:<task>, brief:<task>, report:R<n>,
@@ -4240,14 +4240,15 @@ function dispatch(argv: string[], given: CliIo): void {
       const a = args(rest, { since: { type: 'string' } });
       const [sub, task, ...extra] = a.positionals;
       const version = a.values.since === undefined ? undefined : Number(/^v?(\d+)$/i.exec(a.values.since)?.[1] ?? NaN);
+      const seen = sub === 'read' ? /^O\d+$/i.exec(extra.shift() ?? '')?.[0] ?? '' : 'none';
       const read = sub === 'read' ? Number(extra.shift() ?? NaN) : 0;
-      if (!task || extra.length || !['show', 'ask', 'skip', 'read'].includes(sub ?? '') || Number.isNaN(read) || (version !== undefined && (sub !== 'show' || Number.isNaN(version)))) {
-        die('usage: stack show <task> [--since <version>] | stack ask <task> | stack read <task> <version> | stack skip <task>');
+      if (!task || extra.length || !['show', 'ask', 'skip', 'read'].includes(sub ?? '') || !seen || Number.isNaN(read) || (version !== undefined && (sub !== 'show' || Number.isNaN(version)))) {
+        die('usage: stack show <task> [--since <version>] | stack ask <task> | stack read <task> O<n> <version> | stack skip <task>');
       }
       try {
         if (sub === 'show') {
           showStack(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'], ...(version === undefined ? {} : { since: version }), terminal: !!process.stdout.isTTY || process.env['CALLBOARD_TEST_TTY'] === '1', say });
-        } else say(sub === 'ask' ? askStack(db, task) : sub === 'read' ? readStack(db, task, read) : skipStack(db, task));
+        } else say(sub === 'ask' ? askStack(db, task) : sub === 'read' ? readStack(db, task, seen, read) : skipStack(db, task));
       } catch (e) {
         die((e as Error).message);
       }
