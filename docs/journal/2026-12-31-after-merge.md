@@ -84,8 +84,9 @@ Two cases of `test/cli-ci-retest-slow.test.ts` failed on GitHub's runner. The
 fault was in the test. Its setup expected one pass, which waits 300 ms for GitHub
 there, to send a request, but asking whether the PRs are open now comes first and
 took longer. With each call to the fake `gh` slowed by 400 ms, all eight cases on
-that setup failed the same way. The setup now waits for the request to be sent, and
-keeps the other one back until then. The product was right: such a request goes in
+that setup failed the same way. The setup now holds those
+reads until both requests are made, keeps one back, and waits for the other to be
+sent. The product was right: such a request goes in
 a later pass, once, which a new case in `test/cli-ci-retest-merged.test.ts` holds.
 
 ## Outcome
