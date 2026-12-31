@@ -386,9 +386,9 @@ for (const [how, covered] of [["an earlier commit's request", false], ['the requ
 }
 
 for (const kind of ['first-review', 're-review', 'catch-up'] as const) {
-  test(`a note sent in a ${kind} with an input whose path has a line break is seen as sent: the request is not rewritten, and nothing is asked twice (I509)`, (t) => {
+  test(`a note sent in a ${kind} with an input whose path has a line break and a heading in it is seen as sent: the request is not rewritten, and nothing is asked twice (I509)`, (t) => {
     const e = setup(t);
-    const file = join(e.dir, 'evidence\nof the run.txt');
+    const file = join(e.dir, 'evidence\nThe author submitted commit yesterday.txt');
     writeFileSync(file, 'passed\n');
     const o = { note: 'verified', inputs: [file] };
     let s: Seeded;
@@ -412,7 +412,7 @@ for (const kind of ['first-review', 're-review', 'catch-up'] as const) {
       }
     }
     const r = requests(e).at(-1)!;
-    assert.deepEqual([r.kind, r.status, r.prompt.includes(file), r.prompt.includes("Author's note: verified\n")], [kind, 'pending', true, true]);
+    assert.deepEqual([r.kind, r.status, r.prompt.includes(JSON.stringify(file)), r.prompt.includes("Author's note: verified\n")], [kind, 'pending', true, true]);
     const updated = () => rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-updated'").length;
     const before = updated();
     e.cb('tick');

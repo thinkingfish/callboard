@@ -439,7 +439,8 @@ export interface Submitted {
   plan?: boolean;
 }
 
-const inputLine = (i: string): string => `- ${i}\n`;
+/** An input on one line: a path with a line break in it is quoted, so that none of it reads as a line of the request (SUBMISSION_HEADING). */
+const inputLine = (i: string): string => `- ${/[\r\n]/.test(i) ? JSON.stringify(i) : i}\n`;
 const noteLine = (note: string): string => (note ? `Author's note: ${note}\n` : '');
 
 /** Each submission a request covers, oldest first, with its inputs and note. */
@@ -457,13 +458,14 @@ export function carriesSubmission(prompt: string, s: Submitted): boolean {
 }
 
 /** The line a request opens a submission's part with, and its commit: submittedPart's, or the first line of a first review. */
-const SUBMISSION_HEADING = /^(?:The author submitted commit|Review request for task .*\bcommit) (\w+)/gm;
+const SUBMISSION_HEADING = /(?<=^|\n)(?:The author submitted commit|Review request for task .*\bcommit) (\w+)/g;
 
 /**
  * Whether a review request gives a submission's note as one on its commit:
  * the last heading above the note's line names it. The same words on another
  * commit, such as "npm test passed", say nothing of this one. What stands
- * between the two is not read: an input's path may hold a line break.
+ * between the two is not read: in a request made before inputLine quoted
+ * them, an input's path may hold a line break.
  */
 function carriesNote(prompt: string, s: Submitted): boolean {
   if (!s.note) return true;
