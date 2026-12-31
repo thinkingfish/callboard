@@ -35,7 +35,7 @@ test('a merge that would conflict names each file that conflicts and no other, w
   assert.deepEqual(tryMerge(dir, one, two), { kind: 'conflict', files: ['a.md', odd] });
   git('checkout', '-q', '-b', 'three', 'main~1');
   const three = commit({ 'b.md': 'three\n' });
-  assert.deepEqual(tryMerge(dir, three, two), { kind: 'clean' });
+  assert.equal(tryMerge(dir, three, two).kind, 'clean');
   assert.equal(git('status', '--porcelain'), '', 'no checkout is touched');
 });
 

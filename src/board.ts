@@ -629,7 +629,7 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     'SELECT id, revision, commit_sha, inputs_json, note, created_at, warning, plan FROM submissions WHERE task_id = ? ORDER BY id', t.id)) {
     const carried = over.get(s.id)?.carry;
     if (carried) {
-      const did = carried.kind === 'notes' ? "took the editor's notes" : 'closed the journal';
+      const did = carried.kind === 'notes' ? "took the editor's notes" : carried.kind === 'rebase' ? 'was rebased, its own changes the same' : 'closed the journal';
       rows.push({ label: `S${s.id}`, text: `${did} at ${s.commit_sha.slice(0, 10)}; checked by Callboard, round ${carried.round}'s convergence carries over`, tone: 'go', at: s.created_at });
       continue;
     }
@@ -879,7 +879,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
     id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
-    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), written: doc ? ageLine(q.task(c.db, qn.task_id)!, qn) : null, advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), written: doc ? ageLine(c.db, q.task(c.db, qn.task_id)!, qn) : null, advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }

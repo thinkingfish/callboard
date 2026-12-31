@@ -56,6 +56,7 @@ import { bridgeVersion } from './core/thread.ts';
 import { attention } from './view.ts';
 import { cleanupFinding } from './delegate.ts';
 import { waitingRunTask } from './testqueue.ts';
+import { measuredFrom } from './stackwork.ts';
 import { type ParticipantRow, type QuestionRow, all, one, q, questionTask } from './store.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { latestConverged } from './core/codediff.ts';
@@ -1323,7 +1324,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         sendJson(res, 200, { ...head, commit: null, missing: `The review of ${task.id} has not converged, so there is no reviewed commit to show.` });
         return;
       }
-      sendJson(res, 200, { ...head, ...(await codeDiff(task.repo, task.base, commit)), commit });
+      sendJson(res, 200, { ...head, ...(await codeDiff(task.repo, measuredFrom(db, task, commit), commit)), commit });
       return;
     }
     if (route === 'GET /api/screen') {

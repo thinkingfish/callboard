@@ -77,11 +77,24 @@ waits until the new one replaces it. The two meet in `settleQuestions` and
 `ensureFollowUps`, and each adds a schema fixture, so whichever merges second
 settles both.
 
+## With stacked work (#230)
+
+Main was merged in once #230 was there. Each of the two commits is measured
+from what the task built on at that commit, so a clean rebase onto a changed
+branch below sends no text back. #230 also tells the reviewer of a rebase
+nobody named. That holds where no submission the request covers names one.
+
+A test of that case found one more way for a text to age. Callboard accepts
+some commits with no review: a clean rebase, or an editor's notes taken. An
+open question then stayed on the older commit, so neither its age nor its
+diff was right. It now moves to the commit that stands, or goes back to its
+author when the change differs.
+
 ## Results
 
 - Each fix has a test that failed first; the submission quotes the failures.
 - One schema column, `questions.text_commit`, with its fixture. It replaces
-  `94-83c097e.sql`, whose upgrade steps the others take.
+  `95-f16dd2a.sql`, whose upgrade steps the others take.
 
 ## Outcome
 

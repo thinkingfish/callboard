@@ -11,6 +11,7 @@ import { type DocumentRow, type QuestionRow, type TaskRow, q, run } from './stor
 import { diffSummary, docAnswer } from './core/document.ts';
 import { requestReady } from './publish.ts';
 import { changedSince } from './followup.ts';
+import { measuredFrom } from './stackwork.ts';
 
 export function documentDir(questionId: number): string {
   return join(callboardHome(), 'documents', `Q${questionId}`);
@@ -41,10 +42,10 @@ export interface TextAge {
 }
 
 /** How a PR body's text stands to the commit it would now describe: null when it was written for that one, or Callboard did not record which. */
-export function textAge(task: TaskRow, qn: QuestionRow, commit: string | null = qn.commit_sha): TextAge | null {
+export function textAge(db: DB, task: TaskRow, qn: QuestionRow, commit: string | null = qn.commit_sha): TextAge | null {
   const written = qn.text_commit ?? qn.commit_sha;
   if (qn.kind !== 'pr-body' || !written || !commit || written === commit) return null;
-  return { written, now: commit, files: changedSince(task.repo, task.base, written, commit) };
+  return { written, now: commit, files: changedSince(task.repo, { base: measuredFrom(db, task, written), commit: written }, { base: measuredFrom(db, task, commit), commit }) };
 }
 
 /** Whether the change moved on under the text, so that its author has to look at it again. */
@@ -59,8 +60,8 @@ export function ageWords(a: TextAge): string {
 }
 
 /** What the developer is told beside a PR body written for an earlier commit, or null. */
-export function ageLine(task: TaskRow, qn: QuestionRow): string | null {
-  const a = textAge(task, qn);
+export function ageLine(db: DB, task: TaskRow, qn: QuestionRow): string | null {
+  const a = textAge(db, task, qn);
   return a && `Its text was written for commit ${a.written.slice(0, 10)}. It would now describe ${a.now.slice(0, 10)}, ${ageWords(a)}.`;
 }
 

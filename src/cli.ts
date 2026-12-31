@@ -16,9 +16,12 @@ import { writeSpool } from './spool.ts';
 import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, type CheckRun, runCheck } from './check.ts';
 import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
 import { classOf, isUnit, needWords, reasonLines } from './core/scope.ts';
-import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
+import { pollAgain } from './prwatch.ts';
+import { measuredFrom, startPoint } from './stackwork.ts';
+import { checkBase } from './cut.ts';
+import { fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
-import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
+import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester, type TaskRow } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, TmuxTimeout, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, peerHash, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { bodyWait, deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, type TaskSnapshot, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
@@ -54,7 +57,7 @@ import { addAfter, afterOf, clearAfter, isTaskHeld, makeLater, moveTask, nextInQ
 import type { Where as QueuePlace } from './core/stacks.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
-import { askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, requestReady, restoreBody, retryPublish } from './publish.ts';
+import { allowOver, askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, requestReady, restoreBody, retryPublish } from './publish.ts';
 import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
@@ -478,7 +481,8 @@ Decisions
                                         --resend also sends again a handoff an earlier session of its recipient received
   signal dismiss <id>
   pr seen <task>                        you have seen the PR's review activity or its closing; clears [pr-review] and [pr-closed]
-  pr retry <task>                       Callboard tries again what it could not publish: a push, the PR, or its body ([publish])
+  pr retry <task> [--over <commit>]     Callboard tries again what it could not publish: a push, the PR, or its body ([publish]).
+                                        --over lets the push of a rebased branch replace that one commit on GitHub
   pr ready <task>                       mark the task's approved draft PR ready for review, once its review has converged
   pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
   pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
@@ -1364,13 +1368,13 @@ function recordedPrs(repo: string): Map<string, number> {
     return found;
   }
   try {
-    const rows = all<{ repo: string; base: string; branch: string; number: number; head_oid: string | null }>(rdb,
-      'SELECT t.repo, t.base, t.branch, p.number, p.head_oid FROM prs p JOIN tasks t ON t.id = p.task_id ORDER BY p.recorded_at');
+    const rows = all<TaskRow & { number: number; head_oid: string | null }>(rdb,
+      'SELECT t.*, p.number, p.head_oid FROM prs p JOIN tasks t ON t.id = p.task_id ORDER BY p.recorded_at');
     for (const x of rows) {
       if (commonDir(x.repo) !== mine) continue;
       // The branch as it is; once it is gone (merged and deleted), the PR's head as last polled.
-      const entries = branchEntries(x.repo, x.base, x.branch);
-      for (const f of entries.length || !x.head_oid ? entries : branchEntries(x.repo, x.base, x.head_oid)) found.set(f, x.number);
+      const entries = branchEntries(x.repo, measuredFrom(rdb, x, x.branch), x.branch);
+      for (const f of entries.length || !x.head_oid ? entries : branchEntries(x.repo, measuredFrom(rdb, x, x.head_oid), x.head_oid)) found.set(f, x.number);
     }
   } catch {
     /* an older database without these tables: nothing recorded */
@@ -2926,7 +2930,7 @@ function dispatch(argv: string[], given: CliIo): void {
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
     process.stdout.write(`submission of ${shown}${a.values.plan ? ' as a plan' : ''} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
-    const against = defaultBase(process.cwd());
+    const against = checkBase(process.cwd(), a.values.task);
     const ci = ciTask(process.cwd(), a.values.task);
     const nv = needView(process.cwd(), at.commit, against, against, false, ci?.passed);
     process.stdout.write(`${submitCheckLine(at.commit, standingWith(process.cwd(), at.commit, nv), checkCommandAt(process.cwd(), at.commit), nv, a.values.task, ci ? { quick: nv !== null } : null)}\n`);
@@ -2939,7 +2943,7 @@ function dispatch(argv: string[], given: CliIo): void {
     if (a.values.base !== undefined && !a.values.quick) die('--base goes with --quick: the full check runs everything, whatever the base');
     const by = process.env['CALLBOARD_PARTICIPANT'] || a.values.as || null;
     const cwd = process.cwd();
-    const plan = checkPlan(cwd, a.values.task, a.values.quick === true, a.values.base ?? defaultBase(cwd), a.positionals);
+    const plan = checkPlan(cwd, a.values.task, a.values.quick === true, a.values.base ?? checkBase(cwd, a.values.task), a.positionals);
     let running: Promise<CheckRecord>;
     try {
       running = runCheck({ cwd, task: a.values.task, by, echo: (chunk) => process.stdout.write(chunk), ...plan }, (s) => {
@@ -3759,6 +3763,8 @@ function dispatch(argv: string[], given: CliIo): void {
       const use = branchUse(t.repo, t.branch);
       // Where a new branch would start, as origin was last fetched: the start fetches it again (branchStart).
       const from = (fetched: string) => {
+        const below = startPoint(db, t);
+        if (below) return below.text;
         const at = branchStart(t.repo, t.base, { fetch: false });
         if (!at) return `${t.base}, which names no commit here yet`;
         return `${at.text}${hasOrigin(t.repo) ? fetched : ''}`;
@@ -4619,6 +4625,16 @@ function dispatch(argv: string[], given: CliIo): void {
       if (!PR_SUBS.includes(rest[0] ?? '') || !rest[1]) die('usage: pr seen|retry|ready|restore|keep <task>');
       if (!t) die(`no task ${rest[1]}`);
       if (rest[0] === 'retry') {
+        const { positionals: more, values } = args(rest.slice(2), { over: { type: 'string' } });
+        if (more.length) die('usage: pr retry <task> [--over <commit>]');
+        if (values.over !== undefined) {
+          if (acting) die('only the developer lets a push replace a commit on GitHub (pr retry --over)');
+          try {
+            allowOver(db, t.id, values.over);
+          } catch (e) {
+            die((e as Error).message);
+          }
+        }
         const n = retryPublish(db, t.id) + retryPosts(db, t.id) + (sayGone(db, t.id) ? 1 : 0);
         if (!n) {
           say(`${t.id}: Callboard has nothing it could not publish; nothing changed`);
@@ -4640,6 +4656,8 @@ function dispatch(argv: string[], given: CliIo): void {
       const pr = q.pr(db, t.id);
       if (!pr) die(`${t.id} has no PR recorded; its author records one with callboard pr --task ${t.id} --url <url>`);
       run(db, 'UPDATE prs SET seen_at = ? WHERE task_id = ?', now(), t.id);
+      // A closed PR is read seldom, and this often follows its being reopened.
+      pollAgain(db, 'task_id = ?', t.id);
       logEvent(db, 'pr-seen', `the developer saw PR #${pr.number}'s activity`, { task: t.id });
       say(`PR #${pr.number} of ${t.id} seen; [pr-review] and [pr-closed] come back only for newer activity`);
       return;

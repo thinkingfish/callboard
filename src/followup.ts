@@ -129,13 +129,14 @@ const compared = new Map<string, string[]>();
 /**
  * The files, journal entries aside, in which what a branch changes differs
  * between two of its commits: none when only its journal or its base moved,
- * as after a merge of the base or a clean rebase. Null when git cannot say.
+ * as after a merge of the base or a clean rebase. Each is measured from what
+ * the task built on at that commit (measuredFrom). Null when git cannot say.
  */
-export function changedSince(repo: string, base: string, old: string, commit: string): string[] | null {
-  const key = JSON.stringify([repo, base, old, commit]);
+export function changedSince(repo: string, old: { base: string; commit: string }, now: { base: string; commit: string }): string[] | null {
+  const key = JSON.stringify([repo, old, now]);
   const known = compared.get(key);
   if (known) return known;
-  const [was, is] = [ownChange(repo, base, old), ownChange(repo, base, commit)];
+  const [was, is] = [ownChange(repo, old.base, old.commit), ownChange(repo, now.base, now.commit)];
   if (!was || !is) return null;
   const files = [...new Set([...was.keys(), ...is.keys()])].filter((f) => !f.startsWith(`${JOURNAL}/`) && was.get(f) !== is.get(f)).sort();
   if (compared.size > 500) compared.clear();

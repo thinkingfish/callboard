@@ -9,14 +9,16 @@
 // CALLBOARD_CRASH_AT=after-log-unlink exits right after the session-log
 //                                   sweep deletes a file, before the rest
 //                                   of its launch's files go.
-// CALLBOARD_CRASH_ROLE=<role>       limits the crash to one role.
+// CALLBOARD_CRASH_AT=after-write-start exits right after a write to GitHub
+//                                   starts, before its answer is recorded.
+// CALLBOARD_CRASH_ROLE=<role>       limits the crash to one role, or one step of a write.
 // And pause points, for reproducing a race inside one command: a test in
 // the same process sets a hook (onPausePoint), which runs at each point. The
 // simulator lets the world act there.
 // close-checked                     a close found every session ready for
 //                                   /exit, and has not ended any yet.
 
-export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink';
+export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink' | 'after-write-start';
 
 export function crashPoint(point: CrashPoint, role?: string): void {
   if (process.env['CALLBOARD_CRASH_AT'] !== point) return;

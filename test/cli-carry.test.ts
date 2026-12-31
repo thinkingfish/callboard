@@ -111,9 +111,13 @@ test("the commit that takes a converged docs round's notes keeps the convergence
   await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length === 1);
   assert.match(rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'pr-body'")[0]!.prompt, /you may take notes of round 1/);
   const n = reviews(e);
+  const early = s.askPrBody().id;
   const taken = s.commit('guide.md', '# Guide\n\nOpen the page.\n', 'Take the typo note');
   s.submit();
   e.cb('tick');
+  // A text asked for before the notes were taken describes the docs without them: its author looks at it again.
+  assert.equal(rows<{ status: string }>(e, 'SELECT status FROM questions WHERE id = ?', early)[0]!.status, 'waiting');
+  assert.match(rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'pr-body' ORDER BY id DESC LIMIT 1")[0]!.prompt, /was written for commit [0-9a-f]{10}, and 1 file of the change differs since \(guide\.md\)/);
   assert.equal(reviews(e), n, 'no reviewer turn');
   assert.match(e.cb('status'), new RegExp(`the commit taking the editor's notes ${ten(taken)} was checked by Callboard, not by a reviewer`));
   assert.ok(threadTexts(e).some((x) => x.startsWith(`S2 took the editor's notes at ${ten(taken)}`)), threadTexts(e).join('\n'));
