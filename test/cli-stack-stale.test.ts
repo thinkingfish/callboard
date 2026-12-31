@@ -3,7 +3,7 @@
 // into another branch than its task's base (test/stack.ts sets the stack up).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { onTwo, promptsOf, runOnTwo, stack, type Stack } from './stack.ts';
+import { exec, onTwo, promptsOf, runOnTwo, stack, type Stack } from './stack.ts';
 import { rows } from './helpers.ts';
 
 const ticks = (s: Stack, n = 3) => { for (let i = 0; i < n; i++) s.e.cb('tick'); };
@@ -67,6 +67,7 @@ test('a task whose link is cleared while origin answers no fetch is not taken to
   assert.equal(s.there('feat/two'), null);
 });
 
+const closed = (s: Stack) => rows<{ closed_at: string | null }>(s.e, "SELECT closed_at FROM tasks WHERE id = 'demo.1'")[0]!.closed_at;
 /** GitHub merged demo.1's PR into release, and main is as it was. */
 const mergedElsewhere = (s: Stack) => s.gh.set(7, { state: 'MERGED', baseRefName: 'release', mergedAt: new Date().toISOString(), mergeCommit: { oid: s.there('feat/demo') }, headRefOid: s.there('feat/demo') });
 
@@ -84,7 +85,66 @@ test('a task whose PR was merged into another branch than its base lets nothing 
   assert.doesNotMatch(s.e.cb('attention'), /was merged into release/);
 });
 
-onTwo('nor does it move the PR of one that builds on it', (s) => {
+test('once that work is in the base after all, what waits for it starts and the task closes, with the link as it was', (t) => {
+  const s = stack(t, 2);
+  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  // Nothing but that merge keeps it from closing.
+  s.e.cb('ack', 'demo.1');
+  mergedElsewhere(s);
+  ticks(s);
+  // As the item advises: a merge commit of its branch in main. This repository has it before GitHub does.
+  const merged = s.e.git('commit-tree', '-p', 'main', '-p', 'feat/demo', '-m', 'Merge feat/demo', 'feat/demo^{tree}');
+  s.e.git('update-ref', 'refs/remotes/origin/main', merged);
+  s.fetches(false);
+  ticks(s);
+  assert.match(s.e.cb('attention'), /was merged into release/);
+  assert.match(s.e.cb('log', 'demo.1'), /its work is not known to be in main yet; Callboard could not fetch origin/);
+  assert.equal(closed(s), null);
+  // GitHub has another main: the fetch puts that right.
+  s.fetches(true);
+  ticks(s);
+  assert.match(s.e.cb('attention'), /was merged into release/);
+  assert.equal(closed(s), null);
+  s.e.git('push', '-q', s.gh.remote, `${merged}:refs/heads/main`);
+  s.e.git('fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main');
+  ticks(s);
+  assert.ok(s.ready().includes('demo.2'));
+  assert.doesNotMatch(s.e.cb('attention'), /\[stack\]/);
+  assert.notEqual(closed(s), null);
+  assert.equal(rows(s.e, "SELECT 1 FROM task_after WHERE task_id = 'demo.2' AND after = 'demo.1'").length, 1);
+});
+
+test('the same for a solo task that another waits for', (t) => {
+  const s = stack(t, 2);
+  s.e.cb('plan', 'demo.1', '--template', 'solo');
+  const work = s.e.git('commit-tree', '-p', 'main', '-m', 'Solo work', 'main^{tree}');
+  s.e.git('branch', 'feat/demo', work);
+  s.e.git('push', '-q', s.gh.remote, 'feat/demo');
+  exec(s.e, `INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by) VALUES ('demo.1', 'https://github.com/acme/demo/pull/7', 'acme/demo', 7, '2026-01-01T00:00:00.000Z', 'demo.1');
+    INSERT INTO reports (task_id, by_participant, text, at) VALUES ('demo.1', 'demo.1.worker', 'Result: done.', '2026-01-01T00:00:00.000Z')`);
+  s.gh.pr(7, { state: 'OPEN', head: work });
+  s.gh.set(7, { headRefName: 'feat/demo' });
+  mergedElsewhere(s);
+  ticks(s);
+  assert.match(s.e.cb('attention'), /was merged into release/);
+  s.e.git('push', '-q', s.gh.remote, `${work}:refs/heads/main`);
+  s.e.git('fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main');
+  ticks(s);
+  assert.doesNotMatch(s.e.cb('attention'), /was merged into release/);
+  assert.ok(s.ready().includes('demo.2'));
+});
+
+onTwo('with its branch gone, work that only the local base holds is not taken to be on GitHub', (s) => {
+  mergedElsewhere(s);
+  s.e.git('merge', '-q', '--no-ff', '--no-edit', 'feat/demo');
+  s.e.git('worktree', 'remove', '--force', s.a.worktree);
+  s.e.git('branch', '-qD', 'feat/demo');
+  ticks(s);
+  assert.equal(standsOn(s), 'demo.1');
+  assert.equal(s.gh.view(8)['baseRefName'], 'feat/demo');
+});
+
+onTwo('a PR merged into another branch than its base does not move the one that builds on it', (s) => {
   mergedElsewhere(s);
   ticks(s);
   assert.equal(s.gh.view(8)['baseRefName'], 'feat/demo');

@@ -36,7 +36,7 @@ import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
 import { blocks, checkCommit, forkPoint, githubHead, githubSlug, hitsOf } from './privacy.ts';
-import { atBottom, baseOf, belowBranch, cutOf, measuredFrom, measuredRef, mergedAway, moveOf, noteStacks, owedRebase, restand, scopedFrom, settleMove, stackRange } from './stackwork.ts';
+import { atBottom, baseOf, belowBranch, cutOf, measuredFrom, measuredRef, mergedAway, moveOf, noteInBase, noteStacks, owedRebase, restand, scopedFrom, settleMove, stackRange } from './stackwork.ts';
 import { placesOf, redact } from './core/privacy.ts';
 import { dropOthersDrafts, linearHistory, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
@@ -2342,13 +2342,15 @@ export function settleHandoffs(c: Ctx, task: TaskRow): void {
 
 /** Records what a stacked task is to stand on now, and that GitHub shows it once it does. */
 function restack(c: Ctx, task: TaskRow, converged: string | null): void {
+  const fetched = (waits: string) => {
+    const failed = fetchBase(task.repo, task.base);
+    if (failed) logOnce(c.db, 'stack-waits', `${waits}${failed}`, task.id);
+    return !failed;
+  };
+  noteInBase(c.db, task, () => fetched(`its work is not known to be in ${task.base} yet`));
   if (!moveOf(c.db, task.id)) return;
   noteTrouble(c.db, task);
-  restand(c.db, task, () => {
-    const failed = fetchBase(task.repo, task.base);
-    if (failed) logOnce(c.db, 'stack-waits', `${task.id} is not moved onto ${task.base} yet${failed}`, task.id);
-    return !failed;
-  });
+  restand(c.db, task, () => fetched(`${task.id} is not moved onto ${task.base} yet`));
   const slug = githubSlug(remoteOf(task.repo));
   if (converged) settleMove(c.db, task, converged, () => {
     // Nothing there is older where nothing went: work that stays here waits for no answer from GitHub.
@@ -2378,6 +2380,8 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
     // The advisor's briefing goes on the PR Callboard opened, as a comment.
     whenAnswered(() => githubStep(`post:${task.id}`, { what: `posting the briefing of ${task.id}`, task: task.id }, () => postBriefings(c, task)));
   }
+  // Nothing of a solo task goes to GitHub by Callboard, but others may wait for its work to reach the base.
+  if (snap.solo) whenAnswered(() => githubStep(`stack:${task.id}`, { what: `reading whether the work of ${task.id} is in its base`, task: task.id }, () => restack(c, task, null)));
   // A docs task's checks run here, in the pass, so the views find them cached.
   if (templateOfTask(c.db, task)) openChecks(c.db, task, snap.rounds);
   if (snap.prediction.next === 'converged') recordChecked(c.db, task, snap.prediction.round.n);

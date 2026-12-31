@@ -27,19 +27,21 @@ function gitOut(cwd: string, args: string[]): string | null {
  * Whether a task's work is merged into its base, as the repository's refs
  * show it: the local base branch or origin's copy of it, so a merge shows
  * once it is pulled or fetched. A squash merge leaves no ancestry: only its
- * PR shows it. The decision is mergedDecision.
+ * PR shows it. onOrigin: only origin's copy counts, where there is one. The
+ * decision is mergedDecision.
  */
-export function mergedInto(db: DB, t: TaskRow): string | null {
+export function mergedInto(db: DB, t: TaskRow, onOrigin = false): string | null {
   // The latest round, placed by how many rounds were recorded (what a submission's rounds_before counts), not by its number: a round abandoned under its claim leaves a gap in the numbers.
   const round = one<{ commit_sha: string; k: number }>(db, 'SELECT commit_sha, (SELECT COUNT(*) FROM rounds WHERE task_id = ?) AS k FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', t.id, t.id);
   const sub = q.latestSubmission(db, t.id);
+  const has = (ref: string) => gitOk(t.repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   return mergedDecision({
     round: round ? { n: round.k, commit: round.commit_sha } : null,
     submission: sub ? { commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
     report: !!q.currentReport(db, t.id),
   }, t.base, {
     branchTip: () => gitOut(t.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${t.branch}^{commit}`]),
-    has: (ref) => gitOk(t.repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]),
+    has: (ref) => has(ref) && !(onOrigin && ref.startsWith('refs/heads/') && has(`refs/remotes/origin/${t.base}`)),
     isAncestor: (commit, ref) => gitOk(t.repo, ['merge-base', '--is-ancestor', commit, ref]),
   });
 }

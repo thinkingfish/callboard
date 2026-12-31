@@ -611,6 +611,10 @@ covers a task that is back on its base. And a PR merged into some other branch
 counted as merged unless its task was itself stacked; now it has to have gone
 into the task's own base.
 
+That last fix left a warning that its own advice could not end: with the work
+brought into main, the item and the hold on the close stayed until the link was
+cleared. A pass now records the work as arrived, after a fetch.
+
 While main is merged into an upper branch and not into the one below, GitHub
 also lists main's changes in the upper PR. That ends when the lower task takes
 main in or merges.

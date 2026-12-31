@@ -160,9 +160,30 @@ export const waitsOpen = (db: DB, task: TaskRow): boolean => hasAuthor(db, task.
 export const waitingFor = (db: DB, taskId: string): string[] =>
   all<{ id: string }>(db, 'SELECT t.id FROM task_after a JOIN tasks t ON t.id = a.task_id WHERE a.after = ? AND t.closed_at IS NULL ORDER BY t.created_at, t.rowid', taskId).map((r) => r.id);
 
-/** Whether the PR of a task that builds on another, or that others wait for, was merged into another branch than the task's base, so its work is not there. */
+/**
+ * Whether the PR of a task that builds on another, or that others wait for,
+ * was merged into another branch than the task's base, and its work is not
+ * known to have reached the base since (noteInBase).
+ */
 export function mergedAway(db: DB, task: TaskRow, pr: PrRow | undefined): boolean {
-  return pr?.state === 'MERGED' && !!pr.base_ref && pr.base_ref !== task.base && (moveOf(db, task.id) !== undefined || waitingFor(db, task.id).length > 0);
+  return pr?.state === 'MERGED' && !!pr.base_ref && pr.base_ref !== task.base && (moveOf(db, task.id) !== undefined || waitingFor(db, task.id).length > 0)
+    && getSetting(db, inBaseKey(task), '') !== pr.url;
+}
+
+/** The PR merged elsewhere whose work a pass found in the task's base. */
+const inBaseKey = (task: TaskRow) => `in_base:${task.id}`;
+
+/**
+ * Records that the work of a task whose PR was merged into another branch is
+ * in its base after all, which ends what that merge held up. Only as origin
+ * has the base after a fetch that succeeded: what this repository has of it
+ * may be old, and the task then closes by itself.
+ */
+export function noteInBase(db: DB, task: TaskRow, fetch: () => boolean): void {
+  const pr = q.pr(db, task.id);
+  if (!mergedAway(db, task, pr) || !mergedInto(db, task, true) || !fetch() || !mergedInto(db, task, true)) return;
+  setSetting(db, inBaseKey(task), pr!.url);
+  logEvent(db, 'stack', `the work of ${task.id} is in ${task.base}, though PR #${pr!.number} was merged into ${pr!.base_ref}`, { task: task.id });
 }
 
 /**
@@ -450,8 +471,8 @@ export function restand(db: DB, task: TaskRow, fetch: () => boolean): void {
     if (tip) addMove(db, task.id, null, tip);
     return;
   }
-  // Merged by hand, with no PR: it is there once its branch is. What this repository has of the base may be old, or from another repository, so it is asked again after a fetch.
-  const byHand = () => (on && mergedInto(db, on) ? baseWith(gitAt(task.repo, `refs/heads/${on.branch}`)) : null);
+  // Merged by hand, with no PR into the base: it is there once its work is. What this repository has of the base may be old, or from another repository, so it is asked again after a fetch.
+  const byHand = () => (on && mergedInto(db, on, true) ? baseWith(null) : null);
   if (byHand() && fetch()) {
     const tip = byHand();
     if (tip) return addMove(db, task.id, null, tip);

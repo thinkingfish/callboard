@@ -91,6 +91,6 @@ function elsewhere(db: DB, t: TaskRow, pr: PrRow, client?: string): Pick<Attenti
   const who = ids.length ? `, so ${ids.join(' and ')} ${ids.length === 1 ? 'waits' : 'wait'}` : '';
   return {
     text: `PR #${pr.number} of ${t.id} was merged into ${pr.base_ref}, and not into ${t.base}. Callboard does not count ${t.id} as merged${who}.`,
-    action: `bring its work into ${t.base} by a merge commit${ids.length ? `; or go on without it: ${ids.map((id) => `callboard task after ${id} --clear ${t.id}`).join('; ')}` : ''}; or, if this is as it should be: callboard close ${t.id}`,
+    action: `bring its work into ${t.base} by a merge commit, then fetch it here: git -C ${t.repo} fetch origin ${t.base}${ids.length ? `; or go on without it: ${ids.map((id) => `callboard task after ${id} --clear ${t.id}`).join('; ')}` : ''}; or, if this is as it should be: callboard close ${t.id}`,
   };
 }
