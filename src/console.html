@@ -104,6 +104,7 @@ const drafts = new Proxy({}, {
       Drafts.save(key, text);
       SAID_KEPT.set(id, Drafts.load(key));
     } else if (Drafts.load(key) === SAID_KEPT.get(id)) Drafts.drop(key);
+    else Drafts.letGo(key);
     return true;
   },
 });
@@ -379,6 +380,16 @@ const Drafts = {
       /* kept for this page only */
     }
   },
+  /** Whether storage holds each draft as this page last kept it: not one it refused, or one another tab wrote over since. */
+  allStored() {
+    try {
+      return Object.keys(memDrafts).every((key) => localStorage.getItem(key) === JSON.stringify(memDrafts[key]));
+    } catch {
+      return Object.keys(memDrafts).length === 0;
+    }
+  },
+  /** Forgets this page's own copy, and leaves storage as it is. */
+  letGo(key) { delete memDrafts[key]; },
   drop(key) {
     delete memDrafts[key];
     try {
@@ -525,7 +536,7 @@ const OPENERS = (() => {
   return {
     answer: (key) => on(item(key), openDialog),
     message: (id) => on((item(`message:X${id}`) || {}).message, messageDialog),
-    digest: (id) => on((item(`digest:D${id}`) || {}).digest, openDigest),
+    digest: (id) => { openDigestById(id); },
     report: (taskId, id) => on([...B.attention.map((i) => i.report), ...((task(taskId) || {}).thread || []).map((r) => r.report)].find((r) => r && r.id === id), openReport),
     drop: (id) => on(ideaById(id), dropIdeaDialog),
     label: (id) => on(ideaById(id), labelIdeaDialog),
@@ -565,13 +576,16 @@ function reloadedAlready() {
  * Reloads a page older than the console by itself, once for each console,
  * when nothing would be interrupted: no dialog, question, or command line
  * open, no text typed to a session in view, none marked, no action on its
- * way or failed, and no key or button pressed for ten seconds.
+ * way or failed, no key or button pressed for ten seconds, and every draft
+ * of this page's in storage as it holds it.
  */
 function reloadWhenIdle() {
   if (!pageStale() || lost() || BACK || !whole() || reloadedAlready()) return;
   if (DLG || S.cmd !== null || S.confirm || S.searching || S.insert || S.pending || !$('help').hidden) return;
   if (RUNNING || AWAY.size || Object.keys(NOT_SENT).length || selecting() || Date.now() - TOUCHED < IDLE_MS) return;
   if (panesNow().some((p) => p.session && drafts[p.session.id].trim())) return;
+  // Text only this page holds, in any view: a reload would lose it, or put another tab's in its place.
+  if (!Drafts.allStored()) return;
   try {
     sessionStorage.setItem(RELOADED_KEY, S.server.version.id);
   } catch {
@@ -4001,8 +4015,11 @@ function openReport(rep) {
  */
 function openDigest(dg) {
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const d = { kind: 'digest', again: ['digest', dg.id], ws: dg.client, dg, el: null, err, keep: () => {}, busy: false };
-  runAction('digest', ['read', `D${dg.id}`]);
+  const d = { kind: 'digest', again: ['digest', dg.id], ws: dg.client, dg, el: null, err, keep: () => {
+    if (Object.keys(picked).length) say(`D${dg.id}: your answers about its docs are kept, not recorded: :digest D${dg.id} opens it again`, 'hold');
+  }, busy: false };
+  // One opened again is read already.
+  if (!dg.read) runAction('digest', ['read', `D${dg.id}`]);
   const chosen = {};
   for (const x of dg.docs) if (x.read) chosen[x.task] = x.read;
   // The answers you chose and have not recorded, which a reload keeps.
@@ -4039,6 +4056,7 @@ function openDigest(dg) {
       return;
     }
     Drafts.drop(key);
+    for (const t of Object.keys(picked)) delete picked[t];
     closeDialog();
     render();
   }
@@ -4051,6 +4069,17 @@ function openDigest(dg) {
     h('div', { class: 'buttons' }, ...(dg.docs.length ? [record] : []), cancel));
   showDialog(d);
   d.el.focus();
+}
+
+/** A digest by its number: attention's, or once it is read and so off the board, the console's copy of it. */
+async function openDigestById(id) {
+  const dg = B && !B.error ? B.attention.map((i) => i.digest).find((x) => x && x.id === id) : null;
+  if (dg) return openDigest(dg);
+  const r = await getJson(`/api/digest?id=${id}`);
+  if (!r || !r.ok) { say(`E: cannot open D${id}: ${(r && r.error) || 'no answer'}. :digest D${id} tries again`, 'bad'); renderCmd(); return; }
+  // Something else opened while it was read.
+  if (DLG) return;
+  openDigest(r.digest);
 }
 
 function closeDialog() {
@@ -5807,11 +5836,11 @@ function runCommand(line) {
       return openBriefing(t);
     }
     case 'digest': {
-      // :digest skip D<n> leaves it unread; :digest [D<n>] opens one attention lists.
+      // :digest skip D<n> leaves it unread; :digest opens the one attention lists, and :digest D<n> any of this console's.
       if (args[0] === 'skip') return /^D\d+$/.test(args[1] || '') ? runAction('digest', ['skip', args[1]]) : say('E471: name the digest to skip: :digest skip D<n>', 'bad');
-      const all = (B.attention || []).filter((x) => x.digest).map((x) => x.digest);
-      const dg = args[0] ? all.find((x) => `D${x.id}` === args[0]) : all[0];
-      return dg ? openDigest(dg) : say(`${args[0] ? `${args[0]} is not` : 'no digest is'} waiting in attention; to read any digest: callboard digest show [D<n>]`, 'dim');
+      if (args[0]) return /^D\d+$/i.test(args[0]) ? openDigestById(Number(args[0].slice(1))) : say('E471: name a digest by its number: :digest D<n>', 'bad');
+      const dg = (B.attention || []).map((x) => x.digest).find(Boolean);
+      return dg ? openDigest(dg) : say('no digest is waiting in attention; :digest D<n> opens one you read, and callboard digest list lists them', 'dim');
     }
     case 'advisor':
       // :advisor free <session>: end a busy advisor session so the work waiting for one starts in its slot ([advisor-full]).
@@ -7071,7 +7100,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same. Beside it, ask the advisor about it.</td></tr>
       <tr><td>:name [TASK] [WORDS]</td><td>Name a task: two to four words, at most 32 characters, shown beside its ID in every pane, heading, and push (callboard task name). Without WORDS, a box to edit it; saved empty, the name is cleared and the title's first words show.</td></tr>
       <tr><td>:briefing [TASK]</td><td>What the advisor says of a converged task: where it disagrees, and the bigger picture; and what it found in the PR's text. The advisor is beside it for your questions (b), with a briefing or without one, and Ask for a briefing asks for one when none is on its way. Opening it records that you read it (callboard briefing read); nothing waits on that. Callboard posts on the PR only the briefing your approval showed and named.</td></tr>
-      <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists: what merged or closed, each with its PR and its briefing in brief, what the briefings say for your judgment, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
+      <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists, or with its number any digest of this console's, read or not: what merged or closed, each with its PR and its briefing in brief, what the briefings say for your judgment, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
       <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>
       <tr><td>:advisor free SESSION</td><td>When every advisor session of a workspace is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
       <tr><td>:memory [WORKSPACE]</td><td>What the workspace's advisor remembers of you and the project, read only, and each change with the proposals behind it, then the proposals declined or waiting. You never edit it: tell an advisor, and it proposes the change as yours, which wins over its own inference. Every advisor session of the workspace reads it; the workspace's memory-maker alone writes it.</td></tr>

@@ -78,6 +78,13 @@ selected, but out of sight. It has a test now.
 - **I111: a click on a workstream or repository goes in**, as the idea
   proposes, so there it no longer only moves the focus. A double click
   goes in once.
+- **A digest is served by its number** (`GET /api/digest`, within the
+  console's workspace). Opening one is the read that takes it off the board,
+  so a reload had nothing to open it from. The advisor's briefing found this;
+  the test had reloaded with a board from before the read.
+- **The page does not reload itself while it holds text that storage does
+  not**, in any view: a draft storage refused, or one another tab wrote over.
+  The briefing found this too.
 
 ## What changed on the page
 

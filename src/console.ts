@@ -25,6 +25,7 @@
 // must be this server, and a state-changing request must be JSON and must not
 // come from a foreign Origin. Any page the developer visits can send requests
 // to localhost; the token and the Origin check are what stop it.
+import { digestView } from './digest.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { type ChildProcess, execFile } from 'node:child_process';
@@ -1252,6 +1253,14 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       if (!client || !ID.test(client)) throw new HttpError(400, 'name the workspace whose advisor\'s memory to show: workspace=<name>');
       checkScope({ kind: 'workspace', id: client });
       sendJson(res, 200, { ok: true, memory: memoryView(db, client) });
+      return;
+    }
+    if (route === 'GET /api/digest') {
+      // A digest by its number: read, it has left attention and the board, and the page opens it again after a reload or by :digest D<n>. Fetching it records no read.
+      const n = u.searchParams.get('id') ?? '';
+      if (!/^\d{1,15}$/.test(n)) throw new HttpError(400, 'name a digest by its number: id=<n>');
+      checkScope({ kind: 'digest', id: Number(n) });
+      sendJson(res, 200, { ok: true, digest: digestView(db, Number(n)) });
       return;
     }
     if (route === 'GET /api/brief') {

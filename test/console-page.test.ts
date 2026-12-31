@@ -6340,3 +6340,72 @@ test('n in a repository search a reload brought back waits for its results, and 
   assert.match(String(r.run('S.msg')), /could not be read: the disk is gone.*\/ tries again/);
   assert.match(r.byId('panes').text, /could not be read: the disk is gone/);
 });
+
+test('a reload opens the digest you had open again, though opening it was your read and took its item off the board', async () => {
+  const served = (dg: unknown) => (url: string) => Promise.resolve({ json: () => Promise.resolve(url === '/api/digest?id=4' && dg ? { ok: true, digest: dg } : { ok: false, error: 'no digest D4 for workspace acme' }) });
+  const tab = tabOf();
+  const p = withDigest(tab);
+  p.run("key('a');");
+  dialog(p).all().find((e) => e.tagName === 'BUTTON' && e.text === 'partly')!.fire('click');
+  // The board as it is once the read is recorded: nothing waits.
+  const after = { ...BOARD, attention: [] };
+  apply(p, after);
+  assert.equal(p.run('DLG.kind'), 'digest', 'it stays open');
+  const read = digestView({ read: true });
+  const q = loadPage({ ...tab, fetch: served(read) });
+  apply(q, after);
+  await settle(); await settle();
+  assert.equal(q.run('DLG && DLG.kind'), 'digest');
+  assert.ok(dialog(q).all().some((e) => e.text === 'partly' && e.className === 'chosen'), 'your choice, not recorded yet');
+  assert.equal(button(q, 'Record')!.disabled, false);
+  assert.deepEqual(q.sent, [], 'it is read already');
+  // Closed with a choice not recorded, the page says how to come back to it, and :digest D4 does.
+  button(q, 'Close')!.fire('click');
+  assert.match(String(q.run('S.msg')), /D4.*not recorded.*:digest D4 opens it again/);
+  q.run("runCommand(':digest D4');");
+  await settle(); await settle();
+  assert.equal(q.run('DLG && DLG.kind'), 'digest');
+  button(q, 'Record')!.fire('click');
+  await settle();
+  assert.deepEqual(q.sent.at(-1), { cmd: 'digest', args: ['helped', 'D4', 'demo.2=partly'] });
+  // One the console does not have.
+  const r = loadPage({ fetch: served(null) });
+  apply(r, after);
+  r.run("runCommand(':digest D4');");
+  await settle(); await settle();
+  assert.equal(r.run('DLG'), null);
+  assert.match(String(r.run('S.msg')), /no digest D4 for workspace acme/);
+});
+
+test('a page does not reload itself while text it holds is not what storage has: a message to a session in another view, and a draft storage refused', () => {
+  const start = (tab: { storage: Store; tab: Store }): Page => {
+    const p = loadPage({ ...tab, version: V1, search: '?token=t' });
+    apply(p, QBOARD);
+    p.run("runCommand(':e demo.1'); render();");
+    return p;
+  };
+  const say = (p: Page, text: string): void => { p.byId('panes').all().find((e) => e.dataset['say'] === 'demo.1.author')!.fire('input', { target: { value: text } }); };
+  const reloads = (p: Page): number => {
+    p.run(`runCommand(':attention'); render(); applyHello({ version: ${JSON.stringify(V2)} }); TOUCHED = 0; reloadWhenIdle();`);
+    return p.reloads();
+  };
+  const tab = tabOf();
+  const one = start(tab);
+  say(one, 'first');
+  const two = start({ storage: tab.storage, tab: memoryStore() });
+  say(two, 'second');
+  assert.equal(reloads(one), 0, 'a reload would put "second" in its place');
+  assert.equal(reloads(two), 1, 'its own text is the one kept');
+  // Emptied here: it holds no text to lose.
+  one.run("runCommand(':e demo.1'); render();");
+  say(one, '');
+  assert.equal(reloads(one), 1);
+  // Storage takes no more: any form's draft is this page's alone.
+  const own = memoryStore();
+  const full = { ...own, setItem: (k: string, v: string) => { if (k.startsWith('callboard.answer')) throw new Error('QuotaExceededError'); own.setItem(k, v); } };
+  const p = start({ storage: full, tab: memoryStore() });
+  p.run("runCommand(':attention'); S.focus = 1; key('a');");
+  type(areas(p)[1]!, 'a comment');
+  p.run('closeDialog(); render();');
+  assert.equal(reloads(p), 0);
+});
