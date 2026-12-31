@@ -186,23 +186,27 @@ export interface SkillUse {
   at: string | null;
 }
 
+/** The least of a skill's text, in lines, that its file has to show after the front matter to count as read. */
+const TEXT_LINES = 5;
+
 /**
  * The skills whose files a command's output shows: a whole front matter with
- * a skill's name in it, and some of the text after it. The front matter alone
- * is what a look over the skills shows, and a search shows less.
+ * a skill's name in it, and its text after that, a heading in it. The front
+ * matter alone is what a look over the skills shows, with perhaps a line of
+ * the command's own between two; and a search shows less.
  */
 function skillsShown(output: string): string[] {
   // nl and cat -n number the lines.
   const lines = output.split('\n').map((l) => l.replace(/^\s*\d+\t/, '').trimEnd());
-  const out: string[] = [];
-  lines.forEach((l, i) => {
-    // A key follows the line that opens it: a rule in a text has none.
-    if (l !== '---' || !/^[\w-]+:/.test(lines[i + 1] ?? '')) return;
-    const end = lines.indexOf('---', i + 1);
-    const name = lines.slice(i + 1, end < 0 ? i + 1 : end).map((x) => /^name:\s*(["']?)([a-z0-9]+(?:-[a-z0-9]+)*)\1$/.exec(x)?.[2]).find(Boolean);
-    const text = lines.slice(end + 1).find((x) => x);
-    // head's own heading for the next file is no text of this one.
-    if (name && text && !text.startsWith('==> ')) out.push(name);
+  // Where a front matter opens: a key follows, as it does not follow a rule in a text; one in a code block is an example.
+  const opens = lines.flatMap((l, i) => (l === '---' && /^[\w-]+:/.test(lines[i + 1] ?? '') && !lines[i - 1]?.trim().startsWith('```') ? [i] : []));
+  const out = opens.flatMap((from, n) => {
+    const all = lines.slice(from + 1, opens[n + 1]);
+    const end = all.indexOf('---');
+    const name = all.slice(0, Math.max(0, end)).map((x) => /^name:\s*(["']?)([a-z0-9]+(?:-[a-z0-9]+)*)\1$/.exec(x)?.[2]).find(Boolean);
+    const next = all.findIndex((x) => x.startsWith('==> ')); // head's own heading for the next file
+    const text = all.slice(end + 1, next < 0 ? undefined : next).filter(Boolean);
+    return name && text.length >= TEXT_LINES && text.some((x) => /^#{1,6} /.test(x)) ? [name] : [];
   });
   return [...new Set(out)];
 }

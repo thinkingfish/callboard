@@ -49,15 +49,20 @@ command: `read`, `list_files`, or `search`. It gives a longer one, such as
 
 - A command that names a `SKILL.md` counts as a read, kept in `skill_uses` as
   `read`, when its output shows the file: the whole front matter with the skill's
-  `name:`, and some text after it. A listing or a search shows less, and so does a
-  look over the skills' descriptions with `head`.
+  `name:`, then at least five lines of text with a heading in them, before the next
+  front matter. A listing or a search shows less, and so does a look over the skills'
+  descriptions, in a loop or with `head`.
+- Measured on the 47 skill files installed here: each file shown whole gives its own
+  skill and no other, but for one that has no heading, which is not counted. All 47
+  front matters shown together give none. Before round 7 of the review they gave 46.
 - The first versions judged the command line instead. Rounds 1, 3, and 5 of the
   review each found lines that such a reading credits and that show nothing of the
   file (`cat SKILL.md || true` for a missing file, `sed -n '/^name:/p'`,
   `sed 5q README.md SKILL.md`). A command line does not say what a session saw, so
   that parser is gone.
 - Codex keeps a command's whole output: 13,780 characters for a file of that length.
-  A read that starts below the front matter is not counted.
+  A read that starts below the front matter is not counted. A look at a front matter
+  followed by another file's text, with a heading in it, would be.
 - The coverage total says how many hits are only reads, the `--turns` export has
   a `skills_read` column, and `docs show` says "read from its SKILL.md".
 - The usage reader's version goes up, so each log still kept is read once more
@@ -142,7 +147,7 @@ Each test failed before its change:
 | `docs`, "a Codex session whose command showed…" | `[]`, where the skill is expected |
 | `usage`, "a skill a Codex session read from its file…" | no `read` use recorded |
 | `testqueue`, "a workspace's view counts every run…" | `Test queue: 0 running, 1 waiting; other workspaces' runs…: 1 running` |
-| `docs`, "a command that lists, searches…", against the parser round 5 reviewed | the skill, where `[]` is expected |
+| `docs`, "a command that lists, searches…", against the code rounds 5 and 7 reviewed | the skill, where `[]` is expected |
 | `testqueue`, "in the console, whose times are whole minutes…", after round 1 | `past its usual 15m`, with 20 s left |
 | `testqueue`, "with nothing of the workspace…" and "a run in a worktree of no task…" | "No test run is in progress", and an empty list |
 | `console-page`, "the agents view lists the test queue…" | `2 running`, expected `3 running (1 not of this workspace)` |

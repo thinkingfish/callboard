@@ -619,7 +619,7 @@ test('a skill a Codex session read from its file counts in coverage, and the rep
   collectUsage(w.c);
   // As a version before this kept it: the file was read to its end, and the read left out.
   appendFileSync(w.rollout, line({ timestamp: '2026-11-30T10:47:30.000Z', type: 'event_msg', payload: { type: 'item_completed', item: {
-    type: 'CommandExecution', id: 'exec-9', command: ['/bin/zsh', '-lc', 'cat /s/review-exchange/SKILL.md'], cwd: 'file:///w', status: 'completed', exit_code: 0, aggregated_output: '---\nname: review-exchange\n---\nRESULT TEXT\n',
+    type: 'CommandExecution', id: 'exec-9', command: ['/bin/zsh', '-lc', 'cat /s/review-exchange/SKILL.md'], cwd: 'file:///w', status: 'completed', exit_code: 0, aggregated_output: '---\nname: review-exchange\n---\n# RESULT TEXT\n1\n2\n3\n4\n',
     parsed_cmd: [{ type: 'read', cmd: 'cat /s/review-exchange/SKILL.md', name: 'SKILL.md', path: '/s/review-exchange/SKILL.md' }] } } }));
   run(w.db, "UPDATE session_usage SET offset = ?, state = json_set(state, '$.v', 3) WHERE path = ?", statSync(w.rollout).size, w.rollout);
   w.setNow('2026-11-30T12:01:02Z');

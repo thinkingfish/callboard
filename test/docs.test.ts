@@ -86,7 +86,9 @@ const ran = (cmd: string, output: string, o: Record<string, unknown> = {}) => JS
   type: 'CommandExecution', id: 'exec-1', command: ['/usr/bin/zsh', '-lc', cmd], cwd: 'file:///w/repo', parsed_cmd: [{ type: 'unknown', cmd }], status: 'completed', aggregated_output: output, exit_code: 0, ...o } } });
 const names = (line: string) => codexSkillUses(line).map((x) => x.skill);
 /** A skill's file: its front matter, then its text. */
-const file = (skill: string) => `---\nname: ${skill}\ndescription: |\n  What it is for: this.\n---\n\n# Title\n\nTEXT\n`;
+const file = (skill: string) => `---\nname: ${skill}\ndescription: |\n  What it is for: this.\n---\n\n# Title\n\nTEXT\n\n## Steps\n\n1. One.\n2. Two.\n`;
+/** Its front matter alone, as a look over what skills there are shows it. */
+const head = (skill: string) => `---\nname: ${skill}\ndescription: |\n  What it is for: this.\n---\n`;
 
 test('a Codex session whose command showed a skill\'s SKILL.md used it, marked as read, however the command showed it', () => {
   assert.deepEqual(codexSkillUses(ran('cat /s/review-exchange/SKILL.md', file('review-exchange'))),
@@ -99,7 +101,10 @@ test('a Codex session whose command showed a skill\'s SKILL.md used it, marked a
     ['for f in /s/*/SKILL.md; do cat $f; done', pg + file('review-exchange'), ['pr-guide', 'review-exchange']],
     ['nl -ba /s/pr-guide/SKILL.md', pg.split('\n').map((l, i) => `     ${i + 1}\t${l}`).join('\n'), ['pr-guide']],
     ['cat /s/pr-guide/SKILL.md; find /none', `${pg}find: /none: No such file or directory\n`, ['pr-guide'], { status: 'failed', exit_code: 1 }],
-    ['cat /s/quoted/SKILL.md', '---\ndescription: x\nname: "quoted"\n---\nTEXT\n', ['quoted']],
+    ['cat /s/quoted/SKILL.md', file('quoted').replace('name: quoted\ndescription: |\n  What it is for: this.', 'description: x\nname: "quoted"'), ['quoted']],
+    ['for f in /s/*/SKILL.md; do sed -n 1,99p $f; done', head('x') + pg, ['pr-guide']],
+    // A skill that quotes a skill's file in its own text.
+    ['cat /s/pr-guide/SKILL.md', `${pg}\n\`\`\`markdown\n${file('an-example')}\`\`\`\n`, ['pr-guide']],
   ];
   for (const [cmd, output, want, more] of read) assert.deepEqual(names(ran(cmd, output, more)), want, cmd);
 });
@@ -120,6 +125,10 @@ test('a command that lists, searches, or only names a SKILL.md, or shows no more
     ['cat /dev/null # cat /s/pr-guide/SKILL.md', ''],
     // A look over what skills there are: each one's front matter, and nothing after it.
     ['head -6 /s/pr-guide/SKILL.md /s/x/SKILL.md', '==> /s/pr-guide/SKILL.md <==\n---\nname: pr-guide\ndescription: x\n---\n\n==> /s/x/SKILL.md <==\n---\nname: x\ndescription: y\n---\n'],
+    ["for f in /s/*/SKILL.md; do sed -n '1,/^---$/p' $f; done", head('pr-guide') + head('x')],
+    ['for f in /s/*/SKILL.md; do echo "== $f"; head -5 $f; done', `== /s/pr-guide/SKILL.md\n${head('pr-guide')}== /s/x/SKILL.md\n${head('x')}`],
+    ['head -5 /s/pr-guide/SKILL.md; date; git status --short', `${head('pr-guide')}Thu Dec 31\n M a.ts\n`],
+    ['head -5 /s/pr-guide/SKILL.md; ls', `${head('pr-guide')}a\nb\nc\nd\ne\nf\n`],
     ['head -3 /s/pr-guide/SKILL.md', '---\nname: pr-guide\ndescription: x\n'],
     // Front matter that is no skill's, or in a command that names no SKILL.md.
     ['cat docs/x.md; ls /s/pr-guide/SKILL.md', '---\nstatus: open\n---\n# X\nname: pr-guide\n'],
