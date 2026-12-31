@@ -50,7 +50,11 @@ Three findings shape the design:
   its row before it starts anything.
 - The watcher refills the advisor's standby within seconds. A developer who
   only ends those sessions would find new ones, so the refusal has to say
-  how to turn the advisor and the writer off first.
+  how to keep them from starting first.
+- `advisor off` is the wrong way to do that: it calls off the briefings and
+  questions that wait. `advisor.standby 0` ends the idle sessions and keeps
+  the queue. Neither stops the memory-maker, which starts while proposals
+  wait and ends by itself once they are settled.
 
 ## Decisions
 
@@ -130,14 +134,17 @@ In this order, each with its reason and what to run:
 5. A `<new>` whose standing IDs exist. Workspace `acme`'s memory-maker and
    workspace `acme-memory`'s first advisor share an ID.
 6. A `<new>` whose folders exist and are not empty.
-7. A live or launching session, a park still collecting notes, or a close
+7. A live or launching session, of any role, a park still collecting notes, or a close
    still ending sessions. Each is listed with its command:
 
    | Session | Command |
    |---|---|
    | A task's | `callboard park <task>` |
    | A closed task's, left running | `callboard close <task>` |
-   | An advisor's | `callboard pref set --workspace <old> advisor off`, and `callboard advisor free <session>` for one that serves work |
+   | An advisor's, on standby | `callboard pref set --workspace <old> advisor.standby 0`; the next pass ends it |
+   | An advisor's, writing a briefing or an answer | None: wait until it is in, since freeing it now would start the work again |
+   | An advisor's, done with its work | The same preference, then `callboard advisor free <session>` |
+   | The memory-maker's | None: it ends by itself once the waiting proposals are settled |
    | The writer's | `callboard pref set --workspace <old> writer off`, then `callboard writer restart --workspace <old>` |
 
    It also gives the commands that put those two preferences back
