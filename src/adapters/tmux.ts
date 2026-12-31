@@ -190,6 +190,26 @@ function boxLines(lines: string[]): string[] {
 }
 
 /**
+ * Whether the screen ends with agy's survey exactly as 1.6.4 draws it after a
+ * turn, in place of its input box:
+ *
+ *   How's the CLI experience so far? Help us improve:
+ *   [1] Good  [2] Fine  [3] Bad  [0] Skip
+ *
+ * with at most its one footer line below. An input box below, or either line
+ * indented as a reply quotes it, is a transcript about the survey.
+ */
+export function agySurvey(screen: string): boolean {
+  const lines = screen.split('\n').map((l) => l.trimEnd()).filter((l) => l !== '');
+  if (/^\? for shortcuts/.test(lines.at(-1) ?? '')) lines.pop();
+  return /^ ?\[1\] Good {2}\[2\] Fine {2}\[3\] Bad {2}\[0\] Skip$/.test(lines.at(-1) ?? '')
+    && /^ ?How's the CLI experience so far\? Help us improve:$/.test(lines.at(-2) ?? '');
+}
+
+/** The key that skips agy's survey, as its last option says: it rates nothing. */
+export const AGY_SURVEY_KEY = '0';
+
+/**
  * The most bytes one tmux command may take: each argument and its NUL,
  * summed. The client sends a command to the server in one message of at
  * most 16,384 bytes (MAX_IMSGSIZE), and the message header and argument
@@ -614,6 +634,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     // Before the draft: beside one, a cut line is still a sign of work.
     if (CUT_HINT.test(part) || CUT_WORKING_LINE.test(info.screen) || (info.width !== undefined && info.width < MIN_COLS)) return { idle: false, why: TOO_NARROW };
     const draft = composerDraft(info.rawScreen);
+    if (draft === null && agySurvey(info.screen)) return { idle: false, why: "agy's survey covers its input box" };
     if (draft === null) return { idle: false, why: 'no input prompt visible' };
     // Not what it says: the reason is stored (a held handoff, the event log), and a draft is the developer's until they submit it.
     if (draft) return { idle: false, why: UNSENT };

@@ -38,7 +38,7 @@ import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { advisorLine, advisorsFull, briefingLine, briefingOf, overdueWork, unreadAdvice } from './advisor.ts';
+import { advisorLine, advisorsFull, briefingLine, briefingOf, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
 import { offeredBriefing } from './briefingpost.ts';
 import { writerItems } from './writer.ts';
 import { messageItems } from './message.ts';
@@ -1206,6 +1206,13 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     items.push({
       key: `advisor-waiting:${w.key}`, kind: 'advisor-waiting', initiative: ini ?? `Advisor for ${w.client}`, task: w.task ?? '-', at: w.at, participant: w.participant,
       text: `${w.text[0]!.toUpperCase()}${w.text.slice(1)}.`, action: `see what each advisor session is doing: callboard advisor status --workspace ${w.client}`,
+    });
+  }
+  // Proposals for the advisor's memory that its memory-maker, idle or not running, has not taken for hours.
+  for (const h of proposalsHeld(c, client)) {
+    items.push({
+      key: `advisor-waiting:memory:${h.client}`, kind: 'advisor-waiting', initiative: `Advisor for ${h.client}`, task: '-', at: h.at, participant: h.participant,
+      text: `${h.text}.`, action: h.action,
     });
   }
   // The writer's questions to you, inputs it could not decide, and one it has worked on too long.
