@@ -108,4 +108,5 @@ It merges from the branch `no-lost-work`. The full check is CI's.
 
 - `superpowers:systematic-debugging`: where each piece of work was dropped.
 - `superpowers:test-driven-development`: a failing test before each fix.
+- `superpowers:receiving-code-review`: each finding of round 1 checked in the code before its fix.
 - `engineering-journal`: this entry.
